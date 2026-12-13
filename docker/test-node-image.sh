@@ -52,11 +52,15 @@ install_offline() {
     req=$1
     shift
     node=$(seed_node "$req")
+    named=''
     if [ -n "$node" ]; then
         set -- "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro"
+        # A run names the folders of its pipeline's nodes: the node is resolved whole, under the
+        # engine's own versions, as the warm step resolved it
+        named="use_node_folders(['nodes/$node']); "
     fi
     run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c \
-        "from depends import depends; depends('$req')"
+        "from depends import depends, use_node_folders; ${named}depends('$req')"
 }
 
 # Every requirement file the cache was warmed from must install with no network:

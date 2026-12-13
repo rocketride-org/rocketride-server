@@ -145,19 +145,32 @@ so neither the container's settings nor its task file hold it.
 ## Node packages
 
 The node image holds a cache of the wheels its nodes need (`/opt/uv-cache`),
-not the packages installed. A task installs the packages of the nodes it loads
-from that cache into its own container as they load: a second or two for
-`llm_openai`'s. By default it does so with `UV_OFFLINE=1`, so uv takes every
-package from the cache and asks no package index: installing the nodes'
-packages needs no internet access, and a network that drops its traffic
-instead of refusing it does not hold the install. `UV_OFFLINE` is uv's setting,
-not a network control: code in a task that calls pip, or clears the variable,
-still reaches whatever the network allows. With `RR_DOCKER_UV_OFFLINE` (or
-`RR_K8S_UV_OFFLINE`) set to `false`, a task downloads what the cache lacks on
-every start, from PyPI or the index the engine passes it (see
-[Environment](#environment)); a run that names a published node gets the
-engine's index only when `RR_SUBPROCESS_ENV` lists its name exactly. The task
-then gets `UV_OFFLINE` only if the engine passes one.
+not the packages installed. The image build fills it one node at a time: the
+packages the engine itself installs, then, for each node, what a task that
+uses that node alone installs. torch is in it too, at the build the engine
+pins.
+
+A task works out the versions of the packages its own nodes need as it starts,
+and installs them into its own container. The versions of the engine's own
+packages are fixed, and the image ships them worked out: a node that needs
+another version of one of them is refused, by name. By default a task starts
+with
+`UV_OFFLINE=1`, so uv first takes everything from the cache and asks no package
+index: a second or two for `llm_openai`'s packages, with no internet access,
+and a network that drops its traffic instead of refusing it does not hold the
+install. When the cache cannot serve a step (two nodes that together need
+another version of a package than either needs alone, or a published node whose
+packages the image never held), the task runs that step again with the
+network, and downloads what is missing from PyPI or the index the engine
+passes it (see [Environment](#environment)). A task that needs a download and
+has no route to an index fails that step.
+
+`UV_OFFLINE` is uv's setting, not a network control: code in a task that calls
+pip, or clears the variable, still reaches whatever the network allows. With
+`RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) set to `false`, a task uses the
+network from the start; a run that names a published node gets the engine's
+index only when `RR_SUBPROCESS_ENV` lists its name exactly. The task then gets
+`UV_OFFLINE` only if the engine passes one.
 
 The cache was filled from PyPI, and offline, uv looks only in the cache of the
 index it uses. So with `true`, no task starts while the engine's environment
@@ -170,24 +183,15 @@ setting it can use. Set `RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) to
 engine itself sets `uv_offline` under the `docker` (or `k8s`) key of its
 `config`, set it there, since it wins over the variable. Or remove the index
 variable. An index added to PyPI's (`UV_EXTRA_INDEX_URL`, `UV_INDEX`) and
-`UV_FIND_LINKS` leave offline installs working.
+`UV_FIND_LINKS` leave installs from the cache working.
 
-An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) needs such a cache too,
-holding its nodes' packages at the image's `UV_CACHE_DIR`; without one, set
-`uv_offline` to `false`.
+An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) is quicker with such a
+cache too, holding its nodes' packages at the image's `UV_CACHE_DIR`; without
+one, every task downloads its packages.
 
-The cache leaves out the local inference runtimes, torch and onnxruntime: a
-task is meant to run its models on a model server (`--modelserver`). Without
-one, these nodes run their model in the task, and with `UV_OFFLINE=1` they
-fail to load, uv saying that a package needs to be downloaded from a registry:
-`anonymize`, `audio_transcribe`, `audio_tts`, `background_removal`,
-`caption`, `depth_estimate`, `detect`, `detect_segment`, `embedding_image`,
-`embedding_transformer`, `embedding_video`, `face_detection`, `ner`, `ocr`
-and `pose_estimation`. Give such tasks a model server, or set the variable to
-`false` where tasks can reach an index: torch alone is several gigabytes,
-downloaded again by every task. A run that names a published node whose
-packages the cache lacks is refused before it starts, the error naming the node
-as one that cannot be installed with the server; only `false` helps there.
+The cache leaves out onnxruntime: a task is meant to run its models on a model
+server (`--modelserver`). Without one, a node that needs it downloads it on
+every start.
 
 ## Files and storage
 
@@ -249,8 +253,7 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
 ## Known limits
 
 - No GPU reaches a task container, so a node that would compute on a local GPU
-  runs on the CPU, and only where the task may download torch (see
-  [Node packages](#node-packages)). Use a model server for GPU work.
+  runs on the CPU. Use a model server for GPU work.
 - A node that reads or writes the engine host's own files, Local File System
   (`filesys`) and Local Text Output (`local_text_output`), refuses the start
   of a task in a container or a pod, naming the node: there it would see only

@@ -743,17 +743,17 @@ def _teardown_shared_web_server(server: Optional[Any], future: Optional[Any]) ->
 
 
 def _compile_requirements(modules: Optional[List[str]]) -> None:
-    """Bring the engine's constraints up to date with the requirement files of this run's nodes, before any loads.
+    """Resolve the requirement files of this run's nodes, and of no other node, before any loads.
 
-    The requirement and override files of every node folder in the engine's
-    nodes folder, the ones this run just installed among them, are inputs of
-    the constraints the engine installs against
-    (``depends.ensure_constraints``); a new node folder recompiles them. A
-    node this run loads from the node sources (``--nodes=<folder>``) is named
-    to the installer here, so the one compile covers it too. Doing it here,
-    rather than in the first node's own install, ends a run whose nodes cannot
-    be installed together before the pipeline loads, with the node, or the two
-    nodes, named.
+    The installer resolves the engine's own set by itself and keeps its
+    versions fixed (``depends.ensure_constraints``). The folders of the nodes
+    this run's pipeline uses are named to it here, each where the run loads it
+    from (the node sources of ``--nodes=<folder>``, else the nodes folder), so
+    one compile covers exactly this run's nodes, under those fixed versions. A
+    node folder another run left in the nodes folder is no input. Doing it
+    here, rather than in the first node's own install, ends a run whose nodes
+    cannot be installed (with the engine, or together) before the pipeline
+    loads, with the node, or the two nodes, named.
 
     Args:
         modules: The folder names of this run's nodes (``_install_nodes``), or None for a run with no
@@ -767,8 +767,18 @@ def _compile_requirements(modules: Optional[List[str]]) -> None:
     from rocketlib import nodesSourceDir
 
     sources = nodesSourceDir()
-    if sources and modules:
-        use_node_folders([os.path.join(sources, module) for module in modules])
+    nodes_dir = _nodes_dir()
+    if modules is None:
+        # No manifests to go by: the engine loads every folder it holds, so every one is this run's
+        modules = sorted(name for name in os.listdir(nodes_dir)) if os.path.isdir(nodes_dir) else []
+    folders = []
+    for module in modules:
+        # The shared core is the engine's own, resolved with it
+        if module == 'core':
+            continue
+        in_sources = os.path.join(sources, module) if sources else ''
+        folders.append(in_sources if in_sources and os.path.isdir(in_sources) else os.path.join(nodes_dir, module))
+    use_node_folders(folders)
     try:
         depends()
     except RuntimeError as e:

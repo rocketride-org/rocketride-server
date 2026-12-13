@@ -26,14 +26,16 @@
 Dependency management for RocketRide Engine.
 
 Every install is made against constraints compiled at run time, by the process
-that installs, from the requirement and override files it finds: the engine
-folder's (its own and those of every node folder under ``nodes/``), the imported
-``ai`` package's and rocketlib's. Nothing is solved ahead of time and nothing
-is pinned beyond what those files ask for. The compiled constraints are cached
-under a digest of what the files ask for, so a node folder appearing in
-``nodes/`` (a node a run downloaded) recompiles them once, from the larger set.
-When that compile fails, the node, or the two nodes, that cannot be installed
-with the rest are named (``RequirementsConflict``).
+that installs, in two sets. The base set is the engine folder's own files (its
+baseline, the shared core), the imported ``ai`` package's and rocketlib's: it
+is resolved by itself, and what it resolves to is fixed. The files of the node
+folders a process names (a run names its own pipeline's nodes; the server
+names none) are resolved together under those fixed versions, so no node
+moves a package the engine already has loaded, and no node decides another
+run's versions. Nothing is solved ahead of time and nothing is pinned beyond
+what those files ask for. The compiled constraints are cached under a digest
+of what the files ask for. When the nodes' compile fails, the node, or the two
+nodes, that cannot be installed are named (``RequirementsConflict``).
 
 Two modes of operation:
   - Library mode: import and call depends(requirements_file)
@@ -67,9 +69,12 @@ from engLib import debug, monitorStatus, error
 # Configuration
 # ---------------------------------------------------------------------------
 
+# The engine's own files: its baseline at the root, and those of the shared core every node depends on.
+# No other node folder is here: a node's files are inputs only of the process that runs that node
+# (use_node_folders), so one node never decides another's versions, and the server resolves none of them.
 REQUIREMENTS_GLOBS = [
     'requirement*.txt',
-    'nodes/**/requirement*.txt',
+    'nodes/core/**/requirement*.txt',
 ]
 
 # Override files: unlike constraints, uv overrides REPLACE what packages
@@ -78,7 +83,7 @@ REQUIREMENTS_GLOBS = [
 # ('requirement*.txt') never sweeps them into the combined requirements.
 OVERRIDES_GLOBS = [
     'overrides.txt',
-    'nodes/**/overrides.txt',
+    'nodes/core/**/overrides.txt',
 ]
 
 # ai's files are globbed under the root of the `ai` package this interpreter
@@ -774,11 +779,7 @@ def _get_lib_dir() -> str:
 
 
 def _glob_inputs(sources: list[tuple[str, list[str]]]) -> list[str]:
-    """Files matching each (root, patterns) pair, absolute and once each.
-
-    A node downloaded at run time (a folder under ``nodes/`` holding
-    ``.rrnode.sha256``) is found like any other node: its files are inputs.
-    """
+    """Files matching each (root, patterns) pair, absolute and once each."""
     found = []
     for root, patterns in sources:
         for pattern in patterns:
@@ -798,11 +799,12 @@ def use_node_folders(folders: list[str]) -> None:
     """
     Make the requirement and override files of these node folders inputs of this process's constraints.
 
-    The engine's own ``nodes/`` folder is always searched. A run started with a
-    folder of node sources (``--nodes=<folder>``) loads some of its nodes from
-    there; it names those folders here before its first install, so one compile
-    covers them all. Without this each node's own install would add its file
-    to the set and compile again.
+    No node folder is an input by itself (only the shared core is, with the
+    engine's own files): a process names the folders of the nodes it runs,
+    wherever they are (a downloaded node, a node of the node sources), before
+    its first install, so one compile covers them all and no other node's
+    files are resolved with them. Without this each node's own install would
+    add its file to the set and compile again.
 
     Args:
         folders: The node folders, each holding a node's files at its top. A folder that is not there
@@ -815,28 +817,36 @@ def use_node_folders(folders: list[str]) -> None:
 
 
 def _find_requirement_files() -> list[str]:
-    """Requirement files of the engine's folder and its node folders, the imported ai package, rocketlib,
-    and the node folders this process named (``use_node_folders``).
+    """The base set: requirement files of the engine's folder (its baseline, the shared core), the imported
+    ai package and rocketlib. What these resolve to is fixed for every node (``ensure_constraints``).
     """
     return _glob_inputs(
         [
             (_get_executable_dir(), REQUIREMENTS_GLOBS),
             (_ai_root(), AI_REQUIREMENTS_GLOBS),
             (_get_lib_dir(), LIB_REQUIREMENTS_GLOBS),
-            *((folder, ['**/requirement*.txt']) for folder in _node_folders),
         ]
     )
 
 
 def _find_override_files() -> list[str]:
-    """Override files of the engine's folder, the imported ai package and the node folders this process named."""
+    """The base set's override files: the engine's folder and the imported ai package."""
     return _glob_inputs(
         [
             (_get_executable_dir(), OVERRIDES_GLOBS),
             (_ai_root(), AI_OVERRIDES_GLOBS),
-            *((folder, ['**/overrides.txt']) for folder in _node_folders),
         ]
     )
+
+
+def _find_node_requirement_files() -> list[str]:
+    """Requirement files of the node folders this process named (``use_node_folders``)."""
+    return _glob_inputs([(folder, ['**/requirement*.txt']) for folder in _node_folders])
+
+
+def _find_node_override_files() -> list[str]:
+    """Override files of the node folders this process named (``use_node_folders``)."""
+    return _glob_inputs([(folder, ['**/overrides.txt']) for folder in _node_folders])
 
 
 # ---------------------------------------------------------------------------
@@ -1100,11 +1110,44 @@ def _combine_requirements(file_paths: list[str], output_path: str):
 _COMPILE_FAILED = 'Failed to compile constraints: '
 
 
-def _compile_constraints(constraints_path: str, combined_path: str, overrides_path: str):
+def _go_online(why: str) -> bool:
+    """
+    Let uv use the network for the rest of this process, after a step that failed without it.
+
+    A task in a container or a pod starts with ``UV_OFFLINE=1``: uv resolves and installs from the image's
+    wheel cache alone, which holds what each of the image's nodes needs. A pipeline whose nodes together
+    need something the cache lacks fails that step; it is then run again with the network. The variable is
+    cleared for this process, so its later steps do not fail the same way first.
+
+    Args:
+        why: What failed, for the log.
+
+    Returns:
+        True when the process was offline and is not any more: the caller runs its step again. False when
+        it was not offline, so the failure stands.
+    """
+    if os.environ.get('UV_OFFLINE', '').strip().lower() in ('', '0', 'false'):
+        return False
+    del os.environ['UV_OFFLINE']
+    debug(f'  {why}; trying again with the network')
+    updateProgress('Downloading what the wheel cache lacks...')
+    return True
+
+
+def _compile_constraints(
+    constraints_path: str, combined_path: str, overrides_path: str, base_path: Optional[str] = None
+):
     """Use uv pip compile to generate the constraints file from combined_path and overrides_path.
 
     uv writes ``--output-file`` only once the resolve succeeds, so a failed
     compile leaves the previous constraints in place.
+
+    Args:
+        constraints_path: The file to write.
+        combined_path: The requirements to resolve.
+        overrides_path: The overrides to resolve them with.
+        base_path: Constraints the resolve must keep (``-c``): the base set's versions, when the
+            requirements are a node's. None resolves freely.
 
     Raises:
         RuntimeError: The resolve failed; the message is ``Failed to compile constraints: <resolver tail>``.
@@ -1130,17 +1173,26 @@ def _compile_constraints(constraints_path: str, combined_path: str, overrides_pa
         '--emit-index-url',  # Preserve --extra-index-url etc. so install/dry-run can find packages (e.g. torch+cu128)
     ]
     args.extend(_override_args(exe_dir, overrides_path))
+    if base_path:
+        args.extend(['--constraints', base_path])
     debug(f'Compile: {args}')
-    result = subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        check=False,
-        stdin=subprocess.PIPE,
-        encoding='utf-8',
-        errors='replace',
-        cwd=exe_dir,
-    )
+
+    def compile_once() -> subprocess.CompletedProcess:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.PIPE,
+            encoding='utf-8',
+            errors='replace',
+            cwd=exe_dir,
+        )
+
+    result = compile_once()
+    # From the wheel cache first; what it cannot resolve is resolved again with the network
+    if result.returncode != 0 and _go_online('the constraints could not be compiled from the wheel cache'):
+        result = compile_once()
 
     if result.returncode != 0:
         tail = _resolver_tail(result.stderr)
@@ -1151,32 +1203,123 @@ def _compile_constraints(constraints_path: str, combined_path: str, overrides_pa
     debug(f'Constraints compiled: {constraints_path}')
 
 
+def _base_constraints_path() -> str:
+    """Path to the base set's compiled constraints: the versions every node resolve must keep."""
+    return os.path.join(engine_cache_dir(), 'base-constraints.txt')
+
+
+def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -> str:
+    """
+    Bring the base set's constraints up to date: the engine's baseline, the shared core, ai's and rocketlib's files.
+
+    They are compiled by themselves, with no node's file beside them, and kept
+    under a key of what those files ask for: a process whose base files are
+    unchanged compiles nothing here. An image ships them compiled, so a task
+    in it never resolves the base set (torch's pin among it) as it starts.
+
+    Args:
+        base_files: The base set's requirement files.
+        base_overrides: The base set's override files.
+
+    Returns:
+        The path of the base constraints.
+
+    Raises:
+        RuntimeError: The base set does not resolve; the previous base constraints are left as they were.
+    """
+    cache_dir = engine_cache_dir()
+    base_path = _base_constraints_path()
+    key_file = os.path.join(cache_dir, 'base.hash')
+    key = _compute_hash(base_files, base_overrides)
+    if _load_stored_hash(key_file) == key and os.path.exists(base_path):
+        return base_path
+
+    debug('Base requirements changed, compiling the base constraints...')
+    combined = os.path.join(cache_dir, 'base-combined.txt')
+    overrides = os.path.join(cache_dir, 'base-overrides.txt')
+    _combine_requirements(base_files, combined)
+    _combine_requirements(base_overrides, overrides)
+    # No key while the compile runs: one that fails, or a process that stops, compiles again next time
+    if os.path.exists(key_file):
+        os.remove(key_file)
+    _compile_constraints(base_path, combined, overrides)
+    _save_hash(key_file, key)
+    return base_path
+
+
+def _write_joined(path: str, base_path: str, scope_path: Optional[str]) -> None:
+    """
+    Write the constraints every install of this process is made against: the base set's, then its nodes'.
+
+    Each compile writes the indexes it used as option lines (``--index-url``,
+    ``--extra-index-url``). A file may name one ``--index-url`` only, so an
+    option line is written once: the base's, and of the nodes' only those the
+    base did not write.
+
+    Args:
+        path: The file to write (replaced whole).
+        base_path: The base constraints.
+        scope_path: What the process's node files resolved to under them, or None when it named none.
+    """
+    parts = []
+    options: set = set()
+    index_named = False
+    for source in (base_path, scope_path):
+        if not source:
+            continue
+        kept = []
+        with open(source, 'r', encoding='utf-8') as f:
+            for line in f.read().rstrip('\n').split('\n'):
+                option = line.strip()
+                if option.startswith('--'):
+                    is_index = option.startswith('--index-url')
+                    if option in options or (is_index and index_named):
+                        continue
+                    options.add(option)
+                    index_named = index_named or is_index
+                kept.append(line)
+        parts.append('\n'.join(kept))
+    joined = path + '.joined'
+    with open(joined, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(parts) + '\n')
+    os.replace(joined, path)
+
+
 def ensure_constraints(requirements: Optional[str] = None) -> str:
     """
     Ensure the constraints file is up to date with the requirement files found now.
 
-    The compiled set is the engine folder's requirement files (every node folder
-    under ``nodes/`` included, a node downloaded at run time among them), the
-    imported ai package's, rocketlib's, and ``requirements``, the file about to
-    be installed, so the constraints always cover what is installed against
-    them. Nothing is pinned beyond what those files ask for. The result is
-    cached under a digest of what the files ask for: when it is unchanged
-    nothing is compiled, and a node folder appearing recompiles from the
-    larger set. A set that holds no ai requirements is refused: ai's pins and
-    overrides (mcp>=2 over crewai's cap) would be missing, and the constraints
-    compiled from it would fail every later install of ai's requirements.
+    Two sets, compiled apart:
+
+    - **The base set**: the engine folder's own requirement files (its baseline,
+      the shared core), the imported ai package's and rocketlib's. It is
+      resolved by itself (``_ensure_base_constraints``), and what it resolves
+      to is fixed: nothing a node asks for moves a base package's version.
+    - **This process's nodes**: the files of the node folders it named
+      (``use_node_folders``), and ``requirements``, the file about to be
+      installed, when it is no base file. They are resolved together, under
+      the base constraints. A node that needs another version of a base
+      package does not resolve, and is refused by name.
+
+    No node folder is an input unless this process named it: the server, which
+    runs no node, resolves the base set alone, and a run resolves the base set
+    and its own pipeline's nodes. The result is cached under a digest of what
+    all those files ask for: when it is unchanged nothing is compiled. A set
+    that holds no ai requirements is refused: ai's pins and overrides (mcp>=2
+    over crewai's cap) would be missing, and the constraints compiled from it
+    would fail every later install of ai's requirements.
 
     Args:
         requirements: Absolute path of the file being installed, or None.
 
     Returns:
-        The path to the constraints file.
+        The path to the constraints file: the base constraints and, after them, what the nodes resolved to.
 
     Raises:
-        RequirementsConflict: The compile failed, and probing the node folders'
-            files found the node, or the two nodes, that cannot be installed
-            with the rest.
-        RuntimeError: The input set holds no ai requirements, the compile
+        RequirementsConflict: The nodes' compile failed, and probing the node
+            folders' files found the node, or the two nodes, that cannot be
+            installed with the engine or with each other.
+        RuntimeError: The input set holds no ai requirements, a compile
             failed and no node could be named, or a file found was gone when
             it was read (another run replacing that node). Either way, and for a conflict
             too, the cached combined, overrides and constraints files are left
@@ -1190,22 +1333,26 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     constraints_path = _get_constraints_path()
     overrides_path = _get_overrides_path()
 
-    # Find all requirement files
-    req_files = _find_requirement_files()
-    override_files = _find_override_files()
+    # The base set, and the files of the nodes this process named
+    base_files = _find_requirement_files()
+    base_overrides = _find_override_files()
+    node_files = _find_node_requirement_files()
+    node_overrides = _find_node_override_files()
 
     # Compared case-folded on Windows: callers pass realpath(__file__), whose
     # drive letter case may differ from the executable's path the globs start at,
     # and a found file counted twice would change the hash on every call
-    found = {os.path.normcase(path) for path in req_files}
+    found = {os.path.normcase(path) for path in base_files + node_files}
 
-    # The file being installed is an input too
+    # The file being installed is an input too: a node's, unless it is a base file
     if requirements:
         installed = os.path.abspath(requirements)
         if os.path.normcase(installed) not in found:
-            req_files.append(installed)
+            node_files.append(installed)
             found.add(os.path.normcase(installed))
 
+    req_files = base_files + node_files
+    override_files = base_overrides + node_overrides
     if not req_files:
         debug('No requirement files found')
         return constraints_path
@@ -1249,32 +1396,47 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     # Fixed names are safe: every caller holds install.lock.
     combined_next = combined_path + '.tmp'
     overrides_next = overrides_path + '.tmp'
+    scope_next = constraints_path + '.tmp'
     try:
         try:
+            # The base set first, by itself: compiled only when its own files changed
+            base_path = _ensure_base_constraints(base_files, base_overrides)
+
             _combine_requirements(req_files, combined_next)
 
             # An empty override list yields a zero-byte file, treated as absent
             _combine_requirements(override_files, overrides_next)
 
-            try:
-                _compile_constraints(constraints_path, combined_next, overrides_next)
-            except RuntimeError as e:
-                # Name the node, or the two nodes, the set cannot be installed with. The probes only add a
-                # name to the refusal: one that cannot write or read its files leaves the resolver's error
+            scope_path = None
+            if node_files:
+                # This process's nodes, together, under the base set's versions
+                nodes_combined = combined_next + '.nodes'
                 try:
-                    conflict = _conflict(req_files, override_files)
-                except OSError as probe_error:
-                    debug(f'  Could not probe for the conflicting node ({probe_error}); no node is named')
-                    conflict = None
-                if conflict:
-                    raise RequirementsConflict(conflict) from e
-                raise
+                    _combine_requirements(node_files, nodes_combined)
+                    try:
+                        _compile_constraints(scope_next, nodes_combined, overrides_next, base_path)
+                    except RuntimeError as e:
+                        # Name the node, or the two nodes, that cannot be installed. The probes only add a
+                        # name to the refusal: one that cannot write or read its files leaves the resolver's error
+                        try:
+                            conflict = _conflict(node_files, override_files, base_path)
+                        except OSError as probe_error:
+                            debug(f'  Could not probe for the conflicting node ({probe_error}); no node is named')
+                            conflict = None
+                        if conflict:
+                            raise RequirementsConflict(conflict) from e
+                        raise
+                finally:
+                    if os.path.exists(nodes_combined):
+                        os.remove(nodes_combined)
+                scope_path = scope_next
 
-            # The compile has written the new constraints. The key goes before the files beside them are
-            # swapped: a swap that fails leaves no key, so the next call compiles again, rather than a key
-            # of the previous set over constraints of this one
+            # The compiles succeeded. The key goes before the files are swapped: a swap that fails leaves
+            # no key, so the next call compiles again, rather than a key of the previous set over
+            # constraints of this one
             if os.path.exists(hash_file):
                 os.remove(hash_file)
+            _write_joined(constraints_path, base_path, scope_path)
             os.replace(combined_next, combined_path)
             os.replace(overrides_next, overrides_path)
         except FileNotFoundError as e:
@@ -1286,7 +1448,7 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
         finally:
             # A side file that cannot be removed is only left behind (the next compile writes over it):
             # raised here, it would take the place of the compile's own refusal, which the caller acts on
-            for leftover in (combined_next, overrides_next):
+            for leftover in (combined_next, overrides_next, scope_next):
                 try:
                     if os.path.exists(leftover):
                         os.remove(leftover)
@@ -1369,7 +1531,7 @@ def _node_of(path: str) -> Optional[str]:
     return parts[0]
 
 
-def _probe(req_files: list[str], override_files: list[str]) -> Optional[str]:
+def _probe(req_files: list[str], override_files: list[str], base_path: Optional[str] = None) -> Optional[str]:
     """
     Compile ``req_files`` with ``override_files`` into temporary files of the engine cache, to see whether they resolve.
 
@@ -1379,6 +1541,7 @@ def _probe(req_files: list[str], override_files: list[str]) -> Optional[str]:
     Args:
         req_files: The requirement files to resolve together.
         override_files: The override files to resolve them with.
+        base_path: The base constraints they must resolve under, or None.
 
     Returns:
         None when they resolve; else the resolver's last lines (``_resolver_tail``), as the compile reported them.
@@ -1391,7 +1554,7 @@ def _probe(req_files: list[str], override_files: list[str]) -> Optional[str]:
         _combine_requirements(req_files, combined)
         _combine_requirements(override_files, overrides)
         try:
-            _compile_constraints(constraints, combined, overrides)
+            _compile_constraints(constraints, combined, overrides, base_path)
         except RuntimeError as e:
             return str(e).removeprefix(_COMPILE_FAILED)
         return None
@@ -1401,22 +1564,24 @@ def _probe(req_files: list[str], override_files: list[str]) -> Optional[str]:
                 os.remove(leftover)
 
 
-def _conflict(req_files: list[str], override_files: list[str]) -> Optional[str]:
+def _conflict(req_files: list[str], override_files: list[str], base_path: Optional[str] = None) -> Optional[str]:
     """
     Say which node, or which two nodes, the found set cannot be installed with, after its compile failed.
 
     The files of each node folder (``_node_of``) are probed with every file of
-    no node folder (the engine baseline, ai, rocketlib): first those alone, so
-    a failure that is no node's doing (an index that cannot be reached) names
-    no node; then each node with them; then, with at most
-    ``_CONFLICT_PAIR_LIMIT`` node folders, each pair of nodes with them. The
-    first probe that fails is the answer. No probe starts once the probes have
-    taken ``_CONFLICT_BUDGET_SECONDS`` in all: every other install waits on
-    them, and the resolver's own error is refusal enough.
+    no node folder among them: first those alone, when there are any, so a
+    failure that is no node's doing names no node; then each node with them;
+    then, with at most ``_CONFLICT_PAIR_LIMIT`` node folders, each pair of
+    nodes with them. Every probe resolves under ``base_path``, the base set's
+    versions, as the compile that failed did. The first probe that fails is
+    the answer. No probe starts once the probes have taken
+    ``_CONFLICT_BUDGET_SECONDS`` in all: every other install waits on them,
+    and the resolver's own error is refusal enough.
 
     Args:
         req_files: The requirement files whose compile failed.
         override_files: The override files it was compiled with.
+        base_path: The base constraints the compile resolved under, or None.
 
     Returns:
         ``<node> cannot be installed with the engine: <resolver tail>``, or
@@ -1442,6 +1607,7 @@ def _conflict(req_files: list[str], override_files: list[str]) -> Optional[str]:
         return _probe(
             base_reqs + [path for name in chosen for path in node_reqs.get(name, [])],
             base_overrides + [path for name in chosen for path in node_overrides.get(name, [])],
+            base_path,
         )
 
     deadline = time.monotonic() + _CONFLICT_BUDGET_SECONDS
@@ -1453,8 +1619,8 @@ def _conflict(req_files: list[str], override_files: list[str]) -> Optional[str]:
         return True
 
     updateProgress('Finding which nodes cannot be installed together...')
-    if fails([]) is not None:
-        debug('The engine baseline fails to compile without any node; no node is named')
+    if base_reqs and fails([]) is not None:
+        debug('The files of no node fail to compile without any node; no node is named')
         return None
     for name in names:
         if out_of_time():
@@ -1884,7 +2050,13 @@ def _install_requirements(requirements_path: str, constraints_path: str):
     # timeout alive during that time.
     _start_heartbeat()
     try:
-        return _install_requirements_inner(requirements_path, constraints_path)
+        try:
+            return _install_requirements_inner(requirements_path, constraints_path)
+        except RuntimeError:
+            # From the wheel cache first; what it lacks is downloaded
+            if not _go_online(f'{os.path.basename(requirements_path)} could not be installed from the wheel cache'):
+                raise
+            return _install_requirements_inner(requirements_path, constraints_path)
     finally:
         _stop_heartbeat()
 

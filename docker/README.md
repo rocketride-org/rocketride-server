@@ -138,9 +138,9 @@ where a run puts it), and a uid other than 1000 in the image's group can write
 what a run writes and install (`docker/test-node-image.sh`).
 That last one matters because a task runs as the engine's own uid and gid with
 `--group-add 1000`, so the image keeps everything a run writes — site-packages,
-`cache/`, the uv cache, `/opt/data`, `HOME` — writable by its group. Files whose
-resolution needs a local inference runtime — torch, or onnxruntime, which
-depends() installs as the 430 MB onnxruntime-gpu on Linux — are not warmed: the
+`cache/`, the uv cache, `/opt/data`, `HOME` — writable by its group. torch is warmed
+with the rest. Files whose resolution needs onnxruntime, which
+depends() installs as the 430 MB onnxruntime-gpu on Linux, are not warmed: the
 warm step lists them, and fails the build unless the file is installed only
 without a model server (`inference_allowed` in `docker/warm-wheel-cache.sh`) —
 otherwise every run would download it. Then it runs `nodes:test` with every task

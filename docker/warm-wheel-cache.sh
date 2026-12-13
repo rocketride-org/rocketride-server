@@ -23,18 +23,20 @@
 #   goes again after, and the image keeps the constraints it shipped with.
 #
 # - The engine is the interpreter: cp312 / manylinux wheels for this glibc.
-# - No local inference runtime: torch and onnxruntime. The run never installs
-#   them (the model server does inference); torch's CUDA build alone is
-#   gigabytes, and onnxruntime-gpu, the one depends() installs on Linux, is
-#   430 MB of CUDA kernels for a container without a GPU. Excluded transitively
-#   too.
+# - torch is warmed too, at the build the engine pins (ai/common/torch): it is
+#   gigabytes, and a run that needs it without a model server would download
+#   it on every start. Every compile of constraints also resolves that pin, so
+#   without it in the cache no run could compile from the cache alone.
+# - No onnxruntime: onnxruntime-gpu, the one depends() installs on Linux, is
+#   430 MB of CUDA kernels for a container without a GPU. Excluded
+#   transitively too.
 # - Best effort: a file that does not resolve here does not install at run time
 #   either, and neither does a node whose files cannot be compiled with the
 #   engine's. Each one is listed at the end.
-# - Each file is also resolved with them allowed. A file that needs one goes to
-#   $UV_CACHE_DIR/needs-inference.txt and is only allowed where it is installed
-#   without a model server (inference_allowed below); anywhere else every run
-#   would download it, and the build fails. The rest go to
+# - Each file is also resolved with onnxruntime allowed. A file that needs it
+#   goes to $UV_CACHE_DIR/needs-inference.txt and is only allowed where it is
+#   installed without a model server (inference_allowed below); anywhere else
+#   every run would download it, and the build fails. The rest go to
 #   $UV_CACHE_DIR/warmed.txt: what the cache promises, and what
 #   test-node-image.sh installs offline. A node's file is listed where a run that
 #   downloaded the node has it, nodes/<name>/. A resolution that fails says
@@ -48,7 +50,7 @@ if [ ! -d "$seed_nodes" ]; then
     exit 1
 fi
 
-# Files that may need torch or onnxruntime: installed only without a model
+# Files that may need onnxruntime: installed only without a model
 # server, where the run does its own inference (rocketride-server#2443).
 inference_allowed() {
     case "$1" in
@@ -60,7 +62,7 @@ inference_allowed() {
     return 1
 }
 
-# Prints what installing $1 into $2 would add with torch and onnxruntime
+# Prints what installing $1 into $2 would add with onnxruntime
 # allowed; the rest of the arguments are uv's. Three tries: a plan uv could not
 # make (PyPI out of reach, say) would read as "neither" and promise an install
 # the cache cannot serve offline.
@@ -105,7 +107,7 @@ fi
 
 excludes=$(mktemp)
 cat "$engine_excludes" > "$excludes"
-printf 'torch\ntorchvision\ntorchaudio\nonnxruntime\nonnxruntime-gpu\n' >> "$excludes"
+printf 'onnxruntime\nonnxruntime-gpu\n' >> "$excludes"
 
 # The engine's cache as the image ships it. Each node below makes the engine
 # compile the constraints of a larger set; this is put back after the last one.
@@ -138,11 +140,11 @@ warm() {
             --excludes "$excludes"; then
         failed="$failed $req"
     elif ! plan=$(plan_with_inference "$req" "$target" "$@"); then
-        echo "FATAL: could not tell whether $req needs torch or onnxruntime; uv failed 3 times:"
+        echo "FATAL: could not tell whether $req needs onnxruntime; uv failed 3 times:"
         printf '%s\n' "$plan" | tail -n 20
         rm -rf "$target" "$excludes" "$shipped"
         exit 1
-    elif printf '%s\n' "$plan" | grep -qE '^ \+ (torch|onnxruntime|onnxruntime-gpu)=='; then
+    elif printf '%s\n' "$plan" | grep -qE '^ \+ (onnxruntime|onnxruntime-gpu)=='; then
         needs_inference="$needs_inference $req"
         inference_allowed "$req" || forbidden="$forbidden $req"
     else
@@ -154,9 +156,6 @@ warm() {
 # The engine's own files: its baseline at the root, ai's, and those of the
 # nodes the image holds.
 for req in $({ find . -maxdepth 1 -name 'requirement*.txt' -type f | sed 's|^\./||'; find ai nodes -name 'requirement*.txt' -type f; } | sort); do
-    case "$req" in
-        ai/common/torch/*) continue ;;
-    esac
     warm "$req"
 done
 
@@ -176,7 +175,9 @@ for dir in "$seed_nodes"/*/; do
     # Writable whatever the modes it came with, so it can go again below
     cp -R "$dir" "nodes/$name"
     chmod -R u+w "nodes/$name"
-    if ./engine -c "from depends import ensure_constraints; ensure_constraints()"; then
+    # Named to the installer as a run names its pipeline's nodes: resolved by itself, under the
+    # versions the engine's own set resolved to
+    if ./engine -c "from depends import ensure_constraints, use_node_folders; use_node_folders(['nodes/$name']); ensure_constraints()"; then
         for file in $files; do
             warm "nodes/$name/$file"
         done
@@ -205,22 +206,21 @@ if [ -n "$failed" ]; then
     for req in $failed; do echo "  $req"; done
 fi
 if [ -n "$needs_inference" ]; then
-    echo "Need torch or onnxruntime, not warmed (installed only without a model server):"
+    echo "Need onnxruntime, not warmed (installed only without a model server):"
     for req in $needs_inference; do echo "  $req"; done
 fi
 if [ -n "$forbidden" ]; then
-    echo "FATAL: these requirement files pull torch or onnxruntime, and a run installs them even with a model server:"
+    echo "FATAL: these requirement files pull onnxruntime, and a run installs them even with a model server:"
     for req in $forbidden; do echo "  $req"; done
     echo "Drop the dependency that pulls it, or, if the file is installed only without a model server, add it to inference_allowed with the reason."
     exit 1
 fi
 
-# Fail closed on both: a declaration change must not bring them back unnoticed.
-# Top level of each unpacked wheel only: other packages carry subpackages named
-# torch (google-cloud-aiplatform does).
-runtimes=$(find "$UV_CACHE_DIR/archive-v0" -mindepth 2 -maxdepth 2 -type d \( -name torch -o -name nvidia -o -name triton -o -name onnxruntime \) -print)
+# Fail closed: a declaration change must not bring onnxruntime back unnoticed.
+# Top level of each unpacked wheel only.
+runtimes=$(find "$UV_CACHE_DIR/archive-v0" -mindepth 2 -maxdepth 2 -type d -name onnxruntime -print)
 if [ -n "$runtimes" ]; then
-    echo "FATAL: a local inference runtime reached the wheel cache:"
+    echo "FATAL: onnxruntime reached the wheel cache:"
     echo "$runtimes" | head -20
     exit 1
 fi

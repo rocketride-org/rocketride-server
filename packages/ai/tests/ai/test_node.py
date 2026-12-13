@@ -1117,7 +1117,7 @@ def test_a_listener_not_up_yet_is_announced_later_and_the_run_installs_nothing(m
 # ---------------------------------------------------------------------------
 
 
-def test_a_run_compiles_the_constraints_of_the_nodes_on_disk_with_no_file_to_install(monkeypatch):
+def test_a_run_compiles_the_constraints_of_its_own_nodes_with_no_file_to_install(monkeypatch, tmp_path):
     import depends
 
     calls = []
@@ -1125,12 +1125,16 @@ def test_a_run_compiles_the_constraints_of_the_nodes_on_disk_with_no_file_to_ins
     named = []
     monkeypatch.setattr(depends, 'use_node_folders', named.append)
     monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: '', raising=False)
+    monkeypatch.setattr(node, '_nodes_dir', lambda: str(tmp_path))
+    # Another run's node, left in the shared folder: no input of this run
+    (tmp_path / 'acme__other').mkdir()
 
-    node._compile_requirements(['llm_x'])
+    node._compile_requirements(['core', 'llm_x'])
 
-    # Only the constraints: no requirements file of any node is installed here, and with no node
-    # sources no folder is named to the installer
-    assert calls == [((), {})] and named == []
+    # Only the constraints: no requirements file of any node is installed here. The run names its own
+    # pipeline's folders and no other; the shared core is the engine's own
+    assert calls == [((), {})]
+    assert named == [[os.path.join(str(tmp_path), 'llm_x')]]
 
 
 def rocketlib_engine():
@@ -1140,26 +1144,32 @@ def rocketlib_engine():
     return rocketlib
 
 
-def test_a_run_names_the_nodes_it_loads_from_the_node_sources_to_the_installer(monkeypatch, tmp_path):
+def test_a_run_names_each_node_where_it_loads_it_from_before_the_compile(monkeypatch, tmp_path):
     import depends
 
+    sources, installed = tmp_path / 'sources', tmp_path / 'nodes'
+    (sources / 'llm_x').mkdir(parents=True)
+    (installed / 'acme__echo').mkdir(parents=True)
     order = []
     monkeypatch.setattr(depends, 'depends', lambda *args, **kwargs: order.append('compile'))
     monkeypatch.setattr(depends, 'use_node_folders', lambda folders: order.append(('folders', list(folders))))
-    monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: str(tmp_path), raising=False)
+    monkeypatch.setattr(rocketlib_engine(), 'nodesSourceDir', lambda: str(sources), raising=False)
+    monkeypatch.setattr(node, '_nodes_dir', lambda: str(installed))
 
     node._compile_requirements(['llm_x', 'acme__echo'])
 
-    # Named before the compile, so the one compile covers their requirement files
+    # Named before the compile, so the one compile covers their requirement files: a node of the node
+    # sources from there, a downloaded one from the nodes folder
     assert order == [
-        ('folders', [os.path.join(str(tmp_path), 'llm_x'), os.path.join(str(tmp_path), 'acme__echo')]),
+        ('folders', [os.path.join(str(sources), 'llm_x'), os.path.join(str(installed), 'acme__echo')]),
         'compile',
     ]
 
-    # A run with no manifests to go by names none
+    # A run with no manifests to go by loads every folder it holds, so it names every one (not the core)
+    (installed / 'core').mkdir()
     order.clear()
     node._compile_requirements(None)
-    assert order == ['compile']
+    assert order == [('folders', [os.path.join(str(installed), 'acme__echo')]), 'compile']
 
 
 def test_a_run_whose_nodes_cannot_be_installed_together_stops_and_names_them(monkeypatch):
