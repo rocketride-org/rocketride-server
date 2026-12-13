@@ -318,8 +318,9 @@ class DataMixin(DAPClient):
             # is sent; any other server narrows a subscription by slot
             if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
                 if not self._client._one_frame():
-                    await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
+                    # Set before the await: the server can have stored the entry even when the request fails
                     self._subscribed = True
+                    await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
                 self._client._register_sse_pipe(self._trace_id, self._on_sse)
 
             return self

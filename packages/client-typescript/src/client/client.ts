@@ -327,8 +327,9 @@ export class DataPipe {
 		if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
 			if (!this._client._oneFrame) {
 				try {
-					await this._client.setEvents(this._token, ['SSE'], this._pipeId);
+					// Set before the await: the server can have stored the entry even when the request fails or times out
 					this._subscribed = true;
+					await this._client.setEvents(this._token, ['SSE'], this._pipeId);
 				} catch (err) {
 					// Roll back: don't leave the pipe half-open on the server.
 					try {
