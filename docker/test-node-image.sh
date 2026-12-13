@@ -53,10 +53,10 @@ install_offline() {
     shift
     node=$(seed_node "$req")
     if [ -n "$node" ]; then
-        # A run installs its nodes' packages into a folder of its own, the node's folder named to
-        # the installer: resolved whole, as the warm step resolved it
+        # A run resolves its nodes in a folder of its own, the node's folder named to the installer,
+        # as the warm step resolved it; the node's file then installs into that folder
         run --network none -e UV_OFFLINE=1 "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro" "$image" ./engine -c \
-            "import tempfile; from depends import install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes()"
+            "import tempfile; from depends import depends, install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes(); depends('$req')"
     else
         run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c "from depends import depends; depends('$req')"
     fi
@@ -94,7 +94,7 @@ if [ -n "$failed" ]; then
     echo "FATAL: $missed of $total requirement files did not install offline:"
     for req in $failed; do echo "  $req"; done
     echo "Rerun one for its whole output: docker run --rm --pull never --network none -e UV_OFFLINE=1 $image ./engine -c \"from depends import depends; depends('<file>')\""
-    echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro, and run instead: \"import tempfile; from depends import install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/<name>']); install_nodes()\""
+    echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro, and run instead: \"import tempfile; from depends import depends, install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/<name>']); install_nodes(); depends('<file>')\""
     exit 1
 fi
 
@@ -119,6 +119,9 @@ import os, sysconfig, tempfile
 from ai.constants import CONST_TASK_DATA_PATH
 for d in (CONST_TASK_DATA_PATH, os.environ['HOME'], os.environ['UV_CACHE_DIR'], 'cache', sysconfig.get_paths()['purelib']):
     tempfile.NamedTemporaryFile(dir=d).close()
+# A launch's own folder is made under the engine's: envs/<launch id>
+os.makedirs('envs', exist_ok=True)
+os.rmdir(tempfile.mkdtemp(dir='envs'))
 from depends import depends
 depends('$first')
 print('another uid writes what a run writes and installs $first')

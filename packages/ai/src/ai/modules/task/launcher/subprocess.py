@@ -243,9 +243,13 @@ class SubprocessLaunch(Launch):
         self._taskpath = None
         self._port = None
         if self._env_dir and self.process.returncode is not None:
-            env_dir, self._env_dir = self._env_dir, None
             # Off the event loop: a run may have installed a whole set of packages there
-            await asyncio.to_thread(shutil.rmtree, env_dir, True)
+            await asyncio.to_thread(shutil.rmtree, self._env_dir, True)
+            if os.path.exists(self._env_dir):
+                # Kept, so a later cleanup tries again; the next server start removes what is left
+                debug(f'The launch folder {self._env_dir} could not be removed completely')
+            else:
+                self._env_dir = None
 
 
 def envs_root() -> str:

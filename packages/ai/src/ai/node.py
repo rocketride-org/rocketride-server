@@ -347,7 +347,7 @@ def _is_listening(server: Optional[Any]) -> bool:
     return bool(getattr(getattr(server, 'server', None), 'started', False))
 
 
-#: The run's own folder once its nodes' packages are installed there (``_prepare_environment``), else None
+#: The run's own folder once its nodes' packages are resolved there (``_prepare_environment``), else None
 _env_dir: Optional[str] = None
 
 #: True when the run's nodes are unpacked into its own folder too (it was started ``--nodes=<env>/nodes``);
@@ -432,7 +432,7 @@ def _write_requirement_files(nodes_dir: str, module: str, files: Dict[str, Any])
 
 
 def _prepare_environment() -> None:
-    """Install the packages of this run's nodes into the run's own folder, before anything else is imported.
+    """Resolve the packages of this run's nodes in the run's own folder, before anything else is imported.
 
     The server gives every launch a folder of its own (``RR_ENV_DIR``) and
     writes the requirement files of the pipeline's nodes into the task file
@@ -444,10 +444,12 @@ def _prepare_environment() -> None:
        later unpacked. A node the node sources define (a server started
        ``--nodes=<sources>``) is read from its source folder instead;
     2. ``<env>/site-libs`` goes first on the import path;
-    3. the installer resolves those nodes and installs what they add into
-       ``site-libs`` (``depends.install_nodes``). A node that needs another
-       version of a package the engine holds gets it there, for this run
-       alone: nothing is loaded yet, so the run imports that version.
+    3. the installer resolves those nodes (``depends.install_nodes``). When
+       a node needs another version of a package the engine holds, that
+       version is installed into ``site-libs`` now, for this run alone:
+       nothing is loaded yet, so the run imports that version. A node's own
+       packages are installed there when the node asks for them, as before
+       (``depends(<its file>)``), at the versions resolved here.
 
     A run that was given no folder (an engine started by hand) skips all of
     it and installs as a node asks, into the engine's own packages.
@@ -1022,7 +1024,7 @@ def run():
     # nodes the pipeline names that are not on disk at the version the rail serves
     modules = _open_channel_and_install(shared_web_server, _shared_web_server_future)
 
-    # The run's nodes are on disk. A run with a folder of its own installed their packages before it
+    # The run's nodes are on disk. A run with a folder of its own resolved their packages before it
     # imported anything (_prepare_environment); any other compiles the constraints they install against here
     if not _env_dir:
         _compile_requirements(modules)

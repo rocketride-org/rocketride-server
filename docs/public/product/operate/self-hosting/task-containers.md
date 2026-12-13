@@ -151,7 +151,8 @@ uses that node alone installs. torch is in it too, at the build the engine
 pins.
 
 A task works out the versions of the packages its own nodes need as it starts,
-before it loads anything, and installs what they add into a folder of its own.
+before it loads anything. What a node adds is installed into a folder of the
+task's own when the node asks for it.
 The image ships the versions of the engine's own packages worked out, and a
 node is installed under them. A node that needs another version of one of
 those packages gets that version in the task's own folder, for that task

@@ -1995,11 +1995,13 @@ class TestRunEnvironment:
     def run(self, exe_dir, monkeypatch):
         """An engine with ai's requirements, a run folder, a compile recorder and an install recorder.
 
-        Each compile is recorded with its ``kind`` ('base': the base set's own; 'joint': any other compile
-        given no constraints to keep; 'nodes': one compiled under constraints), the requirements it read,
-        the constraints it was given and their text while it ran. A kind named in ``fail`` does not resolve
-        ('nodes-under-base' fails only the nodes' compile under the base constraints). Each uv install is
-        recorded with its arguments and the lines of the file it was handed.
+        Each compile is recorded with its ``kind`` ('base': the base set's own; 'file': one requirements
+        file's closure; 'moved': the moved base packages' closure; 'joint': any other compile given no
+        constraints to keep; 'nodes': any other compiled under constraints), the requirements it read, the
+        constraints it was given and their text while it ran, whether the engine's install.lock was held
+        and what UV_OFFLINE was. A kind named in ``fail`` does not resolve ('nodes-under-base' fails only
+        the nodes' compile under the base constraints). Each uv install is recorded with its arguments,
+        the lines of the file it was handed and whether the lock was held.
         """
         state = SimpleNamespace(
             env=exe_dir / 'run',
@@ -2007,19 +2009,20 @@ class TestRunEnvironment:
             site=exe_dir / 'engine-site',
             calls=[],
             installs=[],
+            held=[],
             fail=set(),
             base_pins=self.BASE_PINS,
             nodes_pins=self.NODES_PINS,
             joint_pins=self.JOINT_PINS,
             joint_nodes_pins=self.JOINT_NODES_PINS,
+            file_pins=self.NODES_PINS,
+            moved_pins='pyjwt==2.0.0\n',
         )
         base_constraints = str(state.cache / 'base-constraints.txt')
+        closures = {'base-combined.txt': 'base', 'file-combined.txt': 'file', 'moved-combined.txt': 'moved'}
 
         def fake_compile(constraints_path, combined_path, overrides_path, base_path=None):
-            if os.path.basename(combined_path) == 'base-combined.txt':
-                kind = 'base'
-            else:
-                kind = 'nodes' if base_path else 'joint'
+            kind = closures.get(os.path.basename(combined_path)) or ('nodes' if base_path else 'joint')
             with open(combined_path, encoding='utf-8') as f:
                 requirements = f.read()
             base_text = None
@@ -2027,16 +2030,22 @@ class TestRunEnvironment:
                 with open(base_path, encoding='utf-8') as f:
                     base_text = f.read()
             state.calls.append(
-                SimpleNamespace(kind=kind, requirements=requirements, base_path=base_path, base_text=base_text)
+                SimpleNamespace(
+                    kind=kind,
+                    requirements=requirements,
+                    base_path=base_path,
+                    base_text=base_text,
+                    locked=bool(state.held),
+                    offline=os.environ.get('UV_OFFLINE'),
+                )
             )
-            if kind in state.fail or (base_path == base_constraints and 'nodes-under-base' in state.fail):
+            under_base = kind == 'nodes' and base_path == base_constraints
+            if kind in state.fail or (under_base and 'nodes-under-base' in state.fail):
                 raise RuntimeError('Failed to compile constraints: no solution found')
-            if kind == 'base':
-                pins = state.base_pins
-            elif kind == 'joint':
-                pins = state.joint_pins
+            if kind == 'nodes':
+                pins = state.nodes_pins if under_base else state.joint_nodes_pins
             else:
-                pins = state.nodes_pins if base_path == base_constraints else state.joint_nodes_pins
+                pins = getattr(state, f'{kind}_pins')
             with open(constraints_path, 'w', encoding='utf-8') as f:
                 f.write(pins)
 
@@ -2046,11 +2055,27 @@ class TestRunEnvironment:
 
             def __init__(self, args, **kwargs):
                 with open(args[args.index('-r') + 1], encoding='utf-8') as f:
-                    state.installs.append(SimpleNamespace(args=args, lines=f.read().splitlines()))
+                    state.installs.append(
+                        SimpleNamespace(args=args, lines=f.read().splitlines(), locked=bool(state.held))
+                    )
 
             def wait(self):
                 return 0
 
+        class TrackedLock(depends.FileLock):
+            """The engine's install.lock, its holding recorded in ``held``."""
+
+            def __enter__(self):
+                entered = super().__enter__()
+                state.held.append(self.lock_path)
+                return entered
+
+            def __exit__(self, *args):
+                state.held.remove(self.lock_path)
+                return super().__exit__(*args)
+
+        monkeypatch.setattr(depends, 'FileLock', TrackedLock)
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
         monkeypatch.setattr(depends, '_compile_constraints', fake_compile)
         monkeypatch.setattr(depends.subprocess, 'Popen', FakeInstall)
         monkeypatch.setattr(depends, '_get_site_packages', lambda: str(state.site))
@@ -2141,20 +2166,20 @@ class TestRunEnvironment:
         assert 'alpha' in run.calls[1].requirements and 'pyjwt' not in run.calls[1].requirements
         constraints = (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8')
         assert constraints == self.BASE_PINS + self.NODES_PINS
-        assert [install.lines for install in run.installs] == [['alpha==1.0']]
+        assert run.installs == [], "the nodes' own packages are installed when a node asks, not here"
+        assert depends._processed == set(), 'no node file is marked done'
 
     def test_a_second_run_compiles_its_nodes_and_never_the_base_and_an_unchanged_one_compiles_nothing(self, run):
         """The base key is shared and current, so another run compiles its nodes only; the run's own key stops a repeat."""
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
         depends.install_nodes()
-        self._installed(run.env / 'site-libs', 'alpha', '1.0')
 
         depends.install_nodes()
         depends.ensure_constraints()
 
         assert self._kinds(run) == ['base', 'nodes']
-        assert len(run.installs) == 1, 'what the run folder holds already is not installed again'
+        assert run.installs == []
 
         depends.use_environment(str(run.env.parent / 'run2'))
         depends.install_nodes()
@@ -2188,7 +2213,9 @@ class TestRunEnvironment:
         assert (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8') == self.JOINT_PINS
         assert closure.base_text == self.JOINT_PINS
         assert 'alpha' in closure.requirements and 'pyjwt' not in closure.requirements
-        assert [install.lines for install in run.installs] == [['alpha==2.0']]
+        # The engine holds no pyjwt, so no base package it has loaded was moved: nothing is installed
+        assert run.installs == []
+        assert not (run.env / 'cache' / 'moved.txt').exists()
         # The base the other processes install against is untouched
         assert (run.cache / 'base-constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS
         assert sorted(name for name in os.listdir(run.env / 'cache') if name.endswith(('.tmp', '.joint'))) == []
@@ -2228,16 +2255,17 @@ class TestRunEnvironment:
         assert self._kinds(run) == ['base', 'nodes', 'joint']
         assert run.installs == []
 
-    def test_only_what_the_engine_lacks_is_installed_into_the_runs_own_folder(self, run, exe_dir):
-        """A pin the engine holds at that version is dropped, as is an excluded name; another version and a new
-        package are installed, with --no-deps, into <env>/site-libs.
+    def test_only_what_the_engine_lacks_is_installed_into_the_runs_own_folder(self, run, exe_dir, monkeypatch):
+        """A node's file, when the node asks: its closure is compiled under the run's constraints; a pin the
+        engine holds at that version is dropped, as is an excluded name; another version and a new package
+        are installed, with --no-deps, into <env>/site-libs, never through the shared install.
         """
         depends.use_environment(str(run.env))
-        self._node(run, 'llm_x')
+        node_requirements = self._node(run, 'llm_x')
         _write(exe_dir / '_depends_hooks.py', 'def excludes(packages): return ["Hooked_Pkg"]\n')
         self._installed(run.site, 'Same_Pkg', '1.0')
         self._installed(run.site, 'other', '1.0')
-        run.nodes_pins = (
+        run.file_pins = (
             '--index-url https://pypi.org/simple\n'
             'same-pkg==1.0\n'
             '    # via alpha\n'
@@ -2246,10 +2274,21 @@ class TestRunEnvironment:
             'opencv-python==4.10.0\n'
             'hooked-pkg==1.0\n'
         )
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('not the shared install'))
 
-        depends.install_nodes()
+        depends.depends(str(node_requirements))
 
+        env_cache = run.env / 'cache'
+        assert self._kinds(run) == ['base', 'nodes', 'file']
+        closure = run.calls[2]
+        assert closure.base_path == str(env_cache / 'constraints.txt')
+        assert closure.requirements == f'# Source: {node_requirements}\nalpha\n\n'
+        assert (env_cache / 'file-constraints.txt').read_text(encoding='utf-8') == run.file_pins
+        # Under the engine's lock only the base set; the run's resolve and install with it released
+        assert [call.locked for call in run.calls] == [True, False, False]
         (install,) = run.installs
+        assert install.locked is False
+        assert str(node_requirements) in depends._processed
         assert install.lines == ['--index-url https://pypi.org/simple', 'other==2.0', 'fresh==3.0']
         args = install.args
         assert args[:3] == ['uv', 'pip', 'install']
@@ -2258,39 +2297,73 @@ class TestRunEnvironment:
         assert args[args.index('--link-mode') + 1] == 'copy'
         assert args[args.index('--index-strategy') + 1] == 'unsafe-best-match'
 
-    def test_nodes_whose_packages_the_engine_holds_run_no_install(self, run):
-        """Every pin is installed in the engine's site-packages at its version: uv is not run."""
+    def test_a_file_whose_packages_the_engine_holds_runs_no_install(self, run):
+        """Every pin of the file's closure is in the engine's site-packages at its version: uv is not run."""
         depends.use_environment(str(run.env))
-        self._node(run, 'llm_x')
+        node_requirements = self._node(run, 'llm_x')
         self._installed(run.site, 'alpha', '1.0')
 
-        depends.install_nodes()
+        depends.depends(str(node_requirements))
 
-        assert self._kinds(run) == ['base', 'nodes']
+        assert self._kinds(run) == ['base', 'nodes', 'file']
         assert run.installs == []
 
-    def test_a_base_package_the_joint_resolve_moved_is_installed_though_no_node_depends_on_it(self, run):
-        """The engine holds pyjwt at the base's version and the joint result pins another: the run's folder
-        gets the joint pin, its whole line with the marker, beside the nodes' own closure.
+    def test_a_file_with_no_requirement_line_compiles_no_closure_and_installs_nothing(self, run):
+        """Comments only: the file is done without a closure compile or an install."""
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x', '# nothing here\n\n')
+
+        depends.depends(str(node_requirements))
+
+        assert 'file' not in self._kinds(run)
+        assert run.installs == []
+        assert str(node_requirements) in depends._processed
+
+    def test_a_file_installed_once_is_not_resolved_or_installed_again(self, run, monkeypatch):
+        """The file is marked done by its own install: a second depends() neither compiles nor installs."""
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        depends.depends(str(node_requirements))
+        compiled, installed = len(run.calls), len(run.installs)
+        assert installed == 1
+        monkeypatch.setattr(depends, 'bootstrap', lambda: pytest.fail('a done file must not reach the install'))
+
+        depends.depends(str(node_requirements))
+
+        assert (len(run.calls), len(run.installs)) == (compiled, installed)
+
+    def test_a_base_package_the_joint_resolve_moved_is_installed_with_what_it_newly_depends_on(self, run):
+        """The engine holds pyjwt at the base's version and the joint result pins another: install_nodes
+        writes its pin, the whole line with the marker, to moved.txt, compiles that under the run's
+        constraints and installs the closure, a dependency only the run's constraints name included,
+        into the run's folder. The nodes' own closure (alpha) is not installed.
         """
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
         self._installed(run.site, 'PyJWT', '2.13.0')
         run.fail.add('nodes-under-base')
-        run.joint_pins = "--index-url https://pypi.org/simple\npyjwt==2.0.0 ; python_version >= '3.8'\nalpha==2.0\n"
+        run.joint_pins = "pyjwt==2.0.0 ; python_version >= '3.8'\nnewdep==1.0\nalpha==2.0\n"
+        run.moved_pins = '--index-url https://pypi.org/simple\npyjwt==2.0.0\nnewdep==1.0\n    # via pyjwt\n'
 
         depends.install_nodes()
 
+        env_cache = run.env / 'cache'
+        assert (env_cache / 'moved.txt').read_text(encoding='utf-8') == "pyjwt==2.0.0 ; python_version >= '3.8'\n"
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes', 'moved']
+        moved = run.calls[4]
+        assert moved.base_path == str(env_cache / 'constraints.txt') and moved.base_text == run.joint_pins
+        assert "pyjwt==2.0.0 ; python_version >= '3.8'" in moved.requirements
+        assert 'newdep' not in moved.requirements and 'alpha' not in moved.requirements
+        assert (env_cache / 'moved-constraints.txt').read_text(encoding='utf-8') == run.moved_pins
         (install,) = run.installs
-        assert install.lines == [
-            '--index-url https://pypi.org/simple',
-            'alpha==2.0',
-            "pyjwt==2.0.0 ; python_version >= '3.8'",
-        ]
+        assert install.lines == ['--index-url https://pypi.org/simple', 'pyjwt==2.0.0', 'newdep==1.0']
+        assert '--no-deps' in install.args
+        assert install.args[install.args.index('--target') + 1] == str(run.env / 'site-libs')
+        assert depends._processed == set()
 
-    def test_nodes_resolved_under_the_base_install_nothing_beyond_their_own_closure(self, run):
-        """No joint resolve: the constraints' base part is the base's own, so no base pin is added, even one
-        the engine holds at another version than the base pins.
+    def test_nodes_resolved_under_the_base_install_nothing(self, run):
+        """No joint resolve: the constraints' base part is the base's own, so no base pin counts as moved,
+        even one the engine holds at another version than the base pins.
         """
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
@@ -2299,13 +2372,17 @@ class TestRunEnvironment:
         depends.install_nodes()
 
         assert self._kinds(run) == ['base', 'nodes']
-        assert [install.lines for install in run.installs] == [['alpha==1.0']]
+        assert run.installs == []
+        assert not (run.env / 'cache' / 'moved.txt').exists()
 
     def test_a_moved_base_package_the_engine_does_not_hold_is_not_installed(self, run):
-        """Of two base packages the joint resolve moved, only the one in the engine's site-packages is installed."""
+        """Of two base packages the joint resolve moved, only the one in the engine's site-packages is a moved
+        pin; a name only the run's constraints hold (alpha) is none either.
+        """
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
         self._installed(run.site, 'pyjwt', '2.13.0')
+        self._installed(run.site, 'alpha', '0.1')
         run.fail.add('nodes-under-base')
         # The base pins both and the joint result moves both; requests is installed nowhere yet
         run.base_pins = 'pyjwt==2.13.0\nrequests==2.32.4\n'
@@ -2313,26 +2390,56 @@ class TestRunEnvironment:
 
         depends.install_nodes()
 
+        assert depends._moved_base_pins() == ['pyjwt==2.0.0']
+        assert (run.env / 'cache' / 'moved.txt').read_text(encoding='utf-8') == 'pyjwt==2.0.0\n'
         (install,) = run.installs
-        assert install.lines == ['alpha==2.0', 'pyjwt==2.0.0']
+        assert install.lines == ['pyjwt==2.0.0']
 
-    def test_a_moved_base_package_the_nodes_closure_holds_is_listed_once(self, run):
-        """The node depends on the moved package: its pin comes with the closure and is not added again."""
+    def test_the_moved_closure_is_installed_less_what_is_held_at_that_version_and_less_the_excludes(self, run):
+        """Of the moved packages' closure, a pin the engine or the run's folder holds at that version is left
+        out, as is an excluded name.
+        """
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
         self._installed(run.site, 'pyjwt', '2.13.0')
+        self._installed(run.site, 'same', '1.0')
+        self._installed(run.env / 'site-libs', 'there', '3.0')
         run.fail.add('nodes-under-base')
-        run.joint_nodes_pins = 'alpha==2.0\npyjwt==2.0.0\n'
+        run.moved_pins = 'pyjwt==2.0.0\nsame==1.0\nthere==3.0\nopencv-python==4.10.0\n'
 
         depends.install_nodes()
 
         (install,) = run.installs
-        assert install.lines == ['alpha==2.0', 'pyjwt==2.0.0']
+        assert install.lines == ['pyjwt==2.0.0']
+
+    def test_a_nodes_file_installs_the_moved_base_packages_first_then_its_own_closure(self, run):
+        """After a joint resolve, a node's depends() resolves under the run's constraints: the moved base
+        packages, then the file's closure, both into the run's folder and with the engine's lock released.
+        """
+        depends.use_environment(str(run.env))
+        node_requirements = self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        run.fail.add('nodes-under-base')
+        run.file_pins = 'alpha==2.0\n'
+        depends.install_nodes()
+        self._installed(run.env / 'site-libs', 'pyjwt', '2.0.0')
+        compiled = len(run.calls)
+
+        depends.depends(str(node_requirements))
+
+        after = run.calls[compiled:]
+        assert [call.kind for call in after] == ['moved', 'file'], 'the constraints are current: neither is compiled'
+        assert [call.locked for call in after] == [False, False]
+        assert after[1].base_text == self.JOINT_PINS
+        assert [install.lines for install in run.installs] == [['pyjwt==2.0.0'], ['alpha==2.0']]
+        assert run.installs[1].args[run.installs[1].args.index('--target') + 1] == str(run.env / 'site-libs')
 
     def test_a_failed_install_is_raised_and_run_again_with_the_network_when_the_run_was_offline(self, run, monkeypatch):
         """A uv failure raises 'Failed to install'; from the wheel cache first, it is run once more with the network."""
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        run.fail.add('nodes-under-base')
         modes = []
 
         class OfflineFails:
@@ -2363,18 +2470,49 @@ class TestRunEnvironment:
 
         assert modes == ['offline', 'online', 'failed']
 
-    def test_after_install_nodes_a_nodes_own_depends_does_nothing(self, run, monkeypatch):
-        """The node's requirements file is marked done: its depends() neither compiles nor installs."""
+    def test_the_joint_resolve_starts_from_the_wheel_cache_again_when_the_run_was_offline(self, run, monkeypatch):
+        """The compile under the base failed and its retry with the network cleared UV_OFFLINE: it is set
+        again before the base files and the nodes' are resolved together.
+        """
         depends.use_environment(str(run.env))
-        node_requirements = self._node(run, 'llm_x')
+        self._node(run, 'llm_x')
+        run.fail.add('nodes-under-base')
+        monkeypatch.setenv('UV_OFFLINE', '1')
+        recorder = depends._compile_constraints
+
+        def going_online_on_failure(constraints_path, combined_path, overrides_path, base_path=None):
+            try:
+                return recorder(constraints_path, combined_path, overrides_path, base_path)
+            except RuntimeError:
+                # What the real compile leaves behind: its second try, with the network, cleared the variable
+                os.environ.pop('UV_OFFLINE', None)
+                raise
+
+        monkeypatch.setattr(depends, '_compile_constraints', going_online_on_failure)
+
         depends.install_nodes()
-        compiled, installed = len(run.calls), len(run.installs)
-        monkeypatch.setattr(depends, 'bootstrap', lambda: pytest.fail('a done file must not reach the install'))
-        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
 
-        depends.depends(str(node_requirements))
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes']
+        assert [call.offline for call in run.calls] == ['1', '1', '1', '1']
 
-        assert (len(run.calls), len(run.installs)) == (compiled, installed)
+    def test_an_exclude_hook_that_refuses_is_not_tried_again_with_the_network(self, run, exe_dir, monkeypatch):
+        """A refusal is ExcludeHookRefused, a RuntimeError: one resolve, no second try, and the run stays offline."""
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'torch\n')
+        _write(
+            exe_dir / '_depends_hooks.py',
+            'def excludes(packages):\n    raise ValueError("never installed on a hosted engine")\n',
+        )
+        resolves = []
+        monkeypatch.setattr(depends, '_install_dry_run', lambda *a: resolves.append(a) or ['torch'])
+        monkeypatch.setenv('UV_OFFLINE', '1')
+
+        with pytest.raises(depends.ExcludeHookRefused, match='never installed on a hosted engine') as refused:
+            depends._install_requirements(str(tool), str(run.cache / 'constraints.txt'))
+
+        assert isinstance(refused.value, RuntimeError)
+        assert len(resolves) == 1
+        assert os.environ.get('UV_OFFLINE') == '1'
+        assert run.installs == []
 
     def test_a_file_of_no_node_of_the_run_installs_against_the_base_constraints_not_the_runs(self, run, monkeypatch):
         """The run's constraints came from the joint resolve: an ai file, installed into the shared
@@ -2410,16 +2548,18 @@ class TestRunEnvironment:
         """
         depends.use_environment(str(run.env))
         tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        run.file_pins = 'beta==1.0\n'
         monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('not the shared install'))
-        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
 
         depends.depends(str(tool))
 
-        assert self._kinds(run) == ['base', 'nodes']
+        assert self._kinds(run) == ['base', 'nodes', 'file']
         assert 'beta' in run.calls[1].requirements
         assert run.calls[1].base_path == str(run.cache / 'base-constraints.txt')
+        assert run.calls[2].base_path == str(run.env / 'cache' / 'constraints.txt')
+        assert [call.locked for call in run.calls] == [True, False, False]
         (install,) = run.installs
-        assert install.lines == ['alpha==1.0']
+        assert install.lines == ['beta==1.0'] and install.locked is False
         assert install.args[install.args.index('--target') + 1] == str(run.env / 'site-libs')
         assert (run.env / 'cache' / 'constraints.txt').read_text(encoding='utf-8') == self.BASE_PINS + self.NODES_PINS
 
@@ -2434,10 +2574,18 @@ class TestRunEnvironment:
 
         tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
         run.fail.add('nodes-under-base')
+        run.file_pins = 'beta==2.0\n'
+        adopt = depends._adopt_private_environment
+        adopted_under_lock = []
+
+        def tracked_adopt():
+            adopted_under_lock.append(bool(run.held))
+            adopt()
+
+        monkeypatch.setattr(depends, '_adopt_private_environment', tracked_adopt)
         monkeypatch.setattr(tempfile, 'tempdir', str(exe_dir))
         monkeypatch.setattr(sys, 'path', list(sys.path))
         monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('not the shared install'))
-        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
 
         try:
             depends.depends(str(tool))
@@ -2447,13 +2595,17 @@ class TestRunEnvironment:
             target = os.path.join(adopted, 'site-libs')
             assert depends.target_dir() == target
             assert sys.path[0] == target and os.path.isdir(target)
-            # Under the base (refused), then in the folder: under the base again, with the base files, the closure
-            assert self._kinds(run) == ['base', 'nodes', 'nodes', 'joint', 'nodes']
+            # Under the base (refused, the folder adopted under the lock), then in the folder with the lock
+            # released: under the base again, with the base files, the nodes' closure, the file's closure
+            assert self._kinds(run) == ['base', 'nodes', 'nodes', 'joint', 'nodes', 'file']
+            assert adopted_under_lock == [True]
+            assert [call.locked for call in run.calls] == [True, True, False, False, False, False]
             assert 'beta' in run.calls[3].requirements and 'pyjwt' in run.calls[3].requirements
             with open(os.path.join(adopted, 'cache', 'constraints.txt'), encoding='utf-8') as f:
                 assert f.read() == self.JOINT_PINS
             (install,) = run.installs
-            assert install.lines == ['alpha==2.0']
+            assert install.lines == ['beta==2.0'] and install.locked is False
+            assert str(tool) in depends._processed
             assert install.args[install.args.index('--target') + 1] == target
             assert not (run.cache / 'constraints.txt').exists(), 'the shared constraints are not written'
         finally:
@@ -2494,40 +2646,22 @@ class TestRunEnvironment:
         assert run.installs == []
 
     def test_install_nodes_holds_the_engines_lock_for_the_base_only(self, run, monkeypatch):
-        """The base constraints are compiled under install.lock; the nodes are resolved and installed with it released."""
+        """The base constraints are compiled under install.lock, the heartbeat already running; the nodes are
+        resolved and the moved base packages installed with the lock released.
+        """
         depends.use_environment(str(run.env))
         self._node(run, 'llm_x')
-        held = []
-        seen = []
-
-        class TrackedLock(depends.FileLock):
-            def __enter__(self):
-                entered = super().__enter__()
-                held.append(self.lock_path)
-                return entered
-
-            def __exit__(self, *args):
-                held.remove(self.lock_path)
-                return super().__exit__(*args)
-
-        compile_fake = depends._compile_constraints
-        install_pins = depends._install_node_pins
-
-        def tracked_compile(constraints_path, combined_path, overrides_path, base_path=None):
-            seen.append(('compile', bool(held)))
-            return compile_fake(constraints_path, combined_path, overrides_path, base_path)
-
-        def tracked_install(scope_path, target):
-            seen.append(('install', bool(held)))
-            return install_pins(scope_path, target)
-
-        monkeypatch.setattr(depends, 'FileLock', TrackedLock)
-        monkeypatch.setattr(depends, '_compile_constraints', tracked_compile)
-        monkeypatch.setattr(depends, '_install_node_pins', tracked_install)
+        self._installed(run.site, 'pyjwt', '2.13.0')
+        run.fail.add('nodes-under-base')
+        events = []
+        monkeypatch.setattr(depends, '_heartbeat_thread', None)
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: events.append(('heartbeat', bool(run.held))))
+        monkeypatch.setattr(depends, 'bootstrap', lambda: events.append(('bootstrap', bool(run.held))))
 
         depends.install_nodes()
 
-        assert self._kinds(run) == ['base', 'nodes']
-        assert seen == [('compile', True), ('compile', False), ('install', False)]
-        assert held == []
-        assert len(run.installs) == 1
+        assert events[:2] == [('heartbeat', False), ('bootstrap', True)]
+        assert self._kinds(run) == ['base', 'nodes', 'joint', 'nodes', 'moved']
+        assert [call.locked for call in run.calls] == [True, False, False, False, False]
+        assert [install.locked for install in run.installs] == [False]
+        assert run.held == []

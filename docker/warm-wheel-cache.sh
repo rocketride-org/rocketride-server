@@ -179,10 +179,11 @@ for dir in "$seed_nodes"/*/; do
     chmod -R u+w "nodes/$name"
     # Resolved as a run that uses this node resolves it: in a run folder of its own, the node named to
     # the installer, under the versions the engine's own set resolved to or, when the node needs another
-    # version of one of those, together with the engine's own files. The files then install against the
-    # constraints of that run folder
+    # version of one of those, together with the engine's own files (the engine's packages that resolve
+    # moved are installed into the run folder, which warms them too). The files then install against
+    # the constraints of that run folder
     run_env=$(mktemp -d)
-    if ./engine -c "from depends import ensure_constraints, use_environment, use_node_folders; use_environment('$run_env'); use_node_folders(['nodes/$name']); ensure_constraints()"; then
+    if ./engine -c "from depends import install_nodes, use_environment, use_node_folders; use_environment('$run_env'); use_node_folders(['nodes/$name']); install_nodes()"; then
         constraints=$run_env/cache/constraints.txt
         overrides=$run_env/cache/overrides-combined.txt
         for file in $files; do

@@ -367,7 +367,7 @@ def _scan_source_definitions(sources: str) -> Dict[str, List[Tuple[str, str]]]:
         if not os.path.isdir(root) or os.path.isfile(os.path.join(root, 'CMakeLists.txt')):
             continue
         for name in sorted(os.listdir(root)):
-            if not re.fullmatch(r'services.*\.json', name):
+            if not re.fullmatch(r'services\..*\.json|services\.json', name):
                 continue
             try:
                 with open(os.path.join(root, name), encoding='utf-8') as file:

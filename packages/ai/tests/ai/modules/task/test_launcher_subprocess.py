@@ -200,8 +200,17 @@ async def test_a_launchs_folder_is_removed_once_its_process_has_ended_and_never_
     await launch.cleanup()
     assert (env_dir / 'nodes' / 'acme__echo' / 'IGlobal.py').is_file()
 
-    # It has ended
+    # It has ended, and the folder cannot be removed yet (a file in it is still held): the launch keeps
+    # its path and says so, and the next cleanup tries again
     launch.process.returncode = 0
+    said = []
+    monkeypatch.setattr(spawn, 'debug', said.append)
+    real_rmtree = spawn.shutil.rmtree
+    monkeypatch.setattr(spawn.shutil, 'rmtree', lambda *args, **kwargs: None)
+    await launch.cleanup()
+    assert env_dir.exists() and said == [f'The launch folder {env_dir} could not be removed completely']
+
+    monkeypatch.setattr(spawn.shutil, 'rmtree', real_rmtree)
     await launch.cleanup()
     assert not env_dir.exists()
     # Only that launch's folder: another launch's stays

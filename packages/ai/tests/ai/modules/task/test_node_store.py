@@ -486,6 +486,23 @@ async def test_a_node_only_the_sources_define_is_carried_and_one_the_pipeline_do
 
 
 @pytest.mark.asyncio
+async def test_only_the_files_the_engine_reads_as_definitions_name_a_source_node(store, monkeypatch, tmp_path):
+    """The engine's scan reads ``services.json`` and ``services.<name>.json``: a file kept beside them defines no node."""
+    _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            # Sorts first, and names the same protocol in a file the engine does not read
+            'aa_kept': {'services_old.json': b'{"protocol": "probe://"}', 'requirements.txt': b'old\n'},
+            'zz_probe': {'services.probe.json': b'{"protocol": "probe://"}', 'requirements.txt': b'new\n'},
+        },
+    )
+    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'probe'}]}
+
+    assert await node_store.run_requirements(pipeline, []) == {'zz_probe': {'requirements.txt': 'new\n'}}
+
+
+@pytest.mark.asyncio
 async def test_a_compiled_node_of_the_sources_keeps_its_rail_versions_files(store, monkeypatch, tmp_path):
     """What runs of a compiled node is the library its package carries: its files are the rail version's."""
     rail = {**_seeded('hash', sha='sha-hash'), 'module': 'hash'}
