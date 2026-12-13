@@ -227,6 +227,32 @@ def _needs(pipeline: Any) -> List[Dict[str, Any]]:
     return pipeline_requirements(flat) if flat is not None else []
 
 
+def _platform_part(flat: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    The components of a stored pipeline that name a platform node.
+
+    A recompute runs for no person, and no one's uploaded node
+    (``<developerId>.<name>``) is served to no caller: only the platform's
+    nodes are resolved for it.
+
+    Args:
+        flat: The stored pipeline, flat (:func:`_flat`).
+
+    Returns:
+        ``{'components': [...]}``, the form ``node_store.resolve`` takes.
+    """
+    from ai.account.node_deploy import pipeline_node_name
+
+    components = flat.get('components')
+    return {
+        'components': [
+            component
+            for component in (components if isinstance(components, list) else [])
+            if isinstance(component, dict) and '.' not in str(pipeline_node_name(component.get('provider')))
+        ]
+    }
+
+
 async def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
     """
     :func:`_needs` of one served version, or None when that version cannot be read (logged by type only).
@@ -243,7 +269,9 @@ async def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]
     try:
         pipeline = read() if callable(read) else read
         flat = _flat(pipeline)
-        nodes = await node_store.resolve(None, flat, strict=False) if flat is not None else {}
+        # Strict: a platform node whose definition cannot be read or expanded raises, so the version is
+        # unknown. Left out instead, its needs would read as none and the rows it holds would be cleared
+        nodes = await node_store.resolve(None, _platform_part(flat)) if flat is not None else {}
         with node_store.using(nodes):
             return _needs(pipeline)
     except Exception as exc:

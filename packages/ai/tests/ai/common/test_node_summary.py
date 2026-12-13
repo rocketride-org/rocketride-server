@@ -9,7 +9,7 @@ import pytest
 import rocketlib
 
 from ai.common import node_summary
-from ai.common.node_summary import SUMMARY_FIELDS, declaration_of, secret_fields, summary_of
+from ai.common.node_summary import declaration_of, secret_fields, summary_of
 
 # ==== secret_fields: every secret setting, however nested ===============================
 
@@ -128,13 +128,44 @@ ENTRY = {
 def test_a_summary_holds_the_display_fields_and_the_icon_and_no_schema():
     summary = summary_of(ENTRY, '<svg id="q"/>')
 
-    assert {key: summary[key] for key in SUMMARY_FIELDS if key in summary} == {
-        key: ENTRY[key] for key in SUMMARY_FIELDS if key in ENTRY
+    # Written out, not derived from SUMMARY_FIELDS: a field dropped from the list fails here. The secret
+    # setting is listed because the entry has no credentials block
+    assert summary == {
+        'title': 'Qdrant',
+        'protocol': 'store_qdrant://',
+        'capabilities': 4,
+        'classType': ['store'],
+        'description': 'A vector store',
+        'documentation': 'https://qdrant.tech/documentation/',
+        'iconSvg': '<svg id="q"/>',
+        'secrets': [{'path': 'apikey', 'title': 'API key', 'required': True}],
     }
-    assert summary['iconSvg'] == '<svg id="q"/>'
     # The schema and the server's icon path never ride a summary
     for absent in ('properties', 'params', 'icon'):
         assert absent not in summary
+
+
+def test_every_display_field_an_entry_has_rides_its_summary():
+    # The fields the canvas, the SDKs and the MCP tools read from the list, each by name
+    fields = {
+        'title': 'T',
+        'protocol': 't://',
+        'prefix': 't',
+        'plans': ['pro'],
+        'capabilities': 0,
+        'classType': ['text'],
+        'actions': 1,
+        'description': 'd',
+        'lanes': {'text': ['text']},
+        'input': [{'lane': 'text'}],
+        'invoke': {'tool': {}},
+        'tile': ['x'],
+        'documentation': 'https://example.com',
+        'sourceKind': 'request',
+        'probe': {'door': 'graph', 'scope': 'scope'},
+    }
+
+    assert summary_of({**fields, 'params': [], 'sections': []}, None) == fields
 
 
 def test_a_node_without_a_credentials_block_lists_its_secret_settings():

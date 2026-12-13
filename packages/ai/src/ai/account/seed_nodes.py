@@ -307,10 +307,12 @@ async def seed_node(
     """
     Mint one nodes.json entry as a fresh, pre-approved rail version.
 
-    Registers the version (born 'ready'), then stores its package and served
-    files. A store write that fails stamps the version's build FAILED before
-    the error goes on, so the version is never bound and the next seed mints
-    a new one.
+    Registers the version (born 'ready', its build 'seeding'), stores its
+    package and served files, then stamps its build 'ok'. A store write that
+    fails stamps the build FAILED before the error goes on. Either way a
+    version whose files are not all stored never reads as current
+    (``_seed_is_current``), also when the process stops between the two
+    writes: it is never bound and the next seed mints a new one.
 
     Args:
         account: The active Account (either edition).
@@ -325,7 +327,6 @@ async def seed_node(
     """
     node_id = str(entry['id'])
     module_id = str(entry['moduleId'])
-    build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
     # The summary and the declaration, from the definition as the engine expands it (a blocking call)
     node = {
         'nodeId': node_id,
@@ -340,7 +341,9 @@ async def seed_node(
         seed_artifact_of(entry, digest),
         actor,
         comment=SEED_COMMENT,
-        metadata={'manifest': dict(entry), 'build': build, 'node': node},
+        # Not 'ok' until the files are stored: a process that stops before then leaves no version that
+        # the next seed would take for a complete one and bind
+        metadata={'manifest': dict(entry), 'build': {'status': 'seeding', 'seeded': True}, 'node': node},
         state='ready',
     )
     try:
@@ -358,6 +361,10 @@ async def seed_node(
             debug(f'[seed_nodes] {node_id}: failed-build stamp failed: {stamp_exc}')
         registered.setdefault('metadata', {})['build'] = broken
         raise
+    # The files are stored: the version is complete
+    build: Dict[str, Any] = {'status': 'ok', 'seeded': True, 'endedAt': time.time(), 'bundleSha256': digest}
+    await account.deployments_set_build(org_id, node_id, int(registered.get('version', 0)), build)
+    registered.setdefault('metadata', {})['build'] = build
     return registered
 
 
@@ -395,7 +402,8 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
 
     - No seed version yet: version 1, bound to the public audience.
     - The newest seed version records this entry and this folder: nothing,
-      except restoring a missing public binding.
+      except restoring a public binding that is missing or was left on an
+      older seed version.
     - The entry or the folder changed: the next version, and the public
       binding moves to it. Older versions stay.
 
@@ -437,12 +445,23 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
     artifact = seed_artifact_of(entry, digest)
 
     if seeds and _seed_is_current(seeds[0], entry, digest):
-        if public is not None:
-            return False
-        # The version is there and its pointer is not: bind it
         version = int(seeds[0].get('version', 1))
+        if public is not None and (
+            int(public.get('version') or 0) == version or public_serves_user_deploy(rows, public)
+        ):
+            return False
+        # The version is there and the pointer is not on it: no pointer at all, or one an earlier seed
+        # left on an older seed version when its move failed. Bind it, a disabled binding staying disabled
+        state = 'disabled' if public is not None and public.get('state') == 'disabled' else 'enabled'
         await account.publish_set(
-            org_id, KIND, node_id, PUBLIC_AUDIENCE, version, manifest_snapshot(seeds[0], artifact), actor
+            org_id,
+            KIND,
+            node_id,
+            PUBLIC_AUDIENCE,
+            version,
+            manifest_snapshot(seeds[0], artifact),
+            actor,
+            state=state,
         )
         debug(f'[seed_nodes] restored the public binding of {node_id} v{version}')
         return True

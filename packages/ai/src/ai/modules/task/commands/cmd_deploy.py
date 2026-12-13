@@ -893,6 +893,10 @@ class DeployCommands(_DeployBase):
             raise ValueError('data (the .rrnode) is required as a binary frame')
         data = bytes(data)
         node = inspect_package(data, _developer_id_of(self))
+        # The session the permission above was checked on, read before the first await. A second `auth` may
+        # replace it during either read below: the version would then be stored for the replacing session,
+        # which never passed that check, and name it as the publisher. Checked again after both reads
+        standing = session_standing(getattr(self, '_account_info', None))
         # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
         # from its own definition as the engine expands it: one the engine refuses refuses the upload
         node.update(await asyncio.to_thread(summary_record, node))
@@ -904,6 +908,10 @@ class DeployCommands(_DeployBase):
         from ai.account.seed_apps import SEED_COMMENT
 
         seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
+        # No await from here to the snapshot _add_version takes: it is the session that passed the check
+        require_standing(
+            self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
+        )
         if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []):
             raise ValueError(
                 f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
@@ -932,6 +940,14 @@ class DeployCommands(_DeployBase):
         its kind, called with the snapshot's org and user id and the new entry.
         """
         full_name = project_id
+
+        # The seeders mark the versions they mint with this comment, and the mark is read as "the platform
+        # seeded this" (a seeded node keeps its name, a seeder looks for its own versions): no caller writes it
+        from ai.account.seed_apps import SEED_COMMENT
+
+        comment = str(args.get('comment') or '')
+        if comment == SEED_COMMENT:
+            raise ValueError(f'comment may not be {SEED_COMMENT!r}: the platform marks the versions it seeds with it')
 
         # ONE snapshot of the session, with no await before it or before the
         # registry write: every write below (the registry row, its
@@ -968,7 +984,7 @@ class DeployCommands(_DeployBase):
             project_id,
             artifact,
             actor,
-            comment=str(args.get('comment') or ''),
+            comment=comment,
             metadata=metadata,
         )
         # The content beside the artifact: the files the block declares and

@@ -376,6 +376,49 @@ class TestEnsureConstraints:
 
         assert events == (['compile'] if outer else ['start', 'compile', 'stop'])
 
+    def test_the_heartbeat_stops_when_a_side_file_cannot_be_removed(self, exe_dir, monkeypatch):
+        """The cleanup of the side files failing must not leave this compile's own heartbeat running."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        events = []
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: events.append('start'))
+        monkeypatch.setattr(depends, '_stop_heartbeat', lambda: events.append('stop'))
+        monkeypatch.setattr(depends, '_heartbeat_thread', None)
+        monkeypatch.setattr(depends, '_conflict', lambda req_files, override_files: None)
+
+        def compile_fails(*args):
+            raise RuntimeError('Failed to compile constraints')
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_fails)
+        real_remove = os.remove
+
+        def remove(path):
+            if str(path).endswith('.tmp'):
+                raise PermissionError(path)
+            real_remove(path)
+
+        monkeypatch.setattr(depends.os, 'remove', remove)
+
+        with pytest.raises(PermissionError):
+            depends.ensure_constraints()
+
+        assert events == ['start', 'stop']
+
+    def test_a_requirement_file_gone_since_it_was_found_is_a_failed_compile(self, exe_dir, compile_calls, monkeypatch):
+        """Another run replacing a node's folder can take a found file away: refused as a compile, not an OSError."""
+        ai_requirements = _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        gone = str(exe_dir / 'nodes' / 'llm_x' / 'requirements.txt')
+        monkeypatch.setattr(depends, '_find_requirement_files', lambda: [str(ai_requirements), gone])
+
+        with pytest.raises(Exception) as caught:
+            depends.ensure_constraints()
+
+        assert isinstance(caught.value, RuntimeError)
+        assert 'llm_x' in str(caught.value)
+        assert compile_calls == []
+        assert not (exe_dir / 'cache' / 'combined.txt.tmp').exists()
+        assert not (exe_dir / 'cache' / 'requirements.hash').exists()
+
     def test_ai_imported_from_a_source_tree_compiles_with_its_own_files_and_the_installed_one(
         self, exe_dir, tmp_path_factory, monkeypatch
     ):

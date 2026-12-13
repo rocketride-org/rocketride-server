@@ -33,8 +33,18 @@ def test_a_bare_port_reaches_a_task_container_through_the_host_gateway():
     assert rewrite_loopback(_normalize_modelserver('5590')) == 'host.docker.internal:5590'
 
 
-async def test_run_gives_the_server_the_full_address(monkeypatch):
-    """run() normalizes --modelserver: the server, and so every task, gets host:port."""
+def _boot(monkeypatch, unreadable=None):
+    """
+    Stand run() on a server that serves nothing, with the credential declarations read as ``unreadable`` says.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        unreadable: What ``node_store.unavailable`` answers after the read: None for a read that succeeded.
+
+    Returns:
+        ``(seen, refreshed)``: the configuration run() gave the server, with ``served`` set once it serves,
+        and the stand-in for the read of the declarations.
+    """
     import rocketlib
 
     from ai.account import account
@@ -57,7 +67,8 @@ async def test_run_gives_the_server_the_full_address(monkeypatch):
                 self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
 
         async def serve(self):
-            """Return at once."""
+            """Return at once, having been asked to serve."""
+            seen['served'] = True
 
     monkeypatch.setattr(sys, 'argv', ['eaas.py', '--modelserver=5590'])
     monkeypatch.setattr(eaas, 'WebServer', FakeServer)
@@ -68,10 +79,32 @@ async def test_run_gives_the_server_the_full_address(monkeypatch):
     # The credential declarations are not read from a rail here; run() reads them once the account is up
     refreshed = AsyncMock()
     monkeypatch.setattr(node_store, 'refresh_declarations', refreshed)
+    monkeypatch.setattr(node_store, 'unavailable', lambda: unreadable)
     # The engine loads no node folder in this test process
     monkeypatch.setattr(rocketlib, 'loadInstalledNodes', lambda folders=None: None, raising=False)
+    return seen, refreshed
+
+
+async def test_run_gives_the_server_the_full_address(monkeypatch):
+    """run() normalizes --modelserver: the server, and so every task, gets host:port."""
+    seen, refreshed = _boot(monkeypatch)
 
     await eaas.run()
 
     assert seen['modelserver'] == 'localhost:5590'
+    assert seen['served'] is True
     refreshed.assert_awaited_once_with()
+
+
+async def test_run_refuses_to_start_when_the_credential_declarations_cannot_be_read(monkeypatch):
+    """Nothing reads the declarations again by itself: a server started without them is not started."""
+    from ai.modules.task import node_store
+
+    seen, refreshed = _boot(monkeypatch, unreadable=node_store.DECLARATIONS_UNREADABLE)
+
+    with pytest.raises(SystemExit) as refused:
+        await eaas.run()
+
+    refreshed.assert_awaited_once_with()
+    assert 'NODE_REGISTRY_UNAVAILABLE' in str(refused.value)
+    assert 'served' not in seen

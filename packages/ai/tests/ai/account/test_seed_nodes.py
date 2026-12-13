@@ -289,6 +289,54 @@ def test_a_missing_public_binding_is_restored_without_a_new_version(env):
     assert asyncio.run(account.publish_get('local', 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE))['version'] == 1
 
 
+def test_a_binding_left_on_an_older_seed_version_is_moved_to_the_current_one_without_a_new_version(env, monkeypatch):
+    store_dir, seed = env
+    account = _boot()
+    # An admin disabled the node; the state must survive the move
+    asyncio.run(account.publish_set_state('local', 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE, 'disabled', ADMIN))
+    (seed / 'nodes' / 'echo' / 'IGlobal.py').write_text('class IGlobal:\n    changed = True\n')
+
+    async def refused(self, *args, **kwargs):
+        raise OSError('the binding write failed')
+
+    # The start that mints v2 fails to move the binding: v2 is complete, v1 stays bound
+    with monkeypatch.context() as patched:
+        patched.setattr(Account, 'publish_set', refused)
+        _boot()
+    _raw, meta = _meta(store_dir, ECHO)
+    assert [v['version'] for v in meta['versions']] == [1, 2]
+    assert meta['publishes']['@public']['version'] == 1
+
+    account = _boot()
+
+    assert [v['version'] for v in _meta(store_dir, ECHO)[1]['versions']] == [1, 2]
+    bound = asyncio.run(account.publish_get('local', 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE))
+    assert (bound['version'], bound['state']) == (2, 'disabled')
+
+
+def test_a_start_stopped_before_a_versions_files_are_stored_never_binds_that_version(env, monkeypatch):
+    store_dir, _seed = env
+
+    class Stopped(BaseException):
+        """The process ending: no handler of the seed runs."""
+
+    async def stopped(*args, **kwargs):
+        raise Stopped()
+
+    # The first start registers the first entry's version and stops before its package is written
+    with monkeypatch.context() as patched:
+        patched.setattr(seed_nodes, '_write_version_files', stopped)
+        with pytest.raises(Stopped):
+            _boot()
+    assert [v['version'] for v in _meta(store_dir, CAL)[1]['versions']] == [1]
+
+    account = _boot()
+
+    # The version the next start binds is one whose package a run can download
+    bound = asyncio.run(account.publish_get('local', 'node', CAL, seed_nodes.PUBLIC_AUDIENCE))
+    assert os.path.isfile(os.path.join(_content_dir(store_dir, CAL, bound['version']), node_deploy.PACKAGE_FILE))
+
+
 def test_an_entry_whose_folder_is_missing_is_left_out_and_the_rest_are_seeded(env):
     store_dir, seed = env
     entries = _manifest() + [_entry('rocketride.ghost', 'ghost', 'services.json', 'Ghost')]
@@ -401,7 +449,16 @@ def test_a_node_rows_publish_row_carries_its_versions_node_record_and_a_pipe_row
     bound = asyncio.run(account.publish_get('local', 'node', MAIL, seed_nodes.PUBLIC_AUDIENCE))
     assert bound['node'] == version['metadata']['node']
     assert asyncio.run(account.publish_of_app('local', 'node', MAIL))[0]['node'] == version['metadata']['node']
-    assert all('node' not in row for row in asyncio.run(account.publish_list('local', 'pipe', public)))
+    # A pipe's row carries none: one is published, so the listing has a row to show it on
+    pipe = {'schema': 2, 'project_id': 'flow', 'source': 'webhook_1', 'components': []}
+    registered = asyncio.run(account.deployments_publish('local', 'rocketride.flow', pipe, ADMIN))
+    asyncio.run(
+        account.publish_set(
+            'local', 'pipe', 'rocketride.flow', seed_nodes.PUBLIC_AUDIENCE, int(registered['version']), {}, ADMIN
+        )
+    )
+    (pipe_row,) = asyncio.run(account.publish_list('local', 'pipe', public))
+    assert pipe_row['projectId'] == 'rocketride.flow' and 'node' not in pipe_row
 
 
 def test_a_row_seeded_in_an_older_shape_is_seeded_again(env):

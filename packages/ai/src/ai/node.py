@@ -371,9 +371,12 @@ def _acquire_node_lock(path: str) -> None:
                 if time.time() - os.path.getmtime(path) > _NODE_LOCK_STALE_SECONDS:
                     os.remove(path)
                     continue
-            except OSError:
+            except FileNotFoundError:
                 # Released between the two calls: try again
                 continue
+            except OSError:
+                # A lock that can be neither read nor removed is waited on like a held one, to the deadline
+                pass
         if time.monotonic() >= deadline:
             raise TaskNodesError(f'Refusing to run: another run is still installing {os.path.basename(path)}')
         time.sleep(_NODE_LOCK_POLL_SECONDS)
@@ -439,12 +442,11 @@ def _install_nodes() -> Optional[List[str]]:
 
     Returns:
         The folder names of the nodes the rail serves this run, installed or already in place; None when the
-        run has no manifests to go by (no data channel, no task file, no server connected) and so loads every
-        node on disk.
+        run has no manifests to ask for (no data channel, no task file) and so loads every node on disk.
 
     Raises:
-        TaskNodesError: The server refused a node, a package did not match its digest, or one could not be
-            unpacked.
+        TaskNodesError: The server did not answer or refused a node, a package did not match its digest, or
+            one could not be unpacked.
     """
     import io
 
@@ -460,12 +462,10 @@ def _install_nodes() -> Optional[List[str]]:
         return None
     try:
         reply = task_channel.request_sync(_NODE_MANIFESTS_COMMAND, {'nodes': required}).body or {}
-    except ChannelUnavailable as e:
-        # No server connected: the run goes on with the nodes on disk, and a pipeline that
-        # names one it lacks is refused when it loads, by name
-        warning(f"The manifests of this run's nodes could not be fetched ({e}); it runs with the nodes on disk")
-        return None
-    except ChannelError as e:
+    except (ChannelError, ChannelUnavailable) as e:
+        # A run with a data channel was started by a server, which resolved each node's version for its
+        # owner: with no answer the nodes folder may hold another version of one, so nothing on disk is
+        # taken for it (as a fetch that gets no answer refuses the run, below)
         raise TaskNodesError(f"Refusing to run: the manifests of this run's nodes could not be fetched ({e})") from e
     # A node no rung serves the owner is on disk already (the shared core, a node of the node
     # sources) or is refused by name when the pipeline loads

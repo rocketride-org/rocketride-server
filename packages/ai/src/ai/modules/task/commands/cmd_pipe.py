@@ -257,12 +257,13 @@ class DeployPipeCommands(_DeployBase):
                 )
 
         # Step 4: what fires it must be something its kind of source takes, its node read as the rail serves
-        # it to the caller
+        # it with no caller: a scheduled or run-now run has none, and the scheduler judges each firing by
+        # that same read, so the version the caller's own rungs serve them is not the one that will run
         if fires is not None:
             refusal = await schedule_refusal(
                 pipeline,
                 source_id,
-                services_catalog.lookup_for(self._account_info),
+                services_catalog.lookup_for(None),
                 run_now=fires == 'run',
                 window=window,
             )
@@ -288,11 +289,10 @@ class DeployPipeCommands(_DeployBase):
             return
         window = ((dep.get('schedules') or {}).get(source_id) or {}).get('ttl')
 
-        # Step 2: the version it points at, its source judged by the one rule
+        # Step 2: the version it points at, its source judged by the one rule, its node read with no caller
+        # as the firing reads it
         pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
-        refusal = await schedule_refusal(
-            pipeline, source_id, services_catalog.lookup_for(self._account_info), window=window
-        )
+        refusal = await schedule_refusal(pipeline, source_id, services_catalog.lookup_for(None), window=window)
         if refusal:
             raise ValueError(refusal)
 

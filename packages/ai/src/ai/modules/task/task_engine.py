@@ -6144,7 +6144,9 @@ class TaskEngine(DAPBase):
         if not self.nodes:
             return
         ended = (EngineState.STOPPED, EngineState.FAILED)
-        for engine in self._server.engines.values():
+        # An engine leaves the pool when its stop begins, and its process still reads its nodes until the
+        # stop ends: it holds its versions until then (``TaskServer._stop_engine_now``)
+        for engine in [*self._server.engines.values(), *self._server._engines_stopping]:
             if engine is self or engine.state in ended:
                 continue
             for provider, node in self.nodes.items():

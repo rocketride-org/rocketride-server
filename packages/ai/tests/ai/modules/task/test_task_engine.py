@@ -5525,3 +5525,25 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     # channel (node_fetch). The engine running one gets no name the other does not, and no value names them
     assert set(published) <= set(shared)
     assert not [name for name, value in published.items() if 'acme__echo' in value or 'sha-1' in value]
+
+
+def test_an_engine_whose_stop_has_not_ended_still_holds_its_nodes_versions():
+    """A stop takes the engine out of the pool at once; its process reads its node folders until the stop ends."""
+
+    def engine_of(sha256, version, state, server):
+        built = TaskEngine.__new__(TaskEngine)
+        built.nodes = {'acme.echo': {'sha256': sha256, 'version': version}}
+        built.state, built._server = state, server
+        return built
+
+    server = SimpleNamespace(engines={}, _engines_stopping=set())
+    stopping = engine_of('sha-1', 1, EngineState.STOPPING, server)
+    server._engines_stopping.add(stopping)
+    starting = engine_of('sha-2', 2, EngineState.NEW, server)
+
+    with pytest.raises(RuntimeError, match=r'acme\.echo v1 is running on this server; v2 runs once it stops'):
+        starting._check_node_versions()
+
+    # Once the stop ended, the next version starts, whether or not the server has dropped the engine yet
+    stopping.state = EngineState.STOPPED
+    assert starting._check_node_versions() is None

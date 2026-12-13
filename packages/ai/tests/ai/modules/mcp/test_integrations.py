@@ -8,7 +8,9 @@ import json
 
 import pytest
 
+from ai.common.node_summary import summary_of
 from ai.modules.mcp import credentials as credentials_mod
+from ai.modules.mcp.errors import normalize_error
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import integrations
 from ai.modules.mcp.tools import register_all
@@ -19,26 +21,13 @@ from .conftest import FakeEngineClient
 _VARIABLES = ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY', 'ROCKETRIDE_PINECONE_APIKEY']
 
 
-#: The secret settings the server lists in the summary of each node below that
-#: has no credentials block (its ``secrets``): what the list tools read.
-_SECRETS = {
-    'store_qdrant': [{'path': 'apikey', 'title': 'API key', 'required': True}],
-    'store_pinecone': [{'path': 'apikey', 'title': 'API key', 'required': True}],
-}
-
-
 def _listing(definitions):
     """The services list the server serves for ``definitions``.
 
-    Each node's summary is its definition without ``properties``: its
-    credentials block, or else the ``secrets`` `_SECRETS` names for it.
+    Each node's summary is the one the server makes of it (``summary_of``):
+    its display fields, and its credentials block or else its ``secrets``.
     """
-    services = {}
-    for name, definition in definitions.items():
-        summary = {key: value for key, value in definition.items() if key != 'properties'}
-        if 'credentials' not in definition and name in _SECRETS:
-            summary['secrets'] = _SECRETS[name]
-        services[name] = summary
+    services = {name: summary_of(definition, None) for name, definition in definitions.items()}
     return {'services': services, 'version': 'x'}
 
 
@@ -325,6 +314,82 @@ async def test_list_integrations_unknown_name_is_bad_request():
     assert result['error_type'] == 'BadRequest'
     assert 'nope' in result['message']
     assert result['hint']
+
+
+class _Refused(RuntimeError):
+    """The SDK's refusal of a command (its ``CommandException`` is a RuntimeError holding the DAP result)."""
+
+    def __init__(self, message):
+        """Keep the server's failed response as the SDK does."""
+        super().__init__(message)
+        self.dap_result = {'success': False, 'message': message}
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_unknown_name_the_server_refuses_still_says_where_the_names_are():
+    # The server answers an unknown name with a refusal, which the SDK raises: it does not answer None
+    said = "Service 'nope' not found. Please check the service name and try again."
+
+    class Engine(FakeEngineClient):
+        async def get_service(self, name):
+            self.get_service_calls.append(name)
+            raise _Refused(said)
+
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    try:
+        result = await registry.handler('list_integrations')(Engine(), None, {'name': 'nope'})
+    except RuntimeError as exc:
+        # What the dispatch layer makes of a handler's exception (handlers._on_call_tool)
+        result = normalize_error(exc)
+
+    assert result['ok'] is False
+    assert result['message'] == said
+    assert result['hint'] == 'call list_integrations for valid names'
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_a_lost_connection_during_the_detail_is_still_raised():
+    # Only the server's refusal is answered in band: the dispatch layer still sees a transport failure
+    class Engine(FakeEngineClient):
+        async def get_service(self, name):
+            raise ConnectionResetError('engine went away')
+
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    with pytest.raises(ConnectionError):
+        await registry.handler('list_integrations')(Engine(), None, {'name': 'store_qdrant'})
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_detail_of_an_internal_node_is_unknown_as_the_bare_list_leaves_it_out():
+    # A pipeline may name an internal node, so the server answers its full definition by name; the
+    # services list never carries it, and the detail names no integration the list does not
+    from rocketlib import PROTOCOL_CAPS
+
+    definitions = _connection_definitions()
+    definitions['azure'] = {
+        'title': 'Azure Blob',
+        'protocol': 'azure',
+        'classType': ['source'],
+        'capabilities': int(PROTOCOL_CAPS.INTERNAL) | int(PROTOCOL_CAPS.NETWORK),
+        'credentials': {'type': 'azure_blob', 'label': 'Azure Blob'},
+    }
+    engine = _connection_engine(definitions)
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'azure'})
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'BadRequest'
+    assert result['hint'] == 'call list_integrations for valid names'
+    assert engine.get_service_calls == ['azure']
+    # The same node without the internal bit is an integration: the bit alone leaves it out
+    definitions['azure']['capabilities'] = int(PROTOCOL_CAPS.NETWORK)
+    assert (await registry.handler('list_integrations')(engine, None, {'name': 'azure'}))['ok'] is True
 
 
 def test_two_auth_method_node_names_its_default_token_required_and_the_app_key_optional():

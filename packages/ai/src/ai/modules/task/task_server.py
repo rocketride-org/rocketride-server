@@ -2613,6 +2613,32 @@ class TaskServer(DAPBase):
             return True
         return kind != CONST_REQUEST_SOURCE_KIND
 
+    @staticmethod
+    def _require_control_of_self_driven(
+        control: TaskControl, shape: EngineShape, account_info: Optional[AccountInfo]
+    ) -> None:
+        """
+        Refuse a caller without ``task.control`` a team-rung spec whose source drives itself, as the spec was built.
+
+        ``_start_pin`` reads the source's kind before its awaits, from the node version the rail served the
+        caller then. The spec is built later (``_build_spec``), from the version the rail serves at that
+        moment: a node promoted in between may have turned a request source into a listener or a scan. This
+        reads the kind the engine is keyed by (``EngineShape.self_driven``), from the very nodes the run is
+        handed, so the permission is checked against what runs.
+
+        Args:
+            control: The control the spec was built on (its rung and owner set).
+            shape: What ``_build_spec`` answered for it.
+            account_info: The caller the spec was built for, or None for a run with no caller.
+
+        Raises:
+            PermissionError: The source drives itself and the caller has no ``task.control`` on the team.
+        """
+        if not shape.self_driven or control.rung != 'team' or account_info is None:
+            return
+        if 'task.control' not in resolve_task_permissions(account_info, control.owner_id):
+            raise PermissionError("Permission 'task.control' denied for this task")
+
     async def _read_pin(self, pin: Pin, parsed: Address) -> Optional[Dict[str, Any]]:
         """
         The pinned artifact when ``pin`` answers a ``read`` of ``parsed``; None when it yields.
@@ -2913,6 +2939,8 @@ class TaskServer(DAPBase):
             owner_account=account_info,
             told=account_info,
         )
+        # The caller's check of the source's kind was read before the awaits: checked again on the spec as built
+        self._require_control_of_self_driven(candidate, shape, account_info)
 
         # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
         # telling its run began), then the control as it is after the awaits
@@ -5583,6 +5611,9 @@ class TaskServer(DAPBase):
         # the global key and the hosted policy. A node's cloud database is not
         # among them: it is authorized per handle at its open (R7 §7.5)
         shape = await self._build_spec(control, args, owner_account=owner_account, told=owner_account)
+        # A name call's start (``_start_pin``) checked the source's kind before the nodes were resolved for the
+        # run: checked again on the spec as built, before anything is acquired
+        self._require_control_of_self_driven(control, shape, owner_account)
         key = shape.key
 
         def _same_spec(existing: TaskControl) -> bool:

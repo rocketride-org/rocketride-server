@@ -951,15 +951,12 @@ def test_a_node_of_the_node_sources_is_used_from_there_unless_it_is_compiled(mon
     assert node_packages.digest_of(str(rail.nodes_dir / 'ocr_c')) == rail.manifests['ocr_c']['sha256']
 
 
-@pytest.mark.parametrize('why', ['no-channel', 'no-required-nodes', 'no-server'])
-def test_a_run_with_no_manifests_to_go_by_installs_nothing_and_answers_none(monkeypatch, tmp_path, why):
+@pytest.mark.parametrize('why', ['no-channel', 'no-required-nodes'])
+def test_a_run_with_no_manifests_to_ask_for_installs_nothing_and_answers_none(monkeypatch, tmp_path, why):
     from ai.modules.data import channel
 
-    fail = None
-    if why == 'no-server':
-        fail = {'node.manifests': channel.ChannelUnavailable('the engine has not connected')}
     required = [] if why == 'no-required-nodes' else ['llm_x']
-    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, required, fail=fail)
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, required)
     if why == 'no-channel':
         monkeypatch.setattr(channel.task_channel, 'available', False)
     warned = []
@@ -968,17 +965,17 @@ def test_a_run_with_no_manifests_to_go_by_installs_nothing_and_answers_none(monk
     assert node._install_nodes() is None
 
     assert not rail.nodes_dir.exists()
-    assert [command for command, _ in rail.asked] == (['node.manifests'] if why == 'no-server' else [])
-    # Only a server that cannot be reached is said: the run goes on with the nodes on disk
-    assert len(warned) == (1 if why == 'no-server' else 0)
+    assert rail.asked == [] and warned == []
 
 
-@pytest.mark.parametrize('broken', ['manifests', 'fetch', 'digest'])
+@pytest.mark.parametrize('broken', ['no-server', 'manifests', 'fetch', 'digest'])
 def test_a_node_the_run_cannot_install_refuses_the_run(monkeypatch, tmp_path, broken):
     from ai.common import node_packages
     from ai.modules.data import channel
 
     fail = {
+        # No answer at all: another version of the node may be on disk, and is not taken for the one served
+        'no-server': {'node.manifests': channel.ChannelUnavailable('the engine has not connected')},
         'manifests': {'node.manifests': channel.ChannelError('node.manifests', 'refused')},
         'fetch': {'node.fetch': channel.ChannelError('node.fetch', 'not served')},
         'digest': None,
@@ -994,6 +991,27 @@ def test_a_node_the_run_cannot_install_refuses_the_run(monkeypatch, tmp_path, br
     assert not (rail.nodes_dir / 'acme__echo').exists()
     # The node's lock goes whatever failed
     assert not rail.nodes_dir.exists() or not [n for n in os.listdir(rail.nodes_dir) if n.startswith('.rrnode-lock-')]
+
+
+def test_a_stale_node_lock_that_cannot_be_removed_is_waited_on_to_the_deadline(monkeypatch, tmp_path):
+    lock = tmp_path / '.rrnode-lock-llm_x'
+    lock.write_bytes(b'')
+    attempts = []
+
+    def remove(path):
+        attempts.append(path)
+        if len(attempts) > 3:
+            pytest.fail('the run spins on a lock it cannot remove, past its deadline')
+        raise PermissionError(13, 'Permission denied', path)
+
+    # The lock is stale at once, cannot be removed, and the wait for it is already over
+    monkeypatch.setattr(node, '_NODE_LOCK_STALE_SECONDS', -1.0)
+    monkeypatch.setattr(node, '_NODE_LOCK_WAIT_SECONDS', 0.0)
+    monkeypatch.setattr(node.os, 'remove', remove)
+
+    with pytest.raises(node.TaskNodesError, match=r'another run is still installing \.rrnode-lock-llm_x'):
+        node._acquire_node_lock(str(lock))
+    assert attempts == [str(lock)]
 
 
 def test_the_start_up_phase_ends_whatever_the_install_did(monkeypatch):

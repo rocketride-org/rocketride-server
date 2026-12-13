@@ -217,6 +217,36 @@ async def test_requests_that_need_one_version_at_once_share_one_read_and_one_exp
 
 
 @pytest.mark.asyncio
+async def test_a_request_cancelled_while_a_version_expands_takes_no_other_requests_answer(store, monkeypatch):
+    import asyncio
+
+    reading = asyncio.Event()
+    real = node_store.definition_of
+
+    async def definition_of(node):
+        await reading.wait()
+        return await real(node)
+
+    monkeypatch.setattr(node_store, 'definition_of', definition_of)
+    monkeypatch.setattr(node_store, '_expanding', {})
+    first = asyncio.ensure_future(node_store.expanded(_uploaded(sha='shared')))
+    second = asyncio.ensure_future(node_store.expanded(_uploaded(sha='shared')))
+    # Both wait on the one expansion; the request that began it goes away
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.sleep(0)
+    reading.set()
+
+    gone, answer = await asyncio.gather(first, second, return_exceptions=True)
+
+    assert isinstance(gone, asyncio.CancelledError)
+    assert not isinstance(answer, BaseException) and answer['definition']['protocol'] == 'acme.echo://'
+    # The expansion ended and was kept: the next request reads nothing
+    assert await node_store.expanded(_uploaded(sha='shared')) is answer
+    assert len(store['engine']) == 1 and node_store._expanding == {}
+
+
+@pytest.mark.asyncio
 async def test_a_definition_the_engine_refuses_raises_and_nothing_is_kept(store, monkeypatch):
     def refuse(definition):
         raise RuntimeError('InvalidParam: the definition is in the old node format')
@@ -298,6 +328,23 @@ async def test_a_published_node_no_rung_serves_refuses_a_run_and_is_left_out_of_
     with pytest.raises(PermissionError, match='acme.echo is not published to you'):
         await node_store.resolve(None, PIPELINE)
     assert sorted(await node_store.resolve(None, PIPELINE, strict=False)) == ['provider_x']
+
+
+@pytest.mark.asyncio
+async def test_a_published_named_node_the_engine_has_itself_runs_whether_or_not_a_rung_serves_it(store, monkeypatch):
+    # A server started --nodes=<folder> whose folder holds acme.echo: the node sources' copy is the one that runs
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'acme.echo' else None)
+    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})
+
+    published, seeded = await node_store.resolve_kinds(None, PIPELINE)
+
+    # No rung serves it: the run is not refused, and is handed no row of it
+    assert published == {} and sorted(seeded) == ['provider_x']
+
+    # A rung serves it: its row is kept for the run, unexpanded, as a seeded node's of the engine's own is
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={})
+    published, _ = await node_store.resolve_kinds(None, PIPELINE)
+    assert published['acme.echo']['sha256'] == 'sha-echo' and 'entry' not in published['acme.echo']
 
 
 @pytest.mark.asyncio
@@ -475,6 +522,36 @@ async def test_declarations_that_cannot_be_read_are_unknown_and_the_caller_is_to
     assert leaky in logged
     said = node_store.unavailable()
     assert said == node_store.DECLARATIONS_UNREADABLE and 'store.internal.example' not in said and 'C:/srv' not in said
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_the_declarations_that_ends_after_a_later_one_changes_nothing(store, monkeypatch):
+    import asyncio
+
+    answered = asyncio.Event()
+    reads = []
+
+    async def publish_list(org_id, kind, audiences):
+        reads.append(kind)
+        if len(reads) == 1:
+            # The older read saw the node enabled, and answers only after the later one
+            await answered.wait()
+            return [_row('rocketride.provider_x', DECLARATION)]
+        return [_row('rocketride.provider_x', DECLARATION, state='disabled')]
+
+    monkeypatch.setattr(node_store.account, 'publish_list', publish_list)
+    monkeypatch.setattr(node_store.account, 'platform_org_id', lambda: 'platform')
+
+    older = asyncio.ensure_future(node_store.refresh_declarations())
+    await asyncio.sleep(0)
+    await node_store.refresh_declarations()
+    assert len(reads) == 2 and node_store.declarations() == (True, [])
+
+    answered.set()
+    await older
+
+    # The disabled node's type is not put back
+    assert node_store.declarations() == (True, [])
 
 
 @pytest.mark.asyncio

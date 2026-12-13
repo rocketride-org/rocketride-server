@@ -3719,3 +3719,46 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
     assert a.nodes['acme.echo']['sha256'] == 'sha-1' and b.nodes['acme.echo']['sha256'] == 'sha-2'
     # The engine unpacks the version its key names
     assert a.task.nodes == a.nodes and b.task.nodes == b.nodes
+
+
+@pytest.mark.asyncio
+async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refused_on_the_spec_as_built(
+    catalog, engines, deployments, monkeypatch
+):
+    """The call reads its source's kind before the run's nodes are resolved: the kind the spec is built with decides."""
+    monkeypatch.setitem(DEFAULTS, 'telegram_src', {'mode': 'Source'})
+    monkeypatch.setitem(PATHS, 'telegram_src', 'nodes.telegram_src')
+    monkeypatch.setitem(CLASSES, 'telegram_src', ['source'])
+    monkeypatch.setitem(KINDS, 'telegram_src', 'listener')
+    # The call's own read answered from the node version served before the promotion: a request source
+    monkeypatch.setattr(TaskServer, '_drives_itself', staticmethod(lambda components, source, nodes=None: False))
+    ts = _server()
+    listener = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'name': 'Doc brain',
+        'source': 'src_1',
+        'components': [
+            {'id': 'src_1', 'provider': 'telegram_src', 'config': {}},
+            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'src_1'}]},
+        ],
+    }
+    deployments.deploy('=team/team-1', pipeline=listener)
+    data_only = AccountInfo(
+        auth='rr_key',
+        userId='user-a',
+        devTeam='team-1',
+        teamOrder=['team-1'],
+        organization={
+            'id': 'org-1',
+            'name': '',
+            'permissions': [],
+            'teams': [{'id': 'team-1', 'name': 'Team-1', 'permissions': ['task.data']}],
+            'developerId': 'acme',
+        },
+    )
+
+    with pytest.raises(PermissionError, match="Permission 'task.control' denied for this task"):
+        await _resolve(ts, 'acme.docBrain', data_only, 'task.data')
+
+    assert list(ts._task_control) == [] and ts._engines == {}

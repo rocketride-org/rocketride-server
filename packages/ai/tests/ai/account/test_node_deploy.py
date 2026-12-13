@@ -337,6 +337,70 @@ async def test_an_upload_may_not_take_the_name_of_a_node_the_platform_seeds(rail
     assert [entry['version'] for entry in await _versions()] == [1]
 
 
+@pytest.mark.asyncio
+async def test_an_upload_may_not_carry_the_comment_the_platform_marks_its_seeds_with(rail):
+    """The seed mark is the platform's: an upload that carried it would close its own name to every later upload."""
+    from ai.account.seed_apps import SEED_COMMENT
+
+    with pytest.raises(ValueError, match='comment may not be'):
+        await _add(_conn(), _package(), comment=SEED_COMMENT)
+
+    assert not await _versions()
+
+    # Any other comment is the caller's own, and is stored
+    await _add(_conn(), _package(), comment='first cut')
+    (entry,) = await _versions()
+    assert entry['comment'] == 'first cut'
+
+
+def _replace_with_a_member_who_may_not_publish(conn):
+    """A second `auth` on the connection: another member of the same org, on the same team, without node.publish."""
+    conn._account_info = SimpleNamespace(
+        userId='u2',
+        displayName='u2',
+        email='u2@example.com',
+        devTeam='t1',
+        organization={
+            'id': 'org-1',
+            'developerId': 'acme',
+            'permissions': [],
+            'teams': [{'id': 't1', 'name': 'research', 'permissions': []}],
+        },
+        sysPermissions=[],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('read', ['summary_record', 'deployments_versions'])
+async def test_an_upload_is_refused_when_the_session_changes_while_the_node_is_checked(rail, monkeypatch, read):
+    """The permission is checked on one session: a session that replaces it during a read stores nothing under its name."""
+    from ai.modules.task.types import SessionChanged
+
+    conn = _conn()
+    if read == 'summary_record':
+        real_summary = node_deploy.summary_record
+
+        def replaced_summary(node):
+            _replace_with_a_member_who_may_not_publish(conn)
+            return real_summary(node)
+
+        monkeypatch.setattr(node_deploy, 'summary_record', replaced_summary)
+    else:
+        real_versions = account.deployments_versions
+
+        async def replaced_versions(*args, **kwargs):
+            rows = await real_versions(*args, **kwargs)
+            _replace_with_a_member_who_may_not_publish(conn)
+            return rows
+
+        monkeypatch.setattr(account, 'deployments_versions', replaced_versions)
+
+    with pytest.raises(SessionChanged, match='nothing was added'):
+        await _add(conn, _package())
+
+    assert not await _versions()
+
+
 @pytest.mark.parametrize(
     ('given', 'named'),
     [
@@ -978,7 +1042,7 @@ def _engine_of(nodes, state, pool, isolated=True):
     from ai.modules.task.task_engine import TaskEngine
 
     built = TaskEngine.__new__(TaskEngine)
-    built.nodes, built.state, built._server = nodes, state, SimpleNamespace(engines=pool)
+    built.nodes, built.state, built._server = nodes, state, SimpleNamespace(engines=pool, _engines_stopping=set())
     built._launcher = SimpleNamespace(isolated=isolated)
     return built
 

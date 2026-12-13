@@ -388,6 +388,12 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.modules.task import node_store
 
     await node_store.refresh_declarations()
+    # Nothing reads them again until a public binding of the platform's moves, so a server that started
+    # without them would refuse every node that runs on a connection until its next restart: the start
+    # stops here instead, as it does for a store it cannot reach. The reason is in the log line above
+    unreadable = node_store.unavailable()
+    if unreadable:
+        raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
 
     # The hold releases of the other server processes, on the bus
     # init_account just installed (SaaS's Redis one; OSS keeps the in-process

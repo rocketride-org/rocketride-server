@@ -1796,6 +1796,31 @@ class TestWhatTakesASchedule:
         await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'telegram_1'})
         assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('telegram_1', False)
 
+    @pytest.mark.asyncio
+    async def test_the_source_is_judged_as_the_rail_serves_it_with_no_caller(self, account_stub, monkeypatch):
+        """A scheduled or run-now run has no caller, and each firing is judged with none: a version only the
+        caller's own rungs serve them decides nothing.
+        """
+        import ai.modules.task.services_catalog as services_catalog
+
+        async def get_service(name, account_info=None):
+            """The caller's own rung serves a version that reads by itself; the public binding's takes requests."""
+            return {'sourceKind': 'scan' if account_info is not None else 'request'}
+
+        account_stub.deployments_artifact.return_value = KINDS_ARTIFACT
+        monkeypatch.setattr(services_catalog, 'get_service', get_service)
+        conn = _make_conn(_account_info())
+        target = {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'files_1'}
+
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_schedule_set({}, _schedule('files_1'))
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_schedule_resume({}, target)
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_run({}, target)
+        account_stub.deployments_schedule_set.assert_not_awaited()
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+
 
 # ============================================================================
 # delete — one version's storage goes, apps and pipes through the one door

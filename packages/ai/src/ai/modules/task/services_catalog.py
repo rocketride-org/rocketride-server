@@ -95,7 +95,8 @@ def _read_icon(icon_path: Any) -> Optional[str]:
     try:
         with open(icon_path, 'r', encoding='utf-8-sig') as fh:
             return fh.read()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
+        # A file that is not UTF-8 text is no icon either: the node is listed with the fallback icon
         warning(f'Service icon unreadable: {icon_path} ({exc})')
         return None
 

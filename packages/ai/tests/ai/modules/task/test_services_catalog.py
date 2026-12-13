@@ -252,3 +252,11 @@ async def test_a_lookup_over_a_controls_own_nodes_reads_no_rail(monkeypatch, tmp
 
 def test_an_inline_icon_that_is_not_base64_is_read_too():
     assert services_catalog._read_icon('data:image/svg+xml;utf8,%3Csvg%20id%3D%22x%22%2F%3E') == '<svg id="x"/>'
+
+
+def test_an_icon_file_that_is_not_utf8_text_is_no_icon_and_never_raises(tmp_path):
+    # Raised, it would fail the engine's whole listing, and every list after it
+    broken = tmp_path / 'broken.svg'
+    broken.write_bytes(b'<svg>\xff\xfe</svg>')
+
+    assert services_catalog._read_icon(str(broken)) is None

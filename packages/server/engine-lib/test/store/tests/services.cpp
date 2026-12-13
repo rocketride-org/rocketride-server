@@ -2757,6 +2757,9 @@ TEST_CASE("store::Services::loadServices keeps what is registered") {
 
     REQUIRE_NO_ERROR(IServices::loadServices(sources, (Text) "*"));
     REQUIRE_NO_ERROR(IServices::loadServices(installed, (Text) "*", true));
+    // Registered here after the registry's schemas were built: build theirs
+    // too, or a later case that reads every service finds two without params
+    buildLoadedSchemas();
 
     auto kept = IServices::getServiceDefinition((Text) "fxtworoots");
     REQUIRE(kept);

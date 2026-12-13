@@ -79,6 +79,10 @@ _declarations: Optional[List[Dict[str, Any]]] = None
 # Whether the last read of the declarations failed
 _declarations_unreadable = False
 
+# How many reads of the declarations have begun, and which of them the declarations kept came from
+_refreshes_begun = 0
+_refresh_kept = 0
+
 #: What a caller is told when the declarations could not be read: its code and a fixed sentence, no server detail
 DECLARATIONS_UNREADABLE = (
     "NODE_REGISTRY_UNAVAILABLE: the server could not read its nodes' credential types from the rail; see the "
@@ -187,24 +191,37 @@ async def expanded(node: Dict[str, Any]) -> Dict[str, Any]:
     if found is not None:
         _expanded.move_to_end(key)
         return found
-    # Requests that need one version at the same moment share one read and one expansion of it
+    # Requests that need one version at the same moment share one read and one expansion of it. The
+    # expansion is a task of its own that keeps its own result (``_keep``), and every request waits on it
+    # shielded: one cancelled while it waits takes neither the expansion nor another request's answer with it
     pending = _expanding.get(key)
     if pending is None:
         pending = asyncio.ensure_future(_expand(node))
         _expanding[key] = pending
-        try:
-            result = await pending
-        finally:
-            _expanding.pop(key, None)
-        _expanded[key] = result
-        while len(_expanded) > EXPANDED_CACHE_SIZE:
-            _expanded.popitem(last=False)
-        return result
+        pending.add_done_callback(lambda done: _keep(key, done))
     return await asyncio.shield(pending)
 
 
 # The expansions under way, by the key they are kept under: a second request for one waits for the first
 _expanding: Dict[Tuple[str, str], 'asyncio.Future[Dict[str, Any]]'] = {}
+
+
+def _keep(key: Tuple[str, str], done: 'asyncio.Future[Dict[str, Any]]') -> None:
+    """
+    Keep an expansion that ended, and let the next request for a failed one read again.
+
+    Runs when the expansion's task ends, before any request waiting on it goes on.
+
+    Args:
+        key: The key the expansion is kept under (``_expansion_key``).
+        done: The expansion's task, ended.
+    """
+    _expanding.pop(key, None)
+    if done.cancelled() or done.exception() is not None:
+        return
+    _expanded[key] = done.result()
+    while len(_expanded) > EXPANDED_CACHE_SIZE:
+        _expanded.popitem(last=False)
 
 
 async def _expand(node: Dict[str, Any]) -> Dict[str, Any]:
@@ -317,9 +334,10 @@ async def resolve_kinds(
     Args:
         account_info: The pipeline's owner, or None for a run with no caller.
         pipeline: The whole pipeline (``components``) or one component (``component``).
-        strict: True for a run and a validation: a published node no rung serves the owner raises, and so
-            does a definition the engine refuses. False for a lookup that describes what it can: such a
-            node is left out (a refusal is logged).
+        strict: True for a run and a validation: a published node no rung serves the owner raises, unless
+            the engine has it itself (it runs from the node sources, with no row), and so does a
+            definition the engine refuses. False for a lookup that describes what it can: such a node is
+            left out (a refusal is logged).
         engine_rows: Also read the rail's rows of the nodes the engine has (a run is handed them: the
             library of a compiled node comes from its package). False reads none of them.
 
@@ -329,7 +347,8 @@ async def resolve_kinds(
         does not have. A seeded node no rung serves is left out (the engine says so if it has none).
 
     Raises:
-        PermissionError: ``strict``, and a published node no rung serves the owner (or no owner).
+        PermissionError: ``strict``, and a published node no rung serves the owner (or no owner) that the
+            engine does not have itself.
         Exception: ``strict``, and a definition cannot be read or the engine refuses it.
     """
     # Imported here: tests replace the engine's lookup on the module
@@ -342,15 +361,15 @@ async def resolve_kinds(
     if not engine_rows:
         providers = {provider for provider in providers if getServiceDefinition(provider) is None}
     named = sorted(provider for provider in providers if '.' in provider)
-    if strict:
-        published = await resolve_nodes(account_info, named)
-    else:
-        published = {}
-        for provider in named:
-            try:
-                published.update(await resolve_nodes(account_info, [provider]))
-            except PermissionError:
-                continue
+    published: Dict[str, Dict[str, Any]] = {}
+    for provider in named:
+        try:
+            published.update(await resolve_nodes(account_info, [provider]))
+        except PermissionError:
+            # A node the engine has itself (--nodes=<folder>) is the one that runs, published or not: like a
+            # seeded node of the node sources, it has no row to hand the run. Any other refuses a run
+            if strict and getServiceDefinition(provider) is None:
+                raise
     seeded = await resolve_platform_nodes(account_info, providers)
     for nodes in (published, seeded):
         for provider, node in list(nodes.items()):
@@ -398,8 +417,11 @@ async def refresh_declarations() -> None:
     a row of another org, a version that records no declaration, and a node the engine has itself (its
     sources declare its type) are left out; one declaration per node id. A read that fails is logged, and
     the declarations are unknown until the next read succeeds.
+
+    Reads overlap: every public binding that moves starts one. The one begun last read the rail after
+    every change before it, so a read that ends after a later one has been kept changes nothing.
     """
-    global _declarations, _declarations_unreadable
+    global _declarations, _declarations_unreadable, _refreshes_begun, _refresh_kept
     from rocketlib import getServiceDefinition
 
     from ai.account.audience import PUBLIC_AUDIENCE, audience_fields
@@ -407,6 +429,8 @@ async def refresh_declarations() -> None:
     from ai.account.pipe_deploy import pipe_serving_block_of
     from ai.egress.credential_types import forget_credential_types
 
+    _refreshes_begun += 1
+    begun = _refreshes_begun
     try:
         platform_org = account.platform_org_id()
         rows = await account.publish_list(platform_org, 'node', [audience_fields(PUBLIC_AUDIENCE)])
@@ -426,14 +450,17 @@ async def refresh_declarations() -> None:
             if provider and getServiceDefinition(provider) is not None:
                 continue
             found[node_id] = declaration
-        _declarations = [found[node_id] for node_id in sorted(found)]
-        _declarations_unreadable = False
+        read: Optional[List[Dict[str, Any]]] = [found[node_id] for node_id in sorted(found)]
     except Exception as e:  # noqa: BLE001 - the types are unknown until the next read; the reason is logged
         warning(f'NODE_REGISTRY_UNAVAILABLE: the credential declarations could not be read from the rail ({e})')
-        _declarations = None
-        _declarations_unreadable = True
-    finally:
-        forget_credential_types()
+        read = None
+    # An older read that ends last would put back what a later one already replaced (a disabled node's type)
+    if begun < _refresh_kept:
+        return
+    _refresh_kept = begun
+    _declarations = read
+    _declarations_unreadable = read is None
+    forget_credential_types()
 
 
 async def public_binding_changed(org_id: str) -> None:

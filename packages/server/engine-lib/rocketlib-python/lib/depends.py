@@ -1176,8 +1176,9 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
         RequirementsConflict: The compile failed, and probing the node folders'
             files found the node, or the two nodes, that cannot be installed
             with the rest.
-        RuntimeError: The input set holds no ai requirements, or the compile
-            failed and no node could be named. Either way, and for a conflict
+        RuntimeError: The input set holds no ai requirements, the compile
+            failed and no node could be named, or a file found was gone when
+            it was read (another run replacing that node). Either way, and for a conflict
             too, the cached combined, overrides and constraints files are left
             as they were.
     """
@@ -1249,26 +1250,35 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
     combined_next = combined_path + '.tmp'
     overrides_next = overrides_path + '.tmp'
     try:
-        _combine_requirements(req_files, combined_next)
-
-        # An empty override list yields a zero-byte file, treated as absent
-        _combine_requirements(override_files, overrides_next)
-
         try:
-            _compile_constraints(constraints_path, combined_next, overrides_next)
-        except RuntimeError as e:
-            # Name the node, or the two nodes, the set cannot be installed with
-            conflict = _conflict(req_files, override_files)
-            if conflict:
-                raise RequirementsConflict(conflict) from e
-            raise
+            _combine_requirements(req_files, combined_next)
 
-        os.replace(combined_next, combined_path)
-        os.replace(overrides_next, overrides_path)
+            # An empty override list yields a zero-byte file, treated as absent
+            _combine_requirements(override_files, overrides_next)
+
+            try:
+                _compile_constraints(constraints_path, combined_next, overrides_next)
+            except RuntimeError as e:
+                # Name the node, or the two nodes, the set cannot be installed with
+                conflict = _conflict(req_files, override_files)
+                if conflict:
+                    raise RequirementsConflict(conflict) from e
+                raise
+
+            os.replace(combined_next, combined_path)
+            os.replace(overrides_next, overrides_path)
+        except FileNotFoundError as e:
+            # Another run replaces a node's folder under its own lock, not install.lock: a file found
+            # above can be gone when it is read. Raised as a failed compile, the error callers refuse on
+            raise RuntimeError(
+                f'{_COMPILE_FAILED}{e.filename} went away while the constraints were compiled; start again'
+            ) from e
+        finally:
+            for leftover in (combined_next, overrides_next):
+                if os.path.exists(leftover):
+                    os.remove(leftover)
     finally:
-        for leftover in (combined_next, overrides_next):
-            if os.path.exists(leftover):
-                os.remove(leftover)
+        # Outside the cleanup above: a side file that cannot be removed must not leave the heartbeat running
         if own_heartbeat:
             _stop_heartbeat()
 
