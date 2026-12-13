@@ -18,7 +18,9 @@ Attach this node to an agent to expose five read-only tools. Each tool returns a
 | `get_log_event` | `log_id` | Filtered event fields and allowlisted `diagnostics`; `read:logs`. |
 | `get_user_blocks` | `user_id` | Brute-force `has_blocks`, `block_count` and `blocks`; `read:users`. |
 
-`user_id` and `log_id` must be nonempty strings of at most 300 characters. Identifiers consisting only of whitespace, `.` or `..` are rejected. `email` is required, must be at most 254 characters, and accepts unquoted ASCII addresses. Limits must be integers within the stated range. A successful search with no matches returns an empty list and count zero.
+The separate FGA service exposes `fga_check`, `fga_batch_check`, `fga_list_objects`, `fga_list_users`, `fga_read_tuples`, `fga_get_model`, and `fga_list_models` to trusted pipelines. The batch tool accepts `native: true` to use the provider batch endpoint; its default remains sequential. See the [Auth0 FGA service](#auth0-fga-service) for configuration and access requirements.
+
+`user_id` and `log_id` must be nonempty strings of at most 300 characters. Identifiers consisting only of whitespace, `.` or `..` are rejected. `email` is required, must be at most 254 characters, and accepts unquoted ASCII addresses. Limits must be integers within the stated range. A successful search with no matches returns an empty list and count zero. A matching profile must have a usable user ID. Each returned event must have a usable log ID, and any user ID present in a user log must match the requested account. Invalid evidence fails the lookup with `API_ERROR` and no partial results.
 
 Search entries contain `user_id`, `email`, `name`, and `email_verified`. Profile names and email addresses are bounded and control characters are removed. `get_user` requires a profile identifying the requested user and additionally returns `blocked`, `last_login`, `logins_count`, and `connections`; missing optional profile values are null, and an absent `blocked` is false. Each user log contains `log_id`, `date`, `type`, sanitized `description`, `connection`, and `client_name`. `get_log_event` requires the response to identify the requested event and adds `user_id` and `diagnostics`. Each block contains a redacted `identifier` and a `connection`.
 
@@ -32,6 +34,8 @@ Descriptions and diagnostics never copy raw Auth0 log descriptions. The allowlis
 
 ## Configuration
 
+### Auth0 sign-in investigations
+
 Connect the Auth0 tool node to an agent. The default profile provides empty credentials. Create an Auth0 machine-to-machine application, authorize it for the Management API with the permissions needed by the chosen tools, and set `auth0.domain` and `auth0.clientId` in the node settings. Store the client secret in RocketRide's secure environment settings and enter its variable reference in `auth0.clientSecret`.
 
 ### Domain
@@ -42,11 +46,27 @@ Enter an Auth0-managed hostname such as `example.us.auth0.com`. An HTTPS prefix,
 
 Store client secrets in RocketRide's secure environment settings and use references such as `${ROCKETRIDE_AUTH0_CLIENT_SECRET}` in pipeline configuration. The form rejects direct secret values because masking alone does not encrypt a local pipeline file. Programmatically generated pipelines must also avoid writing literal secrets to disk. The reference must remain visible in the pipeline configuration for RocketRide's environment substitution: if it is stored inside a `secureParameters` token, decoding occurs after substitution and the reference remains unresolved. This includes configurations where the editor or validation wraps the reference in a token; use a pipeline configuration that retains the plain reference. The node does not read credentials directly from process environment variables, and an unresolved reference fails startup without displaying its value. The node clears its client credential references when it closes.
 
+### Auth0 FGA service
+
+Configure `tool_auth0_fga://` with the regional FGA API URL, store ID, and pinned model ID. Use a dedicated read-only FGA client and enter its secret as a RocketRide variable reference such as `${ROCKETRIDE_FGA_CLIENT_SECRET}`.
+
+Relationship lists and model details can expose sensitive authorization metadata. Limit the FGA tools to trusted administrative pipelines. The trusted host must authenticate the caller and enforce access before invoking an LLM. Handle failed or malformed FGA checks by denying access.
+
 ## Authentication
 
 Authorize a read-only machine-to-machine application for the Auth0 Management API. Grant `read:users` for account and block lookups, `read:logs_users` for recent user events, and `read:logs` for individual log events. The node obtains and caches a client-credentials token for the Management API audience. Live testing has yet to establish whether `read:logs_users` alone is sufficient for recent user events.
 
+The trusted Connected Accounts helper exposes a numeric `retry_after` delay in seconds for HTTP 429 responses when available. It leaves retries to the host. An unsupported delay is treated as unbounded.
+
+The trusted host helper `AccessTokenValidator` fetches public signing keys on each check by default. A host may set `signing_key_ttl` to an integer from 0 to 60 seconds. A removed key can remain valid for that interval. An unknown key ID triggers a fresh lookup. A failed refresh never falls back to old keys. Each call verifies the token signature and claims.
+
+Trusted Python hosts may supply a Requests-compatible `http` transport to `AccessTokenValidator`, `ConnectedAccounts`, `TokenVault` and `FgaClient`. The default is the Requests module. A custom transport handles privileged requests. Keep it host-controlled, verify TLS, honor disabled redirects and timeouts, and isolate cookies and credentials across requests. Connection reuse must preserve every authorization check. Never supply this dependency through tool arguments.
+
 ## Notes
+
+### Trusted integration helpers
+
+The package also contains experimental authentication, Connected Accounts, Token Vault and CIBA helpers for a trusted host. They are not registered as agent tools or a protected execution boundary. The Connected Accounts disconnect helper requires independently verified same-subject API and My Account tokens and Auth0's `delete:me:connected_accounts` scope. The host must authorize the user's intent and discard cached provider tokens even if the disconnect result is uncertain. Provider and packaged pipeline behavior for these helpers remain unverified.
 
 ### Helpdesk example
 
@@ -78,6 +98,7 @@ The tools return selected profile, authentication-event, and block fields. Diagn
 
 - [Auth0 Management API](https://auth0.com/docs/api/management/v2)
 - [Auth0 brute-force protection](https://auth0.com/docs/secure/attack-protection/brute-force-protection)
+- [Auth0 My Account API](https://auth0.com/docs/manage-users/my-account-api)
 
 ---
 
@@ -85,6 +106,18 @@ The tools return selected profile, authentication-event, and block fields. Diagn
 <!-- Generated by nodes:docs-generate. Do not edit by hand. -->
 
 ## Schema
+
+### Auth0 FGA (`services.fga.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `auth0fga.apiUrl` | `string` | **Regional API URL**<br/>Auth0 FGA regional URL, for example https://api.us1.fga.dev. | `""` |
+| `auth0fga.clientId` | `string` | **Client ID**<br/>Read-only Auth0 FGA client ID. | `""` |
+| `auth0fga.clientSecret` | `string` | **Client secret**<br/>Use a RocketRide variable reference for the read-only FGA client secret. | `""` |
+| `auth0fga.modelId` | `string` | **Authorization model ID**<br/>The pinned authorization model ID. | `""` |
+| `auth0fga.storeId` | `string` | **Store ID**<br/>The authorized FGA store ID. | `""` |
+
+### Auth0 (`services.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
@@ -95,6 +128,7 @@ The tools return selected profile, authentication-event, and block fields. Diagn
 ## Dependencies
 
 - `requests`
+- `pyjwt[crypto]`
 
 ## Source
 

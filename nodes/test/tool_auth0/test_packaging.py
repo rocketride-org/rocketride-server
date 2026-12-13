@@ -183,3 +183,31 @@ def test_read_only_credentials_are_sufficient_for_catalog_readiness(monkeypatch)
     assert state['status'] == 'configured' and not state['missing']
     assert set(state['wiring']) == {'auth0.domain', 'auth0.clientId', 'auth0.clientSecret'}
     assert sorted(module.setup_block(entry)['variables']) == sorted(read_vars)
+
+
+def test_fga_credentials_match_registered_service(monkeypatch):
+    module_path = ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'modules' / 'mcp' / 'credentials.py'
+    spec = importlib.util.spec_from_file_location('auth0_fga_packaging_credentials', module_path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    entry = module.load_catalog(ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'modules' / 'mcp' / 'credentials.json')[
+        'tool_auth0_fga'
+    ]
+    variables = [
+        'ROCKETRIDE_FGA_API_URL',
+        'ROCKETRIDE_FGA_STORE_ID',
+        'ROCKETRIDE_FGA_MODEL_ID',
+        'ROCKETRIDE_FGA_CLIENT_ID',
+        'ROCKETRIDE_FGA_CLIENT_SECRET',
+    ]
+    state = module.evaluate(entry, variables)
+    assert state['status'] == 'configured' and not state['missing']
+    assert set(state['wiring']) == {
+        'auth0fga.apiUrl',
+        'auth0fga.storeId',
+        'auth0fga.modelId',
+        'auth0fga.clientId',
+        'auth0fga.clientSecret',
+    }
+    assert sorted(module.setup_block(entry)['variables']) == sorted(variables)

@@ -19,14 +19,15 @@ TSX = ROOT / 'apps' / 'shared' / 'node_modules' / 'tsx' / 'dist' / 'cjs' / 'inde
     not shutil.which('node') or not RJSF.exists() or not TSX.exists(),
     reason='RocketRide UI dependencies are not installed',
 )
-def test_read_secret_stored_missing_and_replaced():
+@pytest.mark.parametrize('service_file', ['services.json', 'services.fga.json'])
+def test_read_secret_stored_missing_and_replaced(service_file):
     """Validate read secrets with the same stored-field handling as the UI."""
     script = r"""
 const fs = require('fs');
 const { getSecuredFormData, removeRequired, validateFormData } = require('./apps/shared/src/components/node-config/rjsf.ts');
-const service = JSON.parse(fs.readFileSync('nodes/src/nodes/tool_auth0/services.json'));
+const service = JSON.parse(fs.readFileSync(process.argv[1]));
 const schema = { type: 'object', properties: {
-  clientSecret: service.fields['auth0.clientSecret'], secureParameters: {type: 'object'}
+  clientSecret: service.fields[service.prefix + '.clientSecret'], secureParameters: {type: 'object'}
 }, required: ['clientSecret'] };
 const cases = [
   ['stored and empty', {clientSecret:'', secureParameters:{secure:['clientSecret'],token:'opaque'}}, true, false],
@@ -45,7 +46,7 @@ for (const [index, [name, data, expectedValid, expectedRequired]] of cases.entri
 }
 """
     result = subprocess.run(
-        ['node', '--require', str(TSX), '-e', script],
+        ['node', '--require', str(TSX), '-e', script, 'nodes/src/nodes/tool_auth0/' + service_file],
         cwd=ROOT,
         capture_output=True,
         text=True,
