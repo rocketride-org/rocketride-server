@@ -451,6 +451,11 @@ def _prepare_environment() -> None:
        packages are installed there when the node asks for them, as before
        (``depends(<its file>)``), at the versions resolved here.
 
+    A run started with no node folder at all (a container or a pod of a
+    server with node sources, which it cannot see) writes the files to
+    ``<env>/nodes/<folder>/`` too, so its nodes are resolved the same way; the
+    nodes themselves it unpacks beside its engine, which is its own alone.
+
     A run that was given no folder (an engine started by hand) skips all of
     it and installs as a node asks, into the engine's own packages.
 
@@ -463,12 +468,12 @@ def _prepare_environment() -> None:
 
     env_dir = os.environ.get('RR_ENV_DIR') or ''
     sources = engLib.nodesSourceDir()
-    if not env_dir or not sources:
+    if not env_dir:
         return
     env_dir = os.path.abspath(env_dir)
     env_nodes = os.path.join(env_dir, 'nodes')
     site_libs = os.path.join(env_dir, 'site-libs')
-    holds_nodes = _same_folder(sources, env_nodes)
+    holds_nodes = bool(sources) and _same_folder(sources, env_nodes)
 
     carried = _read_task_file().get('nodeRequirements')
     folders: List[str] = []
@@ -477,7 +482,10 @@ def _prepare_environment() -> None:
         os.makedirs(site_libs, exist_ok=True)
         for module, files in (carried if isinstance(carried, dict) else {}).items():
             module = str(module)
-            if holds_nodes:
+            if holds_nodes or not sources:
+                # Where the installer reads them: the run's own nodes folder. With no node folder given
+                # (a container of a server with node sources) the node itself is unpacked beside the
+                # engine, and these files stand for it in the resolve
                 folders.append(_write_requirement_files(env_nodes, module, files if isinstance(files, dict) else {}))
             elif _has_definition(sources, module) and not _is_compiled_source(sources, module):
                 # The node sources define it: that folder is the one that runs, with its own files

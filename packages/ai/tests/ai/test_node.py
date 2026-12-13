@@ -1360,6 +1360,22 @@ def test_a_run_of_a_server_with_node_sources_installs_for_the_source_folders(mon
     assert node._nodes_dir() != str(env / 'nodes')
 
 
+def test_a_run_started_with_no_node_folder_resolves_its_nodes_in_its_own_folder_all_the_same(monkeypatch, tmp_path):
+    """A container of a server with node sources is given a folder and no ``--nodes``: its nodes are resolved the same way."""
+    env, calls = _environment(
+        monkeypatch, tmp_path, None, {'store_weaviate': {'requirements.txt': 'weaviate-client\n'}}
+    )
+
+    node._prepare_environment()
+
+    folder = env / 'nodes' / 'store_weaviate'
+    assert (folder / 'requirements.txt').read_bytes() == b'weaviate-client\n'
+    assert calls == [('environment', str(env)), ('folders', [str(folder)]), ('install', str(env / 'site-libs'))]
+    # The node itself is unpacked beside the engine, which in a container is this run's alone
+    assert (node._env_dir, node._env_holds_nodes) == (str(env), False)
+    assert node._nodes_dir() != str(env / 'nodes')
+
+
 def test_a_run_given_no_folder_of_its_own_prepares_nothing(monkeypatch, tmp_path):
     env, calls = _environment(monkeypatch, tmp_path, lambda env: env / 'nodes', {'llm_x': {'requirements.txt': 'a\n'}})
     monkeypatch.delenv('RR_ENV_DIR')
