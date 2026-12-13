@@ -157,10 +157,6 @@ function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 	return read;
 }
 
-/** The engine's providers alone (`readProviderRead`), for a caller that shows what could be read. */
-async function readProviders(c: RocketRideClient): Promise<readonly Provider[]> {
-	return (await readProviderRead(c)).providers;
-}
 
 /**
  * Whether a run can use the connection for the person: active, served as saved (no `problem`), and at
@@ -175,15 +171,17 @@ interface Reach {
 	readonly all: readonly Provider[];
 	readonly reachable: readonly Provider[];
 	readonly homeTeamId: string | undefined;
+	/** False when a provider's node could not be read, so `all` may lack a provider the engine has. */
+	readonly complete: boolean;
 }
 
 /** One read of the engine's providers and the person's connections, or null when either cannot be read. Connections are read fresh, so one added since counts. */
 async function readReach(c: RocketRideClient): Promise<Reach | null> {
 	try {
-		const [all, connections, { homeTeam }] = await Promise.all([readProviders(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
+		const [{ providers: all, complete }, connections, { homeTeam }] = await Promise.all([readProviderRead(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
 		const homeTeamId = homeTeam?.id;
 		const types = new Set(connections.filter((connection) => usable(connection, homeTeamId)).map((connection) => connection.type));
-		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId };
+		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, complete };
 	} catch (err) {
 		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
 		return null;
@@ -201,7 +199,10 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
 export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice, ModelChoice | undefined]): Promise<{ choice: ModelChoice; listed: boolean }> {
 	const c = client();
 	const reach = c ? await readReach(c) : null;
-	const choice = (reach && modelAmong(reach.reachable, wanted)) ?? wanted[0];
+	// A conversation's provider that is missing only because its node could not be read keeps the
+	// conversation's model: the send reads again, and fails as retryable if the node is still unreadable
+	const unread = reach !== null && !reach.complete && !reach.all.some((p) => p.id === wanted[0].provider);
+	const choice = (!unread && reach && modelAmong(reach.reachable, wanted)) || wanted[0];
 	const provider = reach?.all.find((p) => p.id === choice.provider);
 	return { choice, listed: provider !== undefined && listsModel(provider, choice.model) };
 }
