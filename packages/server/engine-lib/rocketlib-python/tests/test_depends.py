@@ -2640,6 +2640,73 @@ class TestRunEnvironment:
         assert run.installs == [], 'nothing is installed with --target'
         assert sys.path == path_before
 
+    def test_a_file_installed_for_other_processes_fails_where_it_does_not_resolve_and_adopts_nothing(
+        self, run, exe_dir, monkeypatch
+    ):
+        """``shared``: a build step installs a test run's packages. A folder of that step's own is one the
+        run never reads, so the failed compile is the step's error, with the resolver's message.
+        """
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        run.fail.add('nodes-under-base')
+        path_before = list(sys.path)
+        monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        with pytest.raises(RuntimeError, match="cannot be installed into the engine's packages") as refused:
+            depends.depends(str(tool), shared=True)
+
+        assert str(tool) in str(refused.value) and 'Failed to compile constraints' in str(refused.value)
+        assert depends._env_dir is None and depends.target_dir() is None
+        assert run.installs == [] and str(tool) not in depends._processed
+        assert sys.path == path_before
+
+    def test_a_file_installed_for_other_processes_goes_into_the_engines_packages(self, run, exe_dir, monkeypatch):
+        """``shared`` and nothing fails: the shared constraints and the shared site-packages install."""
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        installs = []
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: installs.append(a))
+        monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        depends.depends(str(tool), shared=True)
+
+        assert installs == [(str(tool), str(run.cache / 'constraints.txt'))]
+        assert depends._env_dir is None and run.installs == []
+
+    def test_a_file_installed_for_other_processes_is_refused_by_a_process_with_a_folder_of_its_own(
+        self, run, exe_dir, monkeypatch
+    ):
+        """``shared`` in a process that named its folder: what it installs goes there, so the call is refused."""
+        depends.use_environment(str(run.env))
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        with pytest.raises(RuntimeError, match='this process installs into a folder of its own'):
+            depends.depends(str(tool), shared=True)
+
+        assert run.installs == [] and str(tool) not in depends._processed
+
+    def test_a_folder_taken_for_this_process_alone_is_said_on_stderr(self, run, exe_dir, monkeypatch, capsys):
+        """Without ``shared`` the folder is taken, and stderr names the file and carries the resolver's message."""
+        import shutil
+        import tempfile
+
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        run.fail.add('nodes-under-base')
+        run.file_pins = 'beta==2.0\n'
+        monkeypatch.setattr(tempfile, 'tempdir', str(exe_dir))
+        monkeypatch.setattr(sys, 'path', list(sys.path))
+
+        try:
+            depends.depends(str(tool))
+            said = capsys.readouterr().err
+            assert str(tool) in said and 'for this process alone' in said and 'Failed to compile constraints' in said
+        finally:
+            if depends._env_dir is not None:
+                shutil.rmtree(depends._env_dir, ignore_errors=True)
+
     def test_without_an_environment_depends_with_no_file_raises_and_adopts_nothing(self, run, monkeypatch):
         """No file is being installed: a failed compile is the caller's error, and no folder is adopted."""
         run.fail.add('base')

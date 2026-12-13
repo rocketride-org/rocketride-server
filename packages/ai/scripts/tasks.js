@@ -99,9 +99,15 @@ function makeRunPytestAction(options = {}) {
 			task.output = `Installing AI test requirements (${aiTestRequirements})...`;
 			// Install via depends() so the engine's constraints apply; plain pip
 			// ignores them and resolves unpinned deps (e.g. pillow) to latest.
+			// shared: the packages are for the test run that follows, so they go
+			// into the engine's packages or this step fails.
 			await execCommand(
 				ENGINE,
-				['-c', 'import sys; from depends import depends; depends(sys.argv[1])', aiTestRequirements],
+				[
+					'-c',
+					'import sys; from depends import depends; depends(sys.argv[1], shared=True)',
+					aiTestRequirements,
+				],
 				{
 					task,
 					cwd: SERVER_DIR,
