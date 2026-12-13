@@ -2337,6 +2337,8 @@ describe('RocketRideClient SSE dispatch', () => {
 			// As request() does: the frame is numbered when it is sent, not when it is built
 			request.seq = 4242;
 			frames.push(request);
+			// ... and its answer and events come off the socket, never in the turn that sent it
+			await Promise.resolve();
 			// The request's events arrive while it runs, before its answer names the tree
 			const body = { pipeId: 3, traceId: 'n.e.9', requestSeq: 4242, data: {} };
 			await client.onEvent({ type: 'event', seq: 1, event: 'apaevt_sse', body: { ...body, type: 'first' } });

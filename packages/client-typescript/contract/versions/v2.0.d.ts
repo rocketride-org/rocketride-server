@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: f0d35fc7a68053fa535032fc4352a7593fcb4081
+// Source commit: 6b22f13e04b67c5d974af529c0ce84ed2c7d9040
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4887,7 +4887,7 @@ export declare const CONST_DEFAULT_SERVICE: string;
 export declare const CONST_SOCKET_TIMEOUT: number;
 /**
  * submit() data up to this many bytes travels inline in ONE request; larger
- * payloads (and every call with onSSE) stream through pipe open/write/close.
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
  * One shared constant with the server and the Python SDK (1 MiB).
  */
 export declare const SUBMIT_INLINE_MAX: number;
@@ -7738,8 +7738,11 @@ export declare class RocketRideClient extends DAPClient {
      * preview has no version, so there the app passes `version` itself (as on
      * `use()`).
      * Data up to `SUBMIT_INLINE_MAX` bytes
-     * travels inline in the one request; larger data, and every call with
-     * `onSSE`, streams through a pipe on the control the server answered with.
+     * travels inline in the one request; larger data streams through a pipe on
+     * the control the server answered with. A call with `onSSE` goes inline
+     * once the server has answered a `process` request on this connection (it
+     * then stamps the request's events with the request's number); until
+     * then it streams.
      *
      * @param options.name - The pipeline's address (XOR with pipeline/filepath)
      * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
