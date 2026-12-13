@@ -1,7 +1,9 @@
 #!/bin/sh
-# Checks a node image as a task gets it: capabilities dropped, no network for
-# the installs. Used by `container:test` and by the release workflow
-# before the image is signed.
+# Checks a node image as a task gets it, capabilities dropped, and that its
+# wheel cache alone can serve the installs: they run with no network and
+# UV_OFFLINE=1, which a task has only when its runtime's UV_OFFLINE setting is
+# true. Used by `container:test` and by the release workflow before the image
+# is signed.
 #
 #   docker/test-node-image.sh <image> <seed nodes folder>
 #
@@ -45,7 +47,7 @@ seed_node() {
     esac
 }
 
-# Installs warmed file $1 with no network, as a run does: a node's file with the
+# Installs warmed file $1 with no network, laid out as a run has it: a node's file with the
 # node's folder mounted read-only where a run that downloaded it has it. The
 # rest of the arguments go to docker run.
 install_offline() {

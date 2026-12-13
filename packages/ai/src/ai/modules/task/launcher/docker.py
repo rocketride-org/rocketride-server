@@ -272,13 +272,16 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'mounts': '',
     'log_driver': 'none',
     'instance': '',
-    # 'true': a task installs its nodes' packages from the image's wheel cache only, with no package index
-    'uv_offline': 'true',
+    # 'false': uv consults the package index for a task's packages and takes from the image's wheel cache what it
+    # already holds. 'true' is an operator's choice for an installation with no route to an index: the task starts
+    # with UV_OFFLINE=1 and installs from the cache alone; a step the cache cannot serve is run again with the
+    # network (depends.py), and fails if there is none
+    'uv_offline': 'false',
 }
 
-# Names that put another package index in PyPI's place. Offline, uv reads only the cache of the index it uses, and
-# the image's was filled from PyPI: a task finds nothing. An index added to PyPI's (UV_EXTRA_INDEX_URL, UV_INDEX)
-# or UV_FIND_LINKS leaves that cache in reach
+# Names that put another package index in PyPI's place. With uv_offline true, uv reads only the cache of the index
+# it uses, and the image's was filled from PyPI: a task finds nothing. An index added to PyPI's (UV_EXTRA_INDEX_URL,
+# UV_INDEX) or UV_FIND_LINKS leaves that cache in reach
 UV_OFFLINE_INDEX_NAMES = ('UV_INDEX_URL', 'UV_DEFAULT_INDEX')
 # PyPI's own index, spelled as uv spells it: the cache was filed under it. With a trailing slash it is another
 # cache key, and a task finds nothing
@@ -288,6 +291,8 @@ PYPI_INDEX_URL = 'https://pypi.org/simple'
 def refuse_an_index_offline(environ: Mapping[str, str], runtime: str, configured: bool) -> None:
     """
     Refuse a package index in PyPI's place while tasks install offline from the image's wheel cache.
+
+    Called only when ``uv_offline`` is true, which it is not by default.
 
     Args:
         environ: The engine's environment.
@@ -1270,8 +1275,8 @@ class DockerLauncher(Launcher):
         The task's environment as the container gets it.
 
         Host-only variables stay out, and the runtime's own values (the mounted directories, the model cache,
-        ``UV_OFFLINE``, and last the launch's own folder, ``RR_ENV_DIR``) go on top. No database DSN is in
-        it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
+        ``UV_OFFLINE`` where ``uv_offline`` is true, and last the launch's own folder, ``RR_ENV_DIR``) go on top.
+        No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1284,7 +1289,9 @@ class DockerLauncher(Launcher):
         env = {name: value for name, value in spec.env.items() if not is_host_only(name) and not is_cli_name(name)}
         if self.config['models']:
             env['HF_HOME'] = '/models'
-        # Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV lists it
+        # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
+        # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
+        # lists it
         if self.config['uv_offline'] == 'true':
             env['UV_OFFLINE'] = '1'
         env.update(overrides)

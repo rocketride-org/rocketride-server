@@ -45,19 +45,19 @@ Pipelines, their results and the protocol clients speak do not change.
 
 Everything else is set in the engine's environment or its `.env` file:
 
-| Variable               | Default                     | Effect                                                                                                                                                                                                                    |
-| ---------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RR_DOCKER_IMAGE`      | `rocketride/node:<version>` | The node image. Never `latest`: a task protocol of another version is not compatible. An image of your own must keep the default one's user, uid and gid 1000, and its entrypoint (tini) or have none.                    |
-| `RR_DOCKER_PUBLISH`    | `auto`                      | `true` dials a port published on `127.0.0.1`, `false` dials the container's IP; `auto` decides from the daemon (below).                                                                                                   |
-| `RR_DOCKER_MEMORY`     | `2g`                        | Memory limit per task.                                                                                                                                                                                                    |
-| `RR_DOCKER_CPUS`       | `1`                         | CPU limit per task.                                                                                                                                                                                                       |
-| `RR_DOCKER_PIDS_LIMIT` | `4096`                      | Processes and threads per task, so that one task cannot use up the host's process table and stop the others.                                                                                                              |
-| `RR_DOCKER_NETWORK`    | `bridge`                    | The Docker network tasks join. `host`, `none` and `container:<name>` are refused: each task needs a network of its own.                                                                                                   |
-| `RR_DOCKER_MODELS`     | none                        | A host directory of model files, mounted read-only at `/models`, with `HF_HOME` pointing there. The daemon must find it at the same path: one it does not find is created on its host, empty.                             |
-| `RR_DOCKER_MOUNTS`     | none                        | Comma-separated names of variables that name host directories a task needs; each is mounted read-only at `/opt/mounts/<name>`, and the variable points there inside the container. The node tests use it for their mocks. |
-| `RR_DOCKER_LOG_DRIVER` | `none`                      | The containers' log driver. Task output always reaches the engine; `json-file` also makes `docker logs` work while a task runs.                                                                                           |
-| `RR_DOCKER_INSTANCE`   | `<hostname>:<engine port>`  | Labels the engine's containers. It must stay the same across restarts so the engine can remove containers an earlier run left behind.                                                                                     |
-| `RR_DOCKER_UV_OFFLINE` | `true`                      | `true` starts each task with `UV_OFFLINE=1`: its nodes' packages come from the image's wheel cache, with no package index (see [Node packages](#node-packages)). `false` lets a task download what the cache lacks.       |
+| Variable               | Default                     | Effect                                                                                                                                                                                                                                                                              |
+| ---------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RR_DOCKER_IMAGE`      | `rocketride/node:<version>` | The node image. Never `latest`: a task protocol of another version is not compatible. An image of your own must keep the default one's user, uid and gid 1000, and its entrypoint (tini) or have none.                                                                              |
+| `RR_DOCKER_PUBLISH`    | `auto`                      | `true` dials a port published on `127.0.0.1`, `false` dials the container's IP; `auto` decides from the daemon (below).                                                                                                                                                             |
+| `RR_DOCKER_MEMORY`     | `2g`                        | Memory limit per task.                                                                                                                                                                                                                                                              |
+| `RR_DOCKER_CPUS`       | `1`                         | CPU limit per task.                                                                                                                                                                                                                                                                 |
+| `RR_DOCKER_PIDS_LIMIT` | `4096`                      | Processes and threads per task, so that one task cannot use up the host's process table and stop the others.                                                                                                                                                                        |
+| `RR_DOCKER_NETWORK`    | `bridge`                    | The Docker network tasks join. `host`, `none` and `container:<name>` are refused: each task needs a network of its own.                                                                                                                                                             |
+| `RR_DOCKER_MODELS`     | none                        | A host directory of model files, mounted read-only at `/models`, with `HF_HOME` pointing there. The daemon must find it at the same path: one it does not find is created on its host, empty.                                                                                       |
+| `RR_DOCKER_MOUNTS`     | none                        | Comma-separated names of variables that name host directories a task needs; each is mounted read-only at `/opt/mounts/<name>`, and the variable points there inside the container. The node tests use it for their mocks.                                                           |
+| `RR_DOCKER_LOG_DRIVER` | `none`                      | The containers' log driver. Task output always reaches the engine; `json-file` also makes `docker logs` work while a task runs.                                                                                                                                                     |
+| `RR_DOCKER_INSTANCE`   | `<hostname>:<engine port>`  | Labels the engine's containers. It must stay the same across restarts so the engine can remove containers an earlier run left behind.                                                                                                                                               |
+| `RR_DOCKER_UV_OFFLINE` | `false`                     | `false`: a task asks the package index which versions to use and downloads only what the image's wheel cache does not hold. `true` starts each task with `UV_OFFLINE=1`, for a host with no route to an index: the task uses the cache alone (see [Node packages](#node-packages)). |
 
 Started from the command line, as above, the engine reads these settings only
 from the variables. A program that starts the engine itself, by calling
@@ -130,11 +130,12 @@ the task only when `RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names it. The task
 keeps the image's own home, new with each container. A task whose
 `RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names one of the variables that stay out
 is not started. Values reach the container by name, never on a command line.
-A task also gets `UV_OFFLINE=1` unless `RR_DOCKER_UV_OFFLINE` or
-`RR_K8S_UV_OFFLINE` is `false` (see [Node packages](#node-packages)): uv then
-downloads nothing, so what an index or find-links URL named here would serve
-must already be in its cache. It never gets
-the engine's `UV_NO_CACHE`: the cache it installs from is the image's.
+A task gets `UV_OFFLINE=1` only when `RR_DOCKER_UV_OFFLINE` or
+`RR_K8S_UV_OFFLINE` is `true` (see [Node packages](#node-packages)): uv then
+asks no index, so what an index or find-links URL named here would serve must
+already be in its cache. Otherwise it gets `UV_OFFLINE` only if the engine
+passes one. It never gets the engine's `UV_NO_CACHE`: the image's cache is
+there to save it downloads.
 
 Every variable a task gets is visible to anyone who can run `docker inspect` on
 its container. Treat access to the Docker daemon as access to those values.
@@ -156,39 +157,45 @@ task's own when the node asks for it.
 The image ships the versions of the engine's own packages worked out, and a
 node is installed under them. A node that needs another version of one of
 those packages gets that version in the task's own folder, for that task
-alone; working that out takes the network (see below), since the engine's
-own packages are then worked out again with it. Two nodes of one pipeline
-that cannot be installed together are refused, by name. By default a task starts
-with
-`UV_OFFLINE=1`, so uv first takes everything from the cache and asks no package
-index: a second or two for `llm_openai`'s packages, with no internet access,
-and a network that drops its traffic instead of refusing it does not hold the
-install. When the cache cannot serve a step (two nodes that together need
-another version of a package than either needs alone, or a published node whose
-packages the image never held), the task runs that step again with the
-network, and downloads what is missing from PyPI or the index the engine
-passes it (see [Environment](#environment)). A task that needs a download and
-has no route to an index fails that step.
+alone; working that out takes the network, since the engine's own packages
+are then worked out again with it. Two nodes of one pipeline that cannot be
+installed together are refused, by name.
+
+By default a task asks the package index which versions to use, and downloads
+only what the cache does not hold. A requirement with no pinned version
+therefore gets the current release, a security fix included, and not the one
+the image was built with. The cache is there to save downloads, not to decide
+versions. The index is PyPI, or the one the engine passes the task (see
+[Environment](#environment)); a run that names a published node gets the
+engine's index only when `RR_SUBPROCESS_ENV` lists its name exactly. A task
+needs a route to that index: without one, its installs fail.
+
+For an installation with no route to an index, set `RR_DOCKER_UV_OFFLINE` (or
+`RR_K8S_UV_OFFLINE`) to `true`. Each task then starts with `UV_OFFLINE=1` and
+uses the cache alone: uv asks no index, and the versions are the ones the
+image was built with. When the cache cannot serve a step (two nodes that
+together need another version of a package than either needs alone, a node
+that needs another version of one of the engine's packages, or a published
+node whose packages the image never held), the task runs that step again with
+the network, and fails that step if it has no route to an index.
 
 `UV_OFFLINE` is uv's setting, not a network control: code in a task that calls
-pip, or clears the variable, still reaches whatever the network allows. With
-`RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) set to `false`, a task uses the
-network from the start; a run that names a published node gets the engine's
-index only when `RR_SUBPROCESS_ENV` lists its name exactly. The task then gets
-`UV_OFFLINE` only if the engine passes one.
+pip, or clears the variable, still reaches whatever the network allows.
 
-The cache was filled from PyPI, and offline, uv looks only in the cache of the
-index it uses. So with `true`, no task starts while the engine's environment
-sets `UV_INDEX_URL` or `UV_DEFAULT_INDEX` to another index than PyPI's own
-`https://pypi.org/simple` (spelled exactly so): the engine logs that the task
-runtime is not ready, each task start fails with an error naming the variable,
-and containers an earlier run left behind stay until the engine starts with a
-setting it can use. Set `RR_DOCKER_UV_OFFLINE` (or `RR_K8S_UV_OFFLINE`) to
-`false` to have tasks download from that index; where a program that starts the
-engine itself sets `uv_offline` under the `docker` (or `k8s`) key of its
+The cache was filled from PyPI, and with `UV_OFFLINE=1` uv looks only in the
+cache of the index it uses. So with the setting `true`, no task starts while
+the engine's environment sets `UV_INDEX_URL` or `UV_DEFAULT_INDEX` to another
+index than PyPI's own `https://pypi.org/simple` (spelled exactly so): the
+engine logs that the task runtime is not ready, each task start fails with an
+error naming the variable, and containers an earlier run left behind stay
+until the engine starts with a setting it can use. Set the setting back to
+`false` to have tasks download from that index; where a program that starts
+the engine itself sets `uv_offline` under the `docker` (or `k8s`) key of its
 `config`, set it there, since it wins over the variable. Or remove the index
 variable. An index added to PyPI's (`UV_EXTRA_INDEX_URL`, `UV_INDEX`) and
-`UV_FIND_LINKS` leave installs from the cache working.
+`UV_FIND_LINKS` leave installs from the cache working. With the default,
+`false`, none of this applies: a task asks whichever index the engine passes
+it.
 
 An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) is quicker with such a
 cache too, holding its nodes' packages at the image's `UV_CACHE_DIR`; without
@@ -377,26 +384,26 @@ enforces the `restricted` Pod Security Standard.
 
 Everything else is set in the engine's environment or its `.env` file:
 
-| Variable                                      | Default                                            | Effect                                                                                                                                                                                                                                                        |
-| --------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RR_K8S_NAMESPACE`                            | `rocketride-tasks`                                 | The namespace the Jobs are created in.                                                                                                                                                                                                                        |
-| `RR_K8S_CONTEXT`                              | the current context                                | The kubeconfig context. Leave it unset for an engine that runs in the cluster.                                                                                                                                                                                |
-| `RR_K8S_IMAGE`                                | `rocketride/node:<version>`                        | The node image. Never `latest`: a task protocol of another version is not compatible.                                                                                                                                                                         |
-| `RR_K8S_IMAGE_PULL_POLICY`                    | `Never` for `rocketride/node`, else `IfNotPresent` | `Always`, `IfNotPresent` or `Never`. By default an image of another name is pulled when the node lacks it.                                                                                                                                                    |
-| `RR_K8S_MEMORY`, `RR_K8S_CPUS`                | `2Gi`, `1`                                         | Memory and CPU limit per task.                                                                                                                                                                                                                                |
-| `RR_K8S_MEMORY_REQUEST`, `RR_K8S_CPU_REQUEST` | `256Mi`, `100m`                                    | What the cluster reserves for each task.                                                                                                                                                                                                                      |
-| `RR_K8S_EPHEMERAL_STORAGE`                    | none                                               | Disk limit per task. Unset, the namespace's own limits apply.                                                                                                                                                                                                 |
-| `RR_K8S_REACH`                                | `auto`                                             | `pod` dials the pod's IP, `forward` dials a port forwarded to `127.0.0.1`; `auto` decides from where the engine runs (below).                                                                                                                                 |
-| `RR_K8S_HOST_ALIAS`                           | none                                               | The name pods reach the engine's host by (see [How it differs from docker](#how-it-differs-from-docker)).                                                                                                                                                     |
-| `RR_K8S_MOUNTS`                               | none                                               | Comma-separated names of variables that name host directories a task needs; each is copied into the pod at `/opt/data/mounts/<name>` without its symbolic links, 16 MiB in all at most, and the variable points there. The node tests use it for their mocks. |
-| `RR_K8S_INSTANCE`                             | `<hostname>-<engine port>`                         | Labels the engine's Jobs. It must stay the same across restarts so the engine can remove Jobs an earlier run left behind.                                                                                                                                     |
-| `RR_K8S_NODE_SELECTOR`                        | none                                               | `key=value[,key=value]`: the node labels a task's pod asks for.                                                                                                                                                                                               |
-| `RR_K8S_TOLERATIONS`                          | none                                               | A JSON list of tolerations, as a pod spec holds them.                                                                                                                                                                                                         |
-| `RR_K8S_NODE`                                 | none                                               | The node tasks run on; `same` is the engine's own, read from `NODE_NAME`.                                                                                                                                                                                     |
-| `RR_K8S_RUNTIME_CLASS`                        | none                                               | The pods' runtime class.                                                                                                                                                                                                                                      |
-| `RR_K8S_START_TIMEOUT`                        | `120`                                              | Seconds a task's pod may take to run before the start fails.                                                                                                                                                                                                  |
-| `RR_K8S_TTL`                                  | `600`                                              | Seconds the cluster keeps a finished Job the engine did not remove itself.                                                                                                                                                                                    |
-| `RR_K8S_UV_OFFLINE`                           | `true`                                             | As `RR_DOCKER_UV_OFFLINE` under docker: `true` starts each task with `UV_OFFLINE=1`, so its pod installs its nodes' packages with no package index (see [Node packages](#node-packages)).                                                                     |
+| Variable                                      | Default                                            | Effect                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RR_K8S_NAMESPACE`                            | `rocketride-tasks`                                 | The namespace the Jobs are created in.                                                                                                                                                                                                                                                                  |
+| `RR_K8S_CONTEXT`                              | the current context                                | The kubeconfig context. Leave it unset for an engine that runs in the cluster.                                                                                                                                                                                                                          |
+| `RR_K8S_IMAGE`                                | `rocketride/node:<version>`                        | The node image. Never `latest`: a task protocol of another version is not compatible.                                                                                                                                                                                                                   |
+| `RR_K8S_IMAGE_PULL_POLICY`                    | `Never` for `rocketride/node`, else `IfNotPresent` | `Always`, `IfNotPresent` or `Never`. By default an image of another name is pulled when the node lacks it.                                                                                                                                                                                              |
+| `RR_K8S_MEMORY`, `RR_K8S_CPUS`                | `2Gi`, `1`                                         | Memory and CPU limit per task.                                                                                                                                                                                                                                                                          |
+| `RR_K8S_MEMORY_REQUEST`, `RR_K8S_CPU_REQUEST` | `256Mi`, `100m`                                    | What the cluster reserves for each task.                                                                                                                                                                                                                                                                |
+| `RR_K8S_EPHEMERAL_STORAGE`                    | none                                               | Disk limit per task. Unset, the namespace's own limits apply.                                                                                                                                                                                                                                           |
+| `RR_K8S_REACH`                                | `auto`                                             | `pod` dials the pod's IP, `forward` dials a port forwarded to `127.0.0.1`; `auto` decides from where the engine runs (below).                                                                                                                                                                           |
+| `RR_K8S_HOST_ALIAS`                           | none                                               | The name pods reach the engine's host by (see [How it differs from docker](#how-it-differs-from-docker)).                                                                                                                                                                                               |
+| `RR_K8S_MOUNTS`                               | none                                               | Comma-separated names of variables that name host directories a task needs; each is copied into the pod at `/opt/data/mounts/<name>` without its symbolic links, 16 MiB in all at most, and the variable points there. The node tests use it for their mocks.                                           |
+| `RR_K8S_INSTANCE`                             | `<hostname>-<engine port>`                         | Labels the engine's Jobs. It must stay the same across restarts so the engine can remove Jobs an earlier run left behind.                                                                                                                                                                               |
+| `RR_K8S_NODE_SELECTOR`                        | none                                               | `key=value[,key=value]`: the node labels a task's pod asks for.                                                                                                                                                                                                                                         |
+| `RR_K8S_TOLERATIONS`                          | none                                               | A JSON list of tolerations, as a pod spec holds them.                                                                                                                                                                                                                                                   |
+| `RR_K8S_NODE`                                 | none                                               | The node tasks run on; `same` is the engine's own, read from `NODE_NAME`.                                                                                                                                                                                                                               |
+| `RR_K8S_RUNTIME_CLASS`                        | none                                               | The pods' runtime class.                                                                                                                                                                                                                                                                                |
+| `RR_K8S_START_TIMEOUT`                        | `120`                                              | Seconds a task's pod may take to run before the start fails.                                                                                                                                                                                                                                            |
+| `RR_K8S_TTL`                                  | `600`                                              | Seconds the cluster keeps a finished Job the engine did not remove itself.                                                                                                                                                                                                                              |
+| `RR_K8S_UV_OFFLINE`                           | `false`                                            | As `RR_DOCKER_UV_OFFLINE` under docker: by default a task's pod asks the package index which versions to use and downloads only what the image's wheel cache does not hold; `true` starts each task with `UV_OFFLINE=1`, for a cluster with no route to an index (see [Node packages](#node-packages)). |
 
 Started from the command line, as above, the engine reads these settings only
 from the variables. A program that starts the engine itself, by calling

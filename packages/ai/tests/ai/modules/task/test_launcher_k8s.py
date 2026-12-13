@@ -423,20 +423,27 @@ def test_config_takes_server_config_over_environment_over_defaults(monkeypatch):
     assert cfg['image_pull_policy'] == 'Never'
 
 
-def test_config_installs_offline_unless_told_otherwise(monkeypatch):
-    """uv_offline is true by default; RR_K8S_UV_OFFLINE or the server config turn it off, in any case."""
+def test_config_consults_the_index_unless_told_otherwise(monkeypatch):
+    """uv_offline is false by default; RR_K8S_UV_OFFLINE or the server config turn it on, in any case."""
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
-    assert k8s_config({}, {})['uv_offline'] == 'true'
+    assert k8s_config({}, {})['uv_offline'] == 'false'
+    assert k8s_config({}, {'RR_K8S_UV_OFFLINE': ' True '})['uv_offline'] == 'true'
+    assert k8s_config({'k8s': {'uv_offline': True}}, {})['uv_offline'] == 'true'
+    # Said outright, false is false, and the server config wins over the variable either way
     assert k8s_config({}, {'RR_K8S_UV_OFFLINE': ' False '})['uv_offline'] == 'false'
     assert k8s_config({'k8s': {'uv_offline': False}}, {})['uv_offline'] == 'false'
-    # An index in PyPI's place goes with false only; one added to PyPI's keeps the image's cache in reach
+    assert k8s_config({'k8s': {'uv_offline': False}}, {'RR_K8S_UV_OFFLINE': 'true'})['uv_offline'] == 'false'
+    # An index in PyPI's place goes with false only, the default; one added to PyPI's keeps the image's cache in reach
     mirror = 'https://mirror.example/simple'
+    assert k8s_config({}, {'UV_INDEX_URL': mirror})['uv_offline'] == 'false'
     assert k8s_config({}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
     # The server config wins over the variable: the way out it names is the config's key
     with pytest.raises(ValueError, match='k8s.uv_offline to false in the server configuration') as refused:
         k8s_config({'k8s': {'uv_offline': 'true'}}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})
     assert 'RR_K8S_UV_OFFLINE' not in str(refused.value)
-    assert k8s_config({}, {'UV_EXTRA_INDEX_URL': mirror, 'UV_INDEX': mirror})['uv_offline'] == 'true'
+    added = {'UV_EXTRA_INDEX_URL': mirror, 'UV_INDEX': mirror}
+    assert k8s_config({}, {**added, 'RR_K8S_UV_OFFLINE': 'true'})['uv_offline'] == 'true'
+    assert k8s_config({}, added)['uv_offline'] == 'false'
 
 
 def test_config_never_pulls_the_default_image(monkeypatch):
@@ -474,7 +481,7 @@ def test_config_defaults(monkeypatch):
         'runtime_class': '',
         'start_timeout': '120',
         'ttl': '600',
-        'uv_offline': 'true',
+        'uv_offline': 'false',
     }
 
 
@@ -507,8 +514,14 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_NODE': 'same'}, 'NODE_NAME'),
         ({'RR_K8S_INSTANCE': '...'}, 'instance'),
         ({'RR_K8S_UV_OFFLINE': 'yes'}, 'uv_offline'),
-        ({'UV_INDEX_URL': 'https://mirror.example/simple'}, 'UV_INDEX_URL.*RR_K8S_UV_OFFLINE=false'),
-        ({'UV_DEFAULT_INDEX': 'https://mirror.example/simple'}, 'UV_DEFAULT_INDEX.*RR_K8S_UV_OFFLINE=false'),
+        (
+            {'UV_INDEX_URL': 'https://mirror.example/simple', 'RR_K8S_UV_OFFLINE': 'true'},
+            'UV_INDEX_URL.*RR_K8S_UV_OFFLINE=false',
+        ),
+        (
+            {'UV_DEFAULT_INDEX': 'https://mirror.example/simple', 'RR_K8S_UV_OFFLINE': 'true'},
+            'UV_DEFAULT_INDEX.*RR_K8S_UV_OFFLINE=false',
+        ),
     ],
 )
 def test_config_refuses_what_it_cannot_use(monkeypatch, environ, named):
@@ -1366,11 +1379,26 @@ async def test_task_file_and_environment_go_in_on_the_attach_stdin():
     assert env['MULTI'] == 'line one\nline two'
 
 
-async def test_a_task_installs_its_packages_offline_by_default():
-    """UV_OFFLINE=1 is in the start stream, whether the engine passed another value or none: uv uses the image's cache."""
+async def test_uv_offline_true_has_a_task_install_its_packages_offline():
+    """Turned on, UV_OFFLINE=1 is in the start stream, whether the engine passed another value or none."""
     cli = FakeKubectl()
-    await _launcher(cli).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    await _launcher(cli, uv_offline='true').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
     assert cli.task_environment()['UV_OFFLINE'] == '1'
+
+    untold = FakeKubectl()
+    await _launcher(untold, uv_offline='true').start(_spec())
+    assert untold.task_environment()['UV_OFFLINE'] == '1'
+
+
+async def test_a_task_consults_the_index_by_default():
+    """By default the launcher sets no UV_OFFLINE: the pod gets the engine's own value, if it passes one."""
+    told = FakeKubectl()
+    await _launcher(told).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.task_environment()['UV_OFFLINE'] == '0'
+
+    untold = FakeKubectl()
+    await _launcher(untold).start(_spec())
+    assert 'UV_OFFLINE' not in untold.task_environment()
 
 
 async def test_uv_offline_false_leaves_the_engines_own_choice():
