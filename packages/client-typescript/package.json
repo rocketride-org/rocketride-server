@@ -96,7 +96,7 @@
 		}
 	},
 	"optionalDependencies": {
-		"ws": "^8.20.1"
+		"ws": "^8.23.0"
 	},
 	"devDependencies": {
 		"@jest/globals": "^30.4.1",
@@ -111,6 +111,6 @@
 		"sequelize": "^6.37.8",
 		"ts-jest": "^29.4.10",
 		"typescript": "^5.0.0",
-		"ws": "^8.20.1"
+		"ws": "^8.23.0"
 	}
 }
