@@ -662,6 +662,8 @@ function makeRunPytestAction(options = {}) {
 			if (!options.test_full) {
 				extraArgs.push('--ignore-glob', '**/test_*_full.py', '--ignore-glob', '**/test_*_full/**');
 			}
+			// DIAGNOSTIC, never merged: the reasons of the failures a fresh machine shows
+			extraArgs.push('-rfE', '--tb=short', '--maxfail=12');
 
 			// Exclude skip_node tests by default (same as skip_nodes in pytest_generate_tests for dynamic tests)
 			const pytestTokens = splitPytestOpts(options.pytest);
