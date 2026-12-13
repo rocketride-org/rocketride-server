@@ -27,20 +27,15 @@ namespace rocketride {
 
 // Transform a System to a SystemStamp (useful for when you want to
 // adjust its bias)
-inline void __transform(time::SystemStamp &stamp,
-                        const time::SystemStamp &dateStamp,
-                        time::Duration offset) noexcept {
-    time::Duration durationOffset =
-        dateStamp.time_since_epoch() + offset.template as<time::seconds>();
-    stamp =
-        time::Clock::System::from_time_t(durationOffset.asSeconds().count());
+inline void __transform(time::SystemStamp &stamp, const time::SystemStamp &dateStamp, time::Duration offset) noexcept {
+    time::Duration durationOffset = dateStamp.time_since_epoch() + offset.template as<time::seconds>();
+    stamp = time::Clock::System::from_time_t(durationOffset.asSeconds().count());
 }
 
 #if ROCKETRIDE_PLAT_WIN
 // Transform FILETIME to uint64_t
 inline void __transform(const FILETIME &fileTime, uint64_t &qword) noexcept {
-    qword = (static_cast<uint64_t>(fileTime.dwHighDateTime) << 32) |
-            fileTime.dwLowDateTime;
+    qword = (static_cast<uint64_t>(fileTime.dwHighDateTime) << 32) | fileTime.dwLowDateTime;
 }
 
 // Transform uint64_t to FILETIME
@@ -52,8 +47,7 @@ inline void __transform(const uint64_t &qword, FILETIME &fileTime) noexcept {
 
 inline void __transform(const timespec &ts, time::Duration &duration) noexcept {
     using namespace std::chrono;
-    duration = duration_cast<nanoseconds>(seconds{ts.tv_sec} +
-                                          nanoseconds{ts.tv_nsec});
+    duration = duration_cast<nanoseconds>(seconds{ts.tv_sec} + nanoseconds{ts.tv_nsec});
 }
 
 inline void __transform(const time::Duration &duration, timespec &ts) noexcept {
@@ -65,8 +59,7 @@ inline void __transform(const time::Duration &duration, timespec &ts) noexcept {
 
 inline void __transform(const timespec &ts, time::SystemStamp &stamp) noexcept {
     using namespace std::chrono;
-    stamp =
-        time_point<system_clock, seconds>{_tr<time::Duration>(ts).asSeconds()};
+    stamp = time_point<system_clock, seconds>{_tr<time::Duration>(ts).asSeconds()};
 }
 
 inline void __transform(const time::SystemStamp &stamp, timespec &ts) noexcept {
@@ -76,27 +69,23 @@ inline void __transform(const time::SystemStamp &stamp, timespec &ts) noexcept {
     ts.tv_nsec = 0;
 };
 
-inline void __transform(const timespec &ts,
-                        time::PreciseStamp &stamp) noexcept {
+inline void __transform(const timespec &ts, time::PreciseStamp &stamp) noexcept {
     using namespace std::chrono;
-    stamp = time_point<high_resolution_clock, nanoseconds>{
-        _tr<time::Duration>(ts).asNanoseconds()};
+    stamp = time_point<high_resolution_clock, nanoseconds>{_tr<time::Duration>(ts).asNanoseconds()};
 }
 
-inline void __transform(const time::PreciseStamp &stamp,
-                        timespec &ts) noexcept {
+inline void __transform(const time::PreciseStamp &stamp, timespec &ts) noexcept {
     using namespace std::chrono;
     auto seconds = time_point_cast<std::chrono::seconds>(stamp);
     ts.tv_sec = _nc<decltype(ts.tv_sec)>(seconds.time_since_epoch().count());
-    auto nanoseconds = time_point_cast<std::chrono::nanoseconds>(stamp) -
-                       time_point_cast<std::chrono::nanoseconds>(seconds);
+    auto nanoseconds =
+        time_point_cast<std::chrono::nanoseconds>(stamp) - time_point_cast<std::chrono::nanoseconds>(seconds);
     ts.tv_nsec = _nc<decltype(ts.tv_nsec)>(nanoseconds.count());
 };
 
 inline void __transform(const timeval &tv, time::Duration &duration) noexcept {
     using namespace std::chrono;
-    duration = duration_cast<nanoseconds>(seconds{tv.tv_sec} +
-                                          microseconds{tv.tv_usec});
+    duration = duration_cast<nanoseconds>(seconds{tv.tv_sec} + microseconds{tv.tv_usec});
 }
 
 inline void __transform(const time::Duration &duration, timeval &tv) noexcept {
@@ -108,8 +97,7 @@ inline void __transform(const time::Duration &duration, timeval &tv) noexcept {
 
 inline void __transform(const timeval &tv, time::SystemStamp &stamp) noexcept {
     using namespace std::chrono;
-    stamp =
-        time_point<system_clock, seconds>{_tr<time::Duration>(tv).asSeconds()};
+    stamp = time_point<system_clock, seconds>{_tr<time::Duration>(tv).asSeconds()};
 }
 
 inline void __transform(const time::SystemStamp &stamp, timeval &tv) noexcept {
@@ -121,16 +109,15 @@ inline void __transform(const time::SystemStamp &stamp, timeval &tv) noexcept {
 
 inline void __transform(const timeval &tv, time::PreciseStamp &stamp) noexcept {
     using namespace std::chrono;
-    stamp = time_point<high_resolution_clock, nanoseconds>{
-        _tr<time::Duration>(tv).asNanoseconds()};
+    stamp = time_point<high_resolution_clock, nanoseconds>{_tr<time::Duration>(tv).asNanoseconds()};
 }
 
 inline void __transform(const time::PreciseStamp &stamp, timeval &tv) noexcept {
     using namespace std::chrono;
     auto seconds = time_point_cast<std::chrono::seconds>(stamp);
     tv.tv_sec = _nc<decltype(tv.tv_sec)>(seconds.time_since_epoch().count());
-    auto microseconds = time_point_cast<std::chrono::microseconds>(stamp) -
-                        time_point_cast<std::chrono::microseconds>(seconds);
+    auto microseconds =
+        time_point_cast<std::chrono::microseconds>(stamp) - time_point_cast<std::chrono::microseconds>(seconds);
     tv.tv_usec = _nc<decltype(tv.tv_usec)>(microseconds.count());
 };
 

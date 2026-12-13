@@ -57,15 +57,9 @@ TEST_CASE("task::execute always ends a successfully begun task") {
     LifecycleTask task;
 
     SECTION("success") {}
-    SECTION("execution failed") {
-        task.execError = APERR(Ec::Failed, "Execution failed");
-    }
-    SECTION("execution cancelled") {
-        task.execError = APERR(Ec::Cancelled, "Execution cancelled");
-    }
-    SECTION("teardown failed") {
-        task.endError = APERR(Ec::InvalidParam, "Teardown failed");
-    }
+    SECTION("execution failed") { task.execError = APERR(Ec::Failed, "Execution failed"); }
+    SECTION("execution cancelled") { task.execError = APERR(Ec::Cancelled, "Execution cancelled"); }
+    SECTION("teardown failed") { task.endError = APERR(Ec::InvalidParam, "Teardown failed"); }
     SECTION("execution error takes precedence over teardown error") {
         task.execError = APERR(Ec::Cancelled, "Execution cancelled");
         task.endError = APERR(Ec::InvalidParam, "Teardown failed");

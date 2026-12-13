@@ -31,18 +31,15 @@ namespace rocketride::task::stat {
 //-----------------------------------------------------------------
 Error Task::beginTask() noexcept {
     // Get an endpoint
-    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .serviceConfig = taskConfig()["service"],
-               .openMode = OPEN_MODE::SOURCE})))
+    if (!(m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                                  .taskConfig = taskConfig(),
+                                                                  .serviceConfig = taskConfig()["service"],
+                                                                  .openMode = OPEN_MODE::SOURCE})))
         return m_sourceEndpoint.ccode();
 
     // Get an endpoint
     if (!(m_targetEndpoint = IServiceEndpoint::getTargetEndpoint(
-              {.jobConfig = jobConfig(),
-               .taskConfig = taskConfig(),
-               .openMode = OPEN_MODE::STAT})))
+              {.jobConfig = jobConfig(), .taskConfig = taskConfig(), .openMode = OPEN_MODE::STAT})))
         return m_targetEndpoint.ccode();
 
     // And do the parent setup
@@ -54,8 +51,7 @@ Error Task::beginTask() noexcept {
         // Get the root paths of the selections
         // Endpoint keeps its own configuration, use it because it might be
         // modified, instead of `serviceConfig`
-        if (auto ccode = m_sourceEndpoint->initSelections().check())
-            return ccode;
+        if (auto ccode = m_sourceEndpoint->initSelections().check()) return ccode;
     }
 
     return Parent::beginTask();
@@ -65,8 +61,7 @@ Error Task::endTask() noexcept {
     Error ccode;
 
     // Reset sync tokens if the service is deleted
-    if (m_sourceEndpoint->isSyncEndpoint() && m_deleted)
-        ccode = ccode || m_sourceEndpoint->resetScan();
+    if (m_sourceEndpoint->isSyncEndpoint() && m_deleted) ccode = ccode || m_sourceEndpoint->resetScan();
 
     return Parent::endTask() || ccode;
 }
@@ -110,8 +105,7 @@ Error Task::processItem(Entry &entry) noexcept {
     ErrorOr<ServicePipe> sourcePipe;
     util::Guard pipes{[&] { sourcePipe = m_sourceEndpoint->getPipe(); },
                       [&] {
-                          if (sourcePipe)
-                              m_sourceEndpoint->putPipe(*sourcePipe);
+                          if (sourcePipe) m_sourceEndpoint->putPipe(*sourcePipe);
                       }};
 
     // Get a source pipe
@@ -126,8 +120,7 @@ Error Task::processItem(Entry &entry) noexcept {
         MONITOR(addFailed, 1, entry.size());
 
         // Write the error
-        if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-            return ccode;
+        if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
     } else {
         // Add it to the completed
         MONITOR(addCompleted, 1, entry.size());

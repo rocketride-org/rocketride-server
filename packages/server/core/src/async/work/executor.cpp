@@ -35,8 +35,7 @@ Executor::~Executor() noexcept { deinit(); }
 
 // Submit a new work, given a location, name for debugging, and a
 // bound callback
-ErrorOr<Item> Executor::submit(Location location, Text name,
-                               Callback &&cb) noexcept {
+ErrorOr<Item> Executor::submit(Location location, Text name, Callback &&cb) noexcept {
     if (async::cancelled()) return async::cancelled(_location);
 
     auto work = std::make_shared<ItemCtx>(*this, location, std::move(name), std::move(cb));
@@ -67,8 +66,7 @@ void Executor::deinit() noexcept {
 
     for (auto &witem : m_queue) {
         if (auto work = witem.lock())
-            work->setState(ItemState::Complete,
-                           APERRT(Ec::Cancelled, "Executor deinitialized"));
+            work->setState(ItemState::Complete, APERRT(Ec::Cancelled, "Executor deinitialized"));
     }
 
     m_queue.reset();
@@ -78,16 +76,14 @@ void Executor::deinit() noexcept {
 Error Executor::init(uint32_t threadCount, size_t maxTasks) noexcept {
     deinit();
 
-    if (!threadCount)
-        return APERRT(Ec::InvalidParam, "Require at least 1 thread");
+    if (!threadCount) return APERRT(Ec::InvalidParam, "Require at least 1 thread");
 
     m_queue.reset(maxTasks);
 
     LOGT("Initializing with {} threads", threadCount);
 
     for (auto i = 0u; i < threadCount; i++)
-        m_threads.emplace_back(_location, _ts(m_name, " #", i),
-                               std::bind(&Executor::serviceLoop, this));
+        m_threads.emplace_back(_location, _ts(m_name, " #", i), std::bind(&Executor::serviceLoop, this));
 
     for (auto &thread : m_threads) {
         if (auto ccode = thread.start()) return ccode;
@@ -109,8 +105,7 @@ void Executor::serviceLoop() noexcept {
         // Try and transition to execute, if canceled mark complete
         // and move on
         if (work->setState(ItemState::Execute)) {
-            work->setState(ItemState::Complete,
-                           Error{Ec::Cancelled, _location, "Work canceled"});
+            work->setState(ItemState::Complete, Error{Ec::Cancelled, _location, "Work canceled"});
             continue;
         }
 

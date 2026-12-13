@@ -45,11 +45,9 @@ template <typename ArgType>
 using DetectLockShared = decltype(std::declval<ArgType &>().lock_shared());
 
 template <typename ArgType>
-using DetectTryLockShared =
-    decltype(std::declval<ArgType &>().try_lock_shared());
+using DetectTryLockShared = decltype(std::declval<ArgType &>().try_lock_shared());
 
 template <typename ArgType>
-using DetectTryLockSharedFor =
-    decltype(std::declval<ArgType &>().try_lock_shared_for());
+using DetectTryLockSharedFor = decltype(std::declval<ArgType &>().try_lock_shared_for());
 
 }  // namespace rocketride::traits

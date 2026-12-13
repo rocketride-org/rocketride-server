@@ -35,8 +35,7 @@ TEST_CASE("json::parse") {
         auto val = json::parse(testStr);
         auto res = val->lookup<Text>("output");
 
-        REQUIRE(res ==
-                "dataNet://index_rqu/data/index_rqu&host=10.0.0.81&port=9745");
+        REQUIRE(res == "dataNet://index_rqu/data/index_rqu&host=10.0.0.81&port=9745");
     }
 
     SECTION("Envs") {
@@ -48,11 +47,9 @@ TEST_CASE("json::parse") {
 				"include": ["%home%"]
 			})"_tv;
 
-            auto res =
-                json::parse(testStr)->lookup<std::vector<Text>>("include");
+            auto res = json::parse(testStr)->lookup<std::vector<Text>>("include");
             ;
-            REQUIRE(res == std::vector{plat::env("HOMEDRIVE") +
-                                       plat::env("HOMEPATH")});
+            REQUIRE(res == std::vector{plat::env("HOMEDRIVE") + plat::env("HOMEPATH")});
         }
 #else
         auto testStr = R"({
@@ -75,11 +72,9 @@ TEST_CASE("json::parse") {
 				"include": ["%home%"]
 			})"_tv;
 
-            auto res =
-                json::parse(testStr)->lookup<std::vector<Text>>("include");
+            auto res = json::parse(testStr)->lookup<std::vector<Text>>("include");
             ;
-            REQUIRE(res == std::vector<Text>{plat::env("HOMEDRIVE") +
-                                             plat::env("HOMEPATH") + "/bobo"});
+            REQUIRE(res == std::vector<Text>{plat::env("HOMEDRIVE") + plat::env("HOMEPATH") + "/bobo"});
         }
 #else
         auto testStr = R"({
@@ -230,9 +225,7 @@ TEST_CASE("json::parse") {
     SECTION("JSONCPP_ISTRINGSTREAM Read") {
         // Test >> operator to parse document from stringstream
 
-        testSimpleInput([](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
-            REQUIRE_NOTHROW(in >> doc);
-        });
+        testSimpleInput([](Value &doc, JSONCPP_ISTRINGSTREAM &in) { REQUIRE_NOTHROW(in >> doc); });
 
         Value doc;
 
@@ -246,19 +239,17 @@ TEST_CASE("json::parse") {
 
     SECTION("json::Reader") {
         Reader regularReader;
-        testSimpleInput(
-            [&regularReader](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
-                REQUIRE(regularReader.parse(in, doc));
-                REQUIRE(regularReader.getFormattedErrorMessages().empty());
-            });
+        testSimpleInput([&regularReader](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
+            REQUIRE(regularReader.parse(in, doc));
+            REQUIRE(regularReader.getFormattedErrorMessages().empty());
+        });
 
         Reader strictReader(Features::strictMode());
         // Check data is read correctly in strict mode
-        testSimpleInput(
-            [&strictReader](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
-                REQUIRE(strictReader.parse(in, doc));
-                REQUIRE(strictReader.getFormattedErrorMessages().empty());
-            });
+        testSimpleInput([&strictReader](Value &doc, JSONCPP_ISTRINGSTREAM &in) {
+            REQUIRE(strictReader.parse(in, doc));
+            REQUIRE(strictReader.getFormattedErrorMessages().empty());
+        });
 
         // Strict mode requires root
         auto withoutRoot = JSONCPP_STRING(R"(
@@ -268,8 +259,7 @@ TEST_CASE("json::parse") {
 			"emptyItem": null
 		)");
 
-        auto withRoot =
-            JSONCPP_STRING("{" + withoutRoot + "}\n//Complete object");
+        auto withRoot = JSONCPP_STRING("{" + withoutRoot + "}\n//Complete object");
 
         Value doc;
 
@@ -279,13 +269,10 @@ TEST_CASE("json::parse") {
 
         // Test no root error collection
         auto errors = strictReader.getStructuredErrors();
-        auto noRootError =
-            "A valid JSON document must be either an array or an object value.";
+        auto noRootError = "A valid JSON document must be either an array or an object value.";
 
         REQUIRE(std::any_of(errors.begin(), errors.end(),
-                            [&noRootError](const auto &error) {
-                                return noRootError == error.message;
-                            }));
+                            [&noRootError](const auto &error) { return noRootError == error.message; }));
 
         // Check comments are collected in regular mode
         REQUIRE(regularReader.parse(withRoot, doc));
@@ -293,19 +280,16 @@ TEST_CASE("json::parse") {
         auto textItem = doc.get("textItem", Value{});
 
         REQUIRE(textItem.hasComment(json::commentBefore));
-        REQUIRE(
-            textItem.getComment(json::commentBefore).remove("\n", "\r", "\n") ==
-            "//This is a simple comment");
+        REQUIRE(textItem.getComment(json::commentBefore).remove("\n", "\r", "\n") == "//This is a simple comment");
 
         auto numberItem = doc.get("numberItem", Value{});
 
         REQUIRE(numberItem.hasComment(json::commentAfterOnSameLine));
-        REQUIRE(numberItem.getComment(json::commentAfterOnSameLine)
-                    .remove("\n", "\r", "\n") == "/*This is another comment*/");
+        REQUIRE(numberItem.getComment(json::commentAfterOnSameLine).remove("\n", "\r", "\n") ==
+                "/*This is another comment*/");
 
         REQUIRE(doc.hasComment(json::commentAfter));
-        REQUIRE(doc.getComment(json::commentAfter).remove("\n", "\r", "\n") ==
-                "//Complete object");
+        REQUIRE(doc.getComment(json::commentAfter).remove("\n", "\r", "\n") == "//Complete object");
 
         // Check dropped null placeholders error
         withRoot.remove("null");

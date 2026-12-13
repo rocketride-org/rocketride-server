@@ -33,14 +33,12 @@ std::array<uint64_t, 2> hash(const T &item) noexcept {
     return hashValue;
 }
 
-uint64_t nthHash(uint8_t n, uint64_t hashA, uint64_t hashB,
-                 uint64_t filterSize) noexcept {
+uint64_t nthHash(uint8_t n, uint64_t hashA, uint64_t hashB, uint64_t filterSize) noexcept {
     return (hashA + n * hashB) % filterSize;
 }
 
 struct BloomFilter {
-    BloomFilter(uint64_t size, uint8_t numHashes) noexcept
-        : m_bits(size), m_numHashes(numHashes) {}
+    BloomFilter(uint64_t size, uint8_t numHashes) noexcept : m_bits(size), m_numHashes(numHashes) {}
 
     template <typename T>
     void add(const T &item) noexcept {
@@ -48,8 +46,7 @@ struct BloomFilter {
         auto hashValues = hash(data);
 
         for (uint8_t n = 0; n < m_numHashes; n++) {
-            m_bits[nthHash(n, hashValues[0], hashValues[1], m_bits.size())] =
-                true;
+            m_bits[nthHash(n, hashValues[0], hashValues[1], m_bits.size())] = true;
         }
     }
 
@@ -59,8 +56,7 @@ struct BloomFilter {
         auto hashValues = hash(data);
 
         for (uint8_t n = 0; n < m_numHashes; n++) {
-            if (!m_bits[nthHash(n, hashValues[0], hashValues[1],
-                                m_bits.size())]) {
+            if (!m_bits[nthHash(n, hashValues[0], hashValues[1], m_bits.size())]) {
                 return false;
             }
         }
@@ -105,8 +101,7 @@ TEST_CASE("util::BloomFilter") {
         }
     }
 
-    LOG(Test, "Possible: {,c} Not possible: {,c} Added: {,c} Errors: {,c}",
-        possible, notPossible, added, errors);
+    LOG(Test, "Possible: {,c} Not possible: {,c} Added: {,c} Errors: {,c}", possible, notPossible, added, errors);
 }
 
 }  // namespace rocketride::util

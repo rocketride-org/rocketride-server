@@ -37,8 +37,7 @@ namespace rocketride::keystore {
  * @param serviceKey Service key name
  * @param keystore Keystore to wrap
  */
-ServiceKeyStore::ServiceKeyStore(TextView serviceKey,
-                                 std::shared_ptr<KeyStore> keystore) noexcept
+ServiceKeyStore::ServiceKeyStore(TextView serviceKey, std::shared_ptr<KeyStore> keystore) noexcept
     : m_serviceKey(serviceKey), m_keystore(keystore) {}
 
 /**
@@ -58,9 +57,7 @@ Url ServiceKeyStore::getUrl() const noexcept { return m_keystore->getUrl(); }
  * @param url Url to open
  * @return Error `Ec::NotSupported`
  */
-Error ServiceKeyStore::open(const Url &url) noexcept {
-    return APERR(Ec::NotSupported, "not supported");
-}
+Error ServiceKeyStore::open(const Url &url) noexcept { return APERR(Ec::NotSupported, "not supported"); }
 
 /**
  * @brief Get value of the key for the corresponding partition
@@ -72,8 +69,7 @@ Error ServiceKeyStore::open(const Url &url) noexcept {
  * @return Value of the corresponding key inside the corresponding partition, or
  * error
  */
-ErrorOr<Text> ServiceKeyStore::getValue(TextView partition,
-                                        TextView key) noexcept {
+ErrorOr<Text> ServiceKeyStore::getValue(TextView partition, TextView key) noexcept {
     return m_keystore->getValue(servicePartition(partition), key);
 }
 
@@ -87,8 +83,7 @@ ErrorOr<Text> ServiceKeyStore::getValue(TextView partition,
  * @param value Value to set
  * @return Error if set failed
  */
-Error ServiceKeyStore::setValue(TextView partition, TextView key,
-                                TextView value) noexcept {
+Error ServiceKeyStore::setValue(TextView partition, TextView key, TextView value) noexcept {
     return m_keystore->setValue(servicePartition(partition), key, value);
 }
 
@@ -139,10 +134,8 @@ ErrorOr<KeyStore::Values> ServiceKeyStore::getAll(TextView partition) noexcept {
  * @param destPartition Destination partition name
  * @return Error if operation failed
  */
-Error ServiceKeyStore::copyAll(TextView srcPartition,
-                               TextView destPartition) noexcept {
-    return m_keystore->copyAll(servicePartition(srcPartition),
-                               servicePartition(destPartition));
+Error ServiceKeyStore::copyAll(TextView srcPartition, TextView destPartition) noexcept {
+    return m_keystore->copyAll(servicePartition(srcPartition), servicePartition(destPartition));
 }
 
 /**
@@ -156,10 +149,9 @@ Error ServiceKeyStore::copyAll(TextView srcPartition,
  * @param skipEmptySource Do nothing if source is empty
  * @return Error if operation failed
  */
-Error ServiceKeyStore::moveAll(TextView srcPartition, TextView destPartition,
-                               bool deleteDest, bool skipEmptySource) noexcept {
-    return m_keystore->moveAll(servicePartition(srcPartition),
-                               servicePartition(destPartition), deleteDest,
+Error ServiceKeyStore::moveAll(TextView srcPartition, TextView destPartition, bool deleteDest,
+                               bool skipEmptySource) noexcept {
+    return m_keystore->moveAll(servicePartition(srcPartition), servicePartition(destPartition), deleteDest,
                                skipEmptySource);
 }
 
@@ -171,8 +163,6 @@ Error ServiceKeyStore::moveAll(TextView srcPartition, TextView destPartition,
  * @param partition Partition name
  * @return Text
  */
-Text ServiceKeyStore::servicePartition(TextView partition) noexcept {
-    return _ts(m_serviceKey, "/", partition);
-}
+Text ServiceKeyStore::servicePartition(TextView partition) noexcept { return _ts(m_serviceKey, "/", partition); }
 
 }  // namespace rocketride::keystore

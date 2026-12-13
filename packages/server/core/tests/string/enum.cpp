@@ -25,9 +25,8 @@
 
 namespace rocketride::string {
 
-APUTIL_DEFINE_ENUM(Stuff, 0, 5, Foo = _begin, Bar,
-                   Wut, /* string parse should ignore */
-                   Hi,  // comments in enum
+APUTIL_DEFINE_ENUM(Stuff, 0, 5, Foo = _begin, Bar, Wut, /* string parse should ignore */
+                   Hi,                                  // comments in enum
                    Hey);
 
 struct Thing {
@@ -77,21 +76,17 @@ TEST_CASE("string::Enum") {
 
     SECTION("range") {
         SECTION("namespace") {
-            std::array<Stuff, MaxStuffs> check = {
-                Stuff::Foo, Stuff::Bar, Stuff::Wut, Stuff::Hi, Stuff::Hey};
+            std::array<Stuff, MaxStuffs> check = {Stuff::Foo, Stuff::Bar, Stuff::Wut, Stuff::Hi, Stuff::Hey};
             size_t index = 0;
-            for (auto iter = begin(Stuff{}); iter != end(Stuff{});
-                 ++iter, ++index) {
+            for (auto iter = begin(Stuff{}); iter != end(Stuff{}); ++iter, ++index) {
                 REQUIRE(*iter == check[index]);
             }
         }
         SECTION("struct") {
-            std::array<Thing::Stuff, Thing::MaxStuffs> check = {
-                Thing::Stuff::Foo, Thing::Stuff::Bar, Thing::Stuff::Wut,
-                Thing::Stuff::Hi, Thing::Stuff::Hey};
+            std::array<Thing::Stuff, Thing::MaxStuffs> check = {Thing::Stuff::Foo, Thing::Stuff::Bar, Thing::Stuff::Wut,
+                                                                Thing::Stuff::Hi, Thing::Stuff::Hey};
             size_t index = 0;
-            for (auto iter = begin(Thing::Stuff{}); iter != end(Thing::Stuff{});
-                 ++iter, ++index) {
+            for (auto iter = begin(Thing::Stuff{}); iter != end(Thing::Stuff{}); ++iter, ++index) {
                 REQUIRE(*iter == check[index]);
             }
         }

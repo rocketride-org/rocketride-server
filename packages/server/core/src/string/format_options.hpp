@@ -41,35 +41,24 @@ struct FormatOptions {
     FormatOptions(const FormatOptions &) = default;
 
     // Construct from a location and flags
-    FormatOptions(Location location = {}, uint32_t flags = Format::DefFlags,
-                  char delimiter = Format::DefDelimiter,
+    FormatOptions(Location location = {}, uint32_t flags = Format::DefFlags, char delimiter = Format::DefDelimiter,
                   size_t width = Format::DefWidth) noexcept
-        : m_location(location),
-          m_flags(flags),
-          m_delimiter(delimiter),
-          m_width(width) {}
+        : m_location(location), m_flags(flags), m_delimiter(delimiter), m_width(width) {}
 
     // Construct from flags
-    FormatOptions(uint32_t flags, size_t width = Format::DefWidth,
-                  char delimiter = Format::DefDelimiter) noexcept
+    FormatOptions(uint32_t flags, size_t width = Format::DefWidth, char delimiter = Format::DefDelimiter) noexcept
         : m_flags(flags), m_delimiter(delimiter), m_width(width) {}
 
     // For our flags, operator + merges, for properties, all our
     // replaced from the or'd in version if they are set
-    [[nodiscard]] FormatOptions operator+(
-        FormatOptions options) const noexcept {
-        return {
-            options.m_location ? options.m_location : m_location,
-            m_flags | options.m_flags,
-            options.m_delimiter != Format::DefDelimiter ? options.m_delimiter
-                                                        : m_delimiter,
-            options.m_width != Format::DefWidth ? options.m_width : m_width};
+    [[nodiscard]] FormatOptions operator+(FormatOptions options) const noexcept {
+        return {options.m_location ? options.m_location : m_location, m_flags | options.m_flags,
+                options.m_delimiter != Format::DefDelimiter ? options.m_delimiter : m_delimiter,
+                options.m_width != Format::DefWidth ? options.m_width : m_width};
     }
 
-    [[nodiscard]] FormatOptions operator-(
-        FormatOptions options) const noexcept {
-        return {options.m_location, options.m_flags & ~options.m_flags,
-                options.m_delimiter, m_width};
+    [[nodiscard]] FormatOptions operator-(FormatOptions options) const noexcept {
+        return {options.m_location, options.m_flags & ~options.m_flags, options.m_delimiter, m_width};
     }
 
     auto setDelimiter(char delim) const noexcept {
@@ -83,9 +72,7 @@ struct FormatOptions {
 
     // A delimiter is used when more then one type is rendered
     // this is used in the container types
-    char delimiter(char defDelim = 0) const noexcept {
-        return m_delimiter ? m_delimiter : defDelim;
-    }
+    char delimiter(char defDelim = 0) const noexcept { return m_delimiter ? m_delimiter : defDelim; }
 
     // Is this a log render
     bool logging() const noexcept { return checkFlag(Format::LOGGING); }
@@ -94,9 +81,7 @@ struct FormatOptions {
     bool noFail() const noexcept { return checkFlag(Format::NOFAIL); }
 
     // Are double delims ok
-    bool doubleDelimOk() const noexcept {
-        return checkFlag(Format::DOUBLE_DELIMOK);
-    }
+    bool doubleDelimOk() const noexcept { return checkFlag(Format::DOUBLE_DELIMOK); }
 
     // Rendering errorors in error states is ok
     bool errorOrOk() const noexcept { return checkFlag(Format::ERROROROK); }
@@ -112,9 +97,7 @@ struct FormatOptions {
 
     // Helper api to check a flag for being set, does the
     // proper & flag == flag to work for combo flags as well
-    bool checkFlag(uint32_t flag) const noexcept {
-        return (m_flags & flag) == flag;
-    }
+    bool checkFlag(uint32_t flag) const noexcept { return (m_flags & flag) == flag; }
 
     // Returns true/false based on whether strict mode is enabled
     // for conversions, strict mode is just used in the fromString
@@ -149,9 +132,7 @@ struct FormatOptions {
 
     // Returns true/false based on whether fill was requested. NOFILL
     // will always cause this to return false.
-    bool fill() const noexcept {
-        return checkFlag(Format::FILL) && !checkFlag(Format::NOFILL);
-    }
+    bool fill() const noexcept { return checkFlag(Format::FILL) && !checkFlag(Format::NOFILL); }
 
     // Returns true/false based on whether hex mode was requested, only
     // enabled for integral types.
@@ -226,43 +207,32 @@ struct FormatOptions {
 
     // Returns true/false based on whether grouping is enabled
     bool group() const noexcept {
-        return checkFlag(Format::GROUP) ||
-               checkFlag(Format::COUNT_HUMAN) && !checkFlag(Format::NOGROUP);
+        return checkFlag(Format::GROUP) || checkFlag(Format::COUNT_HUMAN) && !checkFlag(Format::NOGROUP);
     }
 
     // If true will not treat capped buffer writes as failures
     bool capOk() const noexcept { return checkFlag(Format::CAPOK); }
 
     // Returns the grouping width based on the hex flag
-    uint32_t groupWidth() const noexcept {
-        return checkFlag(Format::HEX) ? 4 : 3;
-    }
+    uint32_t groupWidth() const noexcept { return checkFlag(Format::HEX) ? 4 : 3; }
 
     // Returns true/false based on the prefix flag
     bool prefix() const noexcept { return checkFlag(Format::PREFIX); }
 
     // Returns the requested prefix (just works for hex)
-    std::string_view prefixStr() const noexcept {
-        return (prefix() && hex()) ? "0x"sv : ""sv;
-    }
+    std::string_view prefixStr() const noexcept { return (prefix() && hex()) ? "0x"sv : ""sv; }
 
     // Checks the trailing delim flag
-    bool trail() const noexcept {
-        return checkFlag(Format::TRAIL) && delimiter();
-    }
+    bool trail() const noexcept { return checkFlag(Format::TRAIL) && delimiter(); }
 
     // Checks the leading delim flag
-    bool lead() const noexcept {
-        return checkFlag(Format::LEAD) && delimiter();
-    }
+    bool lead() const noexcept { return checkFlag(Format::LEAD) && delimiter(); }
 
     // Location accessor
     auto location() const noexcept { return m_location; }
 
     // Returns the character to be used for the group
-    char groupChr() const noexcept {
-        return group() ? hex() ? ':' : ',' : '\0';
-    }
+    char groupChr() const noexcept { return group() ? hex() ? ':' : ',' : '\0'; }
 
     // Decimal grouping facade for i/o streams
     struct DecimalGroups : std::numpunct<char> {

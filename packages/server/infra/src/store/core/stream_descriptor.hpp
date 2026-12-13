@@ -47,12 +47,8 @@ namespace rocketride::store {
 ///	                         size and source_mime (a producer knows the real stream size).
 ///	@returns	The descriptor as a `json::Value`.
 //-------------------------------------------------------------------------
-inline json::Value buildStreamDescriptor(const Entry &entry,
-                                         const char *streamType,
-                                         const Text &mimeType,
-                                         const Text &nodeId,
-                                         uint32_t streamIndex,
-                                         const json::Value &enrich) noexcept {
+inline json::Value buildStreamDescriptor(const Entry &entry, const char *streamType, const Text &mimeType,
+                                         const Text &nodeId, uint32_t streamIndex, const json::Value &enrich) noexcept {
     json::Value desc;
     desc["type"] = streamType;
 

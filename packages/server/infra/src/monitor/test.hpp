@@ -36,8 +36,7 @@ public:
     //	Factory info
     //-----------------------------------------------------------------
     using Console::Console;
-    static constexpr auto Factory =
-        Factory::makeFactory<TestConsole, Monitor>("TestConsole");
+    static constexpr auto Factory = Factory::makeFactory<TestConsole, Monitor>("TestConsole");
 
     //-----------------------------------------------------------------
     ///	@details
@@ -45,9 +44,7 @@ public:
     ///	@param[in]	info
     ///		Info to output
     //-----------------------------------------------------------------
-    void info(const json::Value &info) noexcept override {
-        Monitor::info(info);
-    }
+    void info(const json::Value &info) noexcept override { Monitor::info(info); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -71,8 +68,7 @@ public:
     virtual void object(TextView object, uint64_t size) noexcept override {
         Monitor::object(object, size);
 
-        LOGL(Lvl::Always, _location, "    \r", Color::Cyan, object,
-             Color::Reset, size);
+        LOGL(Lvl::Always, _location, "    \r", Color::Cyan, object, Color::Reset, size);
     }
 
     //-----------------------------------------------------------------
@@ -99,16 +95,13 @@ public:
         Text object;
         if (hasObjectBeenUpdated()) {
             // Output the current object
-            if (auto obj = currentObject())
-                object = _ts(Color::Cyan, obj->path, Color::Yellow, " [",
-                             obj->size, "]");
+            if (auto obj = currentObject()) object = _ts(Color::Cyan, obj->path, Color::Yellow, " [", obj->size, "]");
 
             // Reset the flag
             resetObjectUpdated();
         }
 
-        if (counts || object)
-            LOGL(Lvl::Always, _location, "    \r{} {}", counts, object);
+        if (counts || object) LOGL(Lvl::Always, _location, "    \r{} {}", counts, object);
     }
 
 private:

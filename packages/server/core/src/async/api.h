@@ -37,8 +37,7 @@ void sleep(time::Duration wait) noexcept;
 void yield() noexcept;
 
 [[nodiscard]] bool sleepCheck(time::Duration wait, bool global = true) noexcept;
-[[nodiscard]] Error sleepCheck(Location location, time::Duration wait,
-                               bool global = true) noexcept;
+[[nodiscard]] Error sleepCheck(Location location, time::Duration wait, bool global = true) noexcept;
 
 Error cancelled(Location location, bool global = true) noexcept;
 bool cancelled(bool global = true) noexcept;

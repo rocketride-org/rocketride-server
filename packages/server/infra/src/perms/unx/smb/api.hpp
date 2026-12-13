@@ -33,8 +33,7 @@
 namespace rocketride::smb::perms {
 using namespace rocketride::perms;
 
-inline Rights makeRights_smb(uint32_t mode,
-                             enum security_ace_type type) noexcept {
+inline Rights makeRights_smb(uint32_t mode, enum security_ace_type type) noexcept {
     Rights rights;
     bool allowed = true;
     switch (type) {
@@ -51,13 +50,11 @@ inline Rights makeRights_smb(uint32_t mode,
             MONERR(warning, Ec::Warning, "Unknown type of access", type);
     }
     if (mode & (FILE_READ_DATA | FILE_READ_ATTRIBUTE)) rights.canRead = allowed;
-    if (mode & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTE))
-        rights.canWrite = allowed;
+    if (mode & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTE)) rights.canWrite = allowed;
     if (mode & (FILE_EXECUTE)) rights.canExecute = allowed;
 
     // if no value set
-    if (!rights.canRead.has_value() && !rights.canWrite.has_value() &&
-        !rights.canExecute.has_value()) {
+    if (!rights.canRead.has_value() && !rights.canWrite.has_value() && !rights.canExecute.has_value()) {
         rights.canExecute = false;
         rights.canWrite = false;
         rights.canRead = false;

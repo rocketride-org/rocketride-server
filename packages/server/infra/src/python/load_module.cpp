@@ -28,8 +28,7 @@ namespace rocketride::python {
 /// @details
 ///		Inits and loads the python endpoint code
 //-------------------------------------------------------------------------
-ErrorOr<py::object> loadModule(const Text &module,
-                               bool configureModule) noexcept {
+ErrorOr<py::object> loadModule(const Text &module, bool configureModule) noexcept {
     py::object pyModule;
 
     // Load the python module

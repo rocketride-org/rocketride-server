@@ -29,32 +29,27 @@
 namespace rocketride::string {
 
 template <typename Arg, typename BufferType>
-ErrorOr<Arg> fromStringEx(const BufferType &buffer,
-                          FormatOptions options = {}) noexcept;
+ErrorOr<Arg> fromStringEx(const BufferType &buffer, FormatOptions options = {}) noexcept;
 
 template <typename Arg, typename BufferType>
-inline auto fromString(const BufferType &buffer,
-                       FormatOptions options = {}) noexcept {
+inline auto fromString(const BufferType &buffer, FormatOptions options = {}) noexcept {
     return std::move(fromStringEx<Arg>(buffer, options + Format::NOFAIL).value());
 }
 
 template <typename Arg, typename BufferType>
-inline auto fromStringOptions(const FormatOptions &options,
-                              const BufferType &buffer) noexcept {
+inline auto fromStringOptions(const FormatOptions &options, const BufferType &buffer) noexcept {
     return std::move(fromStringEx<Arg>(buffer, options + Format::NOFAIL).value());
 }
 
 // Simple wrappers for parsing hex strings, the most common use of
 // fromStringOptions
 template <typename Arg, typename BufferType>
-ErrorOr<Arg> fromHexStringEx(const BufferType &buffer,
-                             FormatOptions options = {}) noexcept {
+ErrorOr<Arg> fromHexStringEx(const BufferType &buffer, FormatOptions options = {}) noexcept {
     return fromStringEx<Arg>(buffer, options + Format::HEX);
 }
 
 template <typename Arg, typename BufferType>
-inline auto fromHexString(const BufferType &buffer,
-                          FormatOptions options = {}) noexcept {
+inline auto fromHexString(const BufferType &buffer, FormatOptions options = {}) noexcept {
     return fromStringOptions<Arg>(options + Format::HEX, buffer);
 }
 

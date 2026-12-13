@@ -27,8 +27,7 @@ namespace rocketride::file::scan {
 
 // A low level representation of a DIR used for
 // scanning the filesystem
-template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::File>
+template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::File>
 struct File final {
     using EntryType = StatInfo;
     using PathType = FilePath<ChrT, AllocT>;
@@ -47,8 +46,7 @@ struct File final {
 
         LOGT("Open {} parent {}", m_path, m_parentPath);
 
-        if (!(m_dir = ::opendir(m_parentPath.plat())))
-            return APERRT(errno, "opendir", path);
+        if (!(m_dir = ::opendir(m_parentPath.plat()))) return APERRT(errno, "opendir", path);
 
         m_dirOnly = dirOnly;
 
@@ -60,12 +58,8 @@ struct File final {
         if (!m_dir) return APERRT(Ec::InvalidState, "File scanner not open");
 
         while (auto ent = ::readdir(m_dir)) {
-            if (ent->d_name[0] == '.' &&
-                (!ent->d_name[1] || ent->d_name[1] == '.'))
-                continue;
-            if (!glob::template glob<string::Case,
-                                        glob::GlobFlags::LEADING_DIR>(
-                    m_path.fileName(), ent->d_name))
+            if (ent->d_name[0] == '.' && (!ent->d_name[1] || ent->d_name[1] == '.')) continue;
+            if (!glob::template glob<string::Case, glob::GlobFlags::LEADING_DIR>(m_path.fileName(), ent->d_name))
                 continue;
             name = ent->d_name;
             ASSERT(name);
@@ -79,9 +73,7 @@ struct File final {
         return APERRT(Ec::End, "readdir");
     }
 
-    PathType pathOf(const StrType &name) const noexcept {
-        return m_parentPath / name;
-    }
+    PathType pathOf(const StrType &name) const noexcept { return m_parentPath / name; }
 
     // Close a directory scan
     void close() noexcept {

@@ -29,9 +29,7 @@ namespace rocketride::plat {
 TEST_CASE("plat::createMinidump") {
     // Set the crash dump location to our test path (and restore it when done)
     auto oldCrashDumpLocation = dev::crashDumpLocation();
-    util::Guard restoreCrashDumpLocation = [&] {
-        dev::crashDumpLocation(oldCrashDumpLocation);
-    };
+    util::Guard restoreCrashDumpLocation = [&] { dev::crashDumpLocation(oldCrashDumpLocation); };
     dev::crashDumpLocation(test::testPath());
 
     // Set the crash dump created callback (and restore it when done)

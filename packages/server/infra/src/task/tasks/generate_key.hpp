@@ -95,9 +95,7 @@ protected:
                 // The salt is only used if we're deriving a key from a
                 // passphrase rather than generating a random one
                 if (!passphrase)
-                    return APERRL(
-                        JobGenerateKey, Ec::InvalidParam,
-                        "Salt cannot be specified without a passphrase");
+                    return APERRL(JobGenerateKey, Ec::InvalidParam, "Salt cannot be specified without a passphrase");
 
                 // Decode the salt
                 saltBuffer = crypto::hexDecode(hexEncodedSalt);
@@ -111,8 +109,7 @@ protected:
             salt = saltBuffer;
 
             LOGT("Deriving key from password using PBKDF2");
-            return crypto::deriveKeyFromPassword(
-                crypto::engineCipher(), passphrase, saltBuffer, iterations);
+            return crypto::deriveKeyFromPassword(crypto::engineCipher(), passphrase, saltBuffer, iterations);
         };
 
         // Get our parameters
@@ -129,9 +126,7 @@ protected:
         // Encrypt the generated key with the engine key to create the
         // token that will be resubmitted with future jobs
         auto token = crypto::engineEncrypt(key->keyData());
-        if (!token)
-            return APERRT(token.ccode(),
-                          "Failed to encrypt generated key using engine key");
+        if (!token) return APERRT(token.ccode(), "Failed to encrypt generated key using engine key");
 
         // Build the results
         json::Value result;

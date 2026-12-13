@@ -26,10 +26,10 @@
 namespace rocketride::memory {
 
 template <typename T, typename Input, typename... Args>
-ErrorOr<T> fromData(const Input& in, Args&&... args) noexcept;
+ErrorOr<T> fromData(const Input &in, Args &&...args) noexcept;
 
 template <typename T, typename Input, typename... Args>
-Error fromDataAssign(const Input& in, T& result, Args&&... args) noexcept;
+Error fromDataAssign(const Input &in, T &result, Args &&...args) noexcept;
 
 #define _fd ::rocketride::memory::fromData
 #define _fdb ::rocketride::memory::fromData

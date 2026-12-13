@@ -61,23 +61,13 @@ TEST_CASE("string::Str") {
             REQUIRE(!(Text("hi there") < Text("hi there")));
         }
 
-        SECTION("lowerCase") {
-            REQUIRE(Text("WHY ARE YOU YELLING").lowerCase() ==
-                    "why are you yelling");
-        }
+        SECTION("lowerCase") { REQUIRE(Text("WHY ARE YOU YELLING").lowerCase() == "why are you yelling"); }
 
-        SECTION("upperCase") {
-            REQUIRE(Text("i can't hear you").upperCase() == "I CAN'T HEAR YOU");
-        }
+        SECTION("upperCase") { REQUIRE(Text("i can't hear you").upperCase() == "I CAN'T HEAR YOU"); }
 
-        SECTION("trim") {
-            REQUIRE(Text("   i can't hear you    ").trim() ==
-                    "i can't hear you");
-        }
+        SECTION("trim") { REQUIRE(Text("   i can't hear you    ").trim() == "i can't hear you"); }
 
-        SECTION("removeQuotes") {
-            REQUIRE(Text("\"Fact\"").removeQuotes() == "Fact");
-        }
+        SECTION("removeQuotes") { REQUIRE(Text("\"Fact\"").removeQuotes() == "Fact"); }
 
         SECTION("split") {
             auto comps = Text(",1,2,3,4,").split(',');
@@ -87,14 +77,10 @@ TEST_CASE("string::Str") {
         }
 
         SECTION("concat") {
-            REQUIRE(concat(std::vector<Text>{"1", "2", "3", "4"}, ",") ==
-                    "1,2,3,4");
-            REQUIRE(concat(std::vector<Text>{"1", "2", "3", "4"}, "") ==
-                    "1234");
-            REQUIRE(concat(std::vector<Text>{"1", "2", "", "4"}, ",", false) ==
-                    "1,2,4");
-            REQUIRE(concat(std::vector<Text>{"1", "2", "", "4"}, ",", true) ==
-                    "1,2,,4");
+            REQUIRE(concat(std::vector<Text>{"1", "2", "3", "4"}, ",") == "1,2,3,4");
+            REQUIRE(concat(std::vector<Text>{"1", "2", "3", "4"}, "") == "1234");
+            REQUIRE(concat(std::vector<Text>{"1", "2", "", "4"}, ",", false) == "1,2,4");
+            REQUIRE(concat(std::vector<Text>{"1", "2", "", "4"}, ",", true) == "1,2,,4");
         }
 
         SECTION("endsWith") {
@@ -127,14 +113,12 @@ TEST_CASE("string::Str") {
 
             REQUIRE(!Text("There once was a").startsWith(""));
 
-            REQUIRE(
-                Text("There once was a").startsWith("there Once was a", false));
+            REQUIRE(Text("There once was a").startsWith("there Once was a", false));
             REQUIRE(Text("There once was a").startsWith("there once ", false));
             REQUIRE(Text("There once was a").startsWith("ThErE", false));
             REQUIRE(Text("There once was a").startsWith("t", false));
 
-            REQUIRE(
-                !Text("There once was a").startsWith("there Once was a", true));
+            REQUIRE(!Text("There once was a").startsWith("there Once was a", true));
             REQUIRE(!Text("There once was a").startsWith("there once ", true));
             REQUIRE(!Text("There once was a").startsWith("ThErE", true));
             REQUIRE(!Text("There once was a").startsWith("t", true));
@@ -142,25 +126,18 @@ TEST_CASE("string::Str") {
 
         SECTION("remove") {
             REQUIRE(Text("DO NOT CENSOR ME").remove("NOT ") == "DO CENSOR ME");
-            REQUIRE(Text("DO NOT NOT NOT CENSOR ME").remove("NOT ") ==
-                    "DO CENSOR ME");
-            REQUIRE(Text("I SAID, DO NOT CENSOR ME")
-                        .remove("I ", "SAID, ", " NOT") == "DO CENSOR ME");
+            REQUIRE(Text("DO NOT NOT NOT CENSOR ME").remove("NOT ") == "DO CENSOR ME");
+            REQUIRE(Text("I SAID, DO NOT CENSOR ME").remove("I ", "SAID, ", " NOT") == "DO CENSOR ME");
         }
 
         SECTION("replace") {
-            REQUIRE(Text("DO NOT CENSOR ME").replace("DO NOT ", "DO ") ==
-                    "DO CENSOR ME");
-            REQUIRE(Text("DO NOT NOT NOT CENSOR ME").replace("NOT ", "") ==
-                    "DO CENSOR ME");
-            REQUIRE(Text("I SAID, DO NOT CENSOR ME")
-                        .replace("I SAID, ", "I DIDN'T SAY, ") ==
+            REQUIRE(Text("DO NOT CENSOR ME").replace("DO NOT ", "DO ") == "DO CENSOR ME");
+            REQUIRE(Text("DO NOT NOT NOT CENSOR ME").replace("NOT ", "") == "DO CENSOR ME");
+            REQUIRE(Text("I SAID, DO NOT CENSOR ME").replace("I SAID, ", "I DIDN'T SAY, ") ==
                     "I DIDN'T SAY, DO NOT CENSOR ME");
         }
 
-        SECTION("replaceAnyOf") {
-            REQUIRE(Text("ABCDEF").replaceAnyOf("ACF", 'X') == "XBXDEX");
-        }
+        SECTION("replaceAnyOf") { REQUIRE(Text("ABCDEF").replaceAnyOf("ACF", 'X') == "XBXDEX"); }
 
         SECTION("Append rvalue") {
             Text lh;
@@ -239,15 +216,9 @@ TEST_CASE("string::Str") {
             REQUIRE(!(Utf16(L"hi there") < Utf16(L"hi there")));
         }
 
-        SECTION("lowerCase") {
-            REQUIRE(Utf16(L"WHY ARE YOU YELLING").lowerCase() ==
-                    L"why are you yelling");
-        }
+        SECTION("lowerCase") { REQUIRE(Utf16(L"WHY ARE YOU YELLING").lowerCase() == L"why are you yelling"); }
 
-        SECTION("upperCase") {
-            REQUIRE(Utf16(L"i can't hear you").upperCase() ==
-                    L"I CAN'T HEAR YOU");
-        }
+        SECTION("upperCase") { REQUIRE(Utf16(L"i can't hear you").upperCase() == L"I CAN'T HEAR YOU"); }
 
         SECTION("trim") {
             auto bobo = Utf16(L"   i can't hear you    ");
@@ -255,16 +226,13 @@ TEST_CASE("string::Str") {
             REQUIRE(bobo == L"i can't hear you");
         }
 
-        SECTION("removeQuotes") {
-            REQUIRE(Utf16(L"\"Fact\"").removeQuotes() == L"Fact");
-        }
+        SECTION("removeQuotes") { REQUIRE(Utf16(L"\"Fact\"").removeQuotes() == L"Fact"); }
 
         SECTION("split") {
             auto comps = Utf16(L",1,2,3,4,").split(',');
             REQUIRE(comps == std::vector<Utf16>{L"1", L"2", L"3", L"4"});
             comps = Utf16(L",1,2,3,4,").split(u',', true);
-            REQUIRE(comps ==
-                    std::vector<Utf16>{L"", L"1", L"2", L"3", L"4", L""});
+            REQUIRE(comps == std::vector<Utf16>{L"", L"1", L"2", L"3", L"4", L""});
         }
 
         SECTION("endsWith") {
@@ -297,17 +265,13 @@ TEST_CASE("string::Str") {
 
             REQUIRE(!Utf16(L"There once was a").startsWith(L""));
 
-            REQUIRE(Utf16(L"There once was a")
-                        .startsWith(L"there Once was a", false));
-            REQUIRE(
-                Utf16(L"There once was a").startsWith(L"there once ", false));
+            REQUIRE(Utf16(L"There once was a").startsWith(L"there Once was a", false));
+            REQUIRE(Utf16(L"There once was a").startsWith(L"there once ", false));
             REQUIRE(Utf16(L"There once was a").startsWith(L"ThErE", false));
             REQUIRE(Utf16(L"There once was a").startsWith(L"t", false));
 
-            REQUIRE(!Utf16(L"There once was a")
-                         .startsWith(L"there Once was a", true));
-            REQUIRE(
-                !Utf16(L"There once was a").startsWith(L"there once ", true));
+            REQUIRE(!Utf16(L"There once was a").startsWith(L"there Once was a", true));
+            REQUIRE(!Utf16(L"There once was a").startsWith(L"there once ", true));
             REQUIRE(!Utf16(L"There once was a").startsWith(L"ThErE", true));
             REQUIRE(!Utf16(L"There once was a").startsWith(L"t", true));
         }
@@ -321,21 +285,15 @@ TEST_CASE("string::Str") {
         }
 
         SECTION("remove") {
-            REQUIRE(Utf16(L"DO NOT CENSOR ME").remove(L"NOT ") ==
-                    L"DO CENSOR ME");
-            REQUIRE(Utf16(L"DO NOT NOT NOT CENSOR ME").remove(L"NOT ") ==
-                    L"DO CENSOR ME");
-            REQUIRE(Utf16(L"I SAID, DO NOT CENSOR ME")
-                        .remove(L"I ", L"SAID, ", L" NOT") == L"DO CENSOR ME");
+            REQUIRE(Utf16(L"DO NOT CENSOR ME").remove(L"NOT ") == L"DO CENSOR ME");
+            REQUIRE(Utf16(L"DO NOT NOT NOT CENSOR ME").remove(L"NOT ") == L"DO CENSOR ME");
+            REQUIRE(Utf16(L"I SAID, DO NOT CENSOR ME").remove(L"I ", L"SAID, ", L" NOT") == L"DO CENSOR ME");
         }
 
         SECTION("replace") {
-            REQUIRE(Utf16(L"DO NOT CENSOR ME").replace(L"DO NOT ", L"DO ") ==
-                    L"DO CENSOR ME");
-            REQUIRE(Utf16(L"DO NOT NOT NOT CENSOR ME").replace(L"NOT ", L"") ==
-                    L"DO CENSOR ME");
-            REQUIRE(Utf16(L"I SAID, DO NOT CENSOR ME")
-                        .replace(L"I SAID, ", L"I DIDN'T SAY, ") ==
+            REQUIRE(Utf16(L"DO NOT CENSOR ME").replace(L"DO NOT ", L"DO ") == L"DO CENSOR ME");
+            REQUIRE(Utf16(L"DO NOT NOT NOT CENSOR ME").replace(L"NOT ", L"") == L"DO CENSOR ME");
+            REQUIRE(Utf16(L"I SAID, DO NOT CENSOR ME").replace(L"I SAID, ", L"I DIDN'T SAY, ") ==
                     L"I DIDN'T SAY, DO NOT CENSOR ME");
         }
     }

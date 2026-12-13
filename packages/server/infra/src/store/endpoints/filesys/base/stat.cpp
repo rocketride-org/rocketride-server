@@ -57,18 +57,15 @@ ErrorOr<bool> IBaseInstance<LvlT>::stat(Entry &entry) noexcept {
             return true;
         }
 
-        LOG(Always, "Unrecognized error code", errorCode,
-            "received while processing file", path);
+        LOG(Always, "Unrecognized error code", errorCode, "received while processing file", path);
         return false;
     }
 
     file::StatInfo statInfo = *errorOrStatInfo;
 
     if (statInfo.isDir) {
-        if (!m_endpoint.m_excludeSymlinks && entry.objectTags &&
-            entry.objectTags().isMember("symlink")) {
-            LOGT("Repeat", statInfo.isLink ? "symlink" : "directory",
-                 "is treated as an object and exists", path);
+        if (!m_endpoint.m_excludeSymlinks && entry.objectTags && entry.objectTags().isMember("symlink")) {
+            LOGT("Repeat", statInfo.isLink ? "symlink" : "directory", "is treated as an object and exists", path);
             return false;
         }
         LOGT("File not exists as it is a directory", path);
@@ -98,9 +95,7 @@ ErrorOr<bool> IBaseInstance<LvlT>::stat(Entry &entry) noexcept {
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
 Error IBaseInstance<LvlT>::isObjectUpdateNeeded(const Url &url) noexcept {
-    if (endpoint->config.exportUpdateBehavior ==
-        EXPORT_UPDATE_BEHAVIOR::UNKNOWN)
-        return {};
+    if (endpoint->config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UNKNOWN) return {};
 
     // Get the os based path
     Error ccode;
@@ -109,33 +104,26 @@ Error IBaseInstance<LvlT>::isObjectUpdateNeeded(const Url &url) noexcept {
     LOGT("Checking existence of file:", osPath);
 
     auto errorOrStatInfo = file::stat(osPath);
-    if (errorOrStatInfo
-            .hasCcode())  // if it is impossible to stat -> return success
+    if (errorOrStatInfo.hasCcode())  // if it is impossible to stat -> return success
         return {};
 
     if (endpoint->config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::SKIP) {
         LOGT("Skipping existent file:", osPath);
-        currentEntry->completionCode(
-            APERR(Ec::Skipped, "Skipping existent file", osPath));
+        currentEntry->completionCode(APERR(Ec::Skipped, "Skipping existent file", osPath));
         return {};
     }
 
-    if (endpoint->config.exportUpdateBehavior ==
-        EXPORT_UPDATE_BEHAVIOR::UPDATE) {
-        auto mtimeSys =
-            time::fromTimeT<time::SystemStamp>(currentEntry->modifyTime());
+    if (endpoint->config.exportUpdateBehavior == EXPORT_UPDATE_BEHAVIOR::UPDATE) {
+        auto mtimeSys = time::fromTimeT<time::SystemStamp>(currentEntry->modifyTime());
         file::StatInfo statInfo = *errorOrStatInfo;
 
         if (mtimeSys != statInfo.modifyTime) {
-            LOGT("Timestamp different: destination", statInfo.modifyTime,
-                 ", source", mtimeSys);
+            LOGT("Timestamp different: destination", statInfo.modifyTime, ", source", mtimeSys);
             return {};
         }
 
-        LOGT("Timestamp is the same for source and destination",
-             statInfo.modifyTime, ", skipping");
-        currentEntry->completionCode(
-            APERR(Ec::Skipped, "Timestamp the same:", mtimeSys));
+        LOGT("Timestamp is the same for source and destination", statInfo.modifyTime, ", skipping");
+        currentEntry->completionCode(APERR(Ec::Skipped, "Timestamp the same:", mtimeSys));
         return {};
     }
 

@@ -39,8 +39,7 @@ public:
     //      If a %% is found, it will be replaced with a single %
     //      If the %key% is found, it will be replaced by the value
     template <typename ChrT, typename TraitsT, typename AllocT>
-    decltype(auto) expandInplace(
-        string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
+    decltype(auto) expandInplace(string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
         if (!str || m_vars.empty()) return str;
 
         size_t cursor = 0;
@@ -59,19 +58,16 @@ public:
 
             // Step 3: Find the closing '%'
             size_t end = str.find('%', start + 1);
-            if (end == std::string::npos)
-                break;  // No closing '%', stop processing
+            if (end == std::string::npos) break;  // No closing '%', stop processing
 
             // Extract token name
-            string::Str<Utf8Chr, string::NoCase<char>,
-                            std::allocator<char>>
-                token = str.substr(start + 1, end - start - 1);
+            string::Str<Utf8Chr, string::NoCase<char>, std::allocator<char>> token =
+                str.substr(start + 1, end - start - 1);
 
             // Step 4: Replace %key% if found, otherwise continue from end '%'
             if (auto iter = m_vars.find(token); iter != m_vars.end()) {
                 str.replace(start, end - start + 1, iter->second);
-                cursor =
-                    start + iter->second.size();  // Move past the replacement
+                cursor = start + iter->second.size();  // Move past the replacement
             } else {
                 // Treat the closing '%' as the new starting '%'
                 cursor = end;
@@ -101,8 +97,7 @@ public:
     template <typename Val>
     static auto __fromJson(Vars &vars, const Val &val) noexcept {
         if (val.isObject()) {
-            for (auto &&key : val.keys())
-                vars.add(std::move(key), val.template lookup<Text>(key));
+            for (auto &&key : val.keys()) vars.add(std::move(key), val.template lookup<Text>(key));
         }
     }
 
@@ -110,8 +105,7 @@ public:
 
 private:
     template <typename ChrT, typename TraitsT, typename AllocT>
-    string::Str<ChrT, TraitsT, AllocT> &expandEnvInplace(
-        string::Str<ChrT, TraitsT, AllocT> &val) const noexcept {
+    string::Str<ChrT, TraitsT, AllocT> &expandEnvInplace(string::Str<ChrT, TraitsT, AllocT> &val) const noexcept {
         // Allow $ENV[key1,key2] to expand to the system env value
         if (val.startsWith("$ENV[") && val.contains("]")) {
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());

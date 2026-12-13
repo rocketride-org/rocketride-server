@@ -34,28 +34,21 @@ public:
     Input(const BackingT &backing, std::optional<file::Path> path = {}) noexcept
         : m_backing(backing), m_path(std::move(path)) {}
 
-    void setOffset(uint64_t offset) const noexcept(false) {
-        m_backing.get().setOffset(offset);
-    }
+    void setOffset(uint64_t offset) const noexcept(false) { m_backing.get().setOffset(offset); }
 
     uint64_t offset() const noexcept(false) { return m_backing.get().offset(); }
 
     size_t read(OutputData data, std::optional<size_t> min = {}) const noexcept(false) {
         auto amount = *m_backing.get().read(data);
-        if (amount < min.value_or(data.size()))
-            APERR_THROW(Ec::Read, "Available data is < min requested");
+        if (amount < min.value_or(data.size())) APERR_THROW(Ec::Read, "Available data is < min requested");
         return amount;
     }
 
-    uint64_t size() const noexcept(false) {
-        return static_cast<uint64_t>(m_backing.get().size());
-    }
+    uint64_t size() const noexcept(false) { return static_cast<uint64_t>(m_backing.get().size()); }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
-        return _tsb(buff,
-                    "[Input FileStream offset:", string::toHumanSize(offset()),
-                    "]");
+        return _tsb(buff, "[Input FileStream offset:", string::toHumanSize(offset()), "]");
     }
 
     file::Path path() const noexcept {
@@ -80,23 +73,15 @@ public:
 
     uint64_t offset() const noexcept(false) { return m_backing.get().offset(); }
 
-    void setOffset(uint64_t offset) const noexcept(false) {
-        m_backing.get().setOffset(offset);
-    }
+    void setOffset(uint64_t offset) const noexcept(false) { m_backing.get().setOffset(offset); }
 
-    void write(InputData data) const noexcept(false) {
-        *m_backing.get().write(data);
-    }
+    void write(InputData data) const noexcept(false) { *m_backing.get().write(data); }
 
-    uint64_t size() const noexcept(false) {
-        return static_cast<uint64_t>(m_backing.get().size());
-    }
+    uint64_t size() const noexcept(false) { return static_cast<uint64_t>(m_backing.get().size()); }
 
     template <typename Buffer>
     auto __toString(Buffer &buff) const noexcept {
-        return _tsb(buff,
-                    "[Output FileStream offset:", string::toHumanSize(offset()),
-                    "]");
+        return _tsb(buff, "[Output FileStream offset:", string::toHumanSize(offset()), "]");
     }
 
     file::Path path() const noexcept {

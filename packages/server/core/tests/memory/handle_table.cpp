@@ -174,8 +174,7 @@ TEST_CASE("memory::HandleTable") {
         tasks << async::work::submit(_location, "Get/put loop 1", getPutLoop);
         tasks << async::work::submit(_location, "Get/put loop 2", getPutLoop);
         tasks << async::work::submit(_location, "Get/put loop 3", getPutLoop);
-        tasks << async::work::submit(_location, "Get/put loop 4",
-                                     std::move(getPutLoop));
+        tasks << async::work::submit(_location, "Get/put loop 4", std::move(getPutLoop));
 
         // Let them churn a bit
         async::sleep(.5s);

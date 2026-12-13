@@ -69,8 +69,7 @@ void PipelineConfig::setRoot(json::Value root) noexcept {
  */
 Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // [Rule 1] Check that the root is a JSON object
-    if (!m_root.isObject())
-        return APERR(Ec::InvalidParam, "Pipeline config must be an object");
+    if (!m_root.isObject()) return APERR(Ec::InvalidParam, "Pipeline config must be an object");
 
     // [Rule 2] Check that there is a 'pipeline' object
     if (!m_root.isMember("pipeline") || !m_root["pipeline"].isObject())
@@ -81,9 +80,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // Get the pipeline version
     int version = 0;
     if (pipeline.isMember("version")) {
-        if (!pipeline["version"].isInt())
-            return APERR(Ec::InvalidParam,
-                         "'pipeline.version' must be a number");
+        if (!pipeline["version"].isInt()) return APERR(Ec::InvalidParam, "'pipeline.version' must be a number");
 
         version = pipeline["version"].asInt();
 
@@ -93,8 +90,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
     // [Rule 4] Ensure 'pipeline.components' is an array of objects
     if (!pipeline.isMember("components") || !pipeline["components"].isArray())
-        return APERR(Ec::InvalidParam,
-                     "'pipeline.components' must be an array");
+        return APERR(Ec::InvalidParam, "'pipeline.components' must be an array");
 
     // Component ids seen so far, mapped to their array position.
     std::unordered_map<Text, json::ArrayIndex> ids;
@@ -111,8 +107,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
         // [Rule 5] Check that the component's "id" is unique
         Text id = component["id"].asString();
-        if (!ids.emplace(id, pos).second)
-            return APERR(Ec::InvalidParam, "Duplicate component", id);
+        if (!ids.emplace(id, pos).second) return APERR(Ec::InvalidParam, "Duplicate component", id);
     }
 
     // Update the pipeline version to the latest once all components are
@@ -122,18 +117,14 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     Text sourceId = pipeline.lookup<Text>("source");
     if (sourceRequired || sourceId) {
         // [Rule 3] Ensure 'pipeline.source' exists and is a non-empty string
-        if (!hasSource())
-            return APERR(Ec::InvalidParam,
-                         "'pipeline.source' must be a non-empty string");
+        if (!hasSource()) return APERR(Ec::InvalidParam, "'pipeline.source' must be a non-empty string");
 
         // [Rule 11] Final validation: Ensure pipeline.source references a known
         // component
         if (auto it = ids.find(sourceId); it != ids.end())
             m_sourcePos = it->second;
         else
-            return APERR(
-                Ec::InvalidParam,
-                "'pipeline.source' references unknown component id:", sourceId);
+            return APERR(Ec::InvalidParam, "'pipeline.source' references unknown component id:", sourceId);
     }
 
     // [Rule 9–10, 12] Now reprocess components to validate 'input' and
@@ -144,70 +135,48 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
         // [Rule 9] Validate 'input' connections if present
         if (component.isMember("input")) {
             const auto &inputs = component["input"];
-            if (!inputs.isArray())
-                return APERR(Ec::InvalidParam, "Component", id,
-                             "input must be an array");
+            if (!inputs.isArray()) return APERR(Ec::InvalidParam, "Component", id, "input must be an array");
 
             for (const auto &input : inputs) {
-                if (!input.isObject())
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input entries must be objects");
+                if (!input.isObject()) return APERR(Ec::InvalidParam, "Component", id, "input entries must be objects");
 
                 Text lane = input.lookup<Text>("lane");
-                if (!input.isMember("lane") || !input["lane"].isString() ||
-                    !lane)
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input 'lane' must be a non-empty string");
+                if (!input.isMember("lane") || !input["lane"].isString() || !lane)
+                    return APERR(Ec::InvalidParam, "Component", id, "input 'lane' must be a non-empty string");
 
                 // [Rule 12] Ensure 'lane' is a valid method name
-                if (std::find(Binder::MethodNames.begin(),
-                              Binder::MethodNames.end(),
-                              lane) == Binder::MethodNames.end())
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input has unknown lane", lane);
+                if (std::find(Binder::MethodNames.begin(), Binder::MethodNames.end(), lane) ==
+                    Binder::MethodNames.end())
+                    return APERR(Ec::InvalidParam, "Component", id, "input has unknown lane", lane);
 
                 Text from = input.lookup<Text>("from");
-                if (!input.isMember("from") || !input["from"].isString() ||
-                    !from)
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "input 'from' must be a non-empty string");
+                if (!input.isMember("from") || !input["from"].isString() || !from)
+                    return APERR(Ec::InvalidParam, "Component", id, "input 'from' must be a non-empty string");
 
                 if (!ids.count(from))
-                    return APERR(
-                        Ec::InvalidParam, "Component", id,
-                        "input references unknown component id:", from);
+                    return APERR(Ec::InvalidParam, "Component", id, "input references unknown component id:", from);
             }
         }
 
         // [Rule 10] Validate 'control' connections if present
         if (component.isMember("control")) {
             const auto &controls = component["control"];
-            if (!controls.isArray())
-                return APERR(Ec::InvalidParam, "Component", id,
-                             "control must be an array");
+            if (!controls.isArray()) return APERR(Ec::InvalidParam, "Component", id, "control must be an array");
 
             for (const auto &control : controls) {
                 if (!control.isObject())
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "control entries must be objects");
+                    return APERR(Ec::InvalidParam, "Component", id, "control entries must be objects");
 
-                if (!control.isMember("classType") ||
-                    !control["classType"].isString() ||
+                if (!control.isMember("classType") || !control["classType"].isString() ||
                     !control["classType"].asString())
-                    return APERR(
-                        Ec::InvalidParam, "Component", id,
-                        "control 'classType' must be a non-empty string");
+                    return APERR(Ec::InvalidParam, "Component", id, "control 'classType' must be a non-empty string");
 
                 Text from = control.lookup<Text>("from");
-                if (!control.isMember("from") || !control["from"].isString() ||
-                    !from)
-                    return APERR(Ec::InvalidParam, "Component", id,
-                                 "control 'from' must be a non-empty string");
+                if (!control.isMember("from") || !control["from"].isString() || !from)
+                    return APERR(Ec::InvalidParam, "Component", id, "control 'from' must be a non-empty string");
 
                 if (!ids.count(from))
-                    return APERR(
-                        Ec::InvalidParam, "Component", id,
-                        "control references unknown component id:", from);
+                    return APERR(Ec::InvalidParam, "Component", id, "control references unknown component id:", from);
             }
         }
     }
@@ -216,8 +185,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
     // Sometimes these are missing if the user didn't configure the source
     if (!sourceConfig().isMember("mode")) sourceConfig()["mode"] = "Source";
-    if (!sourceConfig().isMember("type"))
-        sourceConfig()["type"] = source()["provider"];
+    if (!sourceConfig().isMember("type")) sourceConfig()["type"] = source()["provider"];
 
     return {};
 }
@@ -244,25 +212,20 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
  */
 Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     // [Rule 1–6] Validate basic structure of each component
-    if (!component.isObject())
-        return APERR(Ec::InvalidParam, "Component must be an object");
+    if (!component.isObject()) return APERR(Ec::InvalidParam, "Component must be an object");
 
     // [Rule 1] Check that the component has a string "id"
     Text id = component.lookup<Text>("id");
     if (!component.isMember("id") || !component["id"].isString() || !id)
-        return APERR(Ec::InvalidParam,
-                     "Component 'id' must be a non-empty string");
+        return APERR(Ec::InvalidParam, "Component 'id' must be a non-empty string");
 
     // [Rule 2] Check for "provider" string
-    if (!component.isMember("provider") || !component["provider"].isString() ||
-        !component["provider"].asString())
-        return APERR(Ec::InvalidParam, "Component", id,
-                     "'provider' must be a non-empty string");
+    if (!component.isMember("provider") || !component["provider"].isString() || !component["provider"].asString())
+        return APERR(Ec::InvalidParam, "Component", id, "'provider' must be a non-empty string");
 
     // [Rule 3] Check for "config" object
     if (!component.isMember("config") || !component["config"].isObject())
-        return APERR(Ec::InvalidParam, "Component", id,
-                     "missing 'config' object");
+        return APERR(Ec::InvalidParam, "Component", id, "missing 'config' object");
 
     const auto &config = component["config"];
 
@@ -270,20 +233,17 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     if (config.isMember("profile")) {
         Text profileName = config.lookup<Text>("profile");
         if (!config["profile"].isString() || !profileName)
-            return APERR(Ec::InvalidParam, "Component", id,
-                         "config 'profile' must be a non-empty string");
+            return APERR(Ec::InvalidParam, "Component", id, "config 'profile' must be a non-empty string");
 
         if (config.isMember(profileName)) {
             if (!config[profileName].isObject())
-                return APERR(Ec::InvalidParam, "Component", id,
-                             "config missing profile object",
+                return APERR(Ec::InvalidParam, "Component", id, "config missing profile object",
                              _ts("'", profileName, "'"));
 
             // [Rule 6] Check for "secureParameters" object
             auto &profile = config[profileName];
             if (auto ccode = validateSecureParameters(profile))
-                return APERR(ccode, "Component", id, "config profile",
-                             _ts("'", profileName, "':"), ccode.message());
+                return APERR(ccode, "Component", id, "config profile", _ts("'", profileName, "':"), ccode.message());
         }
     }
 
@@ -291,13 +251,11 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     if (config.isMember("parameters")) {
         const auto &params = config["parameters"];
         if (!params.isObject())
-            return APERR(Ec::InvalidParam, "Component", id,
-                         "config 'parameters' must be an object");
+            return APERR(Ec::InvalidParam, "Component", id, "config 'parameters' must be an object");
 
         // [Rule 6] Check for "secureParameters" object
         if (auto ccode = validateSecureParameters(params))
-            return APERR(ccode, "Component", id,
-                         "config 'parameters':", ccode.message());
+            return APERR(ccode, "Component", id, "config 'parameters':", ccode.message());
     }
 
     return {};
@@ -317,22 +275,18 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
  * @return Error
  */
 
-Error PipelineConfig::validateSecureParameters(
-    const json::Value &section) noexcept {
+Error PipelineConfig::validateSecureParameters(const json::Value &section) noexcept {
     if (!section.isMember("secureParameters")) return {};
 
     // [Rule 6] Check for "secureParameters" object
     const auto &secureParams = section["secureParameters"];
-    if (!secureParams.isObject())
-        return APERR(Ec::InvalidParam, "'secureParameters' must be an object");
+    if (!secureParams.isObject()) return APERR(Ec::InvalidParam, "'secureParameters' must be an object");
 
     if (!secureParams.isMember("secure") || !secureParams["secure"].isArray())
-        return APERR(Ec::InvalidParam,
-                     "'secureParameters' must have a 'secure' array");
+        return APERR(Ec::InvalidParam, "'secureParameters' must have a 'secure' array");
 
     if (!secureParams.isMember("token") || !secureParams["token"].isString())
-        return APERR(Ec::InvalidParam,
-                     "'secureParameters' must have a 'token' string");
+        return APERR(Ec::InvalidParam, "'secureParameters' must have a 'token' string");
 
     return {};
 }
@@ -348,19 +302,16 @@ Error PipelineConfig::validateSecureParameters(
  * @param version the pipeline services version for upgrade checks.
  * @return Error
  */
-Error PipelineConfig::upgradeComponent(json::Value &component,
-                                       int version) noexcept {
+Error PipelineConfig::upgradeComponent(json::Value &component, int version) noexcept {
     Text id = component["id"].asString();
     Text provider = component["provider"].asString();
     auto &config = component["config"];
-    const auto *params =
-        config.isMember("parameters") ? &config["parameters"] : nullptr;
+    const auto *params = config.isMember("parameters") ? &config["parameters"] : nullptr;
 
     // Upgrade the component configuration based on its version
     if (version < 1) {
         if (params &&
-            (provider == "gmail" || provider == "google-drive" ||
-             provider == "ms-onedrive" || provider == "outlook" ||
+            (provider == "gmail" || provider == "google-drive" || provider == "ms-onedrive" || provider == "outlook" ||
              provider == "slack" || provider == "llm_vertex") &&
             params->isMember("authType")) {
             auto authType = params->lookup<Text>("authType");
@@ -418,8 +369,7 @@ Error PipelineConfig::decrypt(bool overwrite /*= false*/) noexcept {
  *                  the decrypted secure values.
  * @return An Error object.
  */
-Error PipelineConfig::decryptComponent(json::Value &component,
-                                       bool overwrite) noexcept {
+Error PipelineConfig::decryptComponent(json::Value &component, bool overwrite) noexcept {
     Text id = component["id"].asString();
     auto &config = component["config"];
 
@@ -429,17 +379,14 @@ Error PipelineConfig::decryptComponent(json::Value &component,
     if (profileName && config.isMember(profileName)) {
         auto &profile = config[profileName];
         if (auto _ccode = decryptSection(profile, overwrite))
-            ccode = APERR(_ccode, "Component", id, "config profile",
-                          _ts("'", profileName, "':"), _ccode.message()) ||
+            ccode = APERR(_ccode, "Component", id, "config profile", _ts("'", profileName, "':"), _ccode.message()) ||
                     ccode;
     }
 
     if (config.isMember("parameters")) {
         auto &params = config["parameters"];
         if (auto _ccode = decryptSection(params, overwrite))
-            ccode = APERR(_ccode, "Component", id,
-                          "config 'parameters':", _ccode.message()) ||
-                    ccode;
+            ccode = APERR(_ccode, "Component", id, "config 'parameters':", _ccode.message()) || ccode;
     }
 
     return ccode;
@@ -457,8 +404,7 @@ Error PipelineConfig::decryptComponent(json::Value &component,
  *                  the decrypted secure values.
  * @return An Error object.
  */
-Error PipelineConfig::decryptSection(json::Value &section,
-                                     bool overwrite) noexcept {
+Error PipelineConfig::decryptSection(json::Value &section, bool overwrite) noexcept {
     if (!section.isMember("secureParameters")) return {};
 
     const auto &secureParams = section["secureParameters"];
@@ -491,8 +437,7 @@ Error PipelineConfig::decryptSection(json::Value &section,
                          _ts("'", name, "'"));
 
         // Update the parameter with decrypted secure value if necessary
-        if (overwrite || !section.isMember(name))
-            section[name] = (*secureValues)[name];
+        if (overwrite || !section.isMember(name)) section[name] = (*secureValues)[name];
     }
 
     return {};
@@ -510,14 +455,11 @@ Error PipelineConfig::decryptSection(json::Value &section,
  * @return An Error object.
  */
 Error PipelineConfig::resolveSecureParameters() noexcept {
-    if (!m_root.isObject() || !m_root.isMember("pipeline") ||
-        !m_root["pipeline"].isObject())
+    if (!m_root.isObject() || !m_root.isMember("pipeline") || !m_root["pipeline"].isObject())
         return APERR(Ec::InvalidParam, "'pipeline' is missing or invalid");
 
     if (!m_root["pipeline"].isMember("components")) return {};
-    if (!components().isArray())
-        return APERR(Ec::InvalidParam,
-                     "'pipeline.components' must be an array");
+    if (!components().isArray()) return APERR(Ec::InvalidParam, "'pipeline.components' must be an array");
 
     for (auto &component : components()) {
         // Check the structure first so decrypting never reads a malformed
@@ -527,10 +469,8 @@ Error PipelineConfig::resolveSecureParameters() noexcept {
 
         auto &config = component["config"];
         Text profileName = config.lookup<Text>("profile");
-        if (profileName && config.isMember(profileName))
-            config[profileName].removeMember("secureParameters");
-        if (config.isMember("parameters"))
-            config["parameters"].removeMember("secureParameters");
+        if (profileName && config.isMember(profileName)) config[profileName].removeMember("secureParameters");
+        if (config.isMember("parameters")) config["parameters"].removeMember("secureParameters");
     }
 
     return {};
@@ -569,9 +509,7 @@ Error PipelineConfig::encryptComponent(json::Value &component) noexcept {
     // If the type is not specified, try to get it from the provider
     if (!type) type = component["provider"].asString();
     // If neither type nor provider is specified, return an error
-    if (!type)
-        return APERR(Ec::InvalidParam, "Component", id,
-                     "must have a 'type' or 'provider' specified");
+    if (!type) return APERR(Ec::InvalidParam, "Component", id, "must have a 'type' or 'provider' specified");
 
     // Get the service definition for the service type
     auto def = IServices::getServiceDefinition(type);
@@ -602,8 +540,7 @@ Error PipelineConfig::encryptComponent(json::Value &component) noexcept {
  * component configuration.
  * @return An Error object.
  */
-Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
-                                     json::Value &section) noexcept {
+Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def, json::Value &section) noexcept {
     // Collect the secure parameters
     json::Value secureNames(json::arrayValue), secureValues(json::objectValue);
 
@@ -621,8 +558,7 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
     // If we have secure parameters, encrypt them and add to the config
     if (secureNames) {
         // Encrypt the secure values
-        auto encryptedValues =
-            crypto::paramTokenEncrypt(secureValues.stringify());
+        auto encryptedValues = crypto::paramTokenEncrypt(secureValues.stringify());
         if (!encryptedValues) return encryptedValues.ccode();
 
         // Convert the encrypted values to a base64 token
@@ -644,8 +580,7 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
  * @brief Whether or not the source of the pipeline specified.
  */
 bool PipelineConfig::hasSource() const noexcept {
-    return m_root["pipeline"].isMember("source") &&
-           m_root["pipeline"]["source"].isString() &&
+    return m_root["pipeline"].isMember("source") && m_root["pipeline"]["source"].isString() &&
            m_root["pipeline"]["source"].asString();
 }
 
@@ -670,9 +605,7 @@ json::Value &PipelineConfig::targetConfig() noexcept {
     // Find the remote
     auto remoteComponent = std::find_if(
         components().begin(), components().end(),
-        localfcn(const json::Value &component) {
-            return component.lookup<Text>("provider") == "remote";
-        });
+        localfcn(const json::Value &component) { return component.lookup<Text>("provider") == "remote"; });
 
     if (remoteComponent != components().end()) {
         // Pre-process the pipeline configuration with remote component
@@ -686,8 +619,7 @@ json::Value &PipelineConfig::targetConfig() noexcept {
             py::module remoteModule = py::module::import("nodes.remote.client");
             py::function preparePipeline = remoteModule.attr("preparePipeline");
 
-            py::dict pyPipeline =
-                python::pyjson::jsonToDict(root()["pipeline"]);
+            py::dict pyPipeline = python::pyjson::jsonToDict(root()["pipeline"]);
 
             // Get a full specified pipeline configuration
             py::dict pyRemotePipeline = preparePipeline(pyPipeline);
@@ -714,11 +646,9 @@ json::Value &PipelineConfig::targetConfig() noexcept {
 /**
  * @brief Adds the error or the warning to the specified configuration root.
  */
-void PipelineConfig::addError(json::Value &root, const Error &ccode,
-                              TextView id) noexcept {
+void PipelineConfig::addError(json::Value &root, const Error &ccode, TextView id) noexcept {
     TextView memberName = ccode == Ec::Warning ? "warnings" : "errors";
-    if (!root.isMember(memberName))
-        root[memberName] = json::Value(json::ValueType::arrayValue);
+    if (!root.isMember(memberName)) root[memberName] = json::Value(json::ValueType::arrayValue);
 
     json::Value err;
     if (id) err["id"] = id;
@@ -731,8 +661,6 @@ void PipelineConfig::addError(json::Value &root, const Error &ccode,
 /**
  * @brief Adds the error or the warning to the pipeline configuration root.
  */
-void PipelineConfig::addError(const Error &ccode, TextView id) noexcept {
-    addError(m_root, ccode, id);
-}
+void PipelineConfig::addError(const Error &ccode, TextView id) noexcept { addError(m_root, ccode, id); }
 
 }  // namespace rocketride::store::pipeline

@@ -49,9 +49,7 @@ TEST_CASE("python::config") {
     REQUIRE_NO_ERROR(callPython(python));
 }
 
-TEST_CASE("python::webhook") {
-    REQUIRE_NO_ERROR(python::loadModule("nodes.webhook", true));
-}
+TEST_CASE("python::webhook") { REQUIRE_NO_ERROR(python::loadModule("nodes.webhook", true)); }
 
 TEST_CASE("python::isCancelled observes native cancellation") {
     const auto python = localfcn()->Error {
@@ -60,9 +58,7 @@ TEST_CASE("python::isCancelled observes native cancellation") {
 
         // Set just the flag: globalCancel() also arms a process-exit failsafe.
         // Restore it on every exit so other tests are not cancelled.
-        util::Guard cancelScope{
-            [&] { async::globalCancelFlag() = true; },
-            [&] { async::globalCancelFlag() = false; }};
+        util::Guard cancelScope{[&] { async::globalCancelFlag() = true; }, [&] { async::globalCancelFlag() = false; }};
         REQUIRE(isCancelled().cast<bool>());
         return {};
     };

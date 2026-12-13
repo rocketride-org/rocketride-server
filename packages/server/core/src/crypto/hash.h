@@ -34,38 +34,30 @@ struct Hash {
     std::array<uint8_t, DigestLenT> data;
 
     template <typename Buffer>
-    void __toString(Buffer& buff) const noexcept;
+    void __toString(Buffer &buff) const noexcept;
 
     template <typename Buffer>
-    static Error __fromString(Hash& hash, const Buffer& buff) noexcept;
+    static Error __fromString(Hash &hash, const Buffer &buff) noexcept;
 
-    operator uint8_t*() noexcept { return static_cast<uint8_t*>(&data.front()); }
+    operator uint8_t *() noexcept { return static_cast<uint8_t *>(&data.front()); }
 
-    operator const uint8_t*() const noexcept {
-        return static_cast<const uint8_t*>(&data.front());
-    }
+    operator const uint8_t *() const noexcept { return static_cast<const uint8_t *>(&data.front()); }
 
-    bool operator==(const Hash& other) const noexcept {
-        return data == other.data;
-    }
+    bool operator==(const Hash &other) const noexcept { return data == other.data; }
 
-    bool operator!=(const Hash& other) const noexcept {
-        return !operator==(other);
-    }
+    bool operator!=(const Hash &other) const noexcept { return !operator==(other); }
 
-    bool operator<(const Hash& other) const noexcept {
-        return data < other.data;
-    }
+    bool operator<(const Hash &other) const noexcept { return data < other.data; }
 
     explicit operator bool() const noexcept { return *this != Hash(); }
 
     template <typename Out>
-    auto __toData(Out& out) const noexcept(false) {
+    auto __toData(Out &out) const noexcept(false) {
         out.write(data);
     }
 
     template <typename In>
-    static auto __fromData(Hash& h, const In& in) noexcept(false) {
+    static auto __fromData(Hash &h, const In &in) noexcept(false) {
         in.read(h.data);
     }
 
@@ -95,11 +87,10 @@ template <size_t DigestLenT>
 struct hash<::rocketride::crypto::Hash<DigestLenT>> {
     using HashType = ::rocketride::crypto::Hash<DigestLenT>;
 
-    size_t operator()(const HashType& h) const noexcept {
+    size_t operator()(const HashType &h) const noexcept {
         size_t result = 0;
         std::hash<uint8_t> hasher;
-        for (const auto& element : h.data)
-            result = result * 31 + hasher(element);
+        for (const auto &element : h.data) result = result * 31 + hasher(element);
         return result;
     }
 };

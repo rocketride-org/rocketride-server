@@ -40,14 +40,12 @@ inline void Hash<DigestLen>::__toString(Buffer &buff) const noexcept {
 
 template <size_t DigestLen>
 template <typename Buffer>
-inline Error Hash<DigestLen>::__fromString(Hash &hash,
-                                           const Buffer &buff) noexcept {
+inline Error Hash<DigestLen>::__fromString(Hash &hash, const Buffer &buff) noexcept {
     if (buff.empty()) return {};
 
     auto str = buff.toString();
     if (str.size() != DigestLen * 2)
-        return APERR(Ec::InvalidParam, "Hex-encoded hash has unexpected length",
-                     str, str.size(), DigestLen * 2);
+        return APERR(Ec::InvalidParam, "Hex-encoded hash has unexpected length", str, str.size(), DigestLen * 2);
 
     // Decode into a local buffer first so an invalid character leaves the
     // caller's hash untouched rather than partially overwritten.
@@ -56,9 +54,7 @@ inline Error Hash<DigestLen>::__fromString(Hash &hash,
     for (size_t i = 0; i < DigestLen; ++i) {
         auto hi = HexReverse[src[i * 2]];
         auto lo = HexReverse[src[i * 2 + 1]];
-        if (hi == 0xFF || lo == 0xFF)
-            return APERR(Ec::InvalidParam,
-                         "Hex-encoded hash has an invalid character", str);
+        if (hi == 0xFF || lo == 0xFF) return APERR(Ec::InvalidParam, "Hex-encoded hash has an invalid character", str);
         decoded[i] = static_cast<uint8_t>((hi << 4) | lo);
     }
     std::copy(std::begin(decoded), std::end(decoded), std::begin(hash.data));
@@ -75,9 +71,7 @@ public:
 
     Api<Sha1Hash::DigestLen>() noexcept { SHA1_Init(&m_ctx); }
 
-    void update(InputData data) noexcept {
-        SHA1_Update(&m_ctx, data, data.size());
-    }
+    void update(InputData data) noexcept { SHA1_Update(&m_ctx, data, data.size()); }
 
     auto finalize() noexcept {
         Sha1Hash hash;
@@ -96,8 +90,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha1Hash::DigestLen> ctx;
-        while (auto len = static_cast<size_t>(in.read(data, 0)))
-            ctx.update(memory::DataView{&data.front(), len});
+        while (auto len = static_cast<size_t>(in.read(data, 0))) ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
 
@@ -114,9 +107,7 @@ public:
 
     Api<Sha256Hash::DigestLen>() noexcept { SHA256_Init(&m_ctx); }
 
-    void update(InputData data) noexcept {
-        SHA256_Update(&m_ctx, data, data.size());
-    }
+    void update(InputData data) noexcept { SHA256_Update(&m_ctx, data, data.size()); }
 
     auto finalize() noexcept {
         Sha256Hash hash;
@@ -135,8 +126,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha256Hash::DigestLen> ctx;
-        while (auto len = static_cast<size_t>(in.read(data, 0)))
-            ctx.update(memory::DataView{&data.front(), len});
+        while (auto len = static_cast<size_t>(in.read(data, 0))) ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
 
@@ -153,9 +143,7 @@ public:
 
     Api<Sha512Hash::DigestLen>() noexcept { SHA512_Init(&m_ctx); }
 
-    void update(InputData data) noexcept {
-        SHA512_Update(&m_ctx, data, data.size());
-    }
+    void update(InputData data) noexcept { SHA512_Update(&m_ctx, data, data.size()); }
 
     auto finalize() noexcept {
         Sha512Hash hash;
@@ -174,8 +162,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha512Hash::DigestLen> ctx;
-        while (auto len = static_cast<size_t>(in.read(data, 0)))
-            ctx.update(memory::DataView{&data.front(), len});
+        while (auto len = static_cast<size_t>(in.read(data, 0))) ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
 
@@ -198,9 +185,7 @@ public:
 
     ~Api<Sha224Hash::DigestLen>() noexcept { EVP_MD_CTX_destroy(m_ctx); }
 
-    void update(InputData data) noexcept {
-        EVP_DigestUpdate(m_ctx, data, data.size());
-    }
+    void update(InputData data) noexcept { EVP_DigestUpdate(m_ctx, data, data.size()); }
 
     auto finalize() noexcept {
         Sha224Hash hash;
@@ -221,8 +206,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha224Hash::DigestLen> ctx;
-        while (auto len = static_cast<size_t>(in.read(data, 0)))
-            ctx.update(memory::DataView{&data.front(), len});
+        while (auto len = static_cast<size_t>(in.read(data, 0))) ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
 
@@ -245,9 +229,7 @@ public:
 
     ~Api<Sha384Hash::DigestLen>() noexcept { EVP_MD_CTX_destroy(m_ctx); }
 
-    void update(InputData data) noexcept {
-        EVP_DigestUpdate(m_ctx, data, data.size());
-    }
+    void update(InputData data) noexcept { EVP_DigestUpdate(m_ctx, data, data.size()); }
 
     auto finalize() noexcept {
         Sha384Hash hash;
@@ -268,8 +250,7 @@ public:
         static_assert(memory::adapter::concepts::IsInputV<In>);
         std::array<uint8_t, 64_kb> data;
         Api<Sha384Hash::DigestLen> ctx;
-        while (auto len = static_cast<size_t>(in.read(data, 0)))
-            ctx.update(memory::DataView{&data.front(), len});
+        while (auto len = static_cast<size_t>(in.read(data, 0))) ctx.update(memory::DataView{&data.front(), len});
         return ctx.finalize();
     }
 

@@ -47,15 +47,13 @@ public:
 
     Error open(const Url &url) noexcept override;
     ErrorOr<Text> getValue(TextView partition, TextView key) noexcept override;
-    Error setValue(TextView partition, TextView key,
-                   TextView value) noexcept override;
+    Error setValue(TextView partition, TextView key, TextView value) noexcept override;
     Error deleteKey(TextView partition, TextView key) noexcept override;
     Error deleteAll(TextView partition) noexcept override;
     ErrorOr<Values> getAll(TextView partition) noexcept override;
-    Error copyAll(TextView srcPartition,
-                  TextView destPartition) noexcept override;
-    Error moveAll(TextView srcPartition, TextView destPartition,
-                  bool deleteDest, bool skipEmptySource) noexcept override;
+    Error copyAll(TextView srcPartition, TextView destPartition) noexcept override;
+    Error moveAll(TextView srcPartition, TextView destPartition, bool deleteDest,
+                  bool skipEmptySource) noexcept override;
 
 private:
     /**

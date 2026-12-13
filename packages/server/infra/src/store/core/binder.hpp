@@ -52,28 +52,25 @@ private:
     ///	@details
     ///		Contains the bound methods for this instance
     //-----------------------------------------------------------------
-    std::unordered_map<std::string,
-                       std::unique_ptr<std::vector<IServiceFilterInstance *>>>
-        methodMap;
+    std::unordered_map<std::string, std::unique_ptr<std::vector<IServiceFilterInstance *>>> methodMap;
 
 public:
-    static constexpr std::array<const char *, 16> MethodNames = {
-        "open",
-        "tags",
-        "text",
-        "table",
-        "words",
-        "json",
-        "audio",
-        "video",
-        "questions",
-        "answers",
-        "image",
-        "classifications",
-        "classificationContext",
-        "documents",
-        "closing",
-        "close"};
+    static constexpr std::array<const char *, 16> MethodNames = {"open",
+                                                                 "tags",
+                                                                 "text",
+                                                                 "table",
+                                                                 "words",
+                                                                 "json",
+                                                                 "audio",
+                                                                 "video",
+                                                                 "questions",
+                                                                 "answers",
+                                                                 "image",
+                                                                 "classifications",
+                                                                 "classificationContext",
+                                                                 "documents",
+                                                                 "closing",
+                                                                 "close"};
 
     //-----------------------------------------------------------------
     ///	@details
@@ -87,17 +84,14 @@ public:
     ///	@details
     ///		Bind an instance to another on the given lane
     //-----------------------------------------------------------------
-    virtual Error bind(const std::string &methodName,
-                       IServiceFilterInstance *pInstance) noexcept;
+    virtual Error bind(const std::string &methodName, IServiceFilterInstance *pInstance) noexcept;
     virtual bool isPipeline() noexcept;
     virtual std::vector<std::string> getListeners() noexcept;
     virtual bool hasListener(const std::string &methodName) noexcept;
 
-    static Error callMethods(
-        Binder *pThis, const std::string &methodName,
-        std::function<Error(IServiceFilterInstance *)> fcn,
-        std::function<void(PIPELINE_TRACE_LEVEL, json::Value &)>
-            serializeTrace) noexcept;
+    static Error callMethods(Binder *pThis, const std::string &methodName,
+                             std::function<Error(IServiceFilterInstance *)> fcn,
+                             std::function<void(PIPELINE_TRACE_LEVEL, json::Value &)> serializeTrace) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -109,20 +103,14 @@ public:
     virtual Error writeTable(const Utf16View &text) noexcept;
     virtual Error writeWords(const WordVector &textWords) noexcept;
     virtual Error writeJson(const json::Value &jsonData) noexcept;
-    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept;
-    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept;
-    virtual Error writeImage(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept;
+    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept;
+    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept;
+    virtual Error writeImage(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept;
     virtual Error writeQuestions(const pybind11::object &question) noexcept;
     virtual Error writeAnswers(const pybind11::object &answers) noexcept;
-    virtual Error writeClassifications(
-        const json::Value &classifications,
-        const json::Value &classificationPolicy,
-        const json::Value &classificationRules) noexcept;
-    virtual Error writeClassificationContext(
-        const json::Value &classifications) noexcept;
+    virtual Error writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
+                                       const json::Value &classificationRules) noexcept;
+    virtual Error writeClassificationContext(const json::Value &classifications) noexcept;
     virtual Error writeDocuments(const pybind11::object &documents) noexcept;
     virtual Error closing() noexcept;
     virtual Error close() noexcept;

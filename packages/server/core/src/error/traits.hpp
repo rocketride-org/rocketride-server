@@ -25,18 +25,15 @@
 
 namespace rocketride::error {
 template <typename T>
-using DetectDeref =
-    std::negation<std::is_void<decltype(std::declval<T &>().operator->())>>;
+using DetectDeref = std::negation<std::is_void<decltype(std::declval<T &>().operator->())>>;
 
 template <typename ResultT>
 struct ResultTraits {
     static constexpr auto IsVoid = std::is_void_v<ResultT>;
     static constexpr auto IsSmartPtr = traits::IsSmartPtrV<ResultT>;
-    static constexpr auto IsValue =
-        !std::is_void_v<ResultT> && !traits::IsSmartPtrV<ResultT>;
+    static constexpr auto IsValue = !std::is_void_v<ResultT> && !traits::IsSmartPtrV<ResultT>;
     static constexpr auto IsIntegral = std::is_integral_v<ResultT>;
-    static constexpr auto IsCopyable = std::is_copy_constructible_v<ResultT> ||
-                             std::is_copy_assignable_v<ResultT>;
+    static constexpr auto IsCopyable = std::is_copy_constructible_v<ResultT> || std::is_copy_assignable_v<ResultT>;
     static constexpr auto IsBool = traits::IsSameTypeV<ResultT, bool>;
     static constexpr auto IsNumeric = std::is_arithmetic_v<ResultT>;
     static constexpr auto IsBoolOrCopyable = IsBool || IsCopyable;

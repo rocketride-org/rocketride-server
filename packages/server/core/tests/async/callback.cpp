@@ -51,8 +51,7 @@ TEST_CASE("async::Callback") {
     }
 
     SECTION("InvokerNonVoidReturn") {
-        auto invoker =
-            Callback::allocateInvoker([&]() -> Text { return "hello"; });
+        auto invoker = Callback::allocateInvoker([&]() -> Text { return "hello"; });
         invoker->invoke(_location);
         REQUIRE(std::any_cast<Text>(invoker->m_result) == "hello");
     }
@@ -112,9 +111,7 @@ TEST_CASE("async::Callback") {
     }
 
     SECTION("NoThrow") {
-        auto cb = [](const Text &question) {
-            throw std::runtime_error("Oops");
-        };
+        auto cb = [](const Text &question) { throw std::runtime_error("Oops"); };
 
         Callback::InvokerPtr invoker;
         {

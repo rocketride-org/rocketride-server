@@ -57,24 +57,19 @@ protected:
         bool stripSymbolsAndWhitespace = true;
 
         if (auto ccode = taskConfig().lookupAssign("words", phrases) ||
-                         taskConfig().lookupAssign("stripSymbolsAndWhitespace",
-                                                   stripSymbolsAndWhitespace))
+                         taskConfig().lookupAssign("stripSymbolsAndWhitespace", stripSymbolsAndWhitespace))
             return ccode;
 
         // Setup the monitor
-        MONITOR(status,
-                string::format("Tokenizing {} string(s)", phrases.size()));
+        MONITOR(status, string::format("Tokenizing {} string(s)", phrases.size()));
 
         // Determine our strip mode
         SymbolAndWhitespaceMode mode = SymbolAndWhitespaceMode::KEEP;
         if (stripSymbolsAndWhitespace) mode = SymbolAndWhitespaceMode::STRIP;
 
         // Get a normalizer
-        auto normalizer =
-            string::icu::getNormalizer(string::icu::NormalizationForm::NFC);
-        if (!normalizer)
-            return APERRT(normalizer.ccode(),
-                          "Unable to get normalizer instance");
+        auto normalizer = string::icu::getNormalizer(string::icu::NormalizationForm::NFC);
+        if (!normalizer) return APERRT(normalizer.ccode(), "Unable to get normalizer instance");
 
         // Setup the results and a token iterator
         std::map<Text, std::vector<Text>> results;
@@ -104,8 +99,7 @@ protected:
             auto &tokens = results[phrase];
             while (auto token = ti.next()) {
                 // Normalize linefeeds to spaces
-                if (token.length() == 1 &&
-                    string::isVerticalSpace(token.front())) {
+                if (token.length() == 1 && string::isVerticalSpace(token.front())) {
                     tokens.emplace_back(" ");
                     continue;
                 }

@@ -24,16 +24,14 @@
 #pragma once
 
 // Create error from parameters and report it to the monitor
-#define MONERR(type, Err, ...)                                       \
-    ::rocketride::config::monitor()                                      \
-        ? ::rocketride::config::monitor()->type(APERR(Err, __VA_ARGS__)) \
-        : APERR(Err, __VA_ARGS__)
+#define MONERR(type, Err, ...)                                                                       \
+    ::rocketride::config::monitor() ? ::rocketride::config::monitor()->type(APERR(Err, __VA_ARGS__)) \
+                                    : APERR(Err, __VA_ARGS__)
 
-#define MONCCODE(type, errorCode)                                             \
-    ::rocketride::config::monitor()                                               \
-        ? (::rocketride::config::monitor()->type(::rocketride::error::makeError(          \
-               errorCode.code(), errorCode.location(), errorCode.message())), \
-           errorCode)                                                         \
-        : errorCode
+#define MONCCODE(type, errorCode)                                                                            \
+    ::rocketride::config::monitor() ? (::rocketride::config::monitor()->type(::rocketride::error::makeError( \
+                                           errorCode.code(), errorCode.location(), errorCode.message())),    \
+                                       errorCode)                                                            \
+                                    : errorCode
 
 #define MONITOR(type, ...) ::rocketride::config::monitor()->type(__VA_ARGS__)

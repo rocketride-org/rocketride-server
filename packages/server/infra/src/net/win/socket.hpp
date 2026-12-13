@@ -38,12 +38,10 @@ public:
             LOGT("Write", data);
 
             // Send it
-            auto sentSize =
-                ::send(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
+            auto sentSize = ::send(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
 
             // If it had an error, stop
-            if (sentSize == SOCKET_ERROR)
-                return APERRT(::WSAGetLastError(), "send", data.size());
+            if (sentSize == SOCKET_ERROR) return APERRT(::WSAGetLastError(), "send", data.size());
 
             data.consumeSlice(sentSize);
         }
@@ -55,11 +53,9 @@ public:
     Error read(BufferView data) const noexcept {
         while (data) {
             // Receive as much as we can
-            auto recvSize =
-                ::recv(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
+            auto recvSize = ::recv(m_hSocket, data.cast<char>(), data.sizeAs<int>(), 0);
 
-            if (recvSize == SOCKET_ERROR)
-                return APERRT(::WSAGetLastError(), "recv", data.size());
+            if (recvSize == SOCKET_ERROR) return APERRT(::WSAGetLastError(), "recv", data.size());
 
             if (recvSize == 0) {
                 LOGT("Peer connection closed");
@@ -74,8 +70,7 @@ public:
     }
 
     // Open a socket to the given address
-    Error connect(const Text &address, uint16_t port,
-                  const json::Value &options = {}) const noexcept {
+    Error connect(const Text &address, uint16_t port, const json::Value &options = {}) const noexcept {
         LOGT("Connecting to: {}:{}", address, port);
 
         // Setup the getaddrinfo params
@@ -87,23 +82,18 @@ public:
 
         // Resolve the server address and port
         struct addrinfo *result = nullptr;
-        if (auto socketStatus =
-                ::getaddrinfo(address, _ts(port), &hints, &result))
+        if (auto socketStatus = ::getaddrinfo(address, _ts(port), &hints, &result))
             return APERRT(socketStatus, "Unable to getaddrinfo");
-        auto guard =
-            util::Scope{[&result]() noexcept { ::freeaddrinfo(result); }};
+        auto guard = util::Scope{[&result]() noexcept { ::freeaddrinfo(result); }};
 
         // Create a SOCKET for connecting to server
-        m_hSocket =
-            socket(result->ai_family, result->ai_socktype, result->ai_protocol);
+        m_hSocket = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
 
         // Check to make sure it opened
-        if (m_hSocket == INVALID_SOCKET)
-            return APERRT(::WSAGetLastError(), "Unable to open socket");
+        if (m_hSocket == INVALID_SOCKET) return APERRT(::WSAGetLastError(), "Unable to open socket");
 
         // Connect it
-        if (auto socketStatus = ::connect(m_hSocket, result->ai_addr,
-                                          (int)result->ai_addrlen)) {
+        if (auto socketStatus = ::connect(m_hSocket, result->ai_addr, (int)result->ai_addrlen)) {
             // Close the socket
             closesocket(m_hSocket);
             m_hSocket = INVALID_SOCKET;
@@ -124,24 +114,17 @@ public:
         DWORD timeout = 5 * 60;
 
         DWORD setParam = timeout;
-        iResult = ::setsockopt(m_hSocket, IPPROTO_TCP, TCP_MAXRT,
-                               (char *)&setParam, sizeof(setParam));
-        if (iResult == SOCKET_ERROR)
-            LOGT("Failed to set socket option",
-                 Error{WSAGetLastError(), _location});
+        iResult = ::setsockopt(m_hSocket, IPPROTO_TCP, TCP_MAXRT, (char *)&setParam, sizeof(setParam));
+        if (iResult == SOCKET_ERROR) LOGT("Failed to set socket option", Error{WSAGetLastError(), _location});
 
         // Get the size actually set
         DWORD getParam;
         int optLen = sizeof(getParam);
-        iResult = ::getsockopt(m_hSocket, IPPROTO_TCP, TCP_MAXRT,
-                               (char *)&getParam, &optLen);
-        if (iResult == SOCKET_ERROR)
-            LOGT("Failed to get option", Error{WSAGetLastError(), _location});
+        iResult = ::getsockopt(m_hSocket, IPPROTO_TCP, TCP_MAXRT, (char *)&getParam, &optLen);
+        if (iResult == SOCKET_ERROR) LOGT("Failed to get option", Error{WSAGetLastError(), _location});
 
         // Verify timeout us correct
-        if (getParam != timeout)
-            LOGT("Timeout not set properly",
-                 Error{WSAGetLastError(), _location});
+        if (getParam != timeout) LOGT("Timeout not set properly", Error{WSAGetLastError(), _location});
 
         return {};
     }

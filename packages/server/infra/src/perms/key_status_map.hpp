@@ -27,8 +27,7 @@ namespace rocketride::perms {
 template <typename MapT>
 class KeyStatusMap {
 public:
-    static_assert(traits::IsMapV<MapT> || traits::IsUnorderedMapV<MapT>,
-                  "Invalid argument, map types only");
+    static_assert(traits::IsMapV<MapT> || traits::IsUnorderedMapV<MapT>, "Invalid argument, map types only");
     using KeyT = traits::KeyT<MapT>;
     using StatusT = traits::MappedT<MapT>;
     using AllocT = typename MapT::allocator_type;

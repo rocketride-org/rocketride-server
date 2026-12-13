@@ -43,8 +43,6 @@ std::string ErrnoErrorCategory::message(int code) const {
 static const ErrnoErrorCategory g_errno{};
 
 // Make errno error code
-std::error_code make_error_code(int code) noexcept {
-    return std::error_code{code, g_errno};
-}
+std::error_code make_error_code(int code) noexcept { return std::error_code{code, g_errno}; }
 
 }  // namespace rocketride

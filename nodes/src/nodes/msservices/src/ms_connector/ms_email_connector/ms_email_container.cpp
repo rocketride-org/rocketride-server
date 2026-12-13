@@ -31,10 +31,8 @@ MsEmailContainer::MsEmailContainer() noexcept : MsContainer() {}
 
 MsEmailContainer::~MsEmailContainer() noexcept {}
 
-MsEmailContainer::MsEmailContainer(const MsEmailContainer &value) noexcept
-    : MsContainer(value) {}
+MsEmailContainer::MsEmailContainer(const MsEmailContainer &value) noexcept : MsContainer(value) {}
 
-MsEmailContainer::MsEmailContainer(MsEmailContainer &&value) noexcept
-    : MsContainer(value) {}
+MsEmailContainer::MsEmailContainer(MsEmailContainer &&value) noexcept : MsContainer(value) {}
 
 }  // namespace rocketride::store::filter::msservices::email_container

@@ -44,10 +44,7 @@ enum class Class : uint64_t {
     Segment = makeId("Seg"),
 };
 
-inline decltype(auto) operator<<(std::ostream& stream,
-                                 const Class& arg) noexcept {
-    return stream << idName(arg);
-}
+inline decltype(auto) operator<<(std::ostream &stream, const Class &arg) noexcept { return stream << idName(arg); }
 
 // Type describe the kind of data in the tag
 enum class Type : uint64_t {
@@ -81,9 +78,6 @@ enum class Type : uint64_t {
     End = makeId("End"),
 };
 
-inline decltype(auto) operator<<(std::ostream& stream,
-                                 const Type& arg) noexcept {
-    return stream << idName(arg);
-}
+inline decltype(auto) operator<<(std::ostream &stream, const Type &arg) noexcept { return stream << idName(arg); }
 
 }  // namespace rocketride::tag

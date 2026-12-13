@@ -69,8 +69,7 @@ public:
     virtual Error close() noexcept override;
 
     virtual Error checkChanged(Entry &object) noexcept override;
-    virtual Error renderObject(ServicePipe &target,
-                               Entry &object) noexcept override;
+    virtual Error renderObject(ServicePipe &target, Entry &object) noexcept override;
 
 public:
     //-----------------------------------------------------------------
@@ -89,13 +88,11 @@ protected:
     Error createStandardFile(const Url &url) noexcept;
     Error createEncryptedFile(const Url &url) noexcept;
     Error setSparse(const Url &url, const HANDLE hFile) noexcept;
-    Error setMetadata(const Url &url, const Text &osPath,
-                      const HANDLE hFile) noexcept;
+    Error setMetadata(const Url &url, const Text &osPath, const HANDLE hFile) noexcept;
     Error setMetadata(const Url &url, const Text &osPath) noexcept;
     Error processObjectStreamBegin(TAG_OBJECT_STREAM_BEGIN *pTag) noexcept;
     Error processObjectStreamData(TAG_OBJECT_STREAM_DATA *pTag) noexcept;
-    Error processObjectStreamEncrypted(
-        TAG_OBJECT_STREAM_ENCRYPTED *pTag) noexcept;
+    Error processObjectStreamEncrypted(TAG_OBJECT_STREAM_ENCRYPTED *pTag) noexcept;
     Error processObjectStreamEnd(TAG_OBJECT_STREAM_END *pTag) noexcept;
     Error processMetadata(TAG_OBJECT_METADATA *pTag) noexcept;
 
@@ -103,15 +100,11 @@ protected:
     /// @details
     ///		Private functions used for render
     //-----------------------------------------------------------------
-    Error sendTagMetadata(ServicePipe &target,
-                          TAG_OBJECT_METADATA::FLAGS metadataFlags,
-                          const WIN32_FIND_DATAW &findInfo,
-                          Entry &object) noexcept;
-    Error renderStandardFile(ServicePipe &target, const Text &osPath,
-                             const WIN32_FIND_DATAW &findInfo,
+    Error sendTagMetadata(ServicePipe &target, TAG_OBJECT_METADATA::FLAGS metadataFlags,
+                          const WIN32_FIND_DATAW &findInfo, Entry &object) noexcept;
+    Error renderStandardFile(ServicePipe &target, const Text &osPath, const WIN32_FIND_DATAW &findInfo,
                              Entry &object) noexcept;
-    Error renderEncryptedFile(ServicePipe &target, const Text &osPath,
-                              const WIN32_FIND_DATAW &findInfo,
+    Error renderEncryptedFile(ServicePipe &target, const Text &osPath, const WIN32_FIND_DATAW &findInfo,
                               Entry &object) noexcept;
 
     //-----------------------------------------------------------------
@@ -312,14 +305,13 @@ public:
     ///		Declare our factory info
     //-----------------------------------------------------------------
     static constexpr auto Type = LvlT == log::Lvl::ServiceFilesys ? "filesys"_tv
-                       : LvlT == log::Lvl::ServiceSmb   ? "smb"_tv
-                                                        : "<unknown>"_tv;
+                                 : LvlT == log::Lvl::ServiceSmb   ? "smb"_tv
+                                                                  : "<unknown>"_tv;
 
     //-----------------------------------------------------------------
     // Public API
     //-----------------------------------------------------------------
-    virtual Error scanObjects(Path &path,
-                              const ScanAddObject &callback) noexcept override;
+    virtual Error scanObjects(Path &path, const ScanAddObject &callback) noexcept override;
 
 protected:
     //----------------------------------------------------------------
@@ -347,10 +339,8 @@ private:
     //-----------------------------------------------------------------
     // We must have these implemented
     //-----------------------------------------------------------------
-    Error processEntry(Path &parentPath, WIN32_FIND_DATAW &findInfo,
-                       Path &objectPath, Entry &object,
+    Error processEntry(Path &parentPath, WIN32_FIND_DATAW &findInfo, Path &objectPath, Entry &object,
                        const ScanAddObject &addObject) noexcept;
-    Error loadRoots(Path &objectPath, Entry &object,
-                    const ScanAddObject &addObject) noexcept;
+    Error loadRoots(Path &objectPath, Entry &object, const ScanAddObject &addObject) noexcept;
 };
 }  // namespace rocketride::store::filter::filesys::base

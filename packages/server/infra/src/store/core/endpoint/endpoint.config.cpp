@@ -116,8 +116,7 @@ Error encryptParameters(IServiceConfig &config, json::Value &service) noexcept {
     json::Value secretValues;
 
     // Ge the service configuration information
-    auto serviceInfo =
-        IServices::getServiceDefinitionFromService(config.serviceConfig);
+    auto serviceInfo = IServices::getServiceDefinitionFromService(config.serviceConfig);
     if (!serviceInfo) return serviceInfo.ccode();
 
     // Make sure we have parameters
@@ -190,8 +189,7 @@ Error encryptParameters(IServiceConfig &config, json::Value &service) noexcept {
 ///	@param[in]	serviceConfig
 ///		The service configuration for the endpoint
 //------------------------------------------------------------------
-Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
-                                  const json::Value &_taskConfig,
+Error IServiceEndpoint::setConfig(const json::Value &_jobConfig, const json::Value &_taskConfig,
                                   const json::Value &_serviceConfig) noexcept {
     Error ccode;
 
@@ -236,16 +234,13 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     else if (mode == "target")
         config.serviceMode = SERVICE_MODE::TARGET;
     else
-        return APERR(Ec::InvalidParam, "Invalid service mode", mode,
-                     "specified");
+        return APERR(Ec::InvalidParam, "Invalid service mode", mode, "specified");
 
     // Decrypt our copy of the parameters
     if (ccode = decryptParameters(config.serviceConfig)) return ccode;
 
     // Save the decrypted parameters
-    if (auto ccode =
-            config.serviceConfig.lookupAssign("parameters", config.parameters))
-        return ccode;
+    if (auto ccode = config.serviceConfig.lookupAssign("parameters", config.parameters)) return ccode;
 
     // Validate the pipeline configuration if it is
     if (config.serviceConfig.isMember("pipeline")) {
@@ -260,8 +255,7 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
     // not storePath, so, if they did, look for the
     // storePath in the basePath value
     config.parameters.lookupAssign("storePath", config.storePath);
-    if (!config.storePath)
-        config.parameters.lookupAssign("basePath", config.storePath);
+    if (!config.storePath) config.parameters.lookupAssign("basePath", config.storePath);
 
     // Lookup the export update behavior
     config.taskConfig.lookupAssign("update", config.exportUpdateBehaviorName);

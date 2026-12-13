@@ -50,16 +50,13 @@ Error IBaseInstance::removeObject(Entry &entry) noexcept {
     endpoint.extractBucketAndKeyFromPath(path, bucket, key);
 
     // Define the request to delete the segment
-    auto delRequest =
-        Aws::S3::Model::DeleteObjectRequest().WithBucket(bucket).WithKey(key);
+    auto delRequest = Aws::S3::Model::DeleteObjectRequest().WithBucket(bucket).WithKey(key);
 
     LOGT("Deleting {} object...", path);
 
     // Delete the segment
     auto delResponse = m_streamClient->DeleteObject(delRequest);
-    if (!delResponse.IsSuccess())
-        return errorFromS3Error(m_streamClient, _location,
-                                delResponse.GetError(), bucket);
+    if (!delResponse.IsSuccess()) return errorFromS3Error(m_streamClient, _location, delResponse.GetError(), bucket);
 
     LOGT("{} object removed", path);
 

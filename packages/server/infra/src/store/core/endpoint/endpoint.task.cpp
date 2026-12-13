@@ -48,8 +48,7 @@ Error IServiceEndpoint::taskWriteText(const Text &text) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IServiceEndpoint::taskWriteWarning(const Entry &entry,
-                                         const Error &ccode) noexcept {
+Error IServiceEndpoint::taskWriteWarning(const Entry &entry, const Error &ccode) noexcept {
     if (m_task) return (m_task->writeWarning)(entry, ccode);
     return {};
 }

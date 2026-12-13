@@ -56,8 +56,7 @@ void BufferedStream::close(bool graceful) noexcept(false) {
 }
 
 void BufferedStream::write(InputData data) noexcept(false) {
-    if (!writeMode())
-        APERRT_THROW(Ec::InvalidCommand, "Not opened for write", path());
+    if (!writeMode()) APERRT_THROW(Ec::InvalidCommand, "Not opened for write", path());
 
     auto guard = lockClient();
 
@@ -69,8 +68,7 @@ void BufferedStream::write(InputData data) noexcept(false) {
 }
 
 size_t BufferedStream::read(OutputData data) noexcept(false) {
-    if (!readMode())
-        APERRT_THROW(Ec::InvalidCommand, "Not opened for read", path());
+    if (!readMode()) APERRT_THROW(Ec::InvalidCommand, "Not opened for read", path());
 
     auto guard = lockClient();
 
@@ -128,8 +126,7 @@ void BufferedStream::ioWriter() noexcept {
         auto guard = m_ioLock.acquire();
 
         // If we fail to write, chain error to the buffers
-        if (auto ccode = m_stream->tryWrite(buff->cursor))
-            m_buffs.cancel(ccode).rethrow();
+        if (auto ccode = m_stream->tryWrite(buff->cursor)) m_buffs.cancel(ccode).rethrow();
 
         // Wrote the whole thing; invalidate the cursor
         buff->cursor = {};

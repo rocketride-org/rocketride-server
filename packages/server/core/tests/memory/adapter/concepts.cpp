@@ -27,8 +27,7 @@ namespace rocketride::memory {
 
 class TestInputAdapter {
 public:
-    TestInputAdapter(const TestInputAdapter &, file::Path path,
-                     size_t size) noexcept
+    TestInputAdapter(const TestInputAdapter &, file::Path path, size_t size) noexcept
         : m_path(std::move(path)), m_size(size) {}
 
     TestInputAdapter make(std::optional<file::Path> path = {}) const noexcept {
@@ -39,9 +38,7 @@ public:
         return {*this, path ? this->path() : *std::exchange(path, std::nullopt), size()};
     }
 
-    size_t read(OutputData, std::optional<size_t> min = {}) const noexcept(false) {
-        return 0;
-    }
+    size_t read(OutputData, std::optional<size_t> min = {}) const noexcept(false) { return 0; }
 
     uint64_t offset() const noexcept { return 0; }
 
@@ -70,18 +67,10 @@ TEST_CASE("memory::adapter::concepts") {
     SECTION("Input") {
         static_assert(concepts::IsInputV<Input<file::FileStream>>);
 
-        static_assert(
-            traits::IsDetectedExact<uint64_t, concepts::DetectOffsetMethod,
-                                    Input<Text>>{});
-        static_assert(
-            traits::IsDetectedExact<uint64_t, concepts::DetectSizeMethod,
-                                    Input<Text>>{});
-        static_assert(
-            traits::IsDetectedExact<void, concepts::DetectSetOffsetMethod,
-                                    Input<Text>>{});
-        static_assert(
-            traits::IsDetectedExact<size_t, concepts::DetectReadMethod,
-                                    Input<Text>>{});
+        static_assert(traits::IsDetectedExact<uint64_t, concepts::DetectOffsetMethod, Input<Text>>{});
+        static_assert(traits::IsDetectedExact<uint64_t, concepts::DetectSizeMethod, Input<Text>>{});
+        static_assert(traits::IsDetectedExact<void, concepts::DetectSetOffsetMethod, Input<Text>>{});
+        static_assert(traits::IsDetectedExact<size_t, concepts::DetectReadMethod, Input<Text>>{});
 
         static_assert(concepts::IsInputV<Input<Text>>);
         static_assert(concepts::IsInputV<Input<std::vector<char>>>);
@@ -91,28 +80,17 @@ TEST_CASE("memory::adapter::concepts") {
     SECTION("Output") {
         static_assert(concepts::IsOutputV<Output<file::FileStream>>);
 
-        static_assert(
-            traits::IsDetectedExact<uint64_t, concepts::DetectOffsetMethod,
-                                    Output<Text>>{});
-        static_assert(
-            traits::IsDetectedExact<uint64_t, concepts::DetectSizeMethod,
-                                    Output<Text>>{});
-        static_assert(
-            traits::IsDetectedExact<void, concepts::DetectSetOffsetMethod,
-                                    Output<Text>>{});
-        static_assert(traits::IsDetectedExact<void, concepts::DetectWriteMethod,
-                                              Output<Text>>{});
+        static_assert(traits::IsDetectedExact<uint64_t, concepts::DetectOffsetMethod, Output<Text>>{});
+        static_assert(traits::IsDetectedExact<uint64_t, concepts::DetectSizeMethod, Output<Text>>{});
+        static_assert(traits::IsDetectedExact<void, concepts::DetectSetOffsetMethod, Output<Text>>{});
+        static_assert(traits::IsDetectedExact<void, concepts::DetectWriteMethod, Output<Text>>{});
 
         static_assert(concepts::IsOutputV<Output<Text>>);
         static_assert(concepts::IsOutputV<Output<std::vector<char>>>);
         static_assert(concepts::IsOutputV<Output<BufferView>>);
 
-        static_assert(traits::IsDetectedExact<TestInputAdapter,
-                                              concepts::DetectMakeMethod,
-                                              TestInputAdapter>{});
-        static_assert(traits::IsDetectedExact<TestInputAdapter,
-                                              concepts::DetectConstMakeMethod,
-                                              TestInputAdapter>{});
+        static_assert(traits::IsDetectedExact<TestInputAdapter, concepts::DetectMakeMethod, TestInputAdapter>{});
+        static_assert(traits::IsDetectedExact<TestInputAdapter, concepts::DetectConstMakeMethod, TestInputAdapter>{});
     }
 }
 

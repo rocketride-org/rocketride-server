@@ -27,9 +27,7 @@
 namespace rocketride::store::filter::azure {
 inline Text renderUid(Text uid) noexcept { return _fmt("U:{}", uid); }
 inline Text renderGid(Text uid) noexcept { return _fmt("G:{}", uid); }
-inline ErrorOr<TextView> parseId(TextView string) noexcept {
-    return string.substr(2);
-}
+inline ErrorOr<TextView> parseId(TextView string) noexcept { return string.substr(2); }
 
 //-----------------------------------------------------------------
 /// @details
@@ -42,8 +40,7 @@ inline ErrorOr<TextView> parseId(TextView string) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IFilterInstance::mapId(TextView idStr,
-                             std::unordered_set<Text> &mappedIds) noexcept {
+Error IFilterInstance::mapId(TextView idStr, std::unordered_set<Text> &mappedIds) noexcept {
     using namespace perms;
     using namespace string::icu;
     if (!idStr) return {};
@@ -66,8 +63,7 @@ Error IFilterInstance::mapId(TextView idStr,
 #else
             auto name = uid.value();
 #endif
-            UserRecord userRecord{
-                .id = idStr, .local = true, .authority = {}, .name = name};
+            UserRecord userRecord{.id = idStr, .local = true, .authority = {}, .name = name};
             endpoint.permissionInfo.add(userRecord);
             return {};
         }
@@ -83,8 +79,7 @@ Error IFilterInstance::mapId(TextView idStr,
 #else
             auto name = gid.value();
 #endif
-            GroupRecord group{
-                .id = idStr, .local = true, .authority = {}, .name = name};
+            GroupRecord group{.id = idStr, .local = true, .authority = {}, .name = name};
 
             endpoint.permissionInfo.add(group);
             return {};
@@ -122,22 +117,17 @@ Error IFilterInstance::getPermissions(Entry &entry) noexcept {
             if (hasAllRights(signedIdentifier.Permissions)) {
                 permSet.ownerId = renderUid(signedIdentifier.Id);
                 permSet.perms.insert(
-                    Permission{.principalId = renderUid(signedIdentifier.Id),
-                               .rights = rights.value()});
+                    Permission{.principalId = renderUid(signedIdentifier.Id), .rights = rights.value()});
                 // do not add as permission
                 continue;
             }
 
-            permSet.perms.insert(
-                Permission{.principalId = renderGid(signedIdentifier.Id),
-                           .rights = rights.value()});
+            permSet.perms.insert(Permission{.principalId = renderGid(signedIdentifier.Id), .rights = rights.value()});
         }
     }
 
     // Treat a file as failed if we weren't able to determine owner or rights
-    if (permSet.empty())
-        return APERRT(Ec::NoPermissions, "No mappable rights found for file",
-                      entry);
+    if (permSet.empty()) return APERRT(Ec::NoPermissions, "No mappable rights found for file", entry);
 
     // Add the permissions and get a set number
     auto permSetId = endpoint.permissionInfo.add(std::move(permSet));

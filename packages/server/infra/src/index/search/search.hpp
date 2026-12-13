@@ -36,13 +36,10 @@ inline bool anyExist(QueryCtx &ctx, const WordIdSet &wordIds) noexcept {
     bool matches = false;
     for (auto &wordId : wordIds) {
         // Loop will execute once at most unless context is requested
-        for (auto it = _findIf(ctx.docWordIdList().begin(),
-                               ctx.docWordIdList().end(), wordId);
-             it != ctx.docWordIdList().end();
-             it = _findIf(++it, ctx.docWordIdList().end(), wordId)) {
+        for (auto it = _findIf(ctx.docWordIdList().begin(), ctx.docWordIdList().end(), wordId);
+             it != ctx.docWordIdList().end(); it = _findIf(++it, ctx.docWordIdList().end(), wordId)) {
             // Add context if requested; otherwise, done
-            if (!ctx.addContext(it - ctx.docWordIdList().begin(), 1))
-                return true;
+            if (!ctx.addContext(it - ctx.docWordIdList().begin(), 1)) return true;
 
             // Note the search matches; keep looking for more match contexts
             matches = true;
@@ -54,14 +51,11 @@ inline bool anyExist(QueryCtx &ctx, const WordIdSet &wordIds) noexcept {
 
 // Check if all words exist in the document, words are looked up case
 // insensitive
-inline bool allExist(QueryCtx &ctx,
-                     const WordVariationList &variations) noexcept {
+inline bool allExist(QueryCtx &ctx, const WordVariationList &variations) noexcept {
     if (ctx.docWordIdList().empty()) return false;
 
     // Empty set or any word missing variations; done
-    if (variations.empty() || _anyOf(variations, [](const WordIdList &wordIds) {
-            return wordIds.empty();
-        }))
+    if (variations.empty() || _anyOf(variations, [](const WordIdList &wordIds) { return wordIds.empty(); }))
         return false;
 
     // Record indexes of matching words to add to context once match is
@@ -75,17 +69,14 @@ inline bool allExist(QueryCtx &ctx,
         // Search the document for each word ID
         bool found = false;
         for (auto &wordId : wordIds) {
-            for (auto it = _findIf(ctx.docWordIdList().begin(),
-                                   ctx.docWordIdList().end(), wordId);
-                 it != ctx.docWordIdList().end();
-                 it = _findIf(++it, ctx.docWordIdList().end(), wordId)) {
+            for (auto it = _findIf(ctx.docWordIdList().begin(), ctx.docWordIdList().end(), wordId);
+                 it != ctx.docWordIdList().end(); it = _findIf(++it, ctx.docWordIdList().end(), wordId)) {
                 found = true;
 
                 // If context was requested, record the match index and keep
                 // looking; otherwise, done
                 if (keepContext)
-                    matchIndexes.push_back(
-                        std::distance(ctx.docWordIdList().begin(), it));
+                    matchIndexes.push_back(std::distance(ctx.docWordIdList().begin(), it));
                 else
                     break;
             }
@@ -105,15 +96,11 @@ inline bool allExist(QueryCtx &ctx,
 
 // Lookup a series of tokens, all have to be in series for this to match, case
 // insensitive
-inline bool phraseExists(QueryCtx &ctx,
-                         const WordVariationList &phrase) noexcept {
+inline bool phraseExists(QueryCtx &ctx, const WordVariationList &phrase) noexcept {
     if (ctx.docWordIdList().empty()) return false;
 
     // Empty phrase or any word missing variations; done
-    if (phrase.empty() || _anyOf(phrase, [](const WordIdList &wordIds) {
-            return wordIds.empty();
-        }))
-        return false;
+    if (phrase.empty() || _anyOf(phrase, [](const WordIdList &wordIds) { return wordIds.empty(); })) return false;
 
     // Phrases longer than the document never match
     if (phrase.size() > ctx.docWordIdList().size()) return false;
@@ -122,11 +109,9 @@ inline bool phraseExists(QueryCtx &ctx,
     const auto end = ctx.docWordIdList().end() - (phrase.size() - 1);
 
     bool matches = false;
-    for (auto docPos = ctx.docWordIdList().begin();
-         docPos != ctx.docWordIdList().end(); ++docPos) {
+    for (auto docPos = ctx.docWordIdList().begin(); docPos != ctx.docWordIdList().end(); ++docPos) {
         // Search docWordIdList for the first word in the phrase
-        docPos =
-            std::find_first_of(docPos, end, phrase[0].begin(), phrase[0].end());
+        docPos = std::find_first_of(docPos, end, phrase[0].begin(), phrase[0].end());
         if (docPos == end) return matches;
 
         // Try to match the phrase, ignoring symbols and whitespace
@@ -134,9 +119,7 @@ inline bool phraseExists(QueryCtx &ctx,
         // match
         auto phrasePos = phrase.begin() + 1;
         auto matchPos = docPos + 1;
-        for (;
-             matchPos != ctx.docWordIdList().end() && phrasePos != phrase.end();
-             ++matchPos) {
+        for (; matchPos != ctx.docWordIdList().end() && phrasePos != phrase.end(); ++matchPos) {
             // Do not continue matching across metadata boundaries
             if (isMultiwordBoundary(*matchPos)) break;
 
@@ -153,9 +136,7 @@ inline bool phraseExists(QueryCtx &ctx,
         // If we matched the whole phrase, we're done
         if (phrasePos == phrase.end()) {
             matches = true;
-            if (!ctx.addContext(docPos - ctx.docWordIdList().begin(),
-                                matchPos - docPos))
-                return true;
+            if (!ctx.addContext(docPos - ctx.docWordIdList().begin(), matchPos - docPos)) return true;
         }
     }
 
@@ -176,26 +157,20 @@ inline bool sequenceExists(QueryCtx &ctx, const WordIdList &sequence) noexcept {
     // them (i.e. is a phrase) or was intended to match the boundary itself
     bool matches = false;
     for (auto docPos =
-             std::search(ctx.docWordIdList().begin(), ctx.docWordIdList().end(),
-                         sequence.begin(), sequence.end());
+             std::search(ctx.docWordIdList().begin(), ctx.docWordIdList().end(), sequence.begin(), sequence.end());
          docPos != ctx.docWordIdList().end(); ++docPos) {
         matches = true;
-        if (!ctx.addContext(docPos - ctx.docWordIdList().begin(),
-                            sequence.size()))
-            return true;
+        if (!ctx.addContext(docPos - ctx.docWordIdList().begin(), sequence.size())) return true;
     }
 
     return matches;
 }
 
-inline bool existsNear(QueryCtx &ctx,
-                       const WordVariationList &variations) noexcept {
+inline bool existsNear(QueryCtx &ctx, const WordVariationList &variations) noexcept {
     if (ctx.docWordIdList().empty()) return false;
 
     // Empty set or any word missing variations; done
-    if (variations.empty() || _anyOf(variations, [](const WordIdList &wordIds) {
-            return wordIds.empty();
-        }))
+    if (variations.empty() || _anyOf(variations, [](const WordIdList &wordIds) { return wordIds.empty(); }))
         return false;
 
     // If we have just one word, use allExist
@@ -214,8 +189,7 @@ inline bool existsNear(QueryCtx &ctx,
         // Search backwards from the match, ignoring symbols and whitespace
         if (docPos != ctx.docWordIdList().begin()) {
             size_t variationsSearched = 0;
-            for (auto searchPos = docPos - 1;
-                 variationsSearched < NearWordLimit; --searchPos) {
+            for (auto searchPos = docPos - 1; variationsSearched < NearWordLimit; --searchPos) {
                 // Do not continue matching across metadata boundaries
                 if (isMultiwordBoundary(*searchPos)) break;
 
@@ -230,9 +204,7 @@ inline bool existsNear(QueryCtx &ctx,
 
         // Search forwards from the match, ignoring symbols and whitespace
         size_t variationsSearched = 0;
-        for (auto searchPos = docPos + 1;
-             searchPos != ctx.docWordIdList().end() &&
-             variationsSearched < NearWordLimit;
+        for (auto searchPos = docPos + 1; searchPos != ctx.docWordIdList().end() && variationsSearched < NearWordLimit;
              ++searchPos) {
             // Do not continue matching across metadata boundaries
             if (isMultiwordBoundary(*searchPos)) break;
@@ -248,10 +220,8 @@ inline bool existsNear(QueryCtx &ctx,
 
     // Search the document for the first token
     bool matches = false;
-    for (auto docPos = ctx.docWordIdList().begin();
-         docPos != ctx.docWordIdList().end(); ++docPos) {
-        docPos = std::find_first_of(docPos, ctx.docWordIdList().end(),
-                                    variations[0].begin(), variations[0].end());
+    for (auto docPos = ctx.docWordIdList().begin(); docPos != ctx.docWordIdList().end(); ++docPos) {
+        docPos = std::find_first_of(docPos, ctx.docWordIdList().end(), variations[0].begin(), variations[0].end());
         if (docPos == ctx.docWordIdList().end()) return matches;
 
         // Get the position we are going to highlight
@@ -264,8 +234,7 @@ inline bool existsNear(QueryCtx &ctx,
         for (; wordIndex < variations.size(); ++wordIndex) {
             // Check the variations within the range to see if the next word we
             // are looking for is there
-            auto foundAt =
-                findNearbyWord(variations[wordIndex], currentWordPos);
+            auto foundAt = findNearbyWord(variations[wordIndex], currentWordPos);
 
             // If we didn't find it nearby, done
             if (foundAt == ctx.docWordIdList().end()) break;
@@ -281,9 +250,7 @@ inline bool existsNear(QueryCtx &ctx,
         // It matches!
         if (wordIndex == variations.size()) {
             matches = true;
-            if (!ctx.addContext(matchStart - ctx.docWordIdList().begin(),
-                                (matchEnd - matchStart) + 1))
-                return true;
+            if (!ctx.addContext(matchStart - ctx.docWordIdList().begin(), (matchEnd - matchStart) + 1)) return true;
         }
     }
 
@@ -296,8 +263,7 @@ inline bool matchesGlob(QueryCtx &ctx, const glob::Glob &glob) noexcept {
     bool matches = false;
     // Iterate through the words and test the pattern on each word (rely on the
     // glob to take care of case insensitivity)
-    for (auto wordIndex = 0; wordIndex < ctx.docWordIdList().size();
-         ++wordIndex) {
+    for (auto wordIndex = 0; wordIndex < ctx.docWordIdList().size(); ++wordIndex) {
         if (auto word = ctx.db().lookupWord(ctx.docWordIdList()[wordIndex])) {
             if (glob.matches(word)) {
                 // Matches!  Add context and check if done
@@ -310,13 +276,11 @@ inline bool matchesGlob(QueryCtx &ctx, const glob::Glob &glob) noexcept {
     return matches;
 }
 
-inline bool matchesRegularExpression(QueryCtx &ctx,
-                                     const std::regex &regex) noexcept {
+inline bool matchesRegularExpression(QueryCtx &ctx, const std::regex &regex) noexcept {
     if (ctx.docWordIdList().empty()) return false;
 
     bool matches = false;
-    for (auto wordIndex = 0; wordIndex < ctx.docWordIdList().size();
-         ++wordIndex) {
+    for (auto wordIndex = 0; wordIndex < ctx.docWordIdList().size(); ++wordIndex) {
         if (auto word = ctx.db().lookupWord(ctx.docWordIdList()[wordIndex])) {
             if (std::regex_match(word.begin(), word.end(), regex)) {
                 matches = true;
@@ -331,13 +295,11 @@ inline bool matchesRegularExpression(QueryCtx &ctx,
 // Builds a list of sets, each containing all possible variations of a given
 // word, for case-insensitive lookup
 template <typename ContainerT>
-inline std::optional<WordVariationList> lookupWordVariations(
-    const WordDbRead &db, const ContainerT &words) noexcept {
+inline std::optional<WordVariationList> lookupWordVariations(const WordDbRead &db, const ContainerT &words) noexcept {
     WordVariationList variations;
     variations.reserve(words.size());
     for (auto &word : words) {
-        if (auto wordIds = db.lookupWordIds(word); !wordIds.empty())
-            variations.emplace_back(std::move(wordIds));
+        if (auto wordIds = db.lookupWordIds(word); !wordIds.empty()) variations.emplace_back(std::move(wordIds));
         // No variation of the word was found; done
         else
             return std::nullopt;
@@ -346,15 +308,13 @@ inline std::optional<WordVariationList> lookupWordVariations(
     return variations;
 }
 
-inline WordIdSet lookupWordIds(const WordDbRead &db,
-                               const std::vector<Text> &words) noexcept {
+inline WordIdSet lookupWordIds(const WordDbRead &db, const std::vector<Text> &words) noexcept {
     WordIdSet wordIds;
     for (auto &word : words) _addTo(wordIds, db.lookupWordIds(word));
     return wordIds;
 }
 
-inline std::optional<WordIdList> lookupSequence(const WordDbRead &db,
-                                      const std::vector<Text> &words) noexcept {
+inline std::optional<WordIdList> lookupSequence(const WordDbRead &db, const std::vector<Text> &words) noexcept {
     WordIdList sequence;
     sequence.reserve(words.size());
     for (auto &word : words) {

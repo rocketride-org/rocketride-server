@@ -33,8 +33,7 @@ namespace rocketride::task::scan::console {
 ///	@param[in]	object
 ///		The object to write or container to process
 //-------------------------------------------------------------------------
-Error Task::ScanConsole::addScanObject(ScanContext &context, Entry &object,
-                                       const Path &objectPath) noexcept {
+Error Task::ScanConsole::addScanObject(ScanContext &context, Entry &object, const Path &objectPath) noexcept {
     // Output the object
     LOGX(Lvl::Always, objectPath);
 
@@ -62,11 +61,10 @@ Error Task::exec() noexcept {
     auto serviceConfig = taskConfig().lookup("service");
 
     // Create an endpoint
-    m_sourceEndpoint =
-        IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
-                                             .taskConfig = taskConfig(),
-                                             .serviceConfig = serviceConfig,
-                                             .openMode = OPEN_MODE::SOURCE});
+    m_sourceEndpoint = IServiceEndpoint::getSourceEndpoint({.jobConfig = jobConfig(),
+                                                            .taskConfig = taskConfig(),
+                                                            .serviceConfig = serviceConfig,
+                                                            .openMode = OPEN_MODE::SOURCE});
     if (!m_sourceEndpoint) return m_sourceEndpoint.ccode();
 
     return m_scanner.scan(*m_sourceEndpoint);

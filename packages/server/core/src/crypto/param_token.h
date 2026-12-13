@@ -74,8 +74,7 @@ ErrorOr<ParamTokenKey> paramTokenKey(TextView secret) noexcept;
 bool isVersionedParamToken(InputData token) noexcept;
 
 // Encrypt parameters into a token with the key for the given secret
-ErrorOr<Buffer> paramTokenEncrypt(InputData plaintext,
-                                  TextView secret) noexcept;
+ErrorOr<Buffer> paramTokenEncrypt(InputData plaintext, TextView secret) noexcept;
 
 // Decrypt a token in either format. A token in the original format always
 // uses the engine key; a versioned token needs the secret it was encrypted

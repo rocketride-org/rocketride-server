@@ -34,9 +34,7 @@ public:
 
     json::Value &root() noexcept { return m_root; }
     void setRoot(json::Value root) noexcept;
-    json::Value &components() noexcept {
-        return m_root["pipeline"]["components"];
-    }
+    json::Value &components() noexcept { return m_root["pipeline"]["components"]; }
     bool hasSource() const noexcept;
     json::Value &source() noexcept { return components()[m_sourcePos]; }
     json::Value &sourceConfig() noexcept { return source()["config"]; }
@@ -48,19 +46,15 @@ public:
     static Error upgradeComponent(json::Value &component, int version) noexcept;
 
     Error decrypt(bool overwrite = false) noexcept;
-    static Error decryptComponent(json::Value &component,
-                                  bool overwrite = false) noexcept;
-    static Error decryptSection(json::Value &section,
-                                bool overwrite = false) noexcept;
+    static Error decryptComponent(json::Value &component, bool overwrite = false) noexcept;
+    static Error decryptSection(json::Value &section, bool overwrite = false) noexcept;
     Error resolveSecureParameters() noexcept;
 
     Error encrypt() noexcept;
     static Error encryptComponent(json::Value &component) noexcept;
-    static Error encryptSection(IServices::ServiceDefinitionPtr def,
-                                json::Value &section) noexcept;
+    static Error encryptSection(IServices::ServiceDefinitionPtr def, json::Value &section) noexcept;
 
-    static void addError(json::Value &root, const Error &ccode,
-                         TextView id = {}) noexcept;
+    static void addError(json::Value &root, const Error &ccode, TextView id = {}) noexcept;
     void addError(const Error &ccode, TextView id = {}) noexcept;
 
 private:

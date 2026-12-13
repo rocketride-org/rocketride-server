@@ -29,7 +29,6 @@ APTRAIT_DEF(Str, string::Str);
 APTRAIT_DEF(StrView, string::StrView);
 
 template <typename T>
-inline constexpr auto IsStringOrContainerV =
-    IsStrV<T> || IsStrViewV<T> || IsContainerV<T>;
+inline constexpr auto IsStringOrContainerV = IsStrV<T> || IsStrViewV<T> || IsContainerV<T>;
 
 }  // namespace rocketride::traits

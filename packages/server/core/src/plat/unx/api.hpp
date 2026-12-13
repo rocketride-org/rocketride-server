@@ -50,8 +50,7 @@ inline uint32_t gpuSize() noexcept {
 #if ROCKETRIDE_PLAT_MAC
     return macGPUSize();
 #else
-    const char *cmd =
-        "nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits";
+    const char *cmd = "nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits";
     FILE *pipe = popen(cmd, "r");
     if (!pipe) {
         return 0;  // nvidia-smi unavailable or no GPU detected
@@ -79,49 +78,37 @@ inline uint32_t gpuSize() noexcept {
 #endif
 }
 
-inline ErrorOr<int> systemDiskUtilization() noexcept {
-    return APERR(Ec::NotSupported);
-}
+inline ErrorOr<int> systemDiskUtilization() noexcept { return APERR(Ec::NotSupported); }
 
 inline ErrorOr<DiskUsage> diskUsage(const file::Path &path) noexcept {
     struct statvfs fsInfo;
-    if (statvfs(path.plat(), &fsInfo))
-        return APERR(errno, "statvfs failed", path);
+    if (statvfs(path.plat(), &fsInfo)) return APERR(errno, "statvfs failed", path);
 
     // Verify it is a valid mount point that has a size
     if (fsInfo.f_blocks == 0 || fsInfo.f_frsize == 0)
-        return APERR(Ec::InvalidParam,
-                     "Disk is either not a valid mount point or has no size",
-                     path);
+        return APERR(Ec::InvalidParam, "Disk is either not a valid mount point or has no size", path);
 
     // Total size is f_blocks (size of fs in f_frsize units) * f_frsize;
     // (fragment size) Free size is f_bsize (file system block size) * f_bavail
     // (Number of free blocks for unprivileged users)
     auto spaceTotal = Size(fsInfo.f_blocks) * Size(fsInfo.f_frsize);
     auto spaceFree = Size(fsInfo.f_bavail) * Size(fsInfo.f_frsize);
-    if (!spaceTotal)
-        return APERR(Ec::Unexpected, "Unable to calculate total disk space",
-                     path);
+    if (!spaceTotal) return APERR(Ec::Unexpected, "Unable to calculate total disk space", path);
 
     return DiskUsage{spaceTotal, spaceFree};
 }
 
 template <typename MethodT>
-inline ErrorOr<MethodT *> dynamicBind(const file::Path &libPath,
-                                      const char *methodName,
-                                      bool changeDir) noexcept {
+inline ErrorOr<MethodT *> dynamicBind(const file::Path &libPath, const char *methodName, bool changeDir) noexcept {
     if (changeDir) {
-        if (::chdir(libPath.parent().plat()))
-            return APERR(errno, "Failed to change dir", libPath);
+        if (::chdir(libPath.parent().plat())) return APERR(errno, "Failed to change dir", libPath);
     }
 
     auto hLib = ::dlopen(libPath.plat(), RTLD_LAZY);
     if (!hLib) return APERR(Ec::Read, "Failed to load", libPath, ::dlerror());
 
     auto method = reinterpret_cast<MethodT *>(::dlsym(hLib, methodName));
-    if (!method)
-        return APERR(Ec::Read, "Failed to bind method", libPath, methodName,
-                     ::dlerror());
+    if (!method) return APERR(Ec::Read, "Failed to bind method", libPath, methodName, ::dlerror());
 
     return method;
 }
@@ -130,8 +117,7 @@ inline ErrorOr<MethodT *> dynamicBind(const file::Path &libPath,
 inline bool isWsl1() noexcept(false) {
 #if ROCKETRIDE_PLAT_LIN
     // WSL1 - Microsoft, WSL2 - microsoft
-    static auto wslFlag =
-        file::fetchString("/proc/version")->contains("Microsoft");
+    static auto wslFlag = file::fetchString("/proc/version")->contains("Microsoft");
     return wslFlag;
 #else
     return false;
@@ -154,8 +140,7 @@ inline Error setFileAccessTime(int fd, const timespec &atime) noexcept {
     return {};
 }
 
-inline Error setFileAccessAndModificationTimes(const file::Path &path,
-                                               const timeval &atime,
+inline Error setFileAccessAndModificationTimes(const file::Path &path, const timeval &atime,
                                                const timeval &mtime) noexcept {
     const timeval times[2] = {
         atime,
@@ -175,11 +160,9 @@ inline ErrorOr<timespec> getFileAccessTime(const file::Path &path) noexcept {
 #endif
 }
 
-inline Error setFileAccessTime(const file::Path &path,
-                               const timespec &atime) noexcept {
+inline Error setFileAccessTime(const file::Path &path, const timespec &atime) noexcept {
     const timespec times[2] = {atime, {0, UTIME_OMIT}};
-    if (::utimensat(-1, path.plat(), times, 0))
-        return APERR(errno, "utimensat");
+    if (::utimensat(-1, path.plat(), times, 0)) return APERR(errno, "utimensat");
     return {};
 }
 
@@ -345,9 +328,7 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
 
         std::pair<TextView, TextView> comps = line.slice(':');
         auto name = comps.first.trim<Text>();
-        if (!name)
-            return APERR(Ec::InvalidSyntax,
-                         "Unable to parse /proc/cpuinfo line", line);
+        if (!name) return APERR(Ec::InvalidSyntax, "Unable to parse /proc/cpuinfo line", line);
 
         auto value = comps.second.trim<Text>();
         // Ignore empty values
@@ -417,8 +398,7 @@ inline ErrorOr<std::vector<Processor>> getProcessors() noexcept {
     if (current) res.emplace_back(std::move(*current));
 
     // Make sure we got at least one
-    if (res.empty())
-        return APERR(Ec::InvalidSyntax, "Unable to parse /proc/cpuinfo");
+    if (res.empty()) return APERR(Ec::InvalidSyntax, "Unable to parse /proc/cpuinfo");
 
     return res;
 }

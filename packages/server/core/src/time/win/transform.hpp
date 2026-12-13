@@ -27,16 +27,14 @@ namespace rocketride {
 
 // Converts a file time to a SystemStamp
 inline void __transform(const FILETIME &fileTime, time::SystemStamp &stamp) {
-    uint64_t t =
-        ((uint64_t)fileTime.dwHighDateTime) << 32 | fileTime.dwLowDateTime;
+    uint64_t t = ((uint64_t)fileTime.dwHighDateTime) << 32 | fileTime.dwLowDateTime;
     long long uTime = (t / 10000000) - 11644473600;
     stamp = time::Clock::System::from_time_t(uTime < 0 ? 0 : uTime);
 }
 
 // Converts a unix epoch time to a file time
 inline void __transform(const time::SystemStamp &stamp, FILETIME &fileTime) {
-    auto unixTime =
-        time::duration_cast<time::seconds>(stamp.time_since_epoch()).count();
+    auto unixTime = time::duration_cast<time::seconds>(stamp.time_since_epoch()).count();
 
     uint64_t ll = (unixTime * 10000000) + 116444736000000000;
 

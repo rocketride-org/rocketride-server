@@ -31,12 +31,9 @@ public:
 
     Error addKey(Key key) noexcept {
         // Check for dupes
-        if (getKeyById(key.id()))
-            return APERRT(Ec::InvalidParam, "Duplicate key ID in keyring",
-                          key.id());
+        if (getKeyById(key.id())) return APERRT(Ec::InvalidParam, "Duplicate key ID in keyring", key.id());
         if (getKeyByImmutableId(key.immutableId()))
-            return APERRT(Ec::InvalidParam, "Duplicate key in keyring",
-                          key.immutableId());
+            return APERRT(Ec::InvalidParam, "Duplicate key in keyring", key.immutableId());
 
         m_keys.emplace_back(std::move(key));
         return {};
@@ -63,8 +60,7 @@ public:
     }
 
     ErrorOr<Key> getKeyByImmutableId(TextView immutableId) const noexcept {
-        if (empty())
-            return APERRT(Ec::NotFound, "Keyring is empty", immutableId);
+        if (empty()) return APERRT(Ec::NotFound, "Keyring is empty", immutableId);
 
         for (auto &key : m_keys) {
             if (key.immutableId() == immutableId) return key;
@@ -85,8 +81,7 @@ public:
         _tsbd(buff, m_keys);
     }
 
-    static Error __fromJson(Keyring &keyring,
-                            const json::Value &value) noexcept {
+    static Error __fromJson(Keyring &keyring, const json::Value &value) noexcept {
         for (auto &keyJson : value) {
             auto key = _fjc<Key>(keyJson);
             if (!key) return key.ccode();
@@ -122,12 +117,8 @@ public:
         return true;
     }
 
-    bool operator==(const Keyring &compare) const noexcept {
-        return equals(compare);
-    }
-    bool operator!=(const Keyring &compare) const noexcept {
-        return !equals(compare);
-    }
+    bool operator==(const Keyring &compare) const noexcept { return equals(compare); }
+    bool operator!=(const Keyring &compare) const noexcept { return !equals(compare); }
 
 protected:
     std::vector<Key> m_keys;

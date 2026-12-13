@@ -29,8 +29,7 @@ template <typename T>
 inline auto makeInput(T &&in, std::optional<file::Path> path = {}) noexcept {
     if constexpr (concepts::IsInputV<T>) {
         if (!path || in.path() == path.value()) return in;
-        if constexpr (traits::IsDetectedExact<
-                          T, concepts::DetectConstMakeMethod, T>{})
+        if constexpr (traits::IsDetectedExact<T, concepts::DetectConstMakeMethod, T>{})
             return in.make(*std::exchange(path, std::nullopt));
         else
             return makeInput(*in, std::move(path));
@@ -42,8 +41,7 @@ template <typename T>
 inline auto makeOutput(T &&out, std::optional<file::Path> path = {}) noexcept {
     if constexpr (concepts::IsOutputV<T>) {
         if (!path || out.path() == path.value()) return out;
-        if constexpr (traits::IsDetectedExact<T, concepts::DetectMakeMethod,
-                                              T>{})
+        if constexpr (traits::IsDetectedExact<T, concepts::DetectMakeMethod, T>{})
             return out.make(*std::exchange(path, std::nullopt));
         else
             return makeOutput(*out, std::move(path));

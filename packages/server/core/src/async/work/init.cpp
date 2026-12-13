@@ -25,10 +25,7 @@
 
 namespace rocketride::async::work {
 
-void init() noexcept {
-    ASSERTD_MSG(!globalExecutor().init(),
-                "Failed to initialize global work executor");
-}
+void init() noexcept { ASSERTD_MSG(!globalExecutor().init(), "Failed to initialize global work executor"); }
 
 void deinit() noexcept { globalExecutor().deinit(); }
 

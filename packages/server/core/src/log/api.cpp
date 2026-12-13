@@ -80,8 +80,7 @@ void init() noexcept {
 #if ROCKETRIDE_PLAT_WIN
         // On Windows, allow the log file to be read while the application is
         // running
-        logFile =
-            _wfsopen(logPath.plat(), truncateLogFile ? L"w" : L"a", _SH_DENYWR);
+        logFile = _wfsopen(logPath.plat(), truncateLogFile ? L"w" : L"a", _SH_DENYWR);
 #else
         logFile = fopen(logPath.plat(), truncateLogFile ? "w" : "a");
 #endif
@@ -105,22 +104,15 @@ void init() noexcept {
         options().disableAllColors = _fs<bool>(*DisableAllColors);
 
     if (DateTimeFormat) options().dateTimeFormat = _fs<Text>(*DateTimeFormat);
-    if (DecorationColor)
-        options().decorationColor = _fs<Color>(*DecorationColor);
-    if (ForceDecoration)
-        options().forceDecoration = _fs<bool>(*ForceDecoration);
-    if (IncludeDateTime)
-        options().includeDateTime = _fs<bool>(*IncludeDateTime);
-    if (IncludeDiskLoad)
-        options().includeDiskLoad = _fs<bool>(*IncludeDiskLoad);
+    if (DecorationColor) options().decorationColor = _fs<Color>(*DecorationColor);
+    if (ForceDecoration) options().forceDecoration = _fs<bool>(*ForceDecoration);
+    if (IncludeDateTime) options().includeDateTime = _fs<bool>(*IncludeDateTime);
+    if (IncludeDiskLoad) options().includeDiskLoad = _fs<bool>(*IncludeDiskLoad);
     if (IncludeFile) options().includeFile = _fs<bool>(*IncludeFile);
-    if (IncludeFunction)
-        options().includeFunction = _fs<bool>(*IncludeFunction);
+    if (IncludeFunction) options().includeFunction = _fs<bool>(*IncludeFunction);
     if (IncludeMemory) options().includeMemory = _fs<bool>(*IncludeMemory);
-    if (IncludeThreadId)
-        options().includeThreadId = _fs<bool>(*IncludeThreadId);
-    if (IncludeThreadName)
-        options().includeThreadName = _fs<bool>(*IncludeThreadName);
+    if (IncludeThreadId) options().includeThreadId = _fs<bool>(*IncludeThreadId);
+    if (IncludeThreadName) options().includeThreadName = _fs<bool>(*IncludeThreadName);
 
     // Turn them on as sticky levels
     if (auto ccode = log::enableLevel<true>(Trace))

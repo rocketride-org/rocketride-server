@@ -42,8 +42,7 @@ public:
     Connection &operator=(Connection &&) noexcept = delete;
 
     // Connect on construction, throws
-    Connection(Text address, uint16_t port, bool useSecureSocket,
-               TlsConnection::Options opts = {}) noexcept(false)
+    Connection(Text address, uint16_t port, bool useSecureSocket, TlsConnection::Options opts = {}) noexcept(false)
         : m_address(std::move(address)),
           m_port(port),
           m_connectionType(useSecureSocket ? Type::Secure : Type::Insecure),
@@ -52,8 +51,7 @@ public:
     }
 
     // Connect to a new address
-    Error connect(Text address, uint16_t port, bool useSecureSocket,
-                  TlsConnection::Options opts = {}) noexcept {
+    Error connect(Text address, uint16_t port, bool useSecureSocket, TlsConnection::Options opts = {}) noexcept {
         m_address = std::move(address);
         m_port = port;
         m_connectionType = (useSecureSocket ? Type::Secure : Type::Insecure);
@@ -66,19 +64,15 @@ public:
         auto lock = m_lock.lock();
 
         // Setup our identify for executeBy
-        m_executeBy =
-            _ts(config::nodeId(false), ":Engine:", async::processId());
+        m_executeBy = _ts(config::nodeId(false), ":Engine:", async::processId());
 
         m_connection.emplace(m_connectionType);
-        if (auto ccode = m_connection->connect(m_address, m_port, m_tlsOptions))
-            return ccode;
+        if (auto ccode = m_connection->connect(m_address, m_port, m_tlsOptions)) return ccode;
 
         m_connectionId = _ts(Uuid::create());
 
-        auto reply =
-            submit<Identify>(plat::hostName(), "engine",
-                             _tso({Format::HEX, 0, '-'}, config::nodeId(),
-                                  async::processId(), m_nextId++));
+        auto reply = submit<Identify>(plat::hostName(), "engine",
+                                      _tso({Format::HEX, 0, '-'}, config::nodeId(), async::processId(), m_nextId++));
         if (!reply) return reply.ccode();
 
         // Identified successfully, stash the ident reply info
@@ -92,48 +86,33 @@ public:
     template <typename T, typename... Args>
     ErrorOr<RplPacket<T>> submit(Args &&...args) noexcept {
         RquPacket<T> rqu{
-            typename RquPacket<T>::PacketType{m_connectionId,
-                                              m_executeBy,
-                                              "appliance",
-                                              {std::forward<Args>(args)...}}};
+            typename RquPacket<T>::PacketType{m_connectionId, m_executeBy, "appliance", {std::forward<Args>(args)...}}};
         return submitRequest<T>(rqu);
     }
 
     // Submit an rpc request with data to the appliance
     template <typename T, typename... Args>
-    ErrorOr<RplPacket<T>> submitData(memory::DataView<const uint8_t> data,
-                                     Args &&...args) noexcept {
+    ErrorOr<RplPacket<T>> submitData(memory::DataView<const uint8_t> data, Args &&...args) noexcept {
         RquPacket<T> rqu{
-            typename RquPacket<T>::PacketType{m_connectionId,
-                                              m_executeBy,
-                                              "appliance",
-                                              {std::forward<Args>(args)...}},
+            typename RquPacket<T>::PacketType{m_connectionId, m_executeBy, "appliance", {std::forward<Args>(args)...}},
             std::move(data)};
         return submitRequest<T>(rqu);
     }
 
     // Submit an rpc request without data to the given target
     template <typename T, typename... Args>
-    ErrorOr<RplPacket<T>> submitOn(TextView executeOn,
-                                   Args &&...args) noexcept {
+    ErrorOr<RplPacket<T>> submitOn(TextView executeOn, Args &&...args) noexcept {
         RquPacket<T> rqu{
-            typename RquPacket<T>::PacketType{m_connectionId,
-                                              m_executeBy,
-                                              executeOn,
-                                              {std::forward<Args>(args)...}}};
+            typename RquPacket<T>::PacketType{m_connectionId, m_executeBy, executeOn, {std::forward<Args>(args)...}}};
         return submitRequest<T>(rqu);
     }
 
     // Submit an rpc request with data to the appliance
     template <typename T, typename... Args>
-    ErrorOr<RplPacket<T>> submitDataOn(TextView executeOn,
-                                       memory::DataView<const uint8_t> data,
+    ErrorOr<RplPacket<T>> submitDataOn(TextView executeOn, memory::DataView<const uint8_t> data,
                                        Args &&...args) noexcept {
         RquPacket<T> rqu{
-            typename RquPacket<T>::PacketType{m_connectionId,
-                                              m_executeBy,
-                                              executeOn,
-                                              {std::forward<Args>(args)...}},
+            typename RquPacket<T>::PacketType{m_connectionId, m_executeBy, executeOn, {std::forward<Args>(args)...}},
             std::move(data)};
         return submitRequest<T>(rqu);
     }
@@ -160,21 +139,17 @@ private:
 
         // Write the header, payload, data
         if (auto ccode = m_connection->write(_ts(hdr)))
-            return APERRT(ccode, "Failed to write request header", hdr,
-                          payload);
+            return APERRT(ccode, "Failed to write request header", hdr, payload);
 
         if (auto ccode = m_connection->write(payload))
-            return APERRT(ccode, "Failed to write request payload", hdr,
-                          payload);
+            return APERRT(ccode, "Failed to write request payload", hdr, payload);
 
         if (auto ccode = m_connection->write(rqu.data()))
-            return APERRT(ccode, "Failed to write request data", hdr, payload,
-                          data.size());
+            return APERRT(ccode, "Failed to write request data", hdr, payload, data.size());
 
         // Now we expect a reply
         auto reply = readReply<T>(hdr.id);
-        if (!reply)
-            return APERRT(reply.ccode(), "Failed to read reply", hdr, payload);
+        if (!reply) return APERRT(reply.ccode(), "Failed to read reply", hdr, payload);
 
         LOGT("Reply", hdr, reply);
 
@@ -195,19 +170,14 @@ private:
 
         // Read the raw bytes of the header
         packetHdr.resize(PacketHdrSize);
-        if (auto ccode = m_connection->read(packetHdr))
-            return APERRT(ccode, "Failed to read packet header");
+        if (auto ccode = m_connection->read(packetHdr)) return APERRT(ccode, "Failed to read packet header");
 
         // Parse it
         auto hdr = _fsc<ReplyHdr>(packetHdr);
-        if (!hdr)
-            return APERRT(hdr.ccode(), "Failed to parse reply header",
-                          packetHdr);
+        if (!hdr) return APERRT(hdr.ccode(), "Failed to parse reply header", packetHdr);
 
         // These better match
-        if (hdr->id != requestId)
-            return APERRT(Ec::InvalidRpc, "Command id mismatch", requestId,
-                          hdr);
+        if (hdr->id != requestId) return APERRT(Ec::InvalidRpc, "Command id mismatch", requestId, hdr);
 
         // Now we know how much there is to read in the reply, read it in two
         // chunks
@@ -216,14 +186,12 @@ private:
         LOGT("Read reply", hdr, payload);
 
         // First the json
-        if (auto ccode = m_connection->read(payload))
-            return APERRT(ccode, "Failed to read reply payload", hdr);
+        if (auto ccode = m_connection->read(payload)) return APERRT(ccode, "Failed to read reply payload", hdr);
 
         // Now the data
         data.resize(hdr->dataLength);
 
-        if (auto ccode = m_connection->read(data))
-            return APERRT(ccode, "Failed to read reply data");
+        if (auto ccode = m_connection->read(data)) return APERRT(ccode, "Failed to read reply data");
 
         // Ok we got the json in one section and the data in the other
         // parse the result

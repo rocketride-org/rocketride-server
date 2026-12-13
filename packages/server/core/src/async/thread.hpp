@@ -39,16 +39,14 @@ public:
 
     // Construct from a location and a name but without a callback
     // this requires a start to provide the info
-    Thread(Location location, TextView name) noexcept
-        : m_ctx(std::make_unique<ThreadCtx>(location, name)) {}
+    Thread(Location location, TextView name) noexcept : m_ctx(std::make_unique<ThreadCtx>(location, name)) {}
 
     // This constructor mirrors std::threads constructor, takes
     // a function and arguments to bind to the call once started, however
     // unlike std::thread, this thread will not auto start upon
     // construction.
     template <typename Function, typename... Args>
-    Thread(Location location, TextView name, Function &&func,
-           Args &&...args) noexcept
+    Thread(Location location, TextView name, Function &&func, Args &&...args) noexcept
         : m_callback(std::forward<Function>(func), std::forward<Args>(args)...),
           m_ctx(std::make_unique<ThreadCtx>(location, name)) {}
 
@@ -63,8 +61,7 @@ public:
     template <typename Function, typename... Args>
     Error start(Function &&func, Args &&...args) noexcept {
         stop();
-        m_callback =
-            Callback{std::forward<Function>(func), std::forward<Args>(args)...};
+        m_callback = Callback{std::forward<Function>(func), std::forward<Args>(args)...};
         return start();
     }
 
@@ -77,10 +74,8 @@ public:
 
         // Wrap the emplacement in a call, it can throw when resources
         // run out
-        auto res = error::call(m_ctx->location(), [&] {
-            m_ctx->m_thread.emplace(Thread::run, m_ctx.get(),
-                                    m_callback.invoker());
-        });
+        auto res = error::call(m_ctx->location(),
+                               [&] { m_ctx->m_thread.emplace(Thread::run, m_ctx.get(), m_callback.invoker()); });
         if (res.hasCcode()) return res.ccode();
 
         // Say we are done setting up
@@ -91,13 +86,10 @@ public:
     // Blocks until the thread completes
     Error join() noexcept {
         // Null op if in an invalid state or was moved
-        if (!m_ctx || !m_ctx->m_thread || !m_ctx->thread().joinable())
-            return {};
+        if (!m_ctx || !m_ctx->m_thread || !m_ctx->thread().joinable()) return {};
 
         // Join, this can throw so, trap it here
-        if (auto res =
-                error::call(m_ctx->location(), [&] { m_ctx->thread().join(); });
-            res.hasCcode())
+        if (auto res = error::call(m_ctx->location(), [&] { m_ctx->thread().join(); }); res.hasCcode())
             m_ctx->m_ccode = res.ccode();
 
         // Now that the threads done for, clear its tls data if it used any
@@ -124,9 +116,7 @@ public:
     }
 
     // Checks if this thread is running
-    bool running() const noexcept {
-        return m_ctx && m_ctx->m_thread && m_ctx->thread().joinable();
-    }
+    bool running() const noexcept { return m_ctx && m_ctx->m_thread && m_ctx->thread().joinable(); }
 
     // Explicit boolean cast to check if thread running
     explicit operator bool() const noexcept { return running(); }

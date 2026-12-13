@@ -54,9 +54,7 @@ Error IFilterInstance::open(Entry &entry) noexcept {
     if (auto ccode = Parent::open(entry)) return ccode;
 
     // If we are already indexed, we don't need to do this
-    if (!(currentEntry->flags() & Entry::FLAGS::INDEX) &&
-        currentEntry->wordBatchId())
-        return {};
+    if (!(currentEntry->flags() & Entry::FLAGS::INDEX) && currentEntry->wordBatchId()) return {};
 
     // Tell the tokenize we are starting a new object
     if (auto ccode = m_tokenizer.open(entry)) return ccode;
@@ -100,8 +98,7 @@ Error IFilterInstance::writeText(const Utf16View &text) noexcept {
     LOGPIPE();
 
     // If we are already indexed, we don't need to do this
-    if (!(currentEntry->flags() & Entry::FLAGS::INDEX) &&
-        currentEntry->wordBatchId()) {
+    if (!(currentEntry->flags() & Entry::FLAGS::INDEX) && currentEntry->wordBatchId()) {
         // Call the parent
         return Parent::writeText(text);
     }
@@ -124,8 +121,7 @@ Error IFilterInstance::closing() noexcept {
     LOGPIPE();
 
     // If we are already indexed, we don't need to do this
-    if (!(currentEntry->flags() & Entry::FLAGS::INDEX) &&
-        currentEntry->wordBatchId()) {
+    if (!(currentEntry->flags() & Entry::FLAGS::INDEX) && currentEntry->wordBatchId()) {
         // Call the parent
         return Parent::closing();
     }
@@ -176,8 +172,7 @@ Error IFilterInstance::closing() noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------------------
-Error IFilterInstance::renderObject(ServicePipe &target,
-                                    Entry &object) noexcept {
+Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept {
     LOGPIPE();
 
     // Check if it is already failed
@@ -185,8 +180,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
 
     // If we are not forcing it to go to the source, and
     // we have a word batch id, enumerate from the wordDB
-    if (endpoint->config.openMode != OPEN_MODE::SOURCE_INDEX &&
-        object.wordBatchId && object.wordBatchId()) {
+    if (endpoint->config.openMode != OPEN_MODE::SOURCE_INDEX && object.wordBatchId && object.wordBatchId()) {
         // Get the built in IO buffer
         IOBuffer *pIOBuffer;
         if (auto ccode = getIOBuffer(&pIOBuffer)) return ccode;
@@ -254,12 +248,10 @@ Error IFilterInstance::renderObject(ServicePipe &target,
             utf16.clear();
 
             // And convert
-            utf8::unchecked::utf8to16(word.begin(), word.end(),
-                                      std::back_inserter(utf16));
+            utf8::unchecked::utf8to16(word.begin(), word.end(), std::back_inserter(utf16));
 
             // Directly copy it
-            memcpy(&pDataBuffer[dataSize], utf16.ptr(),
-                   utf16.length() * sizeof(Utf16Chr));
+            memcpy(&pDataBuffer[dataSize], utf16.ptr(), utf16.length() * sizeof(Utf16Chr));
 
             // Adjust the size
             dataSize += utf16.length();

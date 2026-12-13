@@ -53,8 +53,7 @@ TEST_CASE("string::format benchmark", "[.]") {
             ASSERTD(strm.str() == "123456789");
         };
 
-        auto bench =
-            [&](std::function<void()> task) -> util::Throughput::Stats {
+        auto bench = [&](std::function<void()> task) -> util::Throughput::Stats {
             util::Throughput rate;
             rate.start();
             auto start = time::now();
@@ -67,11 +66,9 @@ TEST_CASE("string::format benchmark", "[.]") {
         };
 
         auto toStringTask = std::async(std::launch::async, bench, toString);
-        auto stdToStringTask =
-            std::async(std::launch::async, bench, stdToString);
+        auto stdToStringTask = std::async(std::launch::async, bench, stdToString);
         auto formatTask = std::async(std::launch::async, bench, format);
-        auto stringStreamTask =
-            std::async(std::launch::async, bench, stringStream);
+        auto stringStreamTask = std::async(std::launch::async, bench, stringStream);
 
         toStringTask.wait();
 
@@ -121,8 +118,7 @@ TEST_CASE("string::format benchmark", "[.]") {
             ASSERTD(value == 123456789);
         };
 
-        auto bench =
-            [&](std::function<void()> task) -> util::Throughput::Stats {
+        auto bench = [&](std::function<void()> task) -> util::Throughput::Stats {
             util::Throughput rate;
             rate.start();
             auto start = time::now();
@@ -135,10 +131,8 @@ TEST_CASE("string::format benchmark", "[.]") {
         };
 
         auto fromCharsTask = std::async(std::launch::async, bench, fromChars);
-        auto parseNumberTask =
-            std::async(std::launch::async, bench, parseNumber);
-        auto stringStreamTask =
-            std::async(std::launch::async, bench, stringStream);
+        auto parseNumberTask = std::async(std::launch::async, bench, parseNumber);
+        auto stringStreamTask = std::async(std::launch::async, bench, stringStream);
 
         fromCharsTask.wait();
 

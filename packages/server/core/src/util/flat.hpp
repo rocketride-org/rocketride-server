@@ -32,11 +32,9 @@ using FlatMap = ::fc::flat_map<std::vector<std::pair<Key, T>, Allocator>, Compar
 
 template <typename Key, typename T, typename Compare = std::less<Key>,
           typename Allocator = std::allocator<std::pair<Key, T>>>
-using FlatMultiMap =
-    ::fc::flat_multimap<std::vector<std::pair<Key, T>, Allocator>, Compare>;
+using FlatMultiMap = ::fc::flat_multimap<std::vector<std::pair<Key, T>, Allocator>, Compare>;
 
-template <typename T, typename Compare = std::less<T>,
-          typename Allocator = std::allocator<T>>
+template <typename T, typename Compare = std::less<T>, typename Allocator = std::allocator<T>>
 using FlatSet = ::fc::flat_set<std::vector<T, Allocator>, Compare>;
 
 }  // namespace rocketride

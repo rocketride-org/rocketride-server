@@ -29,11 +29,9 @@ inline Error remove(const Path &path) noexcept {
     const auto osPath = path.plat();
 
     if (file::isFile(path)) {
-        if (!::DeleteFileW(osPath))
-            return APERR(GetLastError(), "remove file", path);
+        if (!::DeleteFileW(osPath)) return APERR(GetLastError(), "remove file", path);
     } else {
-        if (!::RemoveDirectoryW(osPath))
-            return APERR(GetLastError(), "remove dir", path);
+        if (!::RemoveDirectoryW(osPath)) return APERR(GetLastError(), "remove dir", path);
     }
     return {};
 }
@@ -54,8 +52,7 @@ inline ErrorOr<StatInfo> statByHandle(const Path &path) noexcept {
 
     // If we couldn't stat, could be we forgot the trailing sep, try once more
     if (!platStat) {
-        if (auto ccode = file.open(path.platTrailingSep(), Mode::STAT))
-            return ccode;
+        if (auto ccode = file.open(path.platTrailingSep(), Mode::STAT)) return ccode;
         if (!(platStat = file.stat())) return platStat.ccode();
     }
 
@@ -131,8 +128,7 @@ inline ErrorOr<typename Api::Type> hash(const file::Path &path,
         info->get() = std::move(_info);
     }
 
-    auto res =
-        _call([&] { return Api::make(memory::adapter::makeInput(stream)); });
+    auto res = _call([&] { return Api::make(memory::adapter::makeInput(stream)); });
     stream.close();
 
     // Restore the access time
@@ -165,8 +161,7 @@ inline ErrorOr<Path> normalizePathCase(const Path &source) noexcept {
     else if (source.type() == PathType::ABSOLUTE)
         subPathStartsAt = 1;
     else
-        return Error{Ec::InvalidParam, _location, "Cannot normalize {}",
-                     source};
+        return Error{Ec::InvalidParam, _location, "Cannot normalize {}", source};
 
     // To normalize cases we scan the parents for their children
     auto normalizedPath = source.subpth(0, subPathStartsAt);
@@ -186,16 +181,14 @@ inline ErrorOr<Path> normalizePathCase(const Path &source) noexcept {
 // Gets the mount point for a path, for example c:/test.txt => c:/
 inline ErrorOr<Path> getVolumePathName(const Path &source) noexcept {
     std::array<WCHAR, MAX_PATH + 1> name;
-    if (!::GetVolumePathNameW(source.plat(), &name.front(),
-                              static_cast<DWORD>(name.size())))
-        return Error{::GetLastError(), _location,
-                     "Failed to determine volume name for path {}", source};
+    if (!::GetVolumePathNameW(source.plat(), &name.front(), static_cast<DWORD>(name.size())))
+        return Error{::GetLastError(), _location, "Failed to determine volume name for path {}", source};
     return Path{&name.front()};
 }
 
 // Get the volume path of a mount point, for example c:/ => //?/Volume{GUID}/
-inline ErrorOr<Path> getVolumeNameFromPath(
-    const Path &source, std::optional<std::reference_wrapper<Path>> mountPoint = {}) noexcept {
+inline ErrorOr<Path> getVolumeNameFromPath(const Path &source,
+                                           std::optional<std::reference_wrapper<Path>> mountPoint = {}) noexcept {
     // First resolve the mount point from the path
     auto mountPointPath = getVolumePathName(source);
     if (!mountPointPath) return mountPointPath.ccode();
@@ -204,10 +197,8 @@ inline ErrorOr<Path> getVolumeNameFromPath(
 
     // Now get the volume name from the mount point path
     std::array<WCHAR, MAX_PATH + 1> name;
-    if (!::GetVolumeNameForVolumeMountPointW(
-            mountPointPath->plat(), &name.front(), static_cast<DWORD>(name.size())))
-        return Error{::GetLastError(), _location,
-                     "Failed to determine volume name for path {}", source};
+    if (!::GetVolumeNameForVolumeMountPointW(mountPointPath->plat(), &name.front(), static_cast<DWORD>(name.size())))
+        return Error{::GetLastError(), _location, "Failed to determine volume name for path {}", source};
 
     return Path{&name.front()};
 }
@@ -243,9 +234,8 @@ inline uint32_t getDriveMap() noexcept {
         if (driveType != DRIVE_FIXED) continue;
 
         // Get the volume info
-        if (!::GetVolumeInformationW(
-                driveNameW, volumeName, sizeof(volumeName) / sizeof(WCHAR),
-                &serialNumber, nullptr, &flags, nullptr, 0))
+        if (!::GetVolumeInformationW(driveNameW, volumeName, sizeof(volumeName) / sizeof(WCHAR), &serialNumber, nullptr,
+                                     &flags, nullptr, 0))
             continue;
 
         // Get the name of the drive (without the \)
@@ -254,9 +244,7 @@ inline uint32_t getDriveMap() noexcept {
         driveNameW = driveName;
 
         // Get the mapping for the dos device - if we fail, skip it
-        if (::QueryDosDeviceW(driveNameW, targetPath,
-                              sizeof(targetPath) / sizeof(WCHAR)) < 1)
-            continue;
+        if (::QueryDosDeviceW(driveNameW, targetPath, sizeof(targetPath) / sizeof(WCHAR)) < 1) continue;
 
         // See if it is a mapped drive
         if (::wcsncmp(targetPath, L"\\Device", 7)) continue;
@@ -275,26 +263,21 @@ inline ErrorOr<uint64_t> getDiskClusterSize(const Path &path) noexcept {
     } else if (path.isUnc()) {
         if (path.count() > 2) return getDiskClusterSize(path.subpth(0, 2));
     } else
-        return APERR(Ec::NotSupported,
-                     "Cannot calculate disk cluster size for this type of path",
-                     path, path.type());
+        return APERR(Ec::NotSupported, "Cannot calculate disk cluster size for this type of path", path, path.type());
 
     static async::SharedLock cacheLock;
     static std::map<Path, uint64_t> cachedDiskClusterSizes;
 
     // Look up the disk cluster size in the local cache
     _using(auto readLock = cacheLock.readLock()) {
-        if (auto it = cachedDiskClusterSizes.find(path);
-            it != cachedDiskClusterSizes.end())
-            return it->second;
+        if (auto it = cachedDiskClusterSizes.find(path); it != cachedDiskClusterSizes.end()) return it->second;
     }
 
     // Not cached-- calculate the disk cluster size by calling GetDiskFreeSpace
     DWORD sectorsPerCluster;
     DWORD bytesPerSector;
     DWORD ignored;
-    if (!::GetDiskFreeSpaceW(path.platTrailingSep(), &sectorsPerCluster,
-                             &bytesPerSector, &ignored, &ignored))
+    if (!::GetDiskFreeSpaceW(path.platTrailingSep(), &sectorsPerCluster, &bytesPerSector, &ignored, &ignored))
         return APERR(::GetLastError(), "GetDiskFreeSpaceW failed", path);
 
     // Cache and return the result
@@ -308,21 +291,17 @@ inline ErrorOr<uint64_t> getDiskClusterSize(const Path &path) noexcept {
 // ordinary files)
 inline ErrorOr<uint64_t> getCompressedFileSize(const Path &path) noexcept {
     DWORD compressedSizeHigh = {};
-    const DWORD compressedSizeLow =
-        ::GetCompressedFileSizeW(path.plat(), &compressedSizeHigh);
-    if (compressedSizeLow == INVALID_FILE_SIZE)
-        return APERR(::GetLastError(), "GetCompressedFileSizeW failed", path);
+    const DWORD compressedSizeLow = ::GetCompressedFileSizeW(path.plat(), &compressedSizeHigh);
+    if (compressedSizeLow == INVALID_FILE_SIZE) return APERR(::GetLastError(), "GetCompressedFileSizeW failed", path);
 
     return (static_cast<uint64_t>(compressedSizeHigh) << 32) + compressedSizeLow;
 }
 
 // Get on-disk size of file i.e. the actual file size aligned to the disk sector
 // size
-inline ErrorOr<uint64_t> getSizeOnDisk(const Path &path, uint64_t size,
-                                       uint32_t attributes) {
+inline ErrorOr<uint64_t> getSizeOnDisk(const Path &path, uint64_t size, uint32_t attributes) {
     if (attributes & FILE_ATTRIBUTE_DIRECTORY)
-        return APERR(Ec::InvalidParam, "Can't calculate on-disk directory size",
-                     path);
+        return APERR(Ec::InvalidParam, "Can't calculate on-disk directory size", path);
 
     // Sparse, compressed, and offline files require calling
     // GetCompressedFileSizeW, but this API can be expensive. See
@@ -330,8 +309,7 @@ inline ErrorOr<uint64_t> getSizeOnDisk(const Path &path, uint64_t size,
     // was removed since this really has nothing to do with whether the file is
     // a different logical vs physical size. Only call for those files with
     // attributes that require special treatment.
-    if (attributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED |
-                      FILE_ATTRIBUTE_OFFLINE)) {
+    if (attributes & (FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_OFFLINE)) {
         auto actualSize = getCompressedFileSize(path);
         if (actualSize.check()) return actualSize.ccode();
 
@@ -347,8 +325,7 @@ inline ErrorOr<uint64_t> getSizeOnDisk(const Path &path, uint64_t size,
     if (diskClusterSize.check()) return diskClusterSize.ccode();
 
     // And compute it
-    return ((size + *diskClusterSize - 1) / *diskClusterSize) *
-           (*diskClusterSize);
+    return ((size + *diskClusterSize - 1) / *diskClusterSize) * (*diskClusterSize);
 }
 
 inline Path realpath(const Path &path) noexcept { return path; }

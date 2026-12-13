@@ -26,8 +26,7 @@
 namespace rocketride::file {
 
 // Path type enumeration
-APUTIL_DEFINE_ENUM(PathType, 0, 20, INVALID = _begin, RELATIVE, ABSOLUTE, UNC,
-                   SNAP, DEVICE, SHARE);
+APUTIL_DEFINE_ENUM(PathType, 0, 20, INVALID = _begin, RELATIVE, ABSOLUTE, UNC, SNAP, DEVICE, SHARE);
 
 inline bool isRelative(PathType type) noexcept {
     // All special types are implied absolute

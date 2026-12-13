@@ -26,8 +26,7 @@
 namespace rocketride::store::filter::msservices::sharepoint {
 MsSharepointNode::MsSharepointNode() : MsNode() {}
 
-MsSharepointNode::MsSharepointNode(std::shared_ptr<MsConfig> msConfig)
-    : MsNode(msConfig, nullptr) {}
+MsSharepointNode::MsSharepointNode(std::shared_ptr<MsConfig> msConfig) : MsNode(msConfig, nullptr) {}
 
 MsSharepointNode::~MsSharepointNode() {}
 
@@ -50,12 +49,10 @@ Error MsSharepointNode::createConnection() noexcept {
 ///	@returns
 ///		Upload session url
 //------------------------------------------------------------------
-ErrorOr<Text> MsSharepointNode::getUploadSession(
-    const Entry *entry, const Text &siteId,
-    const file::Path &filePath) noexcept {
+ErrorOr<Text> MsSharepointNode::getUploadSession(const Entry *entry, const Text &siteId,
+                                                 const file::Path &filePath) noexcept {
     Text encodedPath;
-    if (siteId.empty())
-        return MONERR(warning, Ec::Warning, "Site id not found");
+    if (siteId.empty()) return MONERR(warning, Ec::Warning, "Site id not found");
 
     // Get the file path, path format "/siteName/filepath"
     file::Path filePathUpload = filePath.subpth(FILE_PATH_POS);
@@ -63,44 +60,35 @@ ErrorOr<Text> MsSharepointNode::getUploadSession(
 
     utility::string_t uploadUrl =
         utility::string_t() +
-        U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath +
-                        ":/createUploadSession"));
+        U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath + ":/createUploadSession"));
     http_headers header;
     header.set_content_type(U_STRING_T("application/json"));
     web::json::value body;
     web::json::value item;
     web::json::value fileSystemInfo;
-    item[U_STRING_T("@microsoft.graph.conflictBehavior")] =
-        web::json::value::string(U_STRING_T("replace"));
-    item[U_STRING_T("name")] =
-        web::json::value::string(U_STRING_T(Text(filePath.fileName())));
-    fileSystemInfo[U_STRING_T("lastModifiedDateTime")] =
-        web::json::value::string(U_STRING_T(time::formatDateTime(
-            entry->modifyTime.get(), time::ISO_8601_DATE_TIME_FMT)));
-    fileSystemInfo[U_STRING_T("createdDateTime")] =
-        web::json::value::string(U_STRING_T(time::formatDateTime(
-            entry->createTime.get(), time::ISO_8601_DATE_TIME_FMT)));
+    item[U_STRING_T("@microsoft.graph.conflictBehavior")] = web::json::value::string(U_STRING_T("replace"));
+    item[U_STRING_T("name")] = web::json::value::string(U_STRING_T(Text(filePath.fileName())));
+    fileSystemInfo[U_STRING_T("lastModifiedDateTime")] = web::json::value::string(
+        U_STRING_T(time::formatDateTime(entry->modifyTime.get(), time::ISO_8601_DATE_TIME_FMT)));
+    fileSystemInfo[U_STRING_T("createdDateTime")] = web::json::value::string(
+        U_STRING_T(time::formatDateTime(entry->createTime.get(), time::ISO_8601_DATE_TIME_FMT)));
     item[U_STRING_T("fileSystemInfo")] = fileSystemInfo;
     body[U_STRING_T("item")] = item;
 
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &uploadUrl, &body, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &uploadUrl, &body, &header]() -> ErrorOr<const http_response> {
         return request(methods::POST, uploadUrl, body, header);
         ;
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not uploaded");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not uploaded");
     response = ccode.value();
 
-    web::json::value values = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value values =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
-    if (!hasField(values, "uploadUrl"))
-        return MONERR(warning, Ec::Warning, "request failed to upload");
+    if (!hasField(values, "uploadUrl")) return MONERR(warning, Ec::Warning, "request failed to upload");
 
     return getValue(values, "uploadUrl").as_string();
 }
@@ -115,12 +103,10 @@ ErrorOr<Text> MsSharepointNode::getUploadSession(
 ///	@returns
 ///		Error
 //------------------------------------------------------------------
-Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId,
-                                   const file::Path &filePath,
+Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId, const file::Path &filePath,
                                    memory::Data<Byte> &body) noexcept {
     Text encodedPath;
-    if (siteId.empty())
-        return MONERR(warning, Ec::Warning, "Site id not found");
+    if (siteId.empty()) return MONERR(warning, Ec::Warning, "Site id not found");
 
     // Get the file path, path format "/siteName/filepath"
     file::Path filePathUpload = filePath.subpth(FILE_PATH_POS);
@@ -136,37 +122,30 @@ Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId,
     web::json::value batchBody = web::json::value::array();
     web::json::value putRequest;
     putRequest[U_STRING_T("id")] = web::json::value::string(U_STRING_T("1"));
-    putRequest[U_STRING_T("method")] =
-        web::json::value::string(U_STRING_T("PUT"));
-    putRequest[U_STRING_T("url")] = web::json::value::string(U_STRING_T(
-        Text("sites/" + siteId + "/drive/root:/" + encodedPath + ":/content")));
-    putRequest[U_STRING_T("body")] = web::json::value::string(
-        U_STRING_T(crypto::base64Encode(body.toTextView())));
+    putRequest[U_STRING_T("method")] = web::json::value::string(U_STRING_T("PUT"));
+    putRequest[U_STRING_T("url")] =
+        web::json::value::string(U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath + ":/content")));
+    putRequest[U_STRING_T("body")] = web::json::value::string(U_STRING_T(crypto::base64Encode(body.toTextView())));
     web::json::value putHeader;
-    putHeader[U_STRING_T("Content-Type")] =
-        web::json::value::string(U_STRING_T("application/octet-stream"));
+    putHeader[U_STRING_T("Content-Type")] = web::json::value::string(U_STRING_T("application/octet-stream"));
     putRequest[U_STRING_T("headers")] = putHeader;
     batchBody[0] = putRequest;
 
     web::json::value patchRequest;
     patchRequest[U_STRING_T("id")] = web::json::value::string(U_STRING_T("2"));
-    patchRequest[U_STRING_T("method")] =
-        web::json::value::string(U_STRING_T("PATCH"));
-    patchRequest[U_STRING_T("url")] = web::json::value::string(
-        U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath)));
+    patchRequest[U_STRING_T("method")] = web::json::value::string(U_STRING_T("PATCH"));
+    patchRequest[U_STRING_T("url")] =
+        web::json::value::string(U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath)));
     web::json::value fileSystemInfo;
-    fileSystemInfo[U_STRING_T("lastModifiedDateTime")] =
-        web::json::value::string(U_STRING_T(time::formatDateTime(
-            entry->modifyTime.get(), time::ISO_8601_DATE_TIME_FMT)));
-    fileSystemInfo[U_STRING_T("createdDateTime")] =
-        web::json::value::string(U_STRING_T(time::formatDateTime(
-            entry->createTime.get(), time::ISO_8601_DATE_TIME_FMT)));
+    fileSystemInfo[U_STRING_T("lastModifiedDateTime")] = web::json::value::string(
+        U_STRING_T(time::formatDateTime(entry->modifyTime.get(), time::ISO_8601_DATE_TIME_FMT)));
+    fileSystemInfo[U_STRING_T("createdDateTime")] = web::json::value::string(
+        U_STRING_T(time::formatDateTime(entry->createTime.get(), time::ISO_8601_DATE_TIME_FMT)));
     web::json::value test;
     test[U_STRING_T("fileSystemInfo")] = fileSystemInfo;
     patchRequest[U_STRING_T("body")] = test;
     web::json::value patchHeader;
-    patchHeader[U_STRING_T("Content-Type")] =
-        web::json::value::string(U_STRING_T("application/json"));
+    patchHeader[U_STRING_T("Content-Type")] = web::json::value::string(U_STRING_T("application/json"));
     patchRequest[U_STRING_T("headers")] = patchHeader;
     web::json::value dependsOnArray = web::json::value::array();
     dependsOnArray[0] = web::json::value::string(U_STRING_T("1"));
@@ -177,16 +156,12 @@ Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId,
     requestJson[U_STRING_T("requests")] = batchBody;
 
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &batchUrl, &requestJson,
-         &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &batchUrl, &requestJson, &header]() -> ErrorOr<const http_response> {
         return request(methods::POST, batchUrl, requestJson, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_FILE_CREATED,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not uploaded");
+    auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_FILE_CREATED, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not uploaded");
 
     return {};
 }
@@ -199,35 +174,27 @@ Error MsSharepointNode::uploadFile(const Entry *entry, const Text &siteId,
 ///	@returns
 ///		Content of the file
 //------------------------------------------------------------------
-ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadFile(
-    const file::Path &filePath) noexcept {
+ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadFile(const file::Path &filePath) noexcept {
     Text encodedPath;
     Text siteId;
 
-    if (auto ccode = getSiteIdAndPath(filePath, encodedPath, siteId))
-        return ccode;
+    if (auto ccode = getSiteIdAndPath(filePath, encodedPath, siteId)) return ccode;
 
     utility::string_t urlMessages =
-        utility::string_t() +
-        U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath +
-                        ":/content"));
+        utility::string_t() + U_STRING_T(Text("sites/" + siteId + "/drive/root:/" + encodedPath + ":/content"));
     http_headers header;
     header.set_content_type(U_STRING_T("text/plain"));
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &urlMessages, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &urlMessages, &header]() -> ErrorOr<const http_response> {
         return request(methods::GET, urlMessages, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not uploaded");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not uploaded");
     response = ccode.value();
 
     std::vector<unsigned char> vectorData =
-        extract_data<std::vector<unsigned char>>(
-            response, [](http_response &res) { return res.extract_vector(); });
+        extract_data<std::vector<unsigned char>>(response, [](http_response &res) { return res.extract_vector(); });
 
     return vectorData;
 }
@@ -240,8 +207,7 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadFile(
 ///	@returns
 ///		Content of the file
 //------------------------------------------------------------------
-ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
-    const Text &url) noexcept {
+ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(const Text &url) noexcept {
     unsigned short int retries = 0;
     web::http::status_code statusCode;
     while (retries < SHAREPOINT_MAX_RETRIES) {
@@ -252,33 +218,27 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
 
         // Response header : Range: bytes={start}-{end}
         http_headers header;
-        header.add(U_STRING_T("Range"),
-                   utility::string_t() + U_STRING_T("bytes=") +
-                       U_STRING_T(std::to_string(m_startOfByte)) +
-                       U_STRING_T("-") +
-                       U_STRING_T(std::to_string(m_endOfByte - 1)));
+        header.add(U_STRING_T("Range"), utility::string_t() + U_STRING_T("bytes=") +
+                                            U_STRING_T(std::to_string(m_startOfByte)) + U_STRING_T("-") +
+                                            U_STRING_T(std::to_string(m_endOfByte - 1)));
 
         auto ccode = request(downloadClient, methods::GET, header);
         if (ccode.hasCcode()) return ccode.ccode();
         http_response response = ccode.value();
         statusCode = response.status_code();
         // response code can be 200 or 206
-        if (!(statusCode == status_codes::OK ||
-              statusCode == status_codes::PartialContent)) {
+        if (!(statusCode == status_codes::OK || statusCode == status_codes::PartialContent)) {
             retries++;
         } else {
             m_startOfByte = m_endOfByte;
 
-            std::vector<unsigned char> data =
-                extract_data<std::vector<unsigned char>>(
-                    response,
-                    [](http_response &res) { return res.extract_vector(); });
+            std::vector<unsigned char> data = extract_data<std::vector<unsigned char>>(
+                response, [](http_response &res) { return res.extract_vector(); });
 
             return data;
         }
     }
-    return APERR(Ec::Failed,
-                 "Download of file failed with response:", statusCode);
+    return APERR(Ec::Failed, "Download of file failed with response:", statusCode);
 }
 
 //------------------------------------------------------------------
@@ -298,25 +258,20 @@ ErrorOr<Text> MsSharepointNode::getDownloadUrl(const Entry &entry) noexcept {
     Text driveId = fullPath.at(DRIVE_POS);
 
     utility::string_t downloadUrl =
-        utility::string_t() +
-        U_STRING_T(Text("sites/") + siteId + "/drives/" + driveId + "/items/" +
-                   entry.uniqueName() +
-                   "?select=id,@microsoft.graph.downloadUrl");
+        utility::string_t() + U_STRING_T(Text("sites/") + siteId + "/drives/" + driveId + "/items/" +
+                                         entry.uniqueName() + "?select=id,@microsoft.graph.downloadUrl");
 
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &downloadUrl]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &downloadUrl]() -> ErrorOr<const http_response> {
         return request(methods::GET, downloadUrl);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not uploaded");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not uploaded");
     response = ccode.value();
 
-    web::json::value data = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value data =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     if (data.has_field(U_STRING_T("@microsoft.graph.downloadUrl"))) {
         return data[U_STRING_T("@microsoft.graph.downloadUrl")].as_string();
@@ -339,29 +294,23 @@ ErrorOr<Text> MsSharepointNode::getDownloadUrl(const Entry &entry) noexcept {
 ///	@returns
 ///		Error
 //------------------------------------------------------------------
-Error MsSharepointNode::uploadFileInParts(const Text &url,
-                                          memory::Data<Byte> &body) noexcept {
+Error MsSharepointNode::uploadFileInParts(const Text &url, memory::Data<Byte> &body) noexcept {
     m_endOfByte += body.size();
     http_client uploadClient(U_STRING_T(url));
     http_headers header;
-    header.add(U_STRING_T("Content-Range"),
-               utility::string_t() + U_STRING_T("bytes ") +
-                   U_STRING_T(std::to_string(m_startOfByte)) + U_STRING_T("-") +
-                   U_STRING_T(std::to_string(m_endOfByte - 1)) +
-                   U_STRING_T("/") + U_STRING_T(std::to_string(m_totalSize)));
+    header.add(U_STRING_T("Content-Range"), utility::string_t() + U_STRING_T("bytes ") +
+                                                U_STRING_T(std::to_string(m_startOfByte)) + U_STRING_T("-") +
+                                                U_STRING_T(std::to_string(m_endOfByte - 1)) + U_STRING_T("/") +
+                                                U_STRING_T(std::to_string(m_totalSize)));
     header.add(U_STRING_T("Content-Type"), U_STRING_T("text/plain"));
 
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &uploadClient, &body,
-         &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &uploadClient, &body, &header]() -> ErrorOr<const http_response> {
         return request(uploadClient, methods::PUT, body, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_FILE_CREATED,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not uploaded");
+    auto ccode = requestWithCallBack(requestCallBack, CODES_FOR_FILE_CREATED, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not uploaded");
 
     m_startOfByte = m_endOfByte;
     return {};
@@ -379,10 +328,8 @@ Error MsSharepointNode::uploadFileInParts(const Text &url,
 ///	@returns
 ///		Error or childfolders
 //-----------------------------------------------------------------
-Error MsSharepointNode::setConfig(
-    store::IServiceConfig &serviceConfig) noexcept {
-    if (auto ccode = SharePointCppConfig::__fromJson(serviceConfig, m_msConfig))
-        return ccode;
+Error MsSharepointNode::setConfig(store::IServiceConfig &serviceConfig) noexcept {
+    if (auto ccode = SharePointCppConfig::__fromJson(serviceConfig, m_msConfig)) return ccode;
 
     return {};
 }
@@ -400,20 +347,17 @@ Error MsSharepointNode::setConfig(
 ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
     http_response response;
 
-    const RequestCallBack requestCallBack =
-        [this]() -> ErrorOr<const http_response> {
-        return request(methods::GET,
-                       Text("sites/?$select=id,displayName,name"));
+    const RequestCallBack requestCallBack = [this]() -> ErrorOr<const http_response> {
+        return request(methods::GET, Text("sites/?$select=id,displayName,name"));
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
-                                     SHAREPOINT_MAX_RETRIES);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
     if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Site id failed");
 
     response = ccode.value();
 
-    web::json::value responseValues = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValues =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     if (!hasField(responseValues, "value")) {
         return MONERR(warning, Ec::Warning, "There are no sites");
@@ -424,24 +368,19 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
         if (!siteId.empty()) return siteId;
     }
     while (hasField(responseValues, "@odata.nextLink")) {
-        http_client tempClient(
-            getValue(responseValues, "@odata.nextLink").as_string(),
-            getHttpConfig());
+        http_client tempClient(getValue(responseValues, "@odata.nextLink").as_string(), getHttpConfig());
         http_response responseNextLink;
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
+        const RequestCallBack requestCallBackNextLink = [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(tempClient, methods::GET);
         };
 
-        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
-                                         SHAREPOINT_MAX_RETRIES);
-        if (ccode.hasCcode())
-            return MONERR(warning, Ec::Warning, "Site id failed");
+        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
+        if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Site id failed");
 
         response = ccode.value();
 
-        web::json::value responseValues = extract_data<web::json::value>(
-            response, [](http_response &res) { return res.extract_json(); });
+        web::json::value responseValues =
+            extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
         values = getValue(responseValues, "value").as_array();
         for (auto &value : values) {
@@ -449,8 +388,7 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
             if (!siteId.empty()) return siteId;
         }
     }
-    return MONERR(warning, Ec::Warning, "Site with name:", siteName,
-                  " not found");
+    return MONERR(warning, Ec::Warning, "Site with name:", siteName, " not found");
 }
 
 //-----------------------------------------------------------------
@@ -461,26 +399,21 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
 ///	@returns
 ///		Root id
 //------------------------------------------------------------------
-ErrorOr<Text> MsSharepointNode::getDriveRoot(const Text &siteId,
-                                             const Text &driveId) noexcept {
+ErrorOr<Text> MsSharepointNode::getDriveRoot(const Text &siteId, const Text &driveId) noexcept {
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &siteId, &driveId]() -> ErrorOr<const http_response> {
-        return request(methods::GET, Text("sites/" + siteId + "/drives/" +
-                                          driveId + "/root"));
+    const RequestCallBack requestCallBack = [this, &siteId, &driveId]() -> ErrorOr<const http_response> {
+        return request(methods::GET, Text("sites/" + siteId + "/drives/" + driveId + "/root"));
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
-                                     SHAREPOINT_MAX_RETRIES);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
     if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Root not found");
     response = ccode.value();
 
-    web::json::value values = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value values =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     if (!hasField(values, "id")) {
-        return MONERR(warning, Ec::Warning, "Root does not exists for ",
-                      siteId);
+        return MONERR(warning, Ec::Warning, "Root does not exists for ", siteId);
     }
     return getValue(values, "id").as_string();
 }
@@ -495,19 +428,14 @@ ErrorOr<Text> MsSharepointNode::getDriveRoot(const Text &siteId,
 ///	@returns
 ///		Error
 //------------------------------------------------------------------
-Error MsSharepointNode::deleteFileWithId(const Text &siteId,
-                                         const Text &id) noexcept {
+Error MsSharepointNode::deleteFileWithId(const Text &siteId, const Text &id) noexcept {
     http_response response;
-    const RequestCallBack requestCallBack =
-        [this, &siteId, &id]() -> ErrorOr<const http_response> {
-        return request(methods::DEL,
-                       Text("sites/" + siteId + "/drive/items/" + id));
+    const RequestCallBack requestCallBack = [this, &siteId, &id]() -> ErrorOr<const http_response> {
+        return request(methods::DEL, Text("sites/" + siteId + "/drive/items/" + id));
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_DELETED,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Item not deleted");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_DELETED, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Item not deleted");
 
     return {};
 }
@@ -522,8 +450,8 @@ Error MsSharepointNode::deleteFileWithId(const Text &siteId,
 ///	@returns
 ///		list of ids
 //------------------------------------------------------------------
-ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
-    const file::Path &filePath, const Text &startsWith) noexcept {
+ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(const file::Path &filePath,
+                                                            const Text &startsWith) noexcept {
     std::list<Text> ids;
 
     // Get the file path, path format "/siteName/filepath"
@@ -535,29 +463,23 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
     // Get the sitename, path format "/siteName/filepath"
     Text siteName = filePath.at(SITENAME_POS);
     auto siteIdCcode = getSiteId(siteName);
-    if (siteIdCcode.hasCcode())
-        return APERR(Ec::Failed, "Site not found", filePath.at(0));
+    if (siteIdCcode.hasCcode()) return APERR(Ec::Failed, "Site not found", filePath.at(0));
 
     Text siteId = siteIdCcode.value();
     http_response response;
 
-    const RequestCallBack requestCallBack =
-        [this, &siteId, &encodedPath,
-         &encodedFilter]() -> ErrorOr<const http_response> {
-        return request(methods::GET,
-                       Text("sites/" + siteId + "/drive/root:/" + encodedPath +
-                            ":/children?$filter=startswith" + encodedFilter +
-                            "&$select=id"));
+    const RequestCallBack requestCallBack = [this, &siteId, &encodedPath,
+                                             &encodedFilter]() -> ErrorOr<const http_response> {
+        return request(methods::GET, Text("sites/" + siteId + "/drive/root:/" + encodedPath +
+                                          ":/children?$filter=startswith" + encodedFilter + "&$select=id"));
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not found");
     response = ccode.value();
 
-    web::json::value responseValues = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValues =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     if (!hasField(responseValues, "value")) {
         return APERR(Ec::Failed, "There are no sites");
@@ -574,23 +496,18 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
 
     while (hasField(responseValues, "@odata.nextLink")) {
         http_request requestNextLink(methods::GET);
-        http_client tempClient(
-            getValue(responseValues, "@odata.nextLink").as_string(),
-            getHttpConfig());
+        http_client tempClient(getValue(responseValues, "@odata.nextLink").as_string(), getHttpConfig());
         http_response responseNextLink;
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
+        const RequestCallBack requestCallBackNextLink = [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(tempClient, methods::GET);
         };
 
-        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
-                                         SHAREPOINT_MAX_RETRIES);
-        if (ccode.hasCcode())
-            return MONERR(warning, Ec::Warning, "Items not found");
+        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
+        if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not found");
         response = ccode.value();
 
-        web::json::value responseValues = extract_data<web::json::value>(
-            response, [](http_response &res) { return res.extract_json(); });
+        web::json::value responseValues =
+            extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
         values = getValue(responseValues, "value").as_array();
         for (auto &value : values) {
@@ -615,8 +532,7 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
 ///	@returns
 ///		Error
 //------------------------------------------------------------------
-Error MsSharepointNode::getSiteIdAndPath(const file::Path &filePath, Text &path,
-                                         Text &siteId) noexcept {
+Error MsSharepointNode::getSiteIdAndPath(const file::Path &filePath, Text &path, Text &siteId) noexcept {
     // Get the siteName, path format "/siteName/filepath"
     Text sharepointName = filePath.at(SITENAME_POS);
     // Get the file path, path format "/siteName/filepath"
@@ -624,8 +540,7 @@ Error MsSharepointNode::getSiteIdAndPath(const file::Path &filePath, Text &path,
     path = urlEncode(filePathUpload.str(), true);
 
     auto siteIdCcode = getSiteId(sharepointName);
-    if (siteIdCcode.hasCcode() || !siteIdCcode.hasValue())
-        return MONERR(warning, Ec::Warning, "failed site not found");
+    if (siteIdCcode.hasCcode() || !siteIdCcode.hasValue()) return MONERR(warning, Ec::Warning, "failed site not found");
     siteId = siteIdCcode.value();
     return {};
 }
@@ -636,9 +551,7 @@ Error MsSharepointNode::getSiteIdAndPath(const file::Path &filePath, Text &path,
 ///	@param[in]	totalSize
 ///		size of the file
 //------------------------------------------------------------------
-void MsSharepointNode::setTotalSize(const size_t &totalSize) noexcept {
-    m_totalSize = totalSize;
-}
+void MsSharepointNode::setTotalSize(const size_t &totalSize) noexcept { m_totalSize = totalSize; }
 
 //-----------------------------------------------------------------
 /// @details
@@ -646,9 +559,7 @@ void MsSharepointNode::setTotalSize(const size_t &totalSize) noexcept {
 ///	@returns
 ///		m_endOfByte
 //------------------------------------------------------------------
-const size_t &MsSharepointNode::getPartUploaded() const noexcept {
-    return m_endOfByte;
-}
+const size_t &MsSharepointNode::getPartUploaded() const noexcept { return m_endOfByte; }
 
 //------------------------------------------------------------------
 /// @details
@@ -664,14 +575,12 @@ void MsSharepointNode::clearSizes() noexcept {
 /// @details
 ///		get site id from sitename
 //------------------------------------------------------------------
-Text MsSharepointNode::findSiteId(web::json::value &value,
-                                  const Text &siteName) noexcept {
+Text MsSharepointNode::findSiteId(web::json::value &value, const Text &siteName) noexcept {
     if (!hasField(value, "id")) {
         return {};
     }
     if (hasField(value, "displayName")) {
-        if (0 == Utf8icmp(siteName,
-                          Text(getValue(value, "displayName").as_string())))
+        if (0 == Utf8icmp(siteName, Text(getValue(value, "displayName").as_string())))
             return getValue(value, "id").as_string();
     } else if (hasField(value, "name")) {
         if (0 == Utf8icmp(siteName, Text(getValue(value, "name").as_string())))
@@ -688,11 +597,10 @@ Text MsSharepointNode::findSiteId(web::json::value &value,
 ///	@returns
 ///		Content of the file
 //------------------------------------------------------------------
-Error MsSharepointNode::getItemsAndFolders(
-    std::list<Entry> &entries, const DriveInfo &driveInfo, const Path &path,
-    const Text &siteId, const ScanAddObject &callback,
-    const msservices::SetSyncTokenCallBack &setSyncToken,
-    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
+Error MsSharepointNode::getItemsAndFolders(std::list<Entry> &entries, const DriveInfo &driveInfo, const Path &path,
+                                           const Text &siteId, const ScanAddObject &callback,
+                                           const msservices::SetSyncTokenCallBack &setSyncToken,
+                                           const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     // Paths are /SiteName/path/
     if (!path.count()) return APERR(Ec::InvalidFormat, "SiteName missing");
 
@@ -723,12 +631,8 @@ Error MsSharepointNode::getItemsAndFolders(
         auto ccodeItemId = getItemId(siteId, driveInfo, path);
         if (ccodeItemId.hasCcode()) return ccodeItemId.ccode();
         itemId = ccodeItemId.value();
-        if (auto ccode =
-                getParents(siteId, driveInfo, itemId, path, parentsContainer))
-            return ccode;
-        entries.splice(entries.end(),
-                       getEntries(parentsContainer, rootUniqueId, path.str(),
-                                  driveEntry.uniqueName()));
+        if (auto ccode = getParents(siteId, driveInfo, itemId, path, parentsContainer)) return ccode;
+        entries.splice(entries.end(), getEntries(parentsContainer, rootUniqueId, path.str(), driveEntry.uniqueName()));
     }
 
     auto syncTokenPath = getSyncToken(itemId);
@@ -736,14 +640,12 @@ Error MsSharepointNode::getItemsAndFolders(
 
     // call back to add entries
     const ScanCallBack &callbackfn = [&](MsContainer &msContainer) -> Error {
-        auto valuesPath = getEntries(msContainer, rootUniqueId, path.str(),
-                                     driveEntry.uniqueName(), itemId);
+        auto valuesPath = getEntries(msContainer, rootUniqueId, path.str(), driveEntry.uniqueName(), itemId);
 
         // Set the delta type for root
         if (entries.size())
-            entries.back().syncScanType.set(msContainer.isDelta()
-                                                ? Entry::SyncScanType::DELTA
-                                                : Entry::SyncScanType::FULL);
+            entries.back().syncScanType.set(msContainer.isDelta() ? Entry::SyncScanType::DELTA
+                                                                  : Entry::SyncScanType::FULL);
 
         entries.splice(entries.end(), valuesPath);
         // for all entries call the callback
@@ -758,8 +660,7 @@ Error MsSharepointNode::getItemsAndFolders(
     };
 
     // Get all items for the itemId
-    auto items =
-        getItems(siteId, driveInfo.driveId, itemId, callbackfn, syncToken);
+    auto items = getItems(siteId, driveInfo.driveId, itemId, callbackfn, syncToken);
     if (items.hasCcode()) return items.ccode();
     auto itemValues = items.value();
 
@@ -767,8 +668,7 @@ Error MsSharepointNode::getItemsAndFolders(
 
     return {};
 }
-ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
-    const Text &siteId) noexcept {
+ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(const Text &siteId) noexcept {
     if (m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
 
@@ -776,14 +676,12 @@ ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
     http_headers header;
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
 
-    auto ccode = requestValues(methods::GET,
-                               Text("sites/" + siteId + "/drives"), header);
+    auto ccode = requestValues(methods::GET, Text("sites/" + siteId + "/drives"), header);
     if (ccode.hasCcode()) return ccode.ccode();
 
     MsContainer values = ccode.value();
     if (values.getStatusCode() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", values.getStatusCode());
+        return APERR(Ec::Failed, "Request failed with error code:", values.getStatusCode());
     }
 
     for (auto &allValues : values.getValues()) {
@@ -817,8 +715,7 @@ ErrorOr<const std::list<SiteInfo>> MsSharepointNode::getAllSites() noexcept {
 
     MsContainer values = ccode.value();
     if (values.getStatusCode() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", values.getStatusCode());
+        return APERR(Ec::Failed, "Request failed with error code:", values.getStatusCode());
     }
 
     for (auto &allValues : values.getValues()) {
@@ -844,10 +741,9 @@ ErrorOr<const std::list<SiteInfo>> MsSharepointNode::getAllSites() noexcept {
 ///	@returns
 ///		items
 //------------------------------------------------------------------
-Error MsSharepointNode::getAllSitesAndItems(
-    const ScanAddObject &callback,
-    const msservices::SetSyncTokenCallBack &setSyncToken,
-    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
+Error MsSharepointNode::getAllSitesAndItems(const ScanAddObject &callback,
+                                            const msservices::SetSyncTokenCallBack &setSyncToken,
+                                            const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     auto sites = getAllSites();
     if (sites.hasCcode()) return sites.ccode();
     for (auto site : sites.value()) {
@@ -860,14 +756,12 @@ Error MsSharepointNode::getAllSitesAndItems(
         entries.push_back(siteEntry);
         auto allDrives = getAllDrives(site.siteId);
         if (allDrives.hasCcode()) {
-            MONERR(warning, Ec::Warning,
-                   "No drives found in site:", site.siteName);
+            MONERR(warning, Ec::Warning, "No drives found in site:", site.siteName);
             continue;
         }
         for (auto drive : allDrives.value()) {
             if (auto ccode =
-                    getItemsAndFolders(entries, drive, path, site.siteId,
-                                       callback, setSyncToken, getSyncToken))
+                    getItemsAndFolders(entries, drive, path, site.siteId, callback, setSyncToken, getSyncToken))
                 continue;
         }
     }
@@ -886,10 +780,9 @@ Error MsSharepointNode::getAllSitesAndItems(
 ///	@returns
 ///		items
 //------------------------------------------------------------------
-Error MsSharepointNode::getItems(
-    const Path &path, const ScanAddObject &callback,
-    const msservices::SetSyncTokenCallBack &setSyncToken,
-    const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
+Error MsSharepointNode::getItems(const Path &path, const ScanAddObject &callback,
+                                 const msservices::SetSyncTokenCallBack &setSyncToken,
+                                 const msservices::GetSyncTokenCallBack &getSyncToken) noexcept {
     if (path.count()) {
         // Get the sitename, path format "/siteName/filepath"
         Text siteName = path.at(SITENAME_POS);
@@ -897,8 +790,7 @@ Error MsSharepointNode::getItems(
         if (siteCcode.hasCcode()) return siteCcode.ccode();
 
         std::list<Entry> entries;
-        Entry siteEntry =
-            getSiteEntry(siteCcode.value(), path.at(SITENAME_POS));
+        Entry siteEntry = getSiteEntry(siteCcode.value(), path.at(SITENAME_POS));
         entries.push_back(siteEntry);
         auto allDrives = getAllDrives(siteCcode.value());
         if (allDrives.hasCcode()) {
@@ -907,9 +799,8 @@ Error MsSharepointNode::getItems(
         }
         if (path.length() == 1) {
             for (auto drive : allDrives.value()) {
-                if (auto ccode = getItemsAndFolders(entries, drive, path,
-                                                    siteCcode.value(), callback,
-                                                    setSyncToken, getSyncToken))
+                if (auto ccode = getItemsAndFolders(entries, drive, path, siteCcode.value(), callback, setSyncToken,
+                                                    getSyncToken))
                     return ccode;
             }
         } else {
@@ -920,12 +811,10 @@ Error MsSharepointNode::getItems(
                 // When asking for all drives, Graph api returns name as
                 // Documents. But it's also called as Shared Documents
                 if (drive.driveName == driveName ||
-                    (drive.driveName == "Shared Documents" &&
-                     driveName == "Documents")) {
+                    (drive.driveName == "Shared Documents" && driveName == "Documents")) {
                     driveFound = true;
-                    if (auto ccode = getItemsAndFolders(
-                            entries, drive, path, siteCcode.value(), callback,
-                            setSyncToken, getSyncToken))
+                    if (auto ccode = getItemsAndFolders(entries, drive, path, siteCcode.value(), callback, setSyncToken,
+                                                        getSyncToken))
                         return ccode;
                     break;
                 }
@@ -935,8 +824,7 @@ Error MsSharepointNode::getItems(
                 return {};
             }
         }
-    } else if (auto ccode =
-                   getAllSitesAndItems(callback, setSyncToken, getSyncToken))
+    } else if (auto ccode = getAllSitesAndItems(callback, setSyncToken, getSyncToken))
         return ccode;
     return {};
 }
@@ -951,12 +839,10 @@ Error MsSharepointNode::getItems(
 ///	@returns
 ///		metadata of an item
 //------------------------------------------------------------------
-ErrorOr<Entry> MsSharepointNode::getMetaData(const Text &siteId,
-                                             const Text &itemId) noexcept {
-    utility::string_t urlMeta =
-        U_STRING_T(Text("sites/" + siteId + "/drive/items/" + itemId +
-                        "?&$select=createdDateTime,size,lastModifiedDateTime,"
-                        "id,name,parentReference"));
+ErrorOr<Entry> MsSharepointNode::getMetaData(const Text &siteId, const Text &itemId) noexcept {
+    utility::string_t urlMeta = U_STRING_T(Text("sites/" + siteId + "/drive/items/" + itemId +
+                                                "?&$select=createdDateTime,size,lastModifiedDateTime,"
+                                                "id,name,parentReference"));
     auto requests = requestValue(methods::GET, urlMeta);
     if (requests.hasCcode()) return requests.ccode();
     auto itemEntry = MsSharepointNode::getEntries(requests.value());
@@ -974,30 +860,23 @@ ErrorOr<Entry> MsSharepointNode::getMetaData(const Text &siteId,
 ///	@returns
 ///		metadata of an item
 //------------------------------------------------------------------
-ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
-                                            const Text &driveId,
-                                            const Text &itemId) noexcept {
+ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId, const Text &driveId, const Text &itemId) noexcept {
     Text urlMeta =
-        U_STRING_T(Text("sites/" + siteId + "/drives/" + driveId + "/items/" +
-                        itemId + "?&$select=parentReference"));
+        U_STRING_T(Text("sites/" + siteId + "/drives/" + driveId + "/items/" + itemId + "?&$select=parentReference"));
     http_response response;
 
-    const RequestCallBack requestCallBack =
-        [this, &siteId, &urlMeta]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &siteId, &urlMeta]() -> ErrorOr<const http_response> {
         return request(methods::GET, urlMeta);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not found");
     response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return MONERR(warning, Ec::Warning, "Items not found",
-                      response.status_code());
+        return MONERR(warning, Ec::Warning, "Items not found", response.status_code());
     }
-    web::json::value value = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value value =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     web::json::value parentIdObject;
     if (value.has_field(U_STRING_T("parentReference")))
@@ -1029,28 +908,23 @@ ErrorOr<Text> MsSharepointNode::getItemPath(const Text &siteId,
 ///	@returns
 ///		items from the path
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsSharepointNode::getItems(
-    const Text &siteId, const Text &driveId, const Text &path,
-    const ScanCallBack &callback, const Text &syncToken) noexcept {
+ErrorOr<MsContainer> MsSharepointNode::getItems(const Text &siteId, const Text &driveId, const Text &path,
+                                                const ScanCallBack &callback, const Text &syncToken) noexcept {
     utility::string_t getItemsUrl;
     bool isDelta = false;
     if (syncToken.empty())
         getItemsUrl =
-            utility::string_t() +
-            U_STRING_T(Text("sites/" + siteId + "/drives/" + driveId +
-                            "/items/" + path +
-                            "/delta?top=1000&select=id%2cname%"
-                            "2clastModifiedDateTime%2ccreatedDateTime%2cfolder%"
-                            "2cfile%2cdeleted%2cparentReference%2csize"));
+            utility::string_t() + U_STRING_T(Text("sites/" + siteId + "/drives/" + driveId + "/items/" + path +
+                                                  "/delta?top=1000&select=id%2cname%"
+                                                  "2clastModifiedDateTime%2ccreatedDateTime%2cfolder%"
+                                                  "2cfile%2cdeleted%2cparentReference%2csize"));
     else {
         getItemsUrl =
-            utility::string_t() +
-            U_STRING_T(Text("sites/" + siteId + "/drives/" + driveId +
-                            "/items/" + path +
-                            "/delta?top=1000&select=id%2cname%"
-                            "2clastModifiedDateTime%2ccreatedDateTime%2cfolder%"
-                            "2cfile%2cdeleted%2cparentReference%2csize" +
-                            "&token=" + syncToken));
+            utility::string_t() + U_STRING_T(Text("sites/" + siteId + "/drives/" + driveId + "/items/" + path +
+                                                  "/delta?top=1000&select=id%2cname%"
+                                                  "2clastModifiedDateTime%2ccreatedDateTime%2cfolder%"
+                                                  "2cfile%2cdeleted%2cparentReference%2csize" +
+                                                  "&token=" + syncToken));
         isDelta = true;
     }
     unsigned int retries = 0;
@@ -1061,8 +935,7 @@ ErrorOr<MsContainer> MsSharepointNode::getItems(
         header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
 
         auto ccode =
-            requestValuesWithCallBack(methods::GET, getItemsUrl, callback,
-                                      isDelta, header, DELTA_KEY_SHAREPOINT);
+            requestValuesWithCallBack(methods::GET, getItemsUrl, callback, isDelta, header, DELTA_KEY_SHAREPOINT);
         if (ccode.hasCcode()) return ccode;
 
         code = ccode.value().getStatusCode();
@@ -1070,13 +943,10 @@ ErrorOr<MsContainer> MsSharepointNode::getItems(
         if (code == status_codes::Gone) {
             isDelta = false;
             getItemsUrl =
-                utility::string_t() +
-                U_STRING_T(
-                    Text("sites/" + siteId + "/drives/" + driveId + "/items/" +
-                         path +
-                         "/delta?top=1000&select=id%2cname%"
-                         "2clastModifiedDateTime%2ccreatedDateTime%2cfolder%"
-                         "2cfile%2cdeleted%2cparentReference%2csize"));
+                utility::string_t() + U_STRING_T(Text("sites/" + siteId + "/drives/" + driveId + "/items/" + path +
+                                                      "/delta?top=1000&select=id%2cname%"
+                                                      "2clastModifiedDateTime%2ccreatedDateTime%2cfolder%"
+                                                      "2cfile%2cdeleted%2cparentReference%2csize"));
             retries++;
             continue;
         } else {
@@ -1088,8 +958,7 @@ ErrorOr<MsContainer> MsSharepointNode::getItems(
     return APERR(Ec::Failed, "Could not get items for", path);
 }
 
-ErrorOr<Entry> MsSharepointNode::getSiteEntry(const Text &siteId,
-                                              const Text &siteName) noexcept {
+ErrorOr<Entry> MsSharepointNode::getSiteEntry(const Text &siteId, const Text &siteName) noexcept {
     Text pathId;
     Entry entry;
 
@@ -1100,8 +969,7 @@ ErrorOr<Entry> MsSharepointNode::getSiteEntry(const Text &siteId,
     return entry;
 }
 
-ErrorOr<Entry> MsSharepointNode::getDriveInfo(const Text &siteId,
-                                              const DriveInfo &drive) noexcept {
+ErrorOr<Entry> MsSharepointNode::getDriveInfo(const Text &siteId, const DriveInfo &drive) noexcept {
     Text pathId;
     Entry entry;
 
@@ -1122,13 +990,10 @@ ErrorOr<Entry> MsSharepointNode::getDriveInfo(const Text &siteId,
 ///	@returns
 ///		items from the path
 //------------------------------------------------------------------
-ErrorOr<Entry> MsSharepointNode::getRootInfo(const Text &siteId,
-                                             const DriveInfo &drive,
-                                             const Path &path) noexcept {
+ErrorOr<Entry> MsSharepointNode::getRootInfo(const Text &siteId, const DriveInfo &drive, const Path &path) noexcept {
     Text pathId;
     Entry entry;
-    std::shared_ptr<http_request> req =
-        std::make_shared<http_request>(methods::GET);
+    std::shared_ptr<http_request> req = std::make_shared<http_request>(methods::GET);
 
     auto rootCcode = getDriveRoot(siteId, drive.driveId);
     if (rootCcode.hasCcode()) return rootCcode.ccode();
@@ -1151,30 +1016,22 @@ ErrorOr<Entry> MsSharepointNode::getRootInfo(const Text &siteId,
 ///	@returns
 ///		itemId of the path
 //------------------------------------------------------------------
-ErrorOr<Text> MsSharepointNode::getItemId(const Text &siteId,
-                                          const DriveInfo &drive,
-                                          const Path &path) noexcept {
+ErrorOr<Text> MsSharepointNode::getItemId(const Text &siteId, const DriveInfo &drive, const Path &path) noexcept {
     http_response response;
 
     // Get the file path, path format "/siteName/filepath"
     Text encodedPath = urlEncode(path.subpth(FILE_PATH_POS).str(), true);
-    const RequestCallBack requestCallBack =
-        [this, &siteId, &drive,
-         &encodedPath]() -> ErrorOr<const http_response> {
-        return request(methods::GET,
-                       Text("sites/" + siteId + "/drives/" + drive.driveId +
-                            "/root:/" + encodedPath));
+    const RequestCallBack requestCallBack = [this, &siteId, &drive, &encodedPath]() -> ErrorOr<const http_response> {
+        return request(methods::GET, Text("sites/" + siteId + "/drives/" + drive.driveId + "/root:/" + encodedPath));
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode() ||
-        ccode.value().status_code() != web::http::status_codes::OK)
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode() || ccode.value().status_code() != web::http::status_codes::OK)
         return MONERR(warning, Ec::Warning, "Item not found", siteId, path);
     response = ccode.value();
 
-    web::json::value jsonData = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value jsonData =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     if (hasField(jsonData, "id")) return getValue(jsonData, "id").as_string();
     return {};
@@ -1192,8 +1049,7 @@ ErrorOr<Text> MsSharepointNode::getItemId(const Text &siteId,
 ///	@returns
 ///		parents of the path
 //-----------------------------------------------------------------
-Error MsSharepointNode::getParents(const Text &siteId, const DriveInfo &drive,
-                                   const Text &itemPathId, const Path &path,
+Error MsSharepointNode::getParents(const Text &siteId, const DriveInfo &drive, const Text &itemPathId, const Path &path,
                                    MsContainer &parentsContainer) noexcept {
     // Get the siteName, path format "/siteName/driveName/filepath"
     Text folderName(path.at(SITENAME_POS));
@@ -1203,26 +1059,21 @@ Error MsSharepointNode::getParents(const Text &siteId, const DriveInfo &drive,
         // Get the file path, path format "/siteName/filepath"
         currentPath.append(path.at(i));
         Text encodedPath = urlEncode(currentPath, true);
-        const RequestCallBack requestCallBack =
-            [this, &siteId, &drive,
-             &encodedPath]() -> ErrorOr<const http_response> {
+        const RequestCallBack requestCallBack = [this, &siteId, &drive,
+                                                 &encodedPath]() -> ErrorOr<const http_response> {
             return request(methods::GET,
-                           Text("sites/" + siteId + "/drives/" + drive.driveId +
-                                "/root:/" + encodedPath));
+                           Text("sites/" + siteId + "/drives/" + drive.driveId + "/root:/" + encodedPath));
         };
 
-        auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK,
-                                         SHAREPOINT_MAX_RETRIES);
-        if (ccode.hasCcode())
-            return MONERR(warning, Ec::Warning, "Item not found");
+        auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK, SHAREPOINT_MAX_RETRIES);
+        if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Item not found");
         http_response response = ccode.value();
 
-        web::json::value values = extract_data<web::json::value>(
-            response, [](http_response &res) { return res.extract_json(); });
+        web::json::value values =
+            extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
         if (!hasField(values, "parentReference")) {
-            return MONERR(warning, Ec::Warning,
-                          "Path does not exists: ", path.str());
+            return MONERR(warning, Ec::Warning, "Path does not exists: ", path.str());
         }
         auto parentObject = getValue(values, "parentReference").as_object();
 
@@ -1230,8 +1081,7 @@ Error MsSharepointNode::getParents(const Text &siteId, const DriveInfo &drive,
         folderName.append("/");
         folderName.append(path.at(i));
         values[U_STRING_T("parentFolderId")] = parentObject[U_STRING_T("id")];
-        values[U_STRING_T("url")] =
-            web::json::value::string(U_STRING_T(folderName));
+        values[U_STRING_T("url")] = web::json::value::string(U_STRING_T(folderName));
 
         value[0] = values;
         parentsContainer.pushValues(value.as_array());
@@ -1250,23 +1100,18 @@ Error MsSharepointNode::deleteItem(const Entry &object) noexcept {
     const Path &path = object.uniquePath();
 
     // sitename is at 0, path format "/siteName/filepath"
-    Text url = Text("sites/" + path.at(SITENAME_POS) + "/drive/items/") +
-               object.uniqueName();
-    const RequestCallBack requestCallBack =
-        [this, &url]() -> ErrorOr<const http_response> {
+    Text url = Text("sites/" + path.at(SITENAME_POS) + "/drive/items/") + object.uniqueName();
+    const RequestCallBack requestCallBack = [this, &url]() -> ErrorOr<const http_response> {
         return request(methods::DEL, url);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_DELETED,
-                                     SHAREPOINT_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Item not deleted");
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_DELETED, SHAREPOINT_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Item not deleted");
 
     return {};
 }
 
-ErrorOr<Entry> MsSharepointNode::getMetaDataUsingPath(
-    const Text &siteId, const Text &itemPath) noexcept {
+ErrorOr<Entry> MsSharepointNode::getMetaDataUsingPath(const Text &siteId, const Text &itemPath) noexcept {
     // sitename is at 0, path format "/siteName/filepath"
     Text encodedPath = urlEncode(itemPath, true);
     Text url = Text("sites/" + siteId + "/drive/root/:/") + encodedPath +

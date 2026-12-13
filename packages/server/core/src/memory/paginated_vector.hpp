@@ -70,11 +70,9 @@ public:
     /**
      * Forward iterator
      */
-    class iterator
-        : public std::iterator<std::random_access_iterator_tag, Type, size_t> {
+    class iterator : public std::iterator<std::random_access_iterator_tag, Type, size_t> {
     public:
-        explicit iterator(const PaginatedVector<Type, Allocator> *owner,
-                          size_t offset)
+        explicit iterator(const PaginatedVector<Type, Allocator> *owner, size_t offset)
             : m_owner(owner), m_offset(offset) {}
         iterator(const iterator &rhs) = default;
         iterator(iterator &&rhs) = default;
@@ -113,30 +111,16 @@ public:
             return *this;
         }
         // arithmetic
-        iterator operator+(size_t delta) const {
-            return iterator(m_owner, m_offset + delta);
-        }
-        iterator operator-(size_t delta) const {
-            return iterator(m_owner, m_offset - delta);
-        }
-        ptrdiff_t operator-(const iterator &it2) const {
-            return this->m_offset - it2.m_offset;
-        }
+        iterator operator+(size_t delta) const { return iterator(m_owner, m_offset + delta); }
+        iterator operator-(size_t delta) const { return iterator(m_owner, m_offset - delta); }
+        ptrdiff_t operator-(const iterator &it2) const { return this->m_offset - it2.m_offset; }
 
         // logical operators
         // logical operators doesn't take into consideration owner
-        bool operator==(const iterator &r) const {
-            return m_offset == r.m_offset;
-        }
-        bool operator!=(const iterator &r) const {
-            return m_offset != r.m_offset;
-        }
-        bool operator<(const iterator &r) const {
-            return m_offset < r.m_offset;
-        }
-        bool operator<=(const iterator &r) const {
-            return m_offset <= r.m_offset;
-        }
+        bool operator==(const iterator &r) const { return m_offset == r.m_offset; }
+        bool operator!=(const iterator &r) const { return m_offset != r.m_offset; }
+        bool operator<(const iterator &r) const { return m_offset < r.m_offset; }
+        bool operator<=(const iterator &r) const { return m_offset <= r.m_offset; }
 
     private:
         const PaginatedVector<Type, Allocator> *m_owner;
@@ -145,11 +129,9 @@ public:
     /**
      * Reverse iterator
      */
-    class reverse_iterator
-        : public std::iterator<std::random_access_iterator_tag, Type, size_t> {
+    class reverse_iterator : public std::iterator<std::random_access_iterator_tag, Type, size_t> {
     public:
-        explicit reverse_iterator(const PaginatedVector<Type, Allocator> *owner,
-                                  size_t offset)
+        explicit reverse_iterator(const PaginatedVector<Type, Allocator> *owner, size_t offset)
             : m_owner(owner), m_offset(offset) {}
         reverse_iterator(const reverse_iterator &rhs) = default;
         reverse_iterator(reverse_iterator &&rhs) = default;
@@ -159,9 +141,7 @@ public:
         // link with forward iterator
         iterator base() const { return iterator(m_owner, m_offset); }
         // dereference
-        value_type operator*() const {
-            return m_owner->operator[](m_offset - 1);
-        }
+        value_type operator*() const { return m_owner->operator[](m_offset - 1); }
         // increment
         reverse_iterator &operator++() {
             --m_offset;
@@ -192,30 +172,16 @@ public:
             return *this;
         }
         // arithmetic
-        reverse_iterator operator-(size_t delta) const {
-            return reverse_iterator(m_owner, m_offset + delta);
-        }
-        reverse_iterator operator+(size_t delta) const {
-            return reverse_iterator(m_owner, m_offset - delta);
-        }
-        ptrdiff_t operator-(const reverse_iterator &it2) const {
-            return it2.m_offset - this->m_offset;
-        }
+        reverse_iterator operator-(size_t delta) const { return reverse_iterator(m_owner, m_offset + delta); }
+        reverse_iterator operator+(size_t delta) const { return reverse_iterator(m_owner, m_offset - delta); }
+        ptrdiff_t operator-(const reverse_iterator &it2) const { return it2.m_offset - this->m_offset; }
 
         // logical operators
         // logical operators doesn't take into consideration owner
-        bool operator==(const reverse_iterator &r) const {
-            return m_offset == r.m_offset;
-        }
-        bool operator!=(const reverse_iterator &r) const {
-            return m_offset != r.m_offset;
-        }
-        bool operator<(const reverse_iterator &r) const {
-            return m_offset > r.m_offset;
-        }
-        bool operator<=(const reverse_iterator &r) const {
-            return m_offset >= r.m_offset;
-        }
+        bool operator==(const reverse_iterator &r) const { return m_offset == r.m_offset; }
+        bool operator!=(const reverse_iterator &r) const { return m_offset != r.m_offset; }
+        bool operator<(const reverse_iterator &r) const { return m_offset > r.m_offset; }
+        bool operator<=(const reverse_iterator &r) const { return m_offset >= r.m_offset; }
 
     private:
         const PaginatedVector<Type, Allocator> *m_owner;
@@ -224,23 +190,12 @@ public:
 
 public:
     // rule of five
-    PaginatedVector()
-        : m_pageSize{0},
-          m_loadPageCount{0},
-          m_currentPage{0},
-          m_dataSupplier{0} {}
-    PaginatedVector(
-        size_t pageSize,
-        std::shared_ptr<IPaginatedVectorDataSupplier<Type>> dataSupplier)
-        : m_pageSize{pageSize},
-          m_loadPageCount{0},
-          m_currentPage{0},
-          m_dataSupplier{dataSupplier} {
+    PaginatedVector() : m_pageSize{0}, m_loadPageCount{0}, m_currentPage{0}, m_dataSupplier{0} {}
+    PaginatedVector(size_t pageSize, std::shared_ptr<IPaginatedVectorDataSupplier<Type>> dataSupplier)
+        : m_pageSize{pageSize}, m_loadPageCount{0}, m_currentPage{0}, m_dataSupplier{dataSupplier} {
         assert(m_pageSize > 0);
         m_vector.resize(m_pageSize);
-        if (m_dataSupplier->loadPage(m_pageSize, m_currentPage,
-                                     m_vector.data()))
-            ++m_loadPageCount;
+        if (m_dataSupplier->loadPage(m_pageSize, m_currentPage, m_vector.data())) ++m_loadPageCount;
     }
     PaginatedVector(const PaginatedVector<Type, Allocator> &) = default;
     PaginatedVector(PaginatedVector<Type, Allocator> &&) = default;
@@ -280,17 +235,13 @@ public:
      * @return forward iterator to the element following the last element in the
      * underlying data supplier.
      */
-    iterator end() const noexcept {
-        return iterator(this, m_dataSupplier->size());
-    }
+    iterator end() const noexcept { return iterator(this, m_dataSupplier->size()); }
     /**
      * @return reverse iterator to the first element to the underlying data
      * supplier. Returns reverse iterator to the first element to the underlying
      * data supplier.
      */
-    reverse_iterator rbegin() const noexcept {
-        return reverse_iterator{this, m_dataSupplier->size()};
-    }
+    reverse_iterator rbegin() const noexcept { return reverse_iterator{this, m_dataSupplier->size()}; }
     /**
      * Returns reverse iterator to the element following the last element in the
      * underlying data supplier.
@@ -323,8 +274,7 @@ public:
 private:
     bool ensureLoadPage(size_t index) const {
         size_t pageToLoad = index / m_pageSize;
-        if (pageToLoad != m_currentPage &&
-            m_dataSupplier->loadPage(m_pageSize, pageToLoad, m_vector.data())) {
+        if (pageToLoad != m_currentPage && m_dataSupplier->loadPage(m_pageSize, pageToLoad, m_vector.data())) {
             m_currentPage = pageToLoad;
             ++m_loadPageCount;
             return true;

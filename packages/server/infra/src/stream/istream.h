@@ -50,11 +50,9 @@ public:
     ///	@details
     ///		Define the factory
     //-----------------------------------------------------------------
-    static ErrorOr<Ptr<iStream>> __factory(Location location,
-                                           uint32_t requiredFlags,
+    static ErrorOr<Ptr<iStream>> __factory(Location location, uint32_t requiredFlags,
                                            const FactoryArgs &args) noexcept {
-        return Factory::find<iStream>(location, requiredFlags,
-                                      args.url.protocol(), args);
+        return Factory::find<iStream>(location, requiredFlags, args.url.protocol(), args);
     }
 
     //-----------------------------------------------------------------
@@ -120,17 +118,13 @@ public:
     ///	@details
     ///		Returns the size of the stream
     //-----------------------------------------------------------------
-    virtual size_t size() noexcept(false) {
-        throw APERR(Ec::InvalidCommand, "Stream size not supported");
-    }
+    virtual size_t size() noexcept(false) { throw APERR(Ec::InvalidCommand, "Stream size not supported"); }
 
     //-----------------------------------------------------------------
     ///	@details
     ///		Returns the curret offset of the stream
     //-----------------------------------------------------------------
-    virtual uint64_t offset() noexcept(false) {
-        throw APERR(Ec::InvalidCommand, "Stream offset not supported");
-    }
+    virtual uint64_t offset() noexcept(false) { throw APERR(Ec::InvalidCommand, "Stream offset not supported"); }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -143,8 +137,7 @@ public:
     ///	@param[out]	ppContext
     ///		Recieves a ptr to some kind of context
     //-----------------------------------------------------------------
-    virtual Error openSubStream(const Entry &entry, const Url &targetUrl,
-                                void *&pContext) noexcept {
+    virtual Error openSubStream(const Entry &entry, const Url &targetUrl, void *&pContext) noexcept {
         return APERR(Ec::InvalidCommand, "Substreams not supported");
     }
 
@@ -156,8 +149,7 @@ public:
     ///	@param[in]	data
     ///		The data to write
     //-----------------------------------------------------------------
-    virtual void writeSubStream(void *&pContext,
-                                InputData data) noexcept(false) {
+    virtual void writeSubStream(void *&pContext, InputData data) noexcept(false) {
         throw APERR(Ec::InvalidCommand, "Substreams not supported");
     }
 
@@ -167,8 +159,7 @@ public:
     ///	@param[in]	pContext
     ///		The stream handle returned from openSubStream
     //-----------------------------------------------------------------
-    virtual void closeSubStream(void *&pContext,
-                                bool graceful) noexcept(false) {
+    virtual void closeSubStream(void *&pContext, bool graceful) noexcept(false) {
         throw APERR(Ec::InvalidCommand, "Substreams not supported");
     }
 
@@ -178,9 +169,7 @@ public:
     ///	@param[in]	graceful
     ///		Close the stream gracefully or just terminate it
     //-----------------------------------------------------------------
-    virtual void close(bool graceful = true) noexcept(false) {
-        m_mode = stream::Mode::NONE;
-    }
+    virtual void close(bool graceful = true) noexcept(false) { m_mode = stream::Mode::NONE; }
 
     //-----------------------------------------------------------------
     ///	@details
@@ -208,8 +197,7 @@ public:
     ///	@param[in]	data
     ///		The data to write
     //-----------------------------------------------------------------
-    virtual void writeAtOffset(uint64_t offset,
-                               InputData data) noexcept(false) {
+    virtual void writeAtOffset(uint64_t offset, InputData data) noexcept(false) {
         setOffset(offset);
         write(data);
     }
@@ -234,8 +222,7 @@ public:
     ///	@param[in]	data
     ///		The data to read
     //-----------------------------------------------------------------
-    virtual size_t readAtOffset(uint64_t offset,
-                                OutputData data) noexcept(false) {
+    virtual size_t readAtOffset(uint64_t offset, OutputData data) noexcept(false) {
         setOffset(offset);
         return read(data);
     }

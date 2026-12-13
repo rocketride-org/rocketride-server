@@ -30,53 +30,45 @@ namespace rocketride::string {
 
 // Convert type to same type, stub method for generic coding
 template <typename ChrT, typename TraitsT, typename AllocatorT>
-inline void __transform(StrView<ChrT, TraitsT> source,
-                        Str<ChrT, TraitsT, AllocatorT> &result) noexcept {
+inline void __transform(StrView<ChrT, TraitsT> source, Str<ChrT, TraitsT, AllocatorT> &result) noexcept {
     result = source;
 }
 
 // Utf16 => Utf8
 template <typename TraitsT, typename AllocatorT>
-inline void __transform(Utf16View source,
-                        Str<Utf8Chr, TraitsT, AllocatorT> &result) noexcept {
+inline void __transform(Utf16View source, Str<Utf8Chr, TraitsT, AllocatorT> &result) noexcept {
     // Ensure we clear the destination, always
     result.resize(0);
 
     if (source.empty()) return;
 
     // And convert
-    utf8::unchecked::utf16to8(source.begin(), source.end(),
-                              std::back_inserter(result));
+    utf8::unchecked::utf16to8(source.begin(), source.end(), std::back_inserter(result));
 }
 
 template <typename TraitsT, typename AllocatorT>
-inline void __transform(Utf32View source,
-                        Str<Utf8Chr, TraitsT, AllocatorT> &result) noexcept {
+inline void __transform(Utf32View source, Str<Utf8Chr, TraitsT, AllocatorT> &result) noexcept {
     // Ensure we clear the destination, always
     result.resize(0);
 
     if (source.empty()) return;
 
     // And convert
-    utf8::unchecked::utf32to8(source.begin(), source.end(),
-                              std::back_inserter(result));
+    utf8::unchecked::utf32to8(source.begin(), source.end(), std::back_inserter(result));
 }
 
 // Utf8 => Utf16
 template <typename TraitsT, typename AllocatorT>
-inline void __transform(Utf8View source,
-                        Str<Utf16Chr, TraitsT, AllocatorT> &result) noexcept {
+inline void __transform(Utf8View source, Str<Utf16Chr, TraitsT, AllocatorT> &result) noexcept {
     // Ensure we clear the destination, always
     result.resize(0);
 
     // And convert
-    utf8::unchecked::utf8to16(source.begin(), source.end(),
-                              std::back_inserter(result));
+    utf8::unchecked::utf8to16(source.begin(), source.end(), std::back_inserter(result));
 }
 
 template <typename TraitsT, typename AllocatorT>
-inline void __transform(Utf32View source,
-                        Str<Utf16Chr, TraitsT, AllocatorT> &result) noexcept {
+inline void __transform(Utf32View source, Str<Utf16Chr, TraitsT, AllocatorT> &result) noexcept {
     const size_t max_len = 2 * source.length() + 1;
 
     // Ensure we clear the destination, always
@@ -91,10 +83,8 @@ inline void __transform(Utf32View source,
         } else if (chr < 0x10000UL) {  // In the BMP.
             result.push_back(static_cast<Utf16Chr>(chr));
         } else {
-            const Utf16Chr leading =
-                static_cast<Utf16Chr>(((chr - 0x10000UL) / 0x400U) + 0xD800U);
-            const Utf16Chr trailing =
-                static_cast<Utf16Chr>(((chr - 0x10000UL) % 0x400U) + 0xDC00U);
+            const Utf16Chr leading = static_cast<Utf16Chr>(((chr - 0x10000UL) / 0x400U) + 0xD800U);
+            const Utf16Chr trailing = static_cast<Utf16Chr>(((chr - 0x10000UL) % 0x400U) + 0xDC00U);
 
             result += leading;
             result += trailing;
@@ -105,8 +95,7 @@ inline void __transform(Utf32View source,
 }
 
 template <typename TraitsT, typename AllocatorT>
-inline void __transform(Utf16View source,
-                        Str<Utf32Chr, TraitsT, AllocatorT> &result) noexcept {
+inline void __transform(Utf16View source, Str<Utf32Chr, TraitsT, AllocatorT> &result) noexcept {
     const size_t max_len = source.length() + 1;
 
     // Ensure we clear the destination, always
@@ -148,8 +137,7 @@ inline void __transform(Utf16View source,
 }
 
 template <typename TraitsT, typename AllocatorT>
-inline void __transform(Utf8View source,
-                        Str<Utf32Chr, TraitsT, AllocatorT> &result) noexcept {
+inline void __transform(Utf8View source, Str<Utf32Chr, TraitsT, AllocatorT> &result) noexcept {
     Utf16 _result;
 
     // 8 -> 16
@@ -159,8 +147,7 @@ inline void __transform(Utf8View source,
     __transform(_result, result);
 }
 
-template <typename LTraitsT, typename LAllocatorT, typename RTraitsT,
-          typename RAllocatorT>
+template <typename LTraitsT, typename LAllocatorT, typename RTraitsT, typename RAllocatorT>
 inline void __transform(std::basic_string<char, LTraitsT, LAllocatorT> source,
                         Str<Utf8Chr, RTraitsT, RAllocatorT> &result) noexcept {
     result = {source.data(), source.size()};

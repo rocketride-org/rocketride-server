@@ -30,19 +30,11 @@ class DecoratedStream : public iStream {
 public:
     using Parent = iStream;
 
-    DecoratedStream(StreamPtr stream) noexcept : m_stream(std::move(stream)) {
-        ASSERT(m_stream);
-    }
+    DecoratedStream(StreamPtr stream) noexcept : m_stream(std::move(stream)) { ASSERT(m_stream); }
 
-    void close(bool graceful = true) noexcept(false) override {
-        m_stream->close(graceful);
-    }
-    void write(InputData data) noexcept(false) override {
-        return m_stream->write(data);
-    }
-    size_t read(OutputData data) noexcept(false) override {
-        return m_stream->read(data);
-    }
+    void close(bool graceful = true) noexcept(false) override { m_stream->close(graceful); }
+    void write(InputData data) noexcept(false) override { return m_stream->write(data); }
+    size_t read(OutputData data) noexcept(false) override { return m_stream->read(data); }
 
     void setOffset(uint64_t offset) noexcept(false) override {
         // If we're already at the requested offset, do nothing (avoids errors

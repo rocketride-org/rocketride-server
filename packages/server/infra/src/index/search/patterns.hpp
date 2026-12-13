@@ -27,40 +27,31 @@ namespace rocketride::index::search {
 
 inline ErrorOr<glob::Glob> compileGlob(const Text &pattern) noexcept {
     // Check for empty patterns (invalid)
-    if (pattern.empty())
-        return APERR(Ec::InvalidFormat,
-                     "Glob search contained empty glob pattern");
+    if (pattern.empty()) return APERR(Ec::InvalidFormat, "Glob search contained empty glob pattern");
 
     // Make the glob case-insensitive
     glob::Glob glob(pattern, false);
-    if (glob.failed() || !glob.valid())
-        return APERR(Ec::InvalidFormat, "Glob pattern is invalid", pattern);
+    if (glob.failed() || !glob.valid()) return APERR(Ec::InvalidFormat, "Glob pattern is invalid", pattern);
 
     return glob;
 }
 
-inline ErrorOr<std::regex> compileRegularExpression(
-    const Text &expression) noexcept {
+inline ErrorOr<std::regex> compileRegularExpression(const Text &expression) noexcept {
     // Check for empty expressions (invalid)
-    if (expression.empty())
-        return APERR(Ec::InvalidFormat,
-                     "Regular expression search contained empty expression");
+    if (expression.empty()) return APERR(Ec::InvalidFormat, "Regular expression search contained empty expression");
 
     try {
         // Use ECMAScript syntax and case-insensitive matching
-        return std::regex(expression, std::regex_constants::ECMAScript |
-                                          std::regex_constants::icase |
-                                          std::regex_constants::nosubs);
+        return std::regex(
+            expression, std::regex_constants::ECMAScript | std::regex_constants::icase | std::regex_constants::nosubs);
     } catch (std::regex_error &e) {
-        return APERR(Ec::InvalidFormat, "Regular expression is invalid",
-                     expression, e);
+        return APERR(Ec::InvalidFormat, "Regular expression is invalid", expression, e);
     }
 }
 
 inline ErrorOr<Text> likePatternToGlob(TextView pattern) noexcept {
     // Check for empty patterns (invalid)
-    if (pattern.empty())
-        return APERR(Ec::InvalidFormat, "LIKE search contained empty pattern");
+    if (pattern.empty()) return APERR(Ec::InvalidFormat, "LIKE search contained empty pattern");
 
     Text glob;
     glob.reserve(pattern.size());
@@ -110,9 +101,7 @@ inline ErrorOr<Text> likePatternToGlob(TextView pattern) noexcept {
                         glob += *it;
                     }
                 } else
-                    return APERR(Ec::InvalidFormat,
-                                 "LIKE pattern contained mismatched ']'",
-                                 pattern);
+                    return APERR(Ec::InvalidFormat, "LIKE pattern contained mismatched ']'", pattern);
                 break;
 
             case '^':

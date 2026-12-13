@@ -35,9 +35,7 @@ public:
     // unique lock on the db
     using LockTypeShared = async::SharedLock::SharedGuard;
     using LockTypeUnique = async::SharedLock::UniqueGuard;
-    using LockGuard =
-        std::variant<std::monostate, async::SharedLock::UniqueGuard,
-                     async::SharedLock::SharedGuard>;
+    using LockGuard = std::variant<std::monostate, async::SharedLock::UniqueGuard, async::SharedLock::SharedGuard>;
 
     // To avoid heap fragmentation, we use a slab allocator model, and this
     // defines the minimum allocation size shared across all the container types
@@ -47,9 +45,7 @@ public:
     WordDb() = default;
     ~WordDb() noexcept { deinit(false); }
 
-    void setWordAddCallback(WordAddCallback cb = {}) noexcept {
-        m_wordAddCallback = std::move(cb);
-    }
+    void setWordAddCallback(WordAddCallback cb = {}) noexcept { m_wordAddCallback = std::move(cb); }
 
     explicit operator bool() const noexcept { return static_cast<bool>(m_stream); }
 
@@ -60,8 +56,7 @@ public:
     bool getKeepDocWordIds() const noexcept { return m_keepDocWordIds; }
 
     void setKeepDocWordIds(bool value) noexcept {
-        ASSERTD_MSG(!value || !docCount(),
-                    "Must be set prior to adding any documents");
+        ASSERTD_MSG(!value || !docCount(), "Must be set prior to adding any documents");
         m_keepDocWordIds = value;
     }
 
@@ -71,48 +66,38 @@ public:
         // If it's a reserved word, render it
         if (auto word = renderReservedWordId(id)) return word;
 
-        if (auto iter = m_wordIdIndex->find(id); iter != m_wordIdIndex->end())
-            return lookupWord(iter->second);
+        if (auto iter = m_wordIdIndex->find(id); iter != m_wordIdIndex->end()) return lookupWord(iter->second);
         return {};
     }
 
     WordId lookupWordId(TextView word) const noexcept {
-        if (auto iter = m_wordCaseIndex->find(word);
-            iter != m_wordCaseIndex->end())
-            return iter->second;
+        if (auto iter = m_wordCaseIndex->find(word); iter != m_wordCaseIndex->end()) return iter->second;
         return {};
     }
 
     DocId lookupDocId(const DocHash &hash) const noexcept {
-        if (auto iter = m_docHashIndex->find(hash);
-            iter != m_docHashIndex->end())
-            return iter->second;
+        if (auto iter = m_docHashIndex->find(hash); iter != m_docHashIndex->end()) return iter->second;
         return {};
     }
 
     std::optional<DocHash> lookupDocHash(DocId docId) const noexcept {
-        if (auto iter = m_docIdIndex->find(docId); iter != m_docIdIndex->end())
-            return iter->second.get();
+        if (auto iter = m_docIdIndex->find(docId); iter != m_docIdIndex->end()) return iter->second.get();
         return std::nullopt;
     }
 
     TextView lookupWord(const ProxyWord &addr) const noexcept {
-        ASSERT_MSG(m_wordStrings->size() >= addr.offset + addr.size,
-                   "Invalid proxy word address", addr);
+        ASSERT_MSG(m_wordStrings->size() >= addr.offset + addr.size, "Invalid proxy word address", addr);
         ASSERT_MSG(addr.size != 0, "Invalid proxy word address length", addr);
         return {&m_wordStrings->at(addr.offset), addr.size};
     }
 
     WordId addWord(TextView word, std::optional<std::reference_wrapper<LockGuard>> guard = {}) noexcept {
         ASSERT(!word.empty());
-        ASSERT_MSG(string::unicode::isValidUtf8(word),
-                   "Invalid utf8 string added to word store",
+        ASSERT_MSG(string::unicode::isValidUtf8(word), "Invalid utf8 string added to word store",
                    memory::DataView{word});
 
         // See if its already known by its exact case
-        if (auto iter = m_wordCaseIndex->find(word);
-            iter != m_wordCaseIndex->end())
-            return iter->second;
+        if (auto iter = m_wordCaseIndex->find(word); iter != m_wordCaseIndex->end()) return iter->second;
         const auto originalSize = m_wordCaseIndex->size();
 
         // Special check, if the word is 1 in length, and its value <
@@ -139,9 +124,7 @@ public:
 
             // May have been added since the upgrade is not atomic, check again
             if (originalSize != m_wordCaseIndex->size()) {
-                if (auto iter = m_wordCaseIndex->find(word);
-                    iter != m_wordCaseIndex->end())
-                    return iter->second;
+                if (auto iter = m_wordCaseIndex->find(word); iter != m_wordCaseIndex->end()) return iter->second;
             }
         }
 
@@ -151,8 +134,7 @@ public:
         m_docWordCount++;
 
         // Can do these all at once
-        [[maybe_unused]] auto inserted =
-            m_wordCaseIndex->try_emplace(addr, wordId).second;
+        [[maybe_unused]] auto inserted = m_wordCaseIndex->try_emplace(addr, wordId).second;
         ASSERTD_MSG(inserted, "Unexpected failure inserting word", word);
 
         // keep track of unique words
@@ -189,14 +171,11 @@ public:
 
     void setDocHash(DocId id, const DocHash &hash) noexcept {
         // Associate the doc ID with the doc hash
-        auto [docHashIter, docHashInserted] =
-            m_docHashIndex->try_emplace(hash, id);
-        ASSERT_MSG(docHashInserted, "Unexpected failure inserting doc hash",
-                   hash);
+        auto [docHashIter, docHashInserted] = m_docHashIndex->try_emplace(hash, id);
+        ASSERT_MSG(docHashInserted, "Unexpected failure inserting doc hash", hash);
 
         // Associate the doc hash with the doc ID
-        auto [docIdIter, docIdInserted] =
-            m_docIdIndex->try_emplace(id, std::ref(docHashIter->first));
+        auto [docIdIter, docIdInserted] = m_docIdIndex->try_emplace(id, std::ref(docHashIter->first));
         ASSERT_MSG(docIdInserted, "Unexpected failure inserting doc ID", id);
     }
 
@@ -241,9 +220,7 @@ public:
 
     auto wordStringsSize() const noexcept { return m_wordStrings->size(); }
 
-    bool operator==(const WordDb &db) const noexcept {
-        return *m_wordStrings == *db.m_wordStrings;
-    }
+    bool operator==(const WordDb &db) const noexcept { return *m_wordStrings == *db.m_wordStrings; }
 
     auto &wordIdIndex() const noexcept { return *m_wordIdIndex; }
 
@@ -303,25 +280,20 @@ public:
         if (m_invertedIndexSegment.empty()) return {};
 
         // sort m_invertedIndexSegment
-        std::sort(m_invertedIndexSegment.begin(), m_invertedIndexSegment.end(),
-                  IIEntryComparator);
+        std::sort(m_invertedIndexSegment.begin(), m_invertedIndexSegment.end(), IIEntryComparator);
 
         // remove adjacent repeating elements and shrink vector
-        auto last = std::unique(m_invertedIndexSegment.begin(),
-                                m_invertedIndexSegment.end());
+        auto last = std::unique(m_invertedIndexSegment.begin(), m_invertedIndexSegment.end());
         m_invertedIndexSegment.erase(last, m_invertedIndexSegment.end());
 
         // create new entry for control table
         ControlTableEntry entry;
         entry.entriesCount = m_invertedIndexSegment.size();
-        entry.segmentSizeBytes =
-            m_invertedIndexSegment.size() * sizeof(IIEntry);
+        entry.segmentSizeBytes = m_invertedIndexSegment.size() * sizeof(IIEntry);
         entry.segmentOffset = m_segmentsFile.size();
 
         // Create data view into current segment
-        auto data =
-            InputData{reinterpret_cast<const uint8_t *>(m_invertedIndexSegment.data()),
-                      entry.segmentSizeBytes};
+        auto data = InputData{reinterpret_cast<const uint8_t *>(m_invertedIndexSegment.data()), entry.segmentSizeBytes};
 
         // Write it to the overflow buffer
         if (auto ccode = m_segmentsFile.writeData(data)) return ccode;
@@ -356,42 +328,33 @@ public:
     ///	@returns
     ///		Error
     //-----------------------------------------------------------------
-    inline ErrorOr<IIEntry *> getEntry(size_t segmentId,
-                                       size_t virtualEntry) noexcept {
+    inline ErrorOr<IIEntry *> getEntry(size_t segmentId, size_t virtualEntry) noexcept {
         // sanity checks
         if (segmentId >= m_segmentsControlTable.size()) return nullptr;
 
         // If we have hit the end, then return null
-        if (virtualEntry >= m_segmentsControlTable[segmentId].entriesCount)
-            return nullptr;
+        if (virtualEntry >= m_segmentsControlTable[segmentId].entriesCount) return nullptr;
 
         // If it is within what we have buffered, return its buffer location
         if (virtualEntry >= m_segmentsControlTable[segmentId].chunkOffset &&
-            virtualEntry < m_segmentsControlTable[segmentId].chunkOffset +
-                               m_chunkEntries) {
-            return (m_invertedIndexSegment.data() + segmentId * m_chunkEntries +
-                    virtualEntry -
+            virtualEntry < m_segmentsControlTable[segmentId].chunkOffset + m_chunkEntries) {
+            return (m_invertedIndexSegment.data() + segmentId * m_chunkEntries + virtualEntry -
                     m_segmentsControlTable[segmentId].chunkOffset);
         }
 
         // We have to read it from disk - determine how much we can read
         size_t readEntries = m_chunkEntries;
-        if (virtualEntry + readEntries >
-            m_segmentsControlTable[segmentId].entriesCount)
-            readEntries =
-                m_segmentsControlTable[segmentId].entriesCount - virtualEntry;
+        if (virtualEntry + readEntries > m_segmentsControlTable[segmentId].entriesCount)
+            readEntries = m_segmentsControlTable[segmentId].entriesCount - virtualEntry;
 
         // Now read it into segments element[0], at the offset of the vitual
         // entry specified
         size_t readEntriesByteSize = readEntries * sizeof(IIEntry);
-        OutputData outData{reinterpret_cast<uint8_t *>(m_invertedIndexSegment.data() +
-                                              segmentId * m_chunkEntries),
+        OutputData outData{reinterpret_cast<uint8_t *>(m_invertedIndexSegment.data() + segmentId * m_chunkEntries),
                            readEntriesByteSize};
 
         auto res = m_segmentsFile.readData(
-            m_segmentsControlTable[segmentId].segmentOffset +
-                virtualEntry * sizeof(IIEntry),
-            outData);
+            m_segmentsControlTable[segmentId].segmentOffset + virtualEntry * sizeof(IIEntry), outData);
 
         // check if read was successfull
         if (res.hasCcode()) return res.ccode();
@@ -437,20 +400,16 @@ public:
         for (size_t segmentId = 0; segmentId < m_segmentsCount; ++segmentId) {
             // Determine how much we can read in each segment
             // the last segment may not contain m_iiEntriesCount elements
-            size_t readEntries = std::min(
-                m_chunkEntries, m_segmentsControlTable[segmentId].entriesCount);
+            size_t readEntries = std::min(m_chunkEntries, m_segmentsControlTable[segmentId].entriesCount);
 
             // create data view into m_invertedIndexSegment at the exact place
             // to read into it readEntries
             size_t readEntriesByteSize = readEntries * sizeof(IIEntry);
-            OutputData outData{
-                reinterpret_cast<uint8_t *>(m_invertedIndexSegment.data() +
-                                   segmentId * m_chunkEntries),
-                readEntriesByteSize};
+            OutputData outData{reinterpret_cast<uint8_t *>(m_invertedIndexSegment.data() + segmentId * m_chunkEntries),
+                               readEntriesByteSize};
 
             // read first chunk of every segment
-            auto res = m_segmentsFile.readData(
-                m_segmentsControlTable[segmentId].segmentOffset, outData);
+            auto res = m_segmentsFile.readData(m_segmentsControlTable[segmentId].segmentOffset, outData);
 
             // check if read was successfull
             if (res.hasCcode()) return res.ccode();
@@ -474,8 +433,7 @@ public:
     ///	@returns
     ///		Error
     //-----------------------------------------------------------------
-    inline Error mergeSegments(WordId wordId,
-                               std::vector<DocId> &docIdList) noexcept {
+    inline Error mergeSegments(WordId wordId, std::vector<DocId> &docIdList) noexcept {
         // reset list and tracking variable
         IIEntry *pEntry = nullptr;
         docIdList.clear();
@@ -487,8 +445,7 @@ public:
         // Examine each segment to see if we have the next document contains the
         // word we are outputting
         for (size_t segmentId = 0; segmentId < m_segmentsCount; ++segmentId) {
-            auto res = getEntry(segmentId,
-                                m_segmentsControlTable[segmentId].entryOffset);
+            auto res = getEntry(segmentId, m_segmentsControlTable[segmentId].entryOffset);
 
             if (res.hasCcode()) return res.ccode();
 
@@ -510,8 +467,7 @@ public:
 
                 // Get the next entry. If it is not the word we are outputting
                 // then we can move on. This handles duplicates
-                auto res = getEntry(
-                    segmentId, m_segmentsControlTable[segmentId].entryOffset);
+                auto res = getEntry(segmentId, m_segmentsControlTable[segmentId].entryOffset);
 
                 if (res.hasCcode()) return res.ccode();
 
@@ -550,10 +506,9 @@ public:
     ///	@returns
     ///		Error
     //-----------------------------------------------------------------
-    Error compressAndWriteDocIds(
-        WordId wordId, std::vector<DocId> &docIds, size_t &baseOffset,
-        tag::WordIndex::OffsetTable &offsets,
-        FlatWordDocIdSetIndex<std::allocator> &wordDocIdSetIndex) noexcept {
+    Error compressAndWriteDocIds(WordId wordId, std::vector<DocId> &docIds, size_t &baseOffset,
+                                 tag::WordIndex::OffsetTable &offsets,
+                                 FlatWordDocIdSetIndex<std::allocator> &wordDocIdSetIndex) noexcept {
         // do not process empty doc id list
         if (docIds.empty()) return {};
 
@@ -561,12 +516,10 @@ public:
 
         // Compress these guys too
         memory::SmallArena<WordId> arena;
-        std::vector<WordId, memory::SmallAllocator<WordId>> compressedDocIds{
-            arena};
+        std::vector<WordId, memory::SmallAllocator<WordId>> compressedDocIds{arena};
 
         // Compress the doc ID's
-        ErrorOr<std::optional<size_t>> originalSizeOr =
-            compressIds(docIds, compressedDocIds);
+        ErrorOr<std::optional<size_t>> originalSizeOr = compressIds(docIds, compressedDocIds);
 
         if (!originalSizeOr) return originalSizeOr.ccode();
 
@@ -580,14 +533,11 @@ public:
                                .size = _nc<uint32_t>(compressedDocIds.size()),
                                .count = _nc<uint32_t>(*originalSize)};
 
-            if (auto ccode =
-                    m_stream->tryWrite(memory::viewCast(compressedDocIds)))
-                return ccode;
+            if (auto ccode = m_stream->tryWrite(memory::viewCast(compressedDocIds))) return ccode;
 
             // Update the entry info for the sets as we go along
             offsets.wordDocIdSets.count += compressedDocIds.size();
-            offsets.wordDocIdSets.size +=
-                compressedDocIds.size() * sizeof(DocId);
+            offsets.wordDocIdSets.size += compressedDocIds.size() * sizeof(DocId);
             baseOffset += compressedDocIds.size();
 
             // Point to the position of the sorted set we just wrote on the
@@ -596,12 +546,10 @@ public:
         } else {
             // Proceed without compression (same size and count will signal that
             // the word ID's are not compressed)
-            ProxyDocIdSet addr{.offset = baseOffset,
-                               .size = _nc<uint32_t>(docIdsSize),
-                               .count = _nc<uint32_t>(docIdsSize)};
+            ProxyDocIdSet addr{
+                .offset = baseOffset, .size = _nc<uint32_t>(docIdsSize), .count = _nc<uint32_t>(docIdsSize)};
 
-            if (auto ccode = m_stream->tryWrite(memory::viewCast(docIds)))
-                return ccode;
+            if (auto ccode = m_stream->tryWrite(memory::viewCast(docIds))) return ccode;
 
             // Update the entry info for the sets as we go along
             offsets.wordDocIdSets.count += docIdsSize;
@@ -632,9 +580,8 @@ public:
 
         const auto start = time::now();
 
-        auto writeEntry =
-            [&](auto &info, auto &cnt, std::optional<std::function<Error()>> write = {},
-                std::optional<std::function<size_t()>> size = {}) noexcept -> Error {
+        auto writeEntry = [&](auto &info, auto &cnt, std::optional<std::function<Error()>> write = {},
+                              std::optional<std::function<size_t()>> size = {}) noexcept -> Error {
             // Begin by aligning up to a page boundary
             if (auto ccode = m_stream->tryWriteAlign()) return ccode;
 
@@ -647,8 +594,7 @@ public:
             if (size)
                 valueTypeSize = (*size)();
             else
-                valueTypeSize =
-                    sizeof(typename decltype(allocator)::value_type);
+                valueTypeSize = sizeof(typename decltype(allocator)::value_type);
             info.size = memory::alignUp(info.count * valueTypeSize, plat::pageSize());
 
             if (write) {
@@ -656,13 +602,11 @@ public:
             } else {
                 if constexpr (traits::IsVectorV<decltype(cnt)>) {
                     if (auto ccode = m_stream->tryWrite(
-                            {reinterpret_cast<const uint8_t *>(cnt.data()),
-                             cnt.size() * valueTypeSize}))
+                            {reinterpret_cast<const uint8_t *>(cnt.data()), cnt.size() * valueTypeSize}))
                         return ccode;
                 } else {
                     for (auto &e : cnt) {
-                        if (auto ccode = m_stream->tryWrite(
-                                {reinterpret_cast<const uint8_t *>(&e), valueTypeSize}))
+                        if (auto ccode = m_stream->tryWrite({reinterpret_cast<const uint8_t *>(&e), valueTypeSize}))
                             return ccode;
                     }
                 }
@@ -689,9 +633,7 @@ public:
         //
         // DocWordIdListIndex
         //
-        if (auto ccode =
-                writeEntry(offsets.docWordIdListIndex, *m_docWordIdListIndex))
-            return ccode;
+        if (auto ccode = writeEntry(offsets.docWordIdListIndex, *m_docWordIdListIndex)) return ccode;
 
         //
         // WordDocIdSets
@@ -705,7 +647,7 @@ public:
         size_t baseOffset = 0;
 
         {  // create internal scope to clear temp objects when they`re out of
-           // scope
+            // scope
 
             // Prepare a flat data structure on the heap which is our
             // wordDocIdSetIndex next we will prepare this from the wordDocIdSet
@@ -725,24 +667,19 @@ public:
 
                 if (docIdList.empty()) continue;
 
-                if (auto ccode =
-                        compressAndWriteDocIds(wordId, docIdList, baseOffset,
-                                               offsets, wordDocIdSetIndex))
+                if (auto ccode = compressAndWriteDocIds(wordId, docIdList, baseOffset, offsets, wordDocIdSetIndex))
                     return ccode;
             }
 
             LOGT("Go to reserved word ids...");
 
             // One more cycle for reserved word ids
-            for (WordId wordId = FirstReservedWordId; wordId < std::numeric_limits<WordId>::max();
-                 wordId++) {
+            for (WordId wordId = FirstReservedWordId; wordId < std::numeric_limits<WordId>::max(); wordId++) {
                 if (auto ccode = mergeSegments(wordId, docIdList)) return ccode;
 
                 if (docIdList.empty()) continue;
 
-                if (auto ccode =
-                        compressAndWriteDocIds(wordId, docIdList, baseOffset,
-                                               offsets, wordDocIdSetIndex))
+                if (auto ccode = compressAndWriteDocIds(wordId, docIdList, baseOffset, offsets, wordDocIdSetIndex))
                     return ccode;
             }
 
@@ -751,29 +688,25 @@ public:
             //
             // WordDocIdSetIndex, WordStrings, DocHashIndex, DocIdIndex
             //
-            if (auto ccode =
-                    (writeEntry(offsets.wordDocIdSetIndex,
-                                wordDocIdSetIndex.container) ||
-                     writeEntry(offsets.wordStrings, *m_wordStrings) ||
-                     writeEntry(offsets.docHashIndex, *m_docHashIndex) ||
+            if (auto ccode = (writeEntry(offsets.wordDocIdSetIndex, wordDocIdSetIndex.container) ||
+                              writeEntry(offsets.wordStrings, *m_wordStrings) ||
+                              writeEntry(offsets.docHashIndex, *m_docHashIndex) ||
 
-                     // DocIdIndex has a ref so handle it special
-                     writeEntry(
-                         offsets.docIdIndex, *m_docIdIndex,
-                         [this]() noexcept -> Error {
-                             for (auto &[docId, hashRef] : *m_docIdIndex) {
-                                 auto entry = std::make_pair(docId, hashRef.get());
-                                 if (auto ccode = m_stream->tryWrite(
-                                         memory::viewCast(entry)))
-                                     return ccode;
-                             }
-                             return {};
-                         },
-                         [] { return sizeof(std::pair<DocId, DocHash>); })))
+                              // DocIdIndex has a ref so handle it special
+                              writeEntry(
+                                  offsets.docIdIndex, *m_docIdIndex,
+                                  [this]() noexcept -> Error {
+                                      for (auto &[docId, hashRef] : *m_docIdIndex) {
+                                          auto entry = std::make_pair(docId, hashRef.get());
+                                          if (auto ccode = m_stream->tryWrite(memory::viewCast(entry))) return ccode;
+                                      }
+                                      return {};
+                                  },
+                                  [] { return sizeof(std::pair<DocId, DocHash>); })))
                 return ccode;
 
         }  // close internal scope to clear temp objects when they`re out of
-           // scope
+        // scope
 
         LOGT("Releasing unneeded containers");
 
@@ -813,8 +746,7 @@ public:
         //
         // WordIdIndex
         //
-        if (auto ccode = writeEntry(offsets.wordIdIndex, *m_wordIdIndex))
-            return ccode;
+        if (auto ccode = writeEntry(offsets.wordIdIndex, *m_wordIdIndex)) return ccode;
 
         //
         // Proxy collator types WordCaseIndex, WordNoCaseIndex
@@ -827,13 +759,10 @@ public:
         // merge() method has been called to create m_wordNoCaseIndex
         // using same memory (see comments few lines above)
 #ifndef INDEX_LAZY_INIT
-        if (auto ccode = (writeEntry(offsets.wordCaseIndex, *m_wordCaseIndex)))
-            return ccode;
+        if (auto ccode = (writeEntry(offsets.wordCaseIndex, *m_wordCaseIndex))) return ccode;
 #endif
 #endif
-        if (auto ccode =
-                writeEntry(offsets.wordNoCaseIndex, *m_wordNoCaseIndex))
-            return ccode;
+        if (auto ccode = writeEntry(offsets.wordNoCaseIndex, *m_wordNoCaseIndex)) return ccode;
 
         LOGT("Final header offsets", offsets);
 
@@ -845,8 +774,7 @@ public:
         // Close the stream and get final stats
         if (auto ccode = finalize()) return ccode;
 
-        LOGT("Successfully closed word DB in", time::now() - start, "of size",
-             m_stats->physicalSize);
+        LOGT("Successfully closed word DB in", time::now() - start, "of size", m_stats->physicalSize);
 
         deinit(true);
 
@@ -860,9 +788,8 @@ public:
 
         const auto start = time::now();
 
-        auto writeEntry =
-            [&](auto &info, auto &cnt, std::optional<std::function<Error()>> write = {},
-                std::optional<std::function<size_t()>> size = {}) noexcept -> Error {
+        auto writeEntry = [&](auto &info, auto &cnt, std::optional<std::function<Error()>> write = {},
+                              std::optional<std::function<size_t()>> size = {}) noexcept -> Error {
             // Begin by aligning up to a page boundary
             if (auto ccode = m_stream->tryWriteAlign()) return ccode;
 
@@ -875,8 +802,7 @@ public:
             if (size)
                 valueTypeSize = (*size)();
             else
-                valueTypeSize =
-                    sizeof(typename decltype(allocator)::value_type);
+                valueTypeSize = sizeof(typename decltype(allocator)::value_type);
             info.size = memory::alignUp(info.count * valueTypeSize, plat::pageSize());
 
             if (write) {
@@ -884,13 +810,11 @@ public:
             } else {
                 if constexpr (traits::IsVectorV<decltype(cnt)>) {
                     if (auto ccode = m_stream->tryWrite(
-                            {reinterpret_cast<const uint8_t *>(cnt.data()),
-                             cnt.size() * valueTypeSize}))
+                            {reinterpret_cast<const uint8_t *>(cnt.data()), cnt.size() * valueTypeSize}))
                         return ccode;
                 } else {
                     for (auto &e : cnt) {
-                        if (auto ccode = m_stream->tryWrite(
-                                {reinterpret_cast<const uint8_t *>(&e), valueTypeSize}))
+                        if (auto ccode = m_stream->tryWrite({reinterpret_cast<const uint8_t *>(&e), valueTypeSize}))
                             return ccode;
                     }
                 }
@@ -917,9 +841,7 @@ public:
         //
         // DocWordIdListIndex
         //
-        if (auto ccode =
-                writeEntry(offsets.docWordIdListIndex, *m_docWordIdListIndex))
-            return ccode;
+        if (auto ccode = writeEntry(offsets.docWordIdListIndex, *m_docWordIdListIndex)) return ccode;
 
         //
         // WordDocIdSets
@@ -932,8 +854,8 @@ public:
         // a vector, with a position based off a size, start at zero
         size_t baseOffset = 0;
 
-        {  // create internal scope to clear temp objects when they`re out of
-           // scope
+        {   // create internal scope to clear temp objects when they`re out of
+            // scope
 
 #ifdef USE_BUCKET_ARRAY create buffer long enough to hold contents of any docIds
             auto longestDocIds = (*m_wordDocIdSetIndex).getLongestSize();
@@ -970,39 +892,31 @@ public:
 
                 // Compress these guys too
                 memory::SmallArena<WordId> arena;
-                std::vector<WordId, memory::SmallAllocator<WordId>>
-                    compressedDocIds{arena};
+                std::vector<WordId, memory::SmallAllocator<WordId>> compressedDocIds{arena};
 
                 // Compress the doc ID's
 #ifdef USE_BUCKET_ARRAY
-                ErrorOr<std::optional<size_t>> originalSizeOr =
-                    compressIds(copyBuffer, compressedDocIds);
+                ErrorOr<std::optional<size_t>> originalSizeOr = compressIds(copyBuffer, compressedDocIds);
 #else
-                ErrorOr<std::optional<size_t>> originalSizeOr =
-                    compressIds(docIds.container, compressedDocIds);
+                ErrorOr<std::optional<size_t>> originalSizeOr = compressIds(docIds.container, compressedDocIds);
 #endif
                 if (!originalSizeOr) return originalSizeOr.ccode();
 
                 std::optional<size_t> originalSize = *originalSizeOr;
 
-                ASSERT_MSG(
-                    !originalSize || compressedDocIds.size() != docIdsSize,
-                    "Compressed doc ID's are the same size as the original "
-                    "(ambiguous)");
+                ASSERT_MSG(!originalSize || compressedDocIds.size() != docIdsSize,
+                           "Compressed doc ID's are the same size as the original "
+                           "(ambiguous)");
                 if (originalSize) {
-                    ProxyDocIdSet addr{
-                        .offset = baseOffset,
-                        .size = _nc<uint32_t>(compressedDocIds.size()),
-                        .count = _nc<uint32_t>(*originalSize)};
+                    ProxyDocIdSet addr{.offset = baseOffset,
+                                       .size = _nc<uint32_t>(compressedDocIds.size()),
+                                       .count = _nc<uint32_t>(*originalSize)};
 
-                    if (auto ccode = m_stream->tryWrite(
-                            memory::viewCast(compressedDocIds)))
-                        return ccode;
+                    if (auto ccode = m_stream->tryWrite(memory::viewCast(compressedDocIds))) return ccode;
 
                     // Update the entry info for the sets as we go along
                     offsets.wordDocIdSets.count += compressedDocIds.size();
-                    offsets.wordDocIdSets.size +=
-                        compressedDocIds.size() * sizeof(DocId);
+                    offsets.wordDocIdSets.size += compressedDocIds.size() * sizeof(DocId);
                     baseOffset += compressedDocIds.size();
 
                     // Point to the position of the sorted set we just wrote on
@@ -1011,18 +925,13 @@ public:
                 } else {
                     // Proceed without compression (same size and count will
                     // signal that the word ID's are not compressed)
-                    ProxyDocIdSet addr{.offset = baseOffset,
-                                       .size = _nc<uint32_t>(docIdsSize),
-                                       .count = _nc<uint32_t>(docIdsSize)};
+                    ProxyDocIdSet addr{
+                        .offset = baseOffset, .size = _nc<uint32_t>(docIdsSize), .count = _nc<uint32_t>(docIdsSize)};
 
 #ifdef USE_BUCKET_ARRAY
-                    if (auto ccode =
-                            m_stream->tryWrite(memory::viewCast(copyBuffer)))
-                        return ccode;
+                    if (auto ccode = m_stream->tryWrite(memory::viewCast(copyBuffer))) return ccode;
 #else
-                    if (auto ccode = m_stream->tryWrite(
-                            memory::viewCast(docIds.container)))
-                        return ccode;
+                    if (auto ccode = m_stream->tryWrite(memory::viewCast(docIds.container))) return ccode;
 #endif
 
                     // Update the entry info for the sets as we go along
@@ -1049,29 +958,25 @@ public:
             //
             // WordDocIdSetIndex, WordStrings, DocHashIndex, DocIdIndex
             //
-            if (auto ccode =
-                    (writeEntry(offsets.wordDocIdSetIndex,
-                                wordDocIdSetIndex.container) ||
-                     writeEntry(offsets.wordStrings, *m_wordStrings) ||
-                     writeEntry(offsets.docHashIndex, *m_docHashIndex) ||
+            if (auto ccode = (writeEntry(offsets.wordDocIdSetIndex, wordDocIdSetIndex.container) ||
+                              writeEntry(offsets.wordStrings, *m_wordStrings) ||
+                              writeEntry(offsets.docHashIndex, *m_docHashIndex) ||
 
-                     // DocIdIndex has a ref so handle it special
-                     writeEntry(
-                         offsets.docIdIndex, *m_docIdIndex,
-                         [this]() noexcept -> Error {
-                             for (auto &[docId, hashRef] : *m_docIdIndex) {
-                                 auto entry = std::make_pair(docId, hashRef.get());
-                                 if (auto ccode = m_stream->tryWrite(
-                                         memory::viewCast(entry)))
-                                     return ccode;
-                             }
-                             return {};
-                         },
-                         [] { return sizeof(std::pair<DocId, DocHash>); })))
+                              // DocIdIndex has a ref so handle it special
+                              writeEntry(
+                                  offsets.docIdIndex, *m_docIdIndex,
+                                  [this]() noexcept -> Error {
+                                      for (auto &[docId, hashRef] : *m_docIdIndex) {
+                                          auto entry = std::make_pair(docId, hashRef.get());
+                                          if (auto ccode = m_stream->tryWrite(memory::viewCast(entry))) return ccode;
+                                      }
+                                      return {};
+                                  },
+                                  [] { return sizeof(std::pair<DocId, DocHash>); })))
                 return ccode;
 
         }  // close internal scope to clear temp objects when they`re out of
-           // scope
+        // scope
 
         LOGT("Releasing unneeded containers");
 
@@ -1111,8 +1016,7 @@ public:
         //
         // WordIdIndex
         //
-        if (auto ccode = writeEntry(offsets.wordIdIndex, *m_wordIdIndex))
-            return ccode;
+        if (auto ccode = writeEntry(offsets.wordIdIndex, *m_wordIdIndex)) return ccode;
 
         //
         // Proxy collator types WordCaseIndex, WordNoCaseIndex
@@ -1125,13 +1029,10 @@ public:
         // merge() method has been called to create m_wordNoCaseIndex
         // using same memory (see comments few lines above)
 #ifndef INDEX_LAZY_INIT
-        if (auto ccode = (writeEntry(offsets.wordCaseIndex, *m_wordCaseIndex)))
-            return ccode;
+        if (auto ccode = (writeEntry(offsets.wordCaseIndex, *m_wordCaseIndex))) return ccode;
 #endif
 #endif
-        if (auto ccode =
-                writeEntry(offsets.wordNoCaseIndex, *m_wordNoCaseIndex))
-            return ccode;
+        if (auto ccode = writeEntry(offsets.wordNoCaseIndex, *m_wordNoCaseIndex)) return ccode;
 
         LOGT("Final header offsets", offsets);
 
@@ -1143,8 +1044,7 @@ public:
         // Close the stream and get final stats
         if (auto ccode = finalize()) return ccode;
 
-        LOGT("Successfully closed word DB in", time::now() - start, "of size",
-             m_stats->physicalSize);
+        LOGT("Successfully closed word DB in", time::now() - start, "of size", m_stats->physicalSize);
 
         deinit(true);
 
@@ -1169,18 +1069,14 @@ public:
     //	@param[in]
     //		isLastChunk - true means saving last chunk of chunked doc structure
     //---------------------------------------------------------------------
-    Error compressAndWriteChunk(DocId docId, const WordIdList &wordIds,
-                                bool docStructChunked,
-                                bool isFirstChunk = false,
-                                bool isLastChunk = false,
+    Error compressAndWriteChunk(DocId docId, const WordIdList &wordIds, bool docStructChunked,
+                                bool isFirstChunk = false, bool isLastChunk = false,
                                 size_t docElementsCount = 0) noexcept {
         memory::SmallArena<WordId> arena;
-        memory::Data<WordId, memory::SmallAllocator<WordId>> compressedWordIds(
-            arena);
+        memory::Data<WordId, memory::SmallAllocator<WordId>> compressedWordIds(arena);
 
         // Compress the word ID's
-        ErrorOr<std::optional<size_t>> originalSizeOr =
-            compressIds(wordIds, compressedWordIds);
+        ErrorOr<std::optional<size_t>> originalSizeOr = compressIds(wordIds, compressedWordIds);
         if (!originalSizeOr) return originalSizeOr.ccode();
 
         std::optional<size_t> originalSize = *originalSizeOr;
@@ -1208,9 +1104,7 @@ public:
                 // chunkLeadingBlock (see below) but for now keep it here for
                 // convenience
                 (*m_docWordIdListIndex)[docId] = {
-                    .offset = m_stream->offset() / sizeof(WordId),
-                    .size = 0,
-                    .count = _nc<uint32_t>(docElementsCount)};
+                    .offset = m_stream->offset() / sizeof(WordId), .size = 0, .count = _nc<uint32_t>(docElementsCount)};
             }
 
             // if compression was successfull but for some reason it results in
@@ -1223,33 +1117,24 @@ public:
                 // save control block before chunk { compressedSize,
                 // uncompressedSize } so on read we can restore each block one
                 // by one as single-linked list
-                std::vector<uint32_t> chunkLeadingBlock = {
-                    _nc<uint32_t>(compressedWordIds.size() * sizeof(WordId)),
-                    _nc<uint32_t>(wordIds.size() * sizeof(WordId))};
+                std::vector<uint32_t> chunkLeadingBlock = {_nc<uint32_t>(compressedWordIds.size() * sizeof(WordId)),
+                                                           _nc<uint32_t>(wordIds.size() * sizeof(WordId))};
 
-                if (auto ccode =
-                        m_stream->tryWrite(memory::viewCast(chunkLeadingBlock)))
-                    return ccode;
+                if (auto ccode = m_stream->tryWrite(memory::viewCast(chunkLeadingBlock))) return ccode;
 
                 // finally write compressed chunk itself
-                if (auto ccode =
-                        m_stream->tryWrite(memory::viewCast(compressedWordIds)))
-                    return ccode;
+                if (auto ccode = m_stream->tryWrite(memory::viewCast(compressedWordIds))) return ccode;
             } else {
                 // save control block before chunk { compressedSize,
                 // uncompressedSize } so on read we can restore each block one
                 // by one as single-linked list
-                std::vector<uint32_t> chunkLeadingBlock = {
-                    _nc<uint32_t>(wordIds.size() * sizeof(WordId)),
-                    _nc<uint32_t>(wordIds.size() * sizeof(WordId))};
+                std::vector<uint32_t> chunkLeadingBlock = {_nc<uint32_t>(wordIds.size() * sizeof(WordId)),
+                                                           _nc<uint32_t>(wordIds.size() * sizeof(WordId))};
 
-                if (auto ccode =
-                        m_stream->tryWrite(memory::viewCast(chunkLeadingBlock)))
-                    return ccode;
+                if (auto ccode = m_stream->tryWrite(memory::viewCast(chunkLeadingBlock))) return ccode;
 
                 // finally write uncompressed chunk itself
-                if (auto ccode = m_stream->tryWrite(memory::viewCast(wordIds)))
-                    return ccode;
+                if (auto ccode = m_stream->tryWrite(memory::viewCast(wordIds))) return ccode;
             }
 
             // after last chunk is written add finish marker of {0, 0}
@@ -1257,9 +1142,7 @@ public:
             if (isLastChunk) {
                 std::vector<uint32_t> chunkTrailingBlock = {0, 0};
 
-                if (auto ccode = m_stream->tryWrite(
-                        memory::viewCast(chunkTrailingBlock)))
-                    return ccode;
+                if (auto ccode = m_stream->tryWrite(memory::viewCast(chunkTrailingBlock))) return ccode;
             }
 
             LOGT("Committed doc struct chunk");
@@ -1269,26 +1152,21 @@ public:
                 // We know its address now add it to the index, note since we
                 // are compressing we also store its original size in the count
                 // field, size stores its compressed size at the offset
-                (*m_docWordIdListIndex)[docId] = {
-                    .offset = m_stream->offset() / sizeof(WordId),
-                    .size = _nc<uint32_t>(compressedWordIds.size()),
-                    .count = _nc<uint32_t>(*originalSize)};
+                (*m_docWordIdListIndex)[docId] = {.offset = m_stream->offset() / sizeof(WordId),
+                                                  .size = _nc<uint32_t>(compressedWordIds.size()),
+                                                  .count = _nc<uint32_t>(*originalSize)};
 
                 // Place it onto the streams queue for processing
-                if (auto ccode =
-                        m_stream->tryWrite(memory::viewCast(compressedWordIds)))
-                    return ccode;
+                if (auto ccode = m_stream->tryWrite(memory::viewCast(compressedWordIds))) return ccode;
             } else {
                 // Proceed without compression (same size and count will signal
                 // that the word ID's are not compressed)
-                (*m_docWordIdListIndex)[docId] = {
-                    .offset = m_stream->offset() / sizeof(WordId),
-                    .size = _nc<uint32_t>(wordIds.size()),
-                    .count = _nc<uint32_t>(wordIds.size())};
+                (*m_docWordIdListIndex)[docId] = {.offset = m_stream->offset() / sizeof(WordId),
+                                                  .size = _nc<uint32_t>(wordIds.size()),
+                                                  .count = _nc<uint32_t>(wordIds.size())};
 
                 // Place it onto the streams queue for processing
-                if (auto ccode = m_stream->tryWrite(memory::viewCast(wordIds)))
-                    return ccode;
+                if (auto ccode = m_stream->tryWrite(memory::viewCast(wordIds))) return ccode;
             }
         }
 
@@ -1302,8 +1180,7 @@ public:
             m_invertedIndexSegment.emplace_back(docId, wordId);
 
             // if current segment is full
-            if (m_invertedIndexSegment.size() ==
-                m_invertedIndexSegment.capacity()) {
+            if (m_invertedIndexSegment.size() == m_invertedIndexSegment.capacity()) {
                 if (auto ccode = processIISegment()) return ccode;
             }
 #else
@@ -1319,11 +1196,8 @@ public:
     // The caller must have obtained the wordLock before calling this
     // function!
     //---------------------------------------------------------------------
-    Error commit(const DocHash &hash, WordIdList &wordIds,
-                 store::VirtualBuffer &vbuf,
-                 bool docStructChunked) noexcept {
-        if ((docStructChunked && !vbuf.size()) ||
-            (!docStructChunked && !wordIds.size())) {
+    Error commit(const DocHash &hash, WordIdList &wordIds, store::VirtualBuffer &vbuf, bool docStructChunked) noexcept {
+        if ((docStructChunked && !vbuf.size()) || (!docStructChunked && !wordIds.size())) {
             // Register the document hash even with no words so that
             // lookupDocId will find it during renderObject (e.g. images)
             addDocHashFirst(hash);
@@ -1346,17 +1220,12 @@ public:
             wordIds.resize(wordIds.capacity());
             size_t wordIdsByteSize = wordIds.size() * sizeof(WordId);
 
-            OutputData outData{reinterpret_cast<uint8_t *>(wordIds.data()),
-                               wordIdsByteSize};
+            OutputData outData{reinterpret_cast<uint8_t *>(wordIds.data()), wordIdsByteSize};
 
             bool firstChunk = true, lastChunk = false;
             size_t sizeRead = 0, totalRead = 0;
-            size_t vbufSize =
-                vbuf.size();  // full size in bytes of document structure
-            size_t docElementsCount =
-                vbuf.size() /
-                sizeof(
-                    WordId);  // number of elements in entire document structure
+            size_t vbufSize = vbuf.size();                           // full size in bytes of document structure
+            size_t docElementsCount = vbuf.size() / sizeof(WordId);  // number of elements in entire document structure
 
             while (totalRead < vbufSize) {
                 // 1. read the chunk from virtual buffer
@@ -1370,8 +1239,7 @@ public:
 
                 // if we read less than expected this is the last block thus
                 // shrink vector
-                if (sizeRead < wordIdsByteSize)
-                    wordIds.resize(sizeRead / sizeof(WordId));
+                if (sizeRead < wordIdsByteSize) wordIds.resize(sizeRead / sizeof(WordId));
 
                 if (totalRead == vbufSize) lastChunk = true;
 
@@ -1379,8 +1247,7 @@ public:
                 // 3. write compressed (or uncompressed) chunk into word index
                 // file
                 // 4. update wordDocIdSetIndex with contents of current chunk
-                compressAndWriteChunk(docId, wordIds, docStructChunked,
-                                      firstChunk, lastChunk, docElementsCount);
+                compressAndWriteChunk(docId, wordIds, docStructChunked, firstChunk, lastChunk, docElementsCount);
 
                 firstChunk = false;
 
@@ -1389,8 +1256,7 @@ public:
             }
         } else {  // handle doc structure fitted in one bucket
             compressAndWriteChunk(docId, wordIds, docStructChunked);
-            LOGT("Committed doc with {,c} words in {}", wordIds.size(),
-                 time::now() - start);
+            LOGT("Committed doc with {,c} words in {}", wordIds.size(), time::now() - start);
         }
 
         // keep track of number of committed documents
@@ -1411,8 +1277,7 @@ public:
     // Must call setKeepDocWordIds(true) prior to indexing for this API to
     // function Used only when classifying documents in a write DB
     WordIdList lookupDocWordIdList(DocId docId) const noexcept {
-        ASSERTD_MSG(m_keepDocWordIds,
-                    "Not configured to keep doc word ID's in memory");
+        ASSERTD_MSG(m_keepDocWordIds, "Not configured to keep doc word ID's in memory");
 
         auto iter = m_docWordIds.find(docId);
         if (iter == m_docWordIds.end()) return {};
@@ -1423,9 +1288,7 @@ public:
     template <typename T>
     void lookupDocMetadataWordIds(DocId id, T &cnt) const noexcept {
         cnt.clear();
-        if (auto iter = m_docMetadataWordIds->find(id);
-            iter != m_docMetadataWordIds->end())
-            _addTo(cnt, iter->second);
+        if (auto iter = m_docMetadataWordIds->find(id); iter != m_docMetadataWordIds->end()) _addTo(cnt, iter->second);
     }
 
     ErrorOr<Metadata> getDocMetadata(DocId docId) const noexcept {
@@ -1438,8 +1301,7 @@ public:
     WordId nextWordId() const noexcept { return m_nextWordId; }
 
     Error open(StreamPtr &&stream) noexcept {
-        if (m_stream)
-            return APERRT(Ec::AlreadyOpened, "Word DB already opened");
+        if (m_stream) return APERRT(Ec::AlreadyOpened, "Word DB already opened");
 
         // Need to start at an aligned position for memory mapped i/o at open
         if (auto ccode = stream->tryWriteAlign()) {
@@ -1454,9 +1316,7 @@ public:
         // way to return an error if they can't get a normalizer for some
         // reason)
         auto normalizer = string::icu::getNormalizer();
-        if (!normalizer)
-            return APERRT(normalizer.ccode(),
-                          "Unable to get normalizer instance");
+        if (!normalizer) return APERRT(normalizer.ccode(), "Unable to get normalizer instance");
         m_normalizer.emplace(std::move(*normalizer));
 
         m_wordStrings.emplace();
@@ -1475,8 +1335,7 @@ public:
 #endif
 
 #ifdef USE_SLIDING_WINDOW
-        m_invertedIndexSegment.reserve(
-            m_iiEntriesCount);  // reserve memory upfront
+        m_invertedIndexSegment.reserve(m_iiEntriesCount);  // reserve memory upfront
 #else
         m_wordDocIdSetIndex.emplace(&m_monoRes);
 #endif
@@ -1498,13 +1357,10 @@ public:
     }
 
     Error open(const Url &url) noexcept {
-        if (m_stream)
-            return APERRT(Ec::AlreadyOpened, "Word DB already opened");
+        if (m_stream) return APERRT(Ec::AlreadyOpened, "Word DB already opened");
 
         // Open it
-        ErrorOr<StreamPtr> stream = _call([&] {
-            return stream::openBufferedStream(url, stream::Mode::WRITE);
-        });
+        ErrorOr<StreamPtr> stream = _call([&] { return stream::openBufferedStream(url, stream::Mode::WRITE); });
         if (!stream) return stream.ccode();
 
         return open(std::move(*stream));
@@ -1553,8 +1409,7 @@ private:
 
         // If we're not writing to disk, update stats with stream size
         if (!physPath) {
-            if (auto physSize = m_stream->tryGetSize())
-                m_stats->physicalSize = *physSize;
+            if (auto physSize = m_stream->tryGetSize()) m_stats->physicalSize = *physSize;
         }
 
         // Finally close the stream
@@ -1562,8 +1417,7 @@ private:
 
         // If we're writing to disk, update stats with file size
         if (physPath) {
-            if (auto physSize = file::length(physPath))
-                m_stats->physicalSize = *physSize;
+            if (auto physSize = file::length(physPath)) m_stats->physicalSize = *physSize;
         }
 
         return {};
@@ -1572,20 +1426,17 @@ private:
     ProxyWord addWordToWordPack(TextView word) noexcept {
         auto offset = m_wordStrings->size();
         _addTo(*m_wordStrings, word);
-        if (m_wordAddCallback)
-            m_wordAddCallback({.count = 1, .size = word.size()});
+        if (m_wordAddCallback) m_wordAddCallback({.count = 1, .size = word.size()});
         return {offset, _nc<uint32_t>(word.size())};
     }
 
     // Compress ID's using FastPFor (std::nullopt means not compressed)
     template <typename In, typename Out>
-    ErrorOr<std::optional<size_t>> compressIds(const In &ids,
-                                     Out &compressed) const noexcept {
+    ErrorOr<std::optional<size_t>> compressIds(const In &ids, Out &compressed) const noexcept {
         // If compression has been disabled via config, bail
         if (!m_compress) return std::nullopt;
 
-        auto originalSize =
-            compress::deflate<compress::Type::FASTPFOR>(ids, compressed);
+        auto originalSize = compress::deflate<compress::Type::FASTPFOR>(ids, compressed);
         if (!originalSize) {
             // If we failed to compress for any reason other than compression is
             // not supported, bail
@@ -1616,13 +1467,11 @@ private:
     // ICU normalizer for NFKC
     std::optional<string::icu::Normalizer> m_normalizer;
 
-    memory::MonotonicResource m_monoRes{
-        SlabSize};  // this one for all indexes that we create on the fly
+    memory::MonotonicResource m_monoRes{SlabSize};  // this one for all indexes that we create on the fly
 #ifdef INDEX_LAZY_INIT
-    memory::MonotonicResource m_lazyInitRes{
-        SlabSize};  // this is for wordCaseIndex and for indexes that
-                    // can be created right before writing into word index file
-                    // (m_wordIdIndex and m_wordNoCaseIndex)
+    memory::MonotonicResource m_lazyInitRes{SlabSize};  // this is for wordCaseIndex and for indexes that
+                                                        // can be created right before writing into word index file
+                                                        // (m_wordIdIndex and m_wordNoCaseIndex)
 #endif
 
     // List of strings for the words... contains both case sensitive and

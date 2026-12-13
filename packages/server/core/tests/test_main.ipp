@@ -28,46 +28,44 @@ struct Listener : Catch::EventListenerBase {
 
     using EventListenerBase::EventListenerBase;  // inherit constructor
 
-    void testCaseStarting(Catch::TestCaseInfo const& info) override {
+    void testCaseStarting(Catch::TestCaseInfo const &info) override {
         auto guard = lock();
         m_case = info.name;
         updatePrefix();
         guard = {};
     }
 
-    void testCaseEnded(Catch::TestCaseStats const& stats) override {
+    void testCaseEnded(Catch::TestCaseStats const &stats) override {
         auto guard = lock();
         m_case.clear();
         updatePrefix();
     }
 
-    void testRunStarting(Catch::TestRunInfo const& info) override {
+    void testRunStarting(Catch::TestRunInfo const &info) override {
         auto guard = lock();
         m_run = std::move((std::string)info.name);
         updatePrefix();
     }
 
-    void testRunEnded(Catch::TestRunStats const& stats) override {
+    void testRunEnded(Catch::TestRunStats const &stats) override {
         auto guard = lock();
         m_run.clear();
         updatePrefix();
     }
 
-    void sectionStarting(Catch::SectionInfo const& info) override {
+    void sectionStarting(Catch::SectionInfo const &info) override {
         auto guard = lock();
         m_section = info.name;
         updatePrefix();
     }
 
-    void sectionEnded(Catch::SectionStats const& stats) override {
+    void sectionEnded(Catch::SectionStats const &stats) override {
         auto guard = lock();
         m_section.clear();
         updatePrefix();
     }
 
-    static auto currentPrefix() noexcept {
-        return std::make_pair(lock(), TextView{m_prefix});
-    }
+    static auto currentPrefix() noexcept { return std::make_pair(lock(), TextView{m_prefix}); }
 
 private:
     static async::MutexLock::Guard lock() noexcept { return m_lock.acquire(); }
@@ -102,22 +100,22 @@ Error TestMain() noexcept {
         plat::minidumpRegister();
 
         auto crash = [] {
-            // A null-pointer deref is intercepted by AddressSanitizer (it
-            // reports and _exit()s), so the child would exit rather than die by
-            // signal and WIFSIGNALED would fail. Under ASan use std::abort():
-            // SIGABRT isn't intercepted and Crashpad still catches it. Plain
-            // deref otherwise.
+        // A null-pointer deref is intercepted by AddressSanitizer (it
+        // reports and _exit()s), so the child would exit rather than die by
+        // signal and WIFSIGNALED would fail. Under ASan use std::abort():
+        // SIGABRT isn't intercepted and Crashpad still catches it. Plain
+        // deref otherwise.
 #if defined(__SANITIZE_ADDRESS__)
             std::abort();
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)
             std::abort();
 #else
-            volatile int* p = nullptr;
+            volatile int *p = nullptr;
             *p = 1;
 #endif
 #else
-            volatile int* p = nullptr;
+            volatile int *p = nullptr;
             *p = 1;
 #endif
         };
@@ -134,9 +132,7 @@ Error TestMain() noexcept {
             // No fork, or the copy did not crash: exit cleanly so the parent's
             // WIFSIGNALED check fails instead of passing on our dump alone.
             int status{};
-            if (pid < 0 || ::waitpid(pid, &status, 0) != pid
-                || !WIFSIGNALED(status))
-                app::quickExit(1);
+            if (pid < 0 || ::waitpid(pid, &status, 0) != pid || !WIFSIGNALED(status)) app::quickExit(1);
             crash();
         }
         app::quickExit(0);
@@ -144,8 +140,8 @@ Error TestMain() noexcept {
 #endif
 
     // Custom prefix hook, shows current test name
-    auto& opts = log::options();
-    opts.customPrefixCb = [](StackText& hdr) {
+    auto &opts = log::options();
+    opts.customPrefixCb = [](StackText &hdr) {
         if (auto [guard, testName] = test::Listener::currentPrefix(); testName)
             hdr = _ts(Color::Blue, testName, Color::Reset, " ", hdr);
     };
@@ -182,12 +178,11 @@ Error TestMain() noexcept {
         // in Catch2 configuration", retCode);
         // }
 
-        if (auto retCode =
-                session.run(app::argc(), app::argv()))
+        if (auto retCode = session.run(app::argc(), app::argv()))
             return APERR(Ec::Bug, "Unit test run failed with code:", retCode);
-    } catch (const Error& e) {
+    } catch (const Error &e) {
         return APERRL(Always, Ec::Bug, e);
-    } catch (const std::exception& e) {
+    } catch (const std::exception &e) {
         return APERRL(Always, Ec::Bug, e);
     }
 

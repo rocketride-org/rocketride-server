@@ -36,15 +36,14 @@ async::Condition g_cond;
 std::optional<async::Thread> g_listener;
 
 // List of signals to intercept not including every single one of them
-constexpr std::array SigList = {
-    // Termination request signal
-    SIGTERM,
+constexpr std::array SigList = {// Termination request signal
+                                SIGTERM,
 
-    // Critical signals
-    SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGABRT,
+                                // Critical signals
+                                SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGABRT,
 
-    // Non critical signals
-    SIGINT, SIGQUIT, SIGHUP};
+                                // Non critical signals
+                                SIGINT, SIGQUIT, SIGHUP};
 
 void signalHandler(int signal) noexcept {
     auto guard = g_lock.acquire();
@@ -73,10 +72,8 @@ void disableHandler() noexcept {
 // Signal handler for Linux.
 void processSignal(int signal) noexcept {
     // Log the signal details
-    const Text errorStr =
-        _fmt("Application received system signal: {}: {} ({})",
-             plat::renderSignal(signal), plat::renderSignalDescription(signal),
-             signal);
+    const Text errorStr = _fmt("Application received system signal: {}: {} ({})", plat::renderSignal(signal),
+                               plat::renderSignalDescription(signal), signal);
     LOG(Always, errorStr);
 
     // Handle non-terminal signals

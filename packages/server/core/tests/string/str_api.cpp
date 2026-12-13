@@ -27,8 +27,7 @@ namespace rocketride::string {
 
 TEST_CASE("string::api") {
     SECTION("Case") {
-        using api = StrApi<char, std::char_traits<char>,
-                                   std::allocator<char>, Case<char>>;
+        using api = StrApi<char, std::char_traits<char>, std::allocator<char>, Case<char>>;
 
         SECTION("toLower") {
             REQUIRE(api::toLower("JOHN") == "john");
@@ -102,21 +101,16 @@ TEST_CASE("string::api") {
         }
 
         SECTION("remove") {
-            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{}, "J",
-                                      "o", "h", "N") == "jn smit");
-            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{},
-                                      "") == "john smith");
+            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{}, "J", "o", "h", "N") == "jn smit");
+            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{}, "") == "john smith");
         }
 
         SECTION("replace") {
-            REQUIRE(api::replace("John Smith", "john", "smith") ==
-                    "John Smith");
+            REQUIRE(api::replace("John Smith", "john", "smith") == "John Smith");
             REQUIRE(api::replace("John Smith", "j", "jjjjjj") == "John Smith");
-            REQUIRE(api::replace("John Smith", "invalid", "bobo") ==
-                    "John Smith");
+            REQUIRE(api::replace("John Smith", "invalid", "bobo") == "John Smith");
 
-            REQUIRE(api::replace("John Smith", "John", "smith") ==
-                    "smith Smith");
+            REQUIRE(api::replace("John Smith", "John", "smith") == "smith Smith");
             REQUIRE(api::replace("John Smith", "h", "a") == "Joan Smita");
             REQUIRE(api::replace("John Smith", "h", "JOHN SMITH WAS HERE") ==
                     "JoJOHN SMITH WAS HEREn SmitJOHN SMITH WAS HERE");
@@ -132,8 +126,7 @@ TEST_CASE("string::api") {
     }
 
     SECTION("NoCase") {
-        using api = StrApi<char, std::char_traits<char>,
-                                   std::allocator<char>, NoCase<char>>;
+        using api = StrApi<char, std::char_traits<char>, std::allocator<char>, NoCase<char>>;
 
         SECTION("toLower") {
             REQUIRE(api::toLower("JOHN") == "john");
@@ -207,26 +200,19 @@ TEST_CASE("string::api") {
         }
 
         SECTION("remove") {
-            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{}, "J",
-                                      "o", "h", "N") == " smit");
-            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{},
-                                      "") == "john smith");
+            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{}, "J", "o", "h", "N") == " smit");
+            REQUIRE(api::remove<Text>("john smith", std::allocator<char>{}, "") == "john smith");
         }
 
         SECTION("replace") {
-            REQUIRE(api::replace("John Smith", "john", "smith") ==
-                    "smith Smith");
-            REQUIRE(api::replace("John Smith", "j", "jjjjjj") ==
-                    "jjjjjjohn Smith");
-            REQUIRE(api::replace("John Smith", "invalid", "bobo") ==
-                    "John Smith");
-            REQUIRE(api::replace("John Smith", "S", "JOHN SMITH WAS HERE") ==
-                    "John JOHN SMITH WAS HEREmith");
-            REQUIRE(
-                api::replace("jjjjjjjjj", "j", "JOHN SMITH WAS HERE") ==
-                "JOHN SMITH WAS HEREJOHN SMITH WAS HEREJOHN SMITH WAS HEREJOHN "
-                "SMITH WAS HEREJOHN SMITH WAS HEREJOHN SMITH WAS HEREJOHN "
-                "SMITH WAS HEREJOHN SMITH WAS HEREJOHN SMITH WAS HERE");
+            REQUIRE(api::replace("John Smith", "john", "smith") == "smith Smith");
+            REQUIRE(api::replace("John Smith", "j", "jjjjjj") == "jjjjjjohn Smith");
+            REQUIRE(api::replace("John Smith", "invalid", "bobo") == "John Smith");
+            REQUIRE(api::replace("John Smith", "S", "JOHN SMITH WAS HERE") == "John JOHN SMITH WAS HEREmith");
+            REQUIRE(api::replace("jjjjjjjjj", "j", "JOHN SMITH WAS HERE") ==
+                    "JOHN SMITH WAS HEREJOHN SMITH WAS HEREJOHN SMITH WAS HEREJOHN "
+                    "SMITH WAS HEREJOHN SMITH WAS HEREJOHN SMITH WAS HEREJOHN "
+                    "SMITH WAS HEREJOHN SMITH WAS HEREJOHN SMITH WAS HERE");
             REQUIRE(api::replace("", "", "") == "");
         }
 
@@ -246,32 +232,24 @@ TEST_CASE("string::api") {
         }
 
         SECTION("slice") {
-            REQUIRE(string::slice("john*smith", "*") ==
-                    std::pair<Text, Text>{"john", "smith"});
-            REQUIRE(string::slice("johnBoBosmith", "BoBo") ==
-                    std::pair<Text, Text>{"john", "smith"});
-            REQUIRE(string::slice("johnBoBosmith", "bobo") ==
-                    std::pair<Text, Text>{"johnBoBosmith", {}});
-            REQUIRE(string::slice("johnBoBosmith", "bobo", false) ==
-                    std::pair<Text, Text>{"john", "smith"});
+            REQUIRE(string::slice("john*smith", "*") == std::pair<Text, Text>{"john", "smith"});
+            REQUIRE(string::slice("johnBoBosmith", "BoBo") == std::pair<Text, Text>{"john", "smith"});
+            REQUIRE(string::slice("johnBoBosmith", "bobo") == std::pair<Text, Text>{"johnBoBosmith", {}});
+            REQUIRE(string::slice("johnBoBosmith", "bobo", false) == std::pair<Text, Text>{"john", "smith"});
         }
 
         SECTION("removeLeading") {
             REQUIRE(string::removeLeading("john*smith", "*") == "john*smith");
             REQUIRE(string::removeLeading("john*smith", "ohn") == "john*smith");
-            REQUIRE(string::removeLeading("john*smith", "John") ==
-                    "john*smith");
-            REQUIRE(string::removeLeading("john*smith", "John", false) ==
-                    "*smith");
+            REQUIRE(string::removeLeading("john*smith", "John") == "john*smith");
+            REQUIRE(string::removeLeading("john*smith", "John", false) == "*smith");
         }
 
         SECTION("removeTrailing") {
             REQUIRE(string::removeTrailing("john*smith", "*") == "john*smith");
             REQUIRE(string::removeTrailing("john*smith", "mith") == "john*s");
-            REQUIRE(string::removeTrailing("john*smIth", "mith") ==
-                    "john*smIth");
-            REQUIRE(string::removeTrailing("john*smIth", "mith", false) ==
-                    "john*s");
+            REQUIRE(string::removeTrailing("john*smIth", "mith") == "john*smIth");
+            REQUIRE(string::removeTrailing("john*smIth", "mith", false) == "john*s");
         }
     }
 
@@ -279,19 +257,16 @@ TEST_CASE("string::api") {
         for (char ch = 0; ch < std::numeric_limits<char>::max(); ++ch) {
             REQUIRE(string::isAscii(ch) == isascii(ch));
             REQUIRE(string::isSpace(ch) == static_cast<bool>(std::isspace(ch)));
-            REQUIRE(string::isNumeric(ch, false) ==
-                    static_cast<bool>(std::isdigit(ch)));
-            REQUIRE(string::isNumeric(ch, true) ==
-                    static_cast<bool>(std::isxdigit(ch)));
+            REQUIRE(string::isNumeric(ch, false) == static_cast<bool>(std::isdigit(ch)));
+            REQUIRE(string::isNumeric(ch, true) == static_cast<bool>(std::isxdigit(ch)));
         }
     }
 
     SECTION("isSpace (Unicode)") {
-        REQUIRE_FALSE(string::isSpace(
-            static_cast<char>(0xA0)));  // Accented lower-case a in extended ASCII
-        REQUIRE(string::isSpace(0x00A0));        // Non-breaking space (UTF-16)
-        REQUIRE(string::isSpace(0x000000A0));    // Non-breaking space (UTF-32)
-        REQUIRE_FALSE(string::isSpace(0x00AE));  // Registered trademark symbol
+        REQUIRE_FALSE(string::isSpace(static_cast<char>(0xA0)));  // Accented lower-case a in extended ASCII
+        REQUIRE(string::isSpace(0x00A0));                         // Non-breaking space (UTF-16)
+        REQUIRE(string::isSpace(0x000000A0));                     // Non-breaking space (UTF-32)
+        REQUIRE_FALSE(string::isSpace(0x00AE));                   // Registered trademark symbol
     }
 
     SECTION("isVerticalSpace") {

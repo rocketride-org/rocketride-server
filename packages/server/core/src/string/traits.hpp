@@ -35,22 +35,21 @@ using IfNotPackAdapter = std::enable_if_t<!IsPackAdapterV<T>, Y>;
 
 // IterCategory
 template <class Iterator>
-using IteratorCategoryT =
-    typename std::iterator_traits<Iterator>::iterator_category;
+using IteratorCategoryT = typename std::iterator_traits<Iterator>::iterator_category;
 
 // IsAllocator
 template <class T, class = void>
 struct IsAllocator : std::false_type {};
 
 template <class T>
-struct IsAllocator<T, VoidType<typename T::value_type,
-                               decltype(std::declval<T &>().deallocate(
-                                   std::declval<T &>().allocate(std::size_t{1}),
-                                   std::size_t{1}))>> : std::true_type {};
+struct IsAllocator<T,
+                   VoidType<typename T::value_type, decltype(std::declval<T &>().deallocate(
+                                                        std::declval<T &>().allocate(std::size_t{1}), std::size_t{1}))>>
+    : std::true_type {};
 
 // Deduction guide
 template <class Allocator>
-using GuideSizeTypeT = typename std::allocator_traits<std::conditional_t<
-    IsAllocator<Allocator>::value, Allocator, std::allocator<int>>>::size_type;
+using GuideSizeTypeT = typename std::allocator_traits<
+    std::conditional_t<IsAllocator<Allocator>::value, Allocator, std::allocator<int>>>::size_type;
 
 }  // namespace rocketride::traits

@@ -31,12 +31,10 @@ namespace rocketride::string {
 // This is the core api all others use for string conversions, it returns
 // errors, and accepts any
 template <typename BufferType, typename... Args>
-Error toStringEx(BufferType &buffer, FormatOptions options,
-                 Args &&...args) noexcept;
+Error toStringEx(BufferType &buffer, FormatOptions options, Args &&...args) noexcept;
 
 template <typename BufferType, typename... Args>
-auto toStringBufferOptions(BufferType &buffer, FormatOptions options,
-                           Args &&...args) noexcept {
+auto toStringBufferOptions(BufferType &buffer, FormatOptions options, Args &&...args) noexcept {
     return toStringEx(buffer, options, std::forward<Args>(args)...);
 }
 
@@ -60,21 +58,17 @@ inline auto toString(Args &&...args) noexcept {
     return result;
 }
 
-template <char Delimiter = ' ', uint32_t Flags = Format::DefFlags,
-          typename... Args>
+template <char Delimiter = ' ', uint32_t Flags = Format::DefFlags, typename... Args>
 inline auto toStringDelimited(Args &&...args) noexcept {
     Text result;
-    toStringEx(result, {Format::NOFAIL | Flags, Format::DefWidth, Delimiter},
-               std::forward<Args>(args)...);
+    toStringEx(result, {Format::NOFAIL | Flags, Format::DefWidth, Delimiter}, std::forward<Args>(args)...);
     return result;
 }
 
-template <typename BufferType, char Delimiter = ' ',
-          uint32_t Flags = Format::DefFlags, typename... Args>
+template <typename BufferType, char Delimiter = ' ', uint32_t Flags = Format::DefFlags, typename... Args>
 auto toStringBufferDelimited(BufferType &buffer, Args &&...args) noexcept {
-    return toStringBufferOptions(
-        buffer, {Format::NOFAIL | Flags, Format::DefWidth, Delimiter},
-        std::forward<Args>(args)...);
+    return toStringBufferOptions(buffer, {Format::NOFAIL | Flags, Format::DefWidth, Delimiter},
+                                 std::forward<Args>(args)...);
 }
 
 }  // namespace rocketride::string

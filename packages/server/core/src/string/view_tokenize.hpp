@@ -41,52 +41,42 @@ struct SplitResult {
 };
 
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr bool operator==(const SplitResult<ChrT, TraitsT> &lhs,
-                          const SplitResult<ChrT, TraitsT> &rhs) noexcept {
+constexpr bool operator==(const SplitResult<ChrT, TraitsT> &lhs, const SplitResult<ChrT, TraitsT> &rhs) noexcept {
     return lhs.left == rhs.left && lhs.right == rhs.right;
 }
 
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-inline std::ostream &operator<<(
-    std::ostream &os, const SplitResult<ChrT, TraitsT> &splitted) noexcept {
+inline std::ostream &operator<<(std::ostream &os, const SplitResult<ChrT, TraitsT> &splitted) noexcept {
     return os << splitted.left << " " << splitted.right;
 }
 
 // Splits the portions around the start and length size arguments
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr auto splitAround(StrView<ChrT, TraitsT> input, size_t start,
-                           size_t length) noexcept {
-    return SplitResult<ChrT, TraitsT>{
-        input.substr(0, start),
-        input.substr(std::min(start + length, input.size()))};
+constexpr auto splitAround(StrView<ChrT, TraitsT> input, size_t start, size_t length) noexcept {
+    return SplitResult<ChrT, TraitsT>{input.substr(0, start), input.substr(std::min(start + length, input.size()))};
 }
 
 // Splits the portions around the start and end of a substring
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr SplitResult<ChrT, TraitsT> splitAround(
-    StrView<ChrT, TraitsT> input, StrView<ChrT, TraitsT> sub) noexcept {
+constexpr SplitResult<ChrT, TraitsT> splitAround(StrView<ChrT, TraitsT> input, StrView<ChrT, TraitsT> sub) noexcept {
     auto subPos = input.find(sub);
     if (subPos == npos) return {};
-    return SplitResult<ChrT, TraitsT>{input.substr(0, subPos),
-                                      input.substr(subPos + sub.length())};
+    return SplitResult<ChrT, TraitsT>{input.substr(0, subPos), input.substr(subPos + sub.length())};
 };
 
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr auto splitAtPosition(StrView<ChrT, TraitsT> input,
-                               size_t pos) noexcept {
+constexpr auto splitAtPosition(StrView<ChrT, TraitsT> input, size_t pos) noexcept {
     return splitAround(input, pos, 1);
 }
 
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
 constexpr auto splitAtToken(StrView<ChrT, TraitsT> input, ChrT chr) noexcept {
-    if (auto pos = input.find_first_of(chr); pos != npos)
-        return splitAround(input, pos, 1);
+    if (auto pos = input.find_first_of(chr); pos != npos) return splitAround(input, pos, 1);
     return SplitResult<ChrT, TraitsT>{input};
 }
 
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr auto splitAtToken(StrView<ChrT, TraitsT> input,
-                            StrView<ChrT, TraitsT> token) noexcept {
+constexpr auto splitAtToken(StrView<ChrT, TraitsT> input, StrView<ChrT, TraitsT> token) noexcept {
     return splitAround(input, input.find_first_of(token), token.size());
 }
 
@@ -108,9 +98,7 @@ public:
 
     constexpr ViewType remainder() const noexcept { return m_data.right; }
 
-    constexpr bool empty() const noexcept {
-        return remainder().empty() && token().empty();
-    }
+    constexpr bool empty() const noexcept { return remainder().empty() && token().empty(); }
 
     constexpr void split() noexcept { m_data = m_splitter(remainder()); }
 
@@ -135,10 +123,7 @@ public:
 
     constexpr TokenIter() noexcept = default;
 
-    constexpr TokenIter(ViewType input, SplitterT splitter)
-        : m_state(input, std::move(splitter)) {
-        advance();
-    }
+    constexpr TokenIter(ViewType input, SplitterT splitter) : m_state(input, std::move(splitter)) { advance(); }
 
     constexpr reference operator*() const noexcept { return m_state.token(); }
 
@@ -155,16 +140,12 @@ public:
 
     constexpr bool operator==(const TokenIter &rhs) const noexcept {
         return (!m_state.empty() && !rhs.m_state.empty())
-                   ? (m_state.remainder().data() ==
-                          rhs.m_state.remainder().data() &&
-                      m_state.remainder().size() ==
-                          rhs.m_state.remainder().size())
+                   ? (m_state.remainder().data() == rhs.m_state.remainder().data() &&
+                      m_state.remainder().size() == rhs.m_state.remainder().size())
                    : (m_state.empty() == rhs.m_state.empty());
     }
 
-    constexpr bool operator!=(const TokenIter &rhs) const noexcept {
-        return !(*this == rhs);
-    }
+    constexpr bool operator!=(const TokenIter &rhs) const noexcept { return !(*this == rhs); }
 
     constexpr bool valid() const noexcept { return m_state != nullptr; }
 
@@ -183,14 +164,11 @@ public:
     using const_iterator = iterator;
     using ViewType = typename iterator::ViewType;
 
-    constexpr TokenRange(ViewType view, SplitterT splitter) noexcept
-        : m_begin(view, std::move(splitter)) {}
+    constexpr TokenRange(ViewType view, SplitterT splitter) noexcept : m_begin(view, std::move(splitter)) {}
 
     constexpr auto begin() const noexcept { return m_begin; }
     constexpr auto end() const noexcept { return iterator(); }
-    constexpr auto count() const noexcept {
-        return std::distance(begin(), end());
-    }
+    constexpr auto count() const noexcept { return std::distance(begin(), end()); }
 
 private:
     iterator m_begin;
@@ -205,12 +183,10 @@ public:
 
     constexpr SingleSplitter() noexcept : m_delimiter() {}
 
-    constexpr SingleSplitter(ChrT delimiter) noexcept
-        : m_delimiter(delimiter) {}
+    constexpr SingleSplitter(ChrT delimiter) noexcept : m_delimiter(delimiter) {}
 
     constexpr auto operator()(ViewType input) const noexcept {
-        return splitAtPosition(
-            input, std::min(input.find_first_of(m_delimiter), input.size()));
+        return splitAtPosition(input, std::min(input.find_first_of(m_delimiter), input.size()));
     }
 
 private:
@@ -224,17 +200,14 @@ class SingleSplitterTrimmer {
 public:
     using ViewType = StrView<ChrT, TraitsT>;
 
-    constexpr SingleSplitterTrimmer() noexcept
-        : m_whitespate(), m_delimiter() {}
+    constexpr SingleSplitterTrimmer() noexcept : m_whitespate(), m_delimiter() {}
 
-    constexpr SingleSplitterTrimmer(ChrT delimiter,
-                                    ViewType whitespace) noexcept
+    constexpr SingleSplitterTrimmer(ChrT delimiter, ViewType whitespace) noexcept
         : m_whitespate(whitespace), m_delimiter(delimiter) {}
 
     constexpr auto operator()(ViewType input) const noexcept {
         input = input.trimLeft(m_whitespate);
-        auto splitted = splitAtPosition(
-            input, std::min(input.find_first_of(m_delimiter), input.size()));
+        auto splitted = splitAtPosition(input, std::min(input.find_first_of(m_delimiter), input.size()));
         splitted.left = splitted.left.trimRight(m_whitespate);
         return splitted;
     }
@@ -248,25 +221,21 @@ private:
 // NO trimming of results
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
 constexpr auto tokenize(StrView<ChrT, TraitsT> view, ChrT delimiter) noexcept {
-    return TokenRange<ChrT, TraitsT, SingleSplitter<ChrT, TraitsT>>{
-        view, {delimiter}};
+    return TokenRange<ChrT, TraitsT, SingleSplitter<ChrT, TraitsT>>{view, {delimiter}};
 }
 
 // Tokenize and return a token range for manual iteration of results
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr auto tokenizeTrim(
-    StrView<ChrT, TraitsT> view, ChrT delimiter,
-    StrView<ChrT, TraitsT> whitespace = "\t\r\n ") noexcept {
-    return TokenRange<ChrT, TraitsT, SingleSplitterTrimmer<ChrT, TraitsT>>{
-        view, {delimiter, whitespace}};
+constexpr auto tokenizeTrim(StrView<ChrT, TraitsT> view, ChrT delimiter,
+                            StrView<ChrT, TraitsT> whitespace = "\t\r\n ") noexcept {
+    return TokenRange<ChrT, TraitsT, SingleSplitterTrimmer<ChrT, TraitsT>>{view, {delimiter, whitespace}};
 }
 
 // Tokenize breaks a string view into an array of string views, each
 // separated by the original delimiter, and NO trimming done to results.
 // This is the non constexpr version with a vector result
 template <typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-auto tokenizeVector(StrView<ChrT, TraitsT> view, ChrT delimiter,
-                    StrView<ChrT, TraitsT> trimChars = {}) noexcept {
+auto tokenizeVector(StrView<ChrT, TraitsT> view, ChrT delimiter, StrView<ChrT, TraitsT> trimChars = {}) noexcept {
     std::vector<StrView<ChrT, TraitsT>> result;
 
     auto loadResults = [&](auto &&range) {
@@ -274,13 +243,10 @@ auto tokenizeVector(StrView<ChrT, TraitsT> view, ChrT delimiter,
     };
 
     if (trimChars) {
-        auto range =
-            TokenRange<ChrT, TraitsT, SingleSplitterTrimmer<ChrT, TraitsT>>{
-                view, {delimiter, trimChars}};
+        auto range = TokenRange<ChrT, TraitsT, SingleSplitterTrimmer<ChrT, TraitsT>>{view, {delimiter, trimChars}};
         loadResults(range);
     } else {
-        auto range = TokenRange<ChrT, TraitsT, SingleSplitter<ChrT, TraitsT>>{
-            view, {delimiter}};
+        auto range = TokenRange<ChrT, TraitsT, SingleSplitter<ChrT, TraitsT>>{view, {delimiter}};
         loadResults(range);
     }
 
@@ -290,13 +256,11 @@ auto tokenizeVector(StrView<ChrT, TraitsT> view, ChrT delimiter,
 // Tokenize breaks a string view into an array of string views, each
 // separated by the original delimiter, and NO trimming done to results.
 template <size_t Max, typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr auto tokenizeArray(StrView<ChrT, TraitsT> view,
-                             ChrT delimiter) noexcept {
+constexpr auto tokenizeArray(StrView<ChrT, TraitsT> view, ChrT delimiter) noexcept {
     static_assert(Max >= 1);
 
     // Construct a range which will
-    auto range = TokenRange<ChrT, TraitsT, SingleSplitter<ChrT, TraitsT>>{
-        view, {delimiter}};
+    auto range = TokenRange<ChrT, TraitsT, SingleSplitter<ChrT, TraitsT>>{view, {delimiter}};
     std::array<StrView<ChrT, TraitsT>, Max> result = {};
     size_t index = 0;
     size_t trailing = 0;
@@ -306,21 +270,17 @@ constexpr auto tokenizeArray(StrView<ChrT, TraitsT> view,
         else
             trailing += str.size() + sizeof(ChrT);
     }
-    if (trailing)
-        result.back() = {result.back().data(), result.back().size() + trailing};
+    if (trailing) result.back() = {result.back().data(), result.back().size() + trailing};
     return result;
 }
 
 // Tokenize breaks a string view into an array of string views, each
 // separated by the original delimiter, and each trimmed of white space.
 template <size_t Max, typename ChrT, typename TraitsT = std::char_traits<ChrT>>
-constexpr auto tokenizeArrayTrim(
-    StrView<ChrT, TraitsT> view, ChrT delimiter,
-    StrView<ChrT, TraitsT> whitespace = "\t\r\n ") noexcept {
+constexpr auto tokenizeArrayTrim(StrView<ChrT, TraitsT> view, ChrT delimiter,
+                                 StrView<ChrT, TraitsT> whitespace = "\t\r\n ") noexcept {
     // Construct a range which will
-    auto range =
-        TokenRange<ChrT, TraitsT, SingleSplitterTrimmer<ChrT, TraitsT>>{
-            view, {delimiter, whitespace}};
+    auto range = TokenRange<ChrT, TraitsT, SingleSplitterTrimmer<ChrT, TraitsT>>{view, {delimiter, whitespace}};
     std::array<StrView<ChrT, TraitsT>, Max> result = {};
     size_t index = 0;
     for (auto str : range) {
@@ -349,11 +309,9 @@ constexpr int toInt(const char *str) {
 // Sometimes you just want the results in a vector, overload transform
 // so we can plug into the _tr macro
 template <typename ChrT, typename TraitsT, typename SplitT>
-inline void __transform(TokenRange<ChrT, TraitsT, SplitT> range,
-                        std::vector<StrView<ChrT, TraitsT>> &target) noexcept {
+inline void __transform(TokenRange<ChrT, TraitsT, SplitT> range, std::vector<StrView<ChrT, TraitsT>> &target) noexcept {
     target.clear();
-    std::transform(range.begin(), range.end(), std::back_inserter(target),
-                   [&](const auto &ti) { return ti; });
+    std::transform(range.begin(), range.end(), std::back_inserter(target), [&](const auto &ti) { return ti; });
 }
 
 // This is a special use case for tokenization of inline macros that
@@ -371,8 +329,7 @@ inline void __transform(TokenRange<ChrT, TraitsT, SplitT> range,
 // 	EnumStr[2] == "john"
 // 	EnumStr[4] == "mark"
 // 	EnumStr[5] == "bob"
-template <size_t Begin, size_t End, typename ChrT,
-          typename TraitsT = std::char_traits<ChrT>>
+template <size_t Begin, size_t End, typename ChrT, typename TraitsT = std::char_traits<ChrT>>
 constexpr auto tokenizeEnum(StrView<ChrT, TraitsT> view) noexcept {
     // Allocate a tokenizer and ready an array
     std::array<StrView<ChrT, TraitsT>, End> result = {};
@@ -408,8 +365,7 @@ constexpr auto tokenizeEnum(StrView<ChrT, TraitsT> view) noexcept {
 // StrView, which when given a string view consider _any_ of the individual
 // characters and not the string as a whole
 template <template <typename ChrT> typename TraitsT = Case>
-inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
-                                 char firstDelim,
+inline StrView<char> extractNext(size_t &cursor, StrView<char> _str, char firstDelim,
                                  StrView<char> secondDelim) noexcept {
     // Wrap the callers view in another, with their requested trait
     StrView<char, TraitsT<char>> str{_str};
@@ -417,8 +373,7 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
     // Resume where we left off
     auto start = cursor;
 
-    auto locate = [&str](auto delim, auto start,
-                         bool skipRedundant) noexcept -> std::pair<size_t, size_t> {
+    auto locate = [&str](auto delim, auto start, bool skipRedundant) noexcept -> std::pair<size_t, size_t> {
         // Locate the first non escaped delimiter
         while (true) {
             // Sanity check
@@ -489,8 +444,7 @@ inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
 }
 
 template <template <typename ChrT> typename TraitsT = Case>
-inline StrView<char> extractNext(size_t &cursor, StrView<char> _str,
-                                 char firstDelim,
+inline StrView<char> extractNext(size_t &cursor, StrView<char> _str, char firstDelim,
                                  std::optional<char> secondDelim = {}) noexcept {
     auto second = secondDelim.value_or(firstDelim);
     return extractNext<TraitsT>(cursor, _str, firstDelim, {&second, 1});

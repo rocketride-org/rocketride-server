@@ -32,9 +32,7 @@
 #include "azure.hpp"
 
 namespace rocketride::store::filter::azure {
-inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
-    fs = _fj<file::StatInfo>(prov.internal);
-}
+inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept { fs = _fj<file::StatInfo>(prov.internal); }
 
 //---------------------------------------------------------------------
 /// @details
@@ -46,9 +44,7 @@ inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
 //---------------------------------------------------------------------
 time_t convertFromAzureDateTime(const Azure::DateTime &dt) noexcept {
     // Convert the duration to a long long integer.
-    return std::chrono::duration_cast<std::chrono::seconds>(
-               dt - Azure::DateTime(1970))
-        .count();
+    return std::chrono::duration_cast<std::chrono::seconds>(dt - Azure::DateTime(1970)).count();
 }
 
 //---------------------------------------------------------------------
@@ -63,9 +59,8 @@ time_t convertFromAzureDateTime(const Azure::DateTime &dt) noexcept {
 ///    @returns
 ///        Error
 //---------------------------------------------------------------------
-Error IFilterEndpoint::processEntry(
-    const Azure::Storage::Blobs::Models::BlobItem &blob, Entry &object,
-    const ScanAddObject &addObject) noexcept {
+Error IFilterEndpoint::processEntry(const Azure::Storage::Blobs::Models::BlobItem &blob, Entry &object,
+                                    const ScanAddObject &addObject) noexcept {
     json::Value metadata;
 
     // Set the standard stuff
@@ -80,8 +75,7 @@ Error IFilterEndpoint::processEntry(
     object.modifyTime(modifyTime);
     time_t accessTime(0);
     if (blob.Details.LastAccessedOn.HasValue())
-        accessTime =
-            convertFromAzureDateTime(blob.Details.LastAccessedOn.Value());
+        accessTime = convertFromAzureDateTime(blob.Details.LastAccessedOn.Value());
     object.accessTime(accessTime);
 
     time_t createTime = convertFromAzureDateTime(blob.Details.CreatedOn);
@@ -104,8 +98,7 @@ Error IFilterEndpoint::processEntry(
 ///    @param[in]    callback
 ///        Pass a Entry with all the information filled
 //-----------------------------------------------------------------
-Error IFilterEndpoint::scanObjects(Path &path,
-                                   const ScanAddObject &callback) noexcept {
+Error IFilterEndpoint::scanObjects(Path &path, const ScanAddObject &callback) noexcept {
     Entry object;
     uint64_t count = 0;
     auto start = time::now();
@@ -118,10 +111,8 @@ Error IFilterEndpoint::scanObjects(Path &path,
     LOGT("Scanning container '{}'", path);
 
     // update Azure client (if needed), and extract path
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
-    auto errorOrPath = processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER,
-                                   path, blobContainerClient);
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
+    auto errorOrPath = processPath(PATH_PROCESSING_TYPE::ACCOUNT_AND_CONTAINER, path, blobContainerClient);
     if (errorOrPath.hasCcode()) return errorOrPath.ccode();
     Path &subPath = errorOrPath.value();
 
@@ -145,29 +136,24 @@ Error IFilterEndpoint::scanObjects(Path &path,
             do {
                 // List blobs in the container
 
-                auto response =
-                    blobContainerClient->ListBlobsByHierarchy("/", options);
+                auto response = blobContainerClient->ListBlobsByHierarchy("/", options);
 
-                for (const Azure::Storage::Blobs::Models::BlobItem &blobItem :
-                     response.Blobs) {
+                for (const Azure::Storage::Blobs::Models::BlobItem &blobItem : response.Blobs) {
                     // Skip if Blob marked as deleted
                     if (blobItem.IsDeleted) {
                         continue;
                     }
 
                     // Skip if Blob is not in Hot Storage
-                    auto accessTier = blobItem.Details.AccessTier.ValueOr(
-                        Azure::Storage::Blobs::Models::AccessTier::Cold);
-                    if (accessTier !=
-                        Azure::Storage::Blobs::Models::AccessTier::Hot) {
+                    auto accessTier =
+                        blobItem.Details.AccessTier.ValueOr(Azure::Storage::Blobs::Models::AccessTier::Cold);
+                    if (accessTier != Azure::Storage::Blobs::Models::AccessTier::Hot) {
                         continue;
                     }
 
                     // Scan each file
-                    if (auto tempCcode =
-                            processEntry(blobItem, object, callback)) {
-                        MONERR(error, tempCcode,
-                               "Scanning on directory failed");
+                    if (auto tempCcode = processEntry(blobItem, object, callback)) {
+                        MONERR(error, tempCcode, "Scanning on directory failed");
                         object.completionCode(tempCcode);
                     }
                 }
@@ -179,8 +165,7 @@ Error IFilterEndpoint::scanObjects(Path &path,
                     parentObject.name(folderName);
                     parentObject.modifyTime(0);
                     parentObject.storeSize(0);
-                    if (auto ccode = callback(parentObject))
-                        object.completionCode(ccode);
+                    if (auto ccode = callback(parentObject)) object.completionCode(ccode);
                 }
                 if (!response.NextPageToken.HasValue()) break;
                 token = response.NextPageToken.Value();
@@ -195,8 +180,7 @@ Error IFilterEndpoint::scanObjects(Path &path,
         return ccode;
     }
 
-    LOGT("Scanned container '{}': elapsed {}, completed {} objects", path,
-         time::now() - start, count);
+    LOGT("Scanned container '{}': elapsed {}, completed {} objects", path, time::now() - start, count);
 
     return {};
 }
@@ -207,8 +191,7 @@ Error IFilterEndpoint::scanObjects(Path &path,
 ///    @param[in]    callback
 ///        Pass a Entry with all the information filled
 //-----------------------------------------------------------------
-Error IFilterEndpoint::processContainers(
-    const ScanAddObject &callback) noexcept {
+Error IFilterEndpoint::processContainers(const ScanAddObject &callback) noexcept {
     uint64_t count = 0;
     auto start = time::now();
     // storage::continuation_token token{};
@@ -232,11 +215,9 @@ Error IFilterEndpoint::processContainers(
                 // container
 
                 LOGT("List all containers");
-                auto response =
-                    m_client.m_blobServiceClient->ListBlobContainers();
+                auto response = m_client.m_blobServiceClient->ListBlobContainers();
 
-                for (const Azure::Storage::Blobs::Models::BlobContainerItem
-                         &blobItem : response.BlobContainers) {
+                for (const Azure::Storage::Blobs::Models::BlobContainerItem &blobItem : response.BlobContainers) {
                     // Skip if Blob marked as deleted
                     if (blobItem.IsDeleted) {
                         continue;
@@ -246,8 +227,7 @@ Error IFilterEndpoint::processContainers(
                     containerObject.name(Path(blobItem.Name).fileName());
                     containerObject.isContainer(true);
                     if (auto ccode = callback(containerObject)) {
-                        MONERR(error, ccode, "Adding callback on container",
-                               blobItem.Name, "failed");
+                        MONERR(error, ccode, "Adding callback on container", blobItem.Name, "failed");
                         containerObject.completionCode(ccode);
                     }
                     LOGT("Container '{}' added to processing", blobItem.Name);
@@ -265,8 +245,7 @@ Error IFilterEndpoint::processContainers(
         return ccode;
     }
 
-    LOGT("Scanned for containers: elapsed {}, completed {} containers",
-         time::now() - start, count);
+    LOGT("Scanned for containers: elapsed {}, completed {} containers", time::now() - start, count);
     return {};
 }
 

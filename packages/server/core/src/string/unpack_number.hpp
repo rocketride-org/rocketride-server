@@ -26,11 +26,8 @@
 namespace rocketride::string::detail {
 
 template <typename T, typename B>
-inline Error unpackFloat(T &arg, const FormatOptions &opts,
-                         const B &buff) noexcept {
-    if (buff.empty())
-        return {Ec::StringParse, _location,
-                "Cannot convert empty string to float"};
+inline Error unpackFloat(T &arg, const FormatOptions &opts, const B &buff) noexcept {
+    if (buff.empty()) return {Ec::StringParse, _location, "Cannot convert empty string to float"};
 
     // Posix iostream doesn't like non numeric characters so cap at the first
     // non numeric/punctuation character
@@ -53,18 +50,13 @@ inline Error unpackFloat(T &arg, const FormatOptions &opts,
         stream >> std::hexfloat >> arg;
     else
         stream >> arg;
-    if (stream.bad())
-        return {Ec::StringParse, _location,
-                "Failed to unpack float: {} Arg: {}", input, arg};
+    if (stream.bad()) return {Ec::StringParse, _location, "Failed to unpack float: {} Arg: {}", input, arg};
     return {};
 }
 
 template <typename T, typename B>
-inline Error unpackBool(T &arg, const FormatOptions &opts,
-                        const B &buff) noexcept {
-    if (buff.empty())
-        return {Ec::StringParse, _location,
-                "Cannot convert empty string to boolean"};
+inline Error unpackBool(T &arg, const FormatOptions &opts, const B &buff) noexcept {
+    if (buff.empty()) return {Ec::StringParse, _location, "Cannot convert empty string to boolean"};
 
     switch (*buff) {
         case 'T':
@@ -88,8 +80,7 @@ inline Error unpackBool(T &arg, const FormatOptions &opts,
 }
 
 template <typename T, typename B>
-inline Error unpackIntegral(T &arg, const FormatOptions &opts,
-                            const B &buff) noexcept {
+inline Error unpackIntegral(T &arg, const FormatOptions &opts, const B &buff) noexcept {
     // Previously, it was an error to unpack a zero length string,
     // however, it has been changed to "" = 0
     if (buff.empty()) {
@@ -194,8 +185,7 @@ inline Error unpackIntegral(T &arg, const FormatOptions &opts,
 }
 
 template <typename T, typename B>
-inline Error unpack(T &arg, const FormatOptions &opts, const B &buff,
-                    PackTag::Number) noexcept {
+inline Error unpack(T &arg, const FormatOptions &opts, const B &buff, PackTag::Number) noexcept {
     if constexpr (PackTraits<T>::IsFloat)
         return unpackFloat(arg, opts, buff);
     else if constexpr (PackTraits<T>::IsBool)

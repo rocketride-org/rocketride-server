@@ -34,9 +34,8 @@ namespace rocketride::dev {
 // to DebugBreak, posix systems we self signal SIGINT.
 template <typename... DebugInfo>
 inline void enterDebugger(Location location, DebugInfo &&...info) noexcept {
-    auto message = _tsd<' ', Format::ERROROROK>(
-        Color::Red, "!!!Assertion!!! ", location,
-        std::forward<DebugInfo>(info)..., Backtrace(), Color::Reset);
+    auto message = _tsd<' ', Format::ERROROROK>(Color::Red, "!!!Assertion!!! ", location,
+                                                std::forward<DebugInfo>(info)..., Backtrace(), Color::Reset);
     log::write(_location, message);
     ::fflush(stdout);
 
@@ -49,23 +48,17 @@ inline void enterDebugger(Location location, DebugInfo &&...info) noexcept {
 
 // End of the line
 template <typename... DebugInfo>
-[[noreturn]] inline void fatality(Location location,
-                                  DebugInfo &&...info) noexcept {
+[[noreturn]] inline void fatality(Location location, DebugInfo &&...info) noexcept {
     if (!std::exchange(fatalityExecuting(), true)) {
-        log::write(location, Color::Red,
-                   "Fatal:", std::forward<DebugInfo>(info)..., '\n',
-                   Backtrace());
+        log::write(location, Color::Red, "Fatal:", std::forward<DebugInfo>(info)..., '\n', Backtrace());
         ::fflush(stdout);
 
         // A lone Error keeps its own code, e.g. Ec::Crash
-        if constexpr (sizeof...(DebugInfo) == 1 &&
-                      (traits::IsErrorV<DebugInfo> && ...))
+        if constexpr (sizeof...(DebugInfo) == 1 && (traits::IsErrorV<DebugInfo> && ...))
             onFatality(location, info...);
         else
-            onFatality(location,
-                       error::makeError(Ec::Fatality, location,
-                                        _tsd<' ', Format::ERROROROK>(
-                                            std::forward<DebugInfo>(info)...)));
+            onFatality(location, error::makeError(Ec::Fatality, location,
+                                                  _tsd<' ', Format::ERROROROK>(std::forward<DebugInfo>(info)...)));
     }
 
 #if defined(ROCKETRIDE_PLAT_WIN)
@@ -80,8 +73,7 @@ template <typename... DebugInfo>
     // abort()'s SIGABRT is what makes Crashpad write a minidump: wanted for real
     // fatalities, suppressed when we're already cancelling (exit without a
     // signal via the existing platform-safe quickExit).
-    if (async::cancelled(location, true))
-        app::quickExit(1);
+    if (async::cancelled(location, true)) app::quickExit(1);
     std::abort();
 #else
     std::quick_exit(1);

@@ -26,34 +26,29 @@
 namespace rocketride::error {
 
 namespace {
-inline void postProcess(const Error &ccode, Location location,
-                        std::optional<Lvl> lvl = {}) noexcept {
+inline void postProcess(const Error &ccode, Location location, std::optional<Lvl> lvl = {}) noexcept {
     // Not an error; bail
     if (ccode == Ec::NoErr) return;
 
     // If "Error" logging is enabled or if the error occurred in an enabled
     // channel, log it
-    if (log::isLevelEnabled(Lvl::Error) || (lvl && log::isLevelEnabled(*lvl)))
-        log::write(location, ccode);
+    if (log::isLevelEnabled(Lvl::Error) || (lvl && log::isLevelEnabled(*lvl))) log::write(location, ccode);
 
     // If it's the special "Bug" error, log an assertion failure and enter the
     // debugger This behavior can be disabled by calling dev::bugCheck() = false
-    if (ccode == Ec::Bug && dev::bugCheck())
-        dev::enterDebugger(location, "!!!BUG!!", ccode);
+    if (ccode == Ec::Bug && dev::bugCheck()) dev::enterDebugger(location, "!!!BUG!!", ccode);
 }
 }  // namespace
 
 template <typename Code, typename Prefix, typename... Msg>
-inline Error makeErrorPrefix(Code &&code, Location location,
-                             const Prefix &prefix, Msg &&...msg) noexcept {
+inline Error makeErrorPrefix(Code &&code, Location location, const Prefix &prefix, Msg &&...msg) noexcept {
     Error ccode{std::forward<Code>(code), location, std::forward<Msg>(msg)...};
     postProcess(ccode, location, prefix.LogLevel);
     return ccode;
 }
 
 template <typename Code, typename Level, typename... Msg>
-inline Error makeErrorLevel(Code &&code, Location location, Level level,
-                            Msg &&...msg) noexcept {
+inline Error makeErrorLevel(Code &&code, Location location, Level level, Msg &&...msg) noexcept {
     Error ccode{std::forward<Code>(code), location, std::forward<Msg>(msg)...};
     postProcess(ccode, location, level);
     return ccode;

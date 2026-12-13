@@ -26,8 +26,7 @@
 namespace rocketride::index::db::detail {
 
 template <typename Type>
-class PaginatedVectorWordDBDataSupplier
-    : public memory::IPaginatedVectorDataSupplier<Type> {
+class PaginatedVectorWordDBDataSupplier : public memory::IPaginatedVectorDataSupplier<Type> {
 public:
     using Parent = memory::IPaginatedVectorDataSupplier<Type>;
     // Information about paginated data
@@ -38,20 +37,12 @@ public:
     using Pages = std::vector<Page>;
 
 public:
-    PaginatedVectorWordDBDataSupplier(const Pages &pages) : m_pages{pages} {
-        calculateInternals();
-    };
-    PaginatedVectorWordDBDataSupplier(Pages &&pages) : m_pages{std::move(pages)} {
-        calculateInternals();
-    };
-    PaginatedVectorWordDBDataSupplier(
-        const PaginatedVectorWordDBDataSupplier &) = default;
-    PaginatedVectorWordDBDataSupplier(PaginatedVectorWordDBDataSupplier &&) =
-        default;
-    PaginatedVectorWordDBDataSupplier &operator=(
-        const PaginatedVectorWordDBDataSupplier &) = default;
-    PaginatedVectorWordDBDataSupplier &operator=(
-        PaginatedVectorWordDBDataSupplier &&) = default;
+    PaginatedVectorWordDBDataSupplier(const Pages &pages) : m_pages{pages} { calculateInternals(); };
+    PaginatedVectorWordDBDataSupplier(Pages &&pages) : m_pages{std::move(pages)} { calculateInternals(); };
+    PaginatedVectorWordDBDataSupplier(const PaginatedVectorWordDBDataSupplier &) = default;
+    PaginatedVectorWordDBDataSupplier(PaginatedVectorWordDBDataSupplier &&) = default;
+    PaginatedVectorWordDBDataSupplier &operator=(const PaginatedVectorWordDBDataSupplier &) = default;
+    PaginatedVectorWordDBDataSupplier &operator=(PaginatedVectorWordDBDataSupplier &&) = default;
 
 public:
     virtual bool empty() const noexcept override { return m_size == 0; }
@@ -67,8 +58,7 @@ public:
      * @return boolean indicated if corresponding page was loaded successfully
      * or no Does nothing if specific page is already loaded.
      */
-    virtual bool loadPage(size_t pageSize, size_t pageNumber,
-                          Type *data) override {
+    virtual bool loadPage(size_t pageSize, size_t pageNumber, Type *data) override {
         if (pageNumber < m_pages.size()) {
             Type *buffer = const_cast<Type *>(std::get<0>(m_pages[pageNumber]));
             size_t compressedSize = std::get<1>(m_pages[pageNumber]);
@@ -82,13 +72,11 @@ public:
             // into
             memory::DataView out{data, uncompressedSize};
 
-            if (compressedSize ==
-                uncompressedSize) {  // chunk is uncompressed => just copy
+            if (compressedSize == uncompressedSize) {  // chunk is uncompressed => just copy
                 std::copy(compIds.begin(), compIds.end(), out.data());
             } else {  // chunk is compressed => decompress directly into
                       // fullDocStruct
-                if (auto ccode = compress::inflate<compress::Type::FASTPFOR>(
-                        compIds, out))
+                if (auto ccode = compress::inflate<compress::Type::FASTPFOR>(compIds, out))
                     dev::fatality(_location, "Failed to inflate ids", ccode);
             }
             return true;
@@ -98,11 +86,8 @@ public:
 
 private:
     void calculateInternals() {
-        m_size = std::accumulate(m_pages.begin(), m_pages.end(),
-                                 static_cast<size_t>(0),
-                                 [&](size_t result, Page &p) -> size_t {
-                                     return result + std::get<2>(p);
-                                 });
+        m_size = std::accumulate(m_pages.begin(), m_pages.end(), static_cast<size_t>(0),
+                                 [&](size_t result, Page &p) -> size_t { return result + std::get<2>(p); });
     }
 
 private:

@@ -42,8 +42,7 @@ struct Options {
     bool documentsFiltered = false;
 
     auto __jsonSchema() const noexcept {
-        return json::makeSchema(objectLimit, "objectLimit", wantsContext,
-                                "wantsContext", contextWords, "contextWords",
+        return json::makeSchema(objectLimit, "objectLimit", wantsContext, "wantsContext", contextWords, "contextWords",
                                 contextCount, "contextCount");
     }
 };
@@ -52,34 +51,30 @@ class QueryCtx {
 public:
     static constexpr auto LogLevel = Lvl::Search;
 
-    QueryCtx(const WordDbRead& db, DocId docId, std::optional<Options> opts = {}) noexcept
-        : m_db(db),
-          m_docId(docId),
-          m_opts(opts ? *opts : Options()),
-          m_contexts{json::arrayValue} {}
+    QueryCtx(const WordDbRead &db, DocId docId, std::optional<Options> opts = {}) noexcept
+        : m_db(db), m_docId(docId), m_opts(opts ? *opts : Options()), m_contexts{json::arrayValue} {}
 
     ~QueryCtx() = default;
-    QueryCtx(const QueryCtx&) = default;
-    QueryCtx(QueryCtx&&) = default;
+    QueryCtx(const QueryCtx &) = default;
+    QueryCtx(QueryCtx &&) = default;
 
-    const WordDbRead& db() const noexcept { return m_db; }
+    const WordDbRead &db() const noexcept { return m_db; }
 
     DocId docId() const noexcept { return m_docId; }
 
-    const Options& opts() const noexcept { return m_opts; }
+    const Options &opts() const noexcept { return m_opts; }
 
-    const auto& docWordIdList() const noexcept {
+    const auto &docWordIdList() const noexcept {
         // Load doc word ID's if needed
-        if (!m_docWordIdList)
-            m_docWordIdList = m_db.lookupDocWordIdList(m_docId);
+        if (!m_docWordIdList) m_docWordIdList = m_db.lookupDocWordIdList(m_docId);
         return *m_docWordIdList;
     }
 
     auto lookupWord(WordId id) const noexcept { return m_db.lookupWord(id); }
 
-    auto& contexts() noexcept { return m_contexts; }
+    auto &contexts() noexcept { return m_contexts; }
 
-    const auto& contexts() const noexcept { return m_contexts; }
+    const auto &contexts() const noexcept { return m_contexts; }
 
     bool wantsContext() const noexcept {
         // If context is disabled for the current search operator (e.g. because
@@ -109,14 +104,13 @@ public:
     bool addContext(size_t matchStart, size_t matchLength) noexcept {
         if (!wantsContext()) return false;
 
-        auto context = getMatchContext(m_db, docWordIdList(), matchStart,
-                                       matchLength, m_opts.contextWords);
+        auto context = getMatchContext(m_db, docWordIdList(), matchStart, matchLength, m_opts.contextWords);
         m_contexts.append(_tj(context));
         return true;
     }
 
 private:
-    const WordDbRead& m_db;
+    const WordDbRead &m_db;
     const DocId m_docId;
     const Options m_opts;
 

@@ -28,8 +28,7 @@ namespace rocketride::app {
 inline void Options::add(std::reference_wrapper<Opt> opt) noexcept { m_opts.push_back(opt); }
 
 inline void Options::remove(std::reference_wrapper<Opt> opt) noexcept {
-    _removeIf(m_opts,
-              [&](const auto &_opt) { return &_opt.get() == &opt.get(); });
+    _removeIf(m_opts, [&](const auto &_opt) { return &_opt.get() == &opt.get(); });
 }
 
 inline void Options::init() noexcept {
@@ -37,8 +36,7 @@ inline void Options::init() noexcept {
     for (auto &opt : m_opts) {
         if (auto val = cmdline.option(opt.get().key(), true, false)) {
             if (val->find('=') != string::npos)
-                opt.get().val() =
-                    string::slice(*val, "=").second.removeQuotes();
+                opt.get().val() = string::slice(*val, "=").second.removeQuotes();
             else
                 opt.get().val() = "true";
         }

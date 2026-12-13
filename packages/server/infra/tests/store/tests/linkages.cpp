@@ -118,9 +118,7 @@ TEST_CASE("store::linkages") {
 
         // Get an endpoint
         auto endpoint =
-            IServiceEndpoint::getTargetEndpoint({.jobConfig = task,
-                                                 .taskConfig = config,
-                                                 .serviceConfig = service});
+            IServiceEndpoint::getTargetEndpoint({.jobConfig = task, .taskConfig = config, .serviceConfig = service});
         REQUIRE_NO_ERROR(endpoint);
 
         // Open the endpoint

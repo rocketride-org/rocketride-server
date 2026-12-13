@@ -32,8 +32,7 @@ namespace rocketride::store::filter::indexer {
 ///	@param[in] batchId
 ///		The batch id to get
 //-------------------------------------------------------------------------
-ErrorOr<std::reference_wrapper<const WordDbRead>> IFilterGlobal::getWordBatch(
-    uint64_t batchId) noexcept {
+ErrorOr<std::reference_wrapper<const WordDbRead>> IFilterGlobal::getWordBatch(uint64_t batchId) noexcept {
     std::unique_lock lock{m_wordDbLock};
 
     // Check if we want to get the currently open word db,
@@ -41,18 +40,12 @@ ErrorOr<std::reference_wrapper<const WordDbRead>> IFilterGlobal::getWordBatch(
     // until all readers finish with the current word db
     if (m_currentWordDbId != batchId) {
         if (m_currentWordDbReaders > 0) {
-            LOGL(Lvl::WordDb, _location,
-                 "Waiting for current batch id to finish:", m_currentWordDbId);
+            LOGL(Lvl::WordDb, _location, "Waiting for current batch id to finish:", m_currentWordDbId);
 
             auto errCode = m_wordDbCondition.wait(
-                lock, localfcn() noexcept {
-                    return m_currentWordDbReaders == 0 ||
-                           m_currentWordDbId == batchId;
-                });
+                lock, localfcn() noexcept { return m_currentWordDbReaders == 0 || m_currentWordDbId == batchId; });
 
-            if (errCode)
-                return APERRL(Always, errCode,
-                              "Error while trying to wait on current word db");
+            if (errCode) return APERRL(Always, errCode, "Error while trying to wait on current word db");
         }
 
         // Check if another thread already opened the word db
@@ -61,8 +54,7 @@ ErrorOr<std::reference_wrapper<const WordDbRead>> IFilterGlobal::getWordBatch(
             if (auto ccode = updateCurrentWordDb(batchId)) return ccode;
     }
 
-    if (!m_currentWordDb)
-        return APERRL(Always, Ec::Empty, "Current WordDb is empty");
+    if (!m_currentWordDb) return APERRL(Always, Ec::Empty, "Current WordDb is empty");
 
     ++m_currentWordDbReaders;
 
@@ -79,22 +71,17 @@ Error IFilterGlobal::updateCurrentWordDb(uint64_t batchId) noexcept {
     auto iter = m_batches.find(batchId);
 
     // If not found, error out
-    if (iter == m_batches.end())
-        return APERRL(Always, Ec::NotFound, "Batch {,x} not found", batchId);
+    if (iter == m_batches.end()) return APERRL(Always, Ec::NotFound, "Batch {,x} not found", batchId);
 
-    if (m_currentWordDbId != 0)
-        LOGL(Lvl::WordDb, _location,
-             "Closing WordDB with id:", m_currentWordDbId);
+    if (m_currentWordDbId != 0) LOGL(Lvl::WordDb, _location, "Closing WordDB with id:", m_currentWordDbId);
 
     m_currentWordDb = std::make_unique<WordDbRead>();
 
     auto start = time::now();
 
-    if (auto ccode = m_currentWordDb->open(iter->second))
-        return MONCCODE(error, ccode);
+    if (auto ccode = m_currentWordDb->open(iter->second)) return MONCCODE(error, ccode);
 
-    LOGTT(Perf, "Successfully opened word db:", iter->second, "in",
-          time::now() - start);
+    LOGTT(Perf, "Successfully opened word db:", iter->second, "in", time::now() - start);
 
     m_currentWordDbId = batchId;
 

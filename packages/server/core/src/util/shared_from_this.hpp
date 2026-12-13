@@ -37,13 +37,9 @@ public:
     using ConstWeakPtrType = std::weak_ptr<const SharedType>;
     using ThisType = SharedFromThis<SharedType>;
 
-    auto thisWPtr() noexcept {
-        return std::enable_shared_from_this<SharedType>::weak_from_this();
-    }
+    auto thisWPtr() noexcept { return std::enable_shared_from_this<SharedType>::weak_from_this(); }
 
-    auto thisWPtr() const noexcept {
-        return std::enable_shared_from_this<SharedType>::weak_from_this();
-    }
+    auto thisWPtr() const noexcept { return std::enable_shared_from_this<SharedType>::weak_from_this(); }
 
     auto thisPtr() noexcept { return thisWPtr().lock(); }
 

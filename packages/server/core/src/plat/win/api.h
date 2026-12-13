@@ -30,23 +30,21 @@ uint32_t cpuCount() noexcept;
 uint32_t gpuSize() noexcept;
 ErrorOr<Text> osVersion() noexcept;
 ErrorOr<int> systemDiskUtilization(bool forceRefresh = false) noexcept;
-ErrorOr<DiskUsage> diskUsage(const file::Path& path) noexcept;
-ErrorOr<int> diskUtilization(const file::Path& path,
-                             bool forceRefresh = false) noexcept;
-const SYSTEM_INFO& systemInfo() noexcept;
+ErrorOr<DiskUsage> diskUsage(const file::Path &path) noexcept;
+ErrorOr<int> diskUtilization(const file::Path &path, bool forceRefresh = false) noexcept;
+const SYSTEM_INFO &systemInfo() noexcept;
 TextView renderSignal(int signal) noexcept;
 TextView renderSignalDescription(int signal) noexcept;
 TextView renderConsoleEvent(DWORD eventType) noexcept;
 BOOL WINAPI consoleEventHandler(DWORD eventType) noexcept;
 template <typename HandleType = wil::unique_handle>
-ErrorOr<HandleType> duplicateHandle(
-    HANDLE handle, HANDLE hTargetProcess = ::GetCurrentProcess()) noexcept;
-Error setFileAccessTime(const file::Path& path, const FILETIME& atime) noexcept;
-ErrorOr<IShellLinkPtr> loadShortcut(const file::Path& path) noexcept;
-bool isShortcut(const file::Path& path) noexcept;
-ErrorOr<file::Path> getShortcutTarget(const file::Path& path) noexcept;
-Error createShortcut(const file::Path& path, const file::Path& target) noexcept;
-ErrorOr<file::Path> getModulePath(const Text& moduleName) noexcept;
+ErrorOr<HandleType> duplicateHandle(HANDLE handle, HANDLE hTargetProcess = ::GetCurrentProcess()) noexcept;
+Error setFileAccessTime(const file::Path &path, const FILETIME &atime) noexcept;
+ErrorOr<IShellLinkPtr> loadShortcut(const file::Path &path) noexcept;
+bool isShortcut(const file::Path &path) noexcept;
+ErrorOr<file::Path> getShortcutTarget(const file::Path &path) noexcept;
+Error createShortcut(const file::Path &path, const file::Path &target) noexcept;
+ErrorOr<file::Path> getModulePath(const Text &moduleName) noexcept;
 
 struct ProcessorIdentifier {
     Text architecture;

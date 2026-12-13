@@ -40,19 +40,14 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     if (auto ccode = Parent::beginEndpoint(openMode_)) return ccode;
 
     // Parse config and get the host, etc
-    if (auto ccode = config.parameters.lookupAssign(
-                         "server", config.shareConfig.server) ||
-                     config.parameters.lookupAssign(
-                         "name", config.shareConfig.originalName) ||
-                     config.parameters.lookupAssign(
-                         "username", config.shareConfig.username) ||
-                     config.parameters.lookupAssign(
-                         "password", config.shareConfig.password))
+    if (auto ccode = config.parameters.lookupAssign("server", config.shareConfig.server) ||
+                     config.parameters.lookupAssign("name", config.shareConfig.originalName) ||
+                     config.parameters.lookupAssign("username", config.shareConfig.username) ||
+                     config.parameters.lookupAssign("password", config.shareConfig.password))
         return ccode;
 
     // Validate config
-    if (!config.shareConfig.valid())
-        return APERR(Ec::InvalidParam, "Invalid SMB configuration");
+    if (!config.shareConfig.valid()) return APERR(Ec::InvalidParam, "Invalid SMB configuration");
     if (!config.shareConfig.validUserName()) {
         if (config.jobConfig["type"].asString() == "configureService") {
             return APERR(Ec::InvalidParam,
@@ -75,28 +70,23 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
             return APERR(Ec::InvalidParam, "Invalid targetPath:", path);
 
         // create the path
-        config.storePath =
-            Path(("//" + config.shareConfig.server + "/" + path));
+        config.storePath = Path(("//" + config.shareConfig.server + "/" + path));
 
         // Path should be UNC and greater than or equal to 2
         if (!config.storePath.isUnc() && config.storePath.length() >= 2)
-            return APERR(Ec::InvalidParam,
-                         "Invalid storePath: UNC path expected");
+            return APERR(Ec::InvalidParam, "Invalid storePath: UNC path expected");
 
         if (config.shareConfig.server != config.storePath.at(0))
-            return APERR(Ec::InvalidParam,
-                         "UNC storePath does not match SMB server");
+            return APERR(Ec::InvalidParam, "UNC storePath does not match SMB server");
     } else if (config.serviceMode == SERVICE_MODE::SOURCE) {
-        auto transformPath = [this](json::Value &service,
-                                    TextView sectionName) noexcept -> Error {
+        auto transformPath = [this](json::Value &service, TextView sectionName) noexcept -> Error {
             auto &section = config.serviceConfig[sectionName];
 
             for (auto &sectionEntry : section) {
                 Text path;
 
                 // Get the parameters
-                if (auto ccode = sectionEntry.lookupAssign("path", path))
-                    return ccode;
+                if (auto ccode = sectionEntry.lookupAssign("path", path)) return ccode;
 
                 if (path.startsWith("//") || path.startsWith("\\\\"))
                     return APERR(Ec::InvalidParam, "Invalid path:", path);
@@ -107,14 +97,13 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
             return {};
         };
 
-        if (auto ccode = transformPath(config.serviceConfig, "include") ||
-                         transformPath(config.serviceConfig, "exclude"))
+        if (auto ccode =
+                transformPath(config.serviceConfig, "include") || transformPath(config.serviceConfig, "exclude"))
             return ccode;
 
         if (config.jobConfig["type"].asString() == "configureService") {
-            if (auto ccode =
-                    validatePaths(config.serviceConfig, "include", true) ||
-                    validatePaths(config.serviceConfig, "exclude", false))
+            if (auto ccode = validatePaths(config.serviceConfig, "include", true) ||
+                             validatePaths(config.serviceConfig, "exclude", false))
                 return ccode;
 
             // Previously, loadSelections && resolve were called.
@@ -147,18 +136,15 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
             Text path;
 
             // Get the parameters
-            if (auto ccode = sectionEntry.lookupAssign("path", path))
-                return ccode;
+            if (auto ccode = sectionEntry.lookupAssign("path", path)) return ccode;
 
             Text shareName = Path{path}.at(1);
             if (glob::containsWildcard(shareName)) {
                 // get list of all possible shares
-                ErrorOr<std::vector<Text>> shares =
-                    file::smb::enumShares(config.shareConfig, shareName);
+                ErrorOr<std::vector<Text>> shares = file::smb::enumShares(config.shareConfig, shareName);
                 if (shares.hasCcode()) return shares.ccode();
 
-                config.shareConfig.names.insert(config.shareConfig.names.end(),
-                                                shares.value().begin(),
+                config.shareConfig.names.insert(config.shareConfig.names.end(), shares.value().begin(),
                                                 shares.value().end());
             } else {
                 config.shareConfig.names.push_back(shareName);
@@ -177,8 +163,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
         auto mounts = file::smb::mount(config.shareConfig);
         if (mounts.hasCcode()) return mounts.ccode();
 
-        if (mounts
-                .hasValue())  // avoid sigabort in Linux because mounts is empty
+        if (mounts.hasValue())  // avoid sigabort in Linux because mounts is empty
             m_mounts = std::move(*mounts);
 
         if (m_mounts.empty()) return APERR(Ec::InvalidParam, "Nothing mounted");
@@ -198,8 +183,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
     if (config.serviceMode == SERVICE_MODE::SOURCE) {
         // Source endpoint is unique by server host and share name
-        key = _ts(config.shareConfig.server, "/",
-                  config.shareConfig.originalName);
+        key = _ts(config.shareConfig.server, "/", config.shareConfig.originalName);
     } else {
         // Build a standalone key - pretty much fixed
         key = _ts(config.storePath);
@@ -219,40 +203,33 @@ Error IFilterEndpoint::getConfigSubKey(Text &key) noexcept {
 /// @returns
 ///     Error
 //-----------------------------------------------------------------
-Error IFilterEndpoint::validatePaths(json::Value &service, TextView sectionName,
-                                     bool checkEmpty) noexcept {
+Error IFilterEndpoint::validatePaths(json::Value &service, TextView sectionName, bool checkEmpty) noexcept {
     if (config.serviceMode == SERVICE_MODE::SOURCE) {
         // Get the corresponding section
         auto section = service[sectionName];
 
         if (checkEmpty && section.empty())
-            return APERRL(ServiceSmb, Ec::InvalidParam, "Section", sectionName,
-                          "is empty");
+            return APERRL(ServiceSmb, Ec::InvalidParam, "Section", sectionName, "is empty");
 
         for (auto &sectionEntry : section) {
             Text path;
 
             // Get the parameters
-            if (auto ccode = sectionEntry.lookupAssign("path", path))
-                return ccode;
+            if (auto ccode = sectionEntry.lookupAssign("path", path)) return ccode;
 
             Path uncPath = {path};
             if (!uncPath.isUnc())
-                return APERRL(ServiceSmb, Ec::InvalidParam, "Path from",
-                              sectionName, "in not UNC-formatted:", path);
+                return APERRL(ServiceSmb, Ec::InvalidParam, "Path from", sectionName, "in not UNC-formatted:", path);
 
             if (uncPath.count() < 3)
-                return APERRL(ServiceSmb, Ec::InvalidParam, "Path from",
-                              sectionName,
+                return APERRL(ServiceSmb, Ec::InvalidParam, "Path from", sectionName,
                               "has to have at least 3 elements:", path);
 
             if (config.shareConfig.server != uncPath.at(0))
-                return APERRL(
-                    ServiceSmb, Ec::InvalidParam,
-                    string::format("Server name `{}` is not equal to server "
-                                   "name from {} section path: {}",
-                                   config.shareConfig.server, sectionName,
-                                   path));
+                return APERRL(ServiceSmb, Ec::InvalidParam,
+                              string::format("Server name `{}` is not equal to server "
+                                             "name from {} section path: {}",
+                                             config.shareConfig.server, sectionName, path));
         }
     }
     return {};

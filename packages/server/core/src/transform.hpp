@@ -42,15 +42,12 @@ inline TargetType transform(SourceType &&source, Args &&...args) noexcept {
         if constexpr (traits::IsSameTypeV<TargetType, SourceType>)
             target = std::forward<SourceType>(source);
         else if constexpr (sizeof...(args) > 0)
-            __transform(target, std::forward<SourceType>(source),
-                        std::forward<Args>(args)...);
+            __transform(target, std::forward<SourceType>(source), std::forward<Args>(args)...);
         else
             __transform(std::forward<SourceType>(source), target);
         return target;
     } catch (const std::exception &e) {
-        dev::fatality(_location, "Failed to transform",
-                      _tso(Format::RTTIOK, args...), "to",
-                      util::typeName(source), e);
+        dev::fatality(_location, "Failed to transform", _tso(Format::RTTIOK, args...), "to", util::typeName(source), e);
     }
 }
 

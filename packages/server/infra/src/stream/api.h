@@ -25,12 +25,11 @@
 
 namespace rocketride::stream {
 // Make a stream
-ErrorOr<StreamPtr> makeStream(const Url& url) noexcept;
+ErrorOr<StreamPtr> makeStream(const Url &url) noexcept;
 
 // Open a stream based on its url and provider
-ROCKETRIDE_CORE_API ErrorOr<StreamPtr> openStream(const Url& url, stream::Mode mode) noexcept;
+ROCKETRIDE_CORE_API ErrorOr<StreamPtr> openStream(const Url &url, stream::Mode mode) noexcept;
 
 // Open a buffered stream based on its url and provider
-ROCKETRIDE_CORE_API ErrorOr<StreamPtr> openBufferedStream(const Url& url,
-                                      stream::Mode mode) noexcept;
+ROCKETRIDE_CORE_API ErrorOr<StreamPtr> openBufferedStream(const Url &url, stream::Mode mode) noexcept;
 }  // namespace rocketride::stream

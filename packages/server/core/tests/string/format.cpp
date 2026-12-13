@@ -28,8 +28,7 @@ namespace rocketride::string {
 // Coverage for format apis in string
 TEST_CASE("string::format") {
     SECTION("SummaryFormat constexpr") {
-        auto result = string::format(
-            R"({"s":{,~X},"e":{,~X},"d":{,~X},"c":{,~X}})", 12, 13, 14, 15);
+        auto result = string::format(R"({"s":{,~X},"e":{,~X},"d":{,~X},"c":{,~X}})", 12, 13, 14, 15);
         REQUIRE(result == R"({"s":c,"e":d,"d":e,"c":f})");
     }
 
@@ -73,8 +72,7 @@ TEST_CASE("string::format") {
 
             SECTION("Format two strings implied ordering") {
                 auto result =
-                    string::format("Hey we logged something {}/{}",
-                                   "A string that isn't a text but should work",
+                    string::format("Hey we logged something {}/{}", "A string that isn't a text but should work",
                                    "Another string here that should work");
                 REQUIRE(result ==
                         "Hey we logged something A string that isn't a text "
@@ -83,8 +81,7 @@ TEST_CASE("string::format") {
 
             SECTION("Format two strings explicit ordering") {
                 auto result =
-                    string::format("Hey we logged something {0}/{1}",
-                                   "A string that isn't a text but should work",
+                    string::format("Hey we logged something {0}/{1}", "A string that isn't a text but should work",
                                    "Another string here that should work");
                 REQUIRE(result ==
                         "Hey we logged something A string that isn't a text "
@@ -93,13 +90,11 @@ TEST_CASE("string::format") {
 
             SECTION("Format two strings explicit ordering reversed") {
                 auto result =
-                    string::format("Hey we logged something {1}/{0}",
-                                   "A string that isn't a text but should work",
+                    string::format("Hey we logged something {1}/{0}", "A string that isn't a text but should work",
                                    "Another string here that should work");
-                REQUIRE(
-                    result ==
-                    "Hey we logged something Another string here that should "
-                    "work/A string that isn't a text but should work");
+                REQUIRE(result ==
+                        "Hey we logged something Another string here that should "
+                        "work/A string that isn't a text but should work");
             }
         }
 
@@ -109,13 +104,11 @@ TEST_CASE("string::format") {
                 "windows/test_files/engine.classify/123378/backup";
             auto pTitle = "Source Paths";
             auto pMessage = "Include";
-            auto text = string::format("    {,,31} : {,,12} {}\n", pTitle,
-                                       pMessage, &pattern);
-            REQUIRE(
-                text ==
-                "    Source Paths                    : Include      "
-                "C:/code/rocketride-app/build/rocketride/engine/x64/Release/"
-                "windows/test_files/engine.classify/123378/backup\n");
+            auto text = string::format("    {,,31} : {,,12} {}\n", pTitle, pMessage, &pattern);
+            REQUIRE(text ==
+                    "    Source Paths                    : Include      "
+                    "C:/code/rocketride-app/build/rocketride/engine/x64/Release/"
+                    "windows/test_files/engine.classify/123378/backup\n");
         }
 
         SECTION("Status spacing with null title") {
@@ -124,21 +117,18 @@ TEST_CASE("string::format") {
                 "windows/test_files/engine.classify/123378/backup";
             auto pTitle = nullptr;
             auto pMessage = "Include";
-            auto text = string::format("    {,,31} : {,,12} {}\n", pTitle,
-                                       pMessage, &pattern);
-            REQUIRE(
-                text ==
-                "                                    : Include      "
-                "C:/code/rocketride-app/build/rocketride/engine/x64/Release/"
-                "windows/test_files/engine.classify/123378/backup\n");
+            auto text = string::format("    {,,31} : {,,12} {}\n", pTitle, pMessage, &pattern);
+            REQUIRE(text ==
+                    "                                    : Include      "
+                    "C:/code/rocketride-app/build/rocketride/engine/x64/Release/"
+                    "windows/test_files/engine.classify/123378/backup\n");
         }
     }
 
     SECTION("Unpack String") {
         SECTION("Text string") {
             REQUIRE(_fs<Text>("true") == "true");
-            REQUIRE(_fs<Text>("Hi there this is some string ok") ==
-                    "Hi there this is some string ok");
+            REQUIRE(_fs<Text>("Hi there this is some string ok") == "Hi there this is some string ok");
         }
 
         SECTION("Empty string") {
@@ -153,8 +143,7 @@ TEST_CASE("string::format") {
 #if ROCKETRIDE_PLAT_WIN
         SECTION("Utf16 string") {
             REQUIRE(_fs<Text>(L"true") == "true");
-            REQUIRE(_fs<Text>(L"Hi there this is some string ok") ==
-                    "Hi there this is some string ok");
+            REQUIRE(_fs<Text>(L"Hi there this is some string ok") == "Hi there this is some string ok");
         }
 #endif
     }
@@ -192,33 +181,25 @@ TEST_CASE("string::format") {
 
         SECTION("uint32_t") {
             REQUIRE(_fs<uint32_t>("1234567891") == 1234567891);
-            REQUIRE(_fso<uint32_t>(Format::GROUP, "1,234,567,891") ==
-                    1234567891);
+            REQUIRE(_fso<uint32_t>(Format::GROUP, "1,234,567,891") == 1234567891);
             REQUIRE(_fs<uint32_t>("0xFFFFFFFF") == 0xFFFFFFFF);
             REQUIRE(_fso<uint32_t>(Format::GROUP, "0xFFFF:FFFF") == 0xFFFFFFFF);
             REQUIRE(_fs<uint32_t>("0x1000003F") == 0x1000003F);
             REQUIRE(_fso<uint32_t>(Format::HEX, "1000003f") == 0x1000003F);
-            REQUIRE(_fso<uint32_t>(Format::HEX | Format::GROUP, "1000003f") ==
-                    0x1000003F);
-            REQUIRE(_fso<uint32_t>(Format::HEX | Format::GROUP, "1000:003f") ==
-                    0x1000003F);
+            REQUIRE(_fso<uint32_t>(Format::HEX | Format::GROUP, "1000003f") == 0x1000003F);
+            REQUIRE(_fso<uint32_t>(Format::HEX | Format::GROUP, "1000:003f") == 0x1000003F);
 
-            REQUIRE(_fso<uint32_t>(Format::HEX | Format::GROUP,
-                                   "1000:003f1111") == 0x1000003F);
+            REQUIRE(_fso<uint32_t>(Format::HEX | Format::GROUP, "1000:003f1111") == 0x1000003F);
         }
 
         SECTION("uint64_t") {
             REQUIRE(_fs<uint64_t>("12345678912341241") == 12345678912341241);
-            REQUIRE(_fso<uint64_t>(Format::GROUP, "12,345,678,912,341,241") ==
-                    12345678912341241);
+            REQUIRE(_fso<uint64_t>(Format::GROUP, "12,345,678,912,341,241") == 12345678912341241);
             REQUIRE(_fs<uint64_t>("0xFFFFFFFFFFFFFFFF") == 0xFFFFFFFFFFFFFFFF);
-            REQUIRE(_fso<uint64_t>(Format::GROUP, "0xFFFF:FFFF:FFFF:FFFF") ==
-                    0xFFFFFFFFFFFFFFFF);
+            REQUIRE(_fso<uint64_t>(Format::GROUP, "0xFFFF:FFFF:FFFF:FFFF") == 0xFFFFFFFFFFFFFFFF);
             REQUIRE(_fs<uint64_t>("0x100101001100003F") == 0x100101001100003F);
-            REQUIRE(_fso<uint64_t>(Format::HEX, "FFFFFFFFFFFFFFFF") ==
-                    0xFFFFFFFFFFFFFFFF);
-            REQUIRE(_fso<uint64_t>(Format::HEX, "100101001100003F") ==
-                    0x100101001100003F);
+            REQUIRE(_fso<uint64_t>(Format::HEX, "FFFFFFFFFFFFFFFF") == 0xFFFFFFFFFFFFFFFF);
+            REQUIRE(_fso<uint64_t>(Format::HEX, "100101001100003F") == 0x100101001100003F);
         }
     }  // section unpack integral
 
@@ -511,8 +492,7 @@ TEST_CASE("string::format") {
     }
 
     SECTION("Format JSON") {
-        REQUIRE(string::format(R"({"segmentName": "{}"})", "segment.dat") ==
-                R"({"segmentName": "segment.dat"})");
+        REQUIRE(string::format(R"({"segmentName": "{}"})", "segment.dat") == R"({"segmentName": "segment.dat"})");
     }
 }
 

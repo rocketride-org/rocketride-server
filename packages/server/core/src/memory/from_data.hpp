@@ -31,11 +31,9 @@ template <typename T>
 inline Error validate(const T &result) noexcept {
     Error ccode;
 
-    if constexpr (traits::IsDetectedExact<Error, traits::DetectValidateMethod,
-                                          T>{})
+    if constexpr (traits::IsDetectedExact<Error, traits::DetectValidateMethod, T>{})
         ccode = result.__validate();
-    else if constexpr (traits::IsDetectedExact<
-                           void, traits::DetectValidateMethod, T>{})
+    else if constexpr (traits::IsDetectedExact<void, traits::DetectValidateMethod, T>{})
         ccode = _callChk([&] { result.__validate(); });
 
     return ccode;
@@ -76,8 +74,7 @@ inline void unpackPodVector(const Input &in, T &result) noexcept(false) {
 
     auto size = hdr.size;
 
-    if (size % sizeof(Value))
-        APERR_THROW(Ec::Bug, "Invalid alignment", size, sizeof(Value));
+    if (size % sizeof(Value)) APERR_THROW(Ec::Bug, "Invalid alignment", size, sizeof(Value));
 
     result.resize(size / sizeof(Value));
 
@@ -92,12 +89,9 @@ inline void unpackContainer(const Input &in, T &result) noexcept(false) {
     static_assert(!traits::IsArrayV<T>, "Arrays are not supported");
 
     // Limit the scope for now
-    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataUnpackMethod,
-                                          Value, Input>{} ||
-                  traits::IsDetectedExact<void, traits::DetectDataUnpackMethod,
-                                          T, Input>{})
-        static_assert(sizeof(T) == 0,
-                      "Un-packing of custom non pod items is not supported");
+    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataUnpackMethod, Value, Input>{} ||
+                  traits::IsDetectedExact<void, traits::DetectDataUnpackMethod, T, Input>{})
+        static_assert(sizeof(T) == 0, "Un-packing of custom non pod items is not supported");
     else if constexpr (traits::IsFlatSetV<T>)
         unpackContainer(in, result.container);
     else if constexpr (traits::IsFlatMapV<T>)
@@ -106,8 +100,7 @@ inline void unpackContainer(const Input &in, T &result) noexcept(false) {
         if constexpr (traits::IsPodV<Value>)
             unpackPodVector(in, result);
         else if constexpr (traits::IsPairV<Value>) {
-            if constexpr (traits::IsPodV<typename Value::first_type> &&
-                          traits::IsPodV<typename Value::second_type>)
+            if constexpr (traits::IsPodV<typename Value::first_type> && traits::IsPodV<typename Value::second_type>)
                 unpackPodVector(in, result);
             else
                 unpackContainerData(in, result);
@@ -120,46 +113,29 @@ inline void unpackContainer(const Input &in, T &result) noexcept(false) {
 }
 
 template <typename T, typename Input, typename... Args>
-inline auto unpack(const Input &in, T &result, Args &&...args) noexcept
-    -> adapter::concepts::IfInput<Input, Error> {
+inline auto unpack(const Input &in, T &result, Args &&...args) noexcept -> adapter::concepts::IfInput<Input, Error> {
     // Member versions
-    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataUnpackMethod,
-                                          T, Input, Args...>{})
-        return _callChk([&] {
-            return T::__fromData(result, in, std::forward<Args>(args)...);
-        });
-    else if constexpr (traits::IsDetectedExact<void,
-                                               traits::DetectDataUnpackMethod,
-                                               T, Input, Args...>{})
-        return _callChk(
-            [&] { T::__fromData(result, in, std::forward<Args>(args)...); });
+    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataUnpackMethod, T, Input, Args...>{})
+        return _callChk([&] { return T::__fromData(result, in, std::forward<Args>(args)...); });
+    else if constexpr (traits::IsDetectedExact<void, traits::DetectDataUnpackMethod, T, Input, Args...>{})
+        return _callChk([&] { T::__fromData(result, in, std::forward<Args>(args)...); });
 
     // Adl lookup versions
-    else if constexpr (traits::IsDetectedExact<Error,
-                                               traits::DetectDataUnpackFunction,
-                                               T, Input, Args...>{})
-        return _callChk([&] {
-            return __fromData(result, in, std::forward<Args>(args)...);
-        });
-    else if constexpr (traits::IsDetectedExact<void,
-                                               traits::DetectDataUnpackFunction,
-                                               T, Input, Args...>{})
-        return _callChk(
-            [&] { __fromData(result, in, std::forward<Args>(args)...); });
+    else if constexpr (traits::IsDetectedExact<Error, traits::DetectDataUnpackFunction, T, Input, Args...>{})
+        return _callChk([&] { return __fromData(result, in, std::forward<Args>(args)...); });
+    else if constexpr (traits::IsDetectedExact<void, traits::DetectDataUnpackFunction, T, Input, Args...>{})
+        return _callChk([&] { __fromData(result, in, std::forward<Args>(args)...); });
 
     else if constexpr (traits::IsPairV<T>) {
-        if constexpr (traits::IsPodV<typename T::first_type> &&
-                      traits::IsPodV<typename T::second_type>)
-            return _callChk(
-                [&] { return in.read({(uint8_t *)(&result), sizeof(T)}); });
+        if constexpr (traits::IsPodV<typename T::first_type> && traits::IsPodV<typename T::second_type>)
+            return _callChk([&] { return in.read({(uint8_t *)(&result), sizeof(T)}); });
         else
             return _callChk([&] {
                 unpack(in, result.first);
                 unpack(in, result.second);
             });
     } else if constexpr (traits::IsPodV<T>)
-        return _callChk(
-            [&] { return in.read({(uint8_t *)(&result), sizeof(T)}); });
+        return _callChk([&] { return in.read({(uint8_t *)(&result), sizeof(T)}); });
     else if constexpr (traits::IsContainerV<T>)
         return _callChk([&] { unpackContainer(in, result); });
     else
@@ -179,8 +155,7 @@ template <typename T, typename Input, typename... Args>
 inline ErrorOr<T> fromData(const Input &in, Args &&...args) noexcept {
     T result = {};
 
-    if (auto ccode = unpack(in, result, std::forward<Args>(args)...))
-        return ccode;
+    if (auto ccode = unpack(in, result, std::forward<Args>(args)...)) return ccode;
 
     // Allow the type to self validate if it exposes a method to do so
     if (auto ccode = validate(result)) return ccode;
@@ -189,8 +164,7 @@ inline ErrorOr<T> fromData(const Input &in, Args &&...args) noexcept {
 }
 
 template <typename T, typename Input, typename... Args>
-inline Error fromDataAssign(const Input &in, T &result,
-                            Args &&...args) noexcept {
+inline Error fromDataAssign(const Input &in, T &result, Args &&...args) noexcept {
     return unpack(in, result, std::forward<Args>(args)...);
 }
 

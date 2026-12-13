@@ -27,32 +27,28 @@ namespace rocketride::string {
 
 // Concatenate chr + view = str
 template <typename ChrT, typename TraitsT>
-inline Str<ChrT, TraitsT> operator+(ChrT chr,
-                                    StrView<ChrT, TraitsT> view) noexcept {
+inline Str<ChrT, TraitsT> operator+(ChrT chr, StrView<ChrT, TraitsT> view) noexcept {
     Str<ChrT, TraitsT> res;
     return res.append(chr).append(view);
 }
 
 // Concatenate chr ptr + view = str
 template <typename ChrT, typename TraitsT>
-inline Str<ChrT, TraitsT> operator+(const ChrT *chr,
-                                    StrView<ChrT, TraitsT> view) noexcept {
+inline Str<ChrT, TraitsT> operator+(const ChrT *chr, StrView<ChrT, TraitsT> view) noexcept {
     Str<ChrT, TraitsT> res;
     return res.append(chr).append(view);
 }
 
 // Concatenate view + ptr = str
 template <typename ChrT, typename TraitsT>
-inline Str<ChrT, TraitsT> operator+(StrView<ChrT, TraitsT> view,
-                                    const ChrT *str) noexcept {
+inline Str<ChrT, TraitsT> operator+(StrView<ChrT, TraitsT> view, const ChrT *str) noexcept {
     Str<ChrT, TraitsT> result = view;
     return result += str;
 }
 
 // Concatenate view + view = str
 template <typename LChrT, typename LTraitsT, typename RChrT, typename RTraitsT>
-inline Str<LChrT, LTraitsT> operator+(StrView<LChrT, LTraitsT> lhs,
-                                      StrView<RChrT, RTraitsT> rhs) noexcept {
+inline Str<LChrT, LTraitsT> operator+(StrView<LChrT, LTraitsT> lhs, StrView<RChrT, RTraitsT> rhs) noexcept {
     Str<LChrT, LTraitsT> result = lhs;
     return result += rhs;
 }

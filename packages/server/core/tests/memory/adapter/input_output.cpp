@@ -86,8 +86,7 @@ TEST_CASE("memory::adapter::InputOutput") {
     SECTION("copyFile") {
         {
             file::FileStream source(root / "copySource.dat", file::Mode::WRITE);
-            for (auto i = 0; i < 10; i++)
-                *source.write(string::repeat(_ts(i), 1_mb));
+            for (auto i = 0; i < 10; i++) *source.write(string::repeat(_ts(i), 1_mb));
         }
 
         file::FileStream source(root / "copySource.dat", file::Mode::READ);

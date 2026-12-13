@@ -38,15 +38,12 @@ inline Lvl mapLogLevel(iText lvl) noexcept {
     return _fsc<Lvl>(str).valueOr(Lvl::_end);
 }
 
-inline Lvl mapLogLevel(uint32_t lvl) noexcept {
-    return mapLogLevel(EnumFrom<Lvl>(lvl));
-}
+inline Lvl mapLogLevel(uint32_t lvl) noexcept { return mapLogLevel(EnumFrom<Lvl>(lvl)); }
 
 // Enumerates passed in args to all of our log control apis,
 // smart enough to auto expand any strings with comma delimiters
 template <typename Callback, typename... Levels>
-inline Error enumerateLevelStates(Callback &&callback,
-                                  Levels &&...levels) noexcept {
+inline Error enumerateLevelStates(Callback &&callback, Levels &&...levels) noexcept {
     auto processLevelArgs = [&](const auto &lvl) noexcept -> Error {
         if constexpr (std::is_constructible_v<Text, decltype(lvl)>) {
             Text lvls{lvl};
@@ -61,8 +58,7 @@ inline Error enumerateLevelStates(Callback &&callback,
         }
         // If its a tuple, explode it out
         else if constexpr (traits::IsTupleV<decltype(lvl)>) {
-            _forEach(lvl,
-                     [&](auto id) { callback(LvlState()[EnumIndex(id)], id); });
+            _forEach(lvl, [&](auto id) { callback(LvlState()[EnumIndex(id)], id); });
         } else {
             auto &state = LvlState();
             if (auto id = mapLogLevel(lvl); id != Lvl::_end)
@@ -133,8 +129,7 @@ template <bool Conjunction, typename... Levels>
 inline bool isLevelEnabled(Levels &&...levels) noexcept {
     if (LvlState()[EnumIndex(Lvl::All)].enabled) return true;
 
-    return isLevelExplicitlyEnabled<Conjunction>(
-        std::forward<Levels>(levels)...);
+    return isLevelExplicitlyEnabled<Conjunction>(std::forward<Levels>(levels)...);
 }
 
 // Disables all levels, excluding any marked sticky

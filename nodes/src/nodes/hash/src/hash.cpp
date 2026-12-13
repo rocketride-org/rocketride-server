@@ -65,9 +65,7 @@ Error IFilterInstance::ioControl(IOCTRL *pCommand) noexcept {
     // Based on the request being issued
     switch (pCommand->ioctrl) {
         case IOCTRL_ID::HASH: {
-            if (!m_isFinalized)
-                return APERR(Ec::InvalidCommand,
-                             "The hash has not yet been finalized");
+            if (!m_isFinalized) return APERR(Ec::InvalidCommand, "The hash has not yet been finalized");
 
             // This is for us, return the hash
             auto ioctrlHash = static_cast<IOCTRL_HASH *>(pCommand);
@@ -91,11 +89,9 @@ Error IFilterInstance::ioControl(IOCTRL *pCommand) noexcept {
 ///		Error if different hashes
 //-------------------------------------------------------------------------
 Error IFilterInstance::isEqualTagHash(const TAG_HASH *pTag) noexcept {
-    if (!m_isFinalized)
-        return APERR(Ec::InvalidCommand, "The hash has not yet been finalized");
+    if (!m_isFinalized) return APERR(Ec::InvalidCommand, "The hash has not yet been finalized");
 
-    bool same = std::memcmp(pTag->data.data, static_cast<uint8_t *>(m_hash),
-                            m_hash.DigestLen) == 0;
+    bool same = std::memcmp(pTag->data.data, static_cast<uint8_t *>(m_hash), m_hash.DigestLen) == 0;
     if (!same) return APERR(Ec::Bug, "Hash is different to the provided one.");
     return {};
 }
@@ -107,8 +103,7 @@ Error IFilterInstance::isEqualTagHash(const TAG_HASH *pTag) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 Error IFilterInstance::writeHashTag() noexcept {
-    if (!m_isFinalized)
-        return APERR(Ec::InvalidCommand, "The hash has not yet been finalized");
+    if (!m_isFinalized) return APERR(Ec::InvalidCommand, "The hash has not yet been finalized");
 
     // Get the internal tag buffer
     TAG *pTagBuffer;
@@ -117,8 +112,7 @@ Error IFilterInstance::writeHashTag() noexcept {
     // Build the hash tag
     auto pHashTag = TAG_HASH::build(pTagBuffer);
 
-    std::memcpy(pHashTag->data.data, static_cast<uint8_t *>(m_hash),
-                m_hash.DigestLen);
+    std::memcpy(pHashTag->data.data, static_cast<uint8_t *>(m_hash), m_hash.DigestLen);
     pHashTag->setHashSize(static_cast<Dword>(m_hash.DigestLen));
     if (auto ccode = Parent::writeTag(pHashTag)) return ccode;
     return {};
@@ -132,8 +126,7 @@ Error IFilterInstance::writeHashTag() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::computeHash(
-    const TAG_OBJECT_STREAM_DATA *pData) noexcept {
+Error IFilterInstance::computeHash(const TAG_OBJECT_STREAM_DATA *pData) noexcept {
     // Update the hash
     m_context.update(InputData{(Byte *)pData->data.data, pData->size});
     return {};
@@ -167,8 +160,7 @@ Error IFilterInstance::writeTag(const TAG *pTag) noexcept {
 
         case TAG_OBJECT_END::ID: {
             // Make sure we have not received duplicate object ends
-            if (m_isFinalized)
-                return APERR(Ec::InvalidCommand, "Hash is already finalized");
+            if (m_isFinalized) return APERR(Ec::InvalidCommand, "Hash is already finalized");
 
             // We need to write this first, so that the hash is the LAST
             // thing we write. If we wrote the hash tag first, then the

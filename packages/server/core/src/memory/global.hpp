@@ -27,18 +27,13 @@ namespace rocketride::memory {
 
 template <typename DataT, typename ChrT, typename AllocT, typename TraitsT,
           typename = std::enable_if<sizeof(DataT) == sizeof(ChrT)>>
-inline bool operator==(const Data<DataT, AllocT> &data,
-                       string::StrView<ChrT, TraitsT> str) noexcept {
-    return string::StrView<ChrT, TraitsT>{data.template cast<const ChrT>(),
-                                          data.size()} == str;
+inline bool operator==(const Data<DataT, AllocT> &data, string::StrView<ChrT, TraitsT> str) noexcept {
+    return string::StrView<ChrT, TraitsT>{data.template cast<const ChrT>(), data.size()} == str;
 }
 
-template <typename DataT, typename ChrT, typename TraitsT,
-          typename = std::enable_if<sizeof(DataT) == sizeof(ChrT)>>
-inline bool operator==(DataView<DataT> data,
-                       string::StrView<ChrT, TraitsT> str) noexcept {
-    return string::StrView<ChrT, TraitsT>{data.template cast<const ChrT>(),
-                                          data.size()} == str;
+template <typename DataT, typename ChrT, typename TraitsT, typename = std::enable_if<sizeof(DataT) == sizeof(ChrT)>>
+inline bool operator==(DataView<DataT> data, string::StrView<ChrT, TraitsT> str) noexcept {
+    return string::StrView<ChrT, TraitsT>{data.template cast<const ChrT>(), data.size()} == str;
 }
 
 }  // namespace rocketride::memory

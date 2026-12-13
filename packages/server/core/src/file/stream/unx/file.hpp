@@ -46,8 +46,7 @@ public:
     File() = default;
 
     template <typename ChrT, typename TraitsT, typename AllocT>
-    File(const string::Str<ChrT, TraitsT, AllocT> &path,
-         Mode mode) noexcept(false) {
+    File(const string::Str<ChrT, TraitsT, AllocT> &path, Mode mode) noexcept(false) {
         *open(path, mode);
     }
 
@@ -67,12 +66,10 @@ public:
         }
 
         unmap();
-        if (auto locked = std::exchange(m_locked, false); locked)
-            ::flock(m_hFile, LOCK_UN | LOCK_NB);
+        if (auto locked = std::exchange(m_locked, false); locked) ::flock(m_hFile, LOCK_UN | LOCK_NB);
 
         if (auto h = std::exchange(m_hFile, -1); h != -1) {
-            if (::close(h))
-                return APERRT(errno, "Received error while closing file");
+            if (::close(h)) return APERRT(errno, "Received error while closing file");
         }
 
         return {};
@@ -90,8 +87,7 @@ public:
     }
 
     template <typename ChrT, typename TraitsT, typename AllocT>
-    Error open(const string::Str<ChrT, TraitsT, AllocT> &path,
-               Mode mode) noexcept {
+    Error open(const string::Str<ChrT, TraitsT, AllocT> &path, Mode mode) noexcept {
         close();
 
         int oflag = 0;
@@ -126,8 +122,7 @@ public:
         oflag |= O_NOFOLLOW;
 
         // Open the file
-        mode_t newFileOpenMode =
-            S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH;
+        mode_t newFileOpenMode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH;
         m_hFile = ::open(path, oflag, newFileOpenMode);
         if (m_hFile == -1) {
             return APERRT(errno, "Open", path);
@@ -139,8 +134,7 @@ public:
         // Lock the file
         if (lockType) {
             auto res = ::flock(m_hFile, lockType | LOCK_NB);
-            if (res == -1)
-                return APERRT(errno, "Unable to lock file", path, lockType);
+            if (res == -1) return APERRT(errno, "Unable to lock file", path, lockType);
             m_locked = true;
         }
 
@@ -176,8 +170,7 @@ public:
         auto res = ::write(m_hFile, data, data.size());
         if (res == -1) return APERRT(errno, "Write", data.size());
 
-        if (res != data.size())
-            return APERRT(Ec::Write, "Partial write", data.size());
+        if (res != data.size()) return APERRT(Ec::Write, "Partial write", data.size());
 
         return {};
     }
@@ -186,11 +179,9 @@ public:
         ASSERT(data.size() <= MaxIOSize);
 
         auto res = ::pwrite(m_hFile, data, data.size(), offset);
-        if (res == -1)
-            return APERRT(errno, "Write offset", offset, data.size());
+        if (res == -1) return APERRT(errno, "Write offset", offset, data.size());
 
-        if (res != data.size())
-            return APERRT(Ec::Write, "Partial write", offset, data.size());
+        if (res != data.size()) return APERRT(Ec::Write, "Partial write", offset, data.size());
 
         return {};
     }
@@ -208,8 +199,7 @@ public:
     }
 
     Error truncate(uint64_t offset) noexcept {
-        if (::ftruncate(m_hFile, offset))
-            return APERRT(errno, "Failed to truncate at offset", offset);
+        if (::ftruncate(m_hFile, offset)) return APERRT(errno, "Failed to truncate at offset", offset);
         return {};
     }
 
@@ -217,8 +207,7 @@ public:
                   std::optional<std::reference_wrapper<uint64_t>> adjustedMapSize = {}) noexcept {
         if (requestedSize == 0) return {};
 
-        if (m_map)
-            return APERRT(Ec::InvalidParam, "Mapping already established");
+        if (m_map) return APERRT(Ec::InvalidParam, "Mapping already established");
 
         auto mapSize = memory::alignUp(requestedSize, plat::pageSize());
 
@@ -228,40 +217,31 @@ public:
             mapSize = std::min(*length, mapSize);
         } else {
             if (::ftruncate(m_hFile, requestedSize))
-                return APERRT(errno, "Failed to grow mapped file to offset",
-                              requestedSize);
+                return APERRT(errno, "Failed to grow mapped file to offset", requestedSize);
         }
 
         if (adjustedMapSize) adjustedMapSize->get() = mapSize;
 
-        auto buff =
-            ::mmap(0, mapSize, PROT_READ | (isWriteMode(mode) ? PROT_WRITE : 0),
-                   MAP_SHARED, m_hFile, 0);
+        auto buff = ::mmap(0, mapSize, PROT_READ | (isWriteMode(mode) ? PROT_WRITE : 0), MAP_SHARED, m_hFile, 0);
 
-        if (buff == MAP_FAILED)
-            return APERRT(errno, "Failed to map file", mapSize);
+        if (buff == MAP_FAILED) return APERRT(errno, "Failed to map file", mapSize);
 
-        LOGT("Initialized mapping of size {,s}({,c}) {}", mapSize, mapSize,
-             mode);
+        LOGT("Initialized mapping of size {,s}({,c}) {}", mapSize, mapSize, mode);
 
         m_map = {buff, mapSize};
         m_mapMode = mode;
         return {};
     }
 
-    ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset,
-                           uint64_t requestedSize) noexcept {
-        if (requestedOffset == 0 && requestedSize == 0)
-            return MappedCtx{mode, nullptr, requestedOffset, requestedSize};
+    ErrorOr<MappedCtx> map(Mode mode, uint64_t requestedOffset, uint64_t requestedSize) noexcept {
+        if (requestedOffset == 0 && requestedSize == 0) return MappedCtx{mode, nullptr, requestedOffset, requestedSize};
 
         if (!m_map) {
-            if (auto ccode = mapInit(mode, requestedSize, requestedSize))
-                return ccode;
+            if (auto ccode = mapInit(mode, requestedSize, requestedSize)) return ccode;
         }
 
         if (isWriteMode(mode) != isWriteMode(m_mapMode))
-            return APERRT(Ec::Bug, "Map initialized in different mode", mode,
-                          m_mapMode);
+            return APERRT(Ec::Bug, "Map initialized in different mode", mode, m_mapMode);
 
         // Round up due to page restrictions
         auto offset = requestedOffset;
@@ -274,11 +254,9 @@ public:
         // Slice off a chunk
         auto chunk = m_map.sliceAt(offset, size);
         if (chunk.size() != size)
-            return APERRT(Ec::Bug, "Not enough room in map for offset/size",
-                          offset, size, m_map.size());
+            return APERRT(Ec::Bug, "Not enough room in map for offset/size", offset, size, m_map.size());
 
-        LOGT("Mapped offset {,c}({,s}) => {,c}({,s}) {}", offset, offset, size,
-             size, mode);
+        LOGT("Mapped offset {,c}({,s}) => {,c}({,s}) {}", offset, offset, size, size, mode);
 
         return MappedCtx{mode, chunk, offset, size};
     }

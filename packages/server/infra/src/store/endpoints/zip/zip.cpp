@@ -48,16 +48,14 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
 
     // Make sure it is a substreamable endpoint
     if (!(caps & Url::PROTOCOL_CAPS::SUBSTREAM))
-        return APERR(Ec::InvalidParam,
-                     "Zip format requires a substream endpoint");
+        return APERR(Ec::InvalidParam, "Zip format requires a substream endpoint");
 
     // Make the stream
     m_stream = stream::makeStream(m_streamUrl);
     if (!m_stream) return m_stream.ccode();
 
     // Open the stream (connects or opens the file)
-    if (auto ccode = m_stream->open(m_streamUrl, stream::Mode::WRITE))
-        return ccode;
+    if (auto ccode = m_stream->open(m_streamUrl, stream::Mode::WRITE)) return ccode;
 
     // Call our parent
     return Parent::beginFilterGlobal();

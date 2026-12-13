@@ -46,8 +46,7 @@ public:
     // Public API
     //-----------------------------------------------------------------
     Error writeData(InputData &data) noexcept override;
-    ErrorOr<size_t> readData(uint64_t offset,
-                             OutputData &data) noexcept override;
+    ErrorOr<size_t> readData(uint64_t offset, OutputData &data) noexcept override;
     Error clear() noexcept override;
     size_t size() const noexcept override { return m_dataSize; }
 

@@ -33,7 +33,5 @@ namespace rocketride::store::filter::filesys::smb {
 /// @param[in]  syntaxOnly
 ///     Perform a syntax check only
 //-----------------------------------------------------------------
-Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
-    return Parent::validateConfig(syntaxOnly);
-}
+Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept { return Parent::validateConfig(syntaxOnly); }
 }  // namespace rocketride::store::filter::filesys::smb

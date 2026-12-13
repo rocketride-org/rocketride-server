@@ -15,9 +15,9 @@
 // =============================================================================
 
 #ifdef _WIN32
-    #define ROCKETRIDE_NODE_API __declspec(dllexport)
+#define ROCKETRIDE_NODE_API __declspec(dllexport)
 #else
-    #define ROCKETRIDE_NODE_API __attribute__((visibility("default")))
+#define ROCKETRIDE_NODE_API __attribute__((visibility("default")))
 #endif
 
 // The names the engine looks up. Kept as macros so the loader and the node

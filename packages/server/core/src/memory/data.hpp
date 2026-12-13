@@ -47,8 +47,7 @@ public:
 
     static_assert(std::is_same_v<traits::ValueT<allocator_type>, value_type>,
                   "Cannot mix allocator of different value types");
-    static_assert(traits::IsPodV<DataT>,
-                  "Only pod types allowed for data type");
+    static_assert(traits::IsPodV<DataT>, "Only pod types allowed for data type");
 
     // Expose parent constructors and most parent methods
     using Parent::assign;
@@ -74,20 +73,11 @@ public:
     using Parent::size;
     using Parent::swap;
 
-    Data(const DataView<const DataT> &data,
-         const allocator_type &alloc = {}) noexcept
-        : Parent(alloc) {
-        append(data);
-    }
+    Data(const DataView<const DataT> &data, const allocator_type &alloc = {}) noexcept : Parent(alloc) { append(data); }
 
-    Data(const DataView<DataT> &data, const allocator_type &alloc = {}) noexcept
-        : Parent(alloc) {
-        append(data);
-    }
+    Data(const DataView<DataT> &data, const allocator_type &alloc = {}) noexcept : Parent(alloc) { append(data); }
 
-    Data(const value_type *const data, size_t len,
-         const allocator_type &alloc = {}) noexcept
-        : Parent(alloc) {
+    Data(const value_type *const data, size_t len, const allocator_type &alloc = {}) noexcept : Parent(alloc) {
         append(data, len * sizeof(DataT));
     }
 
@@ -105,8 +95,7 @@ public:
 
     template <typename T>
     bool operator==(const DataView<T> &other) const noexcept {
-        return size() == other.size() &&
-               std::memcmp(data(), other.data(), size()) == 0;
+        return size() == other.size() && std::memcmp(data(), other.data(), size()) == 0;
     }
 
     auto availAt(size_t offset = 0) const noexcept {
@@ -160,9 +149,7 @@ public:
 
     value_type &operator*() noexcept { return data(); }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
     decltype(auto) append(const T *data, size_t length = sizeof(T)) noexcept {
         if (!length) return *this;
 
@@ -172,83 +159,57 @@ public:
         return *this;
     }
 
-    decltype(auto) append(const Data &data) noexcept {
-        return append(data.data(), data.size());
-    }
+    decltype(auto) append(const Data &data) noexcept { return append(data.data(), data.size()); }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
-    decltype(auto) append(const void *data,
-                          size_t length = sizeof(T)) noexcept {
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
+    decltype(auto) append(const void *data, size_t length = sizeof(T)) noexcept {
         return append(reinterpret_cast<const uint8_t *>(data), length);
     }
 
-    decltype(auto) append(DataView<const DataT> data) noexcept {
-        return append(data, data.size() * sizeof(DataT));
-    }
+    decltype(auto) append(DataView<const DataT> data) noexcept { return append(data, data.size() * sizeof(DataT)); }
 
-    decltype(auto) append(DataView<DataT> data) noexcept {
-        return append(data, data.size() * sizeof(DataT));
-    }
+    decltype(auto) append(DataView<DataT> data) noexcept { return append(data, data.size() * sizeof(DataT)); }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
-    decltype(auto) castAt(size_t offset,
-                          size_t expectedLength = sizeof(T)) noexcept {
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
+    decltype(auto) castAt(size_t offset, size_t expectedLength = sizeof(T)) noexcept {
         ASSERT(availAt(offset) >= expectedLength);
         return reinterpret_cast<T *>(&at(offset));
     }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
-    decltype(auto) castAt(size_t offset,
-                          size_t expectedLength = sizeof(T)) const noexcept {
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
+    decltype(auto) castAt(size_t offset, size_t expectedLength = sizeof(T)) const noexcept {
         ASSERT(availAt(offset) >= expectedLength);
         return reinterpret_cast<const T *>(&at(offset));
     }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
     T *tryCastAt(size_t offset, size_t expectedLength = sizeof(T)) noexcept {
         if (availAt(offset) < expectedLength) return nullptr;
         return reinterpret_cast<T *>(&at(offset));
     }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
-    const T *tryCastAt(size_t offset,
-                       size_t expectedLength = sizeof(T)) const noexcept {
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
+    const T *tryCastAt(size_t offset, size_t expectedLength = sizeof(T)) const noexcept {
         if (availAt(offset) < expectedLength) return nullptr;
         return reinterpret_cast<const T *>(&at(offset));
     }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
     decltype(auto) cast(size_t expectedLength = 1) noexcept {
         return castAt<T>(0, expectedLength);
     }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_standard_layout_v<T> ||
-                                          std::is_void_v<T>>>
+    template <typename T = value_type, typename = std::enable_if_t<std::is_standard_layout_v<T> || std::is_void_v<T>>>
     decltype(auto) cast(size_t expectedLength = 1) const noexcept {
         return castAt<const T>(0, expectedLength);
     }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_class_v<T>>>
+    template <typename T = value_type, typename = std::enable_if_t<std::is_class_v<T>>>
     const T *operator->() const noexcept {
         return castAt<const T>(0);
     }
 
-    template <typename T = value_type,
-              typename = std::enable_if_t<std::is_class_v<T>>>
+    template <typename T = value_type, typename = std::enable_if_t<std::is_class_v<T>>>
     T *operator->() noexcept {
         return castAt<const T>(0);
     }
@@ -257,13 +218,10 @@ public:
         std::memcpy(castAt(offset, length), data, length);
     }
 
-    auto copy(const void *data, size_t length) noexcept {
-        copyAt(0, data, length);
-    }
+    auto copy(const void *data, size_t length) noexcept { copyAt(0, data, length); }
 
     template <typename T, typename A>
-    auto copyAt(size_t offset, const Data<T, A> &data,
-                std::optional<size_t> length = {}) noexcept {
+    auto copyAt(size_t offset, const Data<T, A> &data, std::optional<size_t> length = {}) noexcept {
         const auto requested = length.value_or(data.size());
         std::memcpy(castAt(offset, requested), data.cast(requested), requested);
     }
@@ -288,13 +246,10 @@ public:
         copyAt(0, data);
     }
 
-    operator string::StrView<ElemType>() const noexcept {
-        return {data(), size()};
-    }
+    operator string::StrView<ElemType>() const noexcept { return {data(), size()}; }
 
     template <typename T = value_type>
-    DataView<const T> sliceAt(size_t offset = 0,
-                              std::optional<size_t> length = {}) const noexcept {
+    DataView<const T> sliceAt(size_t offset = 0, std::optional<size_t> length = {}) const noexcept {
         auto avail = sizeAt(offset);
         auto requested = length.value_or(avail);
         if (requested > avail) requested = avail;
@@ -335,16 +290,12 @@ public:
 
     operator memory::DataView<const DataT>() const noexcept { return toView(); }
 
-    template <typename ChrT = Utf8Chr,
-              typename TraitsT = std::char_traits<ChrT>>
-    string::StrView<ChrT, TraitsT> toTextView(
-        size_t offset = 0, std::optional<size_t> length = {}) const noexcept {
-        static_assert(
-            sizeof(value_type) == sizeof(ChrT),
-            "Cannot cast to TextView with fundamentally different type size");
+    template <typename ChrT = Utf8Chr, typename TraitsT = std::char_traits<ChrT>>
+    string::StrView<ChrT, TraitsT> toTextView(size_t offset = 0, std::optional<size_t> length = {}) const noexcept {
+        static_assert(sizeof(value_type) == sizeof(ChrT),
+                      "Cannot cast to TextView with fundamentally different type size");
         auto slice = sliceAt(offset, length);
-        return string::StrView<ChrT, TraitsT>(
-            reinterpret_cast<const ChrT *>(slice.data()), slice.size());
+        return string::StrView<ChrT, TraitsT>(reinterpret_cast<const ChrT *>(slice.data()), slice.size());
     }
 
     template <typename Buffer>

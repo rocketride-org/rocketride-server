@@ -80,15 +80,12 @@ public:
             // "If the Family ID field is equal to 15, the family is equal to
             // the sum of the Extended Family ID and the Family ID fields.
             // Otherwise, the family is equal to value of the Family ID field."
-            m_family =
-                sig.family == 15 ? sig.extendedFamily + sig.family : sig.family;
+            m_family = sig.family == 15 ? sig.extendedFamily + sig.family : sig.family;
             // "If the Family ID field is either 6 or 15, the model is equal to
             // the sum of the Extended Model ID field shifted left by 4 bits and
             // the Model field. Otherwise, the model is equal to the value of
             // the Model field."
-            m_model = (sig.family == 6 || sig.family == 15)
-                          ? (sig.extendedModel << 4) + sig.model
-                          : sig.model;
+            m_model = (sig.family == 6 || sig.family == 15) ? (sig.extendedModel << 4) + sig.model : sig.model;
             m_stepping = sig.stepping;
 
             m_f1_ECX = data[1][2];
@@ -104,8 +101,7 @@ public:
         // Query extended CPU info (up to 0x80000004)
         const uint32_t maxCpuidEx = cpuidExMax();
         std::vector<std::array<uint32_t, 4>> extdata;
-        for (uint32_t i = 0x80000000; i <= std::min(maxCpuidEx, 0x80000004);
-             ++i) {
+        for (uint32_t i = 0x80000000; i <= std::min(maxCpuidEx, 0x80000004); ++i) {
             extdata.push_back(cpuid(i));
         }
 

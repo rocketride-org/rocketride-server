@@ -125,8 +125,7 @@ struct IServiceConfig {
     ///	@details
     ///		The stream format
     //-----------------------------------------------------------------
-    EXPORT_UPDATE_BEHAVIOR exportUpdateBehavior =
-        EXPORT_UPDATE_BEHAVIOR::UNKNOWN;
+    EXPORT_UPDATE_BEHAVIOR exportUpdateBehavior = EXPORT_UPDATE_BEHAVIOR::UNKNOWN;
 
     //-----------------------------------------------------------------
     ///	@details

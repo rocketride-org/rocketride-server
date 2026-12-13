@@ -50,8 +50,7 @@ public:
             std::thread::id threadId = std::this_thread::get_id();
 
             // Output a message indicating the thread ID
-            LOG(GIL, "LockPython: Incrementing context reference on thread ",
-                threadId);
+            LOG(GIL, "LockPython: Incrementing context reference on thread ", threadId);
         }
 
         if (log::isLevelEnabled(Lvl::GIL)) {

@@ -25,19 +25,13 @@
 
 namespace rocketride::file::snap {
 
-ErrorOr<Context> create(const std::vector<Path> &path, bool persist) noexcept {
-    return APERR(Ec::NotSupported);
-}
+ErrorOr<Context> create(const std::vector<Path> &path, bool persist) noexcept { return APERR(Ec::NotSupported); }
 
-ErrorOr<Context> create(bool persist) noexcept {
-    return APERR(Ec::NotSupported);
-}
+ErrorOr<Context> create(bool persist) noexcept { return APERR(Ec::NotSupported); }
 
 ErrorOr<Context> list(bool persist) noexcept { return APERR(Ec::NotSupported); }
 
-Error buildMaps(const SnapMap &snaps, VolMap &vols, MountMap &mounts) noexcept {
-    return APERR(Ec::NotSupported);
-}
+Error buildMaps(const SnapMap &snaps, VolMap &vols, MountMap &mounts) noexcept { return APERR(Ec::NotSupported); }
 
 Path map(const Context &ctx, const file::Path &path) noexcept { return path; }
 

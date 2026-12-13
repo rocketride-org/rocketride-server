@@ -66,8 +66,7 @@ public:
      * @return Value of the corresponding key inside the corresponding
      * partition, or error
      */
-    virtual ErrorOr<Text> getValue(TextView partition,
-                                   TextView key) noexcept = 0;
+    virtual ErrorOr<Text> getValue(TextView partition, TextView key) noexcept = 0;
 
     /**
      * @brief Get value of the key for the default partition
@@ -86,8 +85,7 @@ public:
      * @param value Value to set
      * @return Error if set failed
      */
-    virtual Error setValue(TextView partition, TextView key,
-                           TextView value) noexcept = 0;
+    virtual Error setValue(TextView partition, TextView key, TextView value) noexcept = 0;
 
     /**
      * @brief Set value for the key inside the default partition
@@ -114,8 +112,7 @@ public:
      * @param value Value to set
      * @return Error if set failed
      */
-    ROCKETRIDE_CORE_API Error setSecureValue(TextView key,
-                                             TextView value) noexcept;
+    ROCKETRIDE_CORE_API Error setSecureValue(TextView key, TextView value) noexcept;
 
     /**
      * @brief Delete the corresponding key from the corresponding partition
@@ -165,8 +162,7 @@ public:
      * @param destPartition Destination partition name
      * @return Error if operation failed
      */
-    virtual Error copyAll(TextView srcPartition,
-                          TextView destPartition) noexcept = 0;
+    virtual Error copyAll(TextView srcPartition, TextView destPartition) noexcept = 0;
 
     /**
      * @brief Advanced copy from source partition to the destination partition
@@ -185,8 +181,8 @@ public:
      * @param skipEmptySource Do nothing if source is empty
      * @return Error if operation failed
      */
-    virtual Error moveAll(TextView srcPartition, TextView destPartition,
-                          bool deleteDest, bool skipEmptySource) noexcept = 0;
+    virtual Error moveAll(TextView srcPartition, TextView destPartition, bool deleteDest,
+                          bool skipEmptySource) noexcept = 0;
 
 protected:
     Url m_Url;

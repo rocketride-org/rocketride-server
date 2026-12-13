@@ -26,8 +26,7 @@
 namespace rocketride::file {
 
 TEST_CASE("file::MntEntInfo") {
-    REQUIRE(!isOnRemovableDrive(
-        "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe"));
+    REQUIRE(!isOnRemovableDrive("C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe"));
     if (exists("E:\\SEARCH.md")) {
         REQUIRE(isOnRemovableDrive("E:\\SEARCH.md"));
     }

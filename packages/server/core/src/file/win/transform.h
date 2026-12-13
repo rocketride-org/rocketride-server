@@ -27,12 +27,10 @@ namespace rocketride::file {
 
 struct StatInfo;
 
-void __transform(StatInfo& info, const ::WIN32_FIND_DATAW& platInfo,
-                 const Path& path) noexcept;
-void __transform(StatInfo& info, const ::BY_HANDLE_FILE_INFORMATION& platInfo,
-                 const Path& path) noexcept;
+void __transform(StatInfo &info, const ::WIN32_FIND_DATAW &platInfo, const Path &path) noexcept;
+void __transform(StatInfo &info, const ::BY_HANDLE_FILE_INFORMATION &platInfo, const Path &path) noexcept;
 
-void __toJson(const PlatStatInfo& info, json::Value& val) noexcept;
-void __fromJson(PlatStatInfo& info, const json::Value& val) noexcept;
+void __toJson(const PlatStatInfo &info, json::Value &val) noexcept;
+void __fromJson(PlatStatInfo &info, const json::Value &val) noexcept;
 
 }  // namespace rocketride::file

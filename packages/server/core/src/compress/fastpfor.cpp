@@ -37,18 +37,15 @@
 
 namespace FastPFor {
 
-using FastPFor256 = FastPForLib::CompositeCodec<FastPForLib::FastPFor<8>,
-                                                FastPForLib::VariableByte>;
+using FastPFor256 = FastPForLib::CompositeCodec<FastPForLib::FastPFor<8>, FastPForLib::VariableByte>;
 using CodecT = FastPFor256;
 
-void encode(const uint32_t *data, size_t len, uint32_t *out,
-            size_t &compressedSize) noexcept {
+void encode(const uint32_t *data, size_t len, uint32_t *out, size_t &compressedSize) noexcept {
     static thread_local rocketride::async::Tls<CodecT> codec{_location};
     codec->encodeArray(data, len, out, compressedSize);
 }
 
-void decode(const uint32_t *data, size_t len, uint32_t *out,
-            size_t &recoveredSize) noexcept {
+void decode(const uint32_t *data, size_t len, uint32_t *out, size_t &recoveredSize) noexcept {
     static thread_local rocketride::async::Tls<CodecT> codec{_location};
     codec->decodeArray(data, len, out, recoveredSize);
 }

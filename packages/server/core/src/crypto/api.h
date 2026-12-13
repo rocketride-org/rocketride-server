@@ -41,33 +41,27 @@ using ImmutableKeyId = Sha224Hash;
 ImmutableKeyId immutableKeyId(InputData key) noexcept;
 
 // Encrypt or decrypt (allocating)
-ErrorOr<Buffer> decrypt(InputData ciphertext, const Key& key,
-                        InputData iv) noexcept;
-ErrorOr<Buffer> encrypt(InputData plaintext, const Key& key,
-                        InputData iv) noexcept;
+ErrorOr<Buffer> decrypt(InputData ciphertext, const Key &key, InputData iv) noexcept;
+ErrorOr<Buffer> encrypt(InputData plaintext, const Key &key, InputData iv) noexcept;
 
 // Encrypt or decrypt (pre-allocated)
 // These functions return the range within "out" that was ciphertext/plaintext
-ErrorOr<OutputData> decrypt(InputData in, OutputData out, const Key& key,
-                            InputData iv) noexcept;
-ErrorOr<OutputData> encrypt(InputData in, OutputData out, const Key& key,
-                            InputData iv) noexcept;
+ErrorOr<OutputData> decrypt(InputData in, OutputData out, const Key &key, InputData iv) noexcept;
+ErrorOr<OutputData> encrypt(InputData in, OutputData out, const Key &key, InputData iv) noexcept;
 
 // Embed IV/key ID in buffer and encrypt data after
-ErrorOr<Buffer> embedAndEncrypt(InputData plaintext, const Key& key,
-                                InputData embeddedKeyId) noexcept;
+ErrorOr<Buffer> embedAndEncrypt(InputData plaintext, const Key &key, InputData embeddedKeyId) noexcept;
 
 // Extract embedded IV/key ID and decrypt following data
-ErrorOr<Buffer> extractAndDecrypt(InputData ciphertext, const Key& key,
-                                  InputData expectedEmbeddedKeyId) noexcept;
+ErrorOr<Buffer> extractAndDecrypt(InputData ciphertext, const Key &key, InputData expectedEmbeddedKeyId) noexcept;
 
 // The default path to the CA file on Unix systems
 file::Path commonCertPath() noexcept;
 
 // Get the cipher, key, and embedded key ID used by the engine to encrypt
 // customer secrets as tokens
-const Cipher& engineCipher() noexcept;
-const Key& engineKey() noexcept;
+const Cipher &engineCipher() noexcept;
+const Key &engineKey() noexcept;
 InputData engineKeyId() noexcept;
 
 // Decrypt data encrypted with the engine's key and prefixed with embedded key

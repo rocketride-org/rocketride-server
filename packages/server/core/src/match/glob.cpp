@@ -59,9 +59,7 @@ Error Glob::ccode() const noexcept { return m_parseCcode; }
 bool Glob::failed() const noexcept { return static_cast<bool>(m_parseCcode); }
 
 // Checks whether the mode of this glob is Mode::INVALID or Mode::INIT
-bool Glob::valid() const noexcept {
-    return mode() != Mode::INVALID && mode() != Mode::INIT;
-}
+bool Glob::valid() const noexcept { return mode() != Mode::INVALID && mode() != Mode::INIT; }
 
 // Boolean operator equates to a valid check
 Glob::operator bool() const noexcept { return valid(); }
@@ -69,8 +67,7 @@ Glob::operator bool() const noexcept { return valid(); }
 // The equality operator checks the pattern value against
 // the other glob
 bool Glob::operator==(const Glob &matcher) const noexcept {
-    return m_pattern == matcher.m_pattern && m_mode == matcher.m_mode &&
-           m_caseAware == matcher.m_caseAware;
+    return m_pattern == matcher.m_pattern && m_mode == matcher.m_mode && m_caseAware == matcher.m_caseAware;
 }
 
 // Parses exact match characters
@@ -122,8 +119,7 @@ done:
 // Counts ecaped characters in a string, and also allows for
 // checking additional, non escaped characters to include them
 // in the count
-size_t Glob::countEscaped(TextView str,
-                          std::optional<TextChr> additional) const noexcept {
+size_t Glob::countEscaped(TextView str, std::optional<TextChr> additional) const noexcept {
     bool escaped = false;
     size_t count = {};
 
@@ -157,9 +153,7 @@ Glob::Rule Glob::loadRange(Cursor &cursor) const noexcept {
                 break;
             case '-':
                 if (characters.size() != 2)
-                    return Rule{
-                        Rule::Type::INVALID,
-                        _ts("Too many characters in range:", characters)};
+                    return Rule{Rule::Type::INVALID, _ts("Too many characters in range:", characters)};
                 characters += cursor.current();
                 range = true;
                 break;
@@ -178,9 +172,7 @@ Glob::Rule Glob::loadRange(Cursor &cursor) const noexcept {
 
 done:
     if (range) {
-        if (characters.size() != 5)
-            return Rule{Rule::Type::INVALID,
-                        _ts("Too many characters in range:", characters)};
+        if (characters.size() != 5) return Rule{Rule::Type::INVALID, _ts("Too many characters in range:", characters)};
         cursor.advance();
         rangeStart = characters[1];
         rangeEnd = characters[3];
@@ -188,9 +180,7 @@ done:
 
     if (cursor.valid()) cursor.advance();
 
-    if (negation)
-        return Rule{Rule::Type::RANGE_NEGATE, std::move(characters), rangeStart,
-                    rangeEnd};
+    if (negation) return Rule{Rule::Type::RANGE_NEGATE, std::move(characters), rangeStart, rangeEnd};
 
     return Rule{Rule::Type::RANGE, std::move(characters), rangeStart, rangeEnd};
 }
@@ -232,16 +222,13 @@ Error Glob::init() noexcept {
     m_rules = std::move(globRules);
 
     // Now set our mode based on some obvious states
-    if (m_rules.size() == 2 && m_rules[1].type == Rule::Type::ANY_MANY &&
-        m_rules[0].type == Rule::Type::EXACT) {
+    if (m_rules.size() == 2 && m_rules[1].type == Rule::Type::ANY_MANY && m_rules[0].type == Rule::Type::EXACT) {
         m_mode = Mode::STARTS_WITH;
         m_modeIndex = 0;
-    } else if (m_rules.size() == 2 && m_rules[0].type == Rule::Type::ANY_MANY &&
-               m_rules[1].type == Rule::Type::EXACT) {
+    } else if (m_rules.size() == 2 && m_rules[0].type == Rule::Type::ANY_MANY && m_rules[1].type == Rule::Type::EXACT) {
         m_mode = Mode::ENDS_WITH;
         m_modeIndex = 1;
-    } else if (m_rules.size() == 3 && m_rules[0].type == Rule::Type::ANY_MANY &&
-               m_rules[1].type == Rule::Type::EXACT &&
+    } else if (m_rules.size() == 3 && m_rules[0].type == Rule::Type::ANY_MANY && m_rules[1].type == Rule::Type::EXACT &&
                m_rules[2].type == Rule::Type::ANY_MANY) {
         m_mode = Mode::CONTAINS;
         m_modeIndex = 1;

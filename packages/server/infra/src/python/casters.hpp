@@ -75,8 +75,7 @@ public:
     /// @details
     ///     Cast a json::Value to a py::dict
     //-------------------------------------------------------------
-    static py::handle cast(const rocketride::json::Value &src,
-                           py::return_value_policy policy, py::handle parent) {
+    static py::handle cast(const rocketride::json::Value &src, py::return_value_policy policy, py::handle parent) {
         // Get the value
         auto obj = rocketride::python::getPythonValue(src);
 
@@ -98,18 +97,15 @@ public:
     // Conversion from Python to C++ (py::str to Text, which is std::string)
     bool load(py::handle src, bool) {
         if (py::isinstance<py::str>(src)) {
-            value = py::cast<std::string>(
-                src);  // Converts Python str to std::string
+            value = py::cast<std::string>(src);  // Converts Python str to std::string
             return true;
         }
         return false;
     }
 
     // Conversion from C++ to Python (Text to py::str)
-    static py::handle cast(const Text &src, py::return_value_policy policy,
-                           py::handle parent) {
-        return py::str(src)
-            .release();  // Converts std::string (Text) to Python str
+    static py::handle cast(const Text &src, py::return_value_policy policy, py::handle parent) {
+        return py::str(src).release();  // Converts std::string (Text) to Python str
     }
 };
 
@@ -133,8 +129,7 @@ public:
     }
 
     // Conversion from C++ to Python
-    static py::handle cast(const Error &ccode, py::return_value_policy policy,
-                           py::handle parent) {
+    static py::handle cast(const Error &ccode, py::return_value_policy policy, py::handle parent) {
         if (ccode) throw ccode;
         return py::none();
     }

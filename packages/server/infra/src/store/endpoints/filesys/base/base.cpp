@@ -46,18 +46,13 @@ Error IBaseEndpoint<LvlT>::beginEndpoint(OPEN_MODE openMode_) noexcept {
         case SERVICE_MODE::TARGET:
             // For target mode, make sure we have a store path first. This
             // is regardless of the format type
-            if (!config.storePath)
-                return APERR(Ec::InvalidParam, "No storePath specified");
+            if (!config.storePath) return APERR(Ec::InvalidParam, "No storePath specified");
             break;
     }
 
     // Get our parameters
-    if (auto ccode = config.parameters.lookupAssign("excludeExternalDrives",
-                                                    m_excludeExternalDrives))
-        return ccode;
-    if (auto ccode = config.parameters.lookupAssign("excludeSymlinks",
-                                                    m_excludeSymlinks))
-        return ccode;
+    if (auto ccode = config.parameters.lookupAssign("excludeExternalDrives", m_excludeExternalDrives)) return ccode;
+    if (auto ccode = config.parameters.lookupAssign("excludeSymlinks", m_excludeSymlinks)) return ccode;
 
     // And call the parent
     return Parent::beginEndpoint(openMode_);
@@ -77,9 +72,7 @@ Error IBaseEndpoint<LvlT>::getConfigSubKey(Text &key) noexcept {
 template <log::Lvl LvlT>
 Error IBaseInstance<LvlT>::getPermissions(Entry &entry) noexcept {
     // Startup the worker
-    if (auto ccode =
-            permissions.beginPerm(entry, m_endpoint.permissionInfo, m_endpoint))
-        return ccode;
+    if (auto ccode = permissions.beginPerm(entry, m_endpoint.permissionInfo, m_endpoint)) return ccode;
 
     return {};
 }

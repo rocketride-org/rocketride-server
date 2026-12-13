@@ -59,8 +59,7 @@ TEST_CASE("async::work") {
 
         for (auto i = 0; i < items.size(); i++) {
             items[i].ticketId = i;
-            tasks.emplace_back(
-                *work::submit(_location, _ts("Worker #", i), doWork, i));
+            tasks.emplace_back(*work::submit(_location, _ts("Worker #", i), doWork, i));
         }
 
         _forEach(tasks, [&](auto &task) noexcept {
@@ -87,8 +86,7 @@ TEST_CASE("async::work") {
     SECTION("Results") {
         std::vector<work::Item> tasks;
         for (auto i = 0; i < 500; i++) {
-            tasks.emplace_back(*work::submit(
-                _location, "Hi", [&, i] { return _fmt("Yo{}!", i); }));
+            tasks.emplace_back(*work::submit(_location, "Hi", [&, i] { return _fmt("Yo{}!", i); }));
         }
 
         auto i = 0;
@@ -101,39 +99,28 @@ TEST_CASE("async::work") {
     SECTION("Error propagation") {
         SUBSECTION("Callback returns void") {
             // Base case
-            _using(auto item = work::submit(_location, "Test",
-                                                   []() noexcept { ; })) {
-                REQUIRE_NOTHROW(*item->join());
-            }
+            _using(auto item = work::submit(_location, "Test", []() noexcept { ; })) { REQUIRE_NOTHROW(*item->join()); }
 
             // Callback throws
-            _using(auto item = work::submit(_location, "Test", []() {
-                       APERR_THROW(Ec::Unexpected);
-                   })) {
+            _using(auto item = work::submit(_location, "Test", []() { APERR_THROW(Ec::Unexpected); })) {
                 REQUIRE(item->join() == Ec::Unexpected);
             }
         }
 
         SUBSECTION("Callback returns Error") {
             // Base case
-            _using(
-                auto item = work::submit(
-                    _location, "Test", []() noexcept -> Error { return {}; })) {
+            _using(auto item = work::submit(_location, "Test", []() noexcept -> Error { return {}; })) {
                 REQUIRE_NOTHROW(*item->join());
             }
 
             // Callback returns Error
-            _using(auto item = work::submit(
-                       _location, "Test", []() noexcept -> Error {
-                           return APERR(Ec::Unexpected);
-                       })) {
+            _using(auto item =
+                       work::submit(_location, "Test", []() noexcept -> Error { return APERR(Ec::Unexpected); })) {
                 REQUIRE(item->join() == Ec::Unexpected);
             }
 
             // Callback throws
-            _using(auto item = work::submit(
-                       _location, "Test",
-                       []() -> Error { APERR_THROW(Ec::Unexpected); })) {
+            _using(auto item = work::submit(_location, "Test", []() -> Error { APERR_THROW(Ec::Unexpected); })) {
                 REQUIRE(item->join() == Ec::Unexpected);
             }
         }

@@ -46,14 +46,12 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     value.expandTree(config::vars());
 
     // At this point we need setup some global state from the top level options
-    if (auto paths = value.lookup<config::Paths>("paths"))
-        config::paths() = std::move(paths);
+    if (auto paths = value.lookup<config::Paths>("paths")) config::paths() = std::move(paths);
 
     // Allow paths to be overridden from the command line
     if (PathsBase) config::paths() = static_cast<file::Path>(*PathsBase);
     if (PathsData) config::paths().data = static_cast<file::Path>(*PathsData);
-    if (PathsControl)
-        config::paths().control = static_cast<file::Path>(*PathsControl);
+    if (PathsControl) config::paths().control = static_cast<file::Path>(*PathsControl);
     if (PathsCache) config::paths().cache = static_cast<file::Path>(*PathsCache);
     if (PathsLog) config::paths().log = static_cast<file::Path>(*PathsLog);
 
@@ -83,8 +81,7 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     if (auto id = value.lookup<Text>("nodeId")) config::nodeId(false) = std::move(id);
 
     // In case we crash, add the node and task ids to the dump prefix
-    if (auto taskId = value.lookup<Text>("taskId"))
-        dev::crashDumpPrefix() = std::move(taskId);
+    if (auto taskId = value.lookup<Text>("taskId")) dev::crashDumpPrefix() = std::move(taskId);
 
     // Register the global nodeid variable too if set
     if (config::nodeId(false)) config::vars().add("NodeId", config::nodeId());
@@ -115,12 +112,10 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     auto jobsArray = value.lookup("jobs");
     if (jobsArray) {
         if (!jobsArray.isArray())
-            return APERRL(Always, Ec::InvalidJson,
-                          "Commands key should be array", jobsArray.type());
+            return APERRL(Always, Ec::InvalidJson, "Commands key should be array", jobsArray.type());
         auto jobs = _fjc<std::vector<json::Value>>(jobsArray);
         if (!jobs) return APERRL(Always, jobs.ccode(), "Failed to parse jobs");
-        if (jobs->empty())
-            return APERRL(Job, Ec::InvalidParam, "No jobs specified");
+        if (jobs->empty()) return APERRL(Job, Ec::InvalidParam, "No jobs specified");
 
         for (auto &&jobObj : *jobs) {
             if (auto ccode = executeJob(jobObj)) return ccode;
@@ -141,9 +136,7 @@ Error executeTaskString(TextView config) noexcept {
     const file::Path path;
 
     auto taskObject = json::parse(config);
-    if (!taskObject)
-        return APERRL(Job, taskObject.ccode(), "Failed to parse job config",
-                      config);
+    if (!taskObject) return APERRL(Job, taskObject.ccode(), "Failed to parse job config", config);
 
     // Execute the task - no task file
     return executeTask(path, *taskObject);
@@ -159,15 +152,12 @@ Error executeTaskString(TextView config) noexcept {
 Error executeTaskManifestFile(const file::Path &path) noexcept {
     // Load it, parse it
     auto contents = file::fetchString(path);
-    if (!contents)
-        return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+    if (!contents) return APERRL(Job, contents.ccode(), "Failed to load job file", path);
     LOG(Job, "Task manifest:\n", contents);
 
     // Parse it into json
     auto manifestObject = json::parse(*contents);
-    if (!manifestObject)
-        return APERRL(Job, manifestObject.ccode(), "Failed to load job file",
-                      path);
+    if (!manifestObject) return APERRL(Job, manifestObject.ccode(), "Failed to load job file", path);
 
     // Grab the task options from the manifest
     auto taskOptions = (*manifestObject)["taskOptions"];
@@ -185,8 +175,7 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     // The app may put the traces flags in the taskOptions section.
     // Copy the traces flags from the taskOptions to the task section in this
     // case.
-    if (auto levels = taskOptions.lookup<Text>("trace");
-        levels && !taskObject.lookup<Text>("trace"))
+    if (auto levels = taskOptions.lookup<Text>("trace"); levels && !taskObject.lookup<Text>("trace"))
         taskObject["trace"] = levels;
 
     // Execute the job
@@ -203,14 +192,12 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
 Error executeTaskConfigFile(const file::Path &path) noexcept {
     // Load it, parse it
     auto contents = file::fetchString(path);
-    if (!contents)
-        return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+    if (!contents) return APERRL(Job, contents.ccode(), "Failed to load job file", path);
     LOG(Job, "Job config:\n", contents);
 
     // Parse it into json
     auto taskObject = json::parse(*contents);
-    if (!taskObject)
-        return APERRL(Job, taskObject.ccode(), "Failed to load job file", path);
+    if (!taskObject) return APERRL(Job, taskObject.ccode(), "Failed to load job file", path);
 
     // Execute the job
     return executeTask(path, *taskObject);
@@ -249,9 +236,7 @@ Error executeArgument(file::Path &path) noexcept {
         FileScanner scanner(scanPath);
 
         if (auto ccode = scanner.open(); ccode)
-            return APERRL(Job, Ec::InvalidParam,
-                          "Invalid argument, could not find", parentPath,
-                          ccode);
+            return APERRL(Job, Ec::InvalidParam, "Invalid argument, could not find", parentPath, ccode);
 
         while (true) {
             // Get the next file
@@ -273,8 +258,7 @@ Error executeArgument(file::Path &path) noexcept {
     };
 
     // Do we have a wildcard path specified?
-    if (cmdPath.find('*') != string::npos ||
-        cmdPath.find('?') != string::npos) {
+    if (cmdPath.find('*') != string::npos || cmdPath.find('?') != string::npos) {
         // Get the parent path
         file::Path parent = path.parent();
 
@@ -301,9 +285,7 @@ Error executeArgument(file::Path &path) noexcept {
     } else {
         // Stat thefile
         ErrorOr<file::StatInfo> fsInfo = file::stat(path);
-        if (fsInfo.check())
-            return APERRL(Job, Ec::InvalidParam,
-                          "Invalid argument, could not find file", path);
+        if (fsInfo.check()) return APERRL(Job, Ec::InvalidParam, "Invalid argument, could not find file", path);
 
         // If this is a directory
         if (fsInfo->isDir) {
@@ -320,16 +302,12 @@ Error executeArgument(file::Path &path) noexcept {
     }
 
     // Make sure we've got something
-    if (!cmdFiles.size())
-        return APERRL(Job, Ec::InvalidParam,
-                      "Invalid argument, could not find any tasks to execute");
+    if (!cmdFiles.size()) return APERRL(Job, Ec::InvalidParam, "Invalid argument, could not find any tasks to execute");
 
     // Sorts the given paths - this way we can run the, in a deterministic
     // sequence
     std::sort(cmdFiles.begin(), cmdFiles.end(),
-              [&](const file::Path &lhs, const file::Path &rhs) {
-                  return lhs < rhs;
-              });
+              [&](const file::Path &lhs, const file::Path &rhs) { return lhs < rhs; });
 
     // Execute all the files specified
     file::Path jobFile;
@@ -367,9 +345,7 @@ Error executeArgument(file::Path &path) noexcept {
         }
 
         // Error out
-        return APERRL(Job, Ec::InvalidParam,
-                      "Invalid argument, extension not .json or .task",
-                      jobFile);
+        return APERRL(Job, Ec::InvalidParam, "Invalid argument, extension not .json or .task", jobFile);
     }
     return {};
 }
@@ -441,9 +417,7 @@ Error Main() noexcept {
 #if ROCKETRIDE_PLAT_WIN
     // Block the system from sleeping while the engine is running
     if (!::SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_CONTINUOUS))
-        LOG(Always,
-            APERR(::GetLastError(),
-                  "Failed to block hibernation while engine is running"));
+        LOG(Always, APERR(::GetLastError(), "Failed to block hibernation while engine is running"));
 #endif
 
     // If this is a python command line

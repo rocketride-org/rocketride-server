@@ -56,8 +56,7 @@ Error Task::processItem(Entry &entry) noexcept {
         MONITOR(addFailed, 1, entry.size());
 
         // Write the error
-        if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-            return ccode;
+        if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
     } else {
         // Add it to the completed
         MONITOR(addCompleted, 1, entry.size());

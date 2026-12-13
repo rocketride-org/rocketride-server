@@ -25,9 +25,7 @@
 
 namespace rocketride::app {
 
-inline Opt::Opt(TextView key, TextView def) noexcept : m_key(key), m_val(def) {
-    Options::get().add(*this);
-}
+inline Opt::Opt(TextView key, TextView def) noexcept : m_key(key), m_val(def) { Options::get().add(*this); }
 
 inline Opt::~Opt() noexcept { Options::get().remove(*this); }
 

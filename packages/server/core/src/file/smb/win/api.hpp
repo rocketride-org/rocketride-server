@@ -28,8 +28,7 @@ namespace rocketride::file::smb {
 struct MountCtx {
     MountCtx() noexcept = default;
 
-    MountCtx(const Utf16 &uncPath, bool connected) noexcept
-        : uncPath(uncPath), connected(connected) {}
+    MountCtx(const Utf16 &uncPath, bool connected) noexcept : uncPath(uncPath), connected(connected) {}
 
     ~MountCtx() noexcept {
         if (uncPath && connected) {
@@ -77,11 +76,9 @@ inline ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept {
 
         DWORD connectionError = 0;
         Error error = {};
-        for (size_t attemptNo = 1; attemptNo <= maxNumberOfAttempts;
-             ++attemptNo) {
+        for (size_t attemptNo = 1; attemptNo <= maxNumberOfAttempts; ++attemptNo) {
             error = {};
-            connectionError =
-                ::WNetAddConnection2W(&resource, pass, user, CONNECT_TEMPORARY);
+            connectionError = ::WNetAddConnection2W(&resource, pass, user, CONNECT_TEMPORARY);
 
             // WNetAddConnection2W often returns credential-related errors when
             // the share is actually accessible to the current user Verify
@@ -92,23 +89,17 @@ inline ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept {
                     "error is spurious",
                     attemptNo, APERR(connectionError));
 
-            if (auto stats =
-                    stat(string::format("//{}/{}", share.server, name));
-                !stats) {
-                LOG(Smb,
-                    "Failed to enumerate contents of SMB share (attempt {})",
-                    attemptNo, stats.ccode());
+            if (auto stats = stat(string::format("//{}/{}", share.server, name)); !stats) {
+                LOG(Smb, "Failed to enumerate contents of SMB share (attempt {})", attemptNo, stats.ccode());
 
                 // If WNetAddConnection2W failed, return that error
                 if (connectionError)
-                    error = APERRL(Smb, connectionError,
-                                   "Failed to open SMB share '", uncPath,
-                                   "' after", attemptNo, "attempts");
+                    error = APERRL(Smb, connectionError, "Failed to open SMB share '", uncPath, "' after", attemptNo,
+                                   "attempts");
                 else
                     // Otherwise, return the failure to stat the directory
-                    error =
-                        APERRL(Smb, stats.ccode(), "Failed to stat SMB share '",
-                               uncPath, "' after", attemptNo, "attempts");
+                    error = APERRL(Smb, stats.ccode(), "Failed to stat SMB share '", uncPath, "' after", attemptNo,
+                                   "attempts");
             }
 
             if (!error.isSet()) break;
@@ -116,8 +107,7 @@ inline ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept {
         }
 
         if (error.isSet()) {
-            LOG(Always, "Failed to mount share `", name,
-                "`, skipping it; error code is: ", error);
+            LOG(Always, "Failed to mount share `", name, "`, skipping it; error code is: ", error);
             continue;
         }
 
@@ -131,27 +121,22 @@ inline ErrorOr<std::vector<MountCtx>> mount(const Share &share) noexcept {
 
 inline ErrorOr<HANDLE> impersonateNetworkService() noexcept {
     HANDLE hToken = {};
-    if (!::LogonUserW(L"NETWORK SERVICE", L"NT AUTHORITY", nullptr,
-                      LOGON32_LOGON_NEW_CREDENTIALS, LOGON32_PROVIDER_WINNT50,
-                      &hToken))
-        return APERRL(Smb, ::GetLastError(),
-                      "Failed to impersonate network service account");
+    if (!::LogonUserW(L"NETWORK SERVICE", L"NT AUTHORITY", nullptr, LOGON32_LOGON_NEW_CREDENTIALS,
+                      LOGON32_PROVIDER_WINNT50, &hToken))
+        return APERRL(Smb, ::GetLastError(), "Failed to impersonate network service account");
 
     LOG(Smb, "Successfully impersonated network service account");
     return hToken;
 }
 
-inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
-                                             TextView originalShareName) {
+inline ErrorOr<std::vector<Text>> enumShares(const Share &share, TextView originalShareName) {
     static constexpr size_t maxNumberOfAttempts = 10;
     static constexpr auto defaultDuration = 1000ms;
 
     std::vector<Text> shares;
     // Create a glob matcher
     glob::Glob matcher;
-    if (auto ccode = glob::createPathMatcher(originalShareName, 0, matcher,
-                                                plat::PathCaseMode))
-        return ccode;
+    if (auto ccode = glob::createPathMatcher(originalShareName, 0, matcher, plat::PathCaseMode)) return ccode;
 
     glob::Globs includes;
     includes.add(std::move(matcher));
@@ -172,15 +157,13 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
     Error error = {};
     for (size_t attemptNo = 1; attemptNo <= maxNumberOfAttempts; ++attemptNo) {
         error = {};
-        connectionError =
-            ::WNetAddConnection2W(&nr, pass, user, CONNECT_TEMPORARY);
+        connectionError = ::WNetAddConnection2W(&nr, pass, user, CONNECT_TEMPORARY);
 
         if (!connectionError) break;
         async::sleep(defaultDuration);
     }
     if (connectionError) {
-        return APERRL(Smb, connectionError, "Failed to open SMB server '",
-                      uncPath, "' after", maxNumberOfAttempts,
+        return APERRL(Smb, connectionError, "Failed to open SMB server '", uncPath, "' after", maxNumberOfAttempts,
                       "attempts, error code is", connectionError);
     }
 
@@ -189,11 +172,9 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
     HANDLE hEnum;
 
     // Open the enumeration
-    dwRetVal =
-        WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, &nr, &hEnum);
+    dwRetVal = WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, &nr, &hEnum);
     if (dwRetVal != NO_ERROR) {
-        return APERRL(Smb, ::GetLastError(),
-                      "Error: failed to open enumeration");
+        return APERRL(Smb, ::GetLastError(), "Error: failed to open enumeration");
     }
 
     Error errorCode = {};
@@ -229,16 +210,13 @@ inline ErrorOr<std::vector<Text>> enumShares(const Share &share,
             break;
         } else {
             // Failed!
-            errorCode = APERRL(Smb, ::GetLastError(),
-                               "Error: failed to read enumeration");
+            errorCode = APERRL(Smb, ::GetLastError(), "Error: failed to read enumeration");
             break;
         }
     } while (true);
 
     dwRetVal = WNetCloseEnum(hEnum);
-    if (dwRetVal != NO_ERROR)
-        errorCode =
-            APERRL(Smb, ::GetLastError(), "Error: failed to close enumeration");
+    if (dwRetVal != NO_ERROR) errorCode = APERRL(Smb, ::GetLastError(), "Error: failed to close enumeration");
 
     if (errorCode.isSet()) return errorCode;
 

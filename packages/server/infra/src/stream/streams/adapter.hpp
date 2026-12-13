@@ -35,8 +35,7 @@ public:
     Size_t offset() const noexcept { return m_offset; }
 
     void setOffset(uint64_t offset) const noexcept(false) {
-        APERR_THROW(Ec::NotSupported,
-                    "Cannot reposition stream output adapter");
+        APERR_THROW(Ec::NotSupported, "Cannot reposition stream output adapter");
     }
 
     void write(InputData data) noexcept(false) {
@@ -78,8 +77,7 @@ public:
 
     size_t read(OutputData data, std::optional<size_t> min = {}) const noexcept(false) {
         const auto length = m_stream->read(data);
-        if (length < min.value_or(length))
-            APERR_THROW(Ec::Read, "Read", length, "required", min);
+        if (length < min.value_or(length)) APERR_THROW(Ec::Read, "Read", length, "required", min);
 
         m_offset += length;
         return length;

@@ -101,8 +101,7 @@ TEST_CASE("memory::toData") {
             LOG(Test, "Raw size {,s}", rawSize);
             if constexpr (traits::IsPodV<decltype(cnt)>) {
                 LOG(Test, "Packed size {,s}", packed.size());
-                if (packed.size() > rawSize)
-                    LOG(Test, "Pack overhead {,s}", packed.size() - rawSize);
+                if (packed.size() > rawSize) LOG(Test, "Pack overhead {,s}", packed.size() - rawSize);
             }
 
             auto cnt2 = *_fd<decltype(cnt)>(packed);

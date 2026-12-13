@@ -69,14 +69,11 @@ overloaded(Ts...) -> overloaded<Ts...>;
 // 	, MyFunction());
 //
 template <typename ErrorHandler, typename SuccessHandler, typename ResultType>
-inline auto dispatch(ErrorHandler &&errorHandler,
-                     SuccessHandler &&successHandler,
-                     std::variant<std::monostate, Error, ResultType> &&variant,
-                     Location location = {}) noexcept {
+inline auto dispatch(ErrorHandler &&errorHandler, SuccessHandler &&successHandler,
+                     std::variant<std::monostate, Error, ResultType> &&variant, Location location = {}) noexcept {
     // Allow the error handler to optionally return an error
     auto errorHandlerWrapper = [&](Error &&ccode) -> Error {
-        if constexpr (std::is_same_v<std::invoke_result_t<ErrorHandler, Error>,
-                                     Error>)
+        if constexpr (std::is_same_v<std::invoke_result_t<ErrorHandler, Error>, Error>)
             return errorHandler(std::move(ccode));
         else {
             // Technically we can only know what it returns if we check
@@ -94,33 +91,22 @@ inline auto dispatch(ErrorHandler &&errorHandler,
     // error through, so we have two compile time gates here depending on the
     // result type of the lambda
     try {
-        if constexpr (std::is_void_v<
-                          std::invoke_result_t<SuccessHandler, ResultType>>) {
+        if constexpr (std::is_void_v<std::invoke_result_t<SuccessHandler, ResultType>>) {
             return std::visit(overloaded{errorHandlerWrapper,
-                                         [&](std::monostate) -> Error {
-                                             return APERR(Ec::Bug,
-                                                          "No response set");
-                                         },
+                                         [&](std::monostate) -> Error { return APERR(Ec::Bug, "No response set"); },
                                          [&](ResultType &&result) -> Error {
                                              successHandler(std::move(result));
                                              return {};
                                          }},
                               std::move(variant));
-        } else if constexpr (std::is_same_v<std::invoke_result_t<SuccessHandler,
-                                                                 ResultType>,
-                                            Error>) {
+        } else if constexpr (std::is_same_v<std::invoke_result_t<SuccessHandler, ResultType>, Error>) {
             return std::visit(
                 overloaded{errorHandlerWrapper,
-                           [&](std::monostate) -> Error {
-                               return APERR(Ec::Bug, "No response set");
-                           },
-                           [&](ResultType &&result) -> Error {
-                               return successHandler(std::move(result));
-                           }},
+                           [&](std::monostate) -> Error { return APERR(Ec::Bug, "No response set"); },
+                           [&](ResultType &&result) -> Error { return successHandler(std::move(result)); }},
                 std::move(variant));
         } else {
-            static_assert(sizeof(SuccessHandler) == 0,
-                          "SucessHandler must either return void, or Error");
+            static_assert(sizeof(SuccessHandler) == 0, "SucessHandler must either return void, or Error");
         }
     } catch (const std::exception &e) {
         return Error{Ec::Exception, _locationOr(location), e.what()};
@@ -128,17 +114,13 @@ inline auto dispatch(ErrorHandler &&errorHandler,
 }
 
 template <typename SuccessHandler, typename ResultType>
-inline auto dispatch(SuccessHandler &&handler, ErrorOr<ResultType> &&variant,
-                     Location location = {}) noexcept {
-    return dispatch([](auto &&ccode) {}, std::forward<SuccessHandler>(handler),
-                    std::move(variant), location);
+inline auto dispatch(SuccessHandler &&handler, ErrorOr<ResultType> &&variant, Location location = {}) noexcept {
+    return dispatch([](auto &&ccode) {}, std::forward<SuccessHandler>(handler), std::move(variant), location);
 }
 
 template <typename ResultType>
-inline auto dispatch(ErrorOr<ResultType> &&variant,
-                     Location location = {}) noexcept {
-    return dispatch([](auto &&ccode) {}, [](auto &&result) {},
-                    std::move(variant), location);
+inline auto dispatch(ErrorOr<ResultType> &&variant, Location location = {}) noexcept {
+    return dispatch([](auto &&ccode) {}, [](auto &&result) {}, std::move(variant), location);
 }
 
 }  // namespace rocketride

@@ -60,9 +60,7 @@ Error IFilterInstance::getPermissions(Entry &object) noexcept {
     permSet.perms.insert(Permission{.principalId = userId, .rights = rights});
 
     // Treat a file as failed if we weren't able to determine owner or rights
-    if (permSet.empty())
-        return APERRT(Ec::NoPermissions, "No mappable rights found for file",
-                      object);
+    if (permSet.empty()) return APERRT(Ec::NoPermissions, "No mappable rights found for file", object);
 
     // Add the permissions and get a set number
     auto permSetId = endpoint.permissionInfo.add(std::move(permSet));
@@ -82,8 +80,7 @@ Error IFilterInstance::getPermissions(Entry &object) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IFilterInstance::mapId(TextView id,
-                             std::unordered_set<Text> &mappedIds) noexcept {
+Error IFilterInstance::mapId(TextView id, std::unordered_set<Text> &mappedIds) noexcept {
     using namespace perms;
     using namespace string::icu;
     if (!id) return {};
@@ -102,12 +99,10 @@ Error IFilterInstance::mapId(TextView id,
 #else
     auto name = userMail.value();
 #endif
-    UserRecord userRecord{
-        .id = id,
-        .local = false,
-        .authority =
-            _fmt("microsoft:{}", m_msEmailNode->m_msConfig->m_tenantId),
-        .name = name};
+    UserRecord userRecord{.id = id,
+                          .local = false,
+                          .authority = _fmt("microsoft:{}", m_msEmailNode->m_msConfig->m_tenantId),
+                          .name = name};
 
     endpoint.permissionInfo.add(userRecord);
     return {};
@@ -123,8 +118,7 @@ ErrorOr<std::list<Text>> IFilterInstance::outputPermissions() noexcept {
     // map all trustees
     for (const auto &permSet : permsList) {
         Error ccode = mapId(permSet.ownerId, mappedIds);
-        for (const auto &perm : permSet.perms)
-            ccode = mapId(perm.principalId, mappedIds);
+        for (const auto &perm : permSet.perms) ccode = mapId(perm.principalId, mappedIds);
     }
 
     return endpoint.outputPermissions();

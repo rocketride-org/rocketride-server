@@ -57,8 +57,7 @@ public:
     // Pre/post version, executes the first invocable as part of construction
     // then stashes post for call on destruction
     template <typename PreCallType>
-    Guard(PreCallType &&pre, CallType &&post) noexcept(false)
-        : Guard(std::move(post)) {
+    Guard(PreCallType &&pre, CallType &&post) noexcept(false) : Guard(std::move(post)) {
         std::invoke(std::move(pre));
     }
 

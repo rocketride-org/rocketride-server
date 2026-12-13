@@ -49,19 +49,14 @@ namespace rocketride::store::filter::parse::Tika {
 ///	@returns	bool
 ///		true = continue/false = stop
 //---------------------------------------------------------------------
-bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz,
-                                        jlong userData, jcharArray text,
-                                        jint offset, jint length,
-                                        jboolean isFinal, jlong memoryUsed,
-                                        jboolean isTable) noexcept {
+bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz, jlong userData, jcharArray text, jint offset,
+                                        jint length, jboolean isFinal, jlong memoryUsed, jboolean isTable) noexcept {
     // Validate parameters
     ASSERT_MSG(env && userData && offset >= 0 && length >= 0,
-               "onTextExtracted callback invoked with invalid parameters",
-               offset, length);
+               "onTextExtracted callback invoked with invalid parameters", offset, length);
     [[maybe_unused]] const auto textLength = env->GetArrayLength(text);
-    ASSERT_MSG(offset + length <= textLength,
-               "onTextExtracted callback invoked with invalid text dimensions",
-               offset, length, textLength);
+    ASSERT_MSG(offset + length <= textLength, "onTextExtracted callback invoked with invalid text dimensions", offset,
+               length, textLength);
 
     // Check for empty text
     if (!length) return true;
@@ -74,8 +69,7 @@ bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz,
     ASSERT_MSG(javaChars, "Failed to extract Java character array");
 
     // Clean up the Java character array without copying any changes back
-    auto javaCharsCleanup = util::Guard(
-        [&] { env->ReleaseCharArrayElements(text, javaChars, JNI_ABORT); });
+    auto javaCharsCleanup = util::Guard([&] { env->ReleaseCharArrayElements(text, javaChars, JNI_ABORT); });
 
     // Convert Java character array to our UTF-16 view and log it
     const Utf16View utf16(javaChars + offset, static_cast<size_t>(length));
@@ -151,11 +145,9 @@ bool TikaGlobal::onTextOrTableExtracted(JNIEnv *env, jclass clazz,
 ///	@returns	bool
 ///		true = continue/false = stop
 //---------------------------------------------------------------------
-bool TikaGlobal::onTextExtracted(JNIEnv *env, jclass clazz, jlong userData,
-                                 jcharArray text, jint offset, jint length,
+bool TikaGlobal::onTextExtracted(JNIEnv *env, jclass clazz, jlong userData, jcharArray text, jint offset, jint length,
                                  jboolean isFinal, jlong memoryUsed) noexcept {
-    return onTextOrTableExtracted(env, clazz, userData, text, offset, length,
-                                  isFinal, memoryUsed, false);
+    return onTextOrTableExtracted(env, clazz, userData, text, offset, length, isFinal, memoryUsed, false);
 }
 
 //---------------------------------------------------------------------
@@ -178,11 +170,9 @@ bool TikaGlobal::onTextExtracted(JNIEnv *env, jclass clazz, jlong userData,
 ///	@returns	bool
 ///		true = continue/false = stop
 //---------------------------------------------------------------------
-bool TikaGlobal::onTableExtracted(JNIEnv *env, jclass clazz, jlong userData,
-                                  jcharArray text, jint offset, jint length,
+bool TikaGlobal::onTableExtracted(JNIEnv *env, jclass clazz, jlong userData, jcharArray text, jint offset, jint length,
                                   jboolean isFinal, jlong memoryUsed) noexcept {
-    return onTextOrTableExtracted(env, clazz, userData, text, offset, length,
-                                  isFinal, memoryUsed, true);
+    return onTextOrTableExtracted(env, clazz, userData, text, offset, length, isFinal, memoryUsed, true);
 }
 
 //---------------------------------------------------------------------
@@ -200,8 +190,7 @@ bool TikaGlobal::onTableExtracted(JNIEnv *env, jclass clazz, jlong userData,
 ///	@returns	bool
 ///		true = continue/false = stop
 //---------------------------------------------------------------------
-void TikaGlobal::onMetadataExtracted(JNIEnv *env, TikaContext *ctx,
-                                     jobjectArray propertyNames,
+void TikaGlobal::onMetadataExtracted(JNIEnv *env, TikaContext *ctx, jobjectArray propertyNames,
                                      jobjectArray propertyValues) noexcept {
     java::Jni jni(env);
 
@@ -209,8 +198,7 @@ void TikaGlobal::onMetadataExtracted(JNIEnv *env, TikaContext *ctx,
         // Maps are not JNI types, so we get the metadata as an array of
         // property names and an array of property values
         const auto nameCount = jni.getArrayLength(propertyNames);
-        [[maybe_unused]] const auto valueCount =
-            jni.getArrayLength(propertyValues);
+        [[maybe_unused]] const auto valueCount = jni.getArrayLength(propertyValues);
         ASSERT_MSG(nameCount == valueCount,
                    "onDocumentParsed callback invoked with differing numbers "
                    "of property names and values",
@@ -222,8 +210,7 @@ void TikaGlobal::onMetadataExtracted(JNIEnv *env, TikaContext *ctx,
             Text name = jni.getObjectArrayElement<Text>(propertyNames, i);
             Text value = jni.getObjectArrayElement<Text>(propertyValues, i);
             if (!name || !value) {
-                LOG(Java, "Extracted metadata contained invalid property", name,
-                    value);
+                LOG(Java, "Extracted metadata contained invalid property", name, value);
                 continue;
             }
 
@@ -285,13 +272,10 @@ void TikaGlobal::onMetadataExtracted(JNIEnv *env, TikaContext *ctx,
 ///	@param[in]	memoryUsed
 ///		The amount of memory used during parsing
 //---------------------------------------------------------------------
-void TikaGlobal::onDocumentParsed(JNIEnv *env, jclass clazz, jlong userData,
-                                  jobjectArray metadataPropertyNames,
-                                  jobjectArray metadataPropertyValues,
-                                  jlong memoryUsed) noexcept {
+void TikaGlobal::onDocumentParsed(JNIEnv *env, jclass clazz, jlong userData, jobjectArray metadataPropertyNames,
+                                  jobjectArray metadataPropertyValues, jlong memoryUsed) noexcept {
     // Validate parameters
-    ASSERT_MSG(env && userData,
-               "onDocumentParsed callback invoked with invalid parameters");
+    ASSERT_MSG(env && userData, "onDocumentParsed callback invoked with invalid parameters");
     java::Jni jni(env);
 
     // Convert the user data to our parse context
@@ -299,8 +283,7 @@ void TikaGlobal::onDocumentParsed(JNIEnv *env, jclass clazz, jlong userData,
 
     // Save the extracted metadata
     if (metadataPropertyNames && metadataPropertyValues)
-        onMetadataExtracted(env, ctx, metadataPropertyNames,
-                            metadataPropertyValues);
+        onMetadataExtracted(env, ctx, metadataPropertyNames, metadataPropertyValues);
 
     // Update the JVM heap usage
     log::options().additionalMemoryUsed = memoryUsed;
@@ -325,14 +308,10 @@ void TikaGlobal::onDocumentParsed(JNIEnv *env, jclass clazz, jlong userData,
 /// @returns
 ///		The number of bytes read
 //---------------------------------------------------------------------
-jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz,
-                                       jlong userData, jlong offset,
-                                       jbyteArray buffer,
+jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz, jlong userData, jlong offset, jbyteArray buffer,
                                        jint length) noexcept {
     // Validate parameters
-    ASSERT_MSG(
-        env && userData,
-        "onReadFromInputStream callback invoked with invalid parameters");
+    ASSERT_MSG(env && userData, "onReadFromInputStream callback invoked with invalid parameters");
 
     // Check for empty read
     if (!length) return 0;
@@ -385,23 +364,19 @@ jint TikaGlobal::onReadFromInputStream(JNIEnv *env, jclass clazz,
 void TikaGlobal::registerTikaCallbacks() noexcept(false) {
     // Register native callbacks
     JNINativeMethod nativeMethodTable[] = {
-        {const_cast<char *>("onTextExtractedCallback"),
-         const_cast<char *>("(J[CIIZJ)Z"), reinterpret_cast<void *>(&onTextExtracted)},
-        {const_cast<char *>("onTableExtractedCallback"),
-         const_cast<char *>("(J[CIIZJ)Z"), reinterpret_cast<void *>(&onTableExtracted)},
+        {const_cast<char *>("onTextExtractedCallback"), const_cast<char *>("(J[CIIZJ)Z"),
+         reinterpret_cast<void *>(&onTextExtracted)},
+        {const_cast<char *>("onTableExtractedCallback"), const_cast<char *>("(J[CIIZJ)Z"),
+         reinterpret_cast<void *>(&onTableExtracted)},
         {const_cast<char *>("onDocumentParsedCallback"),
          const_cast<char *>("(J[Ljava/lang/Object;[Ljava/lang/Object;J)V"),
          reinterpret_cast<void *>(&onDocumentParsed)},
-        {const_cast<char *>("onReadFromInputStream"),
-         const_cast<char *>("(JJ[BI)I"),
+        {const_cast<char *>("onReadFromInputStream"), const_cast<char *>("(JJ[BI)I"),
          reinterpret_cast<void *>(&onReadFromInputStream)},
-        {const_cast<char *>("onWriteMediaBufferCallback"),
-         const_cast<char *>("(JILjava/lang/String;[B)Z"),
+        {const_cast<char *>("onWriteMediaBufferCallback"), const_cast<char *>("(JILjava/lang/String;[B)Z"),
          reinterpret_cast<void *>(&onWriteMediaBuffer)}};
 
-    java::registerNativeCallbacks("com/rocketride/tika_api/TikaApi",
-                                          nativeMethodTable,
-                                          std::size(nativeMethodTable));
+    java::registerNativeCallbacks("com/rocketride/tika_api/TikaApi", nativeMethodTable, std::size(nativeMethodTable));
 }
 
 //=========================================================================
@@ -430,9 +405,7 @@ void TikaGlobal::registerTikaCallbacks() noexcept(false) {
  * native pipeline (onImage / onAudio / onVideo) depending on the MIME type.
  */
 
-jboolean TikaGlobal::onWriteMediaBuffer(JNIEnv *env, jclass clazz,
-                                        jlong nativeHandle, jint action,
-                                        jstring jMimeType,
+jboolean TikaGlobal::onWriteMediaBuffer(JNIEnv *env, jclass clazz, jlong nativeHandle, jint action, jstring jMimeType,
                                         jbyteArray jBuffer) noexcept {
     // Convert the user data to our parse context
     auto ctx = reinterpret_cast<TikaContext *>(nativeHandle);

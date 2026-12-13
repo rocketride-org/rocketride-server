@@ -53,20 +53,20 @@ using LvlStateArray = std::array<State, MaxLvls>;
 // than a private copy where every level reads as off and all of the node's trace
 // output silently vanishes. The definition in api.hpp is withheld from
 // consumers for exactly that reason.
-ROCKETRIDE_CORE_SHARED LvlStateArray& LvlState() noexcept;
+ROCKETRIDE_CORE_SHARED LvlStateArray &LvlState() noexcept;
 
 // Log level control apis
 template <bool Sticky = true, typename... Levels>
-Error disableLevel(Levels&&... levels) noexcept;
+Error disableLevel(Levels &&...levels) noexcept;
 
 template <bool Sticky = false, typename... Levels>
-Error enableLevel(Levels&&... levels) noexcept;
+Error enableLevel(Levels &&...levels) noexcept;
 
 template <bool Conjunction = true, typename... Levels>
-bool isLevelExplicitlyEnabled(Levels&&... levels) noexcept;
+bool isLevelExplicitlyEnabled(Levels &&...levels) noexcept;
 
 template <bool Conjunction = true, typename... Levels>
-bool isLevelEnabled(Levels&&... levels) noexcept;
+bool isLevelEnabled(Levels &&...levels) noexcept;
 
 template <typename T = Text>
 T getEnabledLevels() noexcept;
@@ -78,6 +78,6 @@ void disableAllStrackTraces() noexcept;
 void init() noexcept;
 void deinit() noexcept;
 
-ROCKETRIDE_CORE_API std::atomic<bool>& initialized() noexcept;
+ROCKETRIDE_CORE_API std::atomic<bool> &initialized() noexcept;
 
 }  // namespace rocketride::log

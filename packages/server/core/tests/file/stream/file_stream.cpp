@@ -84,8 +84,7 @@ TEST_CASE("file::FileStream", "[.]") {
         REQUIRE(data.size() == 10_mb);
 
         // Every 1MB look for our string
-        for (auto i = 0_b; i < 10_mb; i += 1_mb)
-            validateChunk(data.sliceAt(i), i / 1_mb);
+        for (auto i = 0_b; i < 10_mb; i += 1_mb) validateChunk(data.sliceAt(i), i / 1_mb);
     }
 
     SECTION("Adapter traits") {

@@ -35,8 +35,7 @@ constexpr auto Secret = "example-param-token-secret"_tv;
 // Sets the deployment secret for the life of the scope, then restores it
 class SecretEnvScope {
 public:
-    explicit SecretEnvScope(TextView value) noexcept
-        : m_saved(plat::env(crypto::ParamTokenSecretEnv)) {
+    explicit SecretEnvScope(TextView value) noexcept : m_saved(plat::env(crypto::ParamTokenSecretEnv)) {
         plat::setEnv(crypto::ParamTokenSecretEnv, value);
     }
     ~SecretEnvScope() { plat::setEnv(crypto::ParamTokenSecretEnv, m_saved); }
@@ -47,8 +46,7 @@ private:
 
 // Encrypt values into a secureParameters token with the given secret
 Text makeToken(const json::Value &values, TextView secret) {
-    return crypto::base64Encode(
-        *crypto::paramTokenEncrypt(values.stringify(), secret));
+    return crypto::base64Encode(*crypto::paramTokenEncrypt(values.stringify(), secret));
 }
 
 // A pipeline whose source keeps one secure value in its profile section and
@@ -77,10 +75,10 @@ json::Value makePipeline(TextView secret) {
     })"_json;
 
     auto &config = root["pipeline"]["components"][0]["config"];
-    config["default"]["secureParameters"]["token"] = makeToken(
-        R"({"apikey": "example-api-key"})"_json, secret);  // gitleaks:allow
-    config["parameters"]["secureParameters"]["token"] = makeToken(
-        R"({"password": "example-password"})"_json, secret);  // gitleaks:allow
+    config["default"]["secureParameters"]["token"] =
+        makeToken(R"({"apikey": "example-api-key"})"_json, secret);  // gitleaks:allow
+    config["parameters"]["secureParameters"]["token"] =
+        makeToken(R"({"password": "example-password"})"_json, secret);  // gitleaks:allow
     return root;
 }
 
@@ -95,8 +93,7 @@ TEST_CASE("PipelineConfig::resolveSecureParameters") {
 
         auto &config = pipeline.components()[0]["config"];
         REQUIRE(config["default"]["apikey"].asString() == "example-api-key");
-        REQUIRE(config["parameters"]["password"].asString() ==
-                "example-password");
+        REQUIRE(config["parameters"]["password"].asString() == "example-password");
         REQUIRE(config["parameters"]["user"].asString() == "example-user");
         REQUIRE_FALSE(config["default"].isMember("secureParameters"));
         REQUIRE_FALSE(config["parameters"].isMember("secureParameters"));
@@ -110,8 +107,7 @@ TEST_CASE("PipelineConfig::resolveSecureParameters") {
 
         auto &config = pipeline.components()[0]["config"];
         REQUIRE(config["default"]["apikey"].asString() == "example-api-key");
-        REQUIRE(config["parameters"]["password"].asString() ==
-                "example-password");
+        REQUIRE(config["parameters"]["password"].asString() == "example-password");
         REQUIRE_FALSE(config["default"].isMember("secureParameters"));
         REQUIRE_FALSE(config["parameters"].isMember("secureParameters"));
     }
@@ -132,9 +128,7 @@ TEST_CASE("PipelineConfig::resolveSecureParameters") {
         PipelineConfig pipeline(makePipeline(Secret));
 
         // Flip a bit in the last byte of the authentication tag
-        auto &secure =
-            pipeline
-                .components()[0]["config"]["parameters"]["secureParameters"];
+        auto &secure = pipeline.components()[0]["config"]["parameters"]["secureParameters"];
         Text encoded = secure["token"].asString();
         auto token = *crypto::base64Decode(encoded);
         token[token.size() - 1] ^= 0x01;
@@ -143,25 +137,21 @@ TEST_CASE("PipelineConfig::resolveSecureParameters") {
         auto ccode = pipeline.resolveSecureParameters();
         REQUIRE_ERROR(ccode, Ec::InvalidCipher, "failed authentication");
         REQUIRE_FALSE(_ts(ccode).contains(Secret));
-        REQUIRE_FALSE(pipeline.components()[0]["config"]["parameters"].isMember(
-            "password"));
+        REQUIRE_FALSE(pipeline.components()[0]["config"]["parameters"].isMember("password"));
     }
 
     SECTION("values already set are kept") {
         SecretEnvScope scope({});
         PipelineConfig pipeline(makePipeline({}));
-        pipeline.components()[0]["config"]["parameters"]["password"] =
-            "updated-password";
+        pipeline.components()[0]["config"]["parameters"]["password"] = "updated-password";
 
         REQUIRE_NO_ERROR(pipeline.resolveSecureParameters());
-        REQUIRE(pipeline.components()[0]["config"]["parameters"]["password"]
-                    .asString() == "updated-password");
+        REQUIRE(pipeline.components()[0]["config"]["parameters"]["password"].asString() == "updated-password");
     }
 
     SECTION("malformed section") {
         PipelineConfig pipeline(makePipeline({}));
-        pipeline.components()[0]["config"]["parameters"]["secureParameters"]
-                             ["token"] = 42;
+        pipeline.components()[0]["config"]["parameters"]["secureParameters"]["token"] = 42;
 
         REQUIRE_ERROR(pipeline.resolveSecureParameters(), Ec::InvalidParam,
                       "'secureParameters' must have a 'token' string");

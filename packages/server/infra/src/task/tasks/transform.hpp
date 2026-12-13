@@ -29,19 +29,17 @@ namespace rocketride::task::transform {
 ///		Define the configured mode of the endpoint - this is what the
 ///		service comes configured as from the json file
 //-------------------------------------------------------------------------
-APUTIL_DEFINE_ENUM(
-    TRANSFORM, 0, 2,
-    IMPORT_SCAN = _begin,  // Import the scans into our "database"
-    IMPORT_INSTANCE,       // Update our "database" with instance results,
-    IMPORT_ACTION,         // Update our "database" with action results
-    IMPORT_CLASSIFY,       // Update our "database" with classification results
-    BUILD_INSTANCE,        // Generate an instance input from our database
-    BUILD_ACTION,          // Generate an action input from our database
-    BUILD_CLASSIFY         // Generate a classification input from our database
+APUTIL_DEFINE_ENUM(TRANSFORM, 0, 2,
+                   IMPORT_SCAN = _begin,  // Import the scans into our "database"
+                   IMPORT_INSTANCE,       // Update our "database" with instance results,
+                   IMPORT_ACTION,         // Update our "database" with action results
+                   IMPORT_CLASSIFY,       // Update our "database" with classification results
+                   BUILD_INSTANCE,        // Generate an instance input from our database
+                   BUILD_ACTION,          // Generate an action input from our database
+                   BUILD_CLASSIFY         // Generate a classification input from our database
 );
 
-using ImportLineCallback =
-    std::function<Error(Url &parent, TextChr op, json::Value &entryJson)>;
+using ImportLineCallback = std::function<Error(Url &parent, TextChr op, json::Value &entryJson)>;
 using BuildLineCallback = std::function<Error(Entry &entry)>;
 
 //-------------------------------------------------------------------------
@@ -81,8 +79,7 @@ public:
     ///		The batch object matching the database object
     //-----------------------------------------------------------------
     void indexObject(const json::Value &object, const Entry &entry) noexcept {
-        return isSync(entry.url()) ? indexObjectByUniqueName(object)
-                                   : indexObjectByUrl(object);
+        return isSync(entry.url()) ? indexObjectByUniqueName(object) : indexObjectByUrl(object);
     }
 
     //-----------------------------------------------------------------
@@ -97,8 +94,7 @@ public:
         if (uniqueName && objectId)
             m_uniqueNameIndex[std::move(uniqueName)] = std::move(objectId);
         else
-            LOG(Always,
-                "WARNING: Invalid object for indexing by unique name:", object);
+            LOG(Always, "WARNING: Invalid object for indexing by unique name:", object);
     }
 
     //-----------------------------------------------------------------
@@ -127,8 +123,7 @@ public:
     ///		The object id if found, empty otherwise
     //-----------------------------------------------------------------
     TextView findObjectId(const Entry &entry) noexcept {
-        return isSync(entry.url()) ? findObjectIdByUniqueName(entry.name())
-                                   : findObjectIdByUrl(entry.url());
+        return isSync(entry.url()) ? findObjectIdByUniqueName(entry.name()) : findObjectIdByUrl(entry.url());
     }
 
     //-----------------------------------------------------------------
@@ -141,8 +136,7 @@ public:
     //-----------------------------------------------------------------
     TextView findObjectIdByUniqueName(TextView uniqueName) noexcept {
         if (m_uniqueNameIndex.size() == 0)
-            for (const auto &object : objects())
-                indexObjectByUniqueName(object);
+            for (const auto &object : objects()) indexObjectByUniqueName(object);
 
         auto it = m_uniqueNameIndex.find(uniqueName);
         if (it != m_uniqueNameIndex.end())
@@ -184,8 +178,7 @@ public:
 
         // Replace and create a url from it
         auto url = stream::datafile::DataFile::toUrl(
-            "control",
-            util::Vars::expandRequired(fileTemplate, "BatchId", batchIdString));
+            "control", util::Vars::expandRequired(fileTemplate, "BatchId", batchIdString));
         if (!url) return url.ccode();
 
         // Get the os path
@@ -205,8 +198,8 @@ public:
         Text batchIdString = _tso(Format::HEX | Format::FILL, batchId);
 
         // Replace and create a url from it
-        auto url = stream::datafile::DataFile::toUrl(
-            "data", util::Vars::expand(fileTemplate, "BatchId", batchIdString));
+        auto url =
+            stream::datafile::DataFile::toUrl("data", util::Vars::expand(fileTemplate, "BatchId", batchIdString));
         if (!url) return url.ccode();
 
         // Get the os path
@@ -290,13 +283,11 @@ public:
 
         // Load it, parse it
         auto contents = file::fetchString(*path);
-        if (!contents)
-            return APERR(contents.ccode(), "Failed to load file", path);
+        if (!contents) return APERR(contents.ccode(), "Failed to load file", path);
 
         // Parse it into json
         auto database = json::parse(*contents);
-        if (!database)
-            return APERR(database.ccode(), "Failed to parse file", path);
+        if (!database) return APERR(database.ccode(), "Failed to parse file", path);
 
         // Save it and done
         m_db = std::move(*database);
@@ -336,8 +327,7 @@ public:
         entryJson.lookupAssign("objectId", objectId);
 
         // If we don't have an object id, error
-        if (!objectId)
-            return APERRT(Ec::InvalidState, "No object id to get parent from");
+        if (!objectId) return APERRT(Ec::InvalidState, "No object id to get parent from");
 
         // Get the object
         json::Value object;
@@ -354,8 +344,7 @@ public:
         if (isSync(parent)) {
             auto parentUnique = object.lookup<Text>("parentUnique");
             if (parentUnique) {
-                Text parentQuery =
-                    "unique=" + url::encode(_ts(parentUnique));
+                Text parentQuery = "unique=" + url::encode(_ts(parentUnique));
                 parent = Url(parent.protocol(), parent.fullpath(), parentQuery);
             }
         }
@@ -391,8 +380,7 @@ public:
 
                 // If we did not find the first file, error out
                 LOGT("Input pipe file is not a file or is not found");
-                return APERR(Ec::NotFound,
-                             "No input files are available to import");
+                return APERR(Ec::NotFound, "No input files are available to import");
             }
 
             // This will create a new starting batch
@@ -403,14 +391,11 @@ public:
 
             // Load it, parse it
             auto contents = file::fetchString(*input);
-            if (!contents)
-                return APERR(contents.ccode(), "Failed to load database file",
-                             input);
+            if (!contents) return APERR(contents.ccode(), "Failed to load database file", input);
 
             // Split it
             auto lines = contents->split('\n');
-            if (lines.size() < 1)
-                return APERR(contents.ccode(), "Not enough lines", input);
+            if (lines.size() < 1) return APERR(contents.ccode(), "Not enough lines", input);
 
             // Check the header
             auto hdr = json::parse(lines[0]);
@@ -455,20 +440,15 @@ public:
 
                     // Build the parent url from the entry stack
                     Url uniqueUrl = parent / entryStack.uniquePath().parent();
-                    Text parentQuery =
-                        "unique=" + url::encode(_ts(uniqueUrl));
-                    Path parentPath =
-                        (parent / entryStack.path().parent()).fullpath();
-                    Url stackParent =
-                        Url(parent.protocol(), parentPath, parentQuery);
+                    Text parentQuery = "unique=" + url::encode(_ts(uniqueUrl));
+                    Path parentPath = (parent / entryStack.path().parent()).fullpath();
+                    Url stackParent = Url(parent.protocol(), parentPath, parentQuery);
 
                     // Process the line
-                    if (auto ccode = callback(stackParent, op, entryJson))
-                        return ccode;
+                    if (auto ccode = callback(stackParent, op, entryJson)) return ccode;
                 } else {
                     // Process the line
-                    if (auto ccode = callback(parent, op, entryJson))
-                        return ccode;
+                    if (auto ccode = callback(parent, op, entryJson)) return ccode;
                 }
             }
 
@@ -489,8 +469,7 @@ public:
     //-----------------------------------------------------------------
     Error importToObjects(TextView lineTypes) {
         // Process the import line
-        auto const importLine =
-            localfcn(Url & parent, TextChr op, json::Value & entryJson)->Error {
+        auto const importLine = localfcn(Url & parent, TextChr op, json::Value & entryJson)->Error {
             // If this is not an op, skip it
             if (lineTypes.find(op) == TextView::npos) return {};
 
@@ -500,9 +479,7 @@ public:
             // Find parent for non-scan objects
             if (m_target == "importScan") {
                 // If we don't have a parent, error
-                if (!parent)
-                    return APERRT(Ec::InvalidState,
-                                  "No current directory set on scan import");
+                if (!parent) return APERRT(Ec::InvalidState, "No current directory set on scan import");
             } else if (m_target == "importStat") {
                 // Remove the object from the database
                 objects().removeMember(objectId);
@@ -518,9 +495,7 @@ public:
                 // Get the object
                 const json::Value &object = objects()[objectId];
 
-                if (!object)
-                    return APERRT(Ec::InvalidState,
-                                  "Object not found:", objectId);
+                if (!object) return APERRT(Ec::InvalidState, "Object not found:", objectId);
 
                 // Get the parent from it
                 Text parentStr = object.lookup<Text>("parent");
@@ -569,15 +544,10 @@ public:
             if (entry->objectTags) object["objectTags"] = entry->objectTags();
             if (isSync(parent)) {
                 object["name"] = entry->name();
-                if (entry->isContainer())
-                    object["isContainer"] = entry->isContainer();
-                if (entry->uniqueName)
-                    object["uniqueName"] = entry->uniqueName();
-                if (entry->parentUniqueName)
-                    object["parentUniqueName"] = entry->parentUniqueName();
-                if (entry->uniqueUrl)
-                    object["parentUnique"] =
-                        (TextView)entry->uniqueUrl().parent();
+                if (entry->isContainer()) object["isContainer"] = entry->isContainer();
+                if (entry->uniqueName) object["uniqueName"] = entry->uniqueName();
+                if (entry->parentUniqueName) object["parentUniqueName"] = entry->parentUniqueName();
+                if (entry->uniqueUrl) object["parentUnique"] = (TextView)entry->uniqueUrl().parent();
                 if (entry->changeKey) object["changeKey"] = entry->changeKey();
                 // Update the property "deleted" according to the sync operation
                 if (op == Entry::OPERATION::REMOVE)
@@ -586,8 +556,7 @@ public:
                     object.removeMember("deleted");
 
                 // Create an instance if the object is sync
-                if (entry->isObject() && m_target == "importScan" &&
-                    op != Entry::OPERATION::REMOVE) {
+                if (entry->isObject() && m_target == "importScan" && op != Entry::OPERATION::REMOVE) {
                     // Create the id of the appropriate instance
                     Text insKey = _ts(objectId, ":", m_serviceId);
 
@@ -597,8 +566,7 @@ public:
 
                         // If the instance exists and the object is changed,
                         // reset the instance data
-                        if (instance.lookup<Text>("changeKey") !=
-                            object.lookup<Text>("changeKey")) {
+                        if (instance.lookup<Text>("changeKey") != object.lookup<Text>("changeKey")) {
                             instance.removeMember("componentId");
                             instance.removeMember("wordBatchId");
                             instance.removeMember("permissionId");
@@ -608,51 +576,31 @@ public:
                         } else {
                             // Keep OCR_DONE if the object is not changed
                             instance["flags"] =
-                                entry->flags() |
-                                (instance.lookup<uint32_t>("flags") &
-                                 Entry::FLAGS::OCR_DONE);
+                                entry->flags() | (instance.lookup<uint32_t>("flags") & Entry::FLAGS::OCR_DONE);
                         }
 
                         // Update sync instance with object data
                         instance["objectId"] = objectId;
                         instance["name"] = entry->name();
-                        if (entry->uniqueName)
-                            instance["uniqueName"] = entry->uniqueName();
-                        if (entry->parentUniqueName)
-                            instance["parentUniqueName"] =
-                                entry->parentUniqueName();
-                        if (entry->changeKey)
-                            instance["changeKey"] = entry->changeKey();
+                        if (entry->uniqueName) instance["uniqueName"] = entry->uniqueName();
+                        if (entry->parentUniqueName) instance["parentUniqueName"] = entry->parentUniqueName();
+                        if (entry->changeKey) instance["changeKey"] = entry->changeKey();
                         if (entry->size) instance["size"] = entry->size();
-                        if (entry->storeSize)
-                            instance["storeSize"] = entry->storeSize();
+                        if (entry->storeSize) instance["storeSize"] = entry->storeSize();
 #ifdef ROCKETRIDE_PLAT_MAC
-                        if (entry->createTime)
-                            instance["createTime"] =
-                                static_cast<unsigned long>(entry->createTime());
-                        if (entry->changeTime)
-                            instance["changeTime"] =
-                                static_cast<unsigned long>(entry->changeTime());
-                        if (entry->accessTime)
-                            instance["accessTime"] =
-                                static_cast<unsigned long>(entry->accessTime());
-                        if (entry->modifyTime)
-                            instance["modifyTime"] =
-                                static_cast<unsigned long>(entry->modifyTime());
+                        if (entry->createTime) instance["createTime"] = static_cast<unsigned long>(entry->createTime());
+                        if (entry->changeTime) instance["changeTime"] = static_cast<unsigned long>(entry->changeTime());
+                        if (entry->accessTime) instance["accessTime"] = static_cast<unsigned long>(entry->accessTime());
+                        if (entry->modifyTime) instance["modifyTime"] = static_cast<unsigned long>(entry->modifyTime());
 #else
-                        if (entry->createTime)
-                            instance["createTime"] = entry->createTime();
-                        if (entry->changeTime)
-                            instance["changeTime"] = entry->changeTime();
-                        if (entry->accessTime)
-                            instance["accessTime"] = entry->accessTime();
-                        if (entry->modifyTime)
-                            instance["modifyTime"] = entry->modifyTime();
+                        if (entry->createTime) instance["createTime"] = entry->createTime();
+                        if (entry->changeTime) instance["changeTime"] = entry->changeTime();
+                        if (entry->accessTime) instance["accessTime"] = entry->accessTime();
+                        if (entry->modifyTime) instance["modifyTime"] = entry->modifyTime();
 #endif
                     } else {
                         // Assign an instance id
-                        uint32_t nextInstanceId =
-                            m_db.lookup<uint32_t>("nextInstanceId");
+                        uint32_t nextInstanceId = m_db.lookup<uint32_t>("nextInstanceId");
 
                         // Set the instance id to assign
                         auto instanceId = nextInstanceId++;
@@ -684,8 +632,7 @@ public:
         if (m_clearDatabase) removeBatches();
 
         // Start/stop the counters
-        util::Guard countScope{[] { MONITOR(startCounters); },
-                               [] { MONITOR(stopCounters); }};
+        util::Guard countScope{[] { MONITOR(startCounters); }, [] { MONITOR(stopCounters); }};
 
         // Import the lines
         return importBatches(importLine);
@@ -697,8 +644,7 @@ public:
     //-----------------------------------------------------------------
     Error importToInstances(TextChr lineType, bool isAdd = true) {
         // Process the import line
-        auto const importLine =
-            localfcn(Url & parent, TextChr op, json::Value & entryJson)->Error {
+        auto const importLine = localfcn(Url & parent, TextChr op, json::Value & entryJson)->Error {
             // If this is not an add, skip it
             if (op != lineType) return {};
 
@@ -722,8 +668,7 @@ public:
                 // If this is the first time we have seen this instance
                 if (!instance) {
                     // Assign an instance id
-                    uint32_t nextInstanceId =
-                        m_db.lookup<uint32_t>("nextInstanceId");
+                    uint32_t nextInstanceId = m_db.lookup<uint32_t>("nextInstanceId");
 
                     // Set the instance id to assign
                     auto instanceId = nextInstanceId++;
@@ -750,8 +695,7 @@ public:
         };
 
         // Start/stop the counters
-        util::Guard countScope{[] { MONITOR(startCounters); },
-                               [] { MONITOR(stopCounters); }};
+        util::Guard countScope{[] { MONITOR(startCounters); }, [] { MONITOR(stopCounters); }};
 
         // Import the lines
         return importBatches(importLine);
@@ -776,8 +720,7 @@ public:
     /// @details
     ///		Ends a batch build
     //-----------------------------------------------------------------
-    Error buildBatchEnd(uint32_t batchId, TextChr lineType,
-                        std::vector<Entry> &values) {
+    Error buildBatchEnd(uint32_t batchId, TextChr lineType, std::vector<Entry> &values) {
         // The output lines
         TextVector lines;
 
@@ -798,17 +741,15 @@ public:
 
             // Expected approximate number of comparisons as '2n log(n)' is
             // avarage for quicksort
-            size_t cmpCount = static_cast<size_t>(2 * values.size() *
-                                            std::log2(values.size())),
+            size_t cmpCount = static_cast<size_t>(2 * values.size() * std::log2(values.size())),
                    cmp = 0,  // current number of comparisons
                 val = 0;     // approximate number of sorted entries
 
             // Total size of all entries
-            uint64_t totalSize = std::accumulate(
-                         values.begin(), values.end(), 0ull,
-                         [](uint64_t sum, const auto &entry) noexcept {
-                             return sum + (entry.isObject() ? entry.size() : 0);
-                         }),
+            uint64_t totalSize = std::accumulate(values.begin(), values.end(), 0ull,
+                                                 [](uint64_t sum, const auto &entry) noexcept {
+                                                     return sum + (entry.isObject() ? entry.size() : 0);
+                                                 }),
                      size = 0;  // approximate size of sorted entries
 
             auto updateSortProgress = [&] {
@@ -816,14 +757,12 @@ public:
                 ++cmp;
                 if (val < values.size() - 1) {
                     // Calculate the next approximate number of sorted entries
-                    size_t nextVal =
-                        std::min(static_cast<size_t>(static_cast<double>(cmp) / cmpCount *
-                                               values.size()),
-                                 values.size() - 1);
+                    size_t nextVal = std::min(static_cast<size_t>(static_cast<double>(cmp) / cmpCount * values.size()),
+                                              values.size() - 1);
                     // Update progress if number of sorder values increased
                     if (nextVal > val) {
-                        uint64_t nextSize = static_cast<uint64_t>(
-                            static_cast<double>(nextVal) / values.size() * totalSize);
+                        uint64_t nextSize =
+                            static_cast<uint64_t>(static_cast<double>(nextVal) / values.size() * totalSize);
 
                         MONITOR(addCompleted, nextVal - val, nextSize - size);
 
@@ -833,17 +772,14 @@ public:
                 }
             };
 
-            std::sort(values.begin(), values.end(),
-                      [&](const Entry &lhs, const Entry &rhs) {
-                          updateSortProgress();
+            std::sort(values.begin(), values.end(), [&](const Entry &lhs, const Entry &rhs) {
+                updateSortProgress();
 
-                          Text lhsurl = (TextView)lhs.url().parent();
-                          Text rhsurl = (TextView)rhs.url().parent();
+                Text lhsurl = (TextView)lhs.url().parent();
+                Text rhsurl = (TextView)rhs.url().parent();
 
-                          return lhsurl != rhsurl ? lhsurl < rhsurl
-                                                  : lhs.url().fileName() <
-                                                        rhs.url().fileName();
-                      });
+                return lhsurl != rhsurl ? lhsurl < rhsurl : lhs.url().fileName() < rhs.url().fileName();
+            });
 
             // Update progress by rest of uncounted values
             MONITOR(addCompleted, values.size() - val, totalSize - size);
@@ -868,12 +804,8 @@ public:
 
             // Update object parent with unique param for sync service
             if (isSync(entry.url()) && entry.uniqueUrl) {
-                Text parentQuery =
-                    "unique=" +
-                    url::encode(_ts(entry.uniqueUrl().parent()));
-                thisParent =
-                    (TextView)Url(entry.url().protocol(),
-                                  entry.url().parent().fullpath(), parentQuery);
+                Text parentQuery = "unique=" + url::encode(_ts(entry.uniqueUrl().parent()));
+                thisParent = (TextView)Url(entry.url().protocol(), entry.url().parent().fullpath(), parentQuery);
             }
 
             // If it is different, write the parent
@@ -916,8 +848,7 @@ public:
 
                 // If we did not find the first file, error out
                 LOGT("Input pipe file is not a file or is not found");
-                return APERR(Ec::NotFound,
-                             "No input files are available to import");
+                return APERR(Ec::NotFound, "No input files are available to import");
             }
 
             // Reserve the lines we are outputing
@@ -959,10 +890,8 @@ public:
                         // Add parameter unique to parent url
                         auto parentUnique = object.lookup<Text>("parentUnique");
                         if (parentUnique) {
-                            Text parentQuery =
-                                "unique=" + url::encode(_ts(parentUnique));
-                            parent = Url(parent.protocol(), parent.fullpath(),
-                                         parentQuery);
+                            Text parentQuery = "unique=" + url::encode(_ts(parentUnique));
+                            parent = Url(parent.protocol(), parent.fullpath(), parentQuery);
                         }
                     }
 
@@ -987,14 +916,12 @@ public:
                     values.push_back(std::move(entry));
 
                     // Add this batch to the total
-                    MONITOR(addCompleted, 1,
-                            entry->isObject() ? entry->size() : 0);
+                    MONITOR(addCompleted, 1, entry->isObject() ? entry->size() : 0);
                 }
             }
 
             // End this batch
-            if (auto ccode = buildBatchEnd(batchId, lineType, values))
-                return ccode;
+            if (auto ccode = buildBatchEnd(batchId, lineType, values)) return ccode;
 
             iterCount++;
         }
@@ -1041,8 +968,7 @@ public:
                         // Add object to this batch if only in case of:
                         bool doClassify
                             // classifying and not classified
-                            = (flags & Entry::FLAGS::CLASSIFY) &&
-                              !instance.lookup("classifications");
+                            = (flags & Entry::FLAGS::CLASSIFY) && !instance.lookup("classifications");
 
                         if (!doClassify) continue;
                     }
@@ -1056,8 +982,7 @@ public:
 
                     // If a globber was specified...
                     if (m_glob) {
-                        auto matches = glob::glob<string::Case, 0>(
-                            m_glob, (TextView)entry->url());
+                        auto matches = glob::glob<string::Case, 0>(m_glob, (TextView)entry->url());
                         if (!matches) continue;
                     }
 
@@ -1065,14 +990,12 @@ public:
                     values.push_back(std::move(*entry));
 
                     // Add this batch to the total
-                    MONITOR(addCompleted, 1,
-                            entry->isObject() ? entry->size() : 0);
+                    MONITOR(addCompleted, 1, entry->isObject() ? entry->size() : 0);
                 }
             }
 
             // Save this batch info
-            if (auto ccode = buildBatchEnd(batchId, lineType, values))
-                return ccode;
+            if (auto ccode = buildBatchEnd(batchId, lineType, values)) return ccode;
         }
         return {};
     }
@@ -1089,10 +1012,8 @@ public:
         if (auto ccode =
                 taskConfig().lookupAssign("clearDatabase", m_clearDatabase) ||
                 taskConfig().lookupAssign("inputSet", m_inputSet) ||
-                taskConfig().lookupAssign("outputSet", m_outputSet) ||
-                taskConfig().lookupAssign("glob", m_glob) ||
-                taskConfig().lookupAssign("serviceId", m_serviceId) ||
-                taskConfig().lookupAssign("transform", m_target))
+                taskConfig().lookupAssign("outputSet", m_outputSet) || taskConfig().lookupAssign("glob", m_glob) ||
+                taskConfig().lookupAssign("serviceId", m_serviceId) || taskConfig().lookupAssign("transform", m_target))
             return ccode;
 
         // Override the message

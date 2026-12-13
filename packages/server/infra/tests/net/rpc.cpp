@@ -70,8 +70,7 @@ TEST_CASE("net::rpc") {
                 PacketHdr<Type::RQU> header{10, 10, 1};
                 REQUIRE(_ts(header) == "@PDU:RQU:00000001:0000000a:0000000a@");
                 header = {};
-                header = _fs<decltype(header)>(
-                    "@PDU:RQU:00000001:0000000a:0000000a@");
+                header = _fs<decltype(header)>("@PDU:RQU:00000001:0000000a:0000000a@");
                 REQUIRE(header.type == Type::RQU);
                 REQUIRE(header.id == 1);
                 REQUIRE(header.length == 10);
@@ -82,8 +81,7 @@ TEST_CASE("net::rpc") {
                 PacketHdr<Type::RPL> header{10, 10, 1};
                 REQUIRE(_ts(header) == "@PDU:RPL:00000001:0000000a:0000000a@");
                 header = {};
-                header = _fs<decltype(header)>(
-                    "@PDU:RPL:00000001:0000000a:0000000a@");
+                header = _fs<decltype(header)>("@PDU:RPL:00000001:0000000a:0000000a@");
                 REQUIRE(header.type == Type::RPL);
                 REQUIRE(header.id == 1);
                 REQUIRE(header.length == 10);
@@ -98,8 +96,7 @@ TEST_CASE("net::rpc") {
             auto [hdr, payload, data] = std::move(*rqu.marshal());
             REQUIRE(hdr.id != 0);
 
-            auto rqu2 = std::move(*RquPacket<MyCommand>::parse(
-                {payload.size(), 0, hdr.id}, payload));
+            auto rqu2 = std::move(*RquPacket<MyCommand>::parse({payload.size(), 0, hdr.id}, payload));
             REQUIRE(rqu2.id == hdr.id);
             REQUIRE(rqu2->data.arg1 == "fu");
             REQUIRE(rqu2->data.arg2 == 13_mb);
@@ -112,8 +109,7 @@ TEST_CASE("net::rpc") {
             auto [hdr, payload, data] = std::move(*rpl.marshal());
             REQUIRE(hdr.id != 0);
 
-            auto rpl2 = std::move(*RplPacket<MyCommand>::parse(
-                {payload.size(), 0, hdr.id}, payload));
+            auto rpl2 = std::move(*RplPacket<MyCommand>::parse({payload.size(), 0, hdr.id}, payload));
             REQUIRE(rpl2.id == hdr.id);
             REQUIRE(rpl2->data.arg1 == "bobo");
             REQUIRE(rpl2->data.arg2 == 1_gb);

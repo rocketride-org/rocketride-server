@@ -39,15 +39,13 @@ struct CommandRequest {
 
     RequestType data;
 
-    static Error __fromJson(CommandRequest &hdr,
-                            const json::Value &val) noexcept {
+    static Error __fromJson(CommandRequest &hdr, const json::Value &val) noexcept {
         hdr.executeOn = val["executeOn"].asString();
         hdr.executeBy = val["executeBy"].asString();
         hdr.connectionId = val["connectionId"].asString();
 
         if (val["commandId"].asString() != commandId)
-            return APERR(Ec::InvalidRpc, "Command id mismatch", hdr.commandId,
-                         val["commandId"]);
+            return APERR(Ec::InvalidRpc, "Command id mismatch", hdr.commandId, val["commandId"]);
 
         auto data = _fjc<RequestType>(val.lookup("data"));
         if (!data) return data.ccode();
@@ -73,8 +71,7 @@ struct CommandReply {
 
     ReplyType data;
 
-    static Error __fromJson(CommandReply &hdr,
-                            const json::Value &val) noexcept {
+    static Error __fromJson(CommandReply &hdr, const json::Value &val) noexcept {
         hdr.status = val["status"];
 
         auto data = _fjc<ReplyType>(val.lookup("data"));

@@ -40,21 +40,17 @@ namespace rocketride::store::filter::azure {
 /// @returns
 ///     Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderObject(ServicePipe &target,
-                                    Entry &object) noexcept {
+Error IFilterInstance::renderObject(ServicePipe &target, Entry &object) noexcept {
     Error ccode;
 
     LOGT("Rendering Azure object {}", object.fileName());
 
     do {
         // Output the begin tag
-        if ((ccode = sendTagBeginObject(target)) || object.objectFailed())
-            break;
+        if ((ccode = sendTagBeginObject(target)) || object.objectFailed()) break;
 
         // body
-        if ((ccode = renderStandardFile(target, object)) ||
-            object.objectFailed())
-            break;
+        if ((ccode = renderStandardFile(target, object)) || object.objectFailed()) break;
 
         // Output the end tag
         ccode = sendTagEndObject(target, ccode);
@@ -75,8 +71,7 @@ Error IFilterInstance::renderObject(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::renderStandardFile(ServicePipe &target,
-                                          Entry &object) noexcept {
+Error IFilterInstance::renderStandardFile(ServicePipe &target, Entry &object) noexcept {
     LOGT("Rendering Azure blob object {}", object.fileName());
     Error ccode;
     auto start = time::now();
@@ -85,8 +80,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
     TAG *pTagBuffer;
     if ((ccode = getTagBuffer(&pTagBuffer))) return ccode;
 
-    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
-        blobContainerClient;
+    std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient> blobContainerClient;
     auto errorOr = processPath(object, blobContainerClient);
     if (errorOr.hasCcode()) {
         return errorOr.ccode();
@@ -96,20 +90,14 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
 
     LOGT("Rendering Azure blob object {}", pathName);
     try {
-        auto blob = blobContainerClient->GetBlobClient(
-            Text(object.url().path().subpth(2)));
-        Azure::Response<Azure::Storage::Blobs::Models::BlobProperties>
-            blobProperties = blob.GetProperties();
+        auto blob = blobContainerClient->GetBlobClient(Text(object.url().path().subpth(2)));
+        Azure::Response<Azure::Storage::Blobs::Models::BlobProperties> blobProperties = blob.GetProperties();
         auto blobValues = blobProperties.Value;
 
         // Skip if Blob is not in Hot Storage
-        auto accessTier = blobValues.AccessTier.ValueOr(
-            Azure::Storage::Blobs::Models::AccessTier::Cold);
+        auto accessTier = blobValues.AccessTier.ValueOr(Azure::Storage::Blobs::Models::AccessTier::Cold);
         if (accessTier != Azure::Storage::Blobs::Models::AccessTier::Hot) {
-            return MONERR(
-                warning, Ec::Warning,
-                "Skipping: Blob has been moved out of the hot storage",
-                pathName);
+            return MONERR(warning, Ec::Warning, "Skipping: Blob has been moved out of the hot storage", pathName);
         }
 
         // Store file metadata
@@ -154,9 +142,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
     } catch (const std::exception &) {
         // Handle exceptions that may occur when trying to get the blob
         // properties.
-        return APERR(Ec::Unexpected, _location,
-                     "Azure blob check for existance: blob '", pathName,
-                     "' doesn't exist");
+        return APERR(Ec::Unexpected, _location, "Azure blob check for existance: blob '", pathName, "' doesn't exist");
     }
 
     // End the stream
@@ -179,8 +165,7 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagMetadata(ServicePipe &target,
-                                       Entry &object) noexcept {
+Error IFilterInstance::sendTagMetadata(ServicePipe &target, Entry &object) noexcept {
     // Get the internal tag buffer
     TAG *pTagBuffer;
     if (auto ccode = getTagBuffer(&pTagBuffer)) return ccode;
@@ -208,8 +193,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 
     // Build the tag
     const auto pMetadata =
-        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)
-            ->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
+        TAG_OBJECT_METADATA::build(pTagBuffer, &metadataString)->setAttributes(TAG_ATTRIBUTES::INSTANCE_DATA);
 
     // Write it out
     return pDown->sendTag(target, pMetadata);
@@ -229,8 +213,7 @@ Error IFilterInstance::sendTagMetadata(ServicePipe &target,
 ///    @returns
 ///        Error
 //-------------------------------------------------------------------------
-Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer,
-                                          Entry &object) noexcept {
+Error IFilterInstance::sendTagBeginStream(ServicePipe &target, TAG *pTagBuffer, Entry &object) noexcept {
     // Setup
     auto type = TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA;
     size_t streamOffset = 0;

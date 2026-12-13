@@ -32,9 +32,7 @@ namespace rocketride::store::filter::indexer {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-async::SharedLock::SharedGuard IFilterGlobal::sharedLock() const noexcept {
-    return m_dbLock.shared();
-}
+async::SharedLock::SharedGuard IFilterGlobal::sharedLock() const noexcept { return m_dbLock.shared(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -65,26 +63,18 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
             // In target mode, we are writing the word db
 
             // Get our index section
-            const json::Value &indexConfig =
-                endpoint->config.taskConfig.lookup("index");
+            const json::Value &indexConfig = endpoint->config.taskConfig.lookup("index");
 
             // Get our parameters
-            if (auto ccode = indexConfig.lookupAssign<bool>("compress",
-                                                            m_indexCompress) ||
-                             indexConfig.lookupAssign<Url>("indexOutput",
-                                                           m_indexOutput) ||
-                             indexConfig.lookupAssign<uint64_t>(
-                                 "batchId", m_indexBatchId) ||
-                             indexConfig.lookupAssign<uint64_t>(
-                                 "maxWordCount", m_maxWordCount) ||
-                             indexConfig.lookupAssign<uint64_t>("maxItemCount",
-                                                                m_maxItemCount))
+            if (auto ccode = indexConfig.lookupAssign<bool>("compress", m_indexCompress) ||
+                             indexConfig.lookupAssign<Url>("indexOutput", m_indexOutput) ||
+                             indexConfig.lookupAssign<uint64_t>("batchId", m_indexBatchId) ||
+                             indexConfig.lookupAssign<uint64_t>("maxWordCount", m_maxWordCount) ||
+                             indexConfig.lookupAssign<uint64_t>("maxItemCount", m_maxItemCount))
                 return ccode;
 
             // Set the path
-            if (!m_indexOutput)
-                return APERRT(Ec::InvalidParam,
-                              "No output specified in index config");
+            if (!m_indexOutput) return APERRT(Ec::InvalidParam, "No output specified in index config");
 
             // Open a word db
             if (auto ccode = openWordDb()) return ccode;
@@ -95,9 +85,7 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
             // In source mode, we are reading the word dbs and rendering text
 
             // Lookup the batch map
-            if (auto ccode = endpoint->config.taskConfig.lookupAssign(
-                    "batches", m_batches))
-                return ccode;
+            if (auto ccode = endpoint->config.taskConfig.lookupAssign("batches", m_batches)) return ccode;
 
             break;
         }
@@ -125,8 +113,7 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
             if (auto ccode = closeWordDb()) return ccode;
 
             // Wait for the previous word DB to finish writing
-            if (auto ccode = waitWordDbWriter())
-                return APERRT(ccode, "Failed to write write final word DB");
+            if (auto ccode = waitWordDbWriter()) return APERRT(ccode, "Failed to write write final word DB");
 
             // Call our parent first
             if (auto ccode = Parent::endFilterGlobal()) return ccode;

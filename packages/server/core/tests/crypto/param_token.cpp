@@ -27,8 +27,7 @@ namespace rocketride::crypto {
 
 namespace {
 
-constexpr auto Plaintext =
-    R"({"apikey":"example-api-key","password":"example-password"})"_tv;  // gitleaks:allow
+constexpr auto Plaintext = R"({"apikey":"example-api-key","password":"example-password"})"_tv;  // gitleaks:allow
 constexpr auto Secret = "example-param-token-secret"_tv;
 constexpr auto OtherSecret = "another-param-token-secret"_tv;
 
@@ -46,8 +45,7 @@ constexpr auto VersionedToken =
     "G5Cm1A3gw3wiOKzfZ6rwTIEvHUm91hE8tqgZkt3ldL8dKRfl9IUJJjJhw3zlLvORJ/sTsc="_tv;
 
 // HKDF-SHA256 of Secret under each label
-constexpr auto DerivedKey =
-    "ea86cce405ea1cd5c441f1a610cdd86e83d0fe89f7f4b5616e2fb964a3313705"_tv;
+constexpr auto DerivedKey = "ea86cce405ea1cd5c441f1a610cdd86e83d0fe89f7f4b5616e2fb964a3313705"_tv;  // gitleaks:allow
 constexpr auto DerivedKeyId = "a3b0c8a14e328cef77830703663c4da4"_tv;
 
 // Offsets of the parts of a versioned token
@@ -58,8 +56,7 @@ constexpr size_t CiphertextOffset = NonceOffset + crypto::ParamTokenNonceLength;
 // Sets the deployment secret for the life of the scope, then restores it
 class SecretEnvScope {
 public:
-    explicit SecretEnvScope(TextView value) noexcept
-        : m_saved(plat::env(crypto::ParamTokenSecretEnv)) {
+    explicit SecretEnvScope(TextView value) noexcept : m_saved(plat::env(crypto::ParamTokenSecretEnv)) {
         plat::setEnv(crypto::ParamTokenSecretEnv, value);
     }
     ~SecretEnvScope() { plat::setEnv(crypto::ParamTokenSecretEnv, m_saved); }
@@ -107,12 +104,9 @@ TEST_CASE("crypto::paramToken") {
         auto token = *paramTokenEncrypt(Plaintext, Secret);
 
         REQUIRE(isVersionedParamToken(token));
-        REQUIRE(token.slice(ParamTokenHeader.size()) ==
-                InputData{ParamTokenHeader});
-        REQUIRE(token.sliceAt(KeyIdOffset, ParamTokenKeyIdLength) ==
-                hexDecode(DerivedKeyId));
-        REQUIRE(token.size() ==
-                CiphertextOffset + Plaintext.size() + ParamTokenTagLength);
+        REQUIRE(token.slice(ParamTokenHeader.size()) == InputData{ParamTokenHeader});
+        REQUIRE(token.sliceAt(KeyIdOffset, ParamTokenKeyIdLength) == hexDecode(DerivedKeyId));
+        REQUIRE(token.size() == CiphertextOffset + Plaintext.size() + ParamTokenTagLength);
         REQUIRE(toText(*paramTokenDecrypt(token, Secret)) == Plaintext);
 
         // Every token gets its own nonce
@@ -149,8 +143,7 @@ TEST_CASE("crypto::paramToken") {
         auto token = *paramTokenEncrypt(Plaintext, Secret);
         auto res = paramTokenDecrypt(token, OtherSecret);
 
-        REQUIRE_ERROR(res, Ec::InvalidCipher, "a different",
-                      ParamTokenSecretEnv);
+        REQUIRE_ERROR(res, Ec::InvalidCipher, "a different", ParamTokenSecretEnv);
         REQUIRE_FALSE(_ts(res.ccode()).contains(Secret));
         REQUIRE_FALSE(_ts(res.ccode()).contains(OtherSecret));
     }
@@ -162,8 +155,7 @@ TEST_CASE("crypto::paramToken") {
         auto otherKey = *paramTokenKey(OtherSecret);
         token.copyAt(0, InputData{otherKey.prefix});
 
-        REQUIRE_ERROR(paramTokenDecrypt(token, OtherSecret), Ec::InvalidCipher,
-                      "failed authentication");
+        REQUIRE_ERROR(paramTokenDecrypt(token, OtherSecret), Ec::InvalidCipher, "failed authentication");
     }
 
     SECTION("altered versioned token fails") {
@@ -174,19 +166,16 @@ TEST_CASE("crypto::paramToken") {
         REQUIRE(paramTokenDecrypt(flipped(token, 0), Secret).hasCcode());
 
         // Version
-        REQUIRE_ERROR(
-            paramTokenDecrypt(flipped(token, KeyIdOffset - 1), Secret),
-            Ec::NotSupported, "version 3 is not supported");
+        REQUIRE_ERROR(paramTokenDecrypt(flipped(token, KeyIdOffset - 1), Secret), Ec::NotSupported,
+                      "version 3 is not supported");
 
         // Key ID
-        REQUIRE_ERROR(paramTokenDecrypt(flipped(token, KeyIdOffset), Secret),
-                      Ec::InvalidCipher, "a different", ParamTokenSecretEnv);
+        REQUIRE_ERROR(paramTokenDecrypt(flipped(token, KeyIdOffset), Secret), Ec::InvalidCipher, "a different",
+                      ParamTokenSecretEnv);
 
         // Nonce, ciphertext and tag
-        for (auto offset :
-             {NonceOffset, NonceOffset + ParamTokenNonceLength - 1,
-              CiphertextOffset, last - ParamTokenTagLength,
-              last - ParamTokenTagLength + 1, last}) {
+        for (auto offset : {NonceOffset, NonceOffset + ParamTokenNonceLength - 1, CiphertextOffset,
+                            last - ParamTokenTagLength, last - ParamTokenTagLength + 1, last}) {
             auto res = paramTokenDecrypt(flipped(token, offset), Secret);
             REQUIRE_ERROR(res, Ec::InvalidCipher, "failed authentication");
             REQUIRE_FALSE(_ts(res.ccode()).contains(Secret));
@@ -194,36 +183,30 @@ TEST_CASE("crypto::paramToken") {
 
         // The stored token, altered in its ciphertext
         auto stored = *base64Decode(VersionedToken);
-        REQUIRE_ERROR(
-            paramTokenDecrypt(flipped(stored, CiphertextOffset + 5), Secret),
-            Ec::InvalidCipher, "failed authentication");
+        REQUIRE_ERROR(paramTokenDecrypt(flipped(stored, CiphertextOffset + 5), Secret), Ec::InvalidCipher,
+                      "failed authentication");
     }
 
     SECTION("truncated versioned token fails") {
         auto token = *paramTokenEncrypt(Plaintext, Secret);
 
-        for (auto length :
-             {ParamTokenMagic.size(), ParamTokenHeader.size(), NonceOffset,
-              CiphertextOffset, CiphertextOffset + ParamTokenTagLength - 1}) {
+        for (auto length : {ParamTokenMagic.size(), ParamTokenHeader.size(), NonceOffset, CiphertextOffset,
+                            CiphertextOffset + ParamTokenTagLength - 1}) {
             Buffer truncated(token.slice(length));
-            REQUIRE_ERROR(paramTokenDecrypt(truncated, Secret),
-                          Ec::InvalidParam, "truncated");
+            REQUIRE_ERROR(paramTokenDecrypt(truncated, Secret), Ec::InvalidParam, "truncated");
         }
 
         // Long enough to parse, but cut off: the tag no longer matches
-        for (auto length :
-             {CiphertextOffset + ParamTokenTagLength, token.size() - 1}) {
+        for (auto length : {CiphertextOffset + ParamTokenTagLength, token.size() - 1}) {
             Buffer truncated(token.slice(length));
-            REQUIRE_ERROR(paramTokenDecrypt(truncated, Secret),
-                          Ec::InvalidCipher, "failed authentication");
+            REQUIRE_ERROR(paramTokenDecrypt(truncated, Secret), Ec::InvalidCipher, "failed authentication");
         }
     }
 
     SECTION("formats do not overlap") {
         // A token in the original format starts with the engine key ID, which
         // never starts with the versioned magic
-        REQUIRE(engineKeyId().slice(ParamTokenMagic.size()) !=
-                InputData{ParamTokenMagic});
+        REQUIRE(engineKeyId().slice(ParamTokenMagic.size()) != InputData{ParamTokenMagic});
         REQUIRE_FALSE(isVersionedParamToken(engineKeyId()));
         REQUIRE_FALSE(isVersionedParamToken(*base64Decode(OriginalToken)));
         REQUIRE(isVersionedParamToken(*base64Decode(VersionedToken)));
@@ -242,20 +225,17 @@ TEST_CASE("crypto::paramToken") {
         // A secret that is already the length of a key is still derived
         static constexpr auto KeyLengthSecret = "0123456789abcdef0123456789abcdef"_tv;
         REQUIRE(KeyLengthSecret.size() == key.key.keyLength());
-        REQUIRE(paramTokenKey(KeyLengthSecret)->key.keyData() !=
-                InputData{KeyLengthSecret});
+        REQUIRE(paramTokenKey(KeyLengthSecret)->key.keyData() != InputData{KeyLengthSecret});
 
         // The key and the key ID come from separate labels
-        auto keyId = *impl::deriveKeyDataFromKey(
-            EVP_PKEY_HKDEF_MODE_EXTRACT_AND_EXPAND, Secret, {},
-            ParamTokenKeyIdLabel, ParamTokenKeyIdLength);
+        auto keyId = *impl::deriveKeyDataFromKey(EVP_PKEY_HKDEF_MODE_EXTRACT_AND_EXPAND, Secret, {},
+                                                 ParamTokenKeyIdLabel, ParamTokenKeyIdLength);
         REQUIRE(hexEncode(keyId) == DerivedKeyId);
         REQUIRE(key.key.keyData().slice(ParamTokenKeyIdLength) != keyId);
 
         // Each label changes the output
-        auto otherLabel = *impl::deriveKeyDataFromKey(
-            EVP_PKEY_HKDEF_MODE_EXTRACT_AND_EXPAND, Secret, {},
-            "rocketride parameter token key v3"_tv, key.key.keyLength());
+        auto otherLabel = *impl::deriveKeyDataFromKey(EVP_PKEY_HKDEF_MODE_EXTRACT_AND_EXPAND, Secret, {},
+                                                      "rocketride parameter token key v3"_tv, key.key.keyLength());
         REQUIRE(key.key.keyData() != otherLabel);
 
         // A different secret gives a different key and key ID
@@ -288,8 +268,7 @@ TEST_CASE("crypto::paramToken") {
             auto original = *paramTokenEncrypt(Plaintext);
             REQUIRE_FALSE(isVersionedParamToken(original));
             REQUIRE(toText(*engineDecrypt(original)) == Plaintext);
-            REQUIRE_ERROR(paramTokenDecrypt(token), Ec::InvalidCipher,
-                          ParamTokenSecretEnv);
+            REQUIRE_ERROR(paramTokenDecrypt(token), Ec::InvalidCipher, ParamTokenSecretEnv);
         }
     }
 }

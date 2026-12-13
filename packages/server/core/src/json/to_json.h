@@ -75,8 +75,7 @@ inline Text escape(TextView str) noexcept {
 inline Text unescape(TextView str) noexcept {
     Text retval;
     retval.reserve(str.length());
-    for (auto strPos = str.data(), endPos = str.data() + str.length();
-         strPos < endPos; ++strPos) {
+    for (auto strPos = str.data(), endPos = str.data() + str.length(); strPos < endPos; ++strPos) {
         if (*strPos == '\\' && strPos + 1 < endPos) {
             switch (*(strPos + 1)) {
                 case '\"':

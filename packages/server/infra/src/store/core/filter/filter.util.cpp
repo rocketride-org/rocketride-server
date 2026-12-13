@@ -30,8 +30,7 @@ namespace rocketride::store {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IServiceFilterInstance::bindLinkages(
-    size_t pipeId_, size_t filterLevel_, ServiceInstance filterDown_) noexcept {
+Error IServiceFilterInstance::bindLinkages(size_t pipeId_, size_t filterLevel_, ServiceInstance filterDown_) noexcept {
     this->pipeId = pipeId_;
     this->filterLevel = filterLevel_;
     this->pDown = filterDown_;
@@ -48,8 +47,7 @@ Error IServiceFilterInstance::getTagBuffer(TAG **ppTag) noexcept {
     // If it is not there, allocate it
     if (!m_pTagBuffer) {
         // Allocate it now
-        if (auto ccode = Memory::alloc(MAX_TAGSIZE, &m_pTagBuffer))
-            return ccode;
+        if (auto ccode = Memory::alloc(MAX_TAGSIZE, &m_pTagBuffer)) return ccode;
     }
 
     // Return it
@@ -67,9 +65,7 @@ Error IServiceFilterInstance::getIOBuffer(IOBuffer **ppIOBuffer) noexcept {
     // If it is not there, allocate it
     if (!m_pIOBuffer) {
         // Allocate it now
-        if (auto ccode = Memory::alloc(
-                offsetof(IOBuffer, data) + endpoint->config.segmentSize,
-                &m_pIOBuffer))
+        if (auto ccode = Memory::alloc(offsetof(IOBuffer, data) + endpoint->config.segmentSize, &m_pIOBuffer))
             return ccode;
     }
 
@@ -86,8 +82,7 @@ Error IServiceFilterInstance::getIOBuffer(IOBuffer **ppIOBuffer) noexcept {
 ///	@param[in]	pTag
 ///		The object stream begin tag to check
 //-------------------------------------------------------------------------
-bool IServiceFilterInstance::isPrimaryDataStream(
-    TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
+bool IServiceFilterInstance::isPrimaryDataStream(TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
     // Get the name of this stream
     Text streamName = Text(pTag->data.streamName);
 
@@ -95,14 +90,10 @@ bool IServiceFilterInstance::isPrimaryDataStream(
     if (streamName.length()) return false;
 
     // If it is the unnamed STREAM_DATA, it is primary
-    if (pTag->data.streamType ==
-        TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA)
-        return true;
+    if (pTag->data.streamType == TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_DATA) return true;
 
     // If it is the unnamed STREAM_SPARSE_BLOCK, it is primary
-    if (pTag->data.streamType ==
-        TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK)
-        return true;
+    if (pTag->data.streamType == TAG_OBJECT_STREAM_BEGIN::STREAM_TYPE::STREAM_SPARSE_BLOCK) return true;
 
     // It is something else
     return false;

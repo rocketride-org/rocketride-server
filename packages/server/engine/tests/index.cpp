@@ -84,9 +84,7 @@ TEST_CASE("store::index") {
             // Add in groups
             for (int wordId = 0; wordId < numberOfWordsInGroup; wordId++) {
                 // Create the word
-                Text word =
-                    string::format("this.is.a.longer.phrase.{}",
-                                   groupId * numberOfWordsInGroup + wordId);
+                Text word = string::format("this.is.a.longer.phrase.{}", groupId * numberOfWordsInGroup + wordId);
 
                 // Save it in the text list - we need to do this
                 // since the writeWords takes a view

@@ -123,8 +123,7 @@ Error setPaths() {
                 // We will target the extension/src directory which is how we can
                 // extend the base server
                 auto target = projectDir / "extension/src";
-                if (file::exists(target))
-                    paths.push_back(target);
+                if (file::exists(target)) paths.push_back(target);
 
                 // Add the normal dev paths but in the submodule
                 paths.push_back(subModule / "packages/server/python/src");
@@ -179,8 +178,7 @@ Error setPaths() {
                 py::object resolved_path = path_python.attr("resolve")();
 
                 // Check if the path exists as a std::filesystem::path
-                std::filesystem::path std_path =
-                    resolved_path.attr("as_posix")().cast<std::string>();
+                std::filesystem::path std_path = resolved_path.attr("as_posix")().cast<std::string>();
                 if (std::filesystem::exists(std_path)) {
                     // Insert the resolved path at the beginning of sys.path
                     sys_path.insert(0, py::str(resolved_path));
@@ -227,13 +225,11 @@ Error setConfig(int argc, wchar_t **argv) {
     g_config.buffered_stdio = 0;
 
     // Setup the arguments
-    if (auto ccode = checkStatus(::PyConfig_SetArgv(&g_config, argc, argv)))
-        return ccode;
+    if (auto ccode = checkStatus(::PyConfig_SetArgv(&g_config, argc, argv))) return ccode;
 
     // Setup our home dir before processing arguments
     path = static_cast<Text>(root.plat(false));
-    if (auto ccode = checkStatus(::PyConfig_SetString(
-            &g_config, &g_config.home, static_cast<const wchar_t *>(path))))
+    if (auto ccode = checkStatus(::PyConfig_SetString(&g_config, &g_config.home, static_cast<const wchar_t *>(path))))
         return ccode;
 
     // Process the arguments
@@ -326,9 +322,7 @@ void setupDebug() noexcept {
                     LOG(Python, "Debugger attached to debugpy");
                 }
             } catch (const py::error_already_set &e) {
-                LOG(Python,
-                    "Debugging not available or is not yet attached: {}",
-                    e.what());
+                LOG(Python, "Debugging not available or is not yet attached: {}", e.what());
             } catch (...) {
                 LOG(Python, "Error setting attaching to debugpy");
             }
@@ -355,8 +349,7 @@ void setupDebug() noexcept {
 ///--------------------------------------------------------------------
 void syncThreadName() noexcept {
     // Only attempt this once per thread
-    if (tls_thread_named)
-        return;
+    if (tls_thread_named) return;
     tls_thread_named = true;
 
     try {
@@ -367,14 +360,12 @@ void syncThreadName() noexcept {
         // Python started this thread and named it: the engine takes that
         // name, unless it has a real one of its own (the main thread)
         if (!py::isinstance(currentThread, threading.attr("_DummyThread"))) {
-            std::string name =
-                py::cast<std::string>(currentThread.attr("name"));
+            std::string name = py::cast<std::string>(currentThread.attr("name"));
 
             // A context made now is born with the name; one made earlier
             // holds only the placeholder
             auto ctx = async::ThreadApi::thisCtx(name);
-            if (ctx->name() == async::ThreadApi::ExternalName)
-                ctx->setName(TextView{name});
+            if (ctx->name() == async::ThreadApi::ExternalName) ctx->setName(TextView{name});
 
             if (ctx->name() == TextView{name}) {
                 LOG(Python, "Engine thread name taken from Python:", name);
@@ -416,15 +407,13 @@ void syncThreadName() noexcept {
 ///--------------------------------------------------------------------
 void setupProfiler() noexcept {
     // Only ever attempt this once per thread
-    if (tls_profiler_checked)
-        return;
+    if (tls_profiler_checked) return;
 
     try {
         // If the manager was never imported no session can exist, and
         // checking sys.modules avoids triggering an import here
         auto sys_modules = py::module_::import("sys").attr("modules");
-        if (!sys_modules.contains("ai.common.cprofile_manager"))
-            return;
+        if (!sys_modules.contains("ai.common.cprofile_manager")) return;
 
         // Register with the active session; a no-op when none is running
         auto mgr = py::module_::import("ai.common.cprofile_manager");
@@ -532,8 +521,7 @@ Error init() noexcept {
 
             // Convert the argument
             argv[argc] = ::Py_DecodeLocale(arg, nullptr);
-            if (argv[argc] == nullptr)
-                return APERRL(Python, Ec::Python, "Unable to convert argument");
+            if (argv[argc] == nullptr) return APERRL(Python, Ec::Python, "Unable to convert argument");
 
             // One more argument
             argc++;
@@ -541,8 +529,7 @@ Error init() noexcept {
     } else {
         // Get the executable name and save it
         argv[0] = ::Py_DecodeLocale(args[0], nullptr);
-        if (argv[argc] == nullptr)
-            return APERRL(Python, Ec::Python, "Unable to convert argument");
+        if (argv[argc] == nullptr) return APERRL(Python, Ec::Python, "Unable to convert argument");
 
         // One more argument
         argc++;
@@ -553,8 +540,7 @@ Error init() noexcept {
     if (auto ccode = setConfig(argc, argv)) return ccode;
 
     // Initialize python
-    if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config)))
-        return ccode;
+    if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config))) return ccode;
 
     // Release the GIL
     g_threadState = ::PyEval_SaveThread();
@@ -593,8 +579,7 @@ Error deinit() noexcept {
 
         // Deinit
         auto status = ::Py_FinalizeEx();
-        if (status < 0)
-            LOG(Python, "Warning: Problem shutting down python", status);
+        if (status < 0) LOG(Python, "Warning: Problem shutting down python", status);
 
         // No longer initialized
         g_initialized = false;
@@ -661,8 +646,7 @@ Error executePythonArguments(py::object &argv) {
 
     // Check if argv is a sequence (list or tuple)
     if (!py::isinstance<py::sequence>(argv)) {
-        throw APERR(Ec::InvalidCommand,
-                    "Invalid argument types in executeArguments");
+        throw APERR(Ec::InvalidCommand, "Invalid argument types in executeArguments");
     }
 
     // Convert the Python object to a sequence

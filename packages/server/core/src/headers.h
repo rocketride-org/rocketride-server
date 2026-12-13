@@ -101,7 +101,7 @@ using namespace std::chrono_literals;
 // Macro to perfect forward API's to aliased names
 #define _aliasfcn(highLevelF, lowLevelF)               \
     template <typename... Args>                        \
-    inline decltype(auto) highLevelF(Args&&... args) { \
+    inline decltype(auto) highLevelF(Args &&...args) { \
         return lowLevelF(std::forward<Args>(args)...); \
     }
 

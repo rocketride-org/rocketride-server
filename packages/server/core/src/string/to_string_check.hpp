@@ -30,8 +30,7 @@ namespace rocketride::string {
 template <typename... Args>
 inline ErrorOr<Text> toStringCheck(Args &&...args) noexcept {
     Text result;
-    if (auto ccode = toStringEx<Text>(result, 0, std::forward<Args>(args)...))
-        return ccode;
+    if (auto ccode = toStringEx<Text>(result, 0, std::forward<Args>(args)...)) return ccode;
     return result;
 }
 

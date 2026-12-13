@@ -37,8 +37,7 @@ inline void packContainerData(Output &out, const T &entry) noexcept(false) {
     // Now write each type out
     for (auto &item : entry) *_tdb(out, item);
 
-    LOG(Data, "{} Packed {,c} elements for non pod container", out,
-        entry.size());
+    LOG(Data, "{} Packed {,c} elements for non pod container", out, entry.size());
 }
 
 template <typename T, typename Output, typename Value = traits::ValueT<T>>
@@ -50,11 +49,9 @@ inline void packPodVector(Output &out, const T &entry) noexcept(false) {
     *_tdb(out, PackHdr{size});
 
     // And now the data in the vector (if its not empty anyway)
-    if (!entry.empty())
-        out.write({reinterpret_cast<const uint8_t *>(&entry.front()), size});
+    if (!entry.empty()) out.write({reinterpret_cast<const uint8_t *>(&entry.front()), size});
 
-    LOG(Data, "{} Packed {} pod vector elements totaling {,s}", out,
-        entry.size(), size);
+    LOG(Data, "{} Packed {} pod vector elements totaling {,s}", out, entry.size(), size);
 }
 
 template <typename T, typename Output, typename Value = traits::ValueT<T>>
@@ -62,12 +59,9 @@ inline void packContainer(Output &out, const T &entry) noexcept(false) {
     static_assert(!traits::IsArrayV<T>, "Arrays are not supported");
 
     // Limit the scope for now
-    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataPackMethod,
-                                          Value, Output>{} ||
-                  traits::IsDetectedExact<void, traits::DetectDataPackMethod, T,
-                                          Output>{})
-        static_assert(sizeof(T) == 0,
-                      "Packing of custom non pod items is not supported");
+    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataPackMethod, Value, Output>{} ||
+                  traits::IsDetectedExact<void, traits::DetectDataPackMethod, T, Output>{})
+        static_assert(sizeof(T) == 0, "Packing of custom non pod items is not supported");
     else if constexpr (traits::IsFlatSetV<T>)
         packContainer(out, entry.container);
     else if constexpr (traits::IsFlatMapV<T>)
@@ -76,8 +70,7 @@ inline void packContainer(Output &out, const T &entry) noexcept(false) {
         if constexpr (traits::IsPodV<Value>)
             packPodVector(out, entry);
         else if constexpr (traits::IsPairV<Value>) {
-            if constexpr (traits::IsPodV<typename Value::first_type> &&
-                          traits::IsPodV<typename Value::second_type>)
+            if constexpr (traits::IsPodV<typename Value::first_type> && traits::IsPodV<typename Value::second_type>)
                 packPodVector(out, entry);
             else
                 packContainerData(out, entry);
@@ -90,30 +83,22 @@ inline void packContainer(Output &out, const T &entry) noexcept(false) {
 }
 
 template <typename Output, typename T>
-inline auto pack(Output &out, const T &entry) noexcept
-    -> adapter::concepts::IfOutput<Output, Error> {
+inline auto pack(Output &out, const T &entry) noexcept -> adapter::concepts::IfOutput<Output, Error> {
     // Member versions
-    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataPackMethod,
-                                          T, Output>{})
+    if constexpr (traits::IsDetectedExact<Error, traits::DetectDataPackMethod, T, Output>{})
         return _callChk([&] { return entry.__toData(out); });
-    else if constexpr (traits::IsDetectedExact<
-                           void, traits::DetectDataPackMethod, T, Output>{})
+    else if constexpr (traits::IsDetectedExact<void, traits::DetectDataPackMethod, T, Output>{})
         return _callChk([&] { entry.__toData(out); });
 
     // Adl lookup versions
-    else if constexpr (traits::IsDetectedExact<
-                           Error, traits::DetectDataPackFunction, T, Output>{})
+    else if constexpr (traits::IsDetectedExact<Error, traits::DetectDataPackFunction, T, Output>{})
         return _callChk([&] { return __toData(entry, out); });
-    else if constexpr (traits::IsDetectedExact<
-                           void, traits::DetectDataPackFunction, T, Output>{})
+    else if constexpr (traits::IsDetectedExact<void, traits::DetectDataPackFunction, T, Output>{})
         return _callChk([&] { __toData(entry, out); });
 
     else if constexpr (traits::IsPairV<T>) {
-        if constexpr (traits::IsPodV<typename T::first_type> &&
-                      traits::IsPodV<typename T::second_type>)
-            return _callChk([&] {
-                return out.write({(const uint8_t *)&entry, sizeof(T)});
-            });
+        if constexpr (traits::IsPodV<typename T::first_type> && traits::IsPodV<typename T::second_type>)
+            return _callChk([&] { return out.write({(const uint8_t *)&entry, sizeof(T)}); });
         else
             return _callChk([&] {
                 pack(out, entry.first);
@@ -126,13 +111,11 @@ inline auto pack(Output &out, const T &entry) noexcept
     else if constexpr (traits::IsStrV<T> || traits::IsStrViewV<T>)
         return _callChk([&] { packPodVector(out, entry); });
     else
-        static_assert(sizeof(T) == 0,
-                      "Unable to select method to binary pack type");
+        static_assert(sizeof(T) == 0, "Unable to select method to binary pack type");
 }
 
 template <typename Output, typename T>
-inline auto pack(Output &_out, const T &entry) noexcept
-    -> adapter::concepts::IfNotOutput<Output, Error> {
+inline auto pack(Output &_out, const T &entry) noexcept -> adapter::concepts::IfNotOutput<Output, Error> {
     auto out = adapter::makeOutput(_out);
     return pack(out, entry);
 }

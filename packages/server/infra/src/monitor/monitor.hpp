@@ -56,8 +56,7 @@ public:
         // To ensure we capture all cases of exit register our own handler to
         // call exit
         m_fatalitySlot = dev::registerFatalityHandler(
-            std::bind(&Monitor::onFatality, this, std::placeholders::_1,
-                      std::placeholders::_2));
+            std::bind(&Monitor::onFatality, this, std::placeholders::_1, std::placeholders::_2));
     }
     virtual ~Monitor() noexcept {
         // Deregister our notification
@@ -72,9 +71,7 @@ public:
     ///		Static factory hook called when someone does
     ///		Factory::make<Monitor>
     //-----------------------------------------------------------------
-    static ErrorOr<Ptr<Monitor>> __factory(Location location,
-                                           uint32_t requiredFlags,
-                                           FactoryArgs args) noexcept {
+    static ErrorOr<Ptr<Monitor>> __factory(Location location, uint32_t requiredFlags, FactoryArgs args) noexcept {
         return Factory::find<Monitor>(location, requiredFlags, args.type, args);
     }
 
@@ -160,8 +157,7 @@ public:
     virtual Error warning(Error &&ccode) noexcept;
     virtual Error error(Error &&ccode) noexcept;
     virtual Error exit(Error &&ccode) noexcept;
-    virtual void onCrashDumpCreated(Location location,
-                                    const file::Path &path) noexcept;
+    virtual void onCrashDumpCreated(Location location, const file::Path &path) noexcept;
     virtual void info(const json::Value &info) noexcept;
     virtual void metrics(const json::Value &metrics) noexcept;
     virtual void status(TextView status) noexcept;
@@ -188,9 +184,7 @@ protected:
     ///	@param[in]	ccode
     ///		Error to output
     //-----------------------------------------------------------------
-    void onFatality(Location location, Error ccode) noexcept {
-        exit(std::move(ccode));
-    }
+    void onFatality(Location location, Error ccode) noexcept { exit(std::move(ccode)); }
 
     //-----------------------------------------------------------------
     ///	@details

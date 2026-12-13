@@ -34,9 +34,8 @@ ErrorOr<Stats> stats() noexcept {
     {
         struct task_basic_info info{};
         mach_msg_type_number_t infoCount = TASK_BASIC_INFO_COUNT;
-        if (task_info(mach_task_self(), TASK_BASIC_INFO,
-                      reinterpret_cast<task_info_t>(&info),
-                      &infoCount) == KERN_SUCCESS) {
+        if (task_info(mach_task_self(), TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &infoCount) ==
+            KERN_SUCCESS) {
             st.physicalMemoryUsedByProcess = info.resident_size;
             st.virtualMemoryUsedByProcess = info.virtual_size;
         }
@@ -63,16 +62,12 @@ ErrorOr<Stats> stats() noexcept {
         mach_port = mach_host_self();
         count = sizeof(vm_stats) / sizeof(natural_t);
         if (KERN_SUCCESS == host_page_size(mach_port, &page_size) &&
-            KERN_SUCCESS == host_statistics64(mach_port, HOST_VM_INFO,
-                                              (host_info64_t)&vm_stats,
-                                              &count)) {
-            long long free_memory =
-                (int64_t)vm_stats.free_count * (int64_t)page_size;
+            KERN_SUCCESS == host_statistics64(mach_port, HOST_VM_INFO, (host_info64_t)&vm_stats, &count)) {
+            long long free_memory = (int64_t)vm_stats.free_count * (int64_t)page_size;
 
-            long long used_memory = ((int64_t)vm_stats.active_count +
-                                     (int64_t)vm_stats.inactive_count +
-                                     (int64_t)vm_stats.wire_count) *
-                                    (int64_t)page_size;
+            long long used_memory =
+                ((int64_t)vm_stats.active_count + (int64_t)vm_stats.inactive_count + (int64_t)vm_stats.wire_count) *
+                (int64_t)page_size;
             st.physicalMemoryUsed = used_memory;
         }
     }

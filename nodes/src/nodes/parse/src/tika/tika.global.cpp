@@ -65,12 +65,10 @@ Error TikaGlobal::begin(IServiceConfig &config) noexcept {
         registerTikaCallbacks();
 
         // Set the config path
-        methods.m_jni.setStaticField(methods.m_class, methods.m_rootPathFieldId,
-                                     _ts(rootPath.plat(false)));
+        methods.m_jni.setStaticField(methods.m_class, methods.m_rootPathFieldId, _ts(rootPath.plat(false)));
 
         // And init it
-        methods.m_jni.invokeStaticMethod(methods.m_class,
-                                         methods.m_initMethodId);
+        methods.m_jni.invokeStaticMethod(methods.m_class, methods.m_initMethodId);
 
         // De-initialize Tika API on JVM destruction
         java::addDeinitCallback([](java::Jni &jni) noexcept(false) {

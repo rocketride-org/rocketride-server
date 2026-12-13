@@ -28,15 +28,13 @@ namespace rocketride::string {
 namespace {
 
 template <typename BufferType, typename... Args>
-inline auto pack(BufferType &buffer, FormatOptions opts,
-                 Args &&...args) noexcept
+inline auto pack(BufferType &buffer, FormatOptions opts, Args &&...args) noexcept
     -> traits::IfPackAdapter<BufferType, Error> {
     Error ccode;
 
     // If its empty and we're not allowed to resize it, we're done
     if (buffer.empty() && !buffer.IsResizeable) {
-        ccode = {Ec::ResultBufferTooSmall, _location,
-                 "Non resizeable empty buffer passed to toString"};
+        ccode = {Ec::ResultBufferTooSmall, _location, "Non resizeable empty buffer passed to toString"};
     } else {
         auto formatArg = [&](size_t index, const auto &arg) noexcept {
             // Render it to our result
@@ -46,10 +44,8 @@ inline auto pack(BufferType &buffer, FormatOptions opts,
                 // a delimiter, or color
                 if (buffer.empty()) {
                     if (opts.lead()) buffer << opts.delimiter();
-                } else if (!string::endsWithControlOrColor(buffer.toString()) &&
-                           !string::isControl(arg) &&
-                           (opts.doubleDelimOk() ||
-                            buffer.back() != opts.delimiter()))
+                } else if (!string::endsWithControlOrColor(buffer.toString()) && !string::isControl(arg) &&
+                           (opts.doubleDelimOk() || buffer.back() != opts.delimiter()))
                     buffer << opts.delimiter();
             }
 
@@ -59,21 +55,18 @@ inline auto pack(BufferType &buffer, FormatOptions opts,
         size_t index = 0;
         (formatArg(index++, std::forward<Args>(args)), ...);
 
-        if (index && opts.trail() && !buffer.empty() &&
-            (opts.doubleDelimOk() || buffer.back() != opts.delimiter()) &&
+        if (index && opts.trail() && !buffer.empty() && (opts.doubleDelimOk() || buffer.back() != opts.delimiter()) &&
             !string::endsWithControlOrColor(buffer.toString()))
             buffer << opts.delimiter();
     }
 
     // If the buffer capped the write, adjust the ccode to indicate it
     if (buffer.writeCapped() && !ccode && !opts.capOk())
-        ccode = {
-            Ec::ResultBufferTooSmall, _location,
-            "Ran out of room writing to buffer of size:", Size(buffer.size())};
+        ccode = {Ec::ResultBufferTooSmall, _location,
+                 "Ran out of room writing to buffer of size:", Size(buffer.size())};
 
     // If we failed and nofail flag set, abort
-    if (ccode && opts.noFail())
-        ASSERTD_MSG(!ccode, "Failed to render with toString:", ccode);
+    if (ccode && opts.noFail()) ASSERTD_MSG(!ccode, "Failed to render with toString:", ccode);
 
     // Resize down if resize supported
     if (buffer.IsResizeable) buffer.resize(buffer.currentPos());
@@ -82,8 +75,7 @@ inline auto pack(BufferType &buffer, FormatOptions opts,
 }
 
 template <typename BufferType, typename... Args>
-inline auto pack(BufferType &_buffer, FormatOptions opts,
-                 Args &&...args) noexcept
+inline auto pack(BufferType &_buffer, FormatOptions opts, Args &&...args) noexcept
     -> traits::IfNotPackAdapter<BufferType, Error> {
     // Wrap the callers data buffer into an adapter
     auto startPos = CurOrBegPos;
@@ -99,8 +91,7 @@ inline auto pack(BufferType &_buffer, FormatOptions opts,
 // dispatches its arguments to the string pack api that converts
 // each type to a string.
 template <typename BufferType, typename... Args>
-inline Error toStringEx(BufferType &buffer, FormatOptions opts,
-                        Args &&...args) noexcept {
+inline Error toStringEx(BufferType &buffer, FormatOptions opts, Args &&...args) noexcept {
     return pack(buffer, opts, std::forward<Args>(args)...);
 }
 

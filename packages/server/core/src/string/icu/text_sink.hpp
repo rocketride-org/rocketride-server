@@ -51,10 +51,8 @@ public:
             m_text += TextView(bytes, length);
     }
 
-    virtual char *GetAppendBuffer(int32_t min_capacity,
-                                  int32_t desired_capacity_hint, char *scratch,
-                                  int32_t scratch_capacity,
-                                  int32_t *result_capacity) noexcept override {
+    virtual char *GetAppendBuffer(int32_t min_capacity, int32_t desired_capacity_hint, char *scratch,
+                                  int32_t scratch_capacity, int32_t *result_capacity) noexcept override {
         auto size = std::max(min_capacity, desired_capacity_hint);
         m_buffer.resize(size);
         *result_capacity = size;

@@ -78,9 +78,7 @@ public:
         return true;
     }
 
-    static bool canEvaluateOpCode(OpCode opCode) noexcept {
-        return isLogicalOpCode(opCode) || isIgnoredOpCode(opCode);
-    }
+    static bool canEvaluateOpCode(OpCode opCode) noexcept { return isLogicalOpCode(opCode) || isIgnoredOpCode(opCode); }
 
 private:
     std::vector<bool> m_results;

@@ -27,19 +27,15 @@ namespace rocketride::file {
 
 // Get file extension
 template <typename ChrT, typename TraitsT>
-string::StrView<ChrT, TraitsT> getExtension(
-    string::StrView<ChrT, TraitsT> fileName) noexcept {
-    if (auto pos = fileName.find_last_of('.'); pos != string::npos)
-        return fileName.substr(pos + 1);
+string::StrView<ChrT, TraitsT> getExtension(string::StrView<ChrT, TraitsT> fileName) noexcept {
+    if (auto pos = fileName.find_last_of('.'); pos != string::npos) return fileName.substr(pos + 1);
     return {};
 }
 
 // Strip file extension
 template <typename ChrT, typename TraitsT>
-string::StrView<ChrT, TraitsT> stripExtension(
-    string::StrView<ChrT, TraitsT> fileName) noexcept {
-    if (auto pos = fileName.find_last_of('.'); pos != string::npos)
-        return fileName.substr(0, pos);
+string::StrView<ChrT, TraitsT> stripExtension(string::StrView<ChrT, TraitsT> fileName) noexcept {
+    if (auto pos = fileName.find_last_of('.'); pos != string::npos) return fileName.substr(0, pos);
     return fileName;
 }
 
@@ -126,8 +122,7 @@ public:
             TextView value = static_cast<TextView>(*it);
 
             // Ignore "C:" or "D:" style drive letters on Windows
-            if (value.size() == 2 && std::isalpha(value[0]) && value[1] == ':')
-                continue;
+            if (value.size() == 2 && std::isalpha(value[0]) && value[1] == ':') continue;
 
             if (value.find_first_of(invalidChars) != Text::npos) return true;
         }
@@ -163,8 +158,7 @@ private:
         else {
             // Make this a little more obvious when we don't have a handler for
             // an unknown arg type
-            static_assert(std::is_constructible_v<StrType, T>,
-                          "Don't know how to construct path from type");
+            static_assert(std::is_constructible_v<StrType, T>, "Don't know how to construct path from type");
             m_path = StrType{std::forward<T>(path)};
         }
 
@@ -172,8 +166,7 @@ private:
     }
 
     // Internal constructor when creating new paths
-    FilePath(Type type, ViewType prefix, size_t length = 0,
-             const CompListType &comps = {},
+    FilePath(Type type, ViewType prefix, size_t length = 0, const CompListType &comps = {},
              std::optional<std::reference_wrapper<const CompListType>> moreComps = {}) noexcept
         : m_type(type) {
         // Build another base path so we can reference our own views to it
@@ -189,8 +182,7 @@ private:
     }
 
     // Concatenates a path from a type prefix and components
-    static StrType build(PathType type, ViewType prefix, size_t length,
-                         const CompListType &comps,
+    static StrType build(PathType type, ViewType prefix, size_t length, const CompListType &comps,
                          std::optional<std::reference_wrapper<const CompListType>> moreComps = {}) noexcept {
         // Use the comps to build a new path, but don't use the
         // comps directly as they are views to another path
@@ -224,9 +216,7 @@ private:
 public:
     // So that we can act like a str in generic areas implement
     // the stl named get_allocator method to access our allocator
-    decltype(auto) get_allocator() const noexcept {
-        return m_path.get_allocator();
-    }
+    decltype(auto) get_allocator() const noexcept { return m_path.get_allocator(); }
 
     // The original string value of this path
     decltype(auto) str() const noexcept { return m_path; }
@@ -284,9 +274,7 @@ public:
     }
 
     // Create a new path and set a file name
-    auto setFileName(TextView name) const noexcept {
-        return parent() / string::trim(name, {'/', '\\'});
-    }
+    auto setFileName(TextView name) const noexcept { return parent() / string::trim(name, {'/', '\\'}); }
 
     // Create a new path and add to the file name
     auto appendFileName(TextView name) const noexcept {
@@ -356,9 +344,7 @@ public:
         if (!m_platLong) {
             auto guard = lock();
             if (!m_platLong)
-                m_platLong =
-                    Api::plat(*m_type, *m_prefix, m_view, !isRelative(), false,
-                              m_path.get_allocator());
+                m_platLong = Api::plat(*m_type, *m_prefix, m_view, !isRelative(), false, m_path.get_allocator());
         }
 
         return *m_platLong;
@@ -372,8 +358,7 @@ public:
             auto guard = lock();
             if (!m_platLongTrailingSep)
                 m_platLongTrailingSep =
-                    Api::plat(*m_type, *m_prefix, m_view, !isRelative(), true,
-                              m_path.get_allocator());
+                    Api::plat(*m_type, *m_prefix, m_view, !isRelative(), true, m_path.get_allocator());
         }
 
         return *m_platLongTrailingSep;
@@ -387,9 +372,7 @@ public:
 
         if (!m_plat) {
             auto guard = lock();
-            if (!m_plat)
-                m_plat = Api::plat(*m_type, *m_prefix, m_view, false, false,
-                                   m_path.get_allocator());
+            if (!m_plat) m_plat = Api::plat(*m_type, *m_prefix, m_view, false, false, m_path.get_allocator());
         }
 
         return *m_plat;
@@ -404,8 +387,7 @@ public:
         if (!m_platTrailingSep) {
             auto guard = lock();
             if (!m_platTrailingSep)
-                m_platTrailingSep = Api::plat(*m_type, *m_prefix, m_view, false,
-                                              true, m_path.get_allocator());
+                m_platTrailingSep = Api::plat(*m_type, *m_prefix, m_view, false, true, m_path.get_allocator());
         }
 
         return *m_platTrailingSep;
@@ -417,9 +399,7 @@ public:
 
         if (!m_gen) {
             auto guard = lock();
-            if (!m_gen)
-                m_gen = Api::gen(*m_type, *m_prefix, m_view,
-                                 m_path.get_allocator());
+            if (!m_gen) m_gen = Api::gen(*m_type, *m_prefix, m_view, m_path.get_allocator());
         }
 
         return *m_gen;
@@ -433,8 +413,7 @@ public:
 
     // At api accessor, accesses a component at an index
     auto at(size_t index) const noexcept {
-        ASSERTD_MSG(index < components().size(),
-                    "Out of bounds access of path index");
+        ASSERTD_MSG(index < components().size(), "Out of bounds access of path index");
         return components()[index];
     }
 
@@ -445,8 +424,7 @@ public:
 
     operator TextView() const noexcept { return gen(); }
 
-    auto isParentOf(const FilePath &child,
-                    bool inclusive = true) const noexcept {
+    auto isParentOf(const FilePath &child, bool inclusive = true) const noexcept {
         // Longer paths cannot be parents of shorter paths
         if (count() > child.count()) return false;
         // A path of equivalent length can only be a child if inclusive is set
@@ -456,19 +434,16 @@ public:
         // Now we have to check if the parent, e.g. c:\ is a parent of the child
         // e.g. c:\dir\file or d:\dir\file To do that we just check if the child
         // components are all the same as our components
-        auto childComps = CompListType{child.components().begin(),
-                                       child.components().begin() + count()};
+        auto childComps = CompListType{child.components().begin(), child.components().begin() + count()};
         return components() == childComps;
     }
 
-    auto isChildOf(const FilePath &parent,
-                   bool inclusive = true) const noexcept {
+    auto isChildOf(const FilePath &parent, bool inclusive = true) const noexcept {
         return parent.isParentOf(*this, inclusive);
     }
 
     // Extracts a relative sub path
-    FilePath subpth(size_t compIndexStart,
-                    std::optional<size_t> size = {}) const noexcept {
+    FilePath subpth(size_t compIndexStart, std::optional<size_t> size = {}) const noexcept {
         // If start of sub path is out of bounds, return empty path
         if (compIndexStart >= count()) return {};
 
@@ -476,8 +451,7 @@ public:
         const auto &sourceComps = components();
         CompListType comps;
         if (size)
-            comps = {sourceComps.begin() + compIndexStart,
-                     sourceComps.begin() + compIndexStart + *size};
+            comps = {sourceComps.begin() + compIndexStart, sourceComps.begin() + compIndexStart + *size};
         else
             comps = {sourceComps.begin() + compIndexStart, sourceComps.end()};
 
@@ -495,23 +469,16 @@ public:
 
         classify();
 
-        return {*m_type, *m_prefix, length() + path.length(), components(),
-                path.components()};
+        return {*m_type, *m_prefix, length() + path.length(), components(), path.components()};
     }
 
     // Raw string literal casting so we can be used directly with
     // operating system apis
-    explicit operator const Utf16Chr *() const noexcept {
-        return static_cast<const Utf16Chr *>(gen());
-    }
+    explicit operator const Utf16Chr *() const noexcept { return static_cast<const Utf16Chr *>(gen()); }
 
-    explicit operator const Utf8Chr *() const noexcept {
-        return static_cast<const Utf8Chr *>(gen());
-    }
+    explicit operator const Utf8Chr *() const noexcept { return static_cast<const Utf8Chr *>(gen()); }
 
-    FilePath operator/(const FilePath &path) const noexcept {
-        return append(path);
-    }
+    FilePath operator/(const FilePath &path) const noexcept { return append(path); }
 
     FilePath &operator/=(const FilePath &rhs) noexcept {
         *this = append(rhs);
@@ -519,8 +486,7 @@ public:
     }
 
     std::filesystem::path stdPath() const noexcept {
-        if constexpr (!traits::IsSameTypeV<std::filesystem::path::value_type,
-                                           CharType>) {
+        if constexpr (!traits::IsSameTypeV<std::filesystem::path::value_type, CharType>) {
             FilePath<std::filesystem::path::value_type> pathW(*this);
             return pathW.stdPath();
         } else {
@@ -615,8 +581,7 @@ private:
     // Splits this path into a vector of components, performs no copy
     // or allocation as the resulting items are not manipulated
     decltype(auto) split() const noexcept {
-        return string::view::tokenizeVector(ViewType{gen()}, GenericSepChr,
-                                            {&GenericSepChr, 1});
+        return string::view::tokenizeVector(ViewType{gen()}, GenericSepChr, {&GenericSepChr, 1});
     }
 
     // Returns a component view
@@ -674,79 +639,59 @@ private:
 };
 
 // Global operators for Str
-template <typename LChrT, typename LAllocT, typename RChrT = char,
-          typename RTraitsT = string::Case<RChrT>,
+template <typename LChrT, typename LAllocT, typename RChrT = char, typename RTraitsT = string::Case<RChrT>,
           typename RAllocT = string::Case<RChrT>>
-inline auto operator/(const FilePath<LChrT, LAllocT> &path,
-                      const char *comp) noexcept {
+inline auto operator/(const FilePath<LChrT, LAllocT> &path, const char *comp) noexcept {
     return path.append(comp);
 }
 
-template <typename LChrT, typename LAllocT, typename RChrT = char,
-          typename RTraitsT = string::Case<RChrT>,
+template <typename LChrT, typename LAllocT, typename RChrT = char, typename RTraitsT = string::Case<RChrT>,
           typename RAllocT = string::Case<RChrT>>
-inline bool operator==(
-    const FilePath<LChrT, LAllocT> &lhs,
-    const string::Str<RChrT, RTraitsT, RAllocT> &rhs) noexcept {
+inline bool operator==(const FilePath<LChrT, LAllocT> &lhs, const string::Str<RChrT, RTraitsT, RAllocT> &rhs) noexcept {
     return lhs == FilePath<LChrT, LAllocT>{rhs};
 }
 
-template <typename LChrT, typename LAllocT, typename RChrT = char,
-          typename RTraitsT = string::Case<RChrT>,
+template <typename LChrT, typename LAllocT, typename RChrT = char, typename RTraitsT = string::Case<RChrT>,
           typename RAllocT = string::Case<RChrT>>
-inline bool operator!=(
-    const FilePath<LChrT, LAllocT> &lhs,
-    const string::Str<RChrT, RTraitsT, RAllocT> &rhs) noexcept {
+inline bool operator!=(const FilePath<LChrT, LAllocT> &lhs, const string::Str<RChrT, RTraitsT, RAllocT> &rhs) noexcept {
     return lhs != FilePath<LChrT, LAllocT>{rhs};
 }
 
-template <typename LChrT, typename LAllocT, typename RChrT = char,
-          typename RTraitsT = string::Case<RChrT>,
+template <typename LChrT, typename LAllocT, typename RChrT = char, typename RTraitsT = string::Case<RChrT>,
           typename RAllocT = string::Case<RChrT>>
-inline bool operator<(
-    const FilePath<LChrT, LAllocT> &lhs,
-    const string::Str<RChrT, RTraitsT, RAllocT> &rhs) noexcept {
+inline bool operator<(const FilePath<LChrT, LAllocT> &lhs, const string::Str<RChrT, RTraitsT, RAllocT> &rhs) noexcept {
     return lhs < FilePath<LChrT, LAllocT>{rhs};
 }
 
 // Global operators for StrView
-template <typename LChrT, typename LAllocT, typename RChrT = char,
-          typename RTraitsT = string::Case<RChrT>>
-inline bool operator==(const FilePath<LChrT, LAllocT> &lhs,
-                       string::StrView<RChrT, RTraitsT> rhs) noexcept {
+template <typename LChrT, typename LAllocT, typename RChrT = char, typename RTraitsT = string::Case<RChrT>>
+inline bool operator==(const FilePath<LChrT, LAllocT> &lhs, string::StrView<RChrT, RTraitsT> rhs) noexcept {
     return lhs == FilePath<LChrT, LAllocT>{rhs};
 }
 
-template <typename LChrT, typename LAllocT, typename RChrT = char,
-          typename RTraitsT = string::Case<RChrT>>
-inline bool operator!=(const FilePath<LChrT, LAllocT> &lhs,
-                       string::StrView<RChrT, RTraitsT> rhs) noexcept {
+template <typename LChrT, typename LAllocT, typename RChrT = char, typename RTraitsT = string::Case<RChrT>>
+inline bool operator!=(const FilePath<LChrT, LAllocT> &lhs, string::StrView<RChrT, RTraitsT> rhs) noexcept {
     return lhs != FilePath<LChrT, LAllocT>{rhs};
 }
 
-template <typename LChrT, typename LAllocT, typename RChrT = char,
-          typename RTraitsT = string::Case<RChrT>>
-inline bool operator<(const FilePath<LChrT, LAllocT> &lhs,
-                      string::StrView<RChrT, RTraitsT> rhs) noexcept {
+template <typename LChrT, typename LAllocT, typename RChrT = char, typename RTraitsT = string::Case<RChrT>>
+inline bool operator<(const FilePath<LChrT, LAllocT> &lhs, string::StrView<RChrT, RTraitsT> rhs) noexcept {
     return lhs < FilePath<LChrT, LAllocT>{rhs};
 }
 
 // Global operators for raw character arrays
 template <typename LChrT, typename LAllocT, size_t Length>
-inline bool operator==(const FilePath<LChrT, LAllocT> &lhs,
-                       const char (&rhs)[Length]) noexcept {
+inline bool operator==(const FilePath<LChrT, LAllocT> &lhs, const char (&rhs)[Length]) noexcept {
     return lhs == FilePath<LChrT, LAllocT>{rhs};
 }
 
 template <typename LChrT, typename LAllocT, size_t Length>
-inline bool operator!=(const FilePath<LChrT, LAllocT> &lhs,
-                       const char (&rhs)[Length]) noexcept {
+inline bool operator!=(const FilePath<LChrT, LAllocT> &lhs, const char (&rhs)[Length]) noexcept {
     return lhs != FilePath<LChrT, LAllocT>{rhs};
 }
 
 template <typename LChrT, typename LAllocT, size_t Length>
-inline bool operator<(const FilePath<LChrT, LAllocT> &lhs,
-                      const char (&rhs)[Length]) noexcept {
+inline bool operator<(const FilePath<LChrT, LAllocT> &lhs, const char (&rhs)[Length]) noexcept {
     return lhs < FilePath<LChrT, LAllocT>{rhs};
 }
 

@@ -37,17 +37,13 @@ struct Location {
     bool operator<(const Location &other) const noexcept;
 
     bool operator==(const Location &other) const noexcept {
-        return m_path == other.m_path && m_line == other.m_line &&
-               m_function == other.m_function;
+        return m_path == other.m_path && m_line == other.m_line && m_function == other.m_function;
     }
 
-    bool operator!=(const Location &other) const noexcept {
-        return !operator==(other);
-    }
+    bool operator!=(const Location &other) const noexcept { return !operator==(other); }
 
     template <typename Buffer>
-    void toString(Buffer &buff, bool includeFunction = false,
-                  bool includeFile = true) const noexcept;
+    void toString(Buffer &buff, bool includeFunction = false, bool includeFile = true) const noexcept;
     std::string fileName() const noexcept;
     std::string function() const noexcept;
     int line() const noexcept;

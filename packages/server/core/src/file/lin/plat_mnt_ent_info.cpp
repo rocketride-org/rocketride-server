@@ -66,10 +66,8 @@ std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
                 auto subname = info.name.substr(MntDevPrefix.length());
                 size_t length = 0;
 
-                for (; subname.length() > 0;
-                     subname = subname.substr(0, subname.length() - 1)) {
-                    auto fullName = MntSysBlockRemovablePrefix + subname +
-                                    MntSysBlockRemovablePostfix;
+                for (; subname.length() > 0; subname = subname.substr(0, subname.length() - 1)) {
+                    auto fullName = MntSysBlockRemovablePrefix + subname + MntSysBlockRemovablePostfix;
                     struct stat remStat{};
                     if (::stat(fullName, &remStat) != 0) {
                         LOG(File,
@@ -83,8 +81,7 @@ std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
                     // "0" or not
                     if (auto digit = file::fetchString(fullName); digit) {
                         info.removable = ((*digit).substr(0, 1) != "0");
-                        LOG(File, "found removable flag file and read flag",
-                            info.removable, fullName, digit);
+                        LOG(File, "found removable flag file and read flag", info.removable, fullName, digit);
                     }
                     break;
                 }
@@ -93,8 +90,7 @@ std::shared_ptr<MntEntInfoCache> refreshMounting() noexcept {
             info.removable = *removable;
 
         LOG(File, "mount information", info.deviceId, info.name, info.mountPath,
-            info.types.size() > 0 ? info.types[0] : FsType::Unknown,
-            info.removable, mnt->mnt_type, mnt->mnt_opts);
+            info.types.size() > 0 ? info.types[0] : FsType::Unknown, info.removable, mnt->mnt_type, mnt->mnt_opts);
 
         result->items.push_back(info);
         result->mapping[info.deviceId] = info;

@@ -47,8 +47,7 @@ TEST_CASE("Uuid testing") {
     SECTION("From string") {
         auto uuid = _fs<Uuid>("6ba7b810-9dad-11d1-80b4-00c04fd430c8");
         REQUIRE(uuid);
-        REQUIRE(
-            _ts(uuid).equals("6ba7b810-9dad-11d1-80b4-00c04fd430c8", false));
+        REQUIRE(_ts(uuid).equals("6ba7b810-9dad-11d1-80b4-00c04fd430c8", false));
     }
 }
 

@@ -51,8 +51,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         m_pyInstance.attr("IEndpoint") = m_global.m_pyEndpoint;
 
         // We may not have an IGlobal
-        if (m_global.m_pyGlobal)
-            m_pyInstance.attr("IGlobal") = m_global.m_pyGlobal;
+        if (m_global.m_pyGlobal) m_pyInstance.attr("IGlobal") = m_global.m_pyGlobal;
 
         // Save the ptr to our functions
         m_pyInstance.attr("instance") = this;
@@ -63,8 +62,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         // <deprecated>
 
         // Determine if a function is supported or not
-        auto bindMethod =
-            localfcn(PythonMethod pyMethod, const char *pyMethodName) {
+        auto bindMethod = localfcn(PythonMethod pyMethod, const char *pyMethodName) {
             // If this doesn't have it at all, it is not bound - happens if the
             // function is not defined in the IInstance class and it is not
             // derived from IInstanceBase
@@ -85,8 +83,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
 
             // Get the method from the instance class - not our instatiation
             // of the instance class
-            const auto pyInstanceClassMethod =
-                pyInstanceClass.attr(pyMethodName);
+            const auto pyInstanceClassMethod = pyInstanceClass.attr(pyMethodName);
 
             // If it is getting the method from the base class, not bound
             if (pyInstanceClassMethod.is(pyBaseClassMethod)) return;
@@ -114,8 +111,7 @@ IPythonInstanceBase::IPythonInstanceBase(const FactoryArgs &args) noexcept
         bindMethod(PythonMethod::WriteQuestions, "writeQuestions");
         bindMethod(PythonMethod::WriteAnswers, "writeAnswers");
         bindMethod(PythonMethod::WriteClassifications, "writeClassifications");
-        bindMethod(PythonMethod::WriteClassificationContext,
-                   "writeClassificationContext");
+        bindMethod(PythonMethod::WriteClassificationContext, "writeClassificationContext");
         bindMethod(PythonMethod::WriteDocuments, "writeDocuments");
 
         bindMethod(PythonMethod::GetPermissions, "getPermissions");
@@ -163,8 +159,7 @@ Error IPythonInstanceBase::beginFilterInstance() noexcept {
     // Calls the begin instance on the python filter
     const auto python = localfcn()->Error {
         // If it has a begin instance, call it
-        if (m_pyMethods & PythonMethod::BeginInstance)
-            m_pyInstance.attr("beginInstance")();
+        if (m_pyMethods & PythonMethod::BeginInstance) m_pyInstance.attr("beginInstance")();
         return {};
     };
 
@@ -187,8 +182,7 @@ Error IPythonInstanceBase::endFilterInstance() noexcept {
         // If we have an instance
         if (m_pyInstance) {
             // If it has an end instance method, call it
-            if (m_pyMethods & PythonMethod::EndInstance)
-                m_pyInstance.attr("endInstance")();
+            if (m_pyMethods & PythonMethod::EndInstance) m_pyInstance.attr("endInstance")();
 
             // Clear it
             m_pyInstance = {};

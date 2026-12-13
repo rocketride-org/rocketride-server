@@ -44,8 +44,7 @@ inline bool isMultiwordBoundary(WordId value) noexcept {
 // Normalize vertical whitespace to a space so that we don't have linefeeds in
 // match contexts
 template <file::Mode WordDbModeT>
-TextView renderContextWord(const db::WordDb<WordDbModeT> &wordDb,
-                           WordId wordId) noexcept {
+TextView renderContextWord(const db::WordDb<WordDbModeT> &wordDb, WordId wordId) noexcept {
     auto word = wordDb.lookupWord(wordId);
     if (word.length() == 1 && string::isVerticalSpace(word[0])) return " "_tv;
     return word;
@@ -53,10 +52,8 @@ TextView renderContextWord(const db::WordDb<WordDbModeT> &wordDb,
 
 // Build a context from a range, stopping at metadata boundaries
 template <file::Mode WordDbModeT>
-Text renderContext(const db::WordDb<WordDbModeT> &wordDb,
-                   const WordIdListReturnType &docWordIds, size_t matchStart,
-                   size_t matchLength, size_t contextStart, size_t contextEnd,
-                   bool trim = true) noexcept {
+Text renderContext(const db::WordDb<WordDbModeT> &wordDb, const WordIdListReturnType &docWordIds, size_t matchStart,
+                   size_t matchLength, size_t contextStart, size_t contextEnd, bool trim = true) noexcept {
     Text context;
     for (auto i = contextStart; i < contextEnd; ++i) {
         const auto wordId = docWordIds[i];
@@ -85,10 +82,8 @@ Text renderContext(const db::WordDb<WordDbModeT> &wordDb,
 // Build match context (takes the doc's WorIdList instead of doc ID to
 // accommodate search::QueryCtx's cache
 template <file::Mode WordDbModeT>
-match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb,
-                                    const WordIdListReturnType &docWordIds,
-                                    size_t matchStart, size_t matchLength,
-                                    size_t words, bool includeMatch = true,
+match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb, const WordIdListReturnType &docWordIds,
+                                    size_t matchStart, size_t matchLength, size_t words, bool includeMatch = true,
                                     bool trim = true) noexcept {
     match::MatchContext context;
 
@@ -101,8 +96,7 @@ match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb,
             // Working backwards from the match, count the number of words until
             // we reach 10
             size_t leadingWordsIncluded = {};
-            for (leadingContextStart = matchStart - 1; leadingContextStart > 0;
-                 --leadingContextStart) {
+            for (leadingContextStart = matchStart - 1; leadingContextStart > 0; --leadingContextStart) {
                 if (db::isWord(docWordIds[leadingContextStart])) {
                     // If we got 10 words, done (break rather than letting
                     // leadingContextStart decrement or we'll get an unwanted
@@ -114,15 +108,13 @@ match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb,
 
         // Now we know the range of the leading context
         context.leading =
-            renderContext(wordDb, docWordIds, matchStart, matchLength,
-                          leadingContextStart, matchStart, trim);
+            renderContext(wordDb, docWordIds, matchStart, matchLength, leadingContextStart, matchStart, trim);
     }
 
     // This one's easy
     if (includeMatch)
         context.match =
-            renderContext(wordDb, docWordIds, matchStart, matchLength,
-                          matchStart, matchStart + matchLength, trim);
+            renderContext(wordDb, docWordIds, matchStart, matchLength, matchStart, matchStart + matchLength, trim);
 
     // Find trailing context (skip if match is at the end of the document)
     if (matchStart + matchLength < docWordIds.size()) {
@@ -134,34 +126,28 @@ match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb,
             // Working forwards from the match, count the number of words until
             // we reach 10
             auto trailingWordsIncluded = 0;
-            for (; trailingContextEnd < docWordIds.size() &&
-                   trailingWordsIncluded < words;
-                 ++trailingContextEnd) {
+            for (; trailingContextEnd < docWordIds.size() && trailingWordsIncluded < words; ++trailingContextEnd) {
                 // Don't break early-- we want trailingContextEnd to point at
                 // one past the final word
-                if (db::isWord(docWordIds[trailingContextEnd]))
-                    ++trailingWordsIncluded;
+                if (db::isWord(docWordIds[trailingContextEnd])) ++trailingWordsIncluded;
             }
         } else
             trailingContextEnd = docWordIds.size();
 
         // Now we know the range of the trailing context
         context.trailing =
-            renderContext(wordDb, docWordIds, matchStart, matchLength,
-                          trailingContextStart, trailingContextEnd, trim);
+            renderContext(wordDb, docWordIds, matchStart, matchLength, trailingContextStart, trailingContextEnd, trim);
     }
 
     return context;
 }
 
 template <file::Mode WordDbModeT>
-match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb,
-                                    DocId docId, size_t matchStart,
-                                    size_t matchLength, size_t words,
-                                    bool includeMatch = true,
+match::MatchContext getMatchContext(const db::WordDb<WordDbModeT> &wordDb, DocId docId, size_t matchStart,
+                                    size_t matchLength, size_t words, bool includeMatch = true,
                                     bool trim = true) noexcept {
-    return getMatchContext(wordDb, wordDb.lookupDocWordIdList(docId),
-                           matchStart, matchLength, words, includeMatch, trim);
+    return getMatchContext(wordDb, wordDb.lookupDocWordIdList(docId), matchStart, matchLength, words, includeMatch,
+                           trim);
 }
 
 }  // namespace rocketride::index

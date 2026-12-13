@@ -42,8 +42,7 @@ public:
     /// @details
     ///		Reads data from the buffer at the specified offset
     //-------------------------------------------------------------------------
-    virtual ErrorOr<size_t> readData(uint64_t offset,
-                                     OutputData &data) noexcept = 0;
+    virtual ErrorOr<size_t> readData(uint64_t offset, OutputData &data) noexcept = 0;
 
     //-------------------------------------------------------------------------
     /// @details

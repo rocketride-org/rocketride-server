@@ -36,8 +36,7 @@ Error VirtualBuffer::createOverflow() noexcept {
     if (m_isOverflowOpen) return {};
 
     // Create the overflow file in write mode - allows us to read as well
-    if (auto ccode = m_overflowStream.open(m_overflowPath, file::Mode::WRITE))
-        return ccode;
+    if (auto ccode = m_overflowStream.open(m_overflowPath, file::Mode::WRITE)) return ccode;
 
     // Say the overflow is open now
     m_isOverflowOpen = true;
@@ -97,8 +96,7 @@ Error VirtualBuffer::writeData(InputData &input) noexcept {
     // If we have no memory buffer
     if (!m_pBuffer) {
         // Create this on demand
-        if (auto ccode = Memory::alloc((Dword)m_bufferSize, &m_pBuffer))
-            return ccode;
+        if (auto ccode = Memory::alloc((Dword)m_bufferSize, &m_pBuffer)) return ccode;
     }
 
     // We are starting at offset 0 within the callers buffer
@@ -138,8 +136,7 @@ Error VirtualBuffer::writeData(InputData &input) noexcept {
         if (auto ccode = createOverflow()) return ccode;
 
         // Write the remaining to the disk
-        if (auto ccode = m_overflowStream.write(bufferView, diskOffset))
-            return ccode;
+        if (auto ccode = m_overflowStream.write(bufferView, diskOffset)) return ccode;
 
         // Adjust the size we are tracking
         m_dataSize += size;
@@ -153,8 +150,7 @@ Error VirtualBuffer::writeData(InputData &input) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-ErrorOr<size_t> VirtualBuffer::readData(uint64_t offset,
-                                        OutputData &output) noexcept {
+ErrorOr<size_t> VirtualBuffer::readData(uint64_t offset, OutputData &output) noexcept {
     // Get the databuffer and size
     Byte *pData = (Byte *)output.data();
     size_t size = output.size();

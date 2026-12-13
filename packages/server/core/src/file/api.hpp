@@ -30,16 +30,13 @@ namespace {
 // Internal version takes a specific instantiated dataview type which must
 // be explicitly instantiated by an intermediary call below
 template <typename DataT>
-inline Error putInternal(const Path &path,
-                         memory::DataView<const DataT> data) noexcept {
+inline Error putInternal(const Path &path, memory::DataView<const DataT> data) noexcept {
     FileStream stream;
     if (auto ccode = stream.open(path, Mode::WRITE)) return ccode;
 
     if (data.empty()) return {};
 
-    if (auto ccode =
-            stream.write({data.template cast<uint8_t>(), data.byteSize()}))
-        return ccode;
+    if (auto ccode = stream.write({data.template cast<uint8_t>(), data.byteSize()})) return ccode;
 
     return stream.close();
 }
@@ -83,8 +80,8 @@ inline Error putToData(const Path &path, const DataT &data) noexcept {
 // Fetch the contents of a file up to the specified length (chained to from
 // below)
 template <typename DataT, typename AllocT>
-inline ErrorOr<memory::Data<DataT, AllocT>> fetch(
-    const FileStream &stream, size_t length, const AllocT &allocator) noexcept {
+inline ErrorOr<memory::Data<DataT, AllocT>> fetch(const FileStream &stream, size_t length,
+                                                  const AllocT &allocator) noexcept {
     memory::Data<DataT, AllocT> data(allocator);
     data.resize(length);
     auto sizeRead = stream.read({data.template cast<uint8_t>(), length});
@@ -93,8 +90,7 @@ inline ErrorOr<memory::Data<DataT, AllocT>> fetch(
     // Check for truncated items
     if constexpr (sizeof(DataT) > 1) {
         if (*sizeRead % sizeof(DataT))
-            return APERR(Ec::Unexpected, "Read truncated item from file",
-                         stream.path(), sizeRead);
+            return APERR(Ec::Unexpected, "Read truncated item from file", stream.path(), sizeRead);
         data.resize(*sizeRead / sizeof(DataT));
     } else
         data.resize(*sizeRead);
@@ -104,8 +100,7 @@ inline ErrorOr<memory::Data<DataT, AllocT>> fetch(
 
 // Fetch the entire contents of a file
 template <typename DataT, typename AllocT>
-inline ErrorOr<memory::Data<DataT, AllocT>> fetch(
-    const Path &path, const AllocT &allocator) noexcept {
+inline ErrorOr<memory::Data<DataT, AllocT>> fetch(const Path &path, const AllocT &allocator) noexcept {
     Path resolvedPath = file::realpath(path);
 
     FileStream stream;
@@ -124,8 +119,8 @@ inline ErrorOr<memory::Data<DataT, AllocT>> fetch(
 
 // Fetch the contents of a file up to max length
 template <typename DataT, typename AllocT>
-inline ErrorOr<memory::Data<DataT, AllocT>> fetchEx(
-    const Path &path, size_t maxLength, const AllocT &allocator) noexcept {
+inline ErrorOr<memory::Data<DataT, AllocT>> fetchEx(const Path &path, size_t maxLength,
+                                                    const AllocT &allocator) noexcept {
     FileStream stream;
     if (auto ccode = stream.open(path, Mode::READ)) return ccode;
 
@@ -135,19 +130,17 @@ inline ErrorOr<memory::Data<DataT, AllocT>> fetchEx(
 // Fetch the contents of a file up to the specified length as text (chained to
 // from below)
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(
-    const FileStream &stream, size_t length, const AllocT &allocator) noexcept {
+inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(const FileStream &stream, size_t length,
+                                                               const AllocT &allocator) noexcept {
     string::Str<ChrT, TraitsT, AllocT> str(allocator);
     str.resize(length);
-    auto sizeRead = stream.read(
-        {reinterpret_cast<uint8_t *>(const_cast<ChrT *>(str.c_str())), length});
+    auto sizeRead = stream.read({reinterpret_cast<uint8_t *>(const_cast<ChrT *>(str.c_str())), length});
     if (sizeRead.check()) return sizeRead.ccode();
 
     // Check for truncated characters
     if constexpr (sizeof(ChrT) > 1) {
         if (*sizeRead % sizeof(ChrT))
-            return APERR(Ec::Unexpected, "Read truncated character from file",
-                         stream.path(), sizeRead);
+            return APERR(Ec::Unexpected, "Read truncated character from file", stream.path(), sizeRead);
         str.resize(*sizeRead / sizeof(ChrT));
     } else
         str.resize(*sizeRead);
@@ -157,16 +150,14 @@ inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(
 
 // Fetch the entire contents of a file as text
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(
-    const Path &path, const AllocT &allocator) noexcept {
+inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchString(const Path &path, const AllocT &allocator) noexcept {
     return fetchStringEx<ChrT, TraitsT, AllocT>(path, 1_kb, allocator);
 }
 
 // Fetch the contents of a file up to max length as text
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
-    const Path &path, size_t defaultReadSize,
-    const AllocT &allocator) noexcept {
+inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(const Path &path, size_t defaultReadSize,
+                                                                 const AllocT &allocator) noexcept {
     std::optional<FileStream> stream{std::in_place_t{}};
     if (auto ccode = stream->open(path, Mode::READ)) return ccode;
 
@@ -180,14 +171,11 @@ inline ErrorOr<string::Str<ChrT, TraitsT, AllocT>> fetchStringEx(
     // requested length doesn't appear to be large enough, the size will double
     // until the entire file can be read in a single chunk. This is required
     // as special files may change its contents between read operations.
-    if (*fileLength)
-        return fetchString<ChrT, TraitsT, AllocT>(*stream, *fileLength,
-                                                  allocator);
+    if (*fileLength) return fetchString<ChrT, TraitsT, AllocT>(*stream, *fileLength, allocator);
 
     static constexpr size_t bounded = 1_gb;
     while (true) {
-        auto result = fetchString<ChrT, TraitsT, AllocT>(
-            *stream, defaultReadSize * sizeof(ChrT), allocator);
+        auto result = fetchString<ChrT, TraitsT, AllocT>(*stream, defaultReadSize * sizeof(ChrT), allocator);
         if (result.check()) return result.ccode();
 
         if ((*result).length() < defaultReadSize) return result;
@@ -214,8 +202,7 @@ inline ErrorOr<DataT> fetchFromData(const Path &path) noexcept {
 
 // Fetch and resize to the callers string type
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline ErrorOr<size_t> fetch(
-    const Path &path, string::Str<ChrT, TraitsT, AllocT> &data) noexcept {
+inline ErrorOr<size_t> fetch(const Path &path, string::Str<ChrT, TraitsT, AllocT> &data) noexcept {
     FileStream stream;
     if (auto ccode = stream.open(path, Mode::READ)) return ccode;
     return stream.read(data);
@@ -263,10 +250,7 @@ inline Error mkdir(const Path &path) noexcept {
     if (isDir(path)) return {};
 
     // Does the path collide with an existing file?
-    if (isFile(path))
-        return APERR(Ec::InvalidParam,
-                     "Attempted to create directory, but path exists as a file",
-                     path);
+    if (isFile(path)) return APERR(Ec::InvalidParam, "Attempted to create directory, but path exists as a file", path);
 
 #ifdef ROCKETRIDE_PLAT_UNX
     if (path.isUnc()) {
@@ -275,8 +259,7 @@ inline Error mkdir(const Path &path) noexcept {
         // to create the directories recursively.
         std::stack<Path> dirs;
         Error ccode;
-        for (auto dir = path; dir.valid() && !isDir(dir); dir = dir.parent())
-            dirs.push(dir);
+        for (auto dir = path; dir.valid() && !isDir(dir); dir = dir.parent()) dirs.push(dir);
         while (!dirs.empty()) {
             const auto &dir = dirs.top();
             ccode = smb::client().createDirectory(dir);

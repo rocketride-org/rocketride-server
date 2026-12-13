@@ -44,19 +44,15 @@ struct MatchLocation {
         return offset == other.offset && length == other.length;
     }
 
-    bool operator!=(const MatchLocation &other) const noexcept {
-        return !(*this == other);
-    }
+    bool operator!=(const MatchLocation &other) const noexcept { return !(*this == other); }
 
     void __toJson(json::Value &value) const noexcept {
         value["offset"] = offset;
         value["length"] = length;
     }
 
-    static auto __fromJson(MatchLocation &location,
-                           const json::Value &value) noexcept {
-        return value.lookupAssign("offset", location.offset) ||
-               value.lookupAssign("length", location.length);
+    static auto __fromJson(MatchLocation &location, const json::Value &value) noexcept {
+        return value.lookupAssign("offset", location.offset) || value.lookupAssign("length", location.length);
     }
 
     template <typename Buffer>

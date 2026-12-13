@@ -35,35 +35,28 @@ inline void MsNode::setupSslOptions() noexcept(false) {
 #if ROCKETRIDE_PLAT_UNX
     if (auto caFile = crypto::commonCertPath()) {
         _translate([&, caFile = std::move(caFile)] {
-            m_msConfig->m_http_config.set_ssl_context_callback(
-                [&, caFile = std::move(caFile)](boost::asio::ssl::context &context) {
-                    auto res = _call([&, caFile = std::move(caFile)] {
-                        context.use_certificate_chain_file(
-                            caFile.plat().c_str());
-                        context.load_verify_file(caFile.plat().c_str());
-                        context.set_verify_mode(boost::asio::ssl::verify_peer);
+            m_msConfig->m_http_config.set_ssl_context_callback([&, caFile = std::move(caFile)](
+                                                                   boost::asio::ssl::context &context) {
+                auto res = _call([&, caFile = std::move(caFile)] {
+                    context.use_certificate_chain_file(caFile.plat().c_str());
+                    context.load_verify_file(caFile.plat().c_str());
+                    context.set_verify_mode(boost::asio::ssl::verify_peer);
 
-                        // Disable weaker context
-                        context.set_options(
-                            boost::asio::ssl::context::default_workarounds |
-                            boost::asio::ssl::context::no_sslv2 |
-                            boost::asio::ssl::context::no_sslv3 |
-                            boost::asio::ssl::context::no_tlsv1 |
-                            boost::asio::ssl::context::no_tlsv1_1 |
-                            boost::asio::ssl::context::no_compression);
+                    // Disable weaker context
+                    context.set_options(boost::asio::ssl::context::default_workarounds |
+                                        boost::asio::ssl::context::no_sslv2 | boost::asio::ssl::context::no_sslv3 |
+                                        boost::asio::ssl::context::no_tlsv1 | boost::asio::ssl::context::no_tlsv1_1 |
+                                        boost::asio::ssl::context::no_compression);
 
-                        // Allow only strong ciphers
-                        return SSL_CTX_set_cipher_list(
-                            context.native_handle(),
-                            "HIGH:!DSS:!aNULL@STRENGTH");
-                    });
-
-                    if (res.check())
-                        LOG(Always, "Failed to setup ssl:{} cacert:{}",
-                            res.ccode(), caFile);
-                    else
-                        LOG(Always, "Set ca file path in ssl context", caFile);
+                    // Allow only strong ciphers
+                    return SSL_CTX_set_cipher_list(context.native_handle(), "HIGH:!DSS:!aNULL@STRENGTH");
                 });
+
+                if (res.check())
+                    LOG(Always, "Failed to setup ssl:{} cacert:{}", res.ccode(), caFile);
+                else
+                    LOG(Always, "Set ca file path in ssl context", caFile);
+            });
         });
     }
 #endif
@@ -79,9 +72,7 @@ inline void MsNode::setupSslOptions() noexcept(false) {
 ///	@param[in]	msConfig
 ///		ms config
 //------------------------------------------------------------------
-void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept {
-    m_msConfig = msConfig;
-}
+void MsNode::updateConfig(std::shared_ptr<MsConfig> msConfig) noexcept { m_msConfig = msConfig; }
 
 //-----------------------------------------------------------------
 /// @details
@@ -102,10 +93,8 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
     static const Text REFRESH_TOKEN_KEY{"refreshToken"};
 
     Text url;
-    url.append(
-        GRAPH_API_OAUTH_ENDPOINT +
-        (m_msConfig->m_isEnterprise ? m_msConfig->m_tenantId : "common"_t) +
-        "/oauth2/v2.0/token"_t);
+    url.append(GRAPH_API_OAUTH_ENDPOINT + (m_msConfig->m_isEnterprise ? m_msConfig->m_tenantId : "common"_t) +
+               "/oauth2/v2.0/token"_t);
 
     {
         // acquire lock
@@ -113,8 +102,7 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
         if (m_msConfig->m_expires_at <= std::time(0)) {
             setupSslOptions();
             http_client login(U_STRING_T(url));
-            if (!m_msConfig->isValid())
-                return APERR(Ec::Empty, "Credentials not found!");
+            if (!m_msConfig->isValid()) return APERR(Ec::Empty, "Credentials not found!");
 
             Text refreshToken = m_msConfig->m_refreshToken;
 
@@ -126,15 +114,13 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                     if (ccode.hasValue()) {
                         const auto &storedValue = ccode.value();
                         auto splitted = storedValue.split("/");
-                        if (splitted.size() >= 2 &&
-                            splitted[0] == m_msConfig->m_refreshTokenHash)
+                        if (splitted.size() >= 2 && splitted[0] == m_msConfig->m_refreshTokenHash)
                             refreshToken = splitted[1];
                     }
                 }
             }
 
-            Text body{"client_id=" + m_msConfig->m_clientId +
-                      "&client_secret=" + m_msConfig->m_clientSecret};
+            Text body{"client_id=" + m_msConfig->m_clientId + "&client_secret=" + m_msConfig->m_clientSecret};
             body.append(
                 m_msConfig->m_isEnterprise
                     ? "&grant_type=client_credentials&scope=.default"_t
@@ -144,25 +130,19 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
             http_headers headers;
             http_response response;
             unsigned short int retries = 0;
-            headers.add(U_STRING_T("Content-Type"),
-                        U_STRING_T("application/x-www-form-urlencoded"));
+            headers.add(U_STRING_T("Content-Type"), U_STRING_T("application/x-www-form-urlencoded"));
             do {
                 auto ccode = request<Text>(login, methods::POST, body, headers);
-                if (ccode.hasCcode())
-                    return APERR(Ec::NotFound,
-                                 "Credential failed, please check");
+                if (ccode.hasCcode()) return APERR(Ec::NotFound, "Credential failed, please check");
 
                 // init the expiry time
-                if (updateTokenExpireAt)
-                    m_msConfig->m_expires_at = std::time(0);
+                if (updateTokenExpireAt) m_msConfig->m_expires_at = std::time(0);
 
                 response = ccode.value();
                 if (!(response.status_code() == status_codes::OK)) {
                     if (++retries > MS_MAX_TOKEN_RETRIES)
-                        return APERR(
-                            Ec::NotFound,
-                            "Credential failed, please check, error code: ",
-                            response.status_code());
+                        return APERR(Ec::NotFound,
+                                     "Credential failed, please check, error code: ", response.status_code());
 
                     waitBeforeNextRequest();
                     continue;
@@ -170,50 +150,41 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
                 break;
             } while (true);
 
-            web::json::value value = extract_data<web::json::value>(
-                response,
-                [](http_response &res) { return res.extract_json(); });
+            web::json::value value =
+                extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
             web::json::object object = value.as_object();
 
-            if (object[U_STRING_T("access_token")].is_null() ||
-                object[U_STRING_T("expires_in")].is_null() ||
+            if (object[U_STRING_T("access_token")].is_null() || object[U_STRING_T("expires_in")].is_null() ||
                 object[U_STRING_T("token_type")].is_null()) {
                 return APERR(Ec::NotFound, "Credential failed, please check");
             }
 
             // store refresh token in keystore if needed
             if (keyStore && hasField(object, "refresh_token")) {
-                Text newRefreshToken =
-                    object.at(U_STRING_T("refresh_token")).as_string();
-                keyStore->setSecureValue(
-                    REFRESH_TOKEN_KEY,
-                    m_msConfig->m_refreshTokenHash + "/" + newRefreshToken);
+                Text newRefreshToken = object.at(U_STRING_T("refresh_token")).as_string();
+                keyStore->setSecureValue(REFRESH_TOKEN_KEY, m_msConfig->m_refreshTokenHash + "/" + newRefreshToken);
             }
 
             oauth2_token token;
-            token.set_access_token(
-                object[U_STRING_T("access_token")].as_string());
+            token.set_access_token(object[U_STRING_T("access_token")].as_string());
             token.set_expires_in(object[U_STRING_T("expires_in")].as_integer());
             token.set_token_type(object[U_STRING_T("token_type")].as_string());
 
             int64_t expiry = token.expires_in();
             // expire our token 5 minutes before actual expiry, 300 sec = 5 min
             // this is to make sure that we do not fail during a request
-            int64_t expiresIn =
-                expiry > EARLY_REQUEST ? expiry - EARLY_REQUEST : expiry;
+            int64_t expiresIn = expiry > EARLY_REQUEST ? expiry - EARLY_REQUEST : expiry;
             if (updateTokenExpireAt) m_msConfig->m_expires_at += expiresIn;
 
-            oauth2_config m_oauth2_config(
-                m_msConfig->m_clientId, m_msConfig->m_clientSecret,
-                U_STRING_T("dummy"), U_STRING_T("dummy"), U_STRING_T("dummy"));
+            oauth2_config m_oauth2_config(m_msConfig->m_clientId, m_msConfig->m_clientSecret, U_STRING_T("dummy"),
+                                          U_STRING_T("dummy"), U_STRING_T("dummy"));
             m_oauth2_config.set_token(token);
             m_msConfig->m_http_config.set_oauth2(m_oauth2_config);
         }
         // lock released
     }
-    m_api.reset(new http_client(U_STRING_T(GRAPH_API_ENDPOINT),
-                                m_msConfig->m_http_config));
+    m_api.reset(new http_client(U_STRING_T(GRAPH_API_ENDPOINT), m_msConfig->m_http_config));
     return {};
 }
 
@@ -225,8 +196,7 @@ Error MsNode::requestToken(bool updateTokenExpireAt) noexcept {
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::request(
-    const http_request &request) noexcept {
+ErrorOr<const http_response> MsNode::request(const http_request &request) noexcept {
     if (!m_api) return APERR(Ec::Failed, "Client not initialized");
     if (m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
@@ -256,8 +226,7 @@ ErrorOr<const http_response> MsNode::request(
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::request(
-    const method &mtd, Text url, const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(const method &mtd, Text url, const http_headers &header) noexcept {
     int retries = 0;
     do {
         http_request req(mtd);
@@ -297,8 +266,8 @@ ErrorOr<const http_response> MsNode::request(
 ///		http_response
 //------------------------------------------------------------------
 template <class T>
-ErrorOr<const http_response> MsNode::request(
-    const method &mtd, Text url, T &body, const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(const method &mtd, Text url, T &body,
+                                             const http_headers &header) noexcept {
     int retries = 0;
     do {
         http_request req(mtd);
@@ -336,9 +305,8 @@ ErrorOr<const http_response> MsNode::request(
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::request(
-    http_client &client, const method &mtd,
-    const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(http_client &client, const method &mtd,
+                                             const http_headers &header) noexcept {
     int retries = 0;
     do {
         http_request req(mtd);
@@ -375,9 +343,8 @@ ErrorOr<const http_response> MsNode::request(
 ///		http_response
 //------------------------------------------------------------------
 template <class T>
-ErrorOr<const http_response> MsNode::request(
-    http_client &client, const method &mtd, T &body,
-    const http_headers &header) noexcept {
+ErrorOr<const http_response> MsNode::request(http_client &client, const method &mtd, T &body,
+                                             const http_headers &header) noexcept {
     int retries = 0;
     do {
         http_request req(mtd);
@@ -413,9 +380,9 @@ ErrorOr<const http_response> MsNode::request(
 ///	@returns
 ///		http_response
 //------------------------------------------------------------------
-ErrorOr<const http_response> MsNode::requestWithCallBack(
-    RequestCallBack callback, const std::vector<web::http::status_code> &codes,
-    const unsigned short int max_retries) noexcept {
+ErrorOr<const http_response> MsNode::requestWithCallBack(RequestCallBack callback,
+                                                         const std::vector<web::http::status_code> &codes,
+                                                         const unsigned short int max_retries) noexcept {
     http_response response;
     unsigned int retries = 0;
     do {
@@ -431,8 +398,7 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
             return response;
         }
         if (++retries > max_retries) {
-            return MONERR(warning, Ec::Warning, "request failed",
-                          response.status_code(), "after:", retries,
+            return MONERR(warning, Ec::Warning, "request failed", response.status_code(), "after:", retries,
                           " retries");
         }
         waitBeforeNextRequest();
@@ -440,8 +406,7 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
     } while (retries < max_retries);
 
     if (retries >= max_retries)
-        return MONERR(warning, Ec::Warning, "request failed",
-                      response.status_code(), "after:", retries, " retries");
+        return MONERR(warning, Ec::Warning, "request failed", response.status_code(), "after:", retries, " retries");
     return {};
 }
 
@@ -459,24 +424,20 @@ ErrorOr<Text> MsNode::getUserId(const Text &user) noexcept {
     if (m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
 
-    const RequestCallBack requestCallBack =
-        [this, &user]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &user]() -> ErrorOr<const http_response> {
         return request(methods::GET, Text("users/") + Text(user));
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "User not found", user);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "User not found", user);
 
     http_response response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
+        return APERR(Ec::Failed, "Request failed with error code:", response.status_code());
     }
 
-    web::json::value value = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value value =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     return value[U_STRING_T("id")].as_string();
 }
@@ -494,63 +455,51 @@ ErrorOr<Text> MsNode::getUserMailAddress(const Text &userId) noexcept {
     if (m_msConfig->m_expires_at <= std::time(0))
         if (auto ccode = requestToken()) return ccode;
 
-    const RequestCallBack requestCallBack =
-        [this, &userId]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &userId]() -> ErrorOr<const http_response> {
         return request(methods::GET,
-                       Text("users/") + Text(userId) +
-                           Text("?$select=mail,userPrincipalName,identities"));
+                       Text("users/") + Text(userId) + Text("?$select=mail,userPrincipalName,identities"));
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "User not found", userId);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "User not found", userId);
 
     http_response response = ccode.value();
     if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
+        return APERR(Ec::Failed, "Request failed with error code:", response.status_code());
     }
 
     try {
         // Extract JSON data
-        web::json::value value = extract_data<web::json::value>(
-            response, [](http_response &res) { return res.extract_json(); });
+        web::json::value value =
+            extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
         // Check if the JSON contains the "mail" field
-        if (value.has_field(U_STRING_T("mail")) &&
-            !value[U_STRING_T("mail")].is_null()) {
+        if (value.has_field(U_STRING_T("mail")) && !value[U_STRING_T("mail")].is_null()) {
             return value[U_STRING_T("mail")].as_string();
         }
 
-        if (value.has_field(U_STRING_T("identities")) &&
-            value[U_STRING_T("identities")].is_array()) {
-            web::json::array identities =
-                value[U_STRING_T("identities")].as_array();
+        if (value.has_field(U_STRING_T("identities")) && value[U_STRING_T("identities")].is_array()) {
+            web::json::array identities = value[U_STRING_T("identities")].as_array();
             for (web::json::value &identity : identities) {
                 if (identity.has_field(U_STRING_T("signInType")) &&
-                    identity[U_STRING_T("signInType")].as_string() ==
-                        U_STRING_T("emailAddress") &&
+                    identity[U_STRING_T("signInType")].as_string() == U_STRING_T("emailAddress") &&
                     identity.has_field(U_STRING_T("issuerAssignedId"))) {
                     return identity[U_STRING_T("issuerAssignedId")].as_string();
                 }
             }
         }
 
-        if (value.has_field(U_STRING_T("userPrincipalName")) &&
-            !value[U_STRING_T("userPrincipalName")].is_null()) {
+        if (value.has_field(U_STRING_T("userPrincipalName")) && !value[U_STRING_T("userPrincipalName")].is_null()) {
             return value[U_STRING_T("userPrincipalName")].as_string();
         } else {
             return MONERR(warning, Ec::Warning, "User email not found", userId);
         }
     } catch (const std::exception &e) {
         // Capture and log detailed exception info
-        return MONERR(warning, Ec::Warning,
-                      "JSON extraction or parsing failed:", e.what());
+        return MONERR(warning, Ec::Warning, "JSON extraction or parsing failed:", e.what());
     } catch (...) {
         // Log unknown errors for additional insights
-        return MONERR(warning, Ec::Warning,
-                      "An unknown error occurred during JSON extraction");
+        return MONERR(warning, Ec::Warning, "An unknown error occurred during JSON extraction");
     }
 }
 
@@ -572,22 +521,19 @@ ErrorOr<const std::list<Text>> MsNode::getAllUsers() noexcept {
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
 
     // get all values, with nextLinks
-    auto ccode = m_msConfig->m_isEnterprise
-                     ? requestValues(methods::GET, Text("users/"), header)
-                     : requestValue(methods::GET, Text("me/"), header);
+    auto ccode = m_msConfig->m_isEnterprise ? requestValues(methods::GET, Text("users/"), header)
+                                            : requestValue(methods::GET, Text("me/"), header);
     if (ccode.hasCcode()) return ccode.ccode();
 
     MsContainer values = ccode.value();
     if (values.getStatusCode() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", values.getStatusCode());
+        return APERR(Ec::Failed, "Request failed with error code:", values.getStatusCode());
     }
 
     for (const auto &allValues : values.getValues()) {
         for (const auto &user : allValues) {
             if (hasField(user, "userPrincipalName")) {
-                users.push_back(
-                    user.at(U_STRING_T("userPrincipalName")).as_string());
+                users.push_back(user.at(U_STRING_T("userPrincipalName")).as_string());
             }
         }
     }
@@ -597,8 +543,7 @@ ErrorOr<const std::list<Text>> MsNode::getAllUsers() noexcept {
 
 MsContainer::MsContainer() noexcept : m_syncToken() {}
 
-MsContainer::MsContainer(Text syncToken,
-                         std::list<web::json::array> values) noexcept
+MsContainer::MsContainer(Text syncToken, std::list<web::json::array> values) noexcept
     : m_syncToken(syncToken), m_values(values) {}
 
 MsContainer::MsContainer(const MsContainer &value) noexcept
@@ -629,40 +574,25 @@ MsContainer::~MsContainer() noexcept {}
 //------------------------------------------------------------------
 const Text &MsContainer::syncToken() const noexcept { return m_syncToken; }
 
-std::list<web::json::array> MsContainer::getValues() const noexcept {
-    return m_values;
-}
+std::list<web::json::array> MsContainer::getValues() const noexcept { return m_values; }
 
-void MsContainer::setSyncToken(const Text &syncToken) noexcept {
-    m_syncToken = syncToken;
-}
+void MsContainer::setSyncToken(const Text &syncToken) noexcept { m_syncToken = syncToken; }
 
-void MsContainer::pushValues(web::json::array values) noexcept {
-    m_values.push_back(values);
-}
+void MsContainer::pushValues(web::json::array values) noexcept { m_values.push_back(values); }
 
-void MsContainer::insertList(std::list<web::json::array> &values) noexcept {
-    m_values.splice(m_values.end(), values);
-}
+void MsContainer::insertList(std::list<web::json::array> &values) noexcept { m_values.splice(m_values.end(), values); }
 
-const web::http::status_code &MsContainer::getStatusCode() const noexcept {
-    return m_statusCode;
-}
-void MsContainer::setStatusCode(
-    const web::http::status_code statusCode) noexcept {
-    m_statusCode = statusCode;
-}
+const web::http::status_code &MsContainer::getStatusCode() const noexcept { return m_statusCode; }
+void MsContainer::setStatusCode(const web::http::status_code statusCode) noexcept { m_statusCode = statusCode; }
 
-void MsContainer::setIsDelta(const bool isDelta) noexcept {
-    m_isDelta = isDelta;
-}
+void MsContainer::setIsDelta(const bool isDelta) noexcept { m_isDelta = isDelta; }
 
 void MsContainer::cleanValues() noexcept { m_values.clear(); }
 
 bool MsContainer::isDelta() const noexcept { return m_isDelta; }
 
-ErrorOr<const http_response> MsNode::requestAndCheck(
-    http_client &client, const http_request &request, int &retries) noexcept {
+ErrorOr<const http_response> MsNode::requestAndCheck(http_client &client, const http_request &request,
+                                                     int &retries) noexcept {
     http_response response;
 
     // pplx::task can fail, for eg network issue.
@@ -706,24 +636,21 @@ Error MsNode::checkAndWait(http_response &response, int &retries) noexcept {
 ///	@returns
 ///		values
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
-    const method &mtd, Text url, const ScanCallBack &callback, bool isDelta,
-    const http_headers &header, const Text deltaKey) noexcept {
+ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(const method &mtd, Text url, const ScanCallBack &callback,
+                                                       bool isDelta, const http_headers &header,
+                                                       const Text deltaKey) noexcept {
     MsContainer msContainer;
     msContainer.setIsDelta(isDelta);
     // callback function for request
-    const RequestCallBack requestCallBack =
-        [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
         return request(mtd, url, header);
     };
 
     // make a request and check for codes OK, NOTFOUND or GONE
-    auto ccode = requestWithCallBack(
-        requestCallBack, CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA, MS_MAX_RETRIES);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA, MS_MAX_RETRIES);
 
     // Error or response code is NOTFOUND
-    if (ccode.hasCcode() ||
-        ccode.value().status_code() == web::http::status_codes::NotFound)
+    if (ccode.hasCcode() || ccode.value().status_code() == web::http::status_codes::NotFound)
         return MONERR(warning, Ec::Warning, "Items not found", url);
 
     http_response response = ccode.value();
@@ -736,8 +663,8 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     }
 
     // Get json data
-    web::json::value responseValue = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValue =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     web::json::array values = responseValue[U_STRING_T("value")].as_array();
     msContainer.pushValues(values);
@@ -755,33 +682,25 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
                 return msContainer;
             }
 
-        http_client tempClient(
-            responseValue[U_STRING_T("@odata.nextLink")].as_string(),
-            getHttpConfig());
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
+        http_client tempClient(responseValue[U_STRING_T("@odata.nextLink")].as_string(), getHttpConfig());
+        const RequestCallBack requestCallBackNextLink = [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(tempClient, methods::GET);
         };
 
         // make a request and check for codes OK, NOTFOUND
-        auto ccode = requestWithCallBack(
-            requestCallBackNextLink, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
+        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
 
         // Error or response code is NOTFOUND
-        if (ccode.hasCcode() ||
-            ccode.value().status_code() == web::http::status_codes::NotFound) {
-            MONERR(warning, Ec::Warning, "Items not found",
-                   responseValue[U_STRING_T("@odata.nextLink")].as_string());
+        if (ccode.hasCcode() || ccode.value().status_code() == web::http::status_codes::NotFound) {
+            MONERR(warning, Ec::Warning, "Items not found", responseValue[U_STRING_T("@odata.nextLink")].as_string());
             break;
         }
         http_response responseNextLink = ccode.value();
 
-        responseValue = extract_data<web::json::value>(
-            responseNextLink,
-            [](http_response &res) { return res.extract_json(); });
+        responseValue =
+            extract_data<web::json::value>(responseNextLink, [](http_response &res) { return res.extract_json(); });
 
-        web::json::array nextLinkValues =
-            responseValue[U_STRING_T("value")].as_array();
+        web::json::array nextLinkValues = responseValue[U_STRING_T("value")].as_array();
         msContainer.pushValues(nextLinkValues);
 
         // callback
@@ -794,8 +713,7 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
         msContainer.cleanValues();
     }
     if (responseValue.has_field(U_STRING_T("@odata.deltaLink"))) {
-        Text deltaLink(
-            responseValue[U_STRING_T("@odata.deltaLink")].as_string());
+        Text deltaLink(responseValue[U_STRING_T("@odata.deltaLink")].as_string());
         auto test = deltaLink.slice(deltaKey);
         msContainer.setSyncToken(Text(test.second));
     }
@@ -810,27 +728,23 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
 ///	@returns
 ///		values
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
-                                           const http_headers &header,
+ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url, const http_headers &header,
                                            const Text deltaKey) noexcept {
     MsContainer msContainer;
-    const RequestCallBack requestCallBack =
-        [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
         return request(mtd, url, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_WITH_DELTA,
-                                     MS_MAX_RETRIES);
-    if (ccode.hasCcode())
-        return MONERR(warning, Ec::Warning, "Items not found", url);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_WITH_DELTA, MS_MAX_RETRIES);
+    if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Items not found", url);
 
     http_response response = ccode.value();
     msContainer.setStatusCode(response.status_code());
     if (response.status_code() == status_codes::Gone) {
         return msContainer;
     }
-    web::json::value responseValue = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValue =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     web::json::array values = responseValue[U_STRING_T("value")].as_array();
     msContainer.pushValues(values);
@@ -841,33 +755,26 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
                 return msContainer;
             }
 
-        http_client tempClient(
-            responseValue[U_STRING_T("@odata.nextLink")].as_string(),
-            getHttpConfig());
-        const RequestCallBack requestCallBackNextLink =
-            [this, &tempClient]() -> ErrorOr<const http_response> {
+        http_client tempClient(responseValue[U_STRING_T("@odata.nextLink")].as_string(), getHttpConfig());
+        const RequestCallBack requestCallBackNextLink = [this, &tempClient]() -> ErrorOr<const http_response> {
             return request(tempClient, methods::GET);
         };
 
-        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK,
-                                         MS_MAX_RETRIES);
+        auto ccode = requestWithCallBack(requestCallBackNextLink, CODE_FOR_OK, MS_MAX_RETRIES);
         if (ccode.hasCcode()) {
             MONERR(warning, Ec::Warning, "Items not found");
             break;
         }
         http_response responseNextLink = ccode.value();
 
-        responseValue = extract_data<web::json::value>(
-            responseNextLink,
-            [](http_response &res) { return res.extract_json(); });
+        responseValue =
+            extract_data<web::json::value>(responseNextLink, [](http_response &res) { return res.extract_json(); });
 
-        web::json::array nextLinkValues =
-            responseValue[U_STRING_T("value")].as_array();
+        web::json::array nextLinkValues = responseValue[U_STRING_T("value")].as_array();
         msContainer.pushValues(nextLinkValues);
     }
     if (responseValue.has_field(U_STRING_T("@odata.deltaLink"))) {
-        Text deltaLink(
-            responseValue[U_STRING_T("@odata.deltaLink")].as_string());
+        Text deltaLink(responseValue[U_STRING_T("@odata.deltaLink")].as_string());
         auto test = deltaLink.slice(deltaKey);
         msContainer.setSyncToken(Text(test.second));
     }
@@ -882,30 +789,26 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
 ///	@returns
 ///		value
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsNode::requestValue(const method &, Text url,
-                                          const http_headers &header) noexcept {
+ErrorOr<MsContainer> MsNode::requestValue(const method &, Text url, const http_headers &header) noexcept {
     MsContainer msContainer;
     http_response response;
 
-    const RequestCallBack requestCallBack =
-        [this, &url, &header]() -> ErrorOr<const http_response> {
+    const RequestCallBack requestCallBack = [this, &url, &header]() -> ErrorOr<const http_response> {
         return request(methods::GET, url, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND,
-                                     MS_MAX_RETRIES);
+    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_OR_NOT_FOUND, MS_MAX_RETRIES);
     if (ccode.hasCcode()) return MONERR(warning, Ec::Warning, "Item not found");
     response = ccode.value();
 
     msContainer.setStatusCode(response.status_code());
 
     if (response.status_code() != status_codes::OK) {
-        return APERR(Ec::Failed,
-                     "Request failed with error code:", response.status_code());
+        return APERR(Ec::Failed, "Request failed with error code:", response.status_code());
     }
 
-    web::json::value responseValue = extract_data<web::json::value>(
-        response, [](http_response &res) { return res.extract_json(); });
+    web::json::value responseValue =
+        extract_data<web::json::value>(response, [](http_response &res) { return res.extract_json(); });
 
     // create array of 1, MsContainer works with array
     web::json::value values = web::json::value::array(1);
@@ -927,12 +830,9 @@ void MsNode::waitBeforeNextRequestThrottled(http_response &response) noexcept {
 
     // Get the Retry-After from the response
     // response header contains Retry-After
-    if (response.headers().has(U_STRING_T("Retry-After")))
-        waitInSec = response.headers()[U_STRING_T("Retry-After")];
+    if (response.headers().has(U_STRING_T("Retry-After"))) waitInSec = response.headers()[U_STRING_T("Retry-After")];
 
-    MONERR(warning, Ec::Warning,
-           "Request to Graph API is throttled, waiting for", waitInSec,
-           " seconds");
+    MONERR(warning, Ec::Warning, "Request to Graph API is throttled, waiting for", waitInSec, " seconds");
 
     try {
         int value = std::stoi(waitInSec.c_str());

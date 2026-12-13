@@ -44,9 +44,7 @@ public:
     /// @details
     ///		Define our factory info
     //-----------------------------------------------------------------
-    static constexpr auto Factory =
-        Factory::makeFactory<Task, IPipeTask<Lvl::JobPermissions>>(
-            "permissions");
+    static constexpr auto Factory = Factory::makeFactory<Task, IPipeTask<Lvl::JobPermissions>>("permissions");
 
     //-----------------------------------------------------------------
     /// @details
@@ -62,8 +60,7 @@ public:
     /// @return
     ///		The number of threads to use for processing the entries
     //-----------------------------------------------------------------
-    virtual uint32_t getThreadCount(
-        uint32_t currentThreadCount) const noexcept override;
+    virtual uint32_t getThreadCount(uint32_t currentThreadCount) const noexcept override;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -74,8 +71,7 @@ public:
     /// @param[in] parent
     ///		The current parent
     //-----------------------------------------------------------------
-    ErrorOr<Entry> processLine(TextView line,
-                               const Url &parent) noexcept override;
+    ErrorOr<Entry> processLine(TextView line, const Url &parent) noexcept override;
 
     //-----------------------------------------------------------------
     /// @details

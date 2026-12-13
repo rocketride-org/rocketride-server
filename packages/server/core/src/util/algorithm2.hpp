@@ -32,9 +32,7 @@ inline Error removeUntilError(Container &c, Predicate &&pred) noexcept(false) {
     Error ccode;
 
     removeCallback(c, [&](auto &entry) {
-        if (ccode ||
-            (ccode = callbackExpand(std::forward<Predicate>(pred), entry)))
-            return Cb::Stop;
+        if (ccode || (ccode = callbackExpand(std::forward<Predicate>(pred), entry))) return Cb::Stop;
         return Cb::Yes;
     });
 

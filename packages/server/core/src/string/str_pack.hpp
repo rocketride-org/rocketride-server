@@ -61,8 +61,7 @@ public:
         CharacterType data[1] = {};
     };
 
-    static_assert(std::is_standard_layout_v<Entry>,
-                  "Entry should be standard layout");
+    static_assert(std::is_standard_layout_v<Entry>, "Entry should be standard layout");
 
     // This headers overhead
     static constexpr auto EntryOverhead = offsetof(Entry, data);
@@ -155,8 +154,7 @@ private:
         // See if our current slab will do
         if (m_currentSlab && m_currentSlab->size() >= size) {
             // Initialize the new entry with its own default assignment
-            auto nextEntry =
-                m_currentSlab->consumeSlice(size).template cast<Entry>(size);
+            auto nextEntry = m_currentSlab->consumeSlice(size).template cast<Entry>(size);
             *nextEntry = {};
             m_packCount++;
 

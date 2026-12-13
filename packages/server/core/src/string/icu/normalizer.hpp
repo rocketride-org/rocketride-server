@@ -42,35 +42,26 @@ public:
 
     static constexpr auto DefaultForm = NormalizationForm::NFKC;
 
-    template <typename ChrT, typename TraitsT = Case<ChrT>,
-              typename AllocT = std::allocator<ChrT>>
-    ErrorOr<Str<ChrT, TraitsT, AllocT>> normalize(
-        StrView<ChrT, TraitsT> text, const AllocT &alloc = {}) const noexcept {
+    template <typename ChrT, typename TraitsT = Case<ChrT>, typename AllocT = std::allocator<ChrT>>
+    ErrorOr<Str<ChrT, TraitsT, AllocT>> normalize(StrView<ChrT, TraitsT> text,
+                                                  const AllocT &alloc = {}) const noexcept {
         UErrorCode ec = U_ZERO_ERROR;
         if constexpr (traits::IsSameTypeV<ChrT, Utf8Chr>) {
             // Normalize using a buffer
             TextSink sink(alloc);
-            m_instance->normalizeUTF8(0, _tr<StringPiece>(text), sink, nullptr,
-                                      ec);
-            if (U_FAILURE(ec))
-                return APERRL(Icu, Ec::Icu, "Failed to normalize text", text,
-                              u_errorName(ec));
+            m_instance->normalizeUTF8(0, _tr<StringPiece>(text), sink, nullptr, ec);
+            if (U_FAILURE(ec)) return APERRL(Icu, Ec::Icu, "Failed to normalize text", text, u_errorName(ec));
             return std::move(sink.extract());
         } else if constexpr (traits::IsSameTypeV<ChrT, Utf16Chr>) {
-            auto normalized =
-                m_instance->normalize(_tr<UnicodeString>(text), ec);
-            if (U_FAILURE(ec))
-                return APERRL(Icu, Ec::Icu, "Failed to normalize text", text,
-                              u_errorName(ec));
+            auto normalized = m_instance->normalize(_tr<UnicodeString>(text), ec);
+            if (U_FAILURE(ec)) return APERRL(Icu, Ec::Icu, "Failed to normalize text", text, u_errorName(ec));
             return toUtf16(normalized, alloc);
         } else
             static_assert(sizeof(ChrT) == 0, "Unsupported character type");
     }
 
-    template <typename ChrT, typename TraitsT = Case<ChrT>,
-              typename AllocT = std::allocator<ChrT>>
-    auto normalize(const Str<ChrT, TraitsT> &text,
-                   const AllocT &alloc = {}) const noexcept {
+    template <typename ChrT, typename TraitsT = Case<ChrT>, typename AllocT = std::allocator<ChrT>>
+    auto normalize(const Str<ChrT, TraitsT> &text, const AllocT &alloc = {}) const noexcept {
         return normalize(static_cast<StrView<ChrT, TraitsT>>(text), alloc);
     }
 
@@ -85,9 +76,7 @@ public:
 
         // If it failed, log and return false
         if (U_FAILURE(ec)) {
-            LOG(Icu, Ec::Icu,
-                "Failed to determine whether text is normalized text", text,
-                u_errorName(ec));
+            LOG(Icu, Ec::Icu, "Failed to determine whether text is normalized text", text, u_errorName(ec));
             return false;
         }
 
@@ -100,17 +89,13 @@ public:
     }
 
 protected:
-    Normalizer(const ::icu::Normalizer2 *instance) noexcept
-        : m_instance(instance) {
-        ASSERT(m_instance);
-    }
+    Normalizer(const ::icu::Normalizer2 *instance) noexcept : m_instance(instance) { ASSERT(m_instance); }
 
 protected:
     const ::icu::Normalizer2 *m_instance;
 };
 
-inline ErrorOr<Normalizer> getNormalizer(
-    NormalizationForm form = Normalizer::DefaultForm) noexcept {
+inline ErrorOr<Normalizer> getNormalizer(NormalizationForm form = Normalizer::DefaultForm) noexcept {
     const ::icu::Normalizer2 *instance = {};
     UErrorCode ec = U_ZERO_ERROR;
     switch (form) {
@@ -127,48 +112,39 @@ inline ErrorOr<Normalizer> getNormalizer(
             instance = ::icu::Normalizer2::getNFKCInstance(ec);
             break;
         default:
-            return APERRL(Icu, Ec::InvalidParam,
-                          "Normalization form not recognized", form);
+            return APERRL(Icu, Ec::InvalidParam, "Normalization form not recognized", form);
     }
     if (U_FAILURE(ec))
-        return APERRL(Icu, Ec::Icu,
-                      "Failed to get ICU normalizer instance for form", form,
-                      u_errorName(ec));
+        return APERRL(Icu, Ec::Icu, "Failed to get ICU normalizer instance for form", form, u_errorName(ec));
 
     ASSERT(instance);
     return Normalizer(instance);
 }
 
-template <typename ChrT, typename TraitsT = Case<ChrT>,
-          typename AllocT = std::allocator<ChrT>>
-ErrorOr<Str<ChrT, TraitsT, AllocT>> normalize(
-    StrView<ChrT, TraitsT> text,
-    NormalizationForm form = Normalizer::DefaultForm,
-    const AllocT &alloc = {}) noexcept {
+template <typename ChrT, typename TraitsT = Case<ChrT>, typename AllocT = std::allocator<ChrT>>
+ErrorOr<Str<ChrT, TraitsT, AllocT>> normalize(StrView<ChrT, TraitsT> text,
+                                              NormalizationForm form = Normalizer::DefaultForm,
+                                              const AllocT &alloc = {}) noexcept {
     auto normalizer = getNormalizer(form);
     if (!normalizer) return normalizer.ccode();
     return normalizer->normalize(text, alloc);
 }
 
-template <typename ChrT, typename TraitsT = Case<ChrT>,
-          typename AllocT = std::allocator<ChrT>>
-auto normalize(const Str<ChrT, TraitsT> &text,
-               NormalizationForm form = Normalizer::DefaultForm,
+template <typename ChrT, typename TraitsT = Case<ChrT>, typename AllocT = std::allocator<ChrT>>
+auto normalize(const Str<ChrT, TraitsT> &text, NormalizationForm form = Normalizer::DefaultForm,
                const AllocT &alloc = {}) noexcept {
     return normalize(static_cast<StrView<ChrT, TraitsT>>(text), form, alloc);
 }
 
 template <typename ChrT, typename TraitsT = Case<ChrT>>
-bool isNormalized(StrView<ChrT, TraitsT> text,
-                  NormalizationForm form = Normalizer::DefaultForm) noexcept {
+bool isNormalized(StrView<ChrT, TraitsT> text, NormalizationForm form = Normalizer::DefaultForm) noexcept {
     auto normalizer = getNormalizer(form);
     if (!normalizer) return false;
     return normalizer->isNormalized(text);
 }
 
 template <typename ChrT, typename TraitsT = Case<ChrT>>
-auto isNormalized(const Str<ChrT, TraitsT> &text,
-                  NormalizationForm form = Normalizer::DefaultForm) noexcept {
+auto isNormalized(const Str<ChrT, TraitsT> &text, NormalizationForm form = Normalizer::DefaultForm) noexcept {
     return isNormalized(static_cast<StrView<ChrT, TraitsT>>(text), form);
 }
 

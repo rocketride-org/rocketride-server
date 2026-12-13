@@ -40,13 +40,11 @@ namespace rocketride::store::filter::objstore::base {
 /// @returns
 ///     Error or shared_ptr to a new client
 //-----------------------------------------------------------------
-ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::newClient(
-    const Aws::Client::ClientConfiguration &conf,
-    const Aws::Auth::AWSCredentials &creds) {
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::newClient(const Aws::Client::ClientConfiguration &conf,
+                                                                     const Aws::Auth::AWSCredentials &creds) {
     return _call([&] {
-        return Aws::MakeShared<Aws::S3::S3Client>(
-            AllocTag, creds, conf,
-            Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never, false);
+        return Aws::MakeShared<Aws::S3::S3Client>(AllocTag, creds, conf,
+                                                  Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never, false);
     });
 }
 
@@ -59,8 +57,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::newClient(
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
-    AWSConfig &config) {
+ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(AWSConfig &config) {
     // This is really ugly, but we have to set the default region so
     // ClientConfiguration doesn't call AWS to get it from the account
     // Problem is that our rocketride::plat::setEnv uses the Windows
@@ -84,8 +81,7 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // the thread-count cap in store/core/scan.cpp (m_threadCount <= 64).
     clientCfg.maxConnections = 64;
 
-    if (!config.region)
-        config.region = string::lowerCase(Aws::Region::US_EAST_1);
+    if (!config.region) config.region = string::lowerCase(Aws::Region::US_EAST_1);
     clientCfg.region = config.region;
 
     if (config.url) clientCfg.endpointOverride = config.url;
@@ -108,15 +104,13 @@ ErrorOr<std::shared_ptr<Aws::S3::S3Client>> IBaseInstance::getClient(
 ///	@returns
 ///		Error or list of buckets
 //-----------------------------------------------------------------
-ErrorOr<std::vector<Text>> IBaseInstance::getBuckets(
-    const std::shared_ptr<Aws::S3::S3Client> &client) noexcept {
+ErrorOr<std::vector<Text>> IBaseInstance::getBuckets(const std::shared_ptr<Aws::S3::S3Client> &client) noexcept {
     std::vector<Text> result;
     auto outcome = client->ListBuckets();
 
     if (outcome.IsSuccess() && outcome.GetResult().GetBuckets().size() > 0) {
         result.reserve(outcome.GetResult().GetBuckets().size());
-        for (const auto &b : outcome.GetResult().GetBuckets())
-            result.push_back(b.GetName());
+        for (const auto &b : outcome.GetResult().GetBuckets()) result.push_back(b.GetName());
     } else {
         return APERR(Ec::NotFound, outcome.GetError());
     }
@@ -162,9 +156,7 @@ Error IBaseInstance::ensureClient() noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-Error IBaseEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
-    return Parent::beginEndpoint(openMode_);
-}
+Error IBaseEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept { return Parent::beginEndpoint(openMode_); }
 
 //-----------------------------------------------------------------
 /// @details
@@ -174,8 +166,7 @@ Error IBaseEndpoint::getConfigSubKey(Text &key) noexcept {
     if (config.serviceMode == SERVICE_MODE::SOURCE) {
         key = _ts(m_storeConfig.url, "/", m_storeConfig.accessKey);
     } else {
-        key = _ts(m_storeConfig.url, "/", m_storeConfig.accessKey, "/",
-                  config.storePath);
+        key = _ts(m_storeConfig.url, "/", m_storeConfig.accessKey, "/", config.storePath);
     }
     return {};
 }
@@ -194,12 +185,10 @@ Error IBaseEndpoint::getConfigSubKey(Text &key) noexcept {
 ///	@returns
 ///		Error
 //-----------------------------------------------------------------
-Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
-                               const json::Value &taskConfig,
+Error IBaseEndpoint::setConfig(const json::Value &jobConfig, const json::Value &taskConfig,
                                const json::Value &serviceConfig) noexcept {
     // Let the parent decode everything first
-    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig))
-        return ccode;
+    if (auto ccode = Parent::setConfig(jobConfig, taskConfig, serviceConfig)) return ccode;
 
     // Then parse the bucket out
     if (auto ccode = AWSConfig::__fromJson(config, m_storeConfig)) return ccode;
@@ -219,8 +208,7 @@ Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
 ///	@returns
 ///		void
 //-----------------------------------------------------------------
-void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
-                                                Text &prefixOrKey) noexcept {
+void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket, Text &prefixOrKey) noexcept {
     static constexpr auto delimiter = "/"_tv;
 
     prefixOrKey = path;
@@ -229,8 +217,7 @@ void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
     Path bucketPath{fullPath[0]};
     bucket = bucketPath.gen();
     prefixOrKey.erase(0, bucketPath.length());
-    if (m_type == s3::Type && prefixOrKey.startsWith(delimiter))
-        prefixOrKey.erase(0, 1);
+    if (m_type == s3::Type && prefixOrKey.startsWith(delimiter)) prefixOrKey.erase(0, 1);
 }
 
 //-----------------------------------------------------------------

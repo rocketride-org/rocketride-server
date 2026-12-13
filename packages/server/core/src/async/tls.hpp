@@ -31,8 +31,7 @@ namespace rocketride::async {
 template <typename T>
 template <typename... Args>
 inline Tls<T>::Tls(Location location, Args &&...args) noexcept(false)
-    : m_data(ThreadApi::thisCtx()->template allocateTlsData<T>(
-          location, std::forward<Args>(args)...)) {}
+    : m_data(ThreadApi::thisCtx()->template allocateTlsData<T>(location, std::forward<Args>(args)...)) {}
 
 // Casting operator casts to the callers type
 template <typename T>

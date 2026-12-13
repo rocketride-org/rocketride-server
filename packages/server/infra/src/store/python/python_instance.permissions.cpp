@@ -40,8 +40,7 @@ Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
         // If we don't have a getPermissions method
         if (!(m_pyMethods & PythonMethod::GetPermissions)) {
             // should it be recorded somewhere??
-            LOGT("No getPermission, defaulting to no permissions for the entry",
-                 entry);
+            LOGT("No getPermission, defaulting to no permissions for the entry", entry);
             return {};
         }
 
@@ -65,8 +64,7 @@ Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-ErrorOr<size_t> IPythonInstanceBase::getPermissions(
-    std::vector<Entry> &entries) noexcept {
+ErrorOr<size_t> IPythonInstanceBase::getPermissions(std::vector<Entry> &entries) noexcept {
     // if wrong value is returned -> set batch size to 1
     size_t value = 1;
 
@@ -75,8 +73,7 @@ ErrorOr<size_t> IPythonInstanceBase::getPermissions(
         // If we don't have a getPermissions method
         if (!(m_pyMethods & PythonMethod::GetPermissionsBulk)) {
             // should it be recorded somewhere??
-            LOGT("No getPermissionBulk, will process one entry at a time",
-                 entries);
+            LOGT("No getPermissionBulk, will process one entry at a time", entries);
             return APERR(Ec::NotSupported, "getPermissionsBulk not supported");
         }
 
@@ -103,7 +100,5 @@ ErrorOr<size_t> IPythonInstanceBase::getPermissions(
 ///     std::list - list of permission ids
 ///     error code - if there are some errors
 //---------------------------------------------------------------------
-ErrorOr<std::list<Text>> IPythonInstanceBase::outputPermissions() noexcept {
-    return m_endpoint.outputPermissions();
-}
+ErrorOr<std::list<Text>> IPythonInstanceBase::outputPermissions() noexcept { return m_endpoint.outputPermissions(); }
 }  // namespace rocketride::store::python_base

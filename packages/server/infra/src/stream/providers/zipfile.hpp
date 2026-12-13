@@ -72,8 +72,7 @@ static url::UrlConfig urlConfig{
          auto path = fromUrl.fullpath();
 
          // Grab what we need and convert to a path
-         toPath = file::Path{
-             (Text)(config::paths().lookup(path.at(0)) / path.at(1))};
+         toPath = file::Path{(Text)(config::paths().lookup(path.at(0)) / path.at(1))};
          return {};
      },
 
@@ -92,21 +91,15 @@ static url::UrlConfig urlConfig{
 
          // Must have at exactly 2 components
          if (path.count() != 2)
-             return APERRX(
-                 Level, Ec::InvalidParam,
-                 "zipfile path has unexpected number of components:", path);
+             return APERRX(Level, Ec::InvalidParam, "zipfile path has unexpected number of components:", path);
 
          // Is the directory a valid config-based directory?
-         if (!config::isPath(path.at(0)))
-             return APERRX(Level, Ec::InvalidUrl,
-                           "zipe root directory is invalid:", path);
+         if (!config::isPath(path.at(0))) return APERRX(Level, Ec::InvalidUrl, "zipe root directory is invalid:", path);
 
          // Are any /, \\, or ..'s in the path?
-         if (path.gen().find("//") != string::npos ||
-             path.gen().find("\\") != string::npos ||
+         if (path.gen().find("//") != string::npos || path.gen().find("\\") != string::npos ||
              path.gen().find("..") != string::npos)
-             return APERRX(Level, Ec::InvalidUrl,
-                           "zipfile jailbreak from path detected:", path);
+             return APERRX(Level, Ec::InvalidUrl, "zipfile jailbreak from path detected:", path);
          return {};
      }}};
 #endif
@@ -161,9 +154,7 @@ public:
 
         // Create the zip file
         m_zipFile = zipOpen64(toPath.c_str(), APPEND_STATUS_CREATE);
-        if (!m_zipFile)
-            return APERR(Ec::InvalidCommand,
-                         "Unable to create zip stream file");
+        if (!m_zipFile) return APERR(Ec::InvalidCommand, "Unable to create zip stream file");
 
         return {};
     }

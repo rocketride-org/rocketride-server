@@ -33,10 +33,7 @@ public:
     using ElementType = traits::ElemT<ContainerT>;
 
     ComboIter(ContainerT &lc, ContainerT &rc) noexcept
-        : m_lc(lc),
-          m_rc(rc),
-          m_li(m_lc.get().begin()),
-          m_ri(m_rc.get().begin()) {}
+        : m_lc(lc), m_rc(rc), m_li(m_lc.get().begin()), m_ri(m_rc.get().begin()) {}
 
     ComboIter() = default;
     ComboIter(const ComboIter &) = default;
@@ -45,9 +42,7 @@ public:
     ComboIter &operator=(const ComboIter &) = default;
     ComboIter &operator=(ComboIter &&) = default;
 
-    explicit operator bool() const noexcept {
-        return m_li != m_lc.get().end() || m_ri != m_rc.get().end();
-    }
+    explicit operator bool() const noexcept { return m_li != m_lc.get().end() || m_ri != m_rc.get().end(); }
 
     decltype(auto) operator++(int dummy) noexcept {
         auto copy = *this;
@@ -63,7 +58,7 @@ public:
     }
 
     std::pair<std::optional<std::reference_wrapper<traits::ElemT<ContainerT>>>,
-         std::optional<std::reference_wrapper<traits::ElemT<ContainerT>>>>
+              std::optional<std::reference_wrapper<traits::ElemT<ContainerT>>>>
     explode() noexcept {
         if (m_li != m_lc.get().end() && m_ri != m_rc.get().end())
             return {*m_li, *m_ri};

@@ -43,46 +43,33 @@ Error IBaseSysInstance<LvlT>::setMetadata() noexcept {
 
         if constexpr (LogLevel == log::Lvl::ServiceFilesys) {
             // Set normal file attributes
-            if (::fchmod(m_targetFile.platHandle(), m_attributes))
-                return APERRT(errno, "Cannot set st_mode on file");
+            if (::fchmod(m_targetFile.platHandle(), m_attributes)) return APERRT(errno, "Cannot set st_mode on file");
             // Set owners
-            if (::fchown(m_targetFile.platHandle(),
-                         linuxData["ownerId"].asUInt(),
-                         linuxData["groupId"].asUInt()))
+            if (::fchown(m_targetFile.platHandle(), linuxData["ownerId"].asUInt(), linuxData["groupId"].asUInt()))
                 return APERRT(errno, "Cannot set ownerId and groupId on file");
         } else if constexpr (LogLevel == log::Lvl::ServiceSmb) {
             // Set normal file attributes
-            if (auto ccode = file::smb::client().chmod(m_targetFile.path(),
-                                                       m_attributes))
-                return ccode;
+            if (auto ccode = file::smb::client().chmod(m_targetFile.path(), m_attributes)) return ccode;
         } else {
             return APERRT(Ec::NotSupported);
         }
     }
     // If the source object metadata has times
-    if (m_metadata.isMember("modifyTime") &&
-        m_metadata.isMember("accessTime")) {
-        auto atimeSys = time::fromTimeT<time::SystemStamp>(
-            m_metadata["accessTime"].asUInt64());
-        auto mtimeSys = time::fromTimeT<time::SystemStamp>(
-            m_metadata["modifyTime"].asUInt64());
+    if (m_metadata.isMember("modifyTime") && m_metadata.isMember("accessTime")) {
+        auto atimeSys = time::fromTimeT<time::SystemStamp>(m_metadata["accessTime"].asUInt64());
+        auto mtimeSys = time::fromTimeT<time::SystemStamp>(m_metadata["modifyTime"].asUInt64());
 
         if constexpr (LogLevel == log::Lvl::ServiceFilesys) {
             // Convert the times, generic times are all posix stamps
-            const timespec times[2] = {_tr<timespec>(atimeSys),
-                                       _tr<timespec>(mtimeSys)};
+            const timespec times[2] = {_tr<timespec>(atimeSys), _tr<timespec>(mtimeSys)};
             // Update file times
             if (::futimens(m_targetFile.platHandle(), times))
-                return APERRT(
-                    errno, "Cannot set access and modification times on file");
+                return APERRT(errno, "Cannot set access and modification times on file");
         } else if constexpr (LogLevel == log::Lvl::ServiceSmb) {
             // Convert the times, generic times are all posix stamps
-            const timeval times[2] = {_tr<timeval>(atimeSys),
-                                      _tr<timeval>(mtimeSys)};
+            const timeval times[2] = {_tr<timeval>(atimeSys), _tr<timeval>(mtimeSys)};
             // Update file times
-            if (auto ccode =
-                    file::smb::client().utimes(m_targetFile.path(), times))
-                return ccode;
+            if (auto ccode = file::smb::client().utimes(m_targetFile.path(), times)) return ccode;
         } else {
             return APERRT(Ec::NotSupported);
         }
@@ -133,8 +120,7 @@ Error IBaseSysInstance<LvlT>::createStandardFile(const Url &url) noexcept {
         if (errno == ENOENT) {
             if ((ccode = createParentPath(url))) return ccode;
         } else {
-            return APERRT(errno, "Failed to open parent directory:",
-                          (TextView)url.parent());
+            return APERRT(errno, "Failed to open parent directory:", (TextView)url.parent());
         }
     }
 
@@ -143,12 +129,10 @@ Error IBaseSysInstance<LvlT>::createStandardFile(const Url &url) noexcept {
 
     if (m_isLink) {
         if constexpr (LvlT == log::Lvl::ServiceFilesys) {
-            int res = ::unlink(
-                osPath);  // try to unlink before creating new link (succeeds
-                          // only if link osPath already exists)
-            res = ::symlink(
-                m_linkTo,
-                osPath);  // create new link named osPath pointing to m_linkTo
+            int res = ::unlink(osPath);  // try to unlink before creating new link (succeeds
+                                         // only if link osPath already exists)
+            res = ::symlink(m_linkTo,
+                            osPath);  // create new link named osPath pointing to m_linkTo
             if (res == -1) {
                 return APERRT(errno, "Create symlink", osPath, m_linkTo);
             } else {
@@ -157,8 +141,7 @@ Error IBaseSysInstance<LvlT>::createStandardFile(const Url &url) noexcept {
         }
     }
 
-    if (auto ccode = m_targetFile.open(Path(osPath), file::Mode::WRITE))
-        return ccode;
+    if (auto ccode = m_targetFile.open(Path(osPath), file::Mode::WRITE)) return ccode;
 
     return {};
 }
@@ -172,8 +155,7 @@ Error IBaseSysInstance<LvlT>::createStandardFile(const Url &url) noexcept {
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processObjectStreamBegin(
-    TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processObjectStreamBegin(TAG_OBJECT_STREAM_BEGIN *pTag) noexcept {
     // Save the offset
     m_dataOffset = pTag->data.streamOffset;
     return {};
@@ -188,11 +170,9 @@ Error IBaseSysInstance<LvlT>::processObjectStreamBegin(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processObjectStreamData(
-    TAG_OBJECT_STREAM_DATA *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processObjectStreamData(TAG_OBJECT_STREAM_DATA *pTag) noexcept {
     // Set the file pointer
-    if (auto pos = m_targetFile.seek(m_dataOffset, SEEK_SET); pos.check())
-        return pos.ccode();
+    if (auto pos = m_targetFile.seek(m_dataOffset, SEEK_SET); pos.check()) return pos.ccode();
 
     // Write the file directly
     auto tagData = InputData(pTag->data.data, pTag->size);
@@ -215,8 +195,7 @@ Error IBaseSysInstance<LvlT>::processObjectStreamData(
 ///		Error
 //-------------------------------------------------------------------------
 template <log::Lvl LvlT>
-Error IBaseSysInstance<LvlT>::processMetadata(
-    TAG_OBJECT_METADATA *pTag) noexcept {
+Error IBaseSysInstance<LvlT>::processMetadata(TAG_OBJECT_METADATA *pTag) noexcept {
     Error ccode;
 
     // And output
@@ -259,8 +238,7 @@ Error IBaseSysInstance<LvlT>::open(Entry &entry) noexcept {
     Error ccode;
 
     // Create the target path
-    if ((ccode = endpoint->mapPath(entry.url(), m_targetObjectUrl)))
-        return ccode;
+    if ((ccode = endpoint->mapPath(entry.url(), m_targetObjectUrl))) return ccode;
 
     return Parent::open(entry);
 }
@@ -286,10 +264,8 @@ Error IBaseSysInstance<LvlT>::writeTag(const TAG *pTag) noexcept {
     auto filePath = currentEntry->url().fullpath();
 
     if (filePath.containsInvalidCharacters()) {
-        MONERR(warning, Ec::InvalidFilename,
-               "Skipping file with invalid characters:", filePath);
-        currentEntry->completionCode(
-            APERR(Ec::Warning, "Skipping file with invalid characters"));
+        MONERR(warning, Ec::InvalidFilename, "Skipping file with invalid characters:", filePath);
+        currentEntry->completionCode(APERR(Ec::Warning, "Skipping file with invalid characters"));
         return {};
     }
 
@@ -307,17 +283,14 @@ Error IBaseSysInstance<LvlT>::writeTag(const TAG *pTag) noexcept {
 
         case TAG_OBJECT_STREAM_BEGIN::ID: {
             // Begin a new stream within the object
-            m_isPrimary =
-                isPrimaryDataStream((TAG_OBJECT_STREAM_BEGIN *)(pTag));
-            if (m_isPrimary)
-                ccode = processObjectStreamBegin(&pTagData->streamBegin);
+            m_isPrimary = isPrimaryDataStream((TAG_OBJECT_STREAM_BEGIN *)(pTag));
+            if (m_isPrimary) ccode = processObjectStreamBegin(&pTagData->streamBegin);
             break;
         }
 
         case TAG_OBJECT_STREAM_DATA::ID: {
             // Write stream data
-            if (m_isPrimary)
-                ccode = processObjectStreamData(&pTagData->streamData);
+            if (m_isPrimary) ccode = processObjectStreamData(&pTagData->streamData);
             break;
         }
 

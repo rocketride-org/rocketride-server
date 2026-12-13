@@ -60,8 +60,7 @@ public:
     //-----------------------------------------------------------------
     // Constructor/destructor
     //-----------------------------------------------------------------
-    explicit IFilterEndpoint(const FactoryArgs &args) noexcept
-        : Parent(args) {};
+    explicit IFilterEndpoint(const FactoryArgs &args) noexcept : Parent(args) {};
     virtual ~IFilterEndpoint() {};
 
     //-----------------------------------------------------------------

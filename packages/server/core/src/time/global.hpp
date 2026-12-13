@@ -37,14 +37,12 @@ inline bool operator<(const TmInfo &lhs, const TmInfo &rhs) noexcept {
 }
 
 // Subtract a duration to a system stamp
-inline SystemStamp operator-(const SystemStamp &stamp,
-                             const Duration &duration) noexcept {
+inline SystemStamp operator-(const SystemStamp &stamp, const Duration &duration) noexcept {
     return stamp - duration.asMicroseconds();
 }
 
 // Add a duration to a system stamp
-inline SystemStamp operator+(const SystemStamp &stamp,
-                             const Duration &duration) noexcept {
+inline SystemStamp operator+(const SystemStamp &stamp, const Duration &duration) noexcept {
     return stamp + duration.asMicroseconds();
 }
 

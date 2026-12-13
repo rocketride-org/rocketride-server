@@ -60,8 +60,7 @@ TEST_CASE("store::Services") {
         REQUIRE_FALSE(IServices::getServiceDefinition("custom_a"));
 
         {
-            auto scope = IServices::withCustomServices(
-                customList({customNode("custom_a")}));
+            auto scope = IServices::withCustomServices(customList({customNode("custom_a")}));
             REQUIRE_NO_ERROR(scope);
 
             auto def = IServices::getServiceDefinition("custom_a");
@@ -72,8 +71,7 @@ TEST_CASE("store::Services") {
             auto schemas = IServices::getServiceSchemas();
             REQUIRE_NO_ERROR(schemas);
             CHECK((*schemas)["services"].isMember("custom_a"));
-            CHECK((*schemas)["services"]["custom_a"]["icon"].asString() ==
-                  "data:image/svg+xml;base64,PHN2Zy8+");
+            CHECK((*schemas)["services"]["custom_a"]["icon"].asString() == "data:image/svg+xml;base64,PHN2Zy8+");
         }
 
         REQUIRE_FALSE(IServices::getServiceDefinition("custom_a"));
@@ -83,18 +81,15 @@ TEST_CASE("store::Services") {
 
         // Nothing is registered for it either
         const auto names = Factory::getFactories("iFilterGlobal");
-        REQUIRE(std::find(names.begin(), names.end(), iTextView{"custom_a"}) ==
-                names.end());
+        REQUIRE(std::find(names.begin(), names.end(), iTextView{"custom_a"}) == names.end());
     }
 
     SECTION("custom services: nest") {
-        auto outer = IServices::withCustomServices(
-            customList({customNode("custom_outer")}));
+        auto outer = IServices::withCustomServices(customList({customNode("custom_outer")}));
         REQUIRE_NO_ERROR(outer);
 
         {
-            auto inner = IServices::withCustomServices(
-                customList({customNode("custom_inner")}));
+            auto inner = IServices::withCustomServices(customList({customNode("custom_inner")}));
             REQUIRE_NO_ERROR(inner);
             CHECK(IServices::getServiceDefinition("custom_inner"));
         }
@@ -149,8 +144,7 @@ TEST_CASE("store::Services") {
         auto badInputLane = customNode("custom_v");
         badInputLane["input"] = customList({R"({"lane": {}})"_json});
         auto badOutput = customNode("custom_w");
-        badOutput["input"] =
-            customList({R"({"lane": "text", "output": "text"})"_json});
+        badOutput["input"] = customList({R"({"lane": "text", "output": "text"})"_json});
         auto badTile = customNode("custom_x");
         badTile["tile"] = customList({R"({})"_json});
 
@@ -176,8 +170,7 @@ TEST_CASE("store::Services") {
                 const auto pick = _ts(name, ".pick");
                 def["fields"][pick] = R"({"title": "Pick"})"_json;
                 if (layer)
-                    def["fields"][pick]["combo"] =
-                        _ts("custom_layer", layer - 1);
+                    def["fields"][pick]["combo"] = _ts("custom_layer", layer - 1);
                 else
                     def["fields"][pick]["type"] = "string";
                 json::Value section = R"({"section": "Pipe"})"_json;
@@ -191,11 +184,9 @@ TEST_CASE("store::Services") {
         auto heavy = customNode("custom_y");
         auto &big = heavy["fields"]["custom_y.big"];
         big["type"] = "string";
-        for (int value = 0; value < 1000; value++)
-            big["enum"].append(_ts("v", value));
+        for (int value = 0; value < 1000; value++) big["enum"].append(_ts("v", value));
         json::Value heavySection = R"({"section": "Pipe"})"_json;
-        for (int copy = 0; copy < 1000; copy++)
-            heavySection["properties"].append("custom_y.big");
+        for (int copy = 0; copy < 1000; copy++) heavySection["properties"].append("custom_y.big");
         heavy["shape"].append(heavySection);
 
         // Sections written inline in a provider: no reference pays for
@@ -211,11 +202,9 @@ TEST_CASE("store::Services") {
         }
         inlineBig["shape"].append(bigSection);
         auto picks = customNode("custom_za");
-        picks["fields"]["custom_za.pick"] =
-            R"({"title": "Pick", "combo": "custom_kind_z"})"_json;
+        picks["fields"]["custom_za.pick"] = R"({"title": "Pick", "combo": "custom_kind_z"})"_json;
         json::Value pickSection = R"({"section": "Pipe"})"_json;
-        for (int copy = 0; copy < 1000; copy++)
-            pickSection["properties"].append("custom_za.pick");
+        for (int copy = 0; copy < 1000; copy++) pickSection["properties"].append("custom_za.pick");
         picks["shape"].append(pickSection);
 
         // Each definition stays under its own budget (about 60 000 JSON
@@ -226,11 +215,9 @@ TEST_CASE("store::Services") {
             auto def = customNode(name.c_str());
             auto &field = def["fields"][_ts(name, ".big")];
             field["type"] = "string";
-            for (int value = 0; value < 1000; value++)
-                field["enum"].append(_ts("v", value));
+            for (int value = 0; value < 1000; value++) field["enum"].append(_ts("v", value));
             json::Value section = R"({"section": "Pipe"})"_json;
-            for (int ref = 0; ref < 60; ref++)
-                section["properties"].append(_ts(name, ".big"));
+            for (int ref = 0; ref < 60; ref++) section["properties"].append(_ts(name, ".big"));
             def["shape"].append(section);
             many.append(def);
         }
@@ -238,70 +225,49 @@ TEST_CASE("store::Services") {
         // Two combos that each wait for the other never resolve
         auto waitsA = customNode("custom_n");
         waitsA["classType"] = customList({"custom_kind_n"});
-        waitsA["fields"]["custom_n.pick"] =
-            R"({"title": "Pick", "combo": "custom_kind_o"})"_json;
+        waitsA["fields"]["custom_n.pick"] = R"({"title": "Pick", "combo": "custom_kind_o"})"_json;
         waitsA["shape"].append(R"({"section": "Pipe", "title": "N",
             "properties": ["custom_n.pick"]})"_json);
         auto waitsB = customNode("custom_o");
         waitsB["classType"] = customList({"custom_kind_o"});
-        waitsB["fields"]["custom_o.pick"] =
-            R"({"title": "Pick", "combo": "custom_kind_n"})"_json;
+        waitsB["fields"]["custom_o.pick"] = R"({"title": "Pick", "combo": "custom_kind_n"})"_json;
         waitsB["shape"].append(R"({"section": "Pipe", "title": "O",
             "properties": ["custom_o.pick"]})"_json);
 
         const json::Value refused[] = {
-            customList({shadow}),
-            customList({customNode("custom_g"), customNode("custom_g")}),
-            customList({iconFile}),
-            customList({noProtocol}),
-            customList({badCap}),
-            customList({cppNoLibrary}),
-            customList({"custom_h"}),
-            customNode("custom_i"),
-            customList({colonOnly}),
-            customList({loop}),
-            customList({pingPong}),
-            customList({badLanes}),
-            customList({badTitle}),
-            customList({badPrefix}),
-            customList({badIcon}),
-            customList({badTarget}),
-            customList({badInput}),
-            customList({badInputLane}),
-            customList({badOutput}),
-            customList({badTile}),
-            customList({fanOut}),
-            layers,
-            customList({heavy}),
-            customList({inlineBig, picks}),
-            customList({waitsA, waitsB}),
-            many,
+            customList({shadow}),         customList({customNode("custom_g"), customNode("custom_g")}),
+            customList({iconFile}),       customList({noProtocol}),
+            customList({badCap}),         customList({cppNoLibrary}),
+            customList({"custom_h"}),     customNode("custom_i"),
+            customList({colonOnly}),      customList({loop}),
+            customList({pingPong}),       customList({badLanes}),
+            customList({badTitle}),       customList({badPrefix}),
+            customList({badIcon}),        customList({badTarget}),
+            customList({badInput}),       customList({badInputLane}),
+            customList({badOutput}),      customList({badTile}),
+            customList({fanOut}),         layers,
+            customList({heavy}),          customList({inlineBig, picks}),
+            customList({waitsA, waitsB}), many,
         };
-        for (const auto &custom : refused)
-            REQUIRE_FALSE(IServices::withCustomServices(custom));
+        for (const auto &custom : refused) REQUIRE_FALSE(IServices::withCustomServices(custom));
 
         // ":" names no logical type: refused before anything reads one
         auto colon = IServices::withCustomServices(customList({colonOnly}));
         REQUIRE_FALSE(colon);
-        CHECK(std::string{colon.ccode().message()}.find("No logical type") !=
-              std::string::npos);
+        CHECK(std::string{colon.ccode().message()}.find("No logical type") != std::string::npos);
 
         // The budget names the definition that went past it
-        for (const auto &custom :
-             {customList({fanOut}), layers, customList({heavy}),
-              customList({inlineBig, picks})}) {
+        for (const auto &custom : {customList({fanOut}), layers, customList({heavy}), customList({inlineBig, picks})}) {
             auto expanded = IServices::withCustomServices(custom);
             REQUIRE_FALSE(expanded);
-            CHECK(std::string{expanded.ccode().message()}.find(
-                      "expand to more than") != std::string::npos);
+            CHECK(std::string{expanded.ccode().message()}.find("expand to more than") != std::string::npos);
         }
 
         // One of them alone is accepted; the call's budget names the list
         REQUIRE(IServices::withCustomServices(customList({many[0]})));
         auto together = IServices::withCustomServices(many);
         REQUIRE_FALSE(together);
-        CHECK(std::string{together.ccode().message()}.find(
-                  "expand to more than 1000000 JSON values together") !=
+        CHECK(std::string{together.ccode().message()}.find("expand to more than 1000000 JSON values together") !=
               std::string::npos);
 
         // A registered type keeps its own definition
@@ -312,22 +278,19 @@ TEST_CASE("store::Services") {
     // node and in a registered one alike
     SECTION("custom services: combos") {
         auto chooser = customNode("custom_chooser");
-        chooser["fields"]["custom_chooser.pick"] =
-            R"({"title": "Pick", "combo": "custom_kind"})"_json;
+        chooser["fields"]["custom_chooser.pick"] = R"({"title": "Pick", "combo": "custom_kind"})"_json;
         chooser["shape"].append(R"({"section": "Pipe", "title": "Chooser",
             "properties": ["custom_chooser.pick"]})"_json);
 
         auto picked = customNode("custom_picked");
         picked["classType"] = customList({"custom_kind"});
-        picked["fields"]["custom_picked.key"] =
-            R"({"type": "string", "title": "Key"})"_json;
+        picked["fields"]["custom_picked.key"] = R"({"type": "string", "title": "Key"})"_json;
         picked["shape"].append(R"({"section": "Pipe", "title": "Picked",
             "properties": ["custom_picked.key"]})"_json);
 
         auto embedding = customNode("custom_embedding");
         embedding["classType"] = customList({"embedding"});
-        embedding["fields"]["custom_embedding.key"] =
-            R"({"type": "string", "title": "Key"})"_json;
+        embedding["fields"]["custom_embedding.key"] = R"({"type": "string", "title": "Key"})"_json;
         embedding["shape"].append(R"({"section": "Pipe", "title": "Embedding",
             "properties": ["custom_embedding.key"]})"_json);
 
@@ -338,19 +301,16 @@ TEST_CASE("store::Services") {
             REQUIRE_NO_ERROR(schemas);
             auto services = (*schemas)["services"];
             services.removeMember("custom_embedding");
-            return services.toStyledString().find("custom_embedding") !=
-                   std::string::npos;
+            return services.toStyledString().find("custom_embedding") != std::string::npos;
         };
         REQUIRE_FALSE(registeredOffer());
         {
-            auto scope = IServices::withCustomServices(
-                customList({chooser, picked, embedding}));
+            auto scope = IServices::withCustomServices(customList({chooser, picked, embedding}));
             REQUIRE_NO_ERROR(scope);
 
             auto def = IServices::getServiceDefinition("custom_chooser");
             REQUIRE(def);
-            CHECK((*def)->serviceSchema.toStyledString().find(
-                      "custom_picked") != std::string::npos);
+            CHECK((*def)->serviceSchema.toStyledString().find("custom_picked") != std::string::npos);
             CHECK(registeredOffer());
         }
         CHECK_FALSE(registeredOffer());
@@ -402,8 +362,7 @@ TEST_CASE("store::Services") {
     // The Python surface: the catalogue and validation take the same list
     SECTION("custom services: rocketlib") {
         const auto python = localfcn()->Error {
-            py::module_::import("__main__").attr("custom") =
-                python::pyjson::jsonToDict(customNode("custom_py"));
+            py::module_::import("__main__").attr("custom") = python::pyjson::jsonToDict(customNode("custom_py"));
             py::exec(R"(
 import engLib, rocketlib, json
 assert 'custom_py' in rocketlib.getServiceDefinitions(custom=[custom])['services']

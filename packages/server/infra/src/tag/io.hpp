@@ -29,8 +29,7 @@ namespace rocketride::tag {
 // The data args will be converted to data and their size will be set in the
 // header
 template <typename HdrT, typename OutT, typename... Args>
-inline void write(memory::adapter::Output<OutT> &out,
-                  const Args &...args) noexcept(false) {
+inline void write(memory::adapter::Output<OutT> &out, const Args &...args) noexcept(false) {
     // Write the header out first
     out.write(HdrT{});
 
@@ -41,12 +40,10 @@ inline void write(memory::adapter::Output<OutT> &out,
 // Validates the args against a data definition header, then writes the header
 // and the args to an output
 template <typename HdrDataT, typename OutT, typename... Args>
-inline void writeData(memory::adapter::Output<OutT> &out,
-                      const Args &...args) noexcept(false) {
+inline void writeData(memory::adapter::Output<OutT> &out, const Args &...args) noexcept(false) {
     // Validate the args
     static_assert(IsHdrDataV<HdrDataT>);
-    static_assert(
-        std::is_constructible_v<typename HdrDataT::ArgsType, Args...>);
+    static_assert(std::is_constructible_v<typename HdrDataT::ArgsType, Args...>);
 
     // Write the tag and the args to the output
     return write<typename HdrDataT::HdrType>(out, args...);
@@ -55,12 +52,10 @@ inline void writeData(memory::adapter::Output<OutT> &out,
 // Validates the args against a data definition header, then writes the args to
 // an output
 template <typename HdrDataT, typename OutT, typename... Args>
-inline auto writeDataArgs(memory::adapter::Output<OutT> &out,
-                          const Args &...args) noexcept(false) {
+inline auto writeDataArgs(memory::adapter::Output<OutT> &out, const Args &...args) noexcept(false) {
     // Validate the args
     static_assert(IsHdrDataV<HdrDataT>);
-    static_assert(
-        std::is_constructible_v<typename HdrDataT::ArgsType, Args...>);
+    static_assert(std::is_constructible_v<typename HdrDataT::ArgsType, Args...>);
 
     // Write the args
     *_tdb(out, args...);
@@ -79,8 +74,7 @@ inline HdrT skip(const memory::adapter::Input<InT> &in) noexcept(false) {
 // Read two headers, skips Hdr1 (expects it to have no data), then reads Hdr2
 // if either of these headers aren't found it will throw an error
 template <typename SkipHdrT, typename ReadHdrT, typename InT>
-inline std::pair<SkipHdrT, ReadHdrT> skipRead(
-    const memory::adapter::Input<InT> &in) noexcept(false) {
+inline std::pair<SkipHdrT, ReadHdrT> skipRead(const memory::adapter::Input<InT> &in) noexcept(false) {
     auto skipHdr = *_fd<SkipHdrT>(in);
     return {skipHdr, *_fd<ReadHdrT>(in)};
 }
@@ -103,15 +97,13 @@ inline auto cast(const GenericHdr &hdr) noexcept {
 
 template <typename ToT, typename FromT>
 inline auto expect(const FromT &hdr) noexcept(false) {
-    if (!cast<ToT>(hdr))
-        APERR_THROW(Ec::TagInvalidHdr, "Expected header", nameOf<ToT>());
+    if (!cast<ToT>(hdr)) APERR_THROW(Ec::TagInvalidHdr, "Expected header", nameOf<ToT>());
     LOG(Tag, "Skip", nameOf<ToT>());
 }
 
 // Parse the tag arguments from an already read header
 template <typename HdrDataT, typename InT>
-inline auto readDataArgs(const memory::adapter::Input<InT> &in) noexcept(
-    false) {
+inline auto readDataArgs(const memory::adapter::Input<InT> &in) noexcept(false) {
     static_assert(IsHdrDataV<HdrDataT>);
 
     // Setup the argument types from the data definition
@@ -123,10 +115,8 @@ inline auto readDataArgs(const memory::adapter::Input<InT> &in) noexcept(
 }
 
 // Read one block of data
-template <typename HdrDataT, typename InT,
-          typename AllocatorT = std::allocator<uint8_t>>
-inline auto readData(const memory::adapter::Input<InT> &in,
-                     const AllocatorT &alloc = {}) noexcept(false) {
+template <typename HdrDataT, typename InT, typename AllocatorT = std::allocator<uint8_t>>
+inline auto readData(const memory::adapter::Input<InT> &in, const AllocatorT &alloc = {}) noexcept(false) {
     // If its a data header, it contains the type info we need as a tuple
     // otherwise we will assume a raw Data<uint8_t> for the associated data
     if constexpr (IsHdrDataV<HdrDataT>) {
@@ -143,8 +133,7 @@ inline auto readData(const memory::adapter::Input<InT> &in,
         }
 
         // Unexpected header, error
-        APERR_THROW(Ec::TagInvalidHdr, "Failed to read valid data header",
-                    Hdr::name());
+        APERR_THROW(Ec::TagInvalidHdr, "Failed to read valid data header", Hdr::name());
     } else {
         // Construct the data header, it has slots for the result ready to go
         using Hdr = HdrDataT;
@@ -163,8 +152,7 @@ inline auto readData(const memory::adapter::Input<InT> &in,
         }
 
         // Unexpected header, error
-        APERR_THROW(Ec::TagInvalidHdr, "Failed to read valid data header",
-                    Hdr::name());
+        APERR_THROW(Ec::TagInvalidHdr, "Failed to read valid data header", Hdr::name());
     }
 }
 

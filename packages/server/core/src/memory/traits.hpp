@@ -30,23 +30,19 @@ using namespace ::rocketride::traits;
 
 // __toData user api hooks
 template <typename ArgType, typename BufferType>
-using DetectDataPackMethod =
-    decltype(std::declval<ArgType &>().__toData(std::declval<BufferType &>()));
+using DetectDataPackMethod = decltype(std::declval<ArgType &>().__toData(std::declval<BufferType &>()));
 
 template <typename ArgType, typename BufferType>
-using DetectDataPackFunction = decltype(__toData(
-    std::declval<const ArgType &>(), std::declval<BufferType &>()));
+using DetectDataPackFunction = decltype(__toData(std::declval<const ArgType &>(), std::declval<BufferType &>()));
 
 // __fromData user api hooks
 template <typename ArgType, typename BufferType, typename... Args>
 using DetectDataUnpackMethod = decltype(std::declval<ArgType &>().__fromData(
-    std::declval<ArgType &>(), std::declval<const BufferType &>(),
-    std::declval<Args>()...));
+    std::declval<ArgType &>(), std::declval<const BufferType &>(), std::declval<Args>()...));
 
 template <typename ArgType, typename BufferType, typename... Args>
-using DetectDataUnpackFunction = decltype(__fromData(
-    std::declval<ArgType &>(), std::declval<const BufferType &>(),
-    std::declval<Args>()...));
+using DetectDataUnpackFunction =
+    decltype(__fromData(std::declval<ArgType &>(), std::declval<const BufferType &>(), std::declval<Args>()...));
 
 // Detects a magic method __validate, this is called after a read is
 // performed on a type, this gives the type a way to self validate
@@ -56,8 +52,7 @@ using DetectValidateMethod = decltype(std::declval<ArgType &>().__validate());
 
 // Self validating method for post fromData hook
 template <typename T>
-inline constexpr auto HasValidateV =
-    traits::IsDetectedExact<Error, traits::DetectValidateMethod, T>{} ||
-    traits::IsDetectedExact<void, traits::DetectValidateMethod, T>{};
+inline constexpr auto HasValidateV = traits::IsDetectedExact<Error, traits::DetectValidateMethod, T>{} ||
+                                     traits::IsDetectedExact<void, traits::DetectValidateMethod, T>{};
 
 }  // namespace rocketride::memory::traits

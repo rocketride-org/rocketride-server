@@ -29,8 +29,7 @@ namespace rocketride::json {
 template <typename TraitsT>
 inline Value::Value(string::StrView<char, TraitsT> value) noexcept {
     initBasic(stringValue, true);
-    value_.string_ = duplicateAndPrefixStringValue(value.data(),
-                                                   _nc<unsigned>(value.size()));
+    value_.string_ = duplicateAndPrefixStringValue(value.data(), _nc<unsigned>(value.size()));
 }
 
 // Lookup a value by its path, and convert it to the requested
@@ -39,13 +38,10 @@ inline Value::Value(string::StrView<char, TraitsT> value) noexcept {
 // to be marshalled into and from json. Checked version
 // returns an ErrorOr if the conversion failed.
 template <typename T, typename... Args>
-inline ErrorOr<T> Value::lookupInternal(TextView path,
-                                        Args &&...args) const noexcept {
+inline ErrorOr<T> Value::lookupInternal(TextView path, Args &&...args) const noexcept {
     // Can't return TextViews (yet)
-    static_assert(!traits::IsSameTypeV<TextView, T>,
-                  "Illegal type request of TextView for lookup");
-    static_assert(!traits::IsSameTypeV<T, Value *>,
-                  "Cannot lookup Value * with lookup, use getKey");
+    static_assert(!traits::IsSameTypeV<TextView, T>, "Illegal type request of TextView for lookup");
+    static_assert(!traits::IsSameTypeV<T, Value *>, "Cannot lookup Value * with lookup, use getKey");
 
     if constexpr (traits::IsSameTypeV<ValueType, T>) {
         auto val = getKey(path);

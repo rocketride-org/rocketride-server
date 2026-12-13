@@ -33,8 +33,7 @@ namespace rocketride::string {
 // to and from TextView, auto encoding conversions using thread local data
 // and automatic construction from different encoding types including
 // type generic size detection to allow for disparate integral types
-template <typename Character, typename Traits = Case<Character>,
-          typename Allocator = std::allocator<Character>>
+template <typename Character, typename Traits = Case<Character>, typename Allocator = std::allocator<Character>>
 class Str : public std::basic_string<Character, Traits, Allocator> {
 public:
     using Chr = Character;
@@ -49,11 +48,8 @@ public:
 
     // Api implementation aliases
     using Api = string::StrApi<CharacterType, TraitsType, AllocatorType>;
-    using NoCaseApi =
-        string::StrApi<CharacterType, TraitsType, AllocatorType,
-                             NoCase<CharacterType>>;
-    using CaseApi = string::StrApi<CharacterType, TraitsType,
-                                         AllocatorType, Case<CharacterType>>;
+    using NoCaseApi = string::StrApi<CharacterType, TraitsType, AllocatorType, NoCase<CharacterType>>;
+    using CaseApi = string::StrApi<CharacterType, TraitsType, AllocatorType, Case<CharacterType>>;
 
     // Expected STL types
     using Parent::npos;
@@ -87,15 +83,12 @@ public:
     using Parent::size;
 
     // Constructors
-    Str(ViewType view, const AllocatorType &alloc = AllocatorType()) noexcept
-        : Parent(alloc) {
+    Str(ViewType view, const AllocatorType &alloc = AllocatorType()) noexcept : Parent(alloc) {
         if (!view.empty()) assign(view);
     }
 
     template <typename TraitsT>
-    Str(StrView<CharacterType, TraitsT> view,
-        const AllocatorType &alloc = AllocatorType()) noexcept
-        : Parent(alloc) {
+    Str(StrView<CharacterType, TraitsT> view, const AllocatorType &alloc = AllocatorType()) noexcept : Parent(alloc) {
         if (!view.empty()) assign(ViewType{view.data(), view.size()});
     }
 
@@ -139,8 +132,7 @@ public:
 #endif
 
     template <typename ChrT, typename TraitT, typename AllocT>
-    Str(const std::basic_string<ChrT, TraitT, AllocT> &other,
-        const AllocatorType &alloc = AllocatorType()) noexcept
+    Str(const std::basic_string<ChrT, TraitT, AllocT> &other, const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(alloc) {
         if constexpr (sizeof(ChrT) == sizeof(CharacterType))
             assign(reinterpret_cast<const CharacterType *>(other.c_str()), other.size());
@@ -149,8 +141,7 @@ public:
     }
 
     template <typename ChrT, typename TraitT, typename AllocT>
-    decltype(auto) operator=(
-        const std::basic_string<ChrT, TraitT, AllocT> &other) noexcept {
+    decltype(auto) operator=(const std::basic_string<ChrT, TraitT, AllocT> &other) noexcept {
         if constexpr (sizeof(ChrT) == sizeof(CharacterType))
             assign(reinterpret_cast<const CharacterType *>(other.c_str()), other.size());
         else
@@ -158,36 +149,28 @@ public:
         return *this;
     }
 
-    template <typename ChrT,
-              typename = std::enable_if_t<std::is_integral_v<ChrT>>>
-    Str(const ChrT *str, size_t len,
-        const AllocatorType &alloc = AllocatorType()) noexcept
-        : Parent(alloc) {
+    template <typename ChrT, typename = std::enable_if_t<std::is_integral_v<ChrT>>>
+    Str(const ChrT *str, size_t len, const AllocatorType &alloc = AllocatorType()) noexcept : Parent(alloc) {
         if constexpr (sizeof(CharacterType) == sizeof(ChrT))
             assign(reinterpret_cast<const CharacterType *>(str), len);
         else
             __transform(StrView<ChrT>{str, len}, *this);
     }
 
-    template <typename ChrT,
-              typename = std::enable_if_t<std::is_integral_v<ChrT>>>
-    Str(const ChrT *str, const AllocatorType &alloc = AllocatorType()) noexcept
-        : Parent(alloc) {
+    template <typename ChrT, typename = std::enable_if_t<std::is_integral_v<ChrT>>>
+    Str(const ChrT *str, const AllocatorType &alloc = AllocatorType()) noexcept : Parent(alloc) {
         if constexpr (sizeof(CharacterType) == sizeof(ChrT))
             assign(reinterpret_cast<const CharacterType *>(str));
         else
             __transform(StrView<ChrT>{str}, *this);
     }
 
-    Str(std::initializer_list<CharacterType> list,
-        const AllocatorType &alloc = AllocatorType()) noexcept
+    Str(std::initializer_list<CharacterType> list, const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(std::move(list), alloc) {}
 
     // Allow construction from a string with a different trait
     template <typename ChrT, typename CharTraits, typename Alloc>
-    Str(const Str<ChrT, CharTraits, Alloc> &str,
-        const AllocatorType &alloc = {}) noexcept
-        : Parent(alloc) {
+    Str(const Str<ChrT, CharTraits, Alloc> &str, const AllocatorType &alloc = {}) noexcept : Parent(alloc) {
         if constexpr (sizeof(ChrT) == sizeof(CharacterType))
             assign(reinterpret_cast<const CharacterType *>(str.c_str()), str.size());
         else
@@ -196,61 +179,47 @@ public:
 
     Str(const Str &str) noexcept : Parent(str) {}
 
-    Str(const Str &str, const AllocatorType &alloc) noexcept
-        : Parent(str, alloc) {}
+    Str(const Str &str, const AllocatorType &alloc) noexcept : Parent(str, alloc) {}
 
     Str() noexcept : Parent() {}
 
     explicit Str(const AllocatorType &alloc) noexcept : Parent(alloc) {}
 
-    Str(const Str &str, const std::size_t offset,
-        const AllocatorType &alloc = AllocatorType()) noexcept
+    Str(const Str &str, const std::size_t offset, const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(str, offset, alloc) {}
 
     Str(const Str &str, const std::size_t offset, const SizeType count,
         const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(str, offset, count, alloc) {}
 
-    Str(const CharacterType *const str, const SizeType count) noexcept
-        : Parent(str, count) {}
+    Str(const CharacterType *const str, const SizeType count) noexcept : Parent(str, count) {}
 
-    Str(const CharacterType *const str, const SizeType count,
-        const AllocatorType &alloc) noexcept
+    Str(const CharacterType *const str, const SizeType count, const AllocatorType &alloc) noexcept
         : Parent(str, count, alloc) {}
 
     Str(const CharacterType *const str) noexcept : Parent(str) {}
 
-    template <typename Alloc = AllocatorType,
-              std::enable_if_t<traits::IsAllocator<Alloc>::value, int> = 0>
-    Str(const CharacterType *const str, const Alloc &alloc) noexcept
-        : Parent(str, alloc) {}
+    template <typename Alloc = AllocatorType, std::enable_if_t<traits::IsAllocator<Alloc>::value, int> = 0>
+    Str(const CharacterType *const str, const Alloc &alloc) noexcept : Parent(str, alloc) {}
 
-    Str(const SizeType count, const CharacterType chr,
-        const AllocatorType &alloc = AllocatorType()) noexcept
+    Str(const SizeType count, const CharacterType chr, const AllocatorType &alloc = AllocatorType()) noexcept
         : Parent(count, chr, alloc) {}
 
-    template <typename Alloc = AllocatorType,
-              std::enable_if_t<traits::IsAllocator<Alloc>::value, int> = 0>
-    Str(const SizeType count, const CharacterType chr,
-        const Alloc &alloc) noexcept
-        : Parent(count, chr, alloc) {}
+    template <typename Alloc = AllocatorType, std::enable_if_t<traits::IsAllocator<Alloc>::value, int> = 0>
+    Str(const SizeType count, const CharacterType chr, const Alloc &alloc) noexcept : Parent(count, chr, alloc) {}
 
-    template <typename Iter,
-              typename = std::enable_if_t<traits::IsIteratorV<Iter>>>
+    template <typename Iter, typename = std::enable_if_t<traits::IsIteratorV<Iter>>>
     Str(Iter first, Iter last) noexcept : Parent(first, last) {}
 
-    template <typename Iter,
-              typename = std::enable_if_t<traits::IsIteratorV<Iter>>>
-    Str(Iter first, Iter last, const AllocatorType &alloc) noexcept
-        : Parent(first, last, alloc) {}
+    template <typename Iter, typename = std::enable_if_t<traits::IsIteratorV<Iter>>>
+    Str(Iter first, Iter last, const AllocatorType &alloc) noexcept : Parent(first, last, alloc) {}
 
     Str(Str &&str) noexcept
         :  // On Linux, the Clang string implementation isn't forwarding the
            // moved string's allocator; do so explicitly
           Parent(std::move(str), str.get_allocator()) {}
 
-    Str(Str &&str, const AllocatorType &alloc) noexcept
-        : Parent(std::move(str), alloc) {}
+    Str(Str &&str, const AllocatorType &alloc) noexcept : Parent(std::move(str), alloc) {}
 
 #if 0
 	template<typename Iter, typename Alloc = std::allocator<traits::IterValueT<Iter>>,
@@ -293,9 +262,7 @@ public:
         return *this;
     }
 
-    auto &operator=(std::initializer_list<CharacterType> list) noexcept {
-        return assign(list);
-    }
+    auto &operator=(std::initializer_list<CharacterType> list) noexcept { return assign(list); }
 
     // Move operator
     auto &operator=(Str &&str) noexcept {
@@ -316,12 +283,10 @@ public:
         return ThisType(std::move(result));
     }
 
-    [[nodiscard]] ViewType substrView(size_t pos,
-                                      size_t count = npos) const noexcept {
+    [[nodiscard]] ViewType substrView(size_t pos, size_t count = npos) const noexcept {
         if (pos >= size()) return {};
 
-        if (count != npos)
-            return ViewType(&at(pos), std::min(size() - pos, count));
+        if (count != npos) return ViewType(&at(pos), std::min(size() - pos, count));
 
         return ViewType(&at(pos), size() - pos);
     }
@@ -330,55 +295,45 @@ public:
     auto &operator+=(const CharacterType *str) noexcept { return append(str); }
 
     template <typename ChrT,
-              typename = std::enable_if<std::is_integral_v<ChrT> &&
-                                        sizeof(ChrT) == sizeof(CharacterType)>>
+              typename = std::enable_if<std::is_integral_v<ChrT> && sizeof(ChrT) == sizeof(CharacterType)>>
     auto &operator+=(std::initializer_list<ChrT> chrs) noexcept {
         for (auto &chr : chrs) Parent::append((CharacterType)chr, 1);
         return *this;
     }
 
     template <typename TraitsType, typename AllocatorType>
-    auto &operator+=(
-        const Str<CharacterType, TraitsType, AllocatorType> &str) noexcept {
+    auto &operator+=(const Str<CharacterType, TraitsType, AllocatorType> &str) noexcept {
         return append(str);
     }
 
     template <typename TraitsType, typename AllocatorType>
-    auto &operator+=(
-        Str<CharacterType, TraitsType, AllocatorType> &&str) noexcept {
+    auto &operator+=(Str<CharacterType, TraitsType, AllocatorType> &&str) noexcept {
         return append(std::move(str));
     }
 
-    auto &operator+=(StrView<CharacterType, TraitsType> str) noexcept {
-        return append(str);
-    }
+    auto &operator+=(StrView<CharacterType, TraitsType> str) noexcept { return append(str); }
 
-    template <typename ChrT, typename = std::enable_if_t<
-                                 std::is_integral_v<ChrT> &&
-                                 sizeof(ChrT) == sizeof(CharacterType)>>
+    template <typename ChrT,
+              typename = std::enable_if_t<std::is_integral_v<ChrT> && sizeof(ChrT) == sizeof(CharacterType)>>
     auto &operator+=(ChrT chr) noexcept {
         return append(chr);
     }
 
-    template <
-        typename ChrT, typename TraitsT,
-        typename = std::enable_if_t<std::is_integral_v<ChrT> &&
-                                    sizeof(ChrT) == sizeof(CharacterType)>>
+    template <typename ChrT, typename TraitsT,
+              typename = std::enable_if_t<std::is_integral_v<ChrT> && sizeof(ChrT) == sizeof(CharacterType)>>
     auto &operator+=(StrView<ChrT, TraitsT> str) noexcept {
         return append(str);
     }
 
     // Append methods
-    template <typename ChrT, typename = std::enable_if_t<sizeof(ChrT) ==
-                                                         sizeof(CharacterType)>>
+    template <typename ChrT, typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
     auto &append(const ChrT *str) noexcept {
         if (str) Parent::append((const CharacterType *)str);
         return *this;
     }
 
     template <typename TraitsType, typename AllocatorType>
-    auto &append(
-        const Str<CharacterType, TraitsType, AllocatorType> &str) noexcept {
+    auto &append(const Str<CharacterType, TraitsType, AllocatorType> &str) noexcept {
         if (!str.empty()) Parent::append(str.data(), str.size());
         return *this;
     }
@@ -402,51 +357,39 @@ public:
         return *this;
     }
 
-    template <typename ChrT, typename = std::enable_if_t<sizeof(ChrT) ==
-                                                         sizeof(CharacterType)>>
+    template <typename ChrT, typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
     Str &append(ChrT chr) noexcept {
         Parent::append(1, (CharacterType)chr);
         return *this;
     }
 
-    template <
-        typename ChrT, typename TraitsT,
-        typename = std::enable_if_t<std::is_integral_v<ChrT> &&
-                                    sizeof(ChrT) == sizeof(CharacterType)>>
+    template <typename ChrT, typename TraitsT,
+              typename = std::enable_if_t<std::is_integral_v<ChrT> && sizeof(ChrT) == sizeof(CharacterType)>>
     auto &append(StrView<ChrT, TraitsT> str) noexcept {
         Parent::append(str.data(), str.size());
         return *this;
     }
 
-    template <
-        typename ChrT, typename TraitsT,
-        typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
+    template <typename ChrT, typename TraitsT, typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
     auto &append(std::basic_string_view<ChrT, TraitsT> str) noexcept {
-        if (!str.empty())
-            Parent::append((const CharacterType *)str.data(), str.size());
+        if (!str.empty()) Parent::append((const CharacterType *)str.data(), str.size());
         return *this;
     }
 
-    template <
-        typename ChrT, typename TraitsT,
-        typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
+    template <typename ChrT, typename TraitsT, typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
     auto &append(std::basic_string<ChrT, TraitsT> str) noexcept {
         Parent::append(reinterpret_cast<const CharacterType *>(str.c_str()), str.size());
         return *this;
     }
 
-    template <typename InputIterator,
-              typename = std::enable_if_t<traits::IsIteratorV<InputIterator>>>
+    template <typename InputIterator, typename = std::enable_if_t<traits::IsIteratorV<InputIterator>>>
     auto &append(InputIterator first, InputIterator second) noexcept {
         Parent::append(first, second);
         return *this;
     }
 
-    template <
-        typename ChrT, typename TraitsT,
-        typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
-    auto &append(std::basic_string<CharacterType, TraitsType> str,
-                 size_t subpos, size_t sublen) noexcept {
+    template <typename ChrT, typename TraitsT, typename = std::enable_if_t<sizeof(ChrT) == sizeof(CharacterType)>>
+    auto &append(std::basic_string<CharacterType, TraitsType> str, size_t subpos, size_t sublen) noexcept {
         auto _str = str.substr(subpos, sublen);
         Parent::append((const CharacterType *)_str.c_str(), _str.size());
         return *this;
@@ -468,9 +411,8 @@ public:
     }
 
     // Insertion methods
-    template <typename ChrT, typename = std::enable_if_t<
-                                 std::is_integral_v<ChrT> &&
-                                 sizeof(ChrT) == sizeof(CharacterType)>>
+    template <typename ChrT,
+              typename = std::enable_if_t<std::is_integral_v<ChrT> && sizeof(ChrT) == sizeof(CharacterType)>>
     auto &insert(size_t pos, const ChrT *str) noexcept {
         Parent::insert(pos, static_cast<CharacterType *>(str));
         return *this;
@@ -517,19 +459,15 @@ public:
         return *this;
     }
 
-    auto &replace(ViewType token, ViewType replacement,
-                  std::optional<bool> caseAware = {}) noexcept {
+    auto &replace(ViewType token, ViewType replacement, std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return *this = CaseApi::replace(*this, token, replacement,
-                                                Parent::get_allocator());
+                return *this = CaseApi::replace(*this, token, replacement, Parent::get_allocator());
             else
-                return *this = NoCaseApi::replace(*this, token, replacement,
-                                                  Parent::get_allocator());
+                return *this = NoCaseApi::replace(*this, token, replacement, Parent::get_allocator());
         }
 
-        return *this = Api::replace(*this, token, replacement,
-                                    Parent::get_allocator());
+        return *this = Api::replace(*this, token, replacement, Parent::get_allocator());
     }
 
     auto &replaceAnyOf(ViewType chars, CharacterType replacement) noexcept {
@@ -577,16 +515,14 @@ public:
     // compatibility between our various char_traits
     template <typename CharTrait, typename Alloc>
     auto operator=(Str<Character, CharTrait, Alloc> &str) noexcept
-        -> std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>,
-                            ThisType &> {
+        -> std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>, ThisType &> {
         assign(str.c_str());
         return *this;
     }
 
     template <typename CharTrait, typename>
     auto operator=(std::basic_string_view<Character, CharTrait> str) noexcept
-        -> std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>,
-                            ThisType &> {
+        -> std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>, ThisType &> {
         if (str.empty())
             clear();
         else
@@ -596,8 +532,7 @@ public:
 
     template <typename CharTrait, typename>
     auto operator=(StrView<Character, CharTrait> str) noexcept
-        -> std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>,
-                            ThisType &> {
+        -> std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>, ThisType &> {
         if (str.empty())
             clear();
         else
@@ -606,35 +541,26 @@ public:
     }
 
     // Equality with strings with differing traits
-    template <
-        typename CharTrait, typename Alloc,
-        typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
-    constexpr bool operator==(
-        const Str<Character, CharTrait, Alloc> &str) const noexcept {
+    template <typename CharTrait, typename Alloc, typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
+    constexpr bool operator==(const Str<Character, CharTrait, Alloc> &str) const noexcept {
         if (size() != str.size()) return false;
 
         // If the right-hand string is case-insensitive, use its traits
         if constexpr (traits::IsSameTypeV<CharTrait, NoCase<Character>>)
-            return string::NoCase<Character>::compare(c_str(), str.c_str(),
-                                                      size()) == 0;
+            return string::NoCase<Character>::compare(c_str(), str.c_str(), size()) == 0;
         else
             return TraitsType::compare(c_str(), str.c_str(), size()) == 0;
     }
 
     // Inequality with strings with differing traits
-    template <
-        typename CharTrait, typename Alloc,
-        typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
-    constexpr bool operator!=(
-        const Str<Character, CharTrait, Alloc> &str) const noexcept {
+    template <typename CharTrait, typename Alloc, typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
+    constexpr bool operator!=(const Str<Character, CharTrait, Alloc> &str) const noexcept {
         return !(operator==(str));
     }
 
     // Equality with STL string views with differing traits
-    template <typename CharTrait, typename = std::enable_if_t<
-                                      !std::is_same_v<CharTrait, TraitsType>>>
-    constexpr bool operator==(
-        std::basic_string_view<Character, CharTrait> str) const noexcept {
+    template <typename CharTrait, typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
+    constexpr bool operator==(std::basic_string_view<Character, CharTrait> str) const noexcept {
         if (size() != str.size()) return false;
 
         // Use our traits as the authoritative comparator in this case
@@ -642,33 +568,26 @@ public:
     }
 
     // Inequality with STL string views with differing traits
-    template <typename CharTrait, typename = std::enable_if_t<
-                                      !std::is_same_v<CharTrait, TraitsType>>>
-    constexpr bool operator!=(
-        std::basic_string_view<Character, CharTrait> str) const noexcept {
+    template <typename CharTrait, typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
+    constexpr bool operator!=(std::basic_string_view<Character, CharTrait> str) const noexcept {
         return !(operator==(str));
     }
 
     // Equality with string view with differing traits
-    template <typename CharTrait, typename = std::enable_if_t<
-                                      !std::is_same_v<CharTrait, TraitsType>>>
-    constexpr bool operator==(
-        StrView<Character, CharTrait> str) const noexcept {
+    template <typename CharTrait, typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
+    constexpr bool operator==(StrView<Character, CharTrait> str) const noexcept {
         if (size() != str.size()) return false;
 
         // If the right-hand string view is case-insensitive, use its traits
         if constexpr (traits::IsSameTypeV<CharTrait, NoCase<Character>>)
-            return string::NoCase<Character>::compare(c_str(), str.data(),
-                                                      size()) == 0;
+            return string::NoCase<Character>::compare(c_str(), str.data(), size()) == 0;
         else
             return TraitsType::compare(c_str(), str.data(), size()) == 0;
     }
 
     // Equality with string view with differing traits
-    template <typename CharTrait, typename = std::enable_if_t<
-                                      !std::is_same_v<CharTrait, TraitsType>>>
-    constexpr bool operator!=(
-        StrView<Character, CharTrait> str) const noexcept {
+    template <typename CharTrait, typename = std::enable_if_t<!std::is_same_v<CharTrait, TraitsType>>>
+    constexpr bool operator!=(StrView<Character, CharTrait> str) const noexcept {
         return !(operator==(str));
     }
 
@@ -687,26 +606,14 @@ public:
 
 #if ROCKETRIDE_PLAT_WIN
     operator const char *() const noexcept { return threadLocalCast<char>(); }
-    operator const wchar_t *() const noexcept {
-        return threadLocalCast<wchar_t>();
-    }
-    explicit operator const char16_t *() const noexcept {
-        return threadLocalCast<char16_t>();
-    }
-    explicit operator const char32_t *() const noexcept {
-        return threadLocalCast<char32_t>();
-    }
+    operator const wchar_t *() const noexcept { return threadLocalCast<wchar_t>(); }
+    explicit operator const char16_t *() const noexcept { return threadLocalCast<char16_t>(); }
+    explicit operator const char32_t *() const noexcept { return threadLocalCast<char32_t>(); }
 #else
     operator const char *() const noexcept { return threadLocalCast<char>(); }
-    explicit operator const wchar_t *() const noexcept {
-        return threadLocalCast<wchar_t>();
-    }
-    explicit operator const char16_t *() const noexcept {
-        return threadLocalCast<char16_t>();
-    }
-    explicit operator const char32_t *() const noexcept {
-        return threadLocalCast<char32_t>();
-    }
+    explicit operator const wchar_t *() const noexcept { return threadLocalCast<wchar_t>(); }
+    explicit operator const char16_t *() const noexcept { return threadLocalCast<char16_t>(); }
+    explicit operator const char32_t *() const noexcept { return threadLocalCast<char32_t>(); }
 #endif
 
     operator std::wstring() const noexcept {
@@ -716,12 +623,9 @@ public:
             return static_cast<const wchar_t *>(*this);
     }
 
-    operator StrView<CharacterType, TraitsType>() const noexcept {
-        return {c_str(), size()};
-    }
+    operator StrView<CharacterType, TraitsType>() const noexcept { return {c_str(), size()}; }
 
-    template <typename ChrT = CharacterType,
-              typename = std::enable_if_t<std::is_integral_v<ChrT>>>
+    template <typename ChrT = CharacterType, typename = std::enable_if_t<std::is_integral_v<ChrT>>>
     decltype(auto) ptr() const noexcept {
         return static_cast<const ChrT *>(*this);
     }
@@ -754,97 +658,74 @@ public:
     // Remove one instance of a leading and trailing quote character. The string
     // will be modified as a result.
     decltype(auto) removeQuotes() noexcept {
-        return *this = Api::extractEnclosed(*this, '"', '"',
-                                            Parent::get_allocator());
+        return *this = Api::extractEnclosed(*this, '"', '"', Parent::get_allocator());
     }
 
     // Enclose this string with two delimiters
-    decltype(auto) enclose(CharacterType leadingDelim,
-                           CharacterType secondDelim = '\0') noexcept {
-        return *this = Api::enclose(*this, leadingDelim, secondDelim,
-                                    Parent::get_allocator());
+    decltype(auto) enclose(CharacterType leadingDelim, CharacterType secondDelim = '\0') noexcept {
+        return *this = Api::enclose(*this, leadingDelim, secondDelim, Parent::get_allocator());
     }
 
     // Extracts a portion of the string within two delimiters. The string
     // will be modified as a result.
-    decltype(auto) extractEnclosed(CharacterType leadingDelim,
-                                   CharacterType trailingDelim = '\0',
+    decltype(auto) extractEnclosed(CharacterType leadingDelim, CharacterType trailingDelim = '\0',
                                    std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return *this = CaseApi::extractEnclosed(
-                           *this, leadingDelim, trailingDelim,
-                           Parent::get_allocator());
+                return *this = CaseApi::extractEnclosed(*this, leadingDelim, trailingDelim, Parent::get_allocator());
             else
-                return *this = NoCaseApi::extractEnclosed(
-                           *this, leadingDelim, trailingDelim,
-                           Parent::get_allocator());
+                return *this = NoCaseApi::extractEnclosed(*this, leadingDelim, trailingDelim, Parent::get_allocator());
         }
-        return *this = Api::extractEnclosed(*this, leadingDelim, trailingDelim,
-                                            Parent::get_allocator());
+        return *this = Api::extractEnclosed(*this, leadingDelim, trailingDelim, Parent::get_allocator());
     }
 
     // Trim characters from the leading and trailing portions
     // of this string. This string instance will be modified.
-    decltype(auto) trim(std::initializer_list<CharacterType> charSet =
-                            {'\t', '\n', '\r', ' ', '\0'},
+    decltype(auto) trim(std::initializer_list<CharacterType> charSet = {'\t', '\n', '\r', ' ', '\0'},
                         std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return *this = CaseApi::trim(*this, charSet,
-                                             Parent::get_allocator());
+                return *this = CaseApi::trim(*this, charSet, Parent::get_allocator());
             else
-                return *this = NoCaseApi::trim(*this, charSet,
-                                               Parent::get_allocator());
+                return *this = NoCaseApi::trim(*this, charSet, Parent::get_allocator());
         }
         return *this = Api::trim(*this, charSet, Parent::get_allocator());
     }
 
     // Trim characters from the leading portions
     // of this string. This string instance will be modified.
-    decltype(auto) trimLeading(std::initializer_list<CharacterType> charSet =
-                                   {'\t', '\n', '\r', ' ', '\0'},
+    decltype(auto) trimLeading(std::initializer_list<CharacterType> charSet = {'\t', '\n', '\r', ' ', '\0'},
                                std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return *this = NoCaseApi::trimLeading(*this, charSet,
-                                                      Parent::get_allocator());
+                return *this = NoCaseApi::trimLeading(*this, charSet, Parent::get_allocator());
             else
-                return *this = CaseApi::trimLeading(*this, charSet,
-                                                    Parent::get_allocator());
+                return *this = CaseApi::trimLeading(*this, charSet, Parent::get_allocator());
         }
 
-        return *this =
-                   Api::trimLeading(*this, charSet, Parent::get_allocator());
+        return *this = Api::trimLeading(*this, charSet, Parent::get_allocator());
     }
 
-    decltype(auto) trimLeading(ViewType leading,
-                               std::optional<bool> caseAware = {}) noexcept {
+    decltype(auto) trimLeading(ViewType leading, std::optional<bool> caseAware = {}) noexcept {
         if (startsWith(leading, caseAware)) *this = substr(leading.size());
         return *this;
     }
 
     // Trim characters from the trailing portions
     // of this string. This string instance will be modified.
-    decltype(auto) trimTrailing(std::initializer_list<CharacterType> charSet =
-                                    {'\t', '\n', '\r', ' ', '\0'},
+    decltype(auto) trimTrailing(std::initializer_list<CharacterType> charSet = {'\t', '\n', '\r', ' ', '\0'},
                                 std::optional<bool> caseAware = {}) noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return *this = CaseApi::trimTrailing(*this, charSet,
-                                                     Parent::get_allocator());
+                return *this = CaseApi::trimTrailing(*this, charSet, Parent::get_allocator());
             else
-                return *this = NoCaseApi::trimTrailing(*this, charSet,
-                                                       Parent::get_allocator());
+                return *this = NoCaseApi::trimTrailing(*this, charSet, Parent::get_allocator());
         }
-        return *this =
-                   Api::trimTrailing(*this, charSet, Parent::get_allocator());
+        return *this = Api::trimTrailing(*this, charSet, Parent::get_allocator());
     }
 
-    decltype(auto) trimTrailing(ViewType trailing,
-                                std::optional<bool> caseAware = {}) noexcept {
-        if (endsWith(trailing, caseAware))
-            *this = substr(0, size() - trailing.size());
+    decltype(auto) trimTrailing(ViewType trailing, std::optional<bool> caseAware = {}) noexcept {
+        if (endsWith(trailing, caseAware)) *this = substr(0, size() - trailing.size());
         return *this;
     }
 
@@ -863,8 +744,7 @@ public:
     // Slice this string up into two parts, optionally include slice character
     // in first
     template <typename DelimT>
-    auto slice(DelimT &&delim, std::optional<bool> caseAware = {},
-               bool retainDelimInFirst = false) const noexcept {
+    auto slice(DelimT &&delim, std::optional<bool> caseAware = {}, bool retainDelimInFirst = false) const noexcept {
         if (caseAware) {
             if (caseAware.value())
                 return CaseApi::slice(*this, delim, retainDelimInFirst);
@@ -880,27 +760,23 @@ public:
                std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return CaseApi::template split<std::vector<ThisType>>(
-                    *this, delim, includeEmpty, max, Parent::get_allocator());
+                return CaseApi::template split<std::vector<ThisType>>(*this, delim, includeEmpty, max,
+                                                                      Parent::get_allocator());
             else
-                return NoCaseApi::template split<std::vector<ThisType>>(
-                    *this, delim, includeEmpty, max, Parent::get_allocator());
+                return NoCaseApi::template split<std::vector<ThisType>>(*this, delim, includeEmpty, max,
+                                                                        Parent::get_allocator());
         }
-        return Api::template split<std::vector<ThisType>>(
-            *this, delim, includeEmpty, max, Parent::get_allocator());
+        return Api::template split<std::vector<ThisType>>(*this, delim, includeEmpty, max, Parent::get_allocator());
     }
 
     // Check if this string ends with another string/char
     template <typename TrailingT>
-    auto endsWith(TrailingT &&trailing,
-                  std::optional<bool> caseAware = {}) const noexcept {
+    auto endsWith(TrailingT &&trailing, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return CaseApi::endsWith(*this,
-                                         std::forward<TrailingT>(trailing));
+                return CaseApi::endsWith(*this, std::forward<TrailingT>(trailing));
             else
-                return NoCaseApi::endsWith(*this,
-                                           std::forward<TrailingT>(trailing));
+                return NoCaseApi::endsWith(*this, std::forward<TrailingT>(trailing));
         }
         return Api::endsWith(*this, std::forward<TrailingT>(trailing));
     }
@@ -919,15 +795,12 @@ public:
 
     // Check if this string starts with another string
     template <typename LeadingT>
-    auto startsWith(LeadingT &&leading,
-                    std::optional<bool> caseAware = {}) const noexcept {
+    auto startsWith(LeadingT &&leading, std::optional<bool> caseAware = {}) const noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return CaseApi::startsWith(*this,
-                                           std::forward<LeadingT>(leading));
+                return CaseApi::startsWith(*this, std::forward<LeadingT>(leading));
             else
-                return NoCaseApi::startsWith(*this,
-                                             std::forward<LeadingT>(leading));
+                return NoCaseApi::startsWith(*this, std::forward<LeadingT>(leading));
         }
         return Api::startsWith(*this, std::forward<LeadingT>(leading));
     }
@@ -937,17 +810,13 @@ public:
     decltype(auto) remove(std::optional<bool> caseAware, Tokens &&...tokens) noexcept {
         if (caseAware) {
             if (caseAware.value())
-                return *this = CaseApi::template remove<ThisType>(
-                           *this, Parent::get_allocator(),
-                           std::forward<Tokens>(tokens)...);
+                return *this = CaseApi::template remove<ThisType>(*this, Parent::get_allocator(),
+                                                                  std::forward<Tokens>(tokens)...);
             else
-                return *this = NoCaseApi::template remove<ThisType>(
-                           *this, Parent::get_allocator(),
-                           std::forward<Tokens>(tokens)...);
+                return *this = NoCaseApi::template remove<ThisType>(*this, Parent::get_allocator(),
+                                                                    std::forward<Tokens>(tokens)...);
         }
-        return *this = Api::template remove<ThisType>(
-                   *this, Parent::get_allocator(),
-                   std::forward<Tokens>(tokens)...);
+        return *this = Api::template remove<ThisType>(*this, Parent::get_allocator(), std::forward<Tokens>(tokens)...);
     }
 
     // Remove one or more tokens from this string.
@@ -956,98 +825,83 @@ public:
         return remove({}, std::forward<Tokens>(tokens)...);
     }
 
-    explicit operator size_t() const noexcept {
-        return Parent::operator size_t();
-    }
+    explicit operator size_t() const noexcept { return Parent::operator size_t(); }
 };
 
 // Here is where we declare our global operators, these ensure our
 // string types can be used with inline operations such as
 // "str" + str = str
-template <typename ChrTL, typename TraitsTL, typename AllocTL, typename ChrTR,
-          typename TraitsTR, typename AllocTR>
-inline Str<ChrTL, TraitsTL, AllocTL> operator+(
-    const Str<ChrTL, TraitsTL, AllocTL> &first,
-    const Str<ChrTR, TraitsTR, AllocTR> &second) noexcept {
+template <typename ChrTL, typename TraitsTL, typename AllocTL, typename ChrTR, typename TraitsTR, typename AllocTR>
+inline Str<ChrTL, TraitsTL, AllocTL> operator+(const Str<ChrTL, TraitsTL, AllocTL> &first,
+                                               const Str<ChrTR, TraitsTR, AllocTR> &second) noexcept {
     Str<ChrTL, TraitsTL, AllocTL> res{first.get_allocator()};
     res = first;
     return res.append(second);
 }
 
-template <typename ChrTL, typename TraitsTL, typename AllocTL, typename ChrTR,
-          typename TraitsTR>
-inline Str<ChrTL, TraitsTL, AllocTL> operator+(
-    const Str<ChrTL, TraitsTL, AllocTL> &first,
-    StrView<ChrTR, TraitsTR> second) noexcept {
+template <typename ChrTL, typename TraitsTL, typename AllocTL, typename ChrTR, typename TraitsTR>
+inline Str<ChrTL, TraitsTL, AllocTL> operator+(const Str<ChrTL, TraitsTL, AllocTL> &first,
+                                               StrView<ChrTR, TraitsTR> second) noexcept {
     Str<ChrTL, TraitsTL, AllocTL> res{first.get_allocator()};
     res = first;
     return res.append(second);
 }
 
-template <typename ChrTL, typename TraitsTL, typename ChrTR, typename TraitsTR,
-          typename AllocTR>
-inline Str<ChrTL, TraitsTL> operator+(
-    StrView<ChrTL, TraitsTL> first,
-    const Str<ChrTR, TraitsTR, AllocTR> &second) noexcept {
+template <typename ChrTL, typename TraitsTL, typename ChrTR, typename TraitsTR, typename AllocTR>
+inline Str<ChrTL, TraitsTL> operator+(StrView<ChrTL, TraitsTL> first,
+                                      const Str<ChrTR, TraitsTR, AllocTR> &second) noexcept {
     Str<ChrTL, TraitsTL> res = first;
     return res.append(second);
 }
 
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline Str<ChrT, TraitsT, AllocT> operator+(
-    const Str<ChrT, TraitsT, AllocT> &first,
-    const Str<ChrT, TraitsT, AllocT> &second) noexcept {
+inline Str<ChrT, TraitsT, AllocT> operator+(const Str<ChrT, TraitsT, AllocT> &first,
+                                            const Str<ChrT, TraitsT, AllocT> &second) noexcept {
     Str<ChrT, TraitsT, AllocT> res = first;
     res += second;
     return res;
 }
 
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline Str<ChrT, TraitsT, AllocT> operator+(
-    const Str<ChrT, TraitsT, AllocT> &first,
-    const std::basic_string<ChrT, TraitsT, AllocT> &second) noexcept {
+inline Str<ChrT, TraitsT, AllocT> operator+(const Str<ChrT, TraitsT, AllocT> &first,
+                                            const std::basic_string<ChrT, TraitsT, AllocT> &second) noexcept {
     Str<ChrT, TraitsT, AllocT> res = first;
     res += second;
     return res;
 }
 
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline Str<ChrT, TraitsT, AllocT> operator+(
-    const Str<ChrT, TraitsT, AllocT> &first, ChrT chr) noexcept {
+inline Str<ChrT, TraitsT, AllocT> operator+(const Str<ChrT, TraitsT, AllocT> &first, ChrT chr) noexcept {
     Str<ChrT, TraitsT, AllocT> res = first;
     res += chr;
     return res;
 }
 
 template <typename ChrT, typename TraitsT, typename TraitsVT>
-inline Str<ChrT, TraitsT> operator+(const Str<ChrT, TraitsT> &first,
-                                    StrView<ChrT, TraitsVT> second) noexcept {
+inline Str<ChrT, TraitsT> operator+(const Str<ChrT, TraitsT> &first, StrView<ChrT, TraitsVT> second) noexcept {
     auto result = first;
     return result.append(StrView<ChrT, TraitsT>{second.data(), second.size()});
 }
 
 // Similar to the above except the first arg here is a view
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline Str<ChrT, TraitsT, AllocT> operator+(
-    const StrView<ChrT, TraitsT> &first,
-    const Str<ChrT, TraitsT, AllocT> &second) noexcept {
+inline Str<ChrT, TraitsT, AllocT> operator+(const StrView<ChrT, TraitsT> &first,
+                                            const Str<ChrT, TraitsT, AllocT> &second) noexcept {
     Str<ChrT, TraitsT, AllocT> res = first;
     res += second;
     return res;
 }
 
 template <typename ChrT, typename TraitsT, typename AllocT>
-inline Str<ChrT, TraitsT, AllocT> operator+(
-    const StrView<ChrT, TraitsT> &first,
-    const std::basic_string<ChrT, TraitsT, AllocT> &second) noexcept {
+inline Str<ChrT, TraitsT, AllocT> operator+(const StrView<ChrT, TraitsT> &first,
+                                            const std::basic_string<ChrT, TraitsT, AllocT> &second) noexcept {
     Str<ChrT, TraitsT, AllocT> res = first;
     res += second;
     return res;
 }
 
 template <typename ChrT, typename TraitsT>
-inline Str<ChrT, TraitsT> operator+(const StrView<ChrT, TraitsT> &first,
-                                    ChrT chr) noexcept {
+inline Str<ChrT, TraitsT> operator+(const StrView<ChrT, TraitsT> &first, ChrT chr) noexcept {
     Str<ChrT, TraitsT> res = first;
     res += chr;
     return res;
@@ -1058,9 +912,7 @@ inline Str<ChrT, TraitsT> operator+(const StrView<ChrT, TraitsT> &first,
 // Allow our string to operate in a hash
 template <typename CharacterType, typename Traits, typename Allocator>
 struct std::hash<::rocketride::string::Str<CharacterType, Traits, Allocator>> {
-    size_t operator()(const ::rocketride::string::Str<CharacterType, Traits, Allocator>
-                          &str) const noexcept {
-        return std::hash<std::basic_string<CharacterType, Traits, Allocator>>{}(
-            str);
+    size_t operator()(const ::rocketride::string::Str<CharacterType, Traits, Allocator> &str) const noexcept {
+        return std::hash<std::basic_string<CharacterType, Traits, Allocator>>{}(str);
     }
 };

@@ -38,13 +38,9 @@ public:
 
     ~Sid() = default;
 
-    bool operator!=(const Sid &sid) const {
-        return static_cast<InputData>(*this) != static_cast<InputData>(sid);
-    }
+    bool operator!=(const Sid &sid) const { return static_cast<InputData>(*this) != static_cast<InputData>(sid); }
 
-    bool operator==(const Sid &sid) const {
-        return static_cast<InputData>(*this) == static_cast<InputData>(sid);
-    }
+    bool operator==(const Sid &sid) const { return static_cast<InputData>(*this) == static_cast<InputData>(sid); }
 
     bool empty() const noexcept { return m_length == 0; }
 
@@ -57,22 +53,19 @@ public:
         return !(  // not one of the following
 
             // Local System, Local Service or Network Service
-            ::IsWellKnownSid(sid, WinLocalSystemSid) ||
-            ::IsWellKnownSid(sid, WinLocalServiceSid) ||
+            ::IsWellKnownSid(sid, WinLocalSystemSid) || ::IsWellKnownSid(sid, WinLocalServiceSid) ||
             ::IsWellKnownSid(sid, WinNetworkServiceSid) ||
 
             // Contextual accounts, such the current user, all authenticated
             // users etc.
-            ::IsWellKnownSid(sid, WinInteractiveSid) ||
-            ::IsWellKnownSid(sid, WinAuthenticatedUserSid));
+            ::IsWellKnownSid(sid, WinInteractiveSid) || ::IsWellKnownSid(sid, WinAuthenticatedUserSid));
     }
 
     // Administrators, Users or Guests
     bool builtinSecurityGroup() const noexcept {
         if (empty()) return false;
 
-        return ::IsWellKnownSid(ptr(), WinBuiltinAdministratorsSid) ||
-               ::IsWellKnownSid(ptr(), WinBuiltinUsersSid) ||
+        return ::IsWellKnownSid(ptr(), WinBuiltinAdministratorsSid) || ::IsWellKnownSid(ptr(), WinBuiltinUsersSid) ||
                ::IsWellKnownSid(ptr(), WinBuiltinGuestsSid);
     }
 
@@ -135,8 +128,7 @@ public:
         unsigned char domainSid[SECURITY_MAX_SID_SIZE];
         auto domainSidLength = static_cast<DWORD>(std::size(domainSid));
         // Failures are expected; do not log errors
-        if (!::GetWindowsAccountDomainSid(ptr(), domainSid, &domainSidLength))
-            return {};
+        if (!::GetWindowsAccountDomainSid(ptr(), domainSid, &domainSidLength)) return {};
 
         return fromPtr(domainSid, domainSidLength);
     }
@@ -148,8 +140,7 @@ public:
 
     template <typename T = void>
     T *ptr() const noexcept {
-        if (!empty())
-            return reinterpret_cast<T *>(const_cast<uint8_t *>(&m_sid.front()));
+        if (!empty()) return reinterpret_cast<T *>(const_cast<uint8_t *>(&m_sid.front()));
         return nullptr;
     }
 
@@ -191,8 +182,7 @@ public:
 
         PSID psid;
         if (!::ConvertStringSidToSidA(sidString, &psid))
-            return APERRL(Permissions, ::GetLastError(),
-                          "ConvertStringSidToSidA failed", sidString);
+            return APERRL(Permissions, ::GetLastError(), "ConvertStringSidToSidA failed", sidString);
 
         size_t length = ::GetLengthSid(psid);
         ASSERTD(length <= SECURITY_MAX_SID_SIZE);

@@ -32,9 +32,7 @@ namespace rocketride::store::filter::indexer {
 ///	@returns
 ///		Error
 //-------------------------------------------------------------------------
-uint64_t IFilterGlobal::currentBatchId() const noexcept {
-    return m_indexBatchId + m_wordDbRev;
-}
+uint64_t IFilterGlobal::currentBatchId() const noexcept { return m_indexBatchId + m_wordDbRev; }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -45,14 +43,12 @@ uint64_t IFilterGlobal::currentBatchId() const noexcept {
 //-------------------------------------------------------------------------
 bool IFilterGlobal::checkBatchThresholds() noexcept {
     if (m_db->nextWordId() > m_maxWordCount) {
-        LOGT("Max index word count hit {,c} (max:{,c})", m_db->nextWordId(),
-             m_maxWordCount);
+        LOGT("Max index word count hit {,c} (max:{,c})", m_db->nextWordId(), m_maxWordCount);
         return true;
     }
 
     if (m_db->docCount() > m_maxItemCount) {
-        LOGT("Max items per batch hit {,c} (max:{,c})", m_db->docCount(),
-             m_maxItemCount);
+        LOGT("Max items per batch hit {,c} (max:{,c})", m_db->docCount(), m_maxItemCount);
         return true;
     }
 
@@ -67,8 +63,7 @@ bool IFilterGlobal::checkBatchThresholds() noexcept {
 //-------------------------------------------------------------------------
 Url IFilterGlobal::wordDbPath() const noexcept {
     auto batchId = currentBatchId();
-    auto path = util::Vars::expandRequired(
-        m_indexOutput.fullpath().gen(), "BatchId", _tso(Format::HEX, batchId));
+    auto path = util::Vars::expandRequired(m_indexOutput.fullpath().gen(), "BatchId", _tso(Format::HEX, batchId));
 
     return m_indexOutput.setPath(path);
 }
@@ -102,9 +97,7 @@ Error IFilterGlobal::waitWordDbWriter() noexcept {
 //-------------------------------------------------------------------------
 Error IFilterGlobal::openWordDb() noexcept {
     // If we have reached our 256 limit we cannot proceed
-    if (m_wordDbRev >= MaxWordDbRev)
-        return MONERR(error, Ec::BatchExceeded,
-                      "Index job processed maximum batches");
+    if (m_wordDbRev >= MaxWordDbRev) return MONERR(error, Ec::BatchExceeded, "Index job processed maximum batches");
 
     // Check whether the previous word DB failed to write
     if (auto ccode = waitWordDbWriter()) return ccode;
@@ -113,14 +106,11 @@ Error IFilterGlobal::openWordDb() noexcept {
     LOGT("Opening word db {}", path);
 
     auto wordDbStream = stream::openBufferedStream(path, stream::Mode::WRITE);
-    if (!wordDbStream)
-        return MONERR(error, wordDbStream.ccode(),
-                      "Failed to open word database stream", wordDbPath());
+    if (!wordDbStream) return MONERR(error, wordDbStream.ccode(), "Failed to open word database stream", wordDbPath());
 
     m_db = std::make_unique<WordDbWrite>();
     if (auto ccode = m_db->open(std::move(*wordDbStream)))
-        return MONERR(error, ccode, "Failed to open word database",
-                      wordDbPath());
+        return MONERR(error, ccode, "Failed to open word database", wordDbPath());
 
     if (m_indexCompress)
         LOGT("Compression has been enabled");
@@ -129,8 +119,7 @@ Error IFilterGlobal::openWordDb() noexcept {
     m_db->setCompress(m_indexCompress);
 
     // Notify a wordBatchId has been born
-    MONITOR(infoFmt, R"({"wordDbName": "{}", "wordDbBatchId": "{}"})})",
-            wordDbPath().fileName(), currentBatchId());
+    MONITOR(infoFmt, R"({"wordDbName": "{}", "wordDbBatchId": "{}"})})", wordDbPath().fileName(), currentBatchId());
 
     return {};
 }
@@ -164,8 +153,7 @@ Error IFilterGlobal::outputWords() noexcept {
         line.clear();
         value["batchId"] = batchId;
         value["word"] = word;
-        _tsbo(line, task::defFormatOptions(), 'W', value.stringify(false),
-              '\n');
+        _tsbo(line, task::defFormatOptions(), 'W', value.stringify(false), '\n');
 
         if (auto ccode = endpoint->taskWriteText(line)) return ccode;
     }
@@ -191,8 +179,7 @@ Error IFilterGlobal::closeWordDb() noexcept {
     MONITOR(status, "Writing word index");
 
     // Wait for the previous word DB to finish writing
-    if (auto ccode = waitWordDbWriter())
-        return APERRT(ccode, "Failed to write previous word DB");
+    if (auto ccode = waitWordDbWriter()) return APERRT(ccode, "Failed to write previous word DB");
 
     MONITOR(status, "Saving word text");
 
@@ -203,24 +190,23 @@ Error IFilterGlobal::closeWordDb() noexcept {
     }
 
     // Write the word DB asynchronously
-    auto task = async::work::submit(
-        _location, "Write word DB", [wordDb = std::move(m_db)]() noexcept -> Error {
-            LOG(ServiceIndexer, "Working on closing word db");
+    auto task = async::work::submit(_location, "Write word DB", [wordDb = std::move(m_db)]() noexcept -> Error {
+        LOG(ServiceIndexer, "Working on closing word db");
 
-            // Finalize the word db this will write out all the required
-            // components on our target service which may be remote on an
-            // aggregator or local on a datafile
-            if (auto ccode = wordDb->close()) {
-                MONERR(error, ccode, "Failed to write word database");
-                return ccode;
-            }
+        // Finalize the word db this will write out all the required
+        // components on our target service which may be remote on an
+        // aggregator or local on a datafile
+        if (auto ccode = wordDb->close()) {
+            MONERR(error, ccode, "Failed to write word database");
+            return ccode;
+        }
 
-            // Report word DB stats to monitor
-            MONITOR(info, "wordDbStats", _tj(wordDb->stats()));
+        // Report word DB stats to monitor
+        MONITOR(info, "wordDbStats", _tj(wordDb->stats()));
 
-            LOG(ServiceIndexer, "Worker has closed word db");
-            return {};
-        });
+        LOG(ServiceIndexer, "Worker has closed word db");
+        return {};
+    });
 
     if (!task) return APERRT(task.ccode(), "Failed to spawn task");
     m_wordDbWriter = std::move(*task);
@@ -280,9 +266,7 @@ Error IFilterGlobal::checkSwitchToNextBatch() noexcept {
 /// @details
 ///		Return the word count of the current document
 //-----------------------------------------------------------------
-size_t IFilterInstance::wordCount() const noexcept {
-    return m_fullDocWordsCount;
-}
+size_t IFilterInstance::wordCount() const noexcept { return m_fullDocWordsCount; }
 
 //-----------------------------------------------------------------
 /// @details
@@ -320,9 +304,7 @@ bool IFilterInstance::cancelled() const noexcept { return capped(); }
 ///	@param[in] words
 ///		Words to add
 //-----------------------------------------------------------------
-std::optional<WordId> IFilterInstance::addWord(TextView word) noexcept {
-    return addWordImpl(word);
-}
+std::optional<WordId> IFilterInstance::addWord(TextView word) noexcept { return addWordImpl(word); }
 
 //-----------------------------------------------------------------
 /// @details
@@ -365,8 +347,7 @@ Error IFilterInstance::finalize() noexcept {
     }
 
     // Commit this document
-    return global.m_db->commit(currentEntry->componentId.hash(), m_wordIds,
-                               m_buffer, m_docStructChunked);
+    return global.m_db->commit(currentEntry->componentId.hash(), m_wordIds, m_buffer, m_docStructChunked);
 }
 
 //-----------------------------------------------------------------
@@ -375,8 +356,7 @@ Error IFilterInstance::finalize() noexcept {
 ///	@param[in] word
 ///		Word to add
 //-----------------------------------------------------------------
-Error IFilterInstance::addReservedWordId(
-    index::db::ReservedWordId wordId) noexcept {
+Error IFilterInstance::addReservedWordId(index::db::ReservedWordId wordId) noexcept {
     // Allow reserved words to be written even if we're soft-capped
     if (hardCapped()) return {};
 
@@ -427,8 +407,7 @@ Error IFilterInstance::writeIdsToBuffer(bool clearDocIds) noexcept {
     if (m_wordIds.empty()) return {};
 
     // Create data view into current doc structure vector
-    auto data = InputData{reinterpret_cast<const uint8_t *>(m_wordIds.data()),
-                          m_wordIds.size() * sizeof(WordId)};
+    auto data = InputData{reinterpret_cast<const uint8_t *>(m_wordIds.data()), m_wordIds.size() * sizeof(WordId)};
 
     // Write it to the overflow buffer
     if (auto ccode = m_buffer.writeData(data)) return ccode;

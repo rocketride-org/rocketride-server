@@ -26,8 +26,7 @@
 namespace rocketride::file::scan {
 
 // Windows version of the os directory enumerator
-template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>,
-          Lvl LevelT = Lvl::Volume>
+template <typename ChrT = Utf8Chr, typename AllocT = std::allocator<ChrT>, Lvl LevelT = Lvl::Volume>
 class VolumeMountPoint {
 public:
     // Null entry type
@@ -60,14 +59,12 @@ public:
         while (true) {
             // Volume path names wants a path prefix, and trailing sep
             DWORD len;
-            if (!::GetVolumePathNamesForVolumeNameW(
-                    path, m_names.data(), static_cast<DWORD>(m_names.size()), &len)) {
+            if (!::GetVolumePathNamesForVolumeNameW(path, m_names.data(), static_cast<DWORD>(m_names.size()), &len)) {
                 if (::GetLastError() == ERROR_MORE_DATA) {
                     m_names.resize(len);
                     continue;
                 }
-                return APERRT(::GetLastError(), "Could not query path names",
-                              path);
+                return APERRT(::GetLastError(), "Could not query path names", path);
             }
 
             m_names.resize(len);
@@ -84,8 +81,7 @@ public:
         if (!m_next) {
             if (!m_names) return APERRT(Ec::End, "End of scan");
         } else {
-            if (m_next == string::npos || m_next + 2 >= m_names.size())
-                return APERRT(Ec::End, "End of scan");
+            if (m_next == string::npos || m_next + 2 >= m_names.size()) return APERRT(Ec::End, "End of scan");
             m_next++;
         }
 

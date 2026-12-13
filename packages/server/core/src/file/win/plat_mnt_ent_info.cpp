@@ -30,10 +30,8 @@ namespace {
 constexpr auto MountBufferLength{1024_b};
 
 // Obtain removable drive information given a path.
-ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer,
-                           size_t bufferLength) noexcept {
-    if (GetVolumePathNameW(path.str(), buffer, static_cast<DWORD>(bufferLength)) ==
-        0) {
+ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer, size_t bufferLength) noexcept {
+    if (GetVolumePathNameW(path.str(), buffer, static_cast<DWORD>(bufferLength)) == 0) {
         auto result = APERR(::GetLastError(), "Failed to obtain volume name");
         LOG(File, result, path, bufferLength);
         return result;
@@ -65,8 +63,7 @@ ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer,
         driveName += path.at(0).substr(0, 2);
 
         // Open device handle
-        HANDLE hDevice = CreateFileW(driveName, 0, 0, 0, OPEN_EXISTING,
-                                     FILE_FLAG_NO_BUFFERING, 0);
+        HANDLE hDevice = CreateFileW(driveName, 0, 0, 0, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, 0);
 
         // If we opened the device...
         if (hDevice != INVALID_HANDLE_VALUE) {
@@ -74,9 +71,8 @@ ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer,
             STORAGE_HOTPLUG_INFO hotPlugInfo = {0};
 
             // Get device hot plug info
-            BOOL bResult = DeviceIoControl(
-                hDevice, IOCTL_STORAGE_GET_HOTPLUG_INFO, 0, 0, &hotPlugInfo,
-                sizeof(hotPlugInfo), &bytesReturned, nullptr);
+            BOOL bResult = DeviceIoControl(hDevice, IOCTL_STORAGE_GET_HOTPLUG_INFO, 0, 0, &hotPlugInfo,
+                                           sizeof(hotPlugInfo), &bytesReturned, nullptr);
 
             // Close device handle
             CloseHandle(hDevice);
@@ -86,14 +82,12 @@ ErrorOr<bool> getMountInfo(const Path &path, wchar_t *const buffer,
             // assume not hot pluggable if this fails
             if (bResult) {
                 // Set based on the status returned and done
-                isRemovable =
-                    (hotPlugInfo.MediaRemovable || hotPlugInfo.DeviceHotplug);
+                isRemovable = (hotPlugInfo.MediaRemovable || hotPlugInfo.DeviceHotplug);
             }
         }
     }
 
-    LOG(File, "Mount information:", path, buffer, "Drive type:", driveType,
-        "Removable:", isRemovable);
+    LOG(File, "Mount information:", path, buffer, "Drive type:", driveType, "Removable:", isRemovable);
     return isRemovable;
 }
 }  // namespace

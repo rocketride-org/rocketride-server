@@ -50,8 +50,7 @@ ErrorOr<std::vector<Path>> IServiceEndpoint::initSelections() noexcept {
     // By default, we will use include/excludes unless the driver declares it
     // is going to do it itself, in which case add * to select everything
     // the driver gives us
-    if (serviceConfig.isMember("useSelectMode") &&
-        serviceConfig["useSelectMode"].asString() == "driver") {
+    if (serviceConfig.isMember("useSelectMode") && serviceConfig["useSelectMode"].asString() == "driver") {
         // Setup the flags - these are fixed and usually only used by
         // the instance task. We set them here because some of the drivers
         // that may be present in the pipeline check it and don't do anythin
@@ -72,23 +71,18 @@ ErrorOr<std::vector<Path>> IServiceEndpoint::initSelections() noexcept {
     // add the local OS excludes and the data paths we use. This
     // really be done in the driver itself, but let's keep it here
     // for now
-    if (caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM &&
-        !(caps & url::UrlConfig::PROTOCOL_CAPS::NETWORK)) {
+    if (caps & url::UrlConfig::PROTOCOL_CAPS::FILESYSTEM && !(caps & url::UrlConfig::PROTOCOL_CAPS::NETWORK)) {
         // Get the os excludes
-        TextVector osExcludes =
-            config.taskConfig.lookup<TextVector>("osExcludes");
+        TextVector osExcludes = config.taskConfig.lookup<TextVector>("osExcludes");
 
         // Add the os excludes if necessary
-        if (serviceConfig["parameters"].lookup<bool>("excludeEnableGlobal"))
-            m_pSelections->addExcludes(osExcludes);
+        if (serviceConfig["parameters"].lookup<bool>("excludeEnableGlobal")) m_pSelections->addExcludes(osExcludes);
 
         // Get external drives exclude flag
         bool excludeExternalDrives = true;
-        if (ccode = serviceConfig["parameters"].lookupAssign(
-                "excludeExternalDrives", excludeExternalDrives))
+        if (ccode = serviceConfig["parameters"].lookupAssign("excludeExternalDrives", excludeExternalDrives))
             return ccode;
-        m_pSelections->setExcludeExternalDrives(
-            serviceConfig["parameters"].lookup<bool>("excludeExternalDrives"));
+        m_pSelections->setExcludeExternalDrives(serviceConfig["parameters"].lookup<bool>("excludeExternalDrives"));
 
         // Always exclude our paths
         m_pSelections->addExclude((Text)config::paths().control);
@@ -155,14 +149,12 @@ bool IServiceEndpoint::isIncluded(const Path &path, uint32_t &flags) noexcept {
     for (auto ch : path.gen()) {
         switch (ch) {
             case '*':
-                MONERR(warning, Ec::Excluded,
-                       "Skipping file with unsupported asterisk in path", path);
+                MONERR(warning, Ec::Excluded, "Skipping file with unsupported asterisk in path", path);
                 return false;
 
             case '\n':
             case '\r':
-                MONERR(warning, Ec::Excluded,
-                       "Skipping file with unsupported newline in path", path);
+                MONERR(warning, Ec::Excluded, "Skipping file with unsupported newline in path", path);
                 return false;
         }
     }
@@ -174,8 +166,6 @@ bool IServiceEndpoint::isIncluded(const Path &path, uint32_t &flags) noexcept {
 /// @details
 ///		Return CRC32 of the current selection settings
 //-----------------------------------------------------------------
-uint32_t IServiceEndpoint::getSelectionsHash() const noexcept {
-    return m_pSelections->getHash();
-}
+uint32_t IServiceEndpoint::getSelectionsHash() const noexcept { return m_pSelections->getHash(); }
 
 }  // namespace rocketride::store

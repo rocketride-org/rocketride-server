@@ -109,8 +109,7 @@ private:
         // Setup the reference to our jni interface
         GET_JAVA_JNI(jni);
 
-        if (auto ccode = _callChk([&] { java::Logging::testMonitor(jni); }))
-            return ccode;
+        if (auto ccode = _callChk([&] { java::Logging::testMonitor(jni); })) return ccode;
 
         if (forceCrash) {
             LOGT("Forcing crash within the JVM");

@@ -34,8 +34,7 @@ Error Task::beginTask() noexcept {
 
     // reset target update flag
     LOGT("Setting update flag as `unknown` for the copy action");
-    m_targetEndpoint->config.exportUpdateBehavior =
-        EXPORT_UPDATE_BEHAVIOR::UNKNOWN;
+    m_targetEndpoint->config.exportUpdateBehavior = EXPORT_UPDATE_BEHAVIOR::UNKNOWN;
     m_targetEndpoint->config.exportUpdateBehaviorName = "unknown";
 
     return {};
@@ -57,8 +56,7 @@ Error Task::processItem(Entry &entry) noexcept {
         MONITOR(addFailed, 1, entry.size());
 
         // Write the error
-        if (auto ccode = Parent::writeError(entry, entry.completionCode()))
-            return ccode;
+        if (auto ccode = Parent::writeError(entry, entry.completionCode())) return ccode;
     } else {
         // Add it to the completed
         MONITOR(addCompleted, 1, entry.size());
