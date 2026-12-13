@@ -228,13 +228,17 @@ without a `ttl` run until terminated.
 ## Discover services
 
 `get_services()` returns lightweight **summaries** of every service the server
-supports (plus a deduplicated icon table and the server version). For a full
-definition — config schema included — fetch one by name with `get_service(name)`.
-Note `get_service` **raises** on failure (`ValueError` for an empty name,
-`RuntimeError` for an unknown service); it never returns `None`.
+supports (plus a deduplicated icon table and the server version). A summary says
+what its node needs to run: `credentials` (the credential type of the connection
+it runs on) or, for a node without one, `secrets` (the settings of its own config
+that hold a secret), so the list alone tells which nodes need a credential. For a
+full definition — config schema included — fetch one by name with
+`get_service(name)`. Note `get_service` **raises** on failure (`ValueError` for an
+empty name, `RuntimeError` for an unknown service); it never returns `None`.
 
 ```python
-services = await client.get_services()
+services = (await client.get_services())['services']
+need_connection = [name for name, s in services.items() if 'credentials' in s]
 ocr = await client.get_service('ocr')  # raises if unknown
 ```
 

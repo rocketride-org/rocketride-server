@@ -47,7 +47,7 @@ const {
 	formatSyncStats,
 	PROJECT_ROOT,
 	BUILD_ROOT,
-	DIST_ROOT,
+	SEED_DIR,
 	OVERLAY_ROOT,
 } = require('../../scripts/lib');
 const cmake = require('../../scripts/lib/cmake');
@@ -59,8 +59,12 @@ const SERVER_CMAKE_DIR = path.join(PROJECT_ROOT, 'packages', 'server', 'cmake');
 /** Where cmake leaves the c++ node binaries */
 const BUILD_NODES_DIR = path.join(BUILD_ROOT, 'nodes');
 
-/** Where the engine loads a node from */
-const DIST_NODES_DIR = path.join(DIST_ROOT, 'server', 'nodes');
+/**
+ * Where a node's seed is: its library is staged there, beside its definition
+ * files, so the package the rail serves holds it and a run downloads it as it
+ * downloads a Python node's code
+ */
+const SEED_NODES_DIR = path.join(SEED_DIR, 'nodes');
 
 /**
  * In a node's directory, but never a source of its library: docs, assets, and
@@ -172,10 +176,10 @@ function makeCompileNodeAction(node, options = {}) {
 }
 
 /**
- * Puts the library this build tree holds beside the node's own files in the
- * dist, where the engine loads it from. The node's sources are staged by
- * nodes:sync, with every other node's - this is the one artifact a standalone
- * node build produces.
+ * Puts the library this build tree holds beside the node's own files in its
+ * seed folder, which the seed step publishes whole. The node's sources are
+ * staged by nodes:sync, with every other node's - this is the one artifact a
+ * standalone node build produces.
  */
 function makeStageNodeAction(node) {
 	return {
@@ -201,10 +205,30 @@ async function stageNodeLibrary(name, nodeDir, stats = {}) {
 		const built = path.join(BUILD_NODES_DIR, name, file);
 		if (!(await exists(built))) continue;
 
-		await syncFile(built, path.join(DIST_NODES_DIR, name, file), { package: true }, stats);
+		await syncFile(built, path.join(SEED_NODES_DIR, name, file), { package: true }, stats);
 	}
 
 	return formatSyncStats(stats);
+}
+
+/**
+ * The names of the library files in a node's seed folder, staged by this
+ * build or shipped with a downloaded server. They are part of the node's
+ * package, so a node that names a library and has none there is refused: its
+ * package would be published without the code it runs.
+ */
+async function stagedLibrary(name, nodeDir) {
+	const lib = await nodeLibrary(name, nodeDir);
+	if (!lib) return [];
+
+	const files = [];
+	for (const file of libraryFiles(lib)) {
+		if (await exists(path.join(SEED_NODES_DIR, name, file))) files.push(file);
+	}
+	if (!files.includes(getSharedName(lib))) {
+		throw new Error(`The node ${name} has no built library (${getSharedName(lib)}): run ${name}:build`);
+	}
+	return files;
 }
 
 // =============================================================================
@@ -286,21 +310,22 @@ async function builtAlready(name, srcDir, srcHash, cmakeConfig, configured) {
 	if ((await getState(`nodes.${name}.buildType`)) !== cmakeConfig) return false;
 
 	if ((await getState(`nodes.${name}.from`)) !== 'local') {
-		return exists(path.join(DIST_NODES_DIR, name, getSharedName(lib)));
+		return exists(path.join(SEED_NODES_DIR, name, getSharedName(lib)));
 	}
 
 	const built = path.join(BUILD_NODES_DIR, name, getSharedName(lib));
-	const shipped = path.join(DIST_NODES_DIR, name, getSharedName(lib));
+	const shipped = path.join(SEED_NODES_DIR, name, getSharedName(lib));
 	return (configured && (await exists(built))) || (await exists(shipped));
 }
 
 module.exports = {
 	SERVER_CMAKE_DIR,
 	BUILD_NODES_DIR,
-	DIST_NODES_DIR,
+	SEED_NODES_DIR,
 	nodeLibrary,
 	libraryFiles,
 	stageNodeLibrary,
+	stagedLibrary,
 	nodeSourceHash,
 	isNodeConfigured,
 	makeNodeModule,

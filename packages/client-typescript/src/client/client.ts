@@ -28,7 +28,7 @@ import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
@@ -4816,8 +4816,10 @@ export class RocketRideClient extends DAPClient {
 	 * Returns the server's cached service catalog: one SUMMARY per service
 	 * with the display fields (title, classType, lanes, ...) plus a
 	 * deduplicated icon table (`icons`) that each summary's `icon` id
-	 * points into. Configuration schema is not included — call
-	 * {@link getService} when the user opens the configure panel.
+	 * points into. A summary also carries `credentials` (the credential
+	 * type the node runs on) or `secrets` (the settings of its own config
+	 * that hold a secret) when they apply. Configuration schema is not
+	 * included — call {@link getService} for one node's full definition.
 	 *
 	 * @returns Promise resolving to `{ services, icons, version }` where
 	 *          services maps service names to their summaries
@@ -4840,17 +4842,8 @@ export class RocketRideClient extends DAPClient {
 	 * }
 	 * ```
 	 */
-	getServices(): Promise<ServicesResponse>;
-	getServices(options: { definitions: true }): Promise<ServiceDefinitionsResponse>;
-	getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse>;
-	async getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse> {
-		// definitions: every entry is the FULL definition (configuration
-		// schema included) and there is no icons table — the bulk form of
-		// getService(), for callers that need every service's properties
-		return this.call<ServicesResponse | ServiceDefinitionsResponse>(
-			'rrext_services',
-			options?.definitions ? { definitions: true } : {}
-		);
+	async getServices(): Promise<ServicesResponse> {
+		return this.call<ServicesResponse>('rrext_services', {});
 	}
 
 	/**

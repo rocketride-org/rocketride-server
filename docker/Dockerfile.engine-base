@@ -100,10 +100,10 @@ USER rocketride
 # all.
 #
 # `ldd` goes into a plain assignment, not a pipe: /bin/sh has no pipefail, so
-# a failing ldd in a pipeline would leave the result empty and pass. C++ nodes
-# are libraries that resolve libengine.so and libc++ through the engine's
-# directory, so they are checked too. ldd reports names, not whether the loader
-# brings the process up, so the engine is also run.
+# a failing ldd in a pipeline would leave the result empty and pass. A C++
+# node's library is not in this image (a run downloads the node from the rail),
+# so none is checked here; any library found under nodes/ still is. ldd reports
+# names, not whether the loader brings the process up, so the engine is also run.
 #
 # The natives inside java/lib/*.jar (JNA, sqlite-jdbc, 7-Zip-JBinding) are
 # extracted and checked the same way: the JVM loads them in a task, and a jar
@@ -161,22 +161,23 @@ RUN set -eu; \
     rm -rf "$natives"; \
     ./engine -c 'print("engine loads")'
 
-# The backend baseline, installed rather than cached: nodes/requirements.txt
-# ("common to all python modules") plus what the run's own startup imports.
-# Identical for every run, so an install per container would buy nothing.
+# The backend baseline, installed rather than cached: requirements.txt at the
+# engine root ("common to all python modules") plus what the run's own startup
+# imports. Identical for every run, so an install per container would buy nothing.
 #
-# depends() compiles every requirement file into cache/constraints.txt first.
-# That resolution ships: it was made here, from this image's own tree, so it is
-# this image's lock, and a run whose files are unchanged reuses it (the hash is
-# path, size and mtime) instead of recompiling against whatever PyPI holds that
-# day. A host-compiled one never ships (.dockerignore). The verdicts and the
-# lock file describe one installed set and one process, so they go.
+# depends() compiles the engine's own requirement files (the baseline, ai's,
+# rocketlib's and those of the nodes in nodes/) into cache/constraints.txt
+# first. That resolution ships: it was made here, from this image's own tree,
+# and a run that adds no node reuses it instead of recompiling against whatever
+# PyPI holds that day. A host-compiled one never ships (.dockerignore). The
+# verdicts and the install lock file describe one installed set and one
+# process, so they go.
 #
 # What this layer adds is made group-writable in the same RUN, as the tree is:
 # a later layer would copy it. Only files new here (-cnewer the marker), so
 # nothing from the tree is touched.
 RUN touch /tmp/.layer-start \
-    && ./engine -c "from depends import depends; depends('nodes/requirements.txt'); import ai.web" \
+    && ./engine -c "from depends import depends; depends('requirements.txt'); import ai.web" \
     && rm -rf /opt/rocketride/cache/satisfied /opt/rocketride/cache/install.lock /home/rocketride/.cache \
     && test -s /opt/rocketride/cache/constraints.txt \
     && find /opt/rocketride /home/rocketride -cnewer /tmp/.layer-start -user rocketride \

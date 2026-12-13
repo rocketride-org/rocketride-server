@@ -912,13 +912,17 @@ standalone catalog nodes.
 
 ## Publishing a node
 
-A server started with `RR_NODE_RAIL_ENABLED=1` takes nodes from developers. It
-is off by default. A published node runs only in the run's own container, so
-the server needs `--runtime=docker` or `--runtime=k8s`: on the default
-subprocess runtime a run that names one is refused. A run unpacks the version it resolved into the server's
-`nodes/` folder, and its engine loads that version only: the server names it to
-the engine with its digest. With the rail off, a pipeline that names a published
-node is refused.
+A server takes nodes from its developers: anyone who holds the `node.publish`
+permission on one of their teams may upload one. A published node runs under whichever runtime the operator
+chose with `--runtime` (a subprocess, a container or a pod): a subprocess runs
+the node's code on the server's own host, so whoever operates a server that
+takes nodes from developers it does not trust runs it with `--runtime=docker`
+or `--runtime=k8s`. A run downloads the version the server resolved for its
+owner, over its own channel to the server, once it has started, unpacks it
+into its `nodes/` folder, and loads the shared core and the nodes its pipeline
+names, and no other folder beside them. Two versions of one node do not run at
+once on runs that share a `nodes/` folder: the second starts once the run using
+the first has stopped.
 
 - **Upload.** `rocketride deploy add <node>.rrnode --kind node` stores the
   package as the next version of `<developerId>.<name>`, the folder inside it

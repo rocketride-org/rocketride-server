@@ -1,13 +1,26 @@
 #!/bin/sh
 # Warms $UV_CACHE_DIR with the wheels a task run installs. Run inside the node
-# image build, from /opt/rocketride.
+# image build, from /opt/rocketride:
 #
-# The resolution is the engine's own: depends() compiles every requirement file
-# into cache/constraints.txt and installs each file against it, with the
-# overrides and excludes it computes. This script installs each file the same
-# way, into a throwaway --target instead of site-packages, so the cache holds
-# exactly what a run asks for. The image ships cache/constraints.txt, so a run
-# reuses that resolution instead of recompiling against a newer PyPI.
+#   warm-wheel-cache <seed nodes folder>
+#
+# The folder holds one folder per node a run can download from the server (the
+# build's dist/server/seed/nodes). The image holds none of them; this script
+# reads them and leaves nothing of them behind.
+#
+# The resolution is the engine's own: depends() compiles the requirement files
+# under the engine folder (its baseline, ai's, rocketlib's and those of the node
+# folders in nodes/) into cache/constraints.txt and installs each file against
+# it, with the overrides and excludes it computes. This script installs each
+# file the same way, into a throwaway --target instead of site-packages, so the
+# cache holds exactly what a run asks for:
+#
+# - The engine's own files (the baseline, ai's, the nodes the image holds)
+#   against the constraints the image ships.
+# - Each node of the folder on its own, as a run that uses that node alone gets
+#   it: the node's folder is put in nodes/, the engine compiles the constraints
+#   of that larger set, and the node's files install against them. The folder
+#   goes again after, and the image keeps the constraints it shipped with.
 #
 # - The engine is the interpreter: cp312 / manylinux wheels for this glibc.
 # - No local inference runtime: torch and onnxruntime. The run never installs
@@ -16,24 +29,33 @@
 #   430 MB of CUDA kernels for a container without a GPU. Excluded transitively
 #   too.
 # - Best effort: a file that does not resolve here does not install at run time
-#   either. Each one is listed at the end.
+#   either, and neither does a node whose files cannot be compiled with the
+#   engine's. Each one is listed at the end.
 # - Each file is also resolved with them allowed. A file that needs one goes to
 #   $UV_CACHE_DIR/needs-inference.txt and is only allowed where it is installed
 #   without a model server (inference_allowed below); anywhere else every run
 #   would download it, and the build fails. The rest go to
 #   $UV_CACHE_DIR/warmed.txt: what the cache promises, and what
-#   test-node-image.sh installs offline. A resolution that fails says nothing
-#   about them: it is tried again, and if it keeps failing the build stops.
+#   test-node-image.sh installs offline. A node's file is listed where a run that
+#   downloaded the node has it, nodes/<name>/. A resolution that fails says
+#   nothing about them: it is tried again, and if it keeps failing the build
+#   stops.
 set -eu
+
+seed_nodes=${1:?usage: warm-wheel-cache <seed nodes folder>}
+if [ ! -d "$seed_nodes" ]; then
+    echo "FATAL: $seed_nodes is not a folder."
+    exit 1
+fi
 
 # Files that may need torch or onnxruntime: installed only without a model
 # server, where the run does its own inference (rocketride-server#2443).
 inference_allowed() {
     case "$1" in
-        ai/common/models/*) return 0 ;;                                         # model loaders: local path only
-        nodes/node-requirements/audio_tts/requirements.txt) return 0 ;;         # depends() only without a model server
-        nodes/node-requirements/anonymize/requirements.txt) return 0 ;;         # never installed by the node: GLiNER comes through ai.common.models
-        nodes/node-requirements/audio_transcribe/requirements.txt) return 0 ;;  # never installed by the node: Whisper comes through ai.common.models
+        ai/common/models/*) return 0 ;;                       # model loaders: local path only
+        nodes/audio_tts/requirements.txt) return 0 ;;         # depends() only without a model server
+        nodes/anonymize/requirements.txt) return 0 ;;         # never installed by the node: GLiNER comes through ai.common.models
+        nodes/audio_transcribe/requirements.txt) return 0 ;;  # never installed by the node: Whisper comes through ai.common.models
     esac
     return 1
 }
@@ -66,9 +88,9 @@ plan_with_inference() {
     return 1
 }
 
-# The engine resolves: cache/constraints.txt and cache/overrides-combined.txt,
-# from every requirement file. In the node image engine-base already did it
-# while installing the baseline, so this finds the hash unchanged and returns.
+# The engine resolves its own set: cache/constraints.txt and
+# cache/overrides-combined.txt. engine-base already did it while installing the
+# baseline, so this finds the set unchanged and returns.
 ./engine -c "from depends import ensure_constraints; ensure_constraints()"
 
 # The excludes file depends() passes to every install (uv; onnxruntime on Linux).
@@ -80,24 +102,30 @@ if [ ! -s "$constraints" ]; then
     echo "FATAL: the engine produced no $constraints."
     exit 1
 fi
-set -- -c "$constraints"
-if [ -s "$overrides" ]; then
-    set -- "$@" --override "$overrides"
-fi
 
 excludes=$(mktemp)
 cat "$engine_excludes" > "$excludes"
 printf 'torch\ntorchvision\ntorchaudio\nonnxruntime\nonnxruntime-gpu\n' >> "$excludes"
+
+# The engine's cache as the image ships it. Each node below makes the engine
+# compile the constraints of a larger set; this is put back after the last one.
+shipped=$(mktemp -d)
+cp -a cache "$shipped/cache"
 
 total=0
 failed=''
 warmed=''
 needs_inference=''
 forbidden=''
-for req in $(find nodes ai -name 'requirement*.txt' | sort); do
-    case "$req" in
-        ai/common/torch/*) continue ;;
-    esac
+
+# Installs requirement file $1 (a path under /opt/rocketride) the way a run
+# does, against the constraints the engine compiled last, and lists it.
+warm() {
+    req=$1
+    set -- -c "$constraints"
+    if [ -s "$overrides" ]; then
+        set -- "$@" --override "$overrides"
+    fi
     total=$((total + 1))
     target=$(mktemp -d)
     if ! ./bin/uv pip install --quiet \
@@ -112,7 +140,7 @@ for req in $(find nodes ai -name 'requirement*.txt' | sort); do
     elif ! plan=$(plan_with_inference "$req" "$target" "$@"); then
         echo "FATAL: could not tell whether $req needs torch or onnxruntime; uv failed 3 times:"
         printf '%s\n' "$plan" | tail -n 20
-        rm -rf "$target" "$excludes"
+        rm -rf "$target" "$excludes" "$shipped"
         exit 1
     elif printf '%s\n' "$plan" | grep -qE '^ \+ (torch|onnxruntime|onnxruntime-gpu)=='; then
         needs_inference="$needs_inference $req"
@@ -121,8 +149,52 @@ for req in $(find nodes ai -name 'requirement*.txt' | sort); do
         warmed="$warmed $req"
     fi
     rm -rf "$target"
+}
+
+# The engine's own files: its baseline at the root, ai's, and those of the
+# nodes the image holds.
+for req in $({ find . -maxdepth 1 -name 'requirement*.txt' -type f | sed 's|^\./||'; find ai nodes -name 'requirement*.txt' -type f; } | sort); do
+    case "$req" in
+        ai/common/torch/*) continue ;;
+    esac
+    warm "$req"
+done
+
+# Each node of the seed folder, alone with the engine's own files.
+for dir in "$seed_nodes"/*/; do
+    [ -d "$dir" ] || continue
+    name=$(basename "$dir")
+    files=$(cd "$dir" && find . -name 'requirement*.txt' -type f | sed 's|^\./||' | sort)
+    if [ -z "$files" ]; then
+        continue
+    fi
+    if [ -e "nodes/$name" ]; then
+        echo "FATAL: nodes/$name is in the image and in $seed_nodes."
+        rm -rf "$excludes" "$shipped"
+        exit 1
+    fi
+    # Writable whatever the modes it came with, so it can go again below
+    cp -R "$dir" "nodes/$name"
+    chmod -R u+w "nodes/$name"
+    if ./engine -c "from depends import ensure_constraints; ensure_constraints()"; then
+        for file in $files; do
+            warm "nodes/$name/$file"
+        done
+    else
+        echo "The requirements of $name cannot be compiled with the engine's."
+        for file in $files; do
+            total=$((total + 1))
+            failed="$failed nodes/$name/$file"
+        done
+    fi
+    rm -rf "nodes/$name"
 done
 rm -f "$excludes"
+
+# Put back as it ships: a run that adds no node compiles nothing.
+rm -rf cache
+cp -a "$shipped/cache" cache
+rm -rf "$shipped"
 
 for req in $warmed; do echo "$req"; done > "$UV_CACHE_DIR/warmed.txt"
 for req in $needs_inference; do echo "$req"; done > "$UV_CACHE_DIR/needs-inference.txt"

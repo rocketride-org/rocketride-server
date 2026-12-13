@@ -192,9 +192,9 @@ as one that cannot be installed with the server; only `false` helps there.
 ## Files and storage
 
 The task file is streamed into the container and goes with it; the engine
-writes no copy to disk. The packaged nodes the run loads go in the same way,
-64 MiB at most, from the engine's own `nodes/` directory, before the task
-starts: the task loads the same copies a child process would.
+writes no copy to disk. Nothing copies nodes in: the run downloads the
+packaged nodes its pipeline names from the engine, over its own connection to
+it, after it starts, and unpacks them into the container's `nodes/` directory.
 
 Pipelines that use the file-system tool (`tool_filesystem`), or the skills
 tool (`tool_skills`) with a skills folder, reach the account's file store
@@ -252,19 +252,15 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   runs on the CPU, and only where the task may download torch (see
   [Node packages](#node-packages)). Use a model server for GPU work.
 - A node that reads or writes the engine host's own files, Local File System
-  (`filesys`) and Local Text Output (`local-text-output`), refuses the start
+  (`filesys`) and Local Text Output (`local_text_output`), refuses the start
   of a task in a container or a pod, naming the node: there it would see only
   the task's own files, which go with the container. Run such a pipeline on an
   engine that runs its tasks as child processes (`--runtime=spawn`, the
   default).
-- A task runs the nodes in the image and the packaged nodes its run loads. A
-  custom node that only the engine's own `nodes/` directory holds is not
-  available in a task container. While the server cannot read its node index,
-  or the index is for another engine version (its log says
-  `NODE_REGISTRY_UNAVAILABLE: the node index could not be used` or
-  `NODE_VERSION_MISMATCH`), it cannot tell which nodes a task needs copied in,
-  so every task in a container or a pod is refused with that error until the
-  server is restarted with a usable index.
+- A task runs the nodes in the image and the nodes its run downloads from the
+  engine: each node its pipeline names, at the version the engine serves the
+  run's owner. A custom node that only the engine's own `nodes/` directory
+  holds is not available in a task container.
 - A task's crash dump stays in its container. When the engine runs with
   `--dumps`, a task that crashes writes one and its console names the file,
   but the container is removed when the task ends, and the dump with it.
@@ -406,11 +402,12 @@ pods an IPv4 address.
 ### How it differs from docker
 
 - **Files and storage.** A pod shares no filesystem with the engine, and
-  nothing is mounted into it: only the packaged nodes the run loads, 64 MiB at
-  most, and the directories named in `RR_K8S_MOUNTS` are copied in, when the
-  task starts; as under docker, a variable a child process would not get is
-  skipped unless `RR_SUBPROCESS_ENV` lists it. The file-system and skills
-  tools reach the store through the engine, as under docker.
+  nothing is mounted into it: only the directories named in `RR_K8S_MOUNTS`
+  are copied in, when the task starts; as under docker, a variable a child
+  process would not get is skipped unless `RR_SUBPROCESS_ENV` lists it. As
+  under docker, the run downloads the packaged nodes its pipeline names from
+  the engine over its own connection after it starts. The file-system and
+  skills tools reach the store through the engine, as under docker.
 - **CPU and memory readings.** They come from the cluster's metrics API, about
   every 15 seconds. Before its first task the engine lists them once: without
   a metrics server, or without `list` on `pods.metrics.k8s.io`, tasks read

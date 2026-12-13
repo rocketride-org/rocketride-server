@@ -6,8 +6,9 @@
 #
 # The edit loop of container:sync: the Python trees of dist/server copied over
 # the clean image of the same version, in seconds instead of a full build. The
-# binaries — the engine, libengine.so, libc++, lib/ and the C++ nodes — are the
-# clean image's and never change here; a change to them needs container:build.
+# binaries — the engine, libengine.so, libc++ and lib/ — are the clean image's
+# and never change here; a change to them needs container:build. (A C++ node's
+# library is in no image: a run downloads the node from the rail.)
 # Always FROM the -clean tag, never from a previous overlay, so layers do not
 # pile up. A local artifact: never pushed, release images are built from scratch.
 #
@@ -25,6 +26,8 @@ COPY --chown=1000:1000 dist/server/ai/ /opt/rocketride/ai/
 COPY --chown=1000:1000 dist/server/nodes/ /opt/rocketride/nodes/
 COPY --chown=1000:1000 dist/server/rocketride/ /opt/rocketride/rocketride/
 COPY --chown=1000:1000 dist/server/rocketride_common/ /opt/rocketride/rocketride_common/
+# The engine's Python baseline, root's like every file at the engine root (engine-base)
+COPY dist/server/requirements.txt /opt/rocketride/requirements.txt
 
 # The find | while below fails when find does
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -32,15 +35,17 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # COPY keeps the source's modes, without group write from any host, and a task
 # runs in the image's group: the copied trees get group write and setgid
 # directories, as in engine-base. Then, as engine-base does: whole-second mtimes
-# on the requirement files, and the engine recompiles constraints.txt once,
-# here, so a task start reuses it. A package new in ai/requirements.txt installs
-# from the warmed cache. What this RUN writes is made group-writable too.
+# on the requirement files this user owns (the baseline at the engine root is
+# root's, and only its owner may set its times), and the engine recompiles
+# constraints.txt once, here, so a task start reuses it. A package new in
+# ai/requirements.txt or in the baseline installs from the warmed cache. What
+# this RUN writes is made group-writable too.
 RUN find /opt/rocketride/{ai,nodes,rocketride,rocketride_common} -user rocketride ! -type l -exec chmod g=u {} + \
     && find /opt/rocketride/{ai,nodes,rocketride,rocketride_common} -user rocketride -type d -exec chmod g+s {} + \
-    && find /opt/rocketride \( -name 'requirement*.txt' -o -name 'overrides.txt' \) -type f \
+    && find /opt/rocketride \( -name 'requirement*.txt' -o -name 'overrides.txt' \) -type f -user rocketride \
     | while read -r f; do touch -d "@$(stat -c %Y "$f")" "$f"; done \
     && touch /tmp/.layer-start \
-    && ./engine -c "from depends import depends; depends('nodes/requirements.txt'); import ai.web" \
+    && ./engine -c "from depends import depends; depends('requirements.txt'); import ai.web" \
     && rm -rf /opt/rocketride/cache/satisfied /opt/rocketride/cache/install.lock /home/rocketride/.cache \
     && test -s /opt/rocketride/cache/constraints.txt \
     && find "$UV_CACHE_DIR" /opt/rocketride /home/rocketride -cnewer /tmp/.layer-start -user rocketride \
