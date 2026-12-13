@@ -194,9 +194,16 @@ An image of your own (`RR_DOCKER_IMAGE`, `RR_K8S_IMAGE`) is quicker with such a
 cache too, holding its nodes' packages at the image's `UV_CACHE_DIR`; without
 one, every task downloads its packages.
 
-The cache leaves out onnxruntime: a task is meant to run its models on a model
-server (`--modelserver`). Without one, a node that needs it downloads it on
-every start.
+The cache leaves out the local inference runtimes, torch and onnxruntime: a
+task is meant to run its models on a model server (`--modelserver`). Without
+one, these nodes run their model in the task and need those packages:
+`anonymize`, `audio_transcribe`, `audio_tts`, `background_removal`,
+`caption`, `depth_estimate`, `detect`, `detect_segment`, `embedding_image`,
+`embedding_transformer`, `embedding_video`, `face_detection`, `ner`, `ocr`
+and `pose_estimation`. The cache cannot serve them, so the task downloads
+them: torch alone is several gigabytes, downloaded again by every task. A task
+with no route to an index fails to load such a node. Give such tasks a model
+server.
 
 ## Files and storage
 
@@ -258,7 +265,8 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
 ## Known limits
 
 - No GPU reaches a task container, so a node that would compute on a local GPU
-  runs on the CPU. Use a model server for GPU work.
+  runs on the CPU, and only where the task can download torch (see
+  [Node packages](#node-packages)). Use a model server for GPU work.
 - A node that reads or writes the engine host's own files, Local File System
   (`filesys`) and Local Text Output (`local_text_output`), refuses the start
   of a task in a container or a pod, naming the node: there it would see only

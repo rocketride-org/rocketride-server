@@ -4146,7 +4146,12 @@ class TaskEngine(DAPBase):
                 self.debug_task_message(f'failed to start (exit code {exit_code})')
             else:
                 self._status.status = 'Stopped'
-                self.debug_task_message(f'terminated abnormally with exit code {exit_code}')
+                # What the run last said, when it said anything: a run that refuses itself (its nodes
+                # could not be fetched or installed) warns why and exits, and without this the log
+                # holds only its exit code
+                said = (self._status.errors or self._status.warnings or [None])[-1]
+                reason = f': {said}' if said else ''
+                self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
             self._status.state = TASK_STATE.CANCELLED.value
 
             # A crash after the run confirmed running leaves the holders

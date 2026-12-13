@@ -620,7 +620,6 @@ def _pip_available():
 def _ensure_pip():
     """Ensure pip is available using ensurepip."""
     if _pip_available():
-        debug('pip is available')
         return
 
     updateProgress('Bootstrapping pip...')
@@ -666,7 +665,6 @@ def _wheel_available() -> bool:
 def _ensure_wheel():
     """Ensure wheel is installed (needed for building packages with --no-build-isolation)."""
     if _wheel_available():
-        debug('wheel is available')
         return
 
     updateProgress('Installing wheel...')
@@ -704,7 +702,6 @@ def _ensure_setuptools():
     has the standard PEP 517 backend available at compile/install time.
     """
     if _setuptools_available():
-        debug('setuptools is available')
         return
 
     updateProgress('Installing setuptools...')
@@ -728,7 +725,6 @@ def _ensure_setuptools():
 def _ensure_uv():
     """Ensure uv is installed."""
     if _uv_available():
-        debug('uv is available')
         return
 
     updateProgress('Installing uv...')
@@ -2658,7 +2654,6 @@ def depends(requirements: Optional[str] = None):
     # Normalize path
     if requirements:
         requirements = os.path.abspath(requirements)
-        debug(f'  Path: {requirements}')
         if not os.path.exists(requirements):
             debug('  File not found, skipping')
             return
@@ -2672,8 +2667,6 @@ def depends(requirements: Optional[str] = None):
     lock_path = os.path.join(cache_dir, 'install.lock')
 
     with FileLock(lock_path):
-        debug(f'  Lock acquired: {lock_path}')
-
         # Phase 1: Bootstrap
         bootstrap()
 
