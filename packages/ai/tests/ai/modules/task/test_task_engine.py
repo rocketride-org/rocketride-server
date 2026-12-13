@@ -5724,6 +5724,8 @@ def test_an_engine_whose_stop_has_not_ended_still_holds_its_nodes_versions():
         built = TaskEngine.__new__(TaskEngine)
         built.nodes = {'acme.echo': {'sha256': sha256, 'version': version}}
         built.state, built._server = state, server
+        # A child-process run: its nodes folder is the server's, shared with every other run
+        built._launcher = SimpleNamespace(isolated=False)
         return built
 
     server = SimpleNamespace(engines={}, _engines_stopping=set())
@@ -5737,3 +5739,28 @@ def test_an_engine_whose_stop_has_not_ended_still_holds_its_nodes_versions():
     # Once the stop ended, the next version starts, whether or not the server has dropped the engine yet
     stopping.state = EngineState.STOPPED
     assert starting._check_node_versions() is None
+
+
+def test_a_container_or_pod_run_is_not_held_to_another_runs_version_of_a_node():
+    """A container or a pod unpacks its nodes into a folder of its own: no other run's version is in its way."""
+
+    def engine_of(sha256, version, state, server):
+        built = TaskEngine.__new__(TaskEngine)
+        built.nodes = {'acme.echo': {'sha256': sha256, 'version': version}}
+        built.state, built._server, built._launcher = state, server, server.launcher
+        return built
+
+    def refusal(isolated):
+        """What a start of v2 is told while v1 runs in the pool and another v1 is still stopping."""
+        server = SimpleNamespace(engines={}, _engines_stopping=set(), launcher=SimpleNamespace(isolated=isolated))
+        server.engines['a'] = engine_of('sha-1', 1, EngineState.RUNNING, server)
+        server._engines_stopping.add(engine_of('sha-1', 1, EngineState.STOPPING, server))
+        try:
+            engine_of('sha-2', 2, EngineState.NEW, server)._check_node_versions()
+        except RuntimeError as e:
+            return str(e)
+        return None
+
+    assert refusal(isolated=True) is None
+    # The runs of a subprocess runtime share the server's nodes folder: one version of a node at a time
+    assert refusal(isolated=False) == 'acme.echo v1 is running on this server; v2 runs once it stops'

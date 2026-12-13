@@ -524,7 +524,8 @@ class _DeployBase(DAPConn):
 
         Raises:
             ValueError: The version is not on the rail, is an app's, declares
-                roots, or the gate refuses it.
+                roots, records a build that did not end 'ok', or the gate
+                refuses it.
         """
         entries = await account.deployments_versions(org_id, project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
@@ -544,6 +545,18 @@ class _DeployBase(DAPConn):
             )
         if refusal:
             raise ValueError(refusal)
+
+        # A version the platform seeded is born 'ready' and records in its build whether its files were
+        # stored (seed_nodes.seed_node): one whose seed stopped or failed has no package for a run to
+        # download. A version uploaded through this door records no build, and its state says the same
+        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+        build_status = str(build.get('status') or '')
+        if build_status and build_status != 'ok':
+            raise ValueError(
+                f'Version {version} of {project_id} is not complete (build {build_status!r}): '
+                'its files were not all stored, so the store cannot serve it'
+            )
 
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
@@ -626,8 +639,9 @@ class _DeployBase(DAPConn):
         # deployment releases its hold before anyone is told
         await release_deployment_holds(self._server, org_id, team_id, project_id, action)
         # A public binding moved (a version published, repointed, enabled, disabled or removed there): on the
-        # platform's org, the credential types its nodes declare are read again from the rows
-        if team_id == PUBLIC_AUDIENCE:
+        # platform's org, the credential types its nodes declare are read again from the rows. A schedule, a
+        # source's configuration and a run are a pipeline's and move no binding: they read nothing again
+        if team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
             from .. import node_store
 
             await node_store.public_binding_changed(org_id)

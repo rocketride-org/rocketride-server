@@ -2620,11 +2620,12 @@ class TaskServer(DAPBase):
         """
         Refuse a caller without ``task.control`` a team-rung spec whose source drives itself, as the spec was built.
 
-        ``_start_pin`` reads the source's kind before its awaits, from the node version the rail served the
-        caller then. The spec is built later (``_build_spec``), from the version the rail serves at that
+        ``_start_from_pin`` reads the source's kind before its awaits, from the node version the rail served
+        the caller then. The spec is built later (``_build_spec``), from the version the rail serves at that
         moment: a node promoted in between may have turned a request source into a listener or a scan. This
         reads the kind the engine is keyed by (``EngineShape.self_driven``), from the very nodes the run is
-        handed, so the permission is checked against what runs.
+        handed, so a start's permission is checked against what runs. (A repoint moves no run to such a
+        spec at all: ``_repoint_superseded``.)
 
         Args:
             control: The control the spec was built on (its rung and owner set).
@@ -2907,7 +2908,8 @@ class TaskServer(DAPBase):
             account_info: The caller's account.
 
         Returns:
-            The repointed control, or None when the rung no longer publishes ``pin.version``.
+            The repointed control, or None when the rung no longer publishes ``pin.version`` or the version's
+            source, as its spec was built, drives itself.
 
         Raises:
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
@@ -2939,8 +2941,11 @@ class TaskServer(DAPBase):
             owner_account=account_info,
             told=account_info,
         )
-        # The caller's check of the source's kind was read before the awaits: checked again on the spec as built
-        self._require_control_of_self_driven(candidate, shape, account_info)
+        # The caller read the source's kind before the awaits; the spec was built from the node the rail serves
+        # now. A source that drives itself as built is not repointed, whoever calls: the call is refused as
+        # superseded, and the version starts (with a start's permission check) once this run has stopped
+        if shape.self_driven:
+            return None
 
         # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
         # telling its run began), then the control as it is after the awaits
@@ -5642,7 +5647,7 @@ class TaskServer(DAPBase):
         # the global key and the hosted policy. A node's cloud database is not
         # among them: it is authorized per handle at its open (R7 §7.5)
         shape = await self._build_spec(control, args, owner_account=owner_account, told=owner_account)
-        # A name call's start (``_start_pin``) checked the source's kind before the nodes were resolved for the
+        # A name call's start (``_start_from_pin``) checked the source's kind before the nodes were resolved for the
         # run: checked again on the spec as built, before anything is acquired
         self._require_control_of_self_driven(control, shape, owner_account)
         key = shape.key
@@ -5908,6 +5913,7 @@ class TaskServer(DAPBase):
         owner_account: Optional[AccountInfo],
         told: Optional[AccountInfo] = None,
         roots: Optional[Tuple[Any, ...]] = None,
+        nodes: Optional[Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]] = None,
         record: bool = True,
     ) -> EngineShape:
         """
@@ -5934,6 +5940,11 @@ class TaskServer(DAPBase):
                 them, kept as they are instead of resolved through
                 ``owner_account``: a restart by another person of the same
                 pipeline (``restart_task``). None resolves them.
+            nodes: The run's published and seeded nodes (``TaskControl.nodes``,
+                ``TaskControl.platform_nodes``) as its person was served them,
+                kept instead of resolved through ``owner_account``'s rungs: a
+                restart by another person of the same pipeline. None resolves
+                them.
             record: Whether the credential resolution records the run's
                 requirements (``resolve_credentials``): False for a restart by
                 another person (``restart_task``), which runs the run's own
@@ -5967,8 +5978,12 @@ class TaskServer(DAPBase):
         # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
         # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
         # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
-        # this request sees both kinds' definitions, and no other request does
-        control.nodes, control.platform_nodes = await node_store.resolve_kinds(owner_account, control.pipeline)
+        # this request sees both kinds' definitions, and no other request does. Another person's restart
+        # keeps the versions the run's person was served, never the ones the restarter's rungs serve
+        if nodes is not None:
+            control.nodes, control.platform_nodes = dict(nodes[0]), dict(nodes[1])
+        else:
+            control.nodes, control.platform_nodes = await node_store.resolve_kinds(owner_account, control.pipeline)
         node_store.use({**control.platform_nodes, **control.nodes})
 
         # Step 0b: the parameters map against the nodes it targets, now that their definitions are known
@@ -7147,16 +7162,25 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
+            from ai.account.node_deploy import with_node_names
+
             launch_args = args
             kept_roots = None
+            kept_nodes = None
             compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
+                # The control's pipeline names its nodes in their one form (``_build_spec``, step 0): the body
+                # is compared in that form, so ``rocketride.<type>`` for ``<type>`` is no change
                 compared = _canonical_pipeline(control.pipeline)
-                if _canonical_pipeline(candidate.pipeline) != compared:
+                if _canonical_pipeline(with_node_names(candidate.pipeline)) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots
+                # The nodes too stay as the run's person was served them: resolved through the restarter's
+                # rungs, the run could be handed another version (the restarter's own @me one) of a node
+                # that runs on the person's connections
+                kept_nodes = (control.nodes, control.platform_nodes)
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
 
             # Step 3: everything a start resolves for it, the new engine key
@@ -7177,6 +7201,7 @@ class TaskServer(DAPBase):
                 # The restarting person, another person included: the refusal goes to them
                 told=account_info,
                 roots=kept_roots,
+                nodes=kept_nodes,
                 record=compared is None,
             )
 
@@ -7226,6 +7251,7 @@ class TaskServer(DAPBase):
             if compared is not None and (
                 _canonical_pipeline(control.pipeline) != compared
                 or control.roots != kept_roots
+                or (control.nodes, control.platform_nodes) != kept_nodes
                 or self._spec_launch_args(control) != launch_args
             ):
                 raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)

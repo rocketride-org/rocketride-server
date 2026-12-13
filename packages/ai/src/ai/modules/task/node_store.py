@@ -415,8 +415,9 @@ async def refresh_declarations() -> None:
 
     One read of the publish rows (each carries its version's node record). A binding that does not serve,
     a row of another org, a version that records no declaration, and a node the engine has itself (its
-    sources declare its type) are left out; one declaration per node id. A read that fails is logged, and
-    the declarations are unknown until the next read succeeds.
+    sources declare its type) are left out; one declaration per node id. A read that fails is logged and
+    reported (:func:`unavailable`) until the next read succeeds. It replaces nothing: a server that has
+    read the declarations keeps the ones it read, and one that never has (its start) knows none.
 
     Reads overlap: every public binding that moves starts one. The one begun last read the rail after
     every change before it, so a read that ends after a later one has been kept changes nothing.
@@ -458,8 +459,12 @@ async def refresh_declarations() -> None:
     if begun < _refresh_kept:
         return
     _refresh_kept = begun
-    _declarations = read
     _declarations_unreadable = read is None
+    if read is None and _declarations is not None:
+        # Nothing reads the rail again until the next public binding moves: dropping what the last read
+        # found would refuse every platform node's credential type over one rail error until then
+        return
+    _declarations = read
     forget_credential_types()
 
 
@@ -492,5 +497,5 @@ def declarations() -> Tuple[bool, List[Dict[str, Any]]]:
 
 
 def unavailable() -> Optional[str]:
-    """Why the credential declarations are not known, in words fit for a caller (no server detail), or None."""
+    """Why the last read of the credential declarations failed, in words fit for a caller (no server detail), or None."""
     return DECLARATIONS_UNREADABLE if _declarations_unreadable else None

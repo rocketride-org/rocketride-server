@@ -314,6 +314,39 @@ def test_a_binding_left_on_an_older_seed_version_is_moved_to_the_current_one_wit
     assert (bound['version'], bound['state']) == (2, 'disabled')
 
 
+def test_a_binding_disabled_while_its_new_version_is_minted_stays_disabled(env, monkeypatch):
+    store_dir, seed = env
+    _boot()
+    (seed / 'nodes' / 'echo' / 'IGlobal.py').write_text('class IGlobal:\n    changed = True\n')
+    mint = seed_nodes.seed_node
+
+    async def minted_while_an_admin_disables(account, org_id, entry, *args):
+        registered = await mint(account, org_id, entry, *args)
+        if entry['id'] == ECHO:
+            await account.publish_set_state(org_id, 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE, 'disabled', ADMIN)
+        return registered
+
+    monkeypatch.setattr(seed_nodes, 'seed_node', minted_while_an_admin_disables)
+    account = _boot()
+
+    # The binding moves to the new version in the state it has when it is written, not the one read before the mint
+    bound = asyncio.run(account.publish_get('local', 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE))
+    assert (bound['version'], bound['state']) == (2, 'disabled')
+
+
+def test_a_node_whose_svg_icon_is_not_utf8_text_is_seeded_without_an_icon(env):
+    store_dir, seed = env
+    (seed / 'nodes' / 'echo' / 'services.json').write_text(json.dumps({**ECHO_DEFINITION, 'icon': 'echo.svg'}))
+    (seed / 'nodes' / 'echo' / 'echo.svg').write_bytes(b'<svg>\xff\xfe</svg>')
+
+    account = _boot()
+
+    # The node is on the rail, bound, and its summary carries no icon
+    bound = asyncio.run(account.publish_get('local', 'node', ECHO, seed_nodes.PUBLIC_AUDIENCE))
+    assert bound is not None and bound['version'] == 1
+    assert 'iconSvg' not in bound['node']['summary']
+
+
 def test_a_start_stopped_before_a_versions_files_are_stored_never_binds_that_version(env, monkeypatch):
     store_dir, _seed = env
 

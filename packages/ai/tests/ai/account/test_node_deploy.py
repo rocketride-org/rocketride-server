@@ -1037,8 +1037,12 @@ async def test_the_config_panel_resolves_the_node_published_to_its_caller(engine
     assert view['body']['resolved'] == {'properties': {'p': 1}}
 
 
-def _engine_of(nodes, state, pool, isolated=True):
-    """A TaskEngine that runs ``nodes`` (``resolve``) in ``state``, on a server whose engines are ``pool``."""
+def _engine_of(nodes, state, pool, isolated=False):
+    """A TaskEngine that runs ``nodes`` (``resolve``) in ``state``, on a server whose engines are ``pool``.
+
+    Not isolated unless asked: the runs of a child-process runtime share one nodes folder, which is where one
+    version of a node at a time is the rule.
+    """
     from ai.modules.task.task_engine import TaskEngine
 
     built = TaskEngine.__new__(TaskEngine)

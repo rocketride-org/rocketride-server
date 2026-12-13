@@ -933,22 +933,84 @@ def test_a_folder_that_holds_two_of_the_runs_nodes_is_fetched_and_named_once(mon
     assert [command for command, _ in rail.asked] == ['node.manifests', 'node.fetch']
 
 
+def test_a_folder_served_at_two_versions_to_one_run_refuses_the_run(monkeypatch, tmp_path):
+    from ai.common import node_packages
+
+    served = {'tool_mail': 'tool_suite', 'tool_cal': 'tool_suite'}
+    rail = _rail(monkeypatch, tmp_path, served, ['tool_mail', 'tool_cal'])
+    # The rail serves tool_cal at another version of the folder the two share: a whole, valid package of it
+    other = {'services.json': b'{"path": "nodes.tool_suite", "other": true}'}
+    rail.manifests['tool_cal']['sha256'] = node_packages.content_digest(other)
+    rail.packages['tool_cal'] = node_packages.pack('tool_suite', other)
+
+    # Never the second version unpacked over the first, with one of the two nodes run on the other's files
+    with pytest.raises(node.TaskNodesError, match='^Refusing to run: node tool_cal .* tool_suite .* two versions'):
+        node._install_nodes()
+
+    # Refused before anything is installed
+    assert [command for command, _ in rail.asked] == ['node.manifests']
+    assert not rail.nodes_dir.exists()
+
+
 def test_a_node_of_the_node_sources_is_used_from_there_unless_it_is_compiled(monkeypatch, tmp_path):
     from ai.common import node_packages
 
-    # The node sources (--nodes=<folder>): a Python node, and a C++ one, whose sources hold no library
+    # The node sources (--nodes=<folder>): a Python node, a C++ one, whose sources hold no library, and a
+    # folder that defines no node (what a branch switch leaves of a node the branch does not have)
     sources = tmp_path / 'sources'
     (sources / 'llm_x').mkdir(parents=True)
+    (sources / 'llm_x' / 'services.json').write_text('{}')
     (sources / 'ocr_c').mkdir()
+    (sources / 'ocr_c' / 'services.json').write_text('{}')
     (sources / 'ocr_c' / 'CMakeLists.txt').write_text('project(ocr_c)\n')
-    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x', 'ocr_c': 'ocr_c'}, ['llm_x', 'ocr_c'], sources=sources)
+    (sources / 'llm_gone' / '__pycache__').mkdir(parents=True)
+    served = {'llm_x': 'llm_x', 'ocr_c': 'ocr_c', 'llm_gone': 'llm_gone'}
+    rail = _rail(monkeypatch, tmp_path, served, list(served), sources=sources)
 
     modules = node._install_nodes()
 
-    assert modules == ['llm_x', 'ocr_c']
-    assert rail.asked[1:] == [('node.fetch', {'provider': 'ocr_c'})]
+    assert modules == ['llm_x', 'ocr_c', 'llm_gone']
+    assert rail.asked[1:] == [('node.fetch', {'provider': 'ocr_c'}), ('node.fetch', {'provider': 'llm_gone'})]
     assert not (rail.nodes_dir / 'llm_x').exists()
     assert node_packages.digest_of(str(rail.nodes_dir / 'ocr_c')) == rail.manifests['ocr_c']['sha256']
+    assert node_packages.digest_of(str(rail.nodes_dir / 'llm_gone')) == rail.manifests['llm_gone']['sha256']
+
+
+def test_a_nodes_folder_the_run_cannot_write_to_refuses_the_run_by_the_nodes_name(monkeypatch, tmp_path):
+    rail = _rail(monkeypatch, tmp_path, {'acme.echo': 'acme__echo'}, ['acme.echo'])
+    # A file where the nodes folder goes: neither the folder nor the node's lock can be made
+    rail.nodes_dir.write_bytes(b'')
+
+    with pytest.raises(node.TaskNodesError, match=r'^Refusing to run: node acme\.echo could not be installed'):
+        node._install_nodes()
+
+    assert [command for command, _ in rail.asked] == ['node.manifests']
+
+
+def test_a_fetch_that_is_still_going_keeps_its_lock_from_looking_abandoned(monkeypatch, tmp_path):
+    from ai.modules.data import channel
+
+    rail = _rail(monkeypatch, tmp_path, {'llm_x': 'llm_x'}, ['llm_x'])
+    lock = rail.nodes_dir / '.rrnode-lock-llm_x'
+    answer = channel.task_channel.request_sync
+    ages = []
+
+    def slow_fetch(command, arguments=None, *, data=None, sink=None, timeout=None):
+        if command != 'node.fetch':
+            return answer(command, arguments, data=data, sink=sink, timeout=timeout)
+        # The transfer has run for longer than a lock may age before another run takes it
+        long_ago = time.time() - 2 * node._NODE_LOCK_STALE_SECONDS
+        os.utime(lock, (long_ago, long_ago))
+        reply = answer(command, arguments, data=data, sink=sink, timeout=timeout)
+        ages.append(time.time() - os.path.getmtime(lock))
+        return reply
+
+    monkeypatch.setattr(channel.task_channel, 'request_sync', slow_fetch)
+
+    assert node._install_nodes() == ['llm_x']
+
+    # The chunk that arrived renewed the lock: a run waiting on it does not take it from a live install
+    assert len(ages) == 1 and ages[0] < node._NODE_LOCK_STALE_SECONDS
 
 
 @pytest.mark.parametrize('why', ['no-channel', 'no-required-nodes'])
@@ -1108,6 +1170,29 @@ def test_a_run_whose_nodes_cannot_be_installed_together_stops_and_names_them(mon
         node._compile_requirements(None)
 
     assert warned == ['Refusing to run: acme__a and acme__b cannot be installed together: Because shared==1']
+
+
+def test_a_run_whose_nodes_cannot_be_installed_takes_away_the_folders_it_unpacked(monkeypatch, tmp_path):
+    """Left there, the folder would fail the compile of every later engine start, the server's too."""
+    import depends
+
+    def conflict(*args, **kwargs):
+        raise depends.RequirementsConflict('acme__b cannot be installed with the engine: Because shared==1')
+
+    monkeypatch.setattr(depends, 'depends', conflict)
+    monkeypatch.setattr(node, 'warning', lambda message: None)
+    before, brought = tmp_path / 'acme__a', tmp_path / 'acme__b'
+    for folder in (before, brought):
+        folder.mkdir()
+        (folder / 'requirements.txt').write_text('shared==1\n')
+    monkeypatch.setattr(node, '_installed_now', [str(brought)])
+
+    with pytest.raises(node.TaskRequirementsError):
+        node._compile_requirements(None)
+
+    assert not brought.exists(), 'the folder this run unpacked is gone'
+    assert before.exists(), 'a folder that was there before the run stays'
+    assert node._installed_now == []
 
 
 def test_a_compile_that_fails_naming_no_node_refuses_the_run_too(monkeypatch):

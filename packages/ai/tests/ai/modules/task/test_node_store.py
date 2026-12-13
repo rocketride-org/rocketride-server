@@ -525,6 +525,26 @@ async def test_declarations_that_cannot_be_read_are_unknown_and_the_caller_is_to
 
 
 @pytest.mark.asyncio
+async def test_a_read_that_fails_on_a_running_server_keeps_the_declarations_read_before(store, monkeypatch):
+    """Nothing reads the rail again until a public binding moves, so one failed read drops no node's type."""
+    _public_rows(monkeypatch, [_row('rocketride.provider_x', DECLARATION)])
+    await node_store.refresh_declarations()
+    assert node_store.declarations() == (True, [DECLARATION])
+
+    _public_rows(monkeypatch, [], error=OSError('the rail is away'))
+    await node_store.refresh_declarations()
+
+    # What was read stays known; the failed read is still reported
+    assert node_store.declarations() == (True, [DECLARATION])
+    assert node_store.unavailable() == node_store.DECLARATIONS_UNREADABLE
+
+    # The next read that succeeds replaces them and clears the report
+    _public_rows(monkeypatch, [])
+    await node_store.refresh_declarations()
+    assert node_store.declarations() == (True, []) and node_store.unavailable() is None
+
+
+@pytest.mark.asyncio
 async def test_a_read_of_the_declarations_that_ends_after_a_later_one_changes_nothing(store, monkeypatch):
     import asyncio
 

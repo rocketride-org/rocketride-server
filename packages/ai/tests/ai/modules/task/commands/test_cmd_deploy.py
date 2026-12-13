@@ -1437,6 +1437,46 @@ class TestPublicDeploy:
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_version_whose_recorded_build_did_not_end_ok_is_refused_the_store(self, account_stub):
+        # A seeded version is born 'ready' and its build says whether its files were stored: one whose
+        # seed stopped ('seeding') or failed has no package for a run to download
+        conn = _make_conn(_account_info())
+        for status in ('seeding', 'failed'):
+            account_stub.deployments_versions.return_value = [
+                {'version': 1, 'state': 'ready', 'metadata': {'build': {'status': status, 'seeded': True}}}
+            ]
+            with pytest.raises(ValueError, match='is not complete'):
+                await conn._deploy_deploy({}, dict(self._DEPLOY))
+        account_stub.deployments_deploy.assert_not_awaited()
+        account_stub.deployments_versions.return_value = [
+            {'version': 1, 'state': 'ready', 'metadata': {'build': {'status': 'ok', 'seeded': True}}}
+        ]
+        await conn._deploy_deploy({}, dict(self._DEPLOY))
+        assert account_stub.deployments_deploy.await_args.args[1] == '@public'
+
+    @pytest.mark.asyncio
+    async def test_only_a_moved_public_binding_reads_the_declarations_again(self, account_stub, monkeypatch):
+        import ai.modules.task.node_store as node_store
+
+        changed = AsyncMock()
+        monkeypatch.setattr(node_store, 'public_binding_changed', changed)
+        monkeypatch.setattr(cmd_mod, 'release_deployment_holds', AsyncMock())
+        monkeypatch.setattr(cmd_mod, 'broadcast_deploy_changed', AsyncMock())
+        conn = _make_conn(_account_info())
+
+        # A schedule, a source's configuration and a run are a pipeline's: no binding moved
+        for action in ('schedule', 'schedule_pause', 'schedule_resume', 'source_config', 'run'):
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+        changed.assert_not_awaited()
+        # A team's binding is not the public one
+        await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', 'deploy')
+        changed.assert_not_awaited()
+
+        for action in ('deploy', 'enabled', 'disabled', 'removed'):
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+        assert [call.args for call in changed.await_args_list] == [('org-1',)] * 4
+
+    @pytest.mark.asyncio
     async def test_a_version_not_on_the_rail_is_refused_by_name(self, account_stub):
         account_stub.deployments_versions.return_value = []
         with pytest.raises(ValueError, match='version 1 is not published for acme.proj-1'):

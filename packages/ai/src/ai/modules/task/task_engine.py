@@ -6225,7 +6225,9 @@ class TaskEngine(DAPBase):
         The server places no node: the run fetches every node its pipeline names over its data channel, from
         the rail, once it has started (``node_fetch``, ``ai/node.py``), and unpacks it into its nodes folder.
         The runs of a runtime that shares the server's disk share that folder, and a node's folder holds one
-        version, so a second version of a node starts once the run using the first has stopped.
+        version, so a second version of a node starts once the run using the first has stopped. A container
+        or a pod (``launcher.isolated``) has a nodes folder of its own, and the server has one runtime, so
+        no run of such a server is refused here.
 
         Which runtime a run uses (a subprocess, a container, a pod) is the operator's choice, made with
         ``--runtime``. Nothing here limits a published node to one of them: an installation's rail holds what
@@ -6234,7 +6236,7 @@ class TaskEngine(DAPBase):
         Raises:
             RuntimeError: Another engine runs another version of one of its published nodes.
         """
-        if not self.nodes:
+        if not self.nodes or self._launcher.isolated:
             return
         ended = (EngineState.STOPPED, EngineState.FAILED)
         # An engine leaves the pool when its stop begins, and its process still reads its nodes until the

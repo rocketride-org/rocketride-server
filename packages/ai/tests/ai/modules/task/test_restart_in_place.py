@@ -2677,3 +2677,92 @@ async def test_a_restart_that_resolves_another_version_of_a_published_node_moves
     assert control.nodes['acme.echo']['sha256'] == 'sha-2' and control.moved
     new = await ts.ensure_engine(control)
     assert new.nodes == control.nodes
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_keeps_the_nodes_its_person_was_served(catalog, engines, monkeypatch):
+    """The restarter's rungs may serve another version of a node (their own @me one): the run keeps its person's."""
+    asked = []
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        # A start's or a restart's resolution: each person's rungs serve a version of their own
+        if not engine_rows:
+            return {}, {}
+        user = getattr(account_info, 'userId', '') or 'nobody'
+        asked.append(user)
+        return {'acme.echo': {'sha256': f'sha-of-{user}', 'module': 'acme__echo'}}, {}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve_kinds', resolve_kinds)
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    served = copy.deepcopy(control.nodes)
+    asked.clear()
+
+    result = await _restart_as(ts, control, _pipeline(), _person('user-b'))
+
+    # Nothing was resolved through user-b's rungs, and the run holds the version it held
+    assert result['token'] == control.control_id
+    assert asked == [] and control.nodes == served
+
+    # The person's own restart resolves through their rungs, as before
+    await _restart_as(ts, control, _pipeline(), _person('user-a'))
+    assert asked == ['user-a']
+
+
+@pytest.mark.asyncio
+async def test_another_person_restarting_with_a_platform_node_named_by_its_rail_id_is_accepted(catalog, engines):
+    """``rocketride.prompt`` and ``prompt`` name one node: the body in the other spelling is the same pipeline."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
+    stored = copy.deepcopy(control.pipeline)
+    spelled = _pipeline(instructions=['Be brief.'])
+    spelled['components'][1]['provider'] = 'rocketride.prompt'
+
+    refused = None
+    try:
+        await _restart_as(ts, control, spelled, _person('user-b'))
+    except PermissionError as e:
+        refused = str(e)
+    assert refused is None
+    assert _by_component_id(control.pipeline) == _by_component_id(stored)
+
+    # A change in that spelling is still a change
+    spelled['components'][1]['config'] = {'instructions': ['Be thorough.']}
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, spelled, _person('user-b'))
+    assert _by_component_id(control.pipeline) == _by_component_id(stored)
+
+
+@pytest.mark.asyncio
+async def test_a_version_whose_source_drives_itself_as_built_is_not_repointed_by_any_caller(
+    catalog, engines, deployments, monkeypatch
+):
+    """The source's node was promoted between the call's read and the build: as built it listens, and no call moves the run."""
+    import dataclasses
+
+    from . import test_resolve_target as resolve_tests
+
+    resolve_tests._promote(deployments, 1, 'v1')
+    ts = resolve_tests._server()
+    # task.control passes a start's permission check: the refusal is the stop-first rule, not a permission
+    controller = resolve_tests._team_reader(['task.data', 'task.control'])
+    control = await resolve_tests._resolve(ts, ADDRESS, controller, 'task.data')
+    assert control.version == 1
+
+    build = task_server_module.TaskServer._build_spec
+
+    async def built_as_a_listener(self, candidate, launch_args, **kwargs):
+        # Version 2's spec, built from the node the rail serves by then, drives itself
+        shape = await build(self, candidate, launch_args, **kwargs)
+        return dataclasses.replace(shape, self_driven=True) if candidate.version == 2 else shape
+
+    monkeypatch.setattr(task_server_module.TaskServer, '_build_spec', built_as_a_listener)
+    resolve_tests._promote(deployments, 2, 'v2')
+    reason = None
+    try:
+        await resolve_tests._resolve(ts, ADDRESS, controller, 'task.data')
+    except TaskError as e:
+        reason = e.reason
+
+    assert reason == 'superseded'
+    assert control.version == 1 and resolve_tests._instructions(control) == ['v1'] and control.restarting is None

@@ -1,11 +1,13 @@
 import argparse
+import glob
+import io
 import json
 import os
 import sys
 import asyncio
 import threading
 import time
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Remove auto-added script directory to avoid import conflicts with the ai package
 if sys.path and (sys.path[0].endswith('ai') or sys.path[0].endswith('ai\\') or sys.path[0].endswith('ai/')):
@@ -44,7 +46,9 @@ _NODE_MANIFESTS_COMMAND = 'node.manifests'
 _NODE_FETCH_COMMAND = 'node.fetch'
 
 # How long one run waits for another that is installing the same node, and the
-# age past which the other's lock is taken to be left by a run that died
+# age past which the other's lock is taken to be left by a run that died. A
+# live install renews its lock with every chunk of the package (_HeldPackage),
+# so the age is the time since its last chunk, never the length of the transfer
 _NODE_LOCK_WAIT_SECONDS = 120.0
 _NODE_LOCK_STALE_SECONDS = 300.0
 _NODE_LOCK_POLL_SECONDS = 0.1
@@ -353,7 +357,8 @@ def _acquire_node_lock(path: str) -> None:
     Runs on one host share the nodes folder, and two that need the same node
     must not unpack it at once. The lock is a file created exclusively; one
     older than ``_NODE_LOCK_STALE_SECONDS`` was left by a run that died and
-    is taken over.
+    is taken over. A run that is still fetching keeps its lock younger than
+    that (``_HeldPackage``).
 
     Args:
         path: The lock file.
@@ -380,6 +385,56 @@ def _acquire_node_lock(path: str) -> None:
         if time.monotonic() >= deadline:
             raise TaskNodesError(f'Refusing to run: another run is still installing {os.path.basename(path)}')
         time.sleep(_NODE_LOCK_POLL_SECONDS)
+
+
+class _HeldPackage(io.BytesIO):
+    """The package a run fetches while it holds a node's lock: each chunk that arrives renews the lock.
+
+    A lock older than ``_NODE_LOCK_STALE_SECONDS`` is taken over as a dead
+    run's. The channel bounds the wait for each chunk, so a fetch that is
+    still going writes here well within that age and its lock is never taken
+    from it, however long the whole transfer takes.
+    """
+
+    def __init__(self, lock: str) -> None:
+        """Start an empty package.
+
+        Args:
+            lock: The lock file this run holds for the node.
+        """
+        super().__init__()
+        self._lock = lock
+
+    def write(self, chunk) -> int:
+        """Renew the lock, then keep the chunk.
+
+        Args:
+            chunk: The bytes that arrived.
+
+        Returns:
+            The number of bytes kept.
+
+        Raises:
+            OSError: The lock is gone: this run no longer holds the node.
+        """
+        os.utime(self._lock)
+        return super().write(chunk)
+
+
+def _has_definition(sources: str, module: str) -> bool:
+    """Whether a folder of the node sources defines a node: it holds a services file.
+
+    A folder a branch switch left behind (a ``__pycache__`` and nothing else)
+    defines none, and the node is then installed like any other.
+
+    Args:
+        sources: The node sources folder (``--nodes=<folder>``).
+        module: The node's folder name.
+
+    Returns:
+        True when the folder holds a ``services*.json``.
+    """
+    return bool(glob.glob(os.path.join(glob.escape(os.path.join(sources, module)), 'services*.json')))
 
 
 def _is_compiled_source(sources: str, module: str) -> bool:
@@ -426,7 +481,7 @@ def _install_nodes() -> Optional[List[str]]:
     2. The server returns their manifests (``node.manifests``): for each node
        the rail serves this run's owner, its folder under the nodes folder and
        the digest of the version served.
-    3. A node the node sources hold (``--nodes=<folder>``) is used from there,
+    3. A node the node sources define (``--nodes=<folder>``, ``_has_definition``) is used from there,
        unless it is a compiled one (``_is_compiled_source``): its sources hold
        no library, so it is installed like any other and the engine takes its
        definition from the sources and its library from the nodes folder.
@@ -445,11 +500,9 @@ def _install_nodes() -> Optional[List[str]]:
         run has no manifests to ask for (no data channel, no task file) and so loads every node on disk.
 
     Raises:
-        TaskNodesError: The server did not answer or refused a node, a package did not match its digest, or
-            one could not be unpacked.
+        TaskNodesError: The server did not answer or refused a node, served one folder at two versions, a
+            package did not match its digest, or one could not be unpacked into the nodes folder.
     """
-    import io
-
     from ai.common import node_packages
     from ai.modules.data.channel import ChannelError, ChannelUnavailable, task_channel
     from rocketlib import monitorStatus, nodesSourceDir
@@ -474,41 +527,74 @@ def _install_nodes() -> Optional[List[str]]:
 
     sources = nodesSourceDir()
     nodes_dir = _nodes_dir()
-    modules: List[str] = []
-    for node in reply.get('nodes') or []:
+    served = reply.get('nodes') or []
+    # Folder -> the digest it is served at, in the server's order. Settled before anything is installed:
+    # one folder can hold several of the run's nodes and holds one version of them all, so a second digest
+    # for it would be unpacked over the first and one of the nodes would run on another version's files
+    modules: Dict[str, str] = {}
+    for node in served:
+        if modules.setdefault(str(node['module']), str(node['sha256'])) != str(node['sha256']):
+            raise TaskNodesError(
+                f'Refusing to run: node {node["provider"]} and another node of this run share the folder '
+                f'{node["module"]} and are served at two versions of it'
+            )
+    for node in served:
         provider, module, sha256 = str(node['provider']), str(node['module']), str(node['sha256'])
-        if module not in modules:
-            modules.append(module)
-        # The node sources first: a node found there is the one that runs
-        if sources and os.path.isdir(os.path.join(sources, module)) and not _is_compiled_source(sources, module):
+        # The node sources first: a node defined there is the one that runs
+        if sources and _has_definition(sources, module) and not _is_compiled_source(sources, module):
             continue
         folder = os.path.join(nodes_dir, module)
         if node_packages.digest_of(folder) == sha256:
             continue
-        os.makedirs(nodes_dir, exist_ok=True)
         lock = os.path.join(nodes_dir, f'.rrnode-lock-{module}')
-        _acquire_node_lock(lock)
+        try:
+            os.makedirs(nodes_dir, exist_ok=True)
+            _acquire_node_lock(lock)
+        except OSError as e:
+            # A nodes folder this run cannot write to: said as a refusal, like any node it cannot install
+            raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
         try:
             # Another run may have installed it while this one waited
             if node_packages.digest_of(folder) == sha256:
                 continue
             monitorStatus(f'Installing node {provider}')
-            package = io.BytesIO()
+            package = _HeldPackage(lock)
             try:
                 task_channel.request_sync(_NODE_FETCH_COMMAND, {'provider': provider}, sink=package)
-            except (ChannelError, ChannelUnavailable) as e:
+            except (ChannelError, ChannelUnavailable, OSError) as e:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be fetched ({e})') from e
             try:
                 node_packages.unpack(module, package.getvalue(), sha256, nodes_dir)
             except (node_packages.NodePackageInvalid, OSError) as e:
                 raise TaskNodesError(f'Refusing to run: node {provider} could not be installed ({e})') from e
+            _installed_now.append(folder)
             debug(f'installed node {provider} v{node.get("version")} into {folder}')
         finally:
             try:
                 os.remove(lock)
             except OSError:
                 pass
-    return modules
+    return list(modules)
+
+
+#: The node folders this run unpacked (``_install_nodes``), for ``_remove_installed``
+_installed_now: List[str] = []
+
+
+def _remove_installed() -> None:
+    """Remove the node folders this run unpacked, after their requirements could not be compiled.
+
+    Every engine process compiles its constraints from all of the nodes folder as it starts, the server's
+    too. A node this run brought that cannot be installed with what is there would refuse every one of
+    them, not only this run, until someone deleted the folder by hand: the run that brought it takes it
+    away again. A folder that was there before this run stays.
+    """
+    import shutil
+
+    while _installed_now:
+        folder = _installed_now.pop()
+        shutil.rmtree(folder, ignore_errors=True)
+        debug(f'removed {folder}: its requirements could not be compiled with the nodes already here')
 
 
 def _open_channel_and_install(server: Optional[Any], future: Optional[Any] = None) -> Optional[List[str]]:
@@ -683,6 +769,8 @@ def _compile_requirements(modules: Optional[List[str]]) -> None:
         # every install of this run would be made against constraints that are not there
         message = f'Refusing to run: {e}'
         warning(message)
+        # What this run unpacked is taken away again, or the same failure meets every later engine start
+        _remove_installed()
         raise TaskRequirementsError(message) from e
 
 

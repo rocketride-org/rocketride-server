@@ -1259,12 +1259,22 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
             try:
                 _compile_constraints(constraints_path, combined_next, overrides_next)
             except RuntimeError as e:
-                # Name the node, or the two nodes, the set cannot be installed with
-                conflict = _conflict(req_files, override_files)
+                # Name the node, or the two nodes, the set cannot be installed with. The probes only add a
+                # name to the refusal: one that cannot write or read its files leaves the resolver's error
+                try:
+                    conflict = _conflict(req_files, override_files)
+                except OSError as probe_error:
+                    debug(f'  Could not probe for the conflicting node ({probe_error}); no node is named')
+                    conflict = None
                 if conflict:
                     raise RequirementsConflict(conflict) from e
                 raise
 
+            # The compile has written the new constraints. The key goes before the files beside them are
+            # swapped: a swap that fails leaves no key, so the next call compiles again, rather than a key
+            # of the previous set over constraints of this one
+            if os.path.exists(hash_file):
+                os.remove(hash_file)
             os.replace(combined_next, combined_path)
             os.replace(overrides_next, overrides_path)
         except FileNotFoundError as e:
@@ -1282,8 +1292,13 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
         if own_heartbeat:
             _stop_heartbeat()
 
-    # Save new hash
-    _save_hash(hash_file, current_hash)
+    # Another run replaces a node's folder under its own lock, so a file hashed above can have been another
+    # version by the time it was compiled. The key is saved only while the files still ask for what was
+    # hashed; otherwise none is, and the next call compiles again
+    if _compute_hash(req_files, override_files) == current_hash:
+        _save_hash(hash_file, current_hash)
+    else:
+        debug('  A requirement file changed while the constraints were compiled; no key is saved')
 
     return constraints_path
 
@@ -1316,6 +1331,10 @@ def _refuse_partial_set(req_files: list[str], found: set) -> None:
 
 #: Above this many node folders with requirement or override files, only each node alone is probed, not each pair
 _CONFLICT_PAIR_LIMIT = 12
+
+#: The seconds the probes may take in all. They run under install.lock, every other install waiting, and a
+#: compile has no time limit of its own: past this no further probe starts and the resolver's error stands
+_CONFLICT_BUDGET_SECONDS = 120
 
 
 def _node_of(path: str) -> Optional[str]:
@@ -1386,7 +1405,9 @@ def _conflict(req_files: list[str], override_files: list[str]) -> Optional[str]:
     a failure that is no node's doing (an index that cannot be reached) names
     no node; then each node with them; then, with at most
     ``_CONFLICT_PAIR_LIMIT`` node folders, each pair of nodes with them. The
-    first probe that fails is the answer.
+    first probe that fails is the answer. No probe starts once the probes have
+    taken ``_CONFLICT_BUDGET_SECONDS`` in all: every other install waits on
+    them, and the resolver's own error is refusal enough.
 
     Args:
         req_files: The requirement files whose compile failed.
@@ -1395,7 +1416,7 @@ def _conflict(req_files: list[str], override_files: list[str]) -> Optional[str]:
     Returns:
         ``<node> cannot be installed with the engine: <resolver tail>``, or
         ``<a> and <b> cannot be installed together: <resolver tail>``; None
-        when no node file is involved or the probes name nothing.
+        when no node file is involved, the probes name nothing, or their time ran out.
     """
     base_reqs: list[str] = []
     base_overrides: list[str] = []
@@ -1418,11 +1439,21 @@ def _conflict(req_files: list[str], override_files: list[str]) -> Optional[str]:
             base_overrides + [path for name in chosen for path in node_overrides.get(name, [])],
         )
 
+    deadline = time.monotonic() + _CONFLICT_BUDGET_SECONDS
+
+    def out_of_time() -> bool:
+        if time.monotonic() < deadline:
+            return False
+        debug(f'The probes took over {_CONFLICT_BUDGET_SECONDS}s; no node is named')
+        return True
+
     updateProgress('Finding which nodes cannot be installed together...')
     if fails([]) is not None:
         debug('The engine baseline fails to compile without any node; no node is named')
         return None
     for name in names:
+        if out_of_time():
+            return None
         reason = fails([name])
         if reason is not None:
             return f'{name} cannot be installed with the engine: {reason}'
@@ -1431,6 +1462,8 @@ def _conflict(req_files: list[str], override_files: list[str]) -> Optional[str]:
         return None
     for i, first in enumerate(names):
         for second in names[i + 1 :]:
+            if out_of_time():
+                return None
             reason = fails([first, second])
             if reason is not None:
                 return f'{first} and {second} cannot be installed together: {reason}'

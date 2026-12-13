@@ -240,8 +240,12 @@ def node_summary_of(entry: Dict[str, Any], files: Dict[str, bytes]) -> Dict[str,
     icon_svg: Optional[str] = None
     icon = definition.get('icon')
     if isinstance(icon, str) and icon.lower().endswith('.svg') and icon in files:
-        # utf-8-sig: an icon file may carry a BOM
-        icon_svg = files[icon].decode('utf-8-sig')
+        # utf-8-sig: an icon file may carry a BOM. A file that is not UTF-8 text is no icon: the node is
+        # seeded without one, as the engine's own catalogue lists it (services_catalog._read_icon)
+        try:
+            icon_svg = files[icon].decode('utf-8-sig')
+        except UnicodeDecodeError as exc:
+            warning(f'[seed_nodes] {entry.get("moduleId")}/{icon} is not UTF-8 text and is not carried: {exc}')
     record: Dict[str, Any] = {'summary': summary_from_definition(definition, icon_svg)}
     declaration = declaration_of(definition)
     if declaration is not None:
@@ -471,7 +475,9 @@ async def seed_manifest_node(account: Any, org_id: str, entry: Dict[str, Any], a
     version = int(registered.get('version', 1))
 
     # Step 4: bind the public audience, unless it serves a deliberate deploy.
-    # A binding an admin disabled stays disabled across the move
+    # A binding an admin disabled stays disabled across the move. Read again: the mint expanded the
+    # definition and stored the files, and a binding disabled meanwhile must not be enabled by this write
+    public = await account.publish_get(org_id, KIND, node_id, PUBLIC_AUDIENCE)
     if public_serves_user_deploy(rows, public):
         debug(f'[seed_nodes] {node_id}: the public binding serves a direct deploy and is left alone')
         return True

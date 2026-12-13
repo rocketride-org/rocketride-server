@@ -507,6 +507,65 @@ class TestEnsureConstraints:
         after = {name: (cache / name).read_text(encoding='utf-8') for name in sorted(os.listdir(cache))}
         assert after == previous
 
+    def test_a_node_replaced_while_the_constraints_compile_saves_no_key_for_the_version_hashed(
+        self, exe_dir, monkeypatch
+    ):
+        """Another run swaps a node's folder under its own lock: constraints of v2 are never kept under v1's key."""
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        node_requirements = _write(exe_dir / 'nodes' / 'llm_x' / 'requirements.txt', 'shared==1\n')
+        compiled = []
+
+        def compile_(constraints_path, combined_path, overrides_path):
+            # The other run's swap lands after this call hashed v1 and before its inputs are read
+            if not compiled:
+                node_requirements.write_text('shared==2\n', encoding='utf-8')
+                depends._combine_requirements(depends._find_requirement_files(), combined_path)
+            with open(combined_path, encoding='utf-8') as f:
+                compiled.append('shared==2' if 'shared==2' in f.read() else 'shared==1')
+            with open(constraints_path, 'w', encoding='utf-8') as f:
+                f.write(compiled[-1] + '\n')
+
+        monkeypatch.setattr(depends, '_compile_constraints', compile_)
+        depends.ensure_constraints()
+        assert compiled == ['shared==2']
+
+        # v1 is back (a run of an owner served v1): its set is compiled, not answered from v2's constraints
+        node_requirements.write_text('shared==1\n', encoding='utf-8')
+        constraints = depends.ensure_constraints()
+
+        assert compiled == ['shared==2', 'shared==1']
+        with open(constraints, encoding='utf-8') as f:
+            assert f.read() == 'shared==1\n'
+
+    def test_a_swap_that_fails_after_the_compile_leaves_no_key_of_the_previous_set(
+        self, exe_dir, compile_calls, monkeypatch
+    ):
+        """The compile has replaced the constraints by then: the previous set's key must not answer for them."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _write(exe_dir / 'ai' / 'overrides.txt', 'pyjwt>=2\n')
+        depends.ensure_constraints()
+        node_requirements = _write(exe_dir / 'nodes' / 'llm_x' / 'requirements.txt', 'alpha==1\n')
+        real_replace = os.replace
+        refuse = [True]
+
+        def replace(source, target):
+            if refuse[0] and str(target).endswith('overrides-combined.txt'):
+                raise PermissionError(target)
+            real_replace(source, target)
+
+        monkeypatch.setattr(depends.os, 'replace', replace)
+        with pytest.raises(PermissionError):
+            depends.ensure_constraints()
+        assert len(compile_calls) == 2
+        refuse[0] = False
+
+        # The previous set again: its constraints were overwritten, so it is compiled, not read from the cache
+        node_requirements.unlink()
+        depends.ensure_constraints()
+
+        assert len(compile_calls) == 3
+
 
 class TestInstallRequirements:
     def test_comment_only_file_is_skipped_without_installing(self, tmp_path, monkeypatch):
@@ -1366,6 +1425,50 @@ class TestConflict:
         assert str(failed.value) == 'Failed to compile constraints: Because shared==1 and shared==2 conflict'
         # The full set, the engine alone, then each of the 13 nodes alone: no pair
         assert len(solver) == 1 + 1 + 13
+
+    def test_probes_that_outlast_their_time_name_no_node_and_the_resolver_error_stands(
+        self, exe_dir, solver, monkeypatch
+    ):
+        """The probes run under install.lock: past their time no further one starts."""
+        clock = [0.0]
+        compile_ = depends._compile_constraints
+
+        def slow_compile(constraints_path, combined_path, overrides_path):
+            clock[0] += 50
+            return compile_(constraints_path, combined_path, overrides_path)
+
+        monkeypatch.setattr(depends, '_compile_constraints', slow_compile)
+        # depends' own view of the clock only, each compile taking 50s of it
+        monkeypatch.setattr(depends, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+        # raising=False: the case runs, and fails on its assertions, on a depends that has no budget
+        monkeypatch.setattr(depends, '_CONFLICT_BUDGET_SECONDS', 100, raising=False)
+        self._node(exe_dir, 'store_a', 'shared==1\n')
+        self._node(exe_dir, 'store_b', 'shared==2\n')
+        self._node(exe_dir, 'store_c', 'gamma==1\n')
+
+        with pytest.raises(RuntimeError) as failed:
+            depends.ensure_constraints()
+
+        assert not isinstance(failed.value, depends.RequirementsConflict)
+        assert str(failed.value) == 'Failed to compile constraints: Because shared==1 and shared==2 conflict'
+        # The full set, then the engine alone and store_a (100s of probes): the time is up, store_b is not probed
+        assert len(solver) == 3
+
+    def test_a_probe_that_cannot_write_its_files_leaves_the_resolver_error(self, exe_dir, solver, monkeypatch):
+        """The probes only add a name: an OSError of theirs must not replace the refusal callers act on."""
+        self._node(exe_dir, 'store_a', 'shared==1\n')
+        self._node(exe_dir, 'store_b', 'shared==2\n')
+
+        def probe_cannot_write(req_files, override_files):
+            raise PermissionError('probe-combined.txt')
+
+        monkeypatch.setattr(depends, '_probe', probe_cannot_write)
+
+        with pytest.raises(Exception) as failed:
+            depends.ensure_constraints()
+
+        assert isinstance(failed.value, RuntimeError)
+        assert str(failed.value) == 'Failed to compile constraints: Because shared==1 and shared==2 conflict'
 
     def test_a_failure_of_the_engine_alone_names_no_node(self, exe_dir, solver):
         """An index that cannot be reached, or the engine's own files at odds, is no node's doing."""
