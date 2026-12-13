@@ -2712,10 +2712,12 @@ def _make_process_conn(monkeypatch, pipe):
     conn._begin = lambda conn_pipe: None
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
     monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
-    # The real open counts the pipe out and binds its tree; the put-back that undoes both is stood in for here,
-    # so both tables are this test's own and nothing is left in the module's
+    # The real open counts the pipe out, binds its tree and holds a step binding; the put-back that undoes them is
+    # stood in for here,
+    # so the three tables are this test's own and nothing is left in the module's
     monkeypatch.setattr(data_conn, '_REQUEST_PIPES', MagicMock())
     monkeypatch.setattr(data_conn, '_TRACE_BINDINGS', {})
+    monkeypatch.setattr(data_conn, '_STEP_BINDINGS', {})
     conn.steps = []
     conn._write_sync = lambda conn_pipe, data: conn.steps.append(('write', data))
     conn._flush_text = lambda conn_pipe: conn.steps.append(('flush',))
