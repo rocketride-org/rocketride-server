@@ -14,6 +14,10 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "discord://",
+	//
+	// Required for a node shipped with the engine:
+	//		The most the node can do with any settings: read, write or destructive
+	//
 	"permission": "write",
 	//
 	// Required:
