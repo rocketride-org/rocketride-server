@@ -36,7 +36,7 @@ def test_default_model_is_declared_and_selectable():
 
 
 def test_every_branch_pins_its_context_window():
-    """The context optimizer's catalog reads the per-model window from the resolved schema."""
+    """Every fixed model branch declares its context window (``modelTotalTokens``) in the resolved schema."""
     selector = _model_selector(_load_services())
     for model, branch in selector['enum'].items():
         if model == 'custom':

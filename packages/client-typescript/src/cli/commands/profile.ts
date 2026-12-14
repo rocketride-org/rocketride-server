@@ -38,7 +38,7 @@
 import { Command } from 'commander';
 import { RocketRideClient } from '../../client/client';
 import { CProfileReportTreeResponse, CProfileStatusResponse, CProfileThreadInfo, CProfileTreeNode } from '../../client/types';
-import { addConnectionOptions, connectClient, onInterrupt, runCliCommand } from '../common';
+import { addConnectionOptions, connectClient, onInterrupt, parseCount, runCliCommand } from '../common';
 import { Output } from '../output';
 
 /** Locale grouped counts are pinned to, as the Python CLI's `f'{n:,}'` is. */
@@ -115,24 +115,6 @@ function parseDecimal(text: string | undefined): number | null {
 	}
 	const value = Number(text);
 	return Number.isFinite(value) ? value : null;
-}
-
-/**
- * Parse a non-negative integer exactly as typed; one grammar in both CLIs.
- *
- * Past 2^53 a JavaScript number no longer holds the digits it was given,
- * so such a count is refused rather than silently rounded; the Python CLI
- * refuses the same range to keep the two answering alike.
- *
- * @param text - The option value.
- * @returns The number, or null when the text is not an exact one.
- */
-function parseCount(text: string | undefined): number | null {
-	if (text === undefined || !/^[0-9]+$/.test(text)) {
-		return null;
-	}
-	const value = Number(text);
-	return Number.isSafeInteger(value) ? value : null;
 }
 
 /**

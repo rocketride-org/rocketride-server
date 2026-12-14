@@ -34,10 +34,11 @@
 
 import * as fs from 'fs';
 import * as readline from 'readline';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
 import { RocketRideClient } from '../client/client';
 import { DAPMessage, PipelineConfig, RocketRideClientConfig } from '../client/types';
 import { CONST_DEFAULT_WEB_LOCAL } from '../client/constants';
+import { refuseUnsafeIntegers } from '../client/json-integers';
 import { Output, JsonOption } from './output';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE } from './env';
 
@@ -185,7 +186,7 @@ export function hintFor(err: unknown, uri?: string): string {
 	if (/invalid api key|not authenticated|unauthorized|authentication failed|account is waitlisted/i.test(message)) {
 		return `credentials for ${uri || 'the server'} were rejected — run 'rocketride login' to re-authenticate`;
 	}
-	if (/econnrefused|enotfound|timed? ?out|cannot reach|connection (failed|refused|closed)/i.test(message)) {
+	if (/econnrefused|enotfound|getaddrinfo|e(host|net)unreach|timed? ?out|cannot reach|connection (failed|refused|closed)/i.test(message)) {
 		return `is the server at ${uri || 'the configured URI'} running?`;
 	}
 	return '';
@@ -238,8 +239,10 @@ export function loadPipelineConfig(pipelineFile: string): PipelineConfig {
 	let parsed: PipelineConfig & { pipeline?: PipelineConfig };
 	try {
 		parsed = JSON.parse(content);
+		// A number JSON.parse cannot read back as written is refused, as in validate (loadPipelineFile)
+		refuseUnsafeIntegers(content, 'the file');
 	} catch (error) {
-		throw new Error(`Invalid JSON format in ${pipelineFile}: ${error}`);
+		throw new Error(`Invalid JSON format in ${pipelineFile}: ${error instanceof Error ? error.message : error}`);
 	}
 	// .pipe files wrap the config in { "pipeline": { ... } } — unwrap it so
 	// callers hand the server flat pipeline fields, exactly as
@@ -329,9 +332,47 @@ export function formatSize(sizeBytes: number): string {
  * Format a unix-seconds timestamp for human output, or `-` when absent.
  *
  * @param seconds - Unix timestamp in seconds.
- * @returns Localized date-time string.
+ * @returns ISO 8601 UTC date-time string, e.g. `2025-12-04T00:00:00Z`, or
+ *   `Invalid Date` for a value that is not a date in years 1 to 9999.
  */
 export function formatWhen(seconds?: number | null): string {
 	if (!seconds) return '-';
-	return new Date(seconds * 1000).toLocaleString();
+	const date = new Date(seconds * 1000);
+	// Not a date, or a year Python's datetime cannot hold: say so rather than throw
+	const year = date.getUTCFullYear();
+	if (!(year >= 1 && year <= 9999)) return 'Invalid Date';
+	return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * Parse a non-negative integer exactly as typed; one grammar in both CLIs.
+ *
+ * Past 2^53 a JavaScript number no longer holds the digits it was given,
+ * so such a count is refused rather than silently rounded; the Python CLI
+ * refuses the same range to keep the two answering alike.
+ *
+ * @param text - The option value.
+ * @returns The number, or null when the text is not an exact one.
+ */
+export function parseCount(text: string | undefined): number | null {
+	if (text === undefined || !/^[0-9]+$/.test(text)) {
+		return null;
+	}
+	const value = Number(text);
+	return Number.isSafeInteger(value) ? value : null;
+}
+
+/**
+ * The option parser of a count option such as `--threads`: {@link parseCount}, and at least 1.
+ * Anything else is a wrong command line (exit 2).
+ *
+ * @param value - The option value as typed.
+ * @returns The number.
+ */
+export function parsePositiveCount(value: string): number {
+	const count = parseCount(value);
+	if (count === null || count < 1) {
+		throw new InvalidArgumentError('not a positive whole number');
+	}
+	return count;
 }

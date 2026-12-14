@@ -1,5 +1,6 @@
 {
 	"title": "GoHighLevel",
+	"version": "1.0.0",
 	"protocol": "tool_gohighlevel://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

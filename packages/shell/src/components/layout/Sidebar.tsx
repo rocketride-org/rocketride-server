@@ -42,7 +42,8 @@ import { SidebarCollapsedProvider } from '../sidebar-menu/SidebarCollapsedContex
 import { SidebarActiveViewProvider } from '../sidebar-menu/SidebarActiveViewContext';
 import type { SidebarActiveView } from '../sidebar-menu/SidebarActiveViewContext';
 import { SidebarViewStrip, resolveActiveView, viewTitleStyle } from './SidebarViewStrip';
-import { realmPrefsHub, typedPrefs, usePref } from '../workspace/prefsStore';
+import { realmPrefsHub, typedPrefs } from '../workspace/prefsStore';
+import { usePref } from '../workspace/usePref';
 import type { SidebarPrefsMap } from '../../workspace/devToolPins';
 import { appPartition } from '../../workspace/workspaceStore';
 import { TabPanel } from '../tab-panel/TabPanel';

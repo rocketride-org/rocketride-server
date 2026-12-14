@@ -176,16 +176,18 @@ def test_scan_rejects_failed_model_conversion(tool, client, error_type):
 
 
 def test_local_credentials_are_optional_in_editor():
-    """A property is required only when it says so; the credential catalog reads an env property as required unless it says false."""
+    """A property is required only when it says so; the password is a secret written in the setting."""
     import json
     from pathlib import Path
 
     service = Path(__file__).parents[2] / 'src/nodes/tool_redis/services.json'
-    fields = json.loads(service.read_text())['propertyDefinitions']
+    # The services file is JSON with // comment lines (the connection form's notes), which json.loads cannot read
+    lines = [line for line in service.read_text(encoding='utf-8').splitlines() if not line.strip().startswith('//')]
+    fields = json.loads('\n'.join(lines))['propertyDefinitions']
     assert fields['tool_redis.username'].get('required') is not True
     assert fields['tool_redis.password']['required'] is False
     assert fields['tool_redis.password']['secret'] is True
-    assert fields['tool_redis.password']['env'] == 'ROCKETRIDE_REDIS_PASSWORD'
+    assert 'env' not in fields['tool_redis.password']
 
 
 def test_example_declares_source_for_development_panel():

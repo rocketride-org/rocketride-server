@@ -423,6 +423,26 @@ def test_run_code_returns_error_dict_on_daytona_error(monkeypatch):
     assert out['exit_code'] == -1
 
 
+def test_an_sdk_error_quoting_a_url_with_a_login_never_shows_the_login(monkeypatch):
+    """Failing first: an SDK error that quotes the API URL whole (a parse failure) carried its login to the result."""
+    said = 'Failed to parse: https://url-user-not-shown:url-password-not-shown@daytona.example/api'
+    sandbox = _FakeSandbox(raise_error=mod.DaytonaError(said))
+    inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState())
+    out = inst.run_code({'code': 'print(1)'})
+    assert 'url-password-not-shown' not in out['error'] and 'url-user-not-shown' not in out['error'], out['error']
+    assert out['error'] == 'Failed to parse: https://daytona.example/api'
+
+
+def test_an_sdk_error_quoting_a_password_that_holds_an_at_shows_none_of_it(monkeypatch):
+    """Failing first: the login was cut at the first @, so a password holding one showed its tail."""
+    said = 'Failed to parse: https://url-user:pass@word-tail-not-shown@daytona.example/api'
+    sandbox = _FakeSandbox(raise_error=mod.DaytonaError(said))
+    inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState())
+    out = inst.run_code({'code': 'print(1)'})
+    assert 'word-tail-not-shown' not in out['error'], out['error']
+    assert out['error'] == 'Failed to parse: https://daytona.example/api'
+
+
 def test_run_code_truncates_long_output(monkeypatch):
     sandbox = _FakeSandbox(response=_FakeResponse(result='y' * 5000, exit_code=0))
     inst = _instance(_begin(monkeypatch, _FakeClient(sandbox)), _FakeState(), max_output_chars=1000)
@@ -879,11 +899,17 @@ def test_a_set_api_url_and_target_are_passed_as_given(monkeypatch):
 
 
 @pytest.mark.parametrize('apikey', ['', '   '])
-def test_a_blank_key_is_refused_in_the_nodes_words(monkeypatch, apikey):
-    """No key, no client: the refusal names the node's field, never DAYTONA_API_KEY."""
+def test_a_blank_key_with_no_connection_is_refused_in_the_nodes_words(monkeypatch, apikey):
+    """No key, no connection, no client: the refusal names the node's key and Agent Connections, not the env."""
+    from rocketlib.testing.credentials import StandInServer
+
     monkeypatch.setenv('DAYTONA_API_KEY', 'key-from-environment')
-    with pytest.raises(Exception, match=r"^Daytona: no API key: set the node's API key\.$"):
+    monkeypatch.setattr(glb_mod.IGlobal, 'server', StandInServer(), raising=False)
+    with pytest.raises(ValueError) as refused:
         _begin(monkeypatch, _FakeClient(), apikey=apikey)
+    message = str(refused.value)
+    assert "set the node's API key" in message and 'Settings > Agent Connections' in message
+    assert 'DAYTONA_API_KEY' not in message and 'key-from-environment' not in message
 
 
 def _real_client(monkeypatch, **cfg):

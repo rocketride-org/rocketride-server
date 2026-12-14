@@ -1,5 +1,6 @@
 {
 	"title": "Named Entity Recognition",
+	"version": "1.0.0",
 	"protocol": "ner://",
 	"classType": ["text"],
 	"capabilities": ["gpu"],

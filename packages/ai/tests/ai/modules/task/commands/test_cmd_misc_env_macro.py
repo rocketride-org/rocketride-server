@@ -20,11 +20,10 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Validate reports the engine's ``$ENV[...]`` macro where a reference RESOLVES to one, on every engine.
+"""Validate reports the engine's ``$ENV[...]`` macro written in a pipeline, on every engine.
 
-Every start checks the pipeline with its ``${ROCKETRIDE_*}`` references resolved, so a reference whose
-value holds the macro refuses the run. Validate says so first, naming the field or the key as the author
-wrote it, never the resolved text; a reference that resolves to ordinary text passes.
+Every start refuses a pipeline holding the macro, so validate says so first, once per field, naming the field
+or the key where the author wrote it, never its text.
 """
 
 from __future__ import annotations
@@ -39,8 +38,7 @@ from ai.modules.task.pipeline import ENGINE_ENV_MACRO_REFUSED
 
 from .test_cmd_misc import _reply, _validate_conn
 
-#: The reference the pipeline uses, and a value of it that holds the engine's macro.
-TONE = '${ROCKETRIDE_TONE}'
+#: A value that holds the engine's macro.
 MACRO = '$ENV[ROCKETRIDE_OPENAI_KEY]'
 
 
@@ -65,18 +63,18 @@ def hosted(monkeypatch):
 @pytest.mark.parametrize(
     'config, path',
     [
-        # A value that is the reference, and one that holds it in other text
-        ({'instructions': TONE}, 'config.instructions'),
-        ({'note': f'tone: {TONE}'}, 'config.note'),
+        # A value that is the macro, and one that holds it in other text
+        ({'instructions': MACRO}, 'config.instructions'),
+        ({'note': f'key: {MACRO}'}, 'config.note'),
         # Inside an array, at depth
-        ({'headers': [{'name': 'Authorization', 'value': TONE}]}, 'config.headers[0].value'),
+        ({'headers': [{'name': 'Authorization', 'value': MACRO}]}, 'config.headers[0].value'),
         # A key, named by its position, never its text
-        ({'label': 'x', TONE: 'y'}, 'config.<key 1>'),
+        ({'label': 'x', MACRO: 'y'}, 'config.<key 1>'),
     ],
 )
-async def test_a_reference_that_resolves_to_the_macro_is_named_as_submitted(monkeypatch, hosted, config, path):
-    """Reported on the submitted field, never quoting the resolved value."""
-    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_TONE': MACRO})
+async def test_a_macro_written_in_the_pipeline_is_reported_once_where_it_was_written(monkeypatch, hosted, config, path):
+    """One entry on the field, in both payload forms, never quoting the macro's text."""
+    conn = _validate_conn(monkeypatch)
 
     full = await _reply(conn, _prompt(config))
     single = await _reply(conn, {'version': 1, 'component': _prompt(config)['components'][0]})
@@ -87,38 +85,27 @@ async def test_a_reference_that_resolves_to_the_macro_is_named_as_submitted(monk
 
 
 @pytest.mark.asyncio
-async def test_a_reference_that_resolves_to_ordinary_text_passes(monkeypatch, hosted):
-    """A value with no macro in it is not refused."""
-    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_TONE': 'friendly'})
+async def test_the_macro_sentence_suggests_no_placeholder(monkeypatch, hosted):
+    """The refusal says where the value goes (the node's settings or its connection), and names no ${...}."""
+    conn = _validate_conn(monkeypatch)
 
-    reply = await _reply(conn, _prompt({'instructions': TONE, TONE: 'y'}))
+    reply = await _reply(conn, _prompt({'instructions': MACRO}))
 
-    assert _macro_errors(reply) == []
-
-
-@pytest.mark.asyncio
-async def test_a_macro_written_in_the_pipeline_is_reported_once(monkeypatch, hosted):
-    """The submitted pass names it; the resolved pass adds nothing for the same place."""
-    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_TONE': 'friendly'})
-
-    reply = await _reply(conn, _prompt({'instructions': MACRO, 'note': TONE}))
-
-    assert _macro_errors(reply) == [
-        {'id': 'prompt_1', 'message': ENGINE_ENV_MACRO_REFUSED.format(where='prompt_1: config.instructions')}
-    ]
+    [entry] = _macro_errors(reply)
+    assert '${' not in entry['message'] and 'ROCKETRIDE_' not in entry['message']
+    assert entry['message'].endswith('Put the value in the node’s settings or its connection.')
 
 
 @pytest.mark.asyncio
 async def test_a_self_hosted_validate_reports_the_macro_as_a_hosted_one_does(monkeypatch):
-    """A self-hosted engine refuses the macro at every start too, so its validate reports it, written or resolved."""
+    """A self-hosted engine refuses the macro at every start too, so its validate reports it."""
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): copy.deepcopy(payload))
-    conn = _validate_conn(monkeypatch, env={'ROCKETRIDE_TONE': MACRO})
+    conn = _validate_conn(monkeypatch)
 
-    reply = await _reply(conn, _prompt({'instructions': TONE, 'note': MACRO}))
+    reply = await _reply(conn, _prompt({'instructions': 'Be brief.', 'note': MACRO}))
 
     assert _macro_errors(reply) == [
         {'id': 'prompt_1', 'message': ENGINE_ENV_MACRO_REFUSED.format(where='prompt_1: config.note')},
-        {'id': 'prompt_1', 'message': ENGINE_ENV_MACRO_REFUSED.format(where='prompt_1: config.instructions')},
     ]
     assert 'ROCKETRIDE_OPENAI_KEY' not in str(reply.get('errors'))

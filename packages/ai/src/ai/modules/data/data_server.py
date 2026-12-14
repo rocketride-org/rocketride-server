@@ -33,6 +33,7 @@ from rocketlib import IEndpointBase, debug, setNodeChannel, setNodeGateway, warn
 from ai.common.dap import DAPBase, TransportWebSocket
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
+from ai.task_file import task_file_path
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
 from .data_conn import DataConn, trace_binding
@@ -120,7 +121,7 @@ class DataServer(DAPBase):
 
         # A hosted task asks EaaS for credit before every getPipe(); any other
         # sets no gate. Either way the engine's one call is made here, at its
-        # start, so node code can never set the gate after (R389)
+        # start, so node code can never set the gate after
         engLib.setPipeGate(require_credit if is_hosted() else None)
 
         # A node's self.state and self.files ask EaaS over this channel, which
@@ -297,7 +298,7 @@ _allowed_until = 0.0
 
 # The same, per PAYING UNIT for the bindings the data path opens (plan P9):
 # (orgId, address, controlId). EaaS checks the limit of the org the binding's
-# control pays from (R525), which the caller's orgId alone does not name, so
+# control pays from, which the caller's orgId alone does not name, so
 # the control is part of the key; the address keeps a paid pipe of identical
 # content on the same engine apart (the subscription gate). An allow for one
 # control never answers for another
@@ -380,34 +381,12 @@ def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes])
     return reply.body, reply.data
 
 
-def task_file_path(argv: Sequence[str]) -> Optional[str]:
-    """
-    The task file this engine runs, found on the command line as the engine finds it.
-
-    The engine strips its own options before the script sees ``sys.argv`` and
-    runs every later argument that is not an option as a task file
-    (``executeArguments``). The server's comes first (``task_argv`` puts it
-    right after the script), ahead of anything a pipeline adds, so the first
-    one is taken.
-
-    Args:
-        argv: The command line, the script first.
-
-    Returns:
-        The path, or None when there is none.
-    """
-    for arg in argv[1:]:
-        if not arg.startswith('-'):
-            return arg
-    return None
-
-
 def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
     """
     This engine's doors gateway, from the ``egress`` section of its launch line, else of its task file.
 
     The server's launch puts the section, this launch's token included, on
-    the launch line the engine read from its stdin at start-up (R294), and
+    the launch line the engine read from its stdin at start-up, and
     the engine hands it over in memory (``engLib.launchEgress()``): the task
     file holds the addresses only. The file is read only for a task without
     a launch line (an engine started by hand with a task file of its own).
@@ -416,7 +395,7 @@ def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway
     which opens when ``processArguments`` runs, after this server started.
     Only the section is kept; the rest of the file is dropped at return.
 
-    The engine's alone (R389): the gateway it builds carries the engine's
+    The engine's alone: the gateway it builds carries the engine's
     token and aims at the server's doors listener, so it is built once, for
     the engine's one ``setNodeGateway`` call, never handed to node code.
 

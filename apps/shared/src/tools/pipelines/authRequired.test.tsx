@@ -63,7 +63,7 @@ function refusal(code: string, message: string, fields: Record<string, unknown> 
 describe('isAuthRequiredRefusal', () => {
 	it('is decided by the code, never by the message', () => {
 		assert.equal(isAuthRequiredRefusal(refusal(TASK_AUTH_REQUIRED, 'reworded')), true);
-		assert.equal(isAuthRequiredRefusal(refusal('TASK_ENV_CHANGED', 'The pipeline needs a credential')), false);
+		assert.equal(isAuthRequiredRefusal(refusal('TASK_STOPPED', 'The pipeline needs a credential')), false);
 		assert.equal(isAuthRequiredRefusal(new Error(TASK_AUTH_REQUIRED)), false);
 		assert.equal(isAuthRequiredRefusal(TASK_AUTH_REQUIRED), false);
 		assert.equal(isAuthRequiredRefusal(null), false);
@@ -128,7 +128,7 @@ describe('authOfferOf', () => {
 	});
 
 	it('leaves any other refusal to the host', () => {
-		assert.equal(authOfferOf(refusal('TASK_ENV_CHANGED', 'm'), 'p'), null);
+		assert.equal(authOfferOf(refusal('TASK_STOPPED', 'm'), 'p'), null);
 		assert.equal(authOfferOf(new Error('boom'), 'p'), null);
 	});
 });

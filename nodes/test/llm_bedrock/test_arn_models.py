@@ -209,7 +209,7 @@ def _validator(monkeypatch, conn_config: dict):
 
 
 def test_saving_an_arn_without_a_provider_warns_and_with_one_does_not(monkeypatch):
-    """Said at save, with no call to AWS (R418): the warning names the setting to fill."""
+    """Said at save, with no call to AWS: the warning names the setting to fill."""
     validator, warned = _validator(monkeypatch, _config(_PROVISIONED))
     validator.validateConfig(syntaxOnly=False)
     assert warned == [

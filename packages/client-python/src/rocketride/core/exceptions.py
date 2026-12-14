@@ -193,7 +193,7 @@ class DAPException(Exception):
                        and may include additional context like 'file', 'line', etc.
         """
         # Extract error message for the base exception
-        error_message = dap_result.get('message', 'Unknown DAP error')
+        error_message = dap_result.get('message') or 'Unknown DAP error'
         super().__init__(error_message)
 
         # Store complete DAP result for detailed error analysis
@@ -210,12 +210,9 @@ class DAPException(Exception):
 
         Task failures carry one (``TASK_NOT_REGISTERED``, ``TASK_AMBIGUOUS``,
         ``TASK_COMPLETED``, ``TASK_STOPPED`` (also a data request to a task
-        that is stopping), and ``TASK_ENV_CHANGED`` when a ``use()`` of a
-        pipeline already running with other
-        ``ROCKETRIDE_*`` values is refused: restart the task to apply them,
-        or pass ``use_existing``; that refusal lists the variables in
-        ``names``; ``TASK_AUTH_REQUIRED`` when nodes have no connection to
-        use, listed in ``missing``, with ``authUrl`` and ``pipelineKey``);
+        that is stopping); ``TASK_AUTH_REQUIRED`` when
+        nodes have no connection to use, listed in ``missing``, with
+        ``authUrl`` and ``pipelineKey``);
         classify on it rather than on the message text, which is written for
         people.
         """
@@ -232,25 +229,6 @@ class DAPException(Exception):
         """
         hint = self.dap_result.get('hint')
         return hint if isinstance(hint, str) else None
-
-    @property
-    def names(self) -> Tuple[str, ...]:
-        """
-        The names the server's error packet lists beside its code, read instead of the message.
-
-        A ``TASK_ENV_CHANGED`` refusal lists the ``ROCKETRIDE_*`` variables
-        whose values differ from those the running pipeline uses (names
-        only, never a value), so a caller can show them without parsing the
-        message. Empty when the packet lists none (any other failure, or a
-        server that predates the field).
-        """
-        # Step 1: only a list carries names; anything else reads as none
-        names = self.dap_result.get('names')
-        if not isinstance(names, (list, tuple)):
-            return ()
-
-        # Step 2: its string entries, in the server's order
-        return tuple(name for name in names if isinstance(name, str))
 
     @property
     def missing(self) -> Tuple[MissingCredential, ...]:

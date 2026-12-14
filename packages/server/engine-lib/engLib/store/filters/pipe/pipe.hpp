@@ -112,7 +112,7 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The engine's metrics entry points (R389): the four task hooks
+    ///		The engine's metrics entry points: the four task hooks
     ///		and the snapshot's build and written calls. ai.web.metrics
     ///		hands them to the engine once, as it is first imported
     ///		(engLib._bindMetrics); the engine holds them from then on and
@@ -129,7 +129,7 @@ public:
         py::object objectEnd;
         py::object taskEnd;
         // The longest line the server's reader takes: a longer snapshot
-        // line is never written, nor marked written (R389)
+        // line is never written, nor marked written
         size_t lineLimit = 0;
     };
     static inline MetricsEntry *metricsEntry = nullptr;
@@ -277,7 +277,7 @@ public:
     ///		The binding generation: bumped by every getPipe() that hands
     ///		this pipe out. Each instance of the chain binds to it on its
     ///		first touch and is ended by putPipe() (plan 4.1 rule 2);
-    ///		0 = never handed out. Atomic: a node's handle (R325) reads
+    ///		0 = never handed out. Atomic: a node's handle reads
     ///		it from any thread
     //-----------------------------------------------------------------
     std::atomic<uint64_t> generation{0};
@@ -286,14 +286,14 @@ public:
     /// @details
     ///		Set by putPipe() once the binding's endInstance pass is done,
     ///		cleared by the getPipe() that hands the pipe out again: from
-    ///		then on a node's handle refuses a new call (R325)
+    ///		then on a node's handle refuses a new call
     //-----------------------------------------------------------------
     std::atomic<bool> closing{false};
 
     //-----------------------------------------------------------------
     /// @details
     ///		Calls a node's handle has made into this pipe's instances and
-    ///		not finished (R325): putPipe() waits for them, a bounded time,
+    ///		not finished: putPipe() waits for them, a bounded time,
     ///		before the pipe can serve another binding, so a call another
     ///		thread started during this binding never lands in the next
     //-----------------------------------------------------------------
@@ -302,7 +302,7 @@ public:
     //-----------------------------------------------------------------
     /// @details
     ///		The generation putPipe() is ending, and the thread ending it,
-    ///		set at the start of putPipe() (R351): from then on an instance
+    ///		set at the start of putPipe(): from then on an instance
     ///		of the chain is bound to that generation only by the ending
     ///		thread itself (a node's endInstance writing on into the next
     ///		node), never by another thread's call, which would construct
@@ -316,7 +316,7 @@ public:
     /// @details
     ///		Unused: the place of the v3 layout's `quarantined` flag, kept
     ///		the same size so the members after it keep their offsets
-    ///		(R394). Its role is quarantinedGeneration's, at the class's
+    ///		. Its role is quarantinedGeneration's, at the class's
     ///		end
     //-----------------------------------------------------------------
     std::atomic<bool> quarantinedReserved{false};
@@ -335,7 +335,7 @@ public:
 
     // A test's hook (none in the engine): runs in takeQuarantine() between
     // its read of the mark and its compare and exchange, the moment another
-    // thread may move the mark on to a later binding's (R351 item 8)
+    // thread may move the mark on to a later binding's
     static inline std::function<void(IFilterInstance &)>
         takeQuarantineBeforeExchange;
 
@@ -411,14 +411,14 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The binding's correlationId (R396), read from the caller
+    ///		The binding's correlationId, read from the caller
     ///		context when the opener sets it, under the GIL, and cleared
     ///		with it: what Binder::callMethods makes current on the thread
     ///		it dispatches each of this binding's calls on
     ///		(egress::BindingScope), so the C++ egress clients name it on
     ///		every request. Null for C++-driven work. Held as one immutable
     ///		shared string, since a node's handle may call from another
-    ///		thread (R325): every call takes a snapshot of the pointer with
+    ///		thread: every call takes a snapshot of the pointer with
     ///		no copy of the text, and a new binding replaces the pointer
     ///		whole. The pointer is read and replaced only through the
     ///		shared_ptr atomic functions: libc++ (the Linux and macOS
@@ -564,7 +564,7 @@ public:
 
     //=================================================================
     // Members added after the v3 layout, appended so every member
-    // before them keeps its offset (R394). A module built against an
+    // before them keeps its offset. A module built against an
     // older layout is still refused at load (abi.hpp): appending does
     // not keep a derived class's own members where they were
     //=================================================================
@@ -572,20 +572,20 @@ public:
     //-----------------------------------------------------------------
     /// @details
     ///		The generation a putPipe() quarantined, 0 for none: set when
-    ///		its wait for the calls in flight timed out (R351). The pipe
+    ///		its wait for the calls in flight timed out. The pipe
     ///		stays busy, so getPipe() skips it (and builds another when
     ///		none is free), and the last of those calls to end gives it
     ///		back. Taken by compare and exchange of the generation, and
     ///		only while no call is in flight, so it is given back once,
     ///		and a count-out that stalled past the pipe's next binding
-    ///		never takes that binding's mark (R351 item 8)
+    ///		never takes that binding's mark
     //-----------------------------------------------------------------
     std::atomic<uint64_t> quarantinedGeneration{0};
 
     //-----------------------------------------------------------------
     /// @details
     ///		Threads the engine drives through this pipe's chain right
-    ///		now, not counted in flight (R392): a lane of callMethods, a
+    ///		now, not counted in flight: a lane of callMethods, a
     ///		Python node's source-mode entry or a control, each counted by
     ///		the thread's outermost InChain mark of the pipe (a C++ driver,
     ///		or a holder writing through a raw instance). Python's putPipe
@@ -597,7 +597,7 @@ public:
     //-----------------------------------------------------------------
     /// @details
     ///		The binding generation a getPipe() from Python handed out, 0
-    ///		for none (R392). Python's putPipe puts back only a binding
+    ///		for none. Python's putPipe puts back only a binding
     ///		Python took: a binding a C++ driver took (pipetask's
     ///		processItem, a task's source pipe) is put back by its driver,
     ///		which writes through the raw pipe with no generation check,
@@ -618,7 +618,7 @@ public:
     ///		left bound to a caller's binding, holding its global slot, for
     ///		the next request (third round, item 2). Each keeps the
     ///		request's binding, which its end runs in as the pass did
-    ///		(R396): the pipe's own is cleared by then
+    ///		: the pipe's own is cleared by then
     //-----------------------------------------------------------------
     struct Unended {
         ServiceInstance instance;

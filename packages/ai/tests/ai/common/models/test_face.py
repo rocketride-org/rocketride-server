@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Face detection (``ai.common.models.vision.face``): the BlazeFace loader and its facade (R27).
+Face detection (``ai.common.models.vision.face``): the BlazeFace loader and its facade.
 
 Moved from the face_detection node. The missing-system-library mapping and the
 detector build run against stand-in mediapipe modules (no mediapipe install);

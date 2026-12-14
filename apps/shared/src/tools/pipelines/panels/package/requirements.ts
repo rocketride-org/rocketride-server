@@ -26,7 +26,7 @@
 
 /**
  * The pure half of PACKAGE › Requirements for a pipeline (named-pipes mockup
- * 2.10, plan Step 6): what deploying needs, what callers need, the public
+ * 2.10, plan Step 6): what deploying needs, the public
  * parameters, and the store ladder. Everything here is a function of the
  * document and the version rail — no host, no React — so the page renders
  * the answer and the tests pin it.
@@ -37,7 +37,6 @@
 
 import type { PipeStoreBlock } from 'rocketride';
 import type { IRequirementItem } from '../../../../components/requirements';
-import { extractPipelineEnvVars } from '../design/canvas/util/extractEnvVars';
 
 // =============================================================================
 // TYPES
@@ -87,19 +86,8 @@ export function isShortId(id: string): boolean {
 const MODE_LABELS: Record<string, string> = { free: 'Free', subscription: 'Subscription', paywall: 'Paywall' };
 
 // =============================================================================
-// CALLERS' NEEDS AND PUBLIC PARAMETERS
+// PUBLIC PARAMETERS
 // =============================================================================
-
-/**
- * The `${ROCKETRIDE_*}` placeholders the pipeline references, each once, in
- * first-seen order: what a caller must have set for the pipeline to run.
- *
- * @param project - The pipeline document.
- * @returns The variable names (without `${}`).
- */
-export function callerNeedsOf(project: IRequirementsProject): string[] {
-	return extractPipelineEnvVars(project as Record<string, unknown>);
-}
 
 /**
  * The public parameters as the `parameters` map declares them, in map order.

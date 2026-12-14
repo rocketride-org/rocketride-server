@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The Firestore validator checks the config without leaving the process (R418).
+"""The Firestore validator checks the config without leaving the process.
 
 ``validateConfig`` runs on the server's event loop, so it keeps the schema check
 and the checks that need no Google service: a node with no project cannot

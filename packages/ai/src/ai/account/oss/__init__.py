@@ -170,7 +170,17 @@ CONST_DEVELOPER_ID = 'rocketride'
 LOCAL_ORG_ID = 'local'
 
 # The permissions the standalone org's one team grants: all of them.
-_LOCAL_TEAM_PERMISSIONS = ('team.admin', 'task.control', 'task.data', 'task.monitor', 'task.debug', 'task.store')
+_LOCAL_TEAM_PERMISSIONS = (
+    'team.admin',
+    'task.control',
+    'task.data',
+    'task.monitor',
+    'task.debug',
+    'task.store',
+    'app.publish',
+    'pipeline.publish',
+    'node.publish',
+)
 
 
 def _local_teams() -> List[Dict[str, Any]]:
@@ -401,6 +411,30 @@ class Account(AccountBase):
             await self._seed_builtin_apps()
         except Exception as exc:
             debug(f'[oss] built-in app seeding failed: {exc}')
+
+        # Step 4: the seeded nodes
+        try:
+            await self._seed_nodes()
+        except Exception as exc:
+            debug(f'[oss] seeded node seeding failed: {exc}')
+
+    async def _seed_nodes(self) -> None:
+        """
+        Seed the seeded nodes that are absent, and version-march the changed ones.
+
+        The shared seeder decides per node (``seed_nodes.seed_manifest_node``):
+        no seed version gives version 1 with its public binding, a version that
+        matches the build is left alone, and a changed definition or folder
+        gives the next version with the public binding moved to it. A build
+        with no ``seed/nodes.json`` seeds nothing.
+        """
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        summary = await self.seed_nodes_from_manifest('local', SYSTEM_ACTOR)
+        if summary.get('error'):
+            debug(f'[oss] node seed skipped: {summary["error"]}')
+        elif summary.get('seeded') or summary.get('failed'):
+            debug(f'[oss] seeded/updated {summary.get("seeded", 0)} seeded node(s), {summary.get("failed", 0)} failed')
 
     async def _seed_builtin_apps(self) -> None:
         """
