@@ -20,9 +20,6 @@
 		"paths": {
 			"shared/*": [
 				"./src/*"
-			],
-			"shell/src/*": [
-				"../../packages/shell/src/*"
 			]
 		}
 	},

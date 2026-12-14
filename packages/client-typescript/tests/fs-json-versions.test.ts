@@ -107,6 +107,16 @@ describe('versioned JSON reads and conditional writes', () => {
 	});
 
 	it.each([
+		['an empty string', ''],
+		['null', null],
+	])('a delete refuses %s as the version to match and sends nothing, as the Python SDK does', async (_name, ifVersion) => {
+		const { client: c, sent } = client();
+
+		await expect(c.fsDelete('a.json', { ifVersion: ifVersion as string })).rejects.toThrow('fsDelete: ifVersion is a version string; leave it out for an unconditional delete');
+		expect(sent).toEqual([]);
+	});
+
+	it.each([
 		['a conditional write', (c: RocketRideClient) => c.fsWriteJson('a.json', {}, { ifVersion: 'v1' })],
 		['a create', (c: RocketRideClient) => c.fsWriteJsonVersioned('a.json', {}, { ifVersion: null })],
 		['a conditional delete', (c: RocketRideClient) => c.fsDelete('a.json', { ifVersion: 'v1' })],

@@ -35,10 +35,10 @@ debugging your code.
 `./builder my-app:build` moves a monorepo app's bundle through three places:
 
 1. `rsbuild build` writes it to `build/apps/<appId>/`.
-2. The copy step syncs that folder to `dist/server/static/apps/<appId>/`, next
-   to the engine binary.
-3. When the engine starts, it seeds the apps listed in `apps.json` into its
-   store, copying the files from `static/apps/<appId>/` into a new version
+2. The copy step syncs that folder to `dist/server/seed/apps/<appId>/`, in the
+   seed folder next to the engine binary.
+3. When the engine starts, it seeds the apps listed in `seed/apps.json` into its
+   store, copying the files from `seed/apps/<appId>/` into a new version
    when one is needed: when the app has no versions yet, when its versions
    contain no platform seed (someone deployed that id first), or when a seed
    exists but the `version` in the app's `package.json` is set and differs
@@ -49,7 +49,7 @@ debugging your code.
 
 The app's `.pipe` files take a parallel path, so a seeded app can run its own
 pipes by reference the way a deployed one does. The register step copies them,
-at their paths inside the app, into `dist/server/static/apps/<appId>.source/`,
+at their paths inside the app, into `dist/server/seed/apps/<appId>.source/`,
 a folder beside the bundle that is never served. The seed records them as the
 version's pipes and stores their bytes with it. A changed pipe alone counts as
 a changed build. Versions seeded before seeds recorded pipes refuse a
@@ -70,9 +70,10 @@ What follows from that:
   own paths only and prints a `Warning: ... has no appManifest.id` line. That
   fallback does not give you a working app, so add the id when you see the
   warning.
-- **`static/apps/<appId>/` is not where the shell loads app code from.** The
-  shell only requests bundles from the versioned URL. Direct requests to that
-  folder are meant for assets such as the icon and readme.
+- **`seed/apps/<appId>/` is not where the shell loads app code from.** Nothing
+  under `seed/` is served: it is only what the engine copies into its store
+  when it seeds. The shell requests bundles, and the icon and readme, from the
+  app's URL under `/apps/<appId>/`, which the engine answers from the store.
 - **A standalone app's `dist/` is never served.** Its preview loads from the
   App Builder's dev server, and its users load a version the server built from
   the deployed source. See "Build Configuration" in
@@ -184,7 +185,7 @@ pnpm install
 
 ```javascript
 const path = require('path');
-const { execCommand, syncDir, formatSyncStats, removeDir, BUILD_ROOT, DIST_ROOT } = require('../../../scripts/lib');
+const { execCommand, syncDir, formatSyncStats, removeDir, BUILD_ROOT, SEED_DIR } = require('../../../scripts/lib');
 const { registerApp, assertSafeAppId } = require('../../../scripts/lib/registerApp');
 
 const APP_ROOT = path.join(__dirname, '..');
@@ -193,7 +194,7 @@ const APP_ROOT = path.join(__dirname, '..');
 const APP_ID = require('../package.json').appManifest.id;
 assertSafeAppId(APP_ID);
 const BUILD_DIR = path.join(BUILD_ROOT, 'apps', APP_ID);
-const SERVER_STATIC_DIR = path.join(DIST_ROOT, 'server', 'static', 'apps', APP_ID);
+const SERVER_SEED_DIR = path.join(SEED_DIR, 'apps', APP_ID);
 
 module.exports = {
   name: 'my-app',
@@ -201,7 +202,7 @@ module.exports = {
   actions: [
     { name: 'my-app:bundle',   action: () => ({ run: async (ctx, task) => { await execCommand('npx', ['rsbuild', 'build'], { task, cwd: APP_ROOT }); } }) },
     { name: 'my-app:register', action: () => registerApp(APP_ROOT) },
-    { name: 'my-app:copy',     action: () => ({ run: async (ctx, task) => { const stats = await syncDir(BUILD_DIR, SERVER_STATIC_DIR); task.output = formatSyncStats(stats); } }) },
+    { name: 'my-app:copy',     action: () => ({ run: async (ctx, task) => { const stats = await syncDir(BUILD_DIR, SERVER_SEED_DIR); task.output = formatSyncStats(stats); } }) },
     {
       name: 'my-app:build',
       action: () => ({

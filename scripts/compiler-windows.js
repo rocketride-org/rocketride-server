@@ -5,7 +5,7 @@
  * Saves build.vsPath, build.env, build.generatorName, build.setupAt to state so server tasks
  * use state only (no vswhere/vsvars in tasks).
  *
- * Call from server:setup-tools (Windows):
+ * Call from engine:setup-tools (Windows):
  *   const { runCompilerWindowsSetup } = require('../../../scripts/compiler-windows');
  *   const { vsPath, env, setupAt } = await runCompilerWindowsSetup({ autoinstall, onOutput });
  *

@@ -131,12 +131,19 @@ def test_a_local_check_still_warns_with_its_words(no_network, warnings, logical_
     assert warnings == [words]
 
 
-@pytest.mark.parametrize('port', ['', '${ROCKETRIDE_ES_PORT}'], ids=['blank', 'unfilled-variable'])
-def test_a_port_the_schema_lets_through_as_text_is_a_warning_not_an_exception(no_network, warnings, port):
-    """The schema passes a blank value and a ${...} untyped; int() of either used to raise out of the save."""
-    _validator('elasticsearch', **{'self-managed': {'port': port}}).validateConfig()
+def test_a_port_the_schema_lets_through_as_text_is_a_warning_not_an_exception(no_network, warnings):
+    """The schema passes a blank value untyped; int() of it used to raise out of the save."""
+    _validator('elasticsearch', **{'self-managed': {'port': ''}}).validateConfig()
 
     assert warnings == ['Port must be a whole number']
+
+
+def test_a_port_holding_a_placeholder_is_refused_by_the_schema(no_network, warnings):
+    """A value holding ${...} is type-checked as written: text where a port is a whole number is refused."""
+    with pytest.raises(ConfigError, match='"self-managed.port" expects integer, got str'):
+        _validator('elasticsearch', **{'self-managed': {'port': '${ROCKETRIDE_ES_PORT}'}}).validateConfig()
+
+    assert warnings == []
 
 
 @pytest.mark.parametrize('port', [9200, '9200', ' 9200 ', 9200.0], ids=['int', 'text', 'padded-text', 'whole-float'])
@@ -171,24 +178,21 @@ def test_every_check_runs_whatever_another_found(warnings, port, port_words):
 
 
 @pytest.mark.parametrize(
-    'logical_type, config, words',
+    'logical_type, config, field',
     [
-        ('elasticsearch', {'index': ['${ROCKETRIDE_ES_INDEX}']}, 'Index name must be text'),
-        ('opensearch', {'host': ['${ROCKETRIDE_OS_HOST}'], 'auth': 'none'}, 'Host must be text'),
-        ('opensearch', {'collection': ['${ROCKETRIDE_OS_COLLECTION}'], 'auth': 'none'}, 'Collection name must be text'),
-        (
-            'opensearch',
-            {'basic': {'username': ['${ROCKETRIDE_OS_USER}'], 'password': 'pw'}},
-            'Username must be text',
-        ),
+        ('elasticsearch', {'index': ['${ROCKETRIDE_ES_INDEX}']}, 'index'),
+        ('opensearch', {'host': ['${ROCKETRIDE_OS_HOST}'], 'auth': 'none'}, 'host'),
+        ('opensearch', {'collection': ['${ROCKETRIDE_OS_COLLECTION}'], 'auth': 'none'}, 'collection'),
+        ('opensearch', {'basic': {'username': ['${ROCKETRIDE_OS_USER}'], 'password': 'pw'}}, 'basic.username'),
     ],
     ids=['es-index', 'os-host', 'os-collection', 'os-username'],
 )
-def test_a_list_holding_a_placeholder_is_a_warning_not_an_exception(no_network, warnings, logical_type, config, words):
-    """The resolver skips the type check for any value holding a ${...}; .strip() of the list used to raise."""
-    _validator(logical_type, **config).validateConfig()
+def test_a_list_holding_a_placeholder_is_refused_by_the_schema(no_network, warnings, logical_type, config, field):
+    """A value holding ${...} is type-checked as written: the schema refuses a list, naming the field."""
+    with pytest.raises(ConfigError, match=f'"{field}" expects string, got list'):
+        _validator(logical_type, **config).validateConfig()
 
-    assert warnings == [words]
+    assert warnings == []
 
 
 @pytest.mark.parametrize(

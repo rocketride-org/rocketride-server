@@ -24,8 +24,10 @@ LABEL org.opencontainers.image.source="https://github.com/rocketride-org/rocketr
 
 COPY --chown=rocketride:rocketride dist/server/static/ /opt/rocketride/static/
 
-# The node archive EaaS hands runs their nodes from, beside the server where it reads it
-COPY --chown=rocketride:rocketride dist/nodes/ /opt/nodes/
+# What the server seeds onto the rail at start (seed/apps.json and seed/apps/,
+# seed/nodes.json and seed/nodes/). Only the server reads it, so the base image,
+# which runs are built from, has none
+COPY --chown=rocketride:rocketride dist/server/seed/ /opt/rocketride/seed/
 
 # The server's task data persists; engine-base created it writable. See #1295.
 VOLUME /opt/data

@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "Text Output",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "text-output://",
+	"protocol": "text_output://",
 	//
 	// Required:
 	//		Class type of the node - what it does
