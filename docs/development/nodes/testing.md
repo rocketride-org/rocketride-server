@@ -583,7 +583,7 @@ the selection names node tests. To run the doors' tests, or some of them, by the
 ./builder ai:run-pytest-doors --pytest=-k --pytest=test_values
 ```
 
-A run that names its own markers (`--markers`, or `-m` through `--pytest`) is the
+A run that names its own markers (`-m` through `--pytest`, such as `--pytest="-m full"`) is the
 caller's selection: no task adds `not full` to it, and `nodes:test-full` adds no pass of
 its own for the marked tests.
 
