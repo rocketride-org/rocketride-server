@@ -25,7 +25,7 @@
 // =============================================================================
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { CSSProperties } from 'react';
+import { commonStyles } from 'shell';
 import { getAnnouncement, subscribeAnnouncements } from './announce';
 
 // =============================================================================
@@ -41,28 +41,6 @@ import { getAnnouncement, subscribeAnnouncements } from './announce';
  * repeated sentence goes unspoken.
  */
 const RESTORE_DELAY_MS = 50;
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-/**
- * Visually hidden but readable: clipped to a 1px box rather than
- * `display: none` or `visibility: hidden`, both of which remove the element
- * from the accessibility tree and would silence it.
- */
-const hidden: CSSProperties = {
-	position: 'absolute',
-	width: 1,
-	height: 1,
-	margin: -1,
-	padding: 0,
-	border: 0,
-	overflow: 'hidden',
-	clip: 'rect(0 0 0 0)',
-	clipPath: 'inset(50%)',
-	whiteSpace: 'nowrap',
-};
 
 // =============================================================================
 // COMPONENT
@@ -104,7 +82,7 @@ export const LiveRegion: React.FC = () => {
 	}, [announcement.revision, announcement.text]);
 
 	return (
-		<div style={hidden} aria-live="polite" aria-atomic="true" role="status">
+		<div style={commonStyles.srOnly} aria-live="polite" aria-atomic="true" role="status">
 			<span>{spoken}</span>
 		</div>
 	);
