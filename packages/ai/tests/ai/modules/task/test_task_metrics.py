@@ -50,6 +50,7 @@ def make_status():
             cpu_percent=0.0,
             cpu_memory_mb=0.0,
             gpu_memory_mb=0.0,
+            gpu_percent=None,
             peak_cpu_percent=0.0,
             peak_cpu_memory_mb=0.0,
             peak_gpu_memory_mb=0.0,
@@ -383,7 +384,7 @@ def test_sample_cpu_memory_skips_dead_children(monkeypatch, fake_psutil, no_gpu)
 
 
 def test_sample_cpu_memory_silently_handles_dead_parent(fake_psutil, no_gpu):
-    """A NoSuchProcess on the parent leaves status fields untouched."""
+    """A NoSuchProcess on the parent leaves status fields untouched, and the sample says it read nothing."""
     proc = MagicMock()
     proc.cpu_percent.side_effect = _NoSuchProcess('gone')
     fake_psutil.Process.return_value = proc
@@ -391,7 +392,7 @@ def test_sample_cpu_memory_silently_handles_dead_parent(fake_psutil, no_gpu):
     tm, status = _make_metrics(fake_psutil)
     # Pre-condition: both fields are zero from construction.
     assert status.metrics.cpu_percent == 0.0
-    tm._sample_cpu_memory()  # must not raise
+    assert tm._sample_cpu_memory() is False  # must not raise
     assert status.metrics.cpu_percent == 0.0
     assert status.metrics.cpu_memory_mb == 0.0
 
@@ -484,6 +485,121 @@ def test_sample_gpu_swallows_sampling_errors(monkeypatch, fake_psutil):
     tm._sample_gpu()
     # The per-GPU loop swallows the exception (continue), so total stays 0.0.
     assert status.metrics.gpu_memory_mb == pytest.approx(0.0)
+
+
+def _one_gpu(monkeypatch, fake_psutil, *, rate=None, raises=False, pid=1234, our_memory=300):
+    """
+    One NVIDIA GPU with our process on it, a controllable utilization reading, and a TaskMetrics.
+
+    Args:
+        monkeypatch: pytest's monkeypatch fixture.
+        fake_psutil: the fake_psutil fixture.
+        rate: what ``nvmlDeviceGetUtilizationRates`` reports as ``gpu``, or None for no object.
+        raises: when True that call raises, as a driver that does not answer.
+        pid: our pid, which the fake GPU process carries too.
+        our_memory: the per-process GPU memory to report, in megabytes.
+
+    Returns:
+        tuple: the TaskMetrics and the status namespace.
+    """
+    pynvml = MagicMock()
+    pynvml.nvmlDeviceGetCount.return_value = 1
+    pynvml.nvmlDeviceGetHandleByIndex.return_value = MagicMock()
+    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
+    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
+    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
+        SimpleNamespace(pid=pid, usedGpuMemory=our_memory * 1024 * 1024)
+    ]
+    if raises:
+        pynvml.nvmlDeviceGetUtilizationRates.side_effect = RuntimeError('not supported')
+    elif rate is None:
+        pynvml.nvmlDeviceGetUtilizationRates.side_effect = RuntimeError('no rates')
+    else:
+        pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(gpu=rate, memory=0)
+    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+
+    proc = MagicMock()
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
+    return _make_metrics(fake_psutil, pid=pid)
+
+
+def test_sample_gpu_reports_the_utilisation_of_the_gpu_our_tree_runs_on(monkeypatch, fake_psutil):
+    """The device percent of a GPU our process was found on is what the status carries."""
+    tm, status = _one_gpu(monkeypatch, fake_psutil, rate=42)
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent == pytest.approx(42.0)
+
+
+def test_sample_gpu_reports_a_busy_gpus_zero_as_zero(monkeypatch, fake_psutil):
+    """0% is a reading, not an absence: an idle GPU our task holds reports 0.0, never None."""
+    tm, status = _one_gpu(monkeypatch, fake_psutil, rate=0)
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent == pytest.approx(0.0)
+
+
+def test_sample_gpu_takes_the_highest_utilisation_of_the_gpus_our_tree_is_on(monkeypatch, fake_psutil):
+    """Two GPUs, our tree on both: one figure stands for the task, and it is the higher."""
+    pynvml = MagicMock()
+    pynvml.nvmlDeviceGetCount.return_value = 2
+    handles = [MagicMock(), MagicMock()]
+    pynvml.nvmlDeviceGetHandleByIndex.side_effect = lambda index: handles[index]
+    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
+    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
+    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
+        SimpleNamespace(pid=1234, usedGpuMemory=100 * 1024 * 1024)
+    ]
+    rates = {id(handles[0]): 17, id(handles[1]): 63}
+    pynvml.nvmlDeviceGetUtilizationRates.side_effect = lambda handle: SimpleNamespace(gpu=rates[id(handle)], memory=0)
+    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+
+    proc = MagicMock()
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
+
+    tm, status = _make_metrics(fake_psutil, pid=1234)
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent == pytest.approx(63.0)
+
+
+def test_sample_gpu_leaves_the_utilisation_absent_when_our_tree_is_on_no_gpu(monkeypatch, fake_psutil):
+    """A GPU that runs nothing of ours says nothing about this task: the field is absent."""
+    pynvml = MagicMock()
+    pynvml.nvmlDeviceGetCount.return_value = 1
+    pynvml.nvmlDeviceGetHandleByIndex.return_value = MagicMock()
+    pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=0)
+    pynvml.nvmlSystemGetDriverVersion.return_value = '535.0'
+    pynvml.nvmlDeviceGetComputeRunningProcesses.return_value = [
+        SimpleNamespace(pid=9999, usedGpuMemory=500 * 1024 * 1024)
+    ]
+    pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(gpu=88, memory=0)
+    monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+
+    proc = MagicMock()
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
+
+    tm, status = _make_metrics(fake_psutil, pid=1234)
+    status.metrics.gpu_percent = 99.0  # poison: the sample must clear it
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent is None
+
+
+def test_sample_gpu_leaves_the_utilisation_absent_when_the_driver_does_not_answer(monkeypatch, fake_psutil):
+    """A driver without utilization reporting leaves the field absent, and the memory still lands."""
+    tm, status = _one_gpu(monkeypatch, fake_psutil, raises=True)
+    status.metrics.gpu_percent = 99.0  # poison
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent is None
+    assert status.metrics.gpu_memory_mb == pytest.approx(300.0)
+
+
+def test_sample_gpu_leaves_the_utilisation_absent_without_pynvml(fake_psutil, no_gpu):
+    """No pynvml at all: nothing is known about a GPU, so the field is absent and not 0."""
+    tm, status = _make_metrics(fake_psutil)
+    status.metrics.gpu_percent = 99.0  # poison
+    tm._sample_gpu()
+    assert status.metrics.gpu_percent is None
 
 
 # ---------------------------------------------------------------------------
@@ -3260,6 +3376,7 @@ def test_a_poisoned_figure_from_a_node_stops_no_snapshot(fake_psutil, no_gpu, mo
 
 
 @pytest.mark.parametrize('billed', [False, True], ids=['startup-unpaid', 'startup-billed'])
+@pytest.mark.full
 def test_work_a_node_puts_in_a_pools_create_moves_no_cpu(fake_psutil, no_gpu, monkeypatch, billed):
     """Item 3: A's node cannot define a pool in its request; a pool from beginGlobal makes A's item with 150 ms of work.
 
@@ -5059,38 +5176,6 @@ def test_only_a_private_scan_engine_runs_its_own_source(monkeypatch, self_driven
     assert engine._runs_own_source(engine._pipeline) is expected
 
 
-def test_a_listener_named_through_a_variable_is_billed_as_the_literal_listener(monkeypatch):
-    """CodeRabbit (#3750, AQ8D2): a Discord source written ``${ROCKETRIDE_SOURCE}`` is the same listener as the literal one.
-
-    On the code before, the kind was read from the stored spec, which keeps
-    the variable: it named no definition, so the listener was judged a scan
-    and its owner billed its idle CPU. That start_task hands the metrics the
-    launched pipeline's kind is test_task_engine's
-    test_a_private_engines_metrics_get_its_launched_sources_kind.
-    """
-    from ai.modules.task import task_engine
-    from ai.modules.task.pipeline import resolve_pipeline_env
-    from ai.modules.task.task_engine import TaskEngine
-
-    engine = TaskEngine.__new__(TaskEngine)
-    engine.self_driven, engine.shared, engine.source = True, False, 'src'
-    engine.debug_message = MagicMock()
-    import rocketlib
-
-    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None, raising=False)
-    monkeypatch.setattr(
-        task_engine.node_store, 'served', lambda provider: {'sourceKind': 'listener'} if provider == 'discord' else None
-    )
-    literal = {'schema': 2, 'components': [{'id': 'src', 'provider': 'discord'}]}
-    named = {'schema': 2, 'components': [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}]}
-    engine._pipeline = named  # the stored spec keeps the variable
-
-    assert engine._runs_own_source(literal) is False
-    assert engine._runs_own_source(resolve_pipeline_env(named, {'ROCKETRIDE_SOURCE': 'discord'})) is False
-    # The stored spec, read as the code before did, names no definition: judged a scan
-    assert engine._runs_own_source(named) is True
-
-
 # ---------------------------------------------------------------------------
 # A runtime's sampler (a container has no local PID)
 # ---------------------------------------------------------------------------
@@ -5168,6 +5253,7 @@ def test_sampler_gpu_half_reads_zero(monkeypatch, fake_psutil):
     fake_nvml.nvmlDeviceGetComputeRunningProcesses.assert_not_called()
 
 
+@pytest.mark.full
 async def test_monitoring_loop_reads_the_sampler(fake_psutil, no_gpu):
     """The background loop takes its CPU and memory from the sampler."""
     sampler = _Sampler([(80.0, 256 * 1024 * 1024)] * 50)
@@ -5187,6 +5273,7 @@ async def test_monitoring_loop_reads_the_sampler(fake_psutil, no_gpu):
     assert status.metrics.cpu_memory_mb == pytest.approx(256.0)
 
 
+@pytest.mark.full
 async def test_monitoring_loop_bills_nothing_without_a_reading(fake_psutil, no_gpu):
     """A sampler with no reading keeps the last values on show; they are not billed again."""
     sampler = _Sampler([(80.0, 256 * 1024 * 1024)])
@@ -5207,6 +5294,7 @@ async def test_monitoring_loop_bills_nothing_without_a_reading(fake_psutil, no_g
     assert status.metrics.cpu_memory_mb == pytest.approx(256.0)
 
 
+@pytest.mark.full
 async def test_a_slow_ledger_write_never_stops_sampling(fake_psutil, no_gpu, monkeypatch):
     """Review item 8: a report's debit write hangs on the ledger; the loop keeps sampling, and one report's writes run at a time.
 
@@ -5419,6 +5507,27 @@ async def test_a_missed_reading_is_billed_by_the_next_one(fake_psutil, no_gpu, m
         assert debits == {}
 
 
+def _billed_shared(tm, monkeypatch):
+    """Bill ``tm`` as a shared engine whose controls are their own callers; its usage writes are recorded and returned."""
+    tm.org_id, tm.billing_run_id, tm.debit_remainder = 'org-1', 'run-1', False
+    tm._attribute_control = lambda key: _owned_by(key)
+    written = AsyncMock(return_value=True)
+    tm.usage_sink = task_metrics.UsageSink(post=written)
+    account = sys.modules['ai.account'].account
+    monkeypatch.setattr(account, 'apply_debit', AsyncMock(return_value=True))
+    monkeypatch.setattr(account, 'audit', AsyncMock())
+    return written
+
+
+def _by_user(written, field='amount'):
+    """One field of the recorded usage writes (``_billed_shared``), added up by user."""
+    totals = {}
+    for call in written.await_args_list:
+        user = call.kwargs['user_id']
+        totals[user] = totals.get(user, 0) + call.kwargs[field]
+    return totals
+
+
 async def test_a_report_due_while_a_reading_is_missing_leaves_the_gap_to_the_controls_it_ran_for(
     fake_psutil, no_gpu, monkeypatch
 ):
@@ -5437,13 +5546,7 @@ async def test_a_report_due_while_a_reading_is_missing_leaves_the_gap_to_the_con
     tm, _, _, sampler = _on_clock(
         fake_psutil, monkeypatch, [(_TICK, reading), (_TICK, None), (_TICK, reading), (_TICK, reading)]
     )
-    tm.org_id, tm.billing_run_id, tm.debit_remainder = 'org-1', 'run-1', False
-    tm._attribute_control = lambda key: _owned_by(key)
-    written = AsyncMock(return_value=True)
-    tm.usage_sink = task_metrics.UsageSink(post=written)
-    account = sys.modules['ai.account'].account
-    monkeypatch.setattr(account, 'apply_debit', AsyncMock(return_value=True))
-    monkeypatch.setattr(account, 'audit', AsyncMock())
+    written = _billed_shared(tm, monkeypatch)
     tm.set_service_up(True)
     # A report falls due at the missing reading (2 intervals) and at the last one (4)
     tm._report_interval_seconds = 1.5 * _TICK
@@ -5463,10 +5566,242 @@ async def test_a_report_due_while_a_reading_is_missing_leaves_the_gap_to_the_con
     await asyncio.wait_for(tm._monitoring_task, timeout=5)
     await tm.stop_monitoring()
 
-    charged = {}
-    for call in written.await_args_list:
-        charged[call.kwargs['user_id']] = charged.get(call.kwargs['user_id'], 0.0) + call.kwargs['amount']
-    assert charged == pytest.approx({'user-a': 0.3, 'user-b': 0.1})
+    assert _by_user(written) == pytest.approx({'user-a': 0.3, 'user-b': 0.1})
+
+
+@pytest.mark.parametrize(
+    'last, expected',
+    [
+        # The final reading bills the 2 intervals since the loop's last one: the 4 are split over all 3 controls
+        ((200.0, 256 * 1024 * 1024), {'user-a': 0.2, 'user-c': 0.1, 'user-b': 0.1}),
+        # No CPU measured after the loop's last reading: its 2 intervals are split over what they ran
+        (None, {'user-a': 0.1, 'user-c': 0.1, 'user-b': 0.0}),
+        ((200.0, 256 * 1024 * 1024, 999.0), {'user-a': 0.1, 'user-c': 0.1, 'user-b': 0.0}),
+        (RuntimeError('the runtime cannot be read'), {'user-a': 0.1, 'user-c': 0.1, 'user-b': 0.0}),
+    ],
+    ids=['measured', 'missing', 'ended-before-ready', 'failed'],
+)
+async def test_the_final_split_after_a_missing_last_reading_weighs_only_what_the_readings_measured(
+    fake_psutil, no_gpu, monkeypatch, last, expected
+):
+    """#4196 point 5a: the engine's end measures no CPU after the loop's last reading; B, who ran only after it, pays none.
+
+    A and C are in flight for the loop's two readings (200 %: 0.1 tokens an
+    interval). Then C's answer comes back, B's request goes out, and the
+    engine ends two intervals later. A's thread measured 200 ms in its 4
+    intervals in flight, C's 100 ms in its 2, B's 100 ms in its 2. With a
+    final reading, the 4 intervals' CPU is split over all of it. Without one
+    (none, a pod's window that ended before readiness, a read that fails),
+    only the loop's 2 intervals are billed, and they ran A and C: each weighs
+    by the thread CPU of its time in them (half of A's 200 ms, all of C's
+    100 ms), so each pays 0.1, and B 0 for its request, still counted. On
+    the code before, that split weighed the time and thread CPU up to the
+    stop: B paid 0.05 of CPU used before its request began, and C 0.05.
+    """
+    reading = (200.0, 256 * 1024 * 1024)
+    tm, _, clock, sampler = _on_clock(fake_psutil, monkeypatch, [(_TICK, reading), (_TICK, reading)])
+    tm._attribute = lambda trace_id: _owned_by({1: 'a', 2: 'c', 3: 'b'}[trace_id])
+    written = _billed_shared(tm, monkeypatch)
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_began('c')
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    # C's answer is back and B's request goes out
+    tm.request_ended('c')
+    tm.open_binding('b')
+    tm.request_began('b')
+    tm.merge_subprocess_metrics(
+        _snapshot(0.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False), t3=(100.0, 0.0, 0.0, False))
+    )
+
+    async def final():
+        """The engine's end, two intervals after the loop's last reading."""
+        clock[0] += 2 * _TICK
+        if isinstance(last, Exception):
+            raise last
+        return last
+
+    sampler.sample = final
+    await tm.stop_monitoring()
+
+    assert _by_user(written) == pytest.approx(expected)
+    assert _by_user(written, 'request_count')['user-b'] == 1
+    # What the split took is off the measured time too
+    assert {key: record.measured_ms for key, record in tm._in_flight.items()} == {'a': 0.0, 'c': 0.0, 'b': 0.0}
+
+
+@pytest.mark.parametrize('loop_finds_it_gone', [False, True], ids=['at-the-end', 'at-a-loop-pass'])
+async def test_a_spawned_engine_gone_before_a_sample_splits_only_what_its_samples_measured(
+    fake_psutil, no_gpu, monkeypatch, loop_finds_it_gone
+):
+    """#4196 point 5a under ``--runtime=spawn``: a sample that finds the engine's process gone measures nothing.
+
+    A and C are in flight for the loop's first three samples: the first is
+    the process's baseline, the next two measure 200 % (0.1 tokens an
+    interval). Then C's answer comes back, B's request goes out and the
+    process exits; the engine ends two intervals later, the loop finding
+    the process gone once on the way or not. Each thread measured 100 ms an
+    interval in flight: A 500, C 300, B 200. Only the 3 intervals sampled
+    while the process ran are split: A weighs the 3 of its 5 they measured,
+    C all of its 3, so each pays 0.1, and B 0 for its request, still
+    counted. On the code before, a sample of the gone process was a reading
+    of 0 ms: the split weighed the time up to it, and B paid 0.04 of CPU
+    used before its request began.
+    """
+    clock = [1000.0]
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
+    proc = MagicMock(name='proc')
+    proc.cpu_percent.return_value = 0.0
+    proc.memory_info.return_value = SimpleNamespace(rss=0)
+    proc.children.return_value = []
+    _root_cpu(proc, (10.0, 0.0), (10.1, 0.0), (10.2, 0.0))
+    fake_psutil.Process.return_value = proc
+    passes = []
+
+    def passed():
+        """After each of the loop's passes, one interval passes; the process exits after the third."""
+        if tm._stop_monitoring.is_set():
+            return  # the loop is over: a snapshot's merge calls this too
+        passes.append(clock[0])
+        if len(passes) == 3:
+            # C's answer is back, B's request goes out, and the engine's process exits
+            tm.request_ended('c')
+            tm.open_binding('b')
+            tm.request_began('b')
+            proc.cpu_percent.side_effect = _NoSuchProcess('gone')
+        if len(passes) == (4 if loop_finds_it_gone else 3):
+            tm._stop_monitoring.set()
+        clock[0] += _TICK
+
+    tm, _ = _make_metrics(fake_psutil, sample_interval=_TICK, callback=passed)
+    tm._attribute = lambda trace_id: _owned_by({1: 'a', 2: 'c', 3: 'b'}[trace_id])
+    written = _billed_shared(tm, monkeypatch)
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_began('c')
+
+    tm.start_monitoring()
+    await asyncio.sleep(0)  # the loop is in its first wait
+    clock[0] += _TICK
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    tm.merge_subprocess_metrics(
+        _snapshot(0.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(300.0, 0.0, 0.0, False), t3=(200.0, 0.0, 0.0, False))
+    )
+    clock[0] = 1000.0 + 5 * _TICK
+    await tm.stop_monitoring()
+
+    assert len(passes) == (4 if loop_finds_it_gone else 3)
+    assert _by_user(written) == pytest.approx({'user-a': 0.1, 'user-c': 0.1, 'user-b': 0.0})
+    assert _by_user(written, 'request_count')['user-b'] == 1
+
+
+async def test_a_report_while_readings_are_missing_forgets_a_released_control_with_nothing_left_to_post(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """#4196 point 5b: a report due while readings are missing forgets a control that released the engine, all posted.
+
+    A report is due at every pass. A's request runs for the first reading
+    (200 %: 0.1 tokens), whose report posts it, then A's answer comes back
+    and A releases the engine. The next two readings are missing: B's
+    request runs for one interval and B releases the engine; C's runs on.
+    A's entry goes at a report with no reading. B's stays: its in-flight
+    time waits for the next reading's split, which charges the gap's 3
+    intervals by thread CPU, B's 100 ms to C's 300 ms. On the code before,
+    only a split pruned, so A's entry stayed while readings were missing
+    (on a cluster whose readings never come, for the engine's life).
+    """
+    reading = (200.0, 256 * 1024 * 1024)
+    tm, _, _, sampler = _on_clock(
+        fake_psutil, monkeypatch, [(_TICK, reading), (_TICK, None), (_TICK, None), (_TICK, reading)]
+    )
+    tm._attribute = lambda trace_id: _owned_by({2: 'b', 3: 'c'}[trace_id])
+    written = _billed_shared(tm, monkeypatch)
+    tm.set_service_up(True)
+    # A report is due at every pass
+    tm._report_interval_seconds = 0.5 * _TICK
+    tm.request_began('a')
+    read = sampler.sample
+    kept = []
+
+    async def sample():
+        """A is done before the first missing read, B before the second; the controls kept are noted before the last."""
+        if len(sampler.steps) == 3:
+            tm.request_ended('a')
+            tm.release_control('a')
+            tm.request_began('b')
+            tm.request_began('c')
+        elif len(sampler.steps) == 2:
+            tm.merge_subprocess_metrics(
+                _ended(tm, _snapshot(0.0, 0.0, t2=(100.0, 0.0, 0.0, True), t3=(300.0, 0.0, 0.0, False)))
+            )
+            tm.request_ended('b')
+            tm.release_control('b')
+        elif len(sampler.steps) == 1:
+            kept.append(set(tm._controls))
+        return await read()
+
+    sampler.sample = sample
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    await tm.stop_monitoring()
+
+    assert kept == [{'b', 'c'}]
+    assert _by_user(written) == pytest.approx({'user-a': 0.1, 'user-b': 0.075, 'user-c': 0.225})
+
+
+@pytest.mark.parametrize(
+    'pending, requests', [('admitted', 1), ('answered', 0), ('in flight', 0)], ids=['admitted', 'answered', 'in-flight']
+)
+async def test_a_control_released_with_work_not_split_is_forgotten_after_readings_missing_past_its_claim_window(
+    fake_psutil, no_gpu, monkeypatch, pending, requests
+):
+    """CodeRabbit (#4347): a control's end is kept while it has work no split has taken, however long readings are missing.
+
+    A releases the engine before any of its trees reached a snapshot, with
+    work only a split takes: a binding admitted (its open failed), a frame
+    answered, or a frame still in flight. No reading comes for longer than
+    a late claim's window. The next reading's split makes A's entry from its
+    own attribution, ended, and the same report forgets it. On the code
+    before, a report with no reading dropped A's end after the window, the
+    split made the entry not ended, and it stayed, with its in-flight
+    figures, until the engine ended.
+    """
+    reading = (200.0, 256 * 1024 * 1024)
+    gap = task_metrics.CONST_ORPHAN_BUCKET_SECONDS + task_metrics.CONST_CLOSED_TREE_SECONDS + _TICK
+    tm, _, clock, sampler = _on_clock(fake_psutil, monkeypatch, [(_TICK, reading), (gap, None), (_TICK, reading)])
+    written = _billed_shared(tm, monkeypatch)
+    tm.set_service_up(True)
+    # A report is due at every pass
+    tm._report_interval_seconds = 0.5 * _TICK
+    read = sampler.sample
+
+    async def sample():
+        """A's work and release come before the missing reading; a frame still in flight is answered after it."""
+        if len(sampler.steps) == 2:
+            if pending == 'admitted':
+                tm.open_binding('a', _owned_by('a'))
+            else:
+                tm.request_began('a')
+                if pending == 'answered':
+                    clock[0] += _TICK
+                    tm.request_ended('a')
+            tm.release_control('a')
+        elif len(sampler.steps) == 1 and pending == 'in flight':
+            tm.request_ended('a')
+        return await read()
+
+    sampler.sample = sample
+
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+    left = (set(tm._controls), set(tm._in_flight), set(tm._ended))
+    await tm.stop_monitoring()
+
+    assert left == (set(), set(), set())
+    assert _by_user(written, 'request_count') == {'user-a': requests}
 
 
 async def test_a_long_gap_is_billed_whole_by_the_next_reading(fake_psutil, no_gpu, monkeypatch):

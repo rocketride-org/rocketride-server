@@ -26,7 +26,7 @@ Unit tests for the task hooks' periodic snapshot and engine block wiring.
 
 The hooks' ``metrics`` singleton and ``monitorMetrics`` are replaced with a
 fresh ``MetricsManager`` and a recorder that reads that manager's snapshot,
-as the engine does (R389), so nothing reaches stdout.
+as the engine does, so nothing reaches stdout.
 """
 
 import importlib
@@ -49,7 +49,7 @@ def hooked(monkeypatch):
     arrived = threading.Event()
 
     def record():
-        # The engine reads the snapshot itself (R389): no hook hands it one
+        # The engine reads the snapshot itself: no hook hands it one
         sent.append(manager._take_snapshot())
         arrived.set()
 
@@ -61,6 +61,7 @@ def hooked(monkeypatch):
 class TestPeriodicReport:
     """A snapshot each interval while a request tree is open, and none after stop()."""
 
+    @pytest.mark.full
     def test_sends_only_while_a_tree_is_open(self, hooked):
         manager, sent, arrived = hooked
         periodic = taskhook._PeriodicReport(0.01)
@@ -76,6 +77,7 @@ class TestPeriodicReport:
         threading.Event().wait(0.05)
         assert len(sent) == count  # nothing after stop()
 
+    @pytest.mark.full
     def test_a_closed_tree_not_yet_delivered_is_sent_while_nothing_is_open(self, hooked):
         """A closed tree whose object-end snapshot failed is sent by the next interval, not left until the next object."""
         manager, sent, arrived = hooked
@@ -142,7 +144,7 @@ class TestHooks:
         def broken(self):
             raise RuntimeError('stdout closed')
 
-        # On the class: the manager's attributes are slots, so no method is replaced on one (R389)
+        # On the class: the manager's attributes are slots, so no method is replaced on one
         monkeypatch.setattr(MetricsManager, '_take_snapshot', broken)
         taskhook._taskMetricsObjectBegin('task', 0, None)
 

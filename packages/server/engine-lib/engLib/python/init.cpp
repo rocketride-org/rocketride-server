@@ -141,29 +141,22 @@ Error setPaths() {
         std::vector<file::Path> paths;
 
         if (const auto &projectDir = application::projectDir()) {
-            // Determine if we are a super module including the rr server repo
-            auto subModule = projectDir / "rocketride-server";
-            auto issubModule = file::exists(subModule);
+            // The server's own tree: the rocketride-server submodule's in a
+            // super module that holds the rr server repo, else the project's
+            const auto serverDir = application::serverSourceDir(projectDir);
             // If we are running in submodule mode
-            if (issubModule) {
+            if (serverDir != projectDir) {
                 // We will target the extension/src directory which is how we can
                 // extend the base server
                 auto target = projectDir / "extension/src";
                 if (file::exists(target))
                     paths.push_back(target);
-
-                // Add the normal dev paths but in the submodule
-                paths.push_back(subModule / "packages/server/engine-lib/rocketlib-python/lib");
-                paths.push_back(subModule / "packages/client-python/src");
-                paths.push_back(subModule / "packages/ai/src");
-                paths.push_back(subModule / "nodes/src");
-            } else {
-                // Add the normal dev paths
-                paths.push_back(projectDir / "packages/server/engine-lib/rocketlib-python/lib");
-                paths.push_back(projectDir / "packages/client-python/src");
-                paths.push_back(projectDir / "packages/ai/src");
-                paths.push_back(projectDir / "nodes/src");
             }
+
+            // Add the normal dev paths, in the submodule when there is one
+            paths.push_back(serverDir / "packages/rocketlib/lib");
+            paths.push_back(serverDir / "packages/client-python/src");
+            paths.push_back(serverDir / "packages/ai/src");
 
             if (_allOf(paths, file::exists)) {
                 // We found all the paths, we are in dev mode
@@ -174,11 +167,23 @@ Error setPaths() {
             }
         }
 
-        // Let's add the production path only if we are not in dev mode
-        if (paths.empty()) {
-            LOG(Python, "Python production path:", root);
-            paths.push_back(root);
+        if (paths.empty()) LOG(Python, "Python production path:", root);
+
+        // The node sources an engine is started with (--nodes=<folder>): a
+        // node imports as nodes.<name>, so it is the folder's parent that
+        // goes on the path, ahead of the installed nodes
+        if (const auto nodes = application::nodesSourceDir()) {
+            LOG(Python, "Python node sources:", nodes);
+            paths.push_back(nodes.parent());
         }
+
+        // The production path, last in every build: it holds the installed
+        // nodes (root/nodes). `nodes` is a namespace package, so a node the
+        // node sources hold is imported from there and any other one from
+        // the folder a run installed it into. In dev mode the ai and
+        // rocketlib copies under root are never reached, the sources being
+        // ahead of them
+        paths.push_back(root);
 
         // Access Python's sys.path
         py::object sys = py::module_::import("sys");
@@ -586,7 +591,7 @@ Error init() noexcept {
     if (auto ccode = checkStatus(::Py_InitializeFromConfig(&g_config)))
         return ccode;
 
-    // The exit begins when the script's main has returned (R352 item 9):
+    // The exit begins when the script's main has returned:
     // Py_RunMain finalizes Python before the engine writes its exit frame,
     // and that finalization's work (joining the script's non-daemon threads,
     // its atexit handlers, the C runtime's flush in call_ll_exitfuncs) can

@@ -105,7 +105,7 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     // body that says which is missing, read by the SDK into the error's
     // type. A bucket's HeadBucket would say nothing about the key: a
     // bucket gone at the HeadObject and made again before it answers 200
-    // for an object that was never checked (R335). Only the first byte
+    // for an object that was never checked. Only the first byte
     // is asked for, so an object that is there is not downloaded. The s3
     // type's rules allow any method on an object of a listed bucket
     // (^/($scopes)/.), and the proxy relays Range as sent. Asked after

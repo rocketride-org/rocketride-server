@@ -147,7 +147,7 @@ Choose the authentication mode and the narrowest access tier for each service. T
 
 ### Google authentication
 
-Each service has `authType` with `service` as the default and supports a service-account key, optional administrator email, or a user OAuth token. Use service authentication when the service account has the intended resource access; use user OAuth when the calls must act as the signed-in user. Missing service credentials or a user token whose scopes do not cover the selected tier produce configuration warnings.
+Each service has `authType` with `service` as the default and supports a service-account key, optional administrator email, or a user OAuth token. Use service authentication when the service account has the intended resource access; use user OAuth when the calls must act as the signed-in user. Missing service credentials or a user token whose scopes do not cover the selected tier produce configuration warnings. Sheets alone also takes `authType` `connection`: it holds no credential and uses a Google Sheets connection (a service account's JSON key) chosen in Settings > Agent Connections; see the Sheets README.
 
 ### Google Calendar
 

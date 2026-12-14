@@ -25,7 +25,7 @@
 Shared fixtures for the ``ai.common.models`` tests.
 
 The facades acquire their local weights from one process-wide registry
-(``ai.common.models.shared``, R27). A test's stand-in loader would otherwise
+(``ai.common.models.shared``). A test's stand-in loader would otherwise
 leave its stand-in model there for the next test that names the same model,
 so each test gets a registry of its own, and a model nobody uses is dropped
 at once.

@@ -39,7 +39,7 @@ among them (``SECRET_OPTIONS``: a model provider's key, an Azure OpenAI
 endpoint and key, a webhook URL, a proxy URL that may hold a user and
 password, an S3 output path). They are
 sent to LlamaParse as part of the job and are stored in the node's settings,
-as before the conversion (R459 tracks moving them to a connection), and no
+as before the conversion, and no
 sentence or log line of the node ever quotes a value of the block.
 
 This module is pure: the validator imports it in CONFIG mode (no SDK, no

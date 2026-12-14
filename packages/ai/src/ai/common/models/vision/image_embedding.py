@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Image embeddings (CLIP or ViT) as the image and video embedding nodes use them (R27).
+Image embeddings (CLIP or ViT) as the image and video embedding nodes use them.
 
 Moved here from the embedding_image node, so embedding_video no longer imports
 another node's code. The weights load through ``CLIPModel`` / ``ViTModel``: the

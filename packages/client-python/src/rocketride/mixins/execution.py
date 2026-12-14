@@ -65,7 +65,7 @@ from .._json_numbers import (
     reject_json_constant,
 )
 from ..core import CommandException, DAPClient
-from ..core.constants import SUBMIT_INLINE_MAX
+from ..core.constants import FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX
 from ..core.exceptions import PipeException
 from ..types.pipeline import SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel
 from ..types.task import TASK_STATUS
@@ -183,33 +183,6 @@ class ExecutionMixin(DAPClient):
             # handed. The CLI's reader says it the same way.
             raise ValueError(f'Invalid pipeline file {filepath!r}: {err}') from err
 
-    def _rocket_env(self, env: Optional[Dict[str, str]]) -> Dict[str, str]:
-        """
-        The environment a spec call sends: the client's ``ROCKETRIDE_*`` values with per-call overrides on top.
-
-        ``use()``, a spec ``submit()`` and ``restart()`` all send it. A restart
-        keeps the client's own values only: a one-off value passed to an
-        earlier ``use()`` or ``submit()`` is not kept, so pass it to
-        ``restart(env=...)`` again.
-
-        Args:
-            env: The call's own values, laid over the client's.
-
-        Returns:
-            The environment map to send (empty when there is nothing to send).
-        """
-        # Step 1: only the ROCKETRIDE_* entries of the client's environment go: the rest is not the server's
-        rocket_env: Dict[str, str] = {}
-        if hasattr(self, '_env'):
-            for k, v in self._env.items():
-                if k.startswith('ROCKETRIDE_'):
-                    rocket_env[k] = v
-
-        # Step 2: the call's own values win over the client's
-        if env:
-            rocket_env.update(env)
-        return rocket_env
-
     async def submit(
         self,
         *,
@@ -225,7 +198,6 @@ class ExecutionMixin(DAPClient):
         threads: int = None,
         args: List[str] = None,
         ttl: int = None,
-        env: Dict[str, str] = None,
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         app_id: str = None,
         app: Optional[AppPipeRef] = None,
@@ -249,7 +221,7 @@ class ExecutionMixin(DAPClient):
         call (``invalid_argument`` naming the field).
 
         The pipeline stays up after the call and expires on its idle ttl.
-        ``threads``/``args``/``env``/``ttl``/``app_id`` apply to spec calls
+        ``threads``/``args``/``ttl``/``app_id`` apply to spec calls
         only; a name call ignores them and lists them in ``ignored``.
         ``app_id`` names the app a spec is run for, exactly as on ``use()``:
         attribution only, the server runs the spec in the app's namespace
@@ -259,8 +231,11 @@ class ExecutionMixin(DAPClient):
         from the app's version.
 
         Data up to ``SUBMIT_INLINE_MAX`` bytes travels inline in the one
-        request; larger data, and every call with ``on_sse``, streams through
-        a pipe on the control the server answered with (same result).
+        request; larger data streams through a pipe on the control the
+        server answered with (same result). A call with ``on_sse`` goes
+        inline to a server that names one-frame requests among its login
+        answer's ``serverFeatures`` (it stamps the request's events with the
+        request's number); to any other it streams.
 
         Args:
             name: The pipeline's address (XOR with pipeline/filepath).
@@ -277,7 +252,6 @@ class ExecutionMixin(DAPClient):
             threads: Engine threads (spec calls only).
             args: Engine arguments (spec calls only).
             ttl: Idle ttl in seconds (spec calls only).
-            env: ``ROCKETRIDE_*`` overrides (spec calls only).
             pipeline_trace_level: Trace level for this pipeline's requests
                 (``'none'``, ``'metadata'``, ``'summary'``, ``'full'``).
             app_id: The app the spec is run for, ``developerId.slug`` (spec
@@ -353,20 +327,32 @@ class ExecutionMixin(DAPClient):
             'appId': app_id,
         }
         arguments.update({key: value for key, value in optional.items() if value is not None})
-        rocket_env = self._rocket_env(env) if name is None else (env or {})
-        if rocket_env:
-            arguments['env'] = rocket_env
 
         # Step 3: inline in one request, unless the SDK must stream. No
         # deadline on either side: the request runs until the pipeline
-        # answers or fails.
-        inline = data is not None and on_sse is None and len(data) <= SUBMIT_INLINE_MAX
+        # answers or fails. A call with an SSE callback goes inline only to a
+        # server that stamps a one-frame request's events with the request's
+        # number (it names the feature in its login answer); to any other it
+        # streams, as it always did
+        connected = getattr(self, '_connect_result', None) or {}
+        sse_inline = on_sse is None or FEATURE_ONE_FRAME in (connected.get('serverFeatures') or ())
+        inline = data is not None and sse_inline and len(data) <= SUBMIT_INLINE_MAX
         if inline:
             arguments['data'] = data
         message = self.build_request(command='rrext_submit', arguments=arguments)
         if self._on_trace:
             self._on_trace(self.TRACE_REQUEST, message)
-        response = await self.request(message)
+        # The inline request's SSE events reach on_sse by the request's own
+        # number, registered before the request goes out
+        seq = message.get('seq')
+        listening = inline and on_sse is not None and isinstance(seq, int)
+        if listening:
+            self._register_sse_request(seq, on_sse)
+        try:
+            response = await self.request(message)
+        finally:
+            if listening:
+                self._unregister_sse_request(seq)
         if self.did_fail(response):
             if self._on_trace:
                 self._on_trace(self.TRACE_ERROR, response)
@@ -427,6 +413,9 @@ class ExecutionMixin(DAPClient):
         it in ``{ "pipeline": { ... } }``. ``project_id`` is REQUIRED: a spec
         without one is refused with ``invalid_argument`` naming the field.
 
+        No environment values go with the pipeline: nothing fills a ``${...}``
+        in a pipeline, which is text like any other in its setting.
+
         A spec call addresses your own ``@spec`` rung. The server looks for
         your live control with the same ``project_id`` and the same resolved
         configuration and reuses it (the same ``token`` comes back);
@@ -483,6 +472,9 @@ class ExecutionMixin(DAPClient):
                 'full'). When set to anything but 'none', the run emits flow events
                 and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log
                 trace calls. The result has no '_trace' field.
+            env: Deprecated and ignored, never sent: a pipeline reads no
+                environment, so a value is typed into the node or comes from
+                an Agent Connection.
             app_id: The app this pipeline is run for: its registry name
                 ``developerId.slug`` (sent as ``appId``). Omit it outside an app
             app: An app's own pipe, by reference, in place of ``pipeline``/
@@ -610,10 +602,6 @@ class ExecutionMixin(DAPClient):
         # The app the spec is run for: the server stamps the run with it
         if app_id is not None:
             arguments['appId'] = app_id
-        # Build ROCKETRIDE_* env from client's .env + caller overrides
-        rocket_env = self._rocket_env(env)
-        if rocket_env:
-            arguments['env'] = rocket_env
 
         # Derive display name from filepath if not explicitly provided
         effective_name = name
@@ -712,7 +700,6 @@ class ExecutionMixin(DAPClient):
         pipeline: PipelineConfig,
         token: Optional[str] = None,
         team_id: str = '',
-        env: Dict[str, str] = None,
     ) -> None:
         """
         Restart a running pipeline with a new configuration.
@@ -725,16 +712,12 @@ class ExecutionMixin(DAPClient):
         Requests already open finish on what they opened on. The IDEs'
         Restart action is this call (Play is ``use()``).
 
-        Your own dev run restarts with the environment ``use()`` sends: the
-        client's ``ROCKETRIDE_*`` values with ``env`` laid over them, the
-        top layer of its environment chain. A one-off value passed to an
-        earlier ``use()`` or ``submit()`` is not kept: pass it in ``env``
-        again, where it keeps its precedence.
+        No environment values go with a restart: the pipeline carries its
+        own settings, and the client's environment is read only for its own
+        connection.
 
         The scope IS the kind: pass ``team_id`` to address the team's
-        DEPLOYED run; omit it to address your own dev run. A deployed run
-        takes no caller environment: the client's values are not sent for
-        it, and an ``env`` passed is forwarded as given and not applied.
+        DEPLOYED run; omit it to address your own dev run.
 
         Args:
             project_id: The project identifier.
@@ -746,8 +729,6 @@ class ExecutionMixin(DAPClient):
                 anything is sent. Resolve it with :meth:`get_task_token`
                 first when you hold only project/source.
             team_id: Address the team's deploy run; empty for your own dev run.
-            env: ``ROCKETRIDE_*`` overrides laid over the client's own
-                values, as ``use()`` takes them (your own dev run only).
 
         Raises:
             ValueError: If ``token`` is missing or empty.
@@ -773,16 +754,7 @@ class ExecutionMixin(DAPClient):
         if team_id:
             arguments['teamId'] = team_id
 
-        # Step 3: the environment use() sends: the client's own values, with
-        # this call's env over them (a one-off value an earlier use() carried
-        # is not kept unless passed again here). A team's deployed run is not
-        # a spec control: the server keeps no caller environment for it, so
-        # only an explicit env goes, as submit() sends for a name
-        rocket_env = self._rocket_env(env) if not team_id else (env or {})
-        if rocket_env:
-            arguments['env'] = rocket_env
-
-        # Step 4: one round-trip; a refusal keeps the server's code. The
+        # Step 3: one round-trip; a refusal keeps the server's code. The
         # control keeps its id, so there is nothing to return
         request = self.build_request(
             command='restart',

@@ -6,7 +6,7 @@
 /// <reference types="node" />
 
 /**
- * node:test suite for the shell's desktop adapter writes (R356): a failed
+ * node:test suite for the shell's desktop adapter writes: a failed
  * `desktop_add` reaches the caller instead of being swallowed, so the
  * first-use answer can name the app; `removeApp` returns its promise, and a
  * failed removal is logged and settles (the tile's Remove ignores the
