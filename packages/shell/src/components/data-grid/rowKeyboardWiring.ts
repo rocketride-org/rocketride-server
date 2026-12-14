@@ -4,9 +4,8 @@
 // =============================================================================
 
 /**
- * The DataGrid's keyboard-row handlers: the keydown dispatch, the row focus
- * kept across a redraw and the selection kept and reported across a data
- * replace.
+ * The DataGrid's keyboard-row handlers: the keydown dispatch and the row
+ * focus kept across a redraw.
  *
  * They are written against the few row and element members they use, not
  * against Tabulator or the DOM, so node:test drives them with fake rows the
@@ -16,7 +15,7 @@
  * rowKeyboard.ts.
  */
 
-import { classifyRowKey, nextRowIndex, resolveFocusIndex, resolveRefocus, retainedRowIndexes } from './rowKeyboard';
+import { classifyRowKey, nextRowIndex, resolveFocusIndex, resolveRefocus } from './rowKeyboard';
 import type { IRowFocus, IRowKeyEvent } from './rowKeyboard';
 
 /** The parts of a Tabulator row component the handlers use. */
@@ -26,7 +25,6 @@ export interface IKeyRow {
 	/** The row's Tabulator index value (`id` by default). */
 	getIndex(): unknown;
 	getData(): unknown;
-	toggleSelect(): void;
 }
 
 /** The row that last took focus: its position, key and element. */
@@ -46,21 +44,18 @@ export interface IRowKeyContext<R extends IKeyRow> {
 	remembered: RememberedRowFocus | null;
 	/** Enter activates rows. */
 	activatable: boolean;
-	/** Space toggles selection. */
-	selectable: boolean;
 	/** Rows per Page Up/Down. */
 	step: number;
 }
 
-/** What a key press does: focus, activate or toggle a displayed row (index -1: none). */
-export type RowKeyDecision = { kind: 'focus' | 'activate' | 'toggle'; index: number } | null;
+/** What a key press does: focus or activate a displayed row (index -1: none). */
+export type RowKeyDecision = { kind: 'focus' | 'activate'; index: number } | null;
 
 /**
  * Decide what a key press on the grid does. Keys count only on a focused row
  * or on the row holder, never on a control inside a row. From the holder (the
  * grid's tab stop, so where focus lands when the user tabs back in), move
- * keys continue from the row focused last; Enter and Space need a focused
- * row.
+ * keys continue from the row focused last; Enter needs a focused row.
  *
  * @param event - The key and its modifiers.
  * @param ctx - The rows, the target and the grid's options.
@@ -68,7 +63,7 @@ export type RowKeyDecision = { kind: 'focus' | 'activate' | 'toggle'; index: num
  */
 export function decideRowKey<R extends IKeyRow>(event: IRowKeyEvent, ctx: IRowKeyContext<R>): RowKeyDecision {
 	if (!ctx.isRow && !ctx.isHolder) return null;
-	const action = classifyRowKey(event, { activatable: ctx.activatable, selectable: ctx.selectable });
+	const action = classifyRowKey(event, { activatable: ctx.activatable });
 	if (!action) return null;
 	let current = -1;
 	if (ctx.isRow) {
@@ -87,7 +82,7 @@ export function decideRowKey<R extends IKeyRow>(event: IRowKeyEvent, ctx: IRowKe
 
 /**
  * Run a key press: decide it, keep its default (scrolling, a click) when
- * the grid handles it, and focus, activate or toggle the row.
+ * the grid handles it, and focus or activate the row.
  *
  * @param event - The keyboard event.
  * @param ctx - The rows, the target and the grid's options.
@@ -101,8 +96,7 @@ export function runRowKey<R extends IKeyRow>(event: IRowKeyEvent & { preventDefa
 	const row = ctx.rows[decision.index];
 	if (!row) return decision;
 	if (decision.kind === 'focus') effects.focus(row);
-	else if (decision.kind === 'activate') effects.activate(row);
-	else row.toggleSelect();
+	else effects.activate(row);
 	return decision;
 }
 
@@ -226,78 +220,5 @@ export function createRowFocusKeeper<R extends IKeyRow>(host: IRowFocusHost<R>):
 				if (!host.hasFocus(row.getElement())) host.focusHolder();
 			} else host.focusHolder();
 		},
-	};
-}
-
-/** What the selection sync reads from and does to the grid. */
-export interface ISelectionHost<R extends IKeyRow> {
-	selectedRows(): readonly R[];
-	/** Every row of the table, not only the displayed ones. */
-	allRows(): readonly R[];
-	/** Select rows (Tabulator fires its selection-changed event from inside). */
-	select(rows: R[]): void;
-	/** Report the selected rows to the caller. */
-	report(selected: readonly R[]): void;
-}
-
-/**
- * Keep and report the selection. Tabulator drops the whole selection when the
- * rows are replaced (setData, replaceData, a remote page or refetch), and
- * deleteRow deselects silently. The sync re-selects the rows whose key
- * survived a replace and reports once, only when the selected set changed. A
- * remote page turn is a replace too, so a selection on the old page is
- * reported empty and is not restored on return.
- *
- * @param host - The grid.
- * @returns Handlers for Tabulator's rowSelectionChanged, dataProcessing, dataProcessed and rowDeleted.
- */
-export function createSelectionSync<R extends IKeyRow>(host: ISelectionHost<R>): { selectionChanged(): void; dataProcessing(): void; dataProcessed(): void; rowDeleted(): void } {
-	let replacedKeys: unknown[] | null = null;
-	let reportedCount = 0;
-	const report = (): void => {
-		const selected = host.selectedRows();
-		reportedCount = selected.length;
-		host.report(selected);
-	};
-	return {
-		selectionChanged: () => {
-			if (replacedKeys === null) report();
-		},
-		dataProcessing: () => {
-			replacedKeys = host.selectedRows().map((row) => row.getIndex());
-		},
-		dataProcessed: () => {
-			const prevKeys = replacedKeys ?? [];
-			let kept = 0;
-			if (prevKeys.length > 0) {
-				const rows = host.allRows();
-				const keep = retainedRowIndexes(
-					prevKeys,
-					rows.map((row) => row.getIndex())
-				).map((i) => rows[i]);
-				if (keep.length > 0) host.select(keep);
-				kept = keep.length;
-			}
-			replacedKeys = null;
-			if (kept !== prevKeys.length) report();
-		},
-		rowDeleted: () => {
-			if (host.selectedRows().length !== reportedCount) report();
-		},
-	};
-}
-
-/**
- * A rowFormatter for selectable grids: rows carry aria-selected from their
- * first render (rowSelected / rowDeselected keep it current), then the
- * caller's rowFormatter runs.
- *
- * @param caller - The rowFormatter from `options`, if any.
- * @returns The formatter.
- */
-export function selectableRowFormatter<R extends { getElement(): { setAttribute(name: string, value: string): void }; isSelected(): boolean }>(caller: ((row: R) => unknown) | undefined): (row: R) => void {
-	return (row) => {
-		row.getElement().setAttribute('aria-selected', String(row.isSelected()));
-		caller?.(row);
 	};
 }
