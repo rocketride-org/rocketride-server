@@ -67,6 +67,7 @@ export function askOutcome(result: SqlGetSqlResult): AskOutcome {
 	if (error !== null) return { kind: 'refused', text: error };
 	const answer = text(result.answer);
 	if (answer !== null) return { kind: 'answer', text: answer };
+	if (result.valid === false && text(result.sql) !== null) return { kind: 'refused', text: 'The node marked its SQL invalid and gave no reason.' };
 	return { kind: 'refused', text: 'The node returned no SQL and no answer.' };
 }
 
