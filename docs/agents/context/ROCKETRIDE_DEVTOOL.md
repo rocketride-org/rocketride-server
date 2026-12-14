@@ -254,6 +254,20 @@ carried a correlation id, which only the channel's `call` stamps. The same
 handler registry also answers plain channel *events* whose name matches a
 served op — the handler runs, no reply is produced, nothing dangles.
 
+A call that reaches the controller before it serves anything waits in the
+channel until the controller starts serving, then is answered like a new call:
+by its op's handler, or with the "no handler" error if the ops served in that
+same turn do not include it. Serve all of a controller's ops together. A held
+call whose caller has already timed out is dropped, never run (the call carries
+its caller's `deadline`, and the caller gives up only once the wall clock
+passes it, unless the clock is set back by more than the call's timeout). A caller that went away before its deadline (a
+closed frame) is not seen: its held call still runs at the serve and the reply
+reaches no one, so a handler that acquires something the caller must release
+can leave it acquired. At most 64 wait; past that the oldest is dropped and
+answered at once with an error saying the hold is full. One exception: a host that gives the frame and the controller one
+shared loopback channel (VS Code's sidebar builtins) cannot hold a call, so a
+call made there before the controller serves still waits out its timeout.
+
 Host relay rules you can rely on: replies reach **live subscribers only** (a
 reply to a closed caller is dropped, never retained, never summoning), and
 calls are **never** written to a retention slot, so a reloaded sidebar does not
