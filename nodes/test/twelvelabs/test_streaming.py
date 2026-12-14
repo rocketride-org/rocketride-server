@@ -224,7 +224,7 @@ def test_flush_releases_nothing_however_often_it_runs(monkeypatch):
 
 def _declared(size: int) -> bytes:
     """A video BEGIN payload declaring the stream's byte count, as the engine's descriptor does."""
-    return json.dumps({'type': 'VideoStream', 'metadata': {'size': size}}).encode()
+    return json.dumps({'size': size}).encode()
 
 
 def _current(inst, *, failed: bool) -> None:

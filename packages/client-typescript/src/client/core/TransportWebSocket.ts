@@ -302,10 +302,9 @@ export class TransportWebSocket extends TransportBase {
 		if (!this._ownsSocket(epoch, socket)) return;
 
 		if (!epoch.established) {
-			await this._handlePreOpenFailure(
-				epoch,
-				new Error(epoch.isBrowser ? `Failed to connect to ${epoch.uri}` : `Failed to connect to ${epoch.uri}: ${error.message}`),
-			);
+			// Node reports a host with several addresses (localhost) as an AggregateError with an empty message
+			const detail = error.message || ((error as { errors?: Error[] }).errors ?? []).map((e) => e.message).join(', ');
+			await this._handlePreOpenFailure(epoch, new Error(epoch.isBrowser ? `Failed to connect to ${epoch.uri}` : `Failed to connect to ${epoch.uri}: ${detail}`));
 			return;
 		}
 

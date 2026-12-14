@@ -30,7 +30,7 @@ a binding, the OPEN and a standalone ``tool`` call naming no pipe, its
 resolved ``config`` by stack index, from which the engine builds the IGlobal
 of THAT CALLER - its key is the control, the caller's org and user, and the
 fingerprint, so one caller's IGlobal is never another's), with
-which per-call parameters, environment, trace level and request id. Nodes
+which per-call parameters, trace level and request id. Nodes
 read it through ``self.settings`` and nothing else, so it is the whole trust
 boundary between a client and the engine (plan 0 S2, 5.3). Its
 ``traceLevel`` is what the engine binds the pipe at (``getPipe(level)``,
@@ -79,6 +79,8 @@ RESERVED_KEYS = ('_caller', '_ctx', 'config', 'controlId', 'globalKey')
 #: control's config (the ``tool`` one only when it names no pipe).
 OPEN_SUBCOMMAND = 'open'
 TOOL_SUBCOMMAND = 'tool'
+#: A whole small request in one frame (open, write and close): a binding of its own, as an open is
+PROCESS_SUBCOMMAND = 'process'
 
 #: The open argument naming the pipe's trace level: the name ``use()`` and
 #: ``submit()`` take it under
@@ -92,7 +94,8 @@ def carries_config(subcommand: Optional[str], pipe_id: Any) -> bool:
     """
     Whether a frame starts a binding and so carries the control's config (plan 5.3, C.22).
 
-    The OPEN does; a standalone ``tool`` call (no ``pipeId``) is its own
+    The OPEN does, and so does a one-frame ``process``, which is an open, a
+    write and a close in one; a standalone ``tool`` call (no ``pipeId``) is its own
     binding and is the control's first frame on the engine as often as not,
     so it does too; write/close/cancel and a ``tool`` call on an open pipe
     carry the rest of the stamp (the control id and the global key among
@@ -103,9 +106,9 @@ def carries_config(subcommand: Optional[str], pipe_id: Any) -> bool:
         pipe_id: The slot the frame names, or None.
 
     Returns:
-        True for an open or a standalone tool call.
+        True for an open, a one-frame process or a standalone tool call.
     """
-    return subcommand == OPEN_SUBCOMMAND or (subcommand == TOOL_SUBCOMMAND and pipe_id is None)
+    return subcommand in (OPEN_SUBCOMMAND, PROCESS_SUBCOMMAND) or (subcommand == TOOL_SUBCOMMAND and pipe_id is None)
 
 
 #: The ``conn_id`` prefix of a connection the server itself made.
@@ -228,8 +231,8 @@ def requested_trace_level(arguments: Mapping[str, Any]) -> Optional[str]:
         TaskError: TASK_INVALID_ARGUMENT for an open naming a level the
             engine has not: refused, never dropped.
     """
-    # Step 1: only the open sets the pipe's level
-    if arguments.get('subcommand') != OPEN_SUBCOMMAND:
+    # Step 1: only the frame that takes the pipe sets its level: the open, or a one-frame process
+    if arguments.get('subcommand') not in (OPEN_SUBCOMMAND, PROCESS_SUBCOMMAND):
         return None
     level = arguments.get(TRACE_LEVEL_ARGUMENT)
     if level is None:
@@ -253,7 +256,7 @@ def mint(
     subcommand: Optional[str] = None,
     pipe_id: Any = None,
     trace_level: Optional[str] = None,
-    env: Optional[Mapping[str, str]] = None,
+    trace_number: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     The ``_caller`` context of one request through ``control`` (plan 5.3 item 1).
@@ -267,14 +270,16 @@ def mint(
         pipe_id: The slot the frame names, or None for a frame that starts its own binding.
         trace_level: The level the open asked for (``requested_trace_level``),
             or None for the control's own.
-        env: The request's own ``ROCKETRIDE_*`` values (``TaskServer.binding_env``),
-            or None for the control's own.
+        trace_number: The bare trace id the server numbered the request with
+            (``TaskEngine.next_trace``), on a frame that starts a binding; the
+            engine starts the request tree under it. None leaves the engine
+            to number the tree itself.
 
     Returns:
         ``{controlId, globalKey, userId, teamId, orgId, address, rung,
-        params, env, traceLevel, correlationId}``, plus ``config`` (the control's
-        component config by stack index as the spec stores it, expanded for
-        this control; the engine resolves it) on the frames that start a
+        params, traceLevel, correlationId}``, plus ``config`` (the control's
+        component config by stack index as the spec stores it, with its
+        credentialed nodes' values; the engine resolves it) on the frames that start a
         binding (``carries_config``): the open and a standalone tool call;
         write/close/cancel and an attached tool call carry every other field
         (``controlId`` and ``globalKey`` included), only ``config`` is left
@@ -284,19 +289,18 @@ def mint(
     stamp: Dict[str, Any] = {
         # Through which control: its handle
         'controlId': control.control_id,
-        # The FINGERPRINT of the resolved configuration this request's frames
-        # carry: the control's own, or, for a caller who brings their own
-        # values, the configuration resolved with THOSE (TaskControl.global_key_for).
-        # The engine keys an IGlobal by control, org, user and this, so a request
-        # always runs on one built from its own frame's configuration: a slot
-        # still held when the configuration or the caller's values changed cannot
-        # serve the new one, and a pipe opened before the change finishes on the old one
-        'globalKey': control.global_key_for(env),
+        # The FINGERPRINT of the control's resolved configuration
+        # (TaskControl.global_key). The engine keys an IGlobal by control, org,
+        # user and this, so a request always runs on one built from its own
+        # frame's configuration: a slot still held when the configuration
+        # changed cannot serve the new one, and a pipe opened before the change
+        # finishes on the old one
+        'globalKey': control.global_key,
         # Who: the authenticated account, never a client field
         'userId': getattr(account_info, 'userId', '') or '',
-        # The team whose environment applies (the caller's home team; a run
-        # with no caller, the publication's team, plan 6.2); never billing,
-        # which rides the control
+        # The run's team layer (the caller's home team; a run with no caller,
+        # the publication's team, plan 6.2); never billing, which rides the
+        # control
         'teamId': control.env_team,
         'orgId': str(organization.get('id') or control.orgId or ''),
         # Through which control: the address and the rung that answered
@@ -304,10 +308,6 @@ def mint(
         'rung': control.rung,
         # Per node, by schema path: what IInstanceBase.settings overlays
         'params': {node: dict(values) for node, values in (params or {}).items()},
-        # Only the ROCKETRIDE_* keys the resolved spec references (least
-        # privilege, plan 6.2); the control resolves them once (C.10), and a
-        # caller other than its own person brings their own
-        'env': dict(control.env if env is None else env),
         # The level the engine binds the pipe at: the request's, else the
         # control's (a published agent's shared engine defaults to none)
         'traceLevel': trace_level or control.trace_level,
@@ -316,7 +316,11 @@ def mint(
     # The frame that starts a binding builds the control's IGlobal set: its
     # config rides it
     if carries_config(subcommand, pipe_id):
-        stamp['config'] = control.caller_config(env)
+        stamp['config'] = control.caller_config()
+        # ... and starts the request tree, under the id the server numbered
+        # it with: the tree's owner is recorded before the request runs
+        if trace_number is not None:
+            stamp['traceId'] = trace_number
     return stamp
 
 
@@ -328,7 +332,7 @@ def prepare(
     correlation_id: str,
     params: Optional[Mapping[str, Mapping[str, Any]]] = None,
     caller: Any = None,
-    env: Optional[Mapping[str, str]] = None,
+    trace_number: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Strip-then-inject: the arguments an engine may see for one request through ``control``.
@@ -344,8 +348,8 @@ def prepare(
             same session even when a second ``auth`` replaces the
             connection's between frames (R314). None mints from
             ``conn._account_info``.
-        env: The request's own ``ROCKETRIDE_*`` values, or None for the
-            control's own (``mint``).
+        trace_number: The bare trace id the server numbered the request with,
+            on a frame that starts a binding (``mint``).
 
     Returns:
         A copy of ``arguments`` with the server's ``_caller`` set and every
@@ -375,6 +379,6 @@ def prepare(
         subcommand=arguments.get('subcommand'),
         pipe_id=arguments.get('pipeId'),
         trace_level=trace_level,
-        env=env,
+        trace_number=trace_number,
     )
     return prepared

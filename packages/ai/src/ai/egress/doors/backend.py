@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-What the doors listener and its three backends share (R7, plan Appendix K §7.2).
+What the doors listener and its three backends share.
 
 The listener (:mod:`ai.egress.doors.service`) owns the wire, the handles and
 the order of one handle's operations; a backend (:mod:`.database`,
@@ -65,20 +65,20 @@ DIALECTS = ('postgresql', 'sqlite')
 
 #: A statement the database refused; the message as ``format_db_error`` writes it.
 KIND_QUERY = 'query'
-#: A failed statement left the open transaction unrecoverable (R10 ``TransactionAbortedError``).
+#: A failed statement left the open transaction unrecoverable (``db_connection.TransactionAbortedError``).
 KIND_ABORTED = 'aborted'
-#: A commit of an aborted transaction: rolled back instead (R10 ``AbortedCommitError``).
+#: A commit of an aborted transaction: rolled back instead (``db_connection.AbortedCommitError``).
 KIND_ABORTED_COMMIT = 'aborted_commit'
-#: The transaction is gone and nothing of it was committed (R10 ``TransactionNotCommittedError``).
+#: The transaction is gone and nothing of it was committed (``db_connection.TransactionNotCommittedError``).
 KIND_NOT_COMMITTED = 'not_committed'
-#: The transaction ended without its commit; some of it may be committed (R10 ``TransactionLostError``).
+#: The transaction ended without its commit; some of it may be committed (``db_connection.TransactionLostError``).
 KIND_LOST = 'lost'
-#: A commit or rollback with no transaction open (R10 ``NoTransactionOpenError``).
+#: A commit or rollback with no transaction open (``db_connection.NoTransactionOpenError``).
 KIND_NO_TRANSACTION = 'no_transaction'
 #: A commit or rollback with no transaction open, while work of the handle's last one may be in the database
-#: (R10 ``PipeConnection.finish``'s plain ``ValueError``; nothing can be said to be uncommitted).
+#: (``db_connection.PipeConnection.finish``'s plain ``ValueError``; nothing can be said to be uncommitted).
 KIND_NO_TRANSACTION_WORK = 'no_transaction_work'
-#: A generated query while the transaction is open (R10 ``GeneratedQueryInTransactionError``).
+#: A generated query while the transaction is open (``db_connection.GeneratedQueryInTransactionError``).
 KIND_GENERATED_IN_TRANSACTION = 'generated_in_transaction'
 #: A result over its row cap or 64 MiB; its unit rolled back.
 KIND_OVERFLOW = 'overflow'

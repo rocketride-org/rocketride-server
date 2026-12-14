@@ -35,7 +35,7 @@ A node that supplies a session takes it on every hook that reaches the
 database: what the statement runs on, supplied per call by the instance
 (``GraphInstanceBase._graph_session``). A node whose IGlobal holds a
 connection hands its driver as the session (``driver_session``). A node served
-by a door (``rocketride_graph``, plan R7 §7.6) holds no connection on its
+by a door (``rocketride_graph``) holds no connection on its
 IGlobal: its instance hands ``self.graph`` for the configured scope, which
 belongs to that binding and is never shared. A node that supplies no session
 (it overrides neither ``driver_session`` nor ``_graph_session``, as

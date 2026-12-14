@@ -24,7 +24,7 @@
 from typing import List, Tuple
 from rocketlib import IInstanceBase, AVI_ACTION, Entry
 from ai.common.schema import Doc, DocMetadata
-from ai.common.avi.descriptor import descriptor_from_payload, attach_source, attach_name
+from ai.common.avi.descriptor import description_from_payload, attach_source, attach_name
 from .IGlobal import IGlobal
 
 
@@ -150,7 +150,7 @@ class IInstance(IInstanceBase):
             buffer (bytes): The media/descriptor buffer for this action.
         """
         if action == AVI_ACTION.BEGIN:
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             buffer = b''
         self._transcribe.writeAVI(action, mimeType, buffer)
 

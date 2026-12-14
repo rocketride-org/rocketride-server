@@ -66,7 +66,7 @@ def test_a_node_cannot_replace_it():
         _instance().server = object()
 
 
-# ==== The gateway is the engine's (R389) =======================================
+# ==== The gateway is the engine's =======================================
 
 
 def test_rocketlib_never_imports_ai():

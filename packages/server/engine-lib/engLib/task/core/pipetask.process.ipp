@@ -291,7 +291,7 @@ Error IPipeTask<LvlT>::startQueue() noexcept {
 
     // The OS refused some threads (handles, memory or commit under pressure):
     // the queue runs with the ones that started, and the task's status says
-    // how many and why, so a caller sees why it runs slower (R247)
+    // how many and why, so a caller sees why it runs slower
     if (const auto &shortfall = m_queue.shortfall())
         MONERR(warning, Ec::Warning, shortfall.message());
     return {};

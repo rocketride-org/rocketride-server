@@ -37,10 +37,8 @@ import { getLogger } from '../shared/util/output';
 import { getPipelineProvider } from '../extension';
 import { DevToolStore } from './DevToolStore';
 import type { BusHost } from './toolhost/busHost';
-// Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
-import { appPartition } from 'shell/src/workspace/workspaceStore';
-// Deep imports on purpose — ext-host-safe .ts leaves (see busHost.ts).
-import { registerOpHandlers } from 'shell/src/ops/busOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { appPartition, registerOpHandlers } from 'shell/core';
 import type { PipelineHostOpMap } from 'shared/ops/pipelineOps';
 import type { HostFsOpMap } from 'shared/ops/fsOps';
 import { WorkspaceFsService } from './toolhost/workspaceFsService';

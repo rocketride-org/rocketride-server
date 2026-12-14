@@ -78,9 +78,6 @@ const PipelineWebview: React.FC = () => {
 	// Stripe account instead of a build-time value.
 	const { key: stripeKey, reason: stripeKeyReason } = useStripeKey();
 	const [cloudConnectionConfigured, setCloudConnectionConfigured] = useState(false);
-	// Host-pushed env-key updates (the Variables page saved) — delivered into
-	// the shared editor through the seam's feed.
-	const envKeysApplyRef = useRef<((keys: string[]) => void) | null>(null);
 
 	// This panel's bus identity (the document URI, or task:<pid>.<sid> for
 	// the readonly live-task viewer) — stamped into the served HTML, present
@@ -113,7 +110,6 @@ const PipelineWebview: React.FC = () => {
 			// one, and a reload must not keep tokens from a previous session.
 			setOauthReturnUrl(payload.oauthReturnUrl);
 			setPendingOAuthTokens(undefined);
-			if (payload.envKeys) envKeysApplyRef.current?.(payload.envKeys);
 		};
 		let offRetry: (() => void) | undefined;
 		const retryLoad = (): void => {
@@ -170,10 +166,6 @@ const PipelineWebview: React.FC = () => {
 				const sub = isAppSubscribed(cm.getAccountInfo(), PIPE_BUILDER_APP_ID);
 				setSubscribed(sub);
 				if (sub) setShowCheckout(false);
-			}),
-			cm.subscribe('pipeline:env', (snap) => {
-				const keys = (snap as { envKeys?: string[] } | undefined)?.envKeys;
-				if (Array.isArray(keys)) envKeysApplyRef.current?.(keys);
 			}),
 			cm.subscribe('pipeline:cloudSetup', (snap) => {
 				const v = (snap as { cloudConnectionConfigured?: boolean } | undefined)?.cloudConnectionConfigured;
@@ -302,13 +294,6 @@ const PipelineWebview: React.FC = () => {
 			onOpenExternal: (url) => ConnectionManager.getInstance().emitOp('host.pipeline.oauthStart', { doc: docRef.current, url }),
 			...(pendingOAuthTokens !== undefined ? { pendingOAuthTokens } : {}),
 			clearPendingOAuthTokens: () => setPendingOAuthTokens(undefined),
-			onMissingEnvVars: (keys) => ConnectionManager.getInstance().emitOp('host.pipeline.missingEnv', { keys }),
-			envKeysFeed: (apply) => {
-				envKeysApplyRef.current = apply;
-				return () => {
-					if (envKeysApplyRef.current === apply) envKeysApplyRef.current = null;
-				};
-			},
 		}),
 		[isDirty, isNew, isReadonly, viewState, subscribed, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps]
 	);
