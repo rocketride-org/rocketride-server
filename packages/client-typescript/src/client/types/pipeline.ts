@@ -303,6 +303,8 @@ export interface PipeParameter {
 	minimum?: number;
 	/** Upper bound, when one is declared. */
 	maximum?: number;
+	/** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+	tool?: boolean;
 }
 
 /** The `interfaces()` answer: which publication would answer, and what it offers. */
@@ -321,6 +323,12 @@ export interface PipeInterfaces {
 	interfaces: PipeInterfaceMap;
 	/** What each source is, by its address; absent on a server that predates it. */
 	sources?: PipeSourceMap;
+	/**
+	 * The most the pipeline can do with any settings: the most permissive of its
+	 * nodes'. A node that declares none, one you are not served, and a node a
+	 * user published count as `destructive`. Absent on a server that predates it.
+	 */
+	permission?: 'read' | 'write' | 'destructive';
 	/** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
 	parameters?: PipeParameter[];
 }
