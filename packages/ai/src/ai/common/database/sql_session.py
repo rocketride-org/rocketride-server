@@ -118,8 +118,8 @@ def _isDbFailure(exc: BaseException) -> bool:
       gateway's cap).
 
     Everything else is False and its caller re-raises it untouched. The
-    ``max_execute_rows`` overflow above all: it is a bare ``RuntimeError``
-    whose wording and whose rollback callers and tests depend on.
+    ``max_execute_rows`` overflow above all: it is a ``RuntimeError`` with no
+    ``.orig`` whose wording and whose rollback callers and tests depend on.
 
     One predicate for every site that formats a database failure for the
     caller -- ``_executeRawQuery``, commit and rollback, ``_explain``,
