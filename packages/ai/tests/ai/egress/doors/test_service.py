@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Unit tests for ai.egress.doors.service: the doors listener (R7, plan Appendix K §7.2).
+Unit tests for ai.egress.doors.service: the doors listener.
 
 A fake backend, a fake account and a fake task engine stand in for the
 database, the account layer and the server; the scope resolver and the OSS
@@ -1507,7 +1507,7 @@ def test_a_request_binding_with_no_caller_is_refused_on_every_door(tmp_path):
 
 
 def test_a_shared_controls_request_is_served_as_the_bindings_caller(tmp_path):
-    # A shared control (R48) names no one caller; the binding's own caller is the one served (C20)
+    # A shared control names no one caller; the binding's own caller is the one served (C20)
     async def run():
         rig = Rig(tmp_path)
         rig.engines['e1'].admit('c4', _control(caller_id=''), ALICE)

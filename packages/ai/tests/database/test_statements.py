@@ -814,6 +814,7 @@ def test_a_long_wire_check_gives_up_the_interpreter_and_stops_at_its_deadline_ne
     one_wire_statement(long, 'postgresql', 'select', deadline=1e9, clock=lambda: 0.0)
 
 
+@pytest.mark.full
 def test_a_long_wire_check_does_not_hold_another_thread_off_the_interpreter():
     # The yield, measured: a thread that needs the interpreter keeps ticking while a long check runs
     import threading
@@ -1071,6 +1072,7 @@ _ONCE_QUADRATIC = {
 
 
 @pytest.mark.parametrize('shape', sorted(_ONCE_QUADRATIC))
+@pytest.mark.full
 def test_the_scanner_is_linear_on_shapes_that_were_once_quadratic(shape):
     # Four times the text, up to a tenth of the cap, costs about four times as much (linear_time.py)
     make = _ONCE_QUADRATIC[shape]

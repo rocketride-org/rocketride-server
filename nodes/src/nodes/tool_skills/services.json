@@ -1,5 +1,6 @@
 {
 	"title": "Skills",
+	"version": "1.0.0",
 	"protocol": "tool_skills://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

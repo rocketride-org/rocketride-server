@@ -1,0 +1,26 @@
+[
+	{
+		"name": "deploy-get-schedule-trace-and-debug",
+		"why": "deploy get ends each schedule line with the trace level and debug setting the reply carries.",
+		"argv": ["deploy", "get", "p1", "--uri", "{URI}", "--apikey", "k"],
+		"server": {
+			"rrext_deploy_pipe:get": { "projectId": "p1", "version": 2, "state": "active", "schedules": { "s1": { "cron": "0 9 * * *", "paused": true, "traceLevel": "summary", "debugOut": true }, "s2": { "cron": null } } }
+		},
+		"expect": { "exit": 0, "stdout": "p1  v2  active\n  Schedule s1: 0 9 * * * (paused); trace summary, debug output on\n  Schedule s2: - (none); trace full, debug output off\n" }
+	},
+	{
+		"name": "list-null-task-fields-are-na",
+		"why": "A task field the server sends as null prints N/A, not None.",
+		"argv": ["list", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "rrext_get_tasks": { "tasks": [{ "name": null, "token": "T2", "source": null, "status": null }] } },
+		"expect": { "exit": 0, "stdout": "Found 1 active task(s):\n\nTask 1:\n  Name: N/A\n  Token: T2\n  Source: N/A\n  Status: N/A\n\n" }
+	},
+	{
+		"name": "deploy-add-json-leaves-out-a-missing-key",
+		"why": "deploy add --json leaves out a key the reply does not carry, instead of printing null.",
+		"argv": ["deploy", "add", "ingest.pipe", "--uri", "{URI}", "--apikey", "k", "--json"],
+		"files": { "ingest.pipe": "{\"schema\": 2, \"components\": []}" },
+		"server": { "rrext_deploy:add": { "artifact": { "projectId": "p1", "version": 1 } } },
+		"expect": { "exit": 0, "json": { "projectId": "p1", "version": 1 } }
+	}
+]

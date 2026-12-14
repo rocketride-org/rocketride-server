@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The doors (R7, plan Appendix K §7.2): a node's database, vector and graph doors, run by the server.
+The doors: a node's database, vector and graph doors, run by the server.
 
 An engine's nodes send door operations to the server's ``doors`` listener, on
 the egress service's core; the server holds the connection, the credential and

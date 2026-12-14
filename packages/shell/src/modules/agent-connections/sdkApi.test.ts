@@ -180,7 +180,7 @@ test('a keyring record is a connection: its own team’s, what it allows, its us
 
 test('a connection the server says cannot be used carries its problem, and nodes choosing it need attention', async () => {
 	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
-	// The list answers a problem for it (R198): carried as the server words it
+	// The list answers a problem for it: carried as the server words it
 	const { client } = fakeClient({ list: async () => [{ ...RECORD, scopes: ['docs'], problem }] });
 	const api = sdkAgentConnectionsApi(client);
 	const [connection] = await api.listConnections();
@@ -245,7 +245,7 @@ test('a create names its team and sends its scopes among the fields; update, del
 	// An update sends only the changes named
 	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['docs', 'more'] } });
 	assert.deepEqual(sent.find(([call]) => call === 'update'), ['update', { id: 'k1', changes: { fields: { url: 'u', scopes: ['docs', 'more'] } } }]);
-	// ... and what the form loaded, when it says (R254)
+	// ... and what the form loaded, when it says
 	await api.updateConnection('k1', { fields: { url: 'u', scopes: ['more'] }, scopesLoaded: ['docs'] });
 	assert.deepEqual(sent.filter(([call]) => call === 'update').at(-1), ['update', { id: 'k1', changes: { fields: { url: 'u', scopes: ['more'] }, scopesLoaded: ['docs'] } }]);
 	await api.deleteConnection('k1');

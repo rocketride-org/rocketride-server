@@ -23,7 +23,7 @@
 
 //-----------------------------------------------------------------------------
 //
-//	Compiled into every C++ node module by rocketride_add_node (R394), never
+//	Compiled into every C++ node module by rocketride_add_node, never
 //	into the engine: it lives here, outside the trees engLib and apLib glob
 //	their sources from. It exports the layout stamp of the engine headers the
 //	module was built against, which the loader compares with its own

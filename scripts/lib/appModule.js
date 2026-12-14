@@ -58,7 +58,7 @@ const {
 	setState,
 	exists,
 } = require('./index');
-const { BUILD_ROOT, DIST_ROOT, PROJECT_ROOT } = require('./paths');
+const { BUILD_ROOT, SEED_DIR, PROJECT_ROOT } = require('./paths');
 const { registerApp, assertSafeAppId, servedAppIdOf, PLATFORM_DEVELOPER_ID } = require('./registerApp');
 
 // The rsbuild config names the registry name from RR_DEVELOPER_ID (the
@@ -83,8 +83,8 @@ const SHARED_UI_SRC = fs.existsSync(path.join(PROJECT_ROOT, 'apps', 'shared', 's
 /**
  * Read an app's id from its package.json (appManifest.id), falling back to the
  * source folder name when absent/unreadable. The SERVED directory keys on this
- * so bundles live at dist/server/static/apps/<appId>/ and the server can
- * authorize each fetch by app id.
+ * so bundles live at dist/server/seed/apps/<appId>/, where the seed reads them,
+ * and the server can authorize each fetch by app id.
  *
  * Emits a build WARNING whenever the fallback is used: the served directory then
  * carries the folder name instead of an app id, so apps_static answers every
@@ -130,16 +130,17 @@ function readAppId(appRoot, fallback) {
  */
 function createAppModule({ name, description, appRoot, dev = false }) {
 	// Derived paths — EVERYTHING keys on the app id (rsbuild's distPath, the
-	// served static dir, apps.json URLs): build/apps/<appId> -> copied to
-	// dist/server/static/apps/<appId>/ so the server serves + authorizes
-	// bundles by id, matching the apps.json entry that registerApp writes.
+	// seed dir, apps.json URLs): build/apps/<appId> -> copied to
+	// dist/server/seed/apps/<appId>/, which the seed copies into the store, so
+	// the server serves + authorizes bundles by id, matching the apps.json
+	// entry that registerApp writes.
 	const appId = readAppId(appRoot, name);
 	// appId is joined into the build/dist paths and public URLs below, so it
 	// MUST be a filesystem-safe slug — the same guard registerApp enforces, so
 	// a manifest id with a path separator or ".." can't escape build/apps/.
 	assertSafeAppId(appId);
 	const buildDir = path.join(BUILD_ROOT, 'apps', appId);
-	const serverStaticDir = path.join(DIST_ROOT, 'server', 'static', 'apps', appId);
+	const serverStaticDir = path.join(SEED_DIR, 'apps', appId);
 
 	// Build input tracking
 	const srcDir = path.join(appRoot, 'src');
@@ -179,7 +180,7 @@ function createAppModule({ name, description, appRoot, dev = false }) {
 	}
 
 	/**
-	 * Copy the built output to the server's static directory.
+	 * Copy the built output to the server's seed directory.
 	 */
 	function makeCopyAction() {
 		return {

@@ -108,3 +108,21 @@ def test_a_refused_protocol_fails_the_login():
     }
     with pytest.raises(AuthenticationException, match='protocol 3'):
         _login(refusal)
+
+
+def test_logout_gives_up_on_a_silent_server_after_5_s():
+    """The deauth request waits at most 5000 ms, as TypeScript's best-effort deauth does; the client is logged out either way."""
+    client = RocketRideClient(uri='http://localhost:5565', auth='rr_key', env={})
+    client._authenticated = True
+    client._transport = type('Connected', (), {'is_connected': lambda self: True})()
+    timeouts = []
+
+    async def request(message, timeout=None):
+        timeouts.append(timeout)
+        raise asyncio.TimeoutError()
+
+    client.request = request
+    asyncio.run(client._internal_logout())
+
+    assert timeouts == [5000]
+    assert client.is_authenticated() is False
