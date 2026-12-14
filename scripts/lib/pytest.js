@@ -255,7 +255,12 @@ async function runPartition({ ctx, key, selects, last, run }) {
 	try {
 		await run();
 	} catch (error) {
-		const empty = selects && pytestRanNothing(error && error.message);
+		const output = String((error && error.message) || '');
+		// A run pytest stopped itself (pytest.exit, an interrupt, a collection it gave up on) also ends
+		// on "no tests ran": it says so on a line of its own between runs of "!", and is never an empty
+		// pass, whatever the summary line reads
+		const stopped = /!{5,}[^!\r\n]+!{5,}/.test(output);
+		const empty = selects && !stopped && pytestRanNothing(output);
 		if (!empty || (last && !ctx[key])) throw error;
 		return false;
 	}

@@ -745,10 +745,16 @@ function makeRunPytestAction(options = {}) {
 			// tests marked full, or the rest): a pass that holds none of them is let through, and the last
 			// pass, nodes:test's own, fails only when no pass ran a test (runPartition)
 			const selects = !!(pytestTokens.length || options.pytestPattern || options.markers);
-			const pass = (run) =>
-				runPartition({ ctx, key: '_nodeTestsRan', selects, last: !fullOnly, run });
+			// container:test's run keeps a record of its own: it runs only the tests that reach the
+			// server, so a test nodes:test ran in the same invocation is no test of its selection
+			const key = options.tasks_only ? '_nodeTaskTestsRan' : '_nodeTestsRan';
+			const pass = (run) => runPartition({ ctx, key, selects, last: !fullOnly, run });
 
-			if (!fullOnly || fullTargets.length > 0) await pass(() => pytest());
+			// The warmup downloads models and runs no test (its plugin turns pytest's "no tests" into
+			// success), so it is no pass of the selection: counted, it would let an unmatched selection
+			// through the passes that follow
+			if (mode !== 'run') await pytest();
+			else if (!fullOnly || fullTargets.length > 0) await pass(() => pytest());
 			else task.output = 'No full node tests found';
 
 			// nodes:test-full's own part also runs the tests marked full in the ordinary test files, which
