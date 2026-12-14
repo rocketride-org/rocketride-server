@@ -63,6 +63,22 @@ Opening a connection first asks the node for its `dialect`:
   run clears the mark. The node refuses a query whose brackets do not balance
   or whose string, identifier or comment is not closed before any engine sees
   it, and that refusal names no position.
+- The editor completes from the node's `get_schema`, asked once when the
+  document opens: labels after `:`, `|` or `&` in a node pattern (`(n:`) or
+  after `:` in a label check (`WHERE n:`, also inside a `{ }` subquery or a
+  list), relationship types after `:` or `|` in a relationship pattern
+  (`-[r:`), and the properties of `n`'s labels after `n.` (all of them for
+  `(n:A|B)`; every property key when `n` has no label; none for a
+  relationship variable, whose keys `get_schema` does not list). These open
+  as you type those characters. Read clause words are offered only on
+  Ctrl+Space, at a statement start or after a finished expression; nothing
+  opens while a word is typed, so Enter after a word starts a new line unless a list opened by `:` `.` `|` `&` is still showing. A name that needs
+  quoting is inserted in backticks (Neo4j doubles a backtick inside it); a
+  name the engine cannot take (one holding a backtick on FalkorDB, anything
+  but a plain name on AGE) is not offered. Nothing is offered inside a
+  string or comment. When `get_schema` fails, only clauses are offered. A
+  label added after the document opened shows once the document is opened
+  again (and, on the node, after `refresh_schema`).
 - A result is cut at the node's caps: 250 rows unless the node sets a lower
   one, and 5,000 distinct nodes or relationships. A cut result says which cap
   cut it; a row cut gives the number of rows shown, which can be below the
@@ -109,5 +125,5 @@ stored than a drawer shows, the refusal says how many to delete or clear.
 
 ## Not here yet
 
-A graph canvas, Cypher completion, query history, tabs, export and a
-write console are later work.
+A graph canvas, query history, tabs, export and a write console are later
+work.
