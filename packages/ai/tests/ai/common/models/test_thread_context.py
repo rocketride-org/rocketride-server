@@ -121,7 +121,7 @@ def test_the_caption_watchdog_runs_inference_in_the_callers_context(monkeypatch)
 
 
 def test_the_caption_watchdog_books_to_the_step_in_a_context_captured_under_another_request(monkeypatch):
-    """Node code runs caption() in request B's captured context during A's step: the GPU time is A's, never B's (R389)."""
+    """Node code runs caption() in request B's captured context during A's step: the GPU time is A's, never B's."""
     seen = []
     captioner = Captioner.__new__(Captioner)
     monkeypatch.setattr(

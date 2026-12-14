@@ -36,7 +36,7 @@ caller's own org). A node that lies about its caller can mislabel its own
 logs and nothing else. A request with no ``correlationId`` is engine-level
 work, served only on an engine that drives itself (a listener, a scan;
 ``TaskEngine.self_driven``) and refused on every other, as the doors
-listener refuses it (R7). Every word but the unscoped door and
+listener refuses it. Every word but the unscoped door and
 ``@me`` (``@team``, ``@org``, ``@<team name>``, ``=team/<tid>``) is then
 decided by the account, live, as the database, vector and graph doors decide
 it (``ai.egress.doors.authorize``), and audited there; the unscoped door and
@@ -212,7 +212,7 @@ def _binding(
             can name.
     """
     # Step 1: engine-level work (no correlationId) is a self-driven engine's only (a listener, a scan): on any
-    # other engine '' would reach the engine's one holder with no caller, through its rung (R7 review A2)
+    # other engine '' would reach the engine's one holder with no caller, through its rung
     correlation_id = arguments.get('correlationId')
     if not correlation_id and not bool(getattr(task, 'self_driven', False)):
         raise ChannelRefused(NO_BINDING_REFUSAL.format(command=command))

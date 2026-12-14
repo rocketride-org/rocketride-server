@@ -49,7 +49,7 @@ async def engine_for(
 
     The permission re-check is read from the connection's session, with no
     await between it and the start. A handler that snapshotted its session
-    passes its ``epoch`` (R314): a session replaced since (a second ``auth``
+    passes its ``epoch``: a session replaced since (a second ``auth``
     while the handler awaited) is refused here, before it is read, so a
     dormant engine is never started under the next session's permission.
 

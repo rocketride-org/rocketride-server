@@ -596,8 +596,9 @@ class TransportStdio(TransportBase):
             raise ConnectionError('Subprocess stdin not available for sending commands')
 
         try:
-            # Log outgoing message for protocol debugging (a credential.get reply's body withheld, then masked)
-            if self._on_caller_debug_protocol:
+            # Log outgoing message for protocol debugging (a credential.get reply's body withheld, then masked):
+            # built only while the protocol level is on (_debug_protocol_on)
+            if self._debug_protocol_on():
                 self._debug_protocol(traced('SEND', message))
 
             # Serialize message to JSON with newline delimiter
@@ -685,7 +686,7 @@ class TransportStdio(TransportBase):
             # Only stdout generates shutdown sequence to avoid duplicates
             if stream_name == 'stdout':
                 # An exit line read on the way is judged before the end of the
-                # stream ends the run (R348): an engine can exit right behind
+                # stream ends the run: an engine can exit right behind
                 # its exit line (on Linux a crash's abort() follows its crash
                 # frame at once), and ending the run first would drop the
                 # exit the line reported, leaving only the operating system's

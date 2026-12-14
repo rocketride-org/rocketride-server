@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Live tests of the rocketride_vector agent tools through a running server's vector door (#2587, R7).
+"""Live tests of the rocketride_vector agent tools through a running server's vector door (#2587).
 
 The node no longer connects to a database: every operation is a call on the
 instance's vector door, which the server's doors listener runs against the

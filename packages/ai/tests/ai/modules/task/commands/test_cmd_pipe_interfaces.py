@@ -52,6 +52,9 @@ class _Control:
         self.pipeline = OLD
         self.rung = rung
         self.owner_id = 'team-1'
+        # The nodes its spec resolved at its start: none from the rail
+        self.nodes = {}
+        self.platform_nodes = {}
 
 
 def _catalog_reads(monkeypatch, control: _Control) -> list:

@@ -899,7 +899,7 @@ def test_a_failed_batch_whose_undo_is_refused_rolls_the_whole_transaction_back(d
     session.execute("INSERT INTO t (v) VALUES ('earlier')", None, 'object', 10)
     with pytest.raises(RuntimeError) as raised:
         session.insert_rows('t', [{'v': 'batch'}, {'id': 1, 'v': 'dup'}])
-    # No transaction is open now, so the caller's commit is refused (the test door words R10's refusal as a query's)
+    # No transaction is open now, so the caller's commit is refused (the test door words the pipe connection's refusal as a query's)
     with suppress(ValueError, DatabaseStatementError):
         session.finish(commit=True)
     assert door.committed() == []
@@ -952,6 +952,7 @@ def test_a_table_that_cannot_be_created_fails_the_batch_naming_it(door):
         DoorSqlSession(door, name='@org').insert_rows('absent', [['not', 'a', 'row']])
 
 
+@pytest.mark.full
 def test_calls_on_one_pipe_never_interleave_with_a_batch(door):
     """The session's lock holds the batch's catalog read, CREATE and INSERT together, as PipeConnection.held does."""
     session = DoorSqlSession(door, name='@org')

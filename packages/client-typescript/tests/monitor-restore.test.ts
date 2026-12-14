@@ -23,7 +23,7 @@
  */
 
 /**
- * A refused monitor restore (R403), offline: the client logs in over a fake
+ * A refused monitor restore, offline: the client logs in over a fake
  * browser WebSocket, the test answers its requests, and fake timers drive the
  * retries. After a login the client replays every monitor; a key whose
  * restore the server refused is reported and asked for again, with a doubling

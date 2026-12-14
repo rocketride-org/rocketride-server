@@ -362,7 +362,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
             Aws::Client::ResponseChecksumValidation::WHEN_REQUIRED;
 
         // Step 5b: a task the SDK runs on its own threads (an async call)
-        // carries the binding current where it was submitted (R396), so
+        // carries the binding current where it was submitted, so
         // the signer names it there as on the calling thread. The SDK's
         // own executor still runs it
         clientCfg.executor =
