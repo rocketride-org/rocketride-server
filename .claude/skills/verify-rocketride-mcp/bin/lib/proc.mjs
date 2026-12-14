@@ -95,6 +95,17 @@ export async function waitFor(what, test, { timeoutMs = 120000, intervalMs = 500
 	throw new Error(`${what}: not ready after ${Math.round(timeoutMs / 1000)} s`);
 }
 
+// run() children lead their own process groups, so a signal to rrv does not reach them.
+const running = new Set();
+
+export function killRunning() {
+	for (const pid of running) {
+		try {
+			process.kill(-pid, 'SIGKILL');
+		} catch {}
+	}
+}
+
 // Run to completion with output teed to a log file. Never throws on a non-zero exit.
 export function run({ cmd, args, cwd, env, logFile, timeoutMs = 0, echo = false }) {
 	return new Promise((resolve) => {
@@ -103,6 +114,7 @@ export function run({ cmd, args, cwd, env, logFile, timeoutMs = 0, echo = false 
 		out.write(`$ (cd ${cwd} && ${[cmd, ...args].join(' ')})\n\n`);
 		const started = Date.now();
 		const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+		if (child.pid) running.add(child.pid);
 		let tail = '';
 		const take = (chunk) => {
 			out.write(chunk);
@@ -120,11 +132,13 @@ export function run({ cmd, args, cwd, env, logFile, timeoutMs = 0, echo = false 
 				} catch {}
 			}, timeoutMs);
 		child.on('error', (error) => {
+			running.delete(child.pid);
 			if (timer) clearTimeout(timer);
 			out.end(`\n[rrv] could not start: ${error.message}\n`);
 			resolve({ code: 127, signal: null, seconds: 0, tail: error.message });
 		});
 		child.on('close', (code, sig) => {
+			running.delete(child.pid);
 			if (timer) clearTimeout(timer);
 			const seconds = Math.round((Date.now() - started) / 100) / 10;
 			out.end(`\n[rrv] exit ${code ?? sig} after ${seconds} s\n`);

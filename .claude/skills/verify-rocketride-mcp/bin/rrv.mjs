@@ -1,6 +1,9 @@
 // verify-rocketride-mcp command line. See ../SKILL.md.
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { defaultInstanceName, listInstances, readState, worktreeOf } from './lib/instance.mjs';
+import { killRunning } from './lib/proc.mjs';
 import { launch } from './lib/launch.mjs';
 import { doctor } from './lib/doctor.mjs';
 import { cleanup } from './lib/cleanup.mjs';
@@ -36,6 +39,16 @@ const print = (o) => console.log(JSON.stringify(o, null, 2));
 try {
 	// The name becomes a path that cleanup deletes, so `..`, `.` or `/` must never reach it.
 	if (!/^[a-z0-9-]+$/.test(instance)) throw new Error(`--instance must match [a-z0-9-]+, got ${JSON.stringify(instance)}`);
+	// A killed verify or launch stops the commands it runs, then cleans up the instance. The
+	// cleanup runs synchronously in a child, so the interrupted run cannot start anything meanwhile.
+	if (command === 'verify' || command === 'launch') {
+		for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+			process.once(sig, () => {
+				killRunning();
+				spawnSync(process.execPath, [process.argv[1], 'cleanup', '--instance', instance], { stdio: 'inherit' });
+				process.exit(128 + os.constants.signals[sig]);
+			});
+	}
 	if (command === 'launch') {
 		const s = await launch({ name: instance, worktree });
 		print({ instance, ports: s.ports, ready: s.readyAt });

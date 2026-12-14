@@ -72,7 +72,7 @@ Proof standards: drive the real path a user's app takes (`/mcp` with a bearer ke
 .claude/skills/verify-rocketride-mcp/bin/rrv cleanup
 ```
 
-Stops only processes whose pid file this instance wrote and whose command line still carries its marker, removes its container by name and label, releases its slot and deletes its scratch folder. It never touches the proof folder, Docker Desktop itself, the shared tool cache or the clone in `<worktree>/dist`. `verify` runs it at the end unless `--keep`, then confirms `report.md` and `run.json` still exist. `rrv status` lists instances on this machine. If a verify is killed, run `rrv cleanup` for its instance; the next verify takes over the locks a dead run left.
+Stops only processes whose pid file this instance wrote and whose command line still carries its marker, removes its container by name and label, releases its slot and deletes its scratch folder. It never touches the proof folder, Docker Desktop itself, the shared tool cache or the clone in `<worktree>/dist`. `verify` runs it at the end unless `--keep`, then confirms `report.md` and `run.json` still exist. `rrv status` lists instances on this machine. A verify or launch stopped by SIGINT, SIGTERM or SIGHUP kills the commands it was running and cleans up its instance, `--keep` or not. If one dies another way (SIGKILL), run `rrv cleanup` for its instance; the next verify takes over the locks a dead run left.
 
 ## Helpers
 
