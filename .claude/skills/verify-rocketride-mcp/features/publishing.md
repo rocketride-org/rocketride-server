@@ -4,7 +4,7 @@ Publishers ship pipes with a README from the SDK, the CLI and the browser. After
 
 ## Sub-features
 
-- `p12-readme-rule`: a version with no real README is refused for every audience; live pipes without one stay live and out of search. Detected by behavior; body unwritten (piece 4f).
+- `p12-readme-rule`: a version with no real README is refused for every audience; live pipes without one stay live and out of search. Detected by behavior. Body written (piece 4f), except "out of search", which pieces 4c to 4e check in p07 and p09.
 - `p23-publish-still-works`: publishing a pipe with a README still works from the SDK and the CLI, and the publish tests pass. Body written.
 
 ## How to get to it (user POV)
@@ -23,10 +23,16 @@ Preconditions:
 - **CLI.** `dist/server/engine -m rocketride.cli.main deploy add <file> --deploy-to @Alpha` exits 0 (`cli-deploy-add.log`).
 - **README on the version.** `deploy_versions` for each project shows a manifest `readme`.
 - **Publish tests.** The `client-python` and `ai-quick` suites in the same verify passed.
-- **README rule (p12).** `built()` publishes a pipe with no README to `@me`: accepted means not built. Once refused (body to write): refused for `@me`, `@Alpha`, `@org` and `@public` with an error that says how to fix it, a README that is the unchanged starter text is refused too, and a pipe made live before the rule (insert it through the SDK on a run of the previous commit, or record another way here) stays live and is absent from search.
+- **README rule (p12).** `built()` publishes a pipe with no README to `@me`: accepted means not built. The body:
+  - Three versions that aren't real: no README, a whitespace README, and the starter README `deploy.create_pipe` (the SDK's `pipe new`) scaffolds.
+  - Door 1, a version added with a target: each is refused at `@me`, `@Alpha`, `@org` and `@public` (SDK `add_pipe`), and a pipeline with no README is refused at `@me` (MCP `deploy_add`). Every refusal names `"readme": "README.md"`, which is how to fix it.
+  - Door 2, an audience pointed at a stored version: each is added as a draft (allowed, no target), then refused at `@me`, `@Alpha` and `@org` (MCP `deploy_to_team`). The one with no README is submitted and approved, then refused at `@public`.
+  - A real README goes live at `@me` and `@org` (SDK) and `@Alpha` (MCP).
+  - Live before the rule: `bin/py/publish_before_rule.py` makes a README-less pipe live at `@Alpha` through the account calls the door made before the rule. It stays enabled (MCP `deploy_status`), still runs by address (SDK `submit`), and pointing `@me` at it is refused.
 
 ## Gotchas
 
 - The browser route has no test (`packBundle.ts` has none) and this skill drives no browser UI, so p23 reports it as "Not covered"; it stays a manual check.
 - The CLI never deploys through the development connection (`ROCKETRIDE_URI`); it needs the `DEPLOY` pair.
 - p23 reads the suite results, so `--suites none` makes it fail.
+- Today's MCP `deploy_add` takes a pipeline dict and no README, so it can't make a version go live until piece 1's filestore `add_pipe` lands (plan details 2.6c). Journeys that need a live pipe add it through the SDK.

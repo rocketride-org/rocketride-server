@@ -1,11 +1,14 @@
-// Journeys that run on today's server: runs isolation, the rights matrix, publishing, and the
-// README rule's detector. They go through ops.mjs so they keep working after piece 2.
+// Journeys that run on today's server: runs isolation, the rights matrix, publishing and the
+// README rule. They go through ops.mjs so they keep working after piece 2.
 import fs from 'node:fs';
 import path from 'node:path';
 import { run } from '../lib/proc.mjs';
-import { cleanEnv, engineOf } from '../lib/launch.mjs';
+import { cleanEnv, engineOf, saasEnv } from '../lib/launch.mjs';
 import { echoPipe } from './context.mjs';
 import { opsFor } from './ops.mjs';
+
+const PY = path.join(path.dirname(path.dirname(new URL(import.meta.url).pathname)), 'py');
+const README = '# RRV echo\n\nEchoes its text input back. Published by verify-rocketride-mcp.\n';
 
 const text = (r) => JSON.stringify(r?.body ?? '');
 
@@ -61,6 +64,8 @@ const DENY = {
 };
 
 // alice publishes to every audience; then each caller tries what the account check decides.
+// A version goes live only with a README (piece 4f), which no MCP tool carries yet, so each caller
+// adds a version with one through the SDK and points the target at it through MCP.
 export async function rightsUnchanged(ctx) {
 	const op = await sessions(ctx, ['alice', 'bob', 'carol', 'alice_alpha']);
 	const dev = ctx.fixtures.orgs.A.developerId;
@@ -70,10 +75,16 @@ export async function rightsUnchanged(ctx) {
 		ctx.check(`${who} ${what}: ${expect}`, ok, r.error ? r.message : 'allowed');
 		return r;
 	};
+	const draft = async (who, name) => {
+		const pipe = writeReadmePipe(path.join(ctx.scratch, name.replace(/\W+/g, '-')), name, README, dev);
+		const [r] = await ctx.sdk(who, [{ method: 'deploy.add_pipe', args: [pipe.file], kwargs: { comment: 'rrv rights' } }]);
+		ctx.check(`${who} adds a version of "${name}" with its README (SDK)`, r.ok, r.error ?? `version ${r.result?.artifact?.version}`);
+		return pipe.project;
+	};
 	const add = async (who, target, expect, rule) => {
-		const pipe = echoPipe(`rrv ${who} ${target}`);
-		const r = cell(who, `deploys to ${target}`, await op[who]('deployAdd', { pipeline: pipe, deploy_to: target, comment: 'rrv rights' }), expect, rule);
-		return { project: `${dev}.${pipe.project_id}`, r };
+		const project = await draft(who, `rrv ${who} ${target}`);
+		cell(who, `deploys to ${target}`, await op[who]('deployToTeam', { project_id: project, version: 1, team_id: target }), expect, rule);
+		return { project };
 	};
 
 	deployed.me = (await add('alice', '@me', 'allow')).project;
@@ -86,9 +97,7 @@ export async function rightsUnchanged(ctx) {
 	await add('alice_alpha', '@Beta', 'deny', DENY.notMember);
 	await add('alice_alpha', '@Alpha', 'allow');
 
-	const pub = echoPipe('rrv alice @public');
-	deployed.public = `${dev}.${pub.project_id}`;
-	cell('alice', 'deploys a new version (no target)', await op.alice('deployAdd', { pipeline: pub, comment: 'rrv public' }), 'allow');
+	deployed.public = await draft('alice', 'rrv alice @public');
 	const [submit] = await ctx.sdk('alice', [{ method: 'submit_app', args: [deployed.public, 1] }]);
 	ctx.check('alice submits the version for review (SDK)', submit.ok, submit.error ?? 'submitted');
 	const [approve] = await ctx.sdk('root', [{ command: 'rrext_app', args: { subcommand: 'admin_approve', appId: deployed.public, version: 1 } }]);
@@ -134,12 +143,11 @@ function writeReadmePipe(dir, name, readme, developerId) {
 
 export async function publishStillWorks(ctx) {
 	const dev = ctx.fixtures.orgs.A.developerId;
-	const readme = '# RRV echo\n\nEchoes its text input back. Published by verify-rocketride-mcp.\n';
-	const sdkPipe = writeReadmePipe(path.join(ctx.scratch, 'sdk'), 'rrv readme sdk', readme, dev);
+	const sdkPipe = writeReadmePipe(path.join(ctx.scratch, 'sdk'), 'rrv readme sdk', README, dev);
 	const [viaSdk] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [sdkPipe.file], kwargs: { deploy_to: '@Alpha', comment: 'rrv publish sdk' } }]);
 	ctx.check('SDK deploy.add_pipe publishes a pipe with its README to @Alpha', viaSdk.ok, viaSdk.error ?? 'published');
 
-	const cliPipe = writeReadmePipe(path.join(ctx.scratch, 'cli'), 'rrv readme cli', readme, dev);
+	const cliPipe = writeReadmePipe(path.join(ctx.scratch, 'cli'), 'rrv readme cli', README, dev);
 	const cli = await run({
 		cmd: engineOf(ctx.worktree),
 		args: ['-m', 'rocketride.cli.main', 'deploy', 'add', cliPipe.file, '--deploy-to', '@Alpha', '--comment', 'rrv publish cli'],
@@ -172,4 +180,71 @@ export async function readmeRuleBuilt(ctx) {
 	if (r.ok) return 'a pipe with no README went live at @me (SDK deploy.add_pipe accepted it), so the README rule is not in place';
 	if (/readme/i.test(r.error ?? '')) return null;
 	throw new Error(`deploy.add_pipe without a README failed for another reason: ${r.error}`);
+}
+
+// A version without a real README goes live through neither door, for any audience, and the refusal
+// says how to fix it. A pipe that went live before the rule stays live.
+export async function readmeRule(ctx) {
+	const dev = ctx.fixtures.orgs.A.developerId;
+	const alpha = ctx.fixtures.orgs.A.teams.alpha.teamId;
+	const op = opsFor(ctx, await ctx.as('alice'), ctx.surfaces.saas);
+	const sdk = async (who, method, args, kwargs = {}) => (await ctx.sdk(who, [{ method, args, kwargs }]))[0];
+	const fixes = (message) => /README/.test(message ?? '') && /"readme": "README\.md"/.test(message ?? '');
+
+	const starter = `rrv_starter_${crypto.randomUUID().slice(0, 8)}`;
+	const scaffold = await sdk('alice', 'deploy.create_pipe', [starter], { workspace_root: ctx.scratch, name: 'RRV starter' });
+	ctx.check('`pipe new` (SDK deploy.create_pipe) scaffolds a pipe with the starter README', scaffold.ok, scaffold.error ?? JSON.stringify(scaffold.result?.files));
+	const unreal = {
+		'no README': writeReadmePipe(path.join(ctx.scratch, 'none'), 'rrv no readme', null, dev),
+		'an empty README': writeReadmePipe(path.join(ctx.scratch, 'empty'), 'rrv empty readme', ' \n', dev),
+		'the unchanged starter README': { file: path.join(ctx.scratch, 'pipelines', starter, `${starter}.pipe`), project: `${dev}.${starter}` },
+	};
+
+	for (const [what, pipe] of Object.entries(unreal)) {
+		for (const target of ['@me', '@Alpha', '@org', '@public']) {
+			const r = await sdk('alice', 'deploy.add_pipe', [pipe.file], { deploy_to: target, comment: 'rrv readme rule' });
+			ctx.check(`adding a version with ${what} straight to ${target} is refused, saying how to fix it (SDK add_pipe)`, !r.ok && fixes(r.error), r.error ?? 'went live');
+		}
+	}
+	const mcpAdd = await op('deployAdd', { pipeline: echoPipe('rrv mcp no readme'), deploy_to: '@me', comment: 'rrv readme rule' });
+	ctx.check('adding a pipeline with no README straight to @me is refused, saying how to fix it (MCP deploy_add)', mcpAdd.error && fixes(mcpAdd.message), mcpAdd.message || 'went live');
+
+	const versions = {};
+	for (const [what, pipe] of Object.entries(unreal)) {
+		const draft = await sdk('alice', 'deploy.add_pipe', [pipe.file], { comment: 'rrv readme rule draft' });
+		versions[what] = draft.result?.artifact?.version;
+		ctx.check(`a version with ${what} is still added as a draft, with no target (SDK add_pipe)`, draft.ok, draft.error ?? `version ${versions[what]}`);
+		for (const target of ['@me', '@Alpha', '@org']) {
+			const r = await op('deployToTeam', { project_id: pipe.project, version: versions[what], team_id: target });
+			ctx.check(`pointing ${target} at a version with ${what} is refused, saying how to fix it (MCP deploy_to_team)`, r.error && fixes(r.message), r.message || 'went live');
+		}
+	}
+	const bare = unreal['no README'];
+	const [submit] = await ctx.sdk('alice', [{ method: 'submit_app', args: [bare.project, versions['no README']] }]);
+	const [approve] = await ctx.sdk('root', [{ command: 'rrext_app', args: { subcommand: 'admin_approve', appId: bare.project, version: versions['no README'] } }]);
+	ctx.check('the version with no README is submitted and approved for the store (SDK)', submit.ok && approve.ok, submit.error ?? approve.error ?? 'approved');
+	const pub = await op('deployToTeam', { project_id: bare.project, version: versions['no README'], team_id: '@public' });
+	ctx.check('pointing @public at the approved version with no README is refused, saying how to fix it (MCP deploy_to_team)', pub.error && fixes(pub.message), pub.message || 'went live');
+
+	const real = writeReadmePipe(path.join(ctx.scratch, 'real'), 'rrv real readme', README, dev);
+	for (const target of ['@me', '@org']) {
+		const r = await sdk('alice', 'deploy.add_pipe', [real.file], { deploy_to: target, comment: 'rrv readme rule' });
+		ctx.check(`a version with a real README goes live at ${target} (SDK add_pipe)`, r.ok, r.error ?? `version ${r.result?.artifact?.version}`);
+	}
+	const toAlpha = await op('deployToTeam', { project_id: real.project, version: 1, team_id: '@Alpha' });
+	ctx.check('pointing @Alpha at a version with a real README works (MCP deploy_to_team)', !toAlpha.error, toAlpha.message || 'deployed');
+
+	const old = echoPipe('rrv live before the rule');
+	const oldName = `${dev}.${old.project_id}`;
+	const spec = path.join(ctx.scratch, 'before-rule.json');
+	fs.writeFileSync(spec, JSON.stringify({ orgId: ctx.fixtures.orgs.A.orgId, userId: ctx.fixtures.users.alice.userId, registryName: oldName, pipeline: old, audience: `=team/${alpha}`, billingTeam: alpha }));
+	const seeded = await run({ cmd: engineOf(ctx.worktree), args: [path.join(PY, 'publish_before_rule.py'), spec], cwd: ctx.scratch, env: saasEnv(ctx.state), logFile: path.join(ctx.dir, 'publish-before-rule.log') });
+	ctx.check('a pipe with no README is live at @Alpha from before the rule (account calls the door made then)', seeded.code === 0, `exit ${seeded.code}; see ${ctx.rel}/publish-before-rule.log`);
+	const status = await op('deployStatus', { project_id: oldName, team_id: `=team/${alpha}` });
+	ctx.check('it is still enabled at @Alpha (MCP deploy_status)', !status.error && status.body?.deployment?.state === 'enabled', status.body?.deployment?.state ?? status.message);
+	const ran = await sdk('alice', 'submit', [], { name: `@Alpha/${oldName}`, data: 'still live', mimetype: 'text/plain' });
+	ctx.check('it still runs by address (SDK submit)', ran.ok && JSON.stringify(ran.result).includes('still live'), ran.error ?? JSON.stringify(ran.result).slice(0, 300));
+	const repoint = await op('deployToTeam', { project_id: oldName, version: 1, team_id: '@me' });
+	ctx.check('pointing a new audience at it is refused, saying how to fix it (MCP deploy_to_team)', repoint.error && fixes(repoint.message), repoint.message || 'went live');
+	ctx.note('Not covered here: "out of search". Search is pieces 4c to 4e, whose journeys (p07, p09) check it.');
 }

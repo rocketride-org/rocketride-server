@@ -202,7 +202,7 @@ async function startBroker(state) {
 	await waitFor('broker', async () => (await fetch(`http://127.0.0.1:${state.ports.broker}/health`).catch(() => null))?.ok, { timeoutMs: 30000 });
 }
 
-function saasEnv(state) {
+export function saasEnv(state) {
 	const p = instancePaths(state.name);
 	return cleanEnv({
 		RRV_SAAS_SRC: state.saas.src,
