@@ -26,18 +26,9 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.exc import SAWarning
 
-from ._sqlite_node import captured_inserts, make_instance, reflected_map, statement_columns
-
-
-@pytest.fixture
-def instance():
-    """Single-threaded instance on an in-memory SQLite database."""
-    inst = make_instance(create_engine('sqlite:///:memory:'))
-    yield inst
-    inst.IGlobal.engine.dispose()
+from ._sqlite_node import captured_inserts, reflected_map, statement_columns
 
 
 _WIDGETS = 'CREATE TABLE widgets (id INTEGER PRIMARY KEY, label TEXT)'
