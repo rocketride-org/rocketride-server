@@ -24,6 +24,7 @@ def get_embedding_image_pipeline() -> Dict[str, Any]:
     Client should send JSON body with documents containing page_content as base64 image.
     """
     return {
+        'schema': 2,
         'components': [
             {
                 'id': 'webhook_1',

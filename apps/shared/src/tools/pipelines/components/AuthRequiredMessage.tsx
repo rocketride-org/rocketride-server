@@ -23,8 +23,9 @@
 /**
  * The body of the offer a run refused with `TASK_AUTH_REQUIRED` shows in a
  * dialog: what happened and where it is fixed, then each node that has no
- * connection it may use, with its credential type and why, under their
- * heading. A server that lists no nodes is quoted instead.
+ * connection it may use under their heading, in the server's sentence for it
+ * (else, from an older server, with its credential type and why). A server
+ * that lists no nodes is quoted instead.
  *
  * The words come from `authOfferOf` (`../authRequired`); this renders them
  * for a dialog whose message takes markup, such as the shell's ConfirmDialog,
@@ -34,7 +35,7 @@
 import React from 'react';
 import type { CSSProperties } from 'react';
 
-import { NODES_WITHOUT_CONNECTION } from '../authRequired';
+import { NODES_WITHOUT_CONNECTION, nodeLine } from '../authRequired';
 import type { IAuthOffer } from '../authRequired';
 
 // =============================================================================
@@ -77,9 +78,10 @@ export interface IAuthRequiredMessageProps {
  * @returns The dialog message.
  */
 export const AuthRequiredMessage: React.FC<IAuthRequiredMessageProps> = ({ offer }) => {
-	// Step 1: the listed nodes, one per row under their heading: the node id,
-	// its type and the server's reason (a plain list: the shell has no list
-	// control for read-only text)
+	// Step 1: the listed nodes, one per row under their heading: the server's
+	// sentence for the node (nodeLine, the words the text form shows), else
+	// (an older server) the node id, its type and the server's reason (a plain
+	// list: the shell has no list control for read-only text)
 	if (offer.nodes.length > 0) {
 		return (
 			<>
@@ -87,12 +89,16 @@ export const AuthRequiredMessage: React.FC<IAuthRequiredMessageProps> = ({ offer
 				<div style={styles.secondary}>
 					{NODES_WITHOUT_CONNECTION}
 					<ul style={styles.list}>
-						{offer.nodes.map((node) => (
-							<li key={node.node}>
-								<span style={styles.node}>{node.node}</span>
-								{` (${node.type}): ${node.reason}`}
-							</li>
-						))}
+						{offer.nodes.map((node) =>
+							node.text ? (
+								<li key={node.node}>{nodeLine(node)}</li>
+							) : (
+								<li key={node.node}>
+									<span style={styles.node}>{node.node}</span>
+									{` (${node.type}): ${node.reason}`}
+								</li>
+							)
+						)}
 					</ul>
 				</div>
 			</>

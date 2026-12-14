@@ -45,11 +45,11 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Mapping, Tuple
 
-from rocketlib import IGlobalBase
+from rocketlib import IGlobalBase, warning
 
-from .google_client import GoogleService, access_spec, build_service
+from .google_client import GoogleService, ThreadTransports, access_spec, build_service
 
 
 class GoogleToolGlobalBase(IGlobalBase):
@@ -63,16 +63,33 @@ class GoogleToolGlobalBase(IGlobalBase):
     def _after_begin(self, cfg: Mapping) -> None:
         """Hook for service-specific post-build state (default: none)."""
 
+    def _credential(self, cfg: Mapping) -> Tuple[str, Mapping]:
+        """
+        The auth type and the settings a service is built from: the control's own config (the default).
+
+        A service whose credential can come from elsewhere (Sheets, from its connection) overrides this;
+        the other services build from their own settings, as before.
+
+        Args:
+            cfg: The control's resolved config.
+
+        Returns:
+            ``(auth type, settings)`` for :func:`build_service`.
+        """
+        return cfg['authType'], cfg
+
     def beginGlobal(self) -> None:
         from depends import depends  # type: ignore
 
         # The shared requirements.txt lives at the tool_google_workspace/ level.
         depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
-        # The service's tiers; the services themselves are built per tier on first use
+        # The service's tiers; the services themselves are built per tier on first use,
+        # and every request on them goes through this caller's per-thread transports
         self.spec = access_spec(self.SPEC_NAME)
         self._services: Dict[str, Any] = {}
         self._services_lock = threading.Lock()
+        self._transports = ThreadTransports()
         self._after_begin(self.config)
 
     def service_for(self, tier: str) -> Any:
@@ -88,11 +105,22 @@ class GoogleToolGlobalBase(IGlobalBase):
         with self._services_lock:
             service = self._services.get(tier)
             if service is None:
-                cfg = self.config
-                service = build_service(self.SERVICE, cfg['authType'], cfg, self.spec.scopes[tier])
-                self._services[tier] = service
+                auth_type, cfg = self._credential(self.config)
+                service = build_service(self.SERVICE, auth_type, cfg, self.spec.scopes[tier])
+                self._services[tier] = self._transports.adopt(service)
             return service
 
     def endGlobal(self) -> None:
-        self._services = {}
+        """Close every service this caller built and every per-thread transport its requests used."""
+        services, self._services = getattr(self, '_services', None) or {}, {}
+        for service in services.values():
+            close = getattr(service, 'close', None)
+            if callable(close):
+                try:
+                    close()
+                except Exception as e:  # noqa: BLE001 - nothing more can be done with a service that will not close
+                    warning(f'{self.SERVICE.product}: a service did not close cleanly: {e}')
+        transports, self._transports = getattr(self, '_transports', None), None
+        if transports is not None:
+            transports.close()
         self.spec = None

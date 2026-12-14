@@ -28,16 +28,14 @@ from unittest.mock import patch
 import rocketlib
 from rocketlib.config import resolveConfig
 
-from test._egress import egress_credential
-
 
 def _store():
-    """A Store on the resolved default config and a connection at the proxy, with the Milvus client stood in."""
+    """A Store on the resolved default config, with the caller's Milvus client stood in."""
     with patch('nodes.store_milvus.milvus.MilvusClient') as client:
         from nodes.store_milvus.milvus import Store
 
         config = resolveConfig(rocketlib.getServiceSchema('milvus'), {})
-        store = Store('milvus', config, {}, egress_credential('http://127.0.0.1:7490'))
+        store = Store('milvus', config, {}, client.return_value)
     return store, client.return_value
 
 

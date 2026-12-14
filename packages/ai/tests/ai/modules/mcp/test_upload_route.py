@@ -21,7 +21,7 @@ import pytest
 from ai.modules.mcp import apps, registry as registry_mod
 from ai.modules.mcp.registry import TaskRegistry
 
-PIPE = {'components': [], 'source': 'x'}
+PIPE = {'schema': 2, 'components': [], 'source': 'x'}
 
 _HEADERS = {
     'content-type': 'application/json',

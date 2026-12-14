@@ -7,9 +7,9 @@ concurrency:
 
 on:
   push:
-    branches: [develop, stage, main, 'release/**']
+    branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   pull_request:
-    branches: [develop, stage, main, 'release/**']
+    branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   merge_group:
     types: [checks_requested]
   schedule:
@@ -80,17 +80,20 @@ jobs:
               - '.github/workflows/**'
               - 'package.json'
               - 'docker/**'
-            # What the node image is made of beyond the engine itself
+            # What the node image is made of beyond the engine itself, and the task launchers
             container:
               - 'docker/**'
               - 'nodes/scripts/tasks.js'
+              - 'nodes/scripts/container-checks.js'
               - 'nodes/**/requirement*.txt'
               - 'nodes/**/overrides.txt'
               - 'packages/ai/**/requirement*.txt'
               - 'packages/ai/**/overrides.txt'
               - 'packages/server/engine-lib/rocketlib-python/lib/depends.py'
+              - 'packages/server/engine-lib/rocketlib-python/requirements.txt'
               - 'packages/server/scripts/tasks.js'
               - '.github/workflows/_build.yaml'
+              - 'packages/ai/src/ai/modules/task/launcher/**'
             # What the sanitizer job builds, how it builds and runs it, and
             # how it reports. The node patterns go by file type, so a new C++
             # node needs no edit here. task_engine.py holds the environment
@@ -359,6 +362,14 @@ jobs:
       - run: pnpm run lint:scripts
       - name: Test node packaging
         run: node --test nodes/scripts/tasks.test.js
+      # Not in the hook: the unit tests of the builder's container checks
+      - run: node --test nodes/scripts/container-checks.test.js
+      # Actions that run on some OSes only, and the global commands over them
+      - run: node --test scripts/lib/registry.test.js
+      # Flags a task module declares, accepted for its own commands only
+      - run: node --test scripts/lib/module-options.test.js
+      # Each pytest target's arguments, and ai:run-pytest's slow phase
+      - run: node --test scripts/lib/pytest-targets.test.js
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream

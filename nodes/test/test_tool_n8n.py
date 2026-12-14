@@ -88,7 +88,8 @@ def test_services_schema_only_shows_relevant_n8n_fields():
     fields = service['propertyDefinitions']
 
     assert fields['tool_n8n.apiKey']['optional'] is True
-    assert fields['tool_n8n.apiKey']['env'] == 'ROCKETRIDE_N8N_KEY'
+    # No setting reads a ${ROCKETRIDE_*} variable of its own: an n8n connection holds the URL and credentials
+    assert not [name for name, field in fields.items() if 'env' in field]
     assert _selector(service, 'mode') == {
         'sync': ['tool_n8n.syncTimeout'],
         'async': ['tool_n8n.asyncTimeout'],
@@ -112,14 +113,12 @@ def test_services_schema_only_shows_relevant_n8n_fields():
     }
     top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
     assert branch_fields.isdisjoint(top_level)
-    # a credential the selected auth kind sends is required once that branch is selected
-    for field in (
-        'tool_n8n.webhookHeaderName',
-        'tool_n8n.webhookHeaderValue',
-        'tool_n8n.webhookUser',
-        'tool_n8n.webhookToken',
-    ):
-        assert fields[field]['required'] is True, field
+    # The header name is required once its branch is selected. The credential each kind sends is optional in the
+    # schema (signing in with a connection, the node holds none of its own); on its own settings the start refuses
+    # a missing one in the schema's words (test_tool_n8n_connection.py)
+    assert fields['tool_n8n.webhookHeaderName']['required'] is True
+    for field in ('tool_n8n.webhookHeaderValue', 'tool_n8n.webhookUser', 'tool_n8n.webhookToken'):
+        assert 'required' not in fields[field] and fields[field]['optional'] is True, field
 
 
 class _PreventDefault(Exception):
@@ -145,6 +144,8 @@ def _build_import_stubs():
     rocketlib.IGlobalBase = IGlobalBase
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
+    # IGlobal refuses a missing webhook credential with the engine's own ConfigError, as the schema did
+    rocketlib.ConfigError = rocketlib.config.ConfigError
     rocketlib.Entry = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f  # pass-through decorator
     rocketlib.debug = lambda *a, **kw: None
@@ -179,6 +180,8 @@ def _build_import_stubs():
         'ai.common.utils': ai_common_utils,
         'ai.common.schema': ai_common_schema,
         'requests': requests,
+        # the base of the node's TLS adapter, for an import that runs without the real requests
+        'requests.adapters': SimpleNamespace(HTTPAdapter=type('HTTPAdapter', (), {})),
     }
 
 
@@ -440,6 +443,9 @@ def test_safe_path_rejects_urls_and_whitespace(bad):
 # n8n_client: async polling helpers
 # ---------------------------------------------------------------------------
 
+#: The caller's HTTP session, as the polling helpers pass it on; ``call`` is stubbed wherever it is used
+_HTTP = object()
+
 
 def test_find_workflow_id_by_path_matches(monkeypatch):
     workflows = {
@@ -449,14 +455,14 @@ def test_find_workflow_id_by_path_matches(monkeypatch):
         ]
     }
     monkeypatch.setattr(client, 'call', lambda *a, **kw: workflows)
-    assert client.find_workflow_id_by_path('http://x', 'key', 'enrich') == 'b'
-    assert client.find_workflow_id_by_path('http://x', 'key', '/enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', 'enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', '/enrich') == 'b'
 
 
 def test_find_workflow_id_by_path_no_match_raises(monkeypatch):
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='No workflow with webhook path'):
-        client.find_workflow_id_by_path('http://x', 'key', 'missing')
+        client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', 'missing')
 
 
 def _fake_clock(monkeypatch, *, step=1.0):
@@ -478,7 +484,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
     _fake_clock(monkeypatch)
     polls = {'n': 0}
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             polls['n'] += 1
             if polls['n'] < 3:
@@ -488,7 +494,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
         return {'id': '7', 'status': 'success', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
-    result = client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+    result = client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
     assert result['id'] == '7'
     assert polls['n'] == 3
 
@@ -496,7 +502,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
 def test_wait_for_execution_skips_non_matching_correlation(monkeypatch):
     _fake_clock(monkeypatch)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {
                 'data': [
@@ -509,41 +515,41 @@ def test_wait_for_execution_skips_non_matching_correlation(monkeypatch):
         return {'id': 'mine', 'status': 'success', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
-    result = client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+    result = client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
     assert result['id'] == 'mine'
 
 
 def test_wait_for_execution_raises_on_failed_run(monkeypatch):
     _fake_clock(monkeypatch)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': '9', 'status': 'error', 'startedAt': '2026-06-10T00:00:01Z'}]}
         return {'id': '9', 'status': 'error', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='finished with status "error"'):
-        client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
 
 
 def test_wait_for_execution_times_out(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', timeout=10)
 
 
 def test_wait_for_execution_ignores_runs_started_before(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': 'old', 'status': 'success', 'startedAt': '2026-06-09T00:00:00Z'}]}
         raise AssertionError('stale execution must not be fetched')
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', started_after='2026-06-10T00:00:00Z', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', started_after='2026-06-10T00:00:00Z', timeout=10)
 
 
 def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
@@ -553,14 +559,16 @@ def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
     # at 00:00:01.0, before our 00:00:01.5 trigger, and must be ignored.
     _fake_clock(monkeypatch, step=5.0)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': 'stale', 'status': 'success', 'startedAt': '2026-06-10T00:00:01Z'}]}
         raise AssertionError('a run started before started_after must not be fetched')
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', started_after='2026-06-10T00:00:01.500000+00:00', timeout=10)
+        client.wait_for_execution(
+            _HTTP, 'http://x', 'key', 'wf', started_after='2026-06-10T00:00:01.500000+00:00', timeout=10
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +580,8 @@ class _FakeGlobal:
     base_url = 'http://localhost:5678'
     api_key = 'key'
     webhook_auth = None
+    http = None  # the caller's HTTP session; the client functions are stubbed wherever it is used
+    verify_tls = True  # TLS verification is the control's setting, never a call's
 
 
 #: The run options a test's call starts from (the call's settings).
@@ -581,7 +591,6 @@ _RUN_OPTIONS = {
     'payload_mode': 'simple',
     'sync_timeout': 30,
     'async_timeout': 30,
-    'verify_tls': True,
     'read_only': True,
 }
 
@@ -596,15 +605,18 @@ def _make_instance(**overrides):
         else:
             setattr(g, key, value)
     inst.IGlobal = g
-    inst._call_options = SimpleNamespace(**options)
+    # The options _run_options builds: the call's settings, and TLS verification from the control
+    inst._call_options = SimpleNamespace(**options, verify_tls=g.verify_tls)
     inst._preflight_done = True  # skip the network preflight in unit tests
     return inst
 
 
 def test_async_requires_api_key():
     inst = _make_instance(api_key='')
-    with pytest.raises(ValueError, match='API key'):
+    with pytest.raises(ValueError, match=r"the node's API Key \(X-N8N-API-KEY\)") as raised:
         inst._run_webhook('enrich', {}, test_mode=False)
+    # The node's field, never a variable: no ROCKETRIDE_* name reaches a task
+    assert 'ROCKETRIDE_' not in str(raised.value)
 
 
 def test_async_sync_short_circuit_when_data_returned(monkeypatch):
@@ -665,11 +677,11 @@ def test_async_injects_correlation_id_and_polls(monkeypatch):
     inst = _make_instance()
     seen = {}
 
-    def fake_trigger(base_url, path, payload, **kw):
+    def fake_trigger(http, base_url, path, payload, **kw):
         seen['payload'] = payload
         return {'message': 'Workflow was started'}
 
-    def fake_wait(base_url, api_key, workflow_id, *, correlation_id, **kw):
+    def fake_wait(http, base_url, api_key, workflow_id, *, correlation_id, **kw):
         seen['workflow_id'] = workflow_id
         seen['wait_correlation'] = correlation_id
         return {'id': '5', 'status': 'success', 'data': {'out': 1}}
@@ -753,9 +765,8 @@ def test_call_retries_transient_get_then_succeeds(monkeypatch):
         calls['n'] += 1
         return r
 
-    monkeypatch.setattr(client.requests, 'request', fake_request)
     monkeypatch.setattr(client.time, 'sleep', lambda *a, **kw: None)
-    out = client.call('http://x', 'k', 'GET', '/workflows')
+    out = client.call(SimpleNamespace(request=fake_request), 'http://x', 'k', 'GET', '/workflows')
     assert out == {'data': [1]} and calls['n'] == 2
 
 
@@ -766,10 +777,9 @@ def test_call_does_not_retry_post(monkeypatch):
         calls['n'] += 1
         return _FakeResp(503, {'message': 'boom'})
 
-    monkeypatch.setattr(client.requests, 'request', fake_request)
     monkeypatch.setattr(client.time, 'sleep', lambda *a, **kw: None)
     with pytest.raises(ValueError):
-        client.call('http://x', 'k', 'POST', '/workflows/1/activate')
+        client.call(SimpleNamespace(request=fake_request), 'http://x', 'k', 'POST', '/workflows/1/activate')
     assert calls['n'] == 1  # POST must not be replayed
 
 
@@ -791,13 +801,13 @@ def test_find_workflow_id_paginates(monkeypatch):
     ]
     calls = {'n': 0}
 
-    def fake_call(base, key, method, path, **kw):
+    def fake_call(http, base, key, method, path, **kw):
         i = calls['n']
         calls['n'] += 1
         return pages[i]
 
     monkeypatch.setattr(client, 'call', fake_call)
-    assert client.find_workflow_id_by_path('http://x', 'k', 'enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'k', 'enrich') == 'b'
     assert calls['n'] == 2  # had to page to the 2nd page
 
 
@@ -805,7 +815,7 @@ def test_wait_for_execution_timeout_hints_correlation(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='_rr_correlation_id'):
-        client.wait_for_execution('http://x', 'k', 'wf', correlation_id='cid', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'k', 'wf', correlation_id='cid', timeout=10)
 
 
 # ---------------------------------------------------------------------------
@@ -1020,7 +1030,10 @@ def test_emit_binary_to_image_lane():
     inst._emit_binary('image/png', b'XYZ')
     kinds = [c[0] for c in inst.instance.calls]
     assert kinds == ['image', 'image', 'image']  # BEGIN, WRITE, END
-    write_call = [c for c in inst.instance.calls if len(c) == 4][0]
+    # Selected by ACTION, not by length: this read "the first call with four elements",
+    # which meant the WRITE only while the BEGIN carried three. The BEGIN carries a
+    # descriptor now, so length picked the BEGIN and compared its JSON against the bytes
+    write_call = [c for c in inst.instance.calls if c[1] == A.WRITE][0]
     assert write_call[3] == b'XYZ'
 
 
@@ -1068,6 +1081,71 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
         'other',
         False,
     )
+
+
+# ---------------------------------------------------------------------------
+# TLS verification is the control's setting: a call cannot turn it off
+# ---------------------------------------------------------------------------
+
+
+def test_verify_tls_is_the_controls_config():
+    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
+    from .framework.controls import control_config
+
+    assert control_config('tool_n8n', {'verifyTls': False}).verifyTls is False
+    assert _begin({'verifyTls': False}).verify_tls is False
+
+
+def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):
+    """Only an explicit false turns verification off; a config without the key, or one that gives None, verifies."""
+    assert _begin({}).verify_tls is True
+    assert _begin({'verifyTls': None}).verify_tls is True
+    assert _begin({'verifyTls': False}).verify_tls is False
+
+    # A config view that hands back None, as one the schema's default never filled would
+    class _NoneTls:
+        def __init__(self, view):
+            self._view = view
+
+        def __getattr__(self, name):
+            return None if name == 'verifyTls' else getattr(self._view, name)
+
+        def __getitem__(self, key):
+            return self._view[key]
+
+    real = global_mod.IGlobal.config
+    monkeypatch.setattr(global_mod.IGlobal, 'config', property(lambda self: _NoneTls(real.fget(self))))
+    assert _begin({}).verify_tls is True
+
+
+def test_a_call_cannot_change_tls_verification(monkeypatch):
+    """Every n8n request takes verify from the IGlobal; the call's settings saying otherwise change nothing."""
+    from .framework.controls import resolved_config
+
+    verify = []
+
+    def record(name, answer):
+        def stub(*a, **kw):
+            verify.append((name, kw.get('verify_tls')))
+            return answer
+
+        return stub
+
+    monkeypatch.setattr(instance_mod.n8n_client, 'preflight', record('preflight', None))
+    monkeypatch.setattr(instance_mod.n8n_client, 'trigger_webhook', record('trigger_webhook', {'value': 1}))
+    monkeypatch.setattr(instance_mod.n8n_client, 'call', record('call', {'data': []}))
+
+    control = _FakeGlobal()
+    control.verify_tls = False
+    inst = instance_mod.IInstance()
+    inst.IGlobal = control
+    inst._preflight_done = False
+    # A call's settings that say otherwise
+    _bind_settings(inst, resolved_config('tool_n8n', {'verifyTls': True}).overlay({}))
+
+    assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
+    assert inst.list_workflows({})['success'] is True
+    assert verify == [('preflight', False), ('trigger_webhook', False), ('call', False)]
 
 
 # ---------------------------------------------------------------------------
@@ -1126,3 +1204,57 @@ def test_pipeline_flush_keeps_a_stream_still_arriving_for_the_next_flush():
     fields, files = sent[1]
     assert fields == {}
     assert files == {'image_0': ('image_0.png', b'abcd', 'image/png')}
+
+
+@pytest.mark.parametrize(
+    'mime,lane',
+    [('image/png', 'image'), ('audio/mpeg', 'audio'), ('video/mp4', 'video')],
+)
+def test_binary_from_a_workflow_describes_its_stream_on_begin(mime, lane):
+    """Whatever a workflow returns describes itself: this BEGIN carried no payload at all.
+
+    The engine used to build a description for an empty BEGIN out of the object being
+    read. It forwards what the producer sends now, and ``description_from_payload`` answers
+    None for an absent payload, so a receiver got nothing for anything n8n returned.
+    Everything here is known before the first byte - the bytes are complete - so the size
+    is declared, and ``origin`` is ``generated`` because a workflow made them.
+    """
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=(lane,))
+    inst._emit_binary(mime, b'abcd')
+
+    # The whole triplet went out on that lane, and the payload rides the BEGIN
+    assert [call[1] for call in inst.instance.calls] == [A.BEGIN, A.WRITE, A.END]
+    begin = inst.instance.calls[0]
+    assert begin[0] == lane and begin[2] == mime
+    assert len(begin) == 4, f'the BEGIN carries no payload argument: {begin!r}'
+
+    # The description IS the payload: these four keys and nothing around them. The lane
+    # it went out on, asserted above, is what says whether these bytes are image or audio
+    sent = json.loads(bytes(begin[3]).decode('utf-8'))
+    assert sent == {
+        'origin': 'generated',
+        'size': 4,
+        'source_mime': mime,
+        'stream_index': 0,
+    }
+
+    # The bytes still go out on their own write, untouched by the descriptor
+    assert inst.instance.calls[1][3] == b'abcd'
+
+
+def test_two_streams_on_one_lane_are_numbered_in_turn():
+    """A workflow that returns two pictures for one object numbers them 0 and 1, as the engine did."""
+    pytest.importorskip('ai.common.avi.descriptor')
+
+    inst = _bin_inst()
+    inst.instance = _FakeInstance(listeners=('image',))
+    inst._emit_binary('image/png', b'first')
+    inst._emit_binary('image/png', b'second-one')
+
+    numbers = [
+        json.loads(bytes(call[3]).decode('utf-8'))['stream_index'] for call in inst.instance.calls if call[1] == A.BEGIN
+    ]
+    assert numbers == [0, 1], inst.instance.calls

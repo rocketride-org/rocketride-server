@@ -77,6 +77,13 @@ ErrorOr<bool> IFilterInstance::stat(Entry &object) noexcept {
     } catch (const std::exception &e) {
         return APERRLL(Error, Ec::Exception, _location,
                        "Checking the Azure blob", e);
+    } catch (...) {
+        // This function is noexcept: an exception that is not a
+        // std::exception fails the call rather than the engine
+        return APERRLL(Error, Ec::Exception, _location,
+                       "Checking the Azure blob",
+                       ": the Azure SDK failed in a way it does not "
+                       "describe");
     }
 }
 

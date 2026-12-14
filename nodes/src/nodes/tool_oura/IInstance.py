@@ -38,6 +38,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+import httpx
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input, require_str
@@ -137,8 +138,8 @@ class IInstance(IInstanceBase):
     # Helpers
     # -----------------------------------------------------------------------
 
-    def _token(self) -> str:
-        return self.IGlobal.token
+    def _client(self) -> httpx.Client:
+        return self.IGlobal.client
 
     def _fetch_range(self, collection: str, args: dict, *, default_days: int = 7) -> dict:
         """Fetch a date-filtered collection and return a compact result envelope."""
@@ -146,14 +147,14 @@ class IInstance(IInstanceBase):
         if next_token:
             # Oura ignores date filters on continuation requests, so skip date
             # resolution entirely — a malformed range must not block pagination.
-            result = fetch_collection(self._token(), collection, next_token=next_token)
+            result = fetch_collection(self._client(), collection, next_token=next_token)
             compacted = compact_result(result, include_detail=bool(args.get('include_detail')))
             compacted['query'] = {'collection': collection, 'continued_from_next_token': True}
             return compacted
 
         start, end = resolve_date_range(args, default_days=default_days)
         result = fetch_collection(
-            self._token(),
+            self._client(),
             collection,
             params={'start_date': start, 'end_date': end},
         )
@@ -175,13 +176,13 @@ class IInstance(IInstanceBase):
         if next_token:
             # Oura ignores datetime filters on continuation requests, so skip
             # resolution entirely — a malformed range must not block pagination.
-            result = fetch_collection(self._token(), collection, next_token=next_token)
+            result = fetch_collection(self._client(), collection, next_token=next_token)
             result['query'] = {'collection': collection, 'continued_from_next_token': True}
             return result
 
         start, end = resolve_datetime_range(args, default_hours=default_hours)
         result = fetch_collection(
-            self._token(),
+            self._client(),
             collection,
             params={'start_datetime': start, 'end_datetime': end},
         )
@@ -198,7 +199,7 @@ class IInstance(IInstanceBase):
     )
     def personal_info(self, args):
         args = normalize_tool_input(args, tool_name='tool_oura')
-        return call(self._token(), '/usercollection/personal_info')
+        return call(self._client(), '/usercollection/personal_info')
 
     @tool_function(
         input_schema={
@@ -210,7 +211,7 @@ class IInstance(IInstanceBase):
     def ring_configuration(self, args):
         args = normalize_tool_input(args, tool_name='tool_oura')
         next_token = args.get('next_token') or None
-        result = fetch_collection(self._token(), 'ring_configuration', next_token=next_token)
+        result = fetch_collection(self._client(), 'ring_configuration', next_token=next_token)
         # Same response contract as _fetch_range so agents see a uniform shape.
         if next_token:
             result['query'] = {'collection': 'ring_configuration', 'continued_from_next_token': True}
@@ -262,7 +263,7 @@ class IInstance(IInstanceBase):
         scope_errors = []
         for name in names:
             try:
-                result = fetch_collection(self._token(), name, params=params)
+                result = fetch_collection(self._client(), name, params=params)
             except ValueError as exc:
                 # A token may legitimately lack one collection's scope; a partial
                 # summary is far more useful to the agent than a wholesale failure.
@@ -529,5 +530,5 @@ class IInstance(IInstanceBase):
             )
         # URL-escape the ID so a value containing '/' or '..' cannot reach a
         # different endpoint on the host (path traversal within the API).
-        doc = call(self._token(), f'/usercollection/{collection}/{quote(document_id, safe="")}')
+        doc = call(self._client(), f'/usercollection/{collection}/{quote(document_id, safe="")}')
         return compact_document(doc, include_detail=bool(args.get('include_detail')))

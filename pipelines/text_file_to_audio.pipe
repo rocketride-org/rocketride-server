@@ -59,7 +59,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "dropper"
       },
       "ui": {
@@ -79,10 +78,7 @@
       "id": "audio_tts_1",
       "provider": "audio_tts",
       "config": {
-        "profile": "kokoro",
-        "kokoro": {
-          "kokoro_voice": "am_fenrir"
-        }
+        "kokoro_voice": "am_fenrir"
       },
       "ui": {
         "position": {
@@ -105,6 +101,7 @@
     }
   ],
   "project_id": "d3ec9e98-4011-4074-8a4d-d280394fe22a",
+  "schema": 2,
   "version": 1,
   "docRevision": 206,
   "source": "dropper_1"

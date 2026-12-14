@@ -42,5 +42,11 @@ class IGlobal(IGlobalBase):
         self.embedding = Embedding(self.config.node.provider, self.config, bag)
 
     def endGlobal(self):
-        # Destroy the embedding module
-        self.embedding = None
+        """Close the embedding module and drop it.
+
+        Closing releases its use of the shared local weights, or closes its
+        model-server connection, which dropping the module alone leaves open.
+        """
+        embedding, self.embedding = self.embedding, None
+        if embedding is not None:
+            embedding.close()

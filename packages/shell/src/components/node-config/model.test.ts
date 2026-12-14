@@ -30,7 +30,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, setAtPath } from './model';
+import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, isStoredSecurely, setAtPath, withoutRetiredKeys } from './model';
 import type { ILeafEntry } from './model';
 
 // =============================================================================
@@ -97,15 +97,26 @@ test('a declared name holding a dot is one key, as the server stores it', () => 
 	assert.deepEqual(setAtPath({}, 'gpt-5.2.temperature', 0.7), { 'gpt-5': { '2': { temperature: 0.7 } } });
 });
 
-test('clearSecure removes an encrypted value the engine would otherwise restore', () => {
-	const two = { cloud: { host: 'h' }, secureParameters: { secure: ['cloud.apikey', 'user.userAuth'], readonly: [], token: 't' } };
-	// Another secret remains: the path is written empty so the engine keeps it empty
-	assert.deepEqual(clearSecure(two, 'user.userAuth'), { cloud: { host: 'h' }, user: { userAuth: '' }, secureParameters: { secure: ['cloud.apikey'], readonly: [], token: 't' } });
-	// The last secret: the section goes, no marker needed
-	const one = { cloud: { host: 'h' }, secureParameters: { secure: ['cloud.apikey'], readonly: [], token: 't' } };
-	assert.deepEqual(clearSecure(one, 'cloud.apikey'), { cloud: { host: 'h' } });
-	// Not secured: a plain delete
-	assert.deepEqual(clearSecure({ cloud: { host: 'h', apikey: 'k' } }, 'cloud.apikey'), { cloud: { host: 'h' } });
+test('clearSecure drops a held path from the held list and deletes it from the config', () => {
+	const held = ['cloud.apikey', 'user.userAuth'];
+	// A held path: deleted from the config, dropped from the list; the input list is untouched
+	assert.deepEqual(clearSecure({ cloud: { host: 'h' } }, held, 'user.userAuth'), { config: { cloud: { host: 'h' } }, held: ['cloud.apikey'] });
+	assert.deepEqual(held, ['cloud.apikey', 'user.userAuth']);
+	// Not held: a plain delete, the list as it was
+	assert.deepEqual(clearSecure({ cloud: { host: 'h', apikey: 'k' } }, [], 'cloud.apikey'), { config: { cloud: { host: 'h' } }, held: [] });
+	assert.deepEqual(clearSecure({ cloud: { host: 'h', apikey: 'k' } }, undefined, 'cloud.apikey'), { config: { cloud: { host: 'h' } }, held: [] });
+});
+
+test('only the held list says a value is saved securely; a retired root key says nothing and is dropped', () => {
+	// A stale secureParameters block from an old pipe marks nothing as held
+	const stale = { cloud: { host: 'h' }, secureParameters: { secure: ['cloud.apikey'], token: 't' } };
+	assert.equal(isStoredSecurely(undefined, 'cloud.apikey'), false);
+	assert.equal(isStoredSecurely([], 'cloud.apikey'), false);
+	assert.equal(isStoredSecurely(['cloud.apikey'], 'cloud.apikey'), true);
+	// The form's working config leaves it out; a config without one is returned as is
+	assert.deepEqual(withoutRetiredKeys(stale), { cloud: { host: 'h' } });
+	const plain = { cloud: { host: 'h' } };
+	assert.equal(withoutRetiredKeys(plain), plain);
 });
 
 // =============================================================================

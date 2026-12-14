@@ -399,6 +399,28 @@ export enum DatabaseDialect {
 	NEO4J = 'neo4j',
 }
 
+/**
+ * Call a node's `dialect` tool, after checking the token.
+ *
+ * A module function, not a method, so the class's declared surface gains nothing but
+ * `dialectName`.
+ *
+ * @param client - The client the call goes through.
+ * @param options.token - Pipeline token for authentication and resource access.
+ * @param options.nodeId - Target database node ID, or empty to broadcast.
+ * @returns The tool's answer, unchecked.
+ */
+async function askDialect(client: RocketRideClient, options: { token: string; nodeId?: string }): Promise<{ dialect?: unknown } | undefined> {
+	if (typeof options.token !== 'string' || options.token.trim() === '') {
+		throw new Error('token must be a non-empty string');
+	}
+	return client.tool<{ dialect?: unknown }>({
+		token: options.token,
+		tool: 'dialect',
+		nodeId: options.nodeId,
+	});
+}
+
 // =============================================================================
 // DATABASE API CLASS
 // =============================================================================
@@ -596,24 +618,47 @@ export class DatabaseApi {
 	 * @param options.nodeId - Target database node ID.  When empty the call
 	 *   broadcasts to all tool-lane nodes; the first database node handles it.
 	 * @returns The dialect reported by the node.
-	 * @throws If `token` is empty or the response is not a recognized dialect.
+	 * @throws If `token` is empty or the response is not a recognized dialect. A node
+	 *   that names a database this enum does not list (ArangoDB's `'arango'`, say) is
+	 *   refused with a message that points to {@link DatabaseApi.dialectName}.
 	 */
 	async dialect(options: { token: string; nodeId?: string }): Promise<DatabaseDialect> {
-		if (typeof options.token !== 'string' || options.token.trim() === '') {
-			throw new Error('token must be a non-empty string');
-		}
-
-		const result = await this.client.tool<{ dialect?: string }>({
-			token: options.token,
-			tool: 'dialect',
-			nodeId: options.nodeId,
-		});
+		const result = await askDialect(this.client, options);
+		const answer = result?.dialect;
 
 		const known = Object.values(DatabaseDialect) as string[];
-		if (!result?.dialect || !known.includes(result.dialect)) {
+		if (typeof answer !== 'string' || !known.includes(answer)) {
+			// A name outside the enum is a database this type cannot hold; dialectName() returns it as written
+			const outside = typeof answer === 'string' && answer.trim() !== '';
+			const hint = outside ? '; call dialectName() for the identifier of a database DatabaseDialect does not list' : '';
+			throw new Error(`Unexpected dialect response from pipeline: ${JSON.stringify(result)}${hint}`);
+		}
+		return answer as DatabaseDialect;
+	}
+
+	/**
+	 * The database a pipeline node reports, as the node names it.
+	 *
+	 * Invokes the same `dialect` tool function as {@link DatabaseApi.dialect}, but returns
+	 * the node's identifier as a plain string rather than a member of `DatabaseDialect`:
+	 * `'postgres'`, `'mysql'`, `'neo4j'`, `'arango'`, or whatever identifier a later
+	 * database node reports. The type is a string so that a new database never needs
+	 * the return type widened.
+	 *
+	 * @param options.token - Pipeline token for authentication and resource access.
+	 * @param options.nodeId - Target database node ID.  When empty the call
+	 *   broadcasts to all tool-lane nodes; the first database node handles it.
+	 * @returns The identifier the node reported.
+	 * @throws If `token` is empty, or the node answered no identifier (an empty or
+	 *   non-string `dialect`, as from a node that is not a database).
+	 */
+	async dialectName(options: { token: string; nodeId?: string }): Promise<string> {
+		const result = await askDialect(this.client, options);
+		const name = result?.dialect;
+		if (typeof name !== 'string' || name.trim() === '') {
 			throw new Error(`Unexpected dialect response from pipeline: ${JSON.stringify(result)}`);
 		}
-		return result.dialect as DatabaseDialect;
+		return name;
 	}
 
 	/**

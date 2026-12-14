@@ -12,9 +12,8 @@ The node's modules are imported for real (``nodes.tool_notion``), as the other
 converted nodes' tests do. ``notion_client.request`` takes the control's httpx
 client (``client=``); these tests hand it a ``Mock`` whose ``request`` answers
 with real ``httpx.Response`` objects, so the retry policy, the error mapping and
-the body handling run as they do in production. What the client sends to the
-egress proxy (the label, the engine's token, no key) is covered by
-test_notion_egress.py, against a stand-in proxy.
+the body handling run as they do in production. The client the IGlobal builds
+from the connection's secret is covered by test_notion_connection.py.
 """
 
 from __future__ import annotations
@@ -69,7 +68,7 @@ def _instance():
 
 def test_headers_carry_the_pinned_notion_version_and_no_key():
     headers = _nc._headers()
-    # The egress proxy writes the connection's secret into Authorization; the node sends none
+    # The client carries the connection's secret in Authorization; the call sends none of its own
     assert {name.lower() for name in headers} == {'notion-version', 'content-type'}
     assert headers['Notion-Version'] == _nc.NOTION_VERSION
     assert headers['Content-Type'] == 'application/json'
@@ -250,32 +249,6 @@ class TestRequest:
         assert client.request.call_count == 1
         assert exc_info.value.status_code == 401
         assert str(exc_info.value) == f'Notion: Notion refused the key: {_FIX}'
-
-    def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason(self, client):
-        client.request.return_value = _resp(
-            403,
-            json_data={'error': 'request_not_allowed', 'message': 'The notion credential does not allow this request'},
-            headers={'x-rr-proxy': 'refused'},
-        )
-        with pytest.raises(_nc.NotionAPIError) as exc_info:
-            _nc.request('GET', '/users/me', client=client)
-        assert client.request.call_count == 1
-        assert exc_info.value.code == 'proxy_refused'
-        assert str(exc_info.value) == (
-            'Notion request refused by the egress proxy: The notion credential does not allow this request'
-        )
-
-    def test_notion_unreachable_from_the_proxy_is_retried_then_named_in_the_proxys_words(self, client, monkeypatch):
-        """The proxy answers 502 when Notion cannot be reached: a 5xx, retried as Notion's own 5xx was."""
-        monkeypatch.setattr(_nc.time, 'sleep', lambda *_: None)
-        client.request.return_value = _resp(
-            502,
-            json_data={'error': 'upstream_unreachable', 'message': 'notion could not be reached: no address answered'},
-            headers={'x-rr-proxy': 'refused'},
-        )
-        with pytest.raises(_nc.NotionAPIError, match='refused by the egress proxy: notion could not be reached'):
-            _nc.request('GET', '/search', client=client, max_retries=2)
-        assert client.request.call_count == 3
 
     def test_a_redirect_is_not_followed_and_fails_the_call(self, client):
         client.request.return_value = _resp(302, headers={'location': 'https://elsewhere.example/'})

@@ -428,3 +428,16 @@ def test_text_only_result_is_not_broken_by_the_diagnostic(adapter, monkeypatch) 
     assert captured == [], 'diagnostic raised and discarded a usable result'
     assert len(pages) == 1
     assert pages[0][0][1] == 'hello'
+
+
+def test_a_text_only_result_never_writes_the_documents_text_to_the_log(adapter, monkeypatch) -> None:
+    """The diagnostic names the result's shape; the words read from a caller's document stay out of the engine log."""
+    logged: list[str] = []
+    monkeypatch.setattr(_iglobal_mod, 'debug', lambda msg: logged.append(msg))
+    adapter._ocr = _StubOcr({'text': 'Invoice 4711 for Jane Roe, IBAN DE89 3704 0044', 'boxes': None})
+
+    pages = adapter.content(_StubDocument())
+
+    assert pages[0][0][1] == 'Invoice 4711 for Jane Roe, IBAN DE89 3704 0044'
+    assert logged, 'the diagnostic wrote nothing at all'
+    assert not [line for line in logged if 'Jane Roe' in line or 'DE89' in line]

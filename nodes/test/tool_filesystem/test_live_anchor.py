@@ -68,6 +68,7 @@ _NODE_STORAGE = '.node-storage'
 # The 'tools' endpoint holds the pipeline open; the tool node attaches via
 # the control-plane tool channel exactly as it would attach to an agent.
 _PIPELINE = {
+    'schema': 2,
     'project_id': f'pr_e2e_anchor_{_RUN_ID}',
     'source': 'tools_1',
     'components': [

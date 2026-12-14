@@ -56,8 +56,9 @@
 # a team needs task.control on THAT team (cmd_pipe.py).
 # =============================================================================
 
+import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 
 from rocketlib import debug
 
@@ -76,7 +77,8 @@ from ai.account.audience import (
     user_audience,
 )
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
-from ai.account.models import resolve_team_permissions, team_id_of_name
+from ai.account.store import StorageError
+from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
 from ai.account.pipe_bundle import (
     default_store_block,
     pipe_manifest,
@@ -85,25 +87,30 @@ from ai.account.pipe_bundle import (
     write_pipe_content,
 )
 from ai.common.dap import DAPConn, TransportBase
-from ai.common.list_rows import paginate_rows
+from ai.common.list_rows import paginate_rows, split_range_suffix
 
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
+from ..deployment_failures import FAILURE_ACTION
 from ..types import SessionChanged, require_standing, session_standing, standing_holds
 
-#: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything (R314)
+#: The history actions that set an audience's pointer (``deployments_deploy``): the only rows that say who
+#: pointed a team at a project, for the artifact read (``_may_read_artifact``)
+_POINTER_SETTING_ACTIONS = frozenset({'deploy', 'rollback'})
+
+#: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything
 _DEPLOY_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
 
-#: The refusal of a deploy request whose session was replaced after its change was made (R324): sending it again
+#: The refusal of a deploy request whose session was replaced after its change was made: sending it again
 #: would make the change twice, so the caller is pointed at what stands
 _DEPLOY_DONE_SESSION_CHANGED = (
     'The session changed after the change was made, so its answer was not sent: read the deployment to see it'
 )
 
-#: The refusal of a run whose session was replaced after it started (R324): the run is the previous session's
+#: The refusal of a run whose session was replaced after it started: the run is the previous session's
 _RUN_SESSION_CHANGED = "The session changed after the run started: it is the previous session's"
 
-#: The refusal of an answer whose session was replaced while it was read (R324): one session's rows, described
+#: The refusal of an answer whose session was replaced while it was read: one session's rows, described
 #: with the next session's identity, never reach it
 _DEPLOY_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
 
@@ -117,7 +124,7 @@ _DEPLOY_MAY_HAVE_CHANGED = (
 
 #: The subcommands, on either door, that only read: a refusal of one may say that nothing changed and to send it
 #: again. Every other subcommand may write, and an unknown one is treated as one that does
-_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'list', 'get', 'preview', 'interfaces'})
+_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'failures', 'list', 'get', 'preview', 'interfaces'})
 
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
@@ -183,7 +190,7 @@ class _DeployBase(DAPConn):
 
     def _session_snapshot(self) -> Tuple[Tuple[Any, ...], Dict[str, str]]:
         """
-        The session a mutating deploy handler acts for, read before its first await (R314).
+        The session a mutating deploy handler acts for, read before its first await.
 
         A second ``auth`` on the connection replaces ``_account_info`` while a
         handler may be suspended: one that reads its org before an await and
@@ -191,7 +198,7 @@ class _DeployBase(DAPConn):
         actor. A handler takes this snapshot with its org (no await between),
         writes every audit identity from it, and calls
         ``_require_same_session`` before each effect and its reply. What it
-        holds is the session's standing (``session_standing``, R324): a
+        holds is the session's standing (``session_standing``): a
         refresh of the same person's token with the same rights is no change,
         so a deploy that spans one is made and answered.
 
@@ -202,13 +209,13 @@ class _DeployBase(DAPConn):
 
     def _require_same_session(self, standing: Tuple[Any, ...], done: str = '') -> None:
         """
-        Refuse once another principal holds the session a deploy handler snapshotted (R314, R324).
+        Refuse once another principal holds the session a deploy handler snapshotted.
 
         Args:
             standing: The standing ``_session_snapshot`` returned.
             done: The refusal once the handler's change was made ('' before
                 it): it says what stands, never "send it again", which would
-                make the change twice (R324).
+                make the change twice.
 
         Raises:
             SessionChanged: The session changed: nothing more is written and
@@ -448,6 +455,35 @@ class _DeployBase(DAPConn):
         self.verify_team_permission(audience.id, perm)
         return team_audience(audience.id)
 
+    async def _require_publish_target(self, args: Dict[str, Any], org_id: str, project_id: str) -> str:
+        """
+        The deploy target of a verb that publishes: ``_require_team`` with the publish permission of the
+        artifact's own kind (``PUBLISH_PERMISSIONS``).
+
+        One verb points a rung at a pipeline or at a node, and which it is shows only in the registry: the
+        first deploy of a name fixes its kind. A team target needs that kind's permission on the team. A
+        node needs it on at least one of the caller's teams whatever the target, the caller's own space
+        included, because a node is code that runs inside a run. ``@org`` stays the org admins'.
+
+        Args:
+            args: The request's arguments (``teamId`` names the target).
+            org_id: The caller's org.
+            project_id: The registry name being published.
+
+        Returns:
+            The target's audience, as ``_require_team`` returns it.
+
+        Raises:
+            PermissionError: The caller lacks the kind's publish permission where it is needed.
+            ValueError: Not a deploy target.
+        """
+        entries = await account.deployments_versions(org_id, project_id)
+        kind = str((entries[0] if entries else {}).get('kind') or 'pipe')
+        permission = PUBLISH_PERMISSIONS.get(kind, PUBLISH_PERMISSIONS['pipe'])
+        if kind == 'node' and not self._teams_with(permission):
+            raise PermissionError(f"Permission '{permission}' denied")
+        return self._require_team(args, permission)
+
     def _is_org_admin(self) -> bool:
         """True for org.admin on the caller's org — and for the sys.admin /
         internal superusers (mirrors ``resolve_team_permissions``' rule).
@@ -481,20 +517,21 @@ class _DeployBase(DAPConn):
         (``pipe_serving_block_of``). With a review ladder that is the approved
         version; without one the pipe door promotes each version to 'ready' as
         it is stored, so a version in any other state never finished its
-        deploy. Only a pipe version takes this door: an app reaches the store
-        through the app door, which keeps its manifest. Every door that can
+        deploy. Only a pipe or node version takes this door: an app reaches the
+        store through the app door, which keeps its manifest. Every door that can
         point ``@public`` calls this first (``rrext_deploy_pipe deploy`` and
         ``add``'s ``deployTo``).
 
         Raises:
             ValueError: The version is not on the rail, is an app's, declares
-                roots, or the gate refuses it.
+                roots, records a build that did not end 'ok', or the gate
+                refuses it.
         """
         entries = await account.deployments_versions(org_id, project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if entry is None:
             raise ValueError(f'version {version} is not published for {project_id}')
-        if str(entry.get('kind') or 'pipe') != 'pipe':
+        if str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
             raise ValueError(
                 f'Version {version} of {project_id} is an app: point the store at an app with the app door '
                 '(rrext_deploy_app publish), which keeps its manifest'
@@ -508,6 +545,18 @@ class _DeployBase(DAPConn):
             )
         if refusal:
             raise ValueError(refusal)
+
+        # A version the platform seeded is born 'ready' and records in its build whether its files were
+        # stored (seed_nodes.seed_node): one whose seed stopped or failed has no package for a run to
+        # download. A version uploaded through this door records no build, and its state says the same
+        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+        build_status = str(build.get('status') or '')
+        if build_status and build_status != 'ok':
+            raise ValueError(
+                f'Version {version} of {project_id} is not complete (build {build_status!r}): '
+                'its files were not all stored, so the store cannot serve it'
+            )
 
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
@@ -589,6 +638,13 @@ class _DeployBase(DAPConn):
         # Disable/remove is the kill switch: every run resolved through the
         # deployment releases its hold before anyone is told
         await release_deployment_holds(self._server, org_id, team_id, project_id, action)
+        # A public binding moved (a version published, repointed, enabled, disabled or removed there): on the
+        # platform's org, the credential types its nodes declare are read again from the rows. A schedule, a
+        # source's configuration and a run are a pipeline's and move no binding: they read nothing again
+        if team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
+            from .. import node_store
+
+            await node_store.public_binding_changed(org_id)
         await broadcast_deploy_changed(self._server, org_id, team_id, project_id, action)
 
     async def _dispatch_deploy(self, request: Dict[str, Any], handlers: Dict[str, Any], label: str) -> Dict[str, Any]:
@@ -598,14 +654,14 @@ class _DeployBase(DAPConn):
         checks live in each handler because they differ per subcommand and per
         addressed team.
 
-        A handler's failure goes back only to the session that asked (R314):
+        A handler's failure goes back only to the session that asked:
         the session's standing is read before the handler runs, and a failure
         raised after another principal took the connection (a content write,
         the store gate, any registry call) reaches the replacing session as
         ``SessionChanged``, never as the error, whose text names the previous
         session's versions, states and storage. What the handler did before
         it failed stands (a version it marked failed stays so). So does its
-        answer (R324): a read that awaited the registry and then described
+        answer: a read that awaited the registry and then described
         its rows with the connection's identity (``_describe``, the audience
         handles) would describe one session's rows with the next session's
         teams; once another principal holds the connection, no answer is
@@ -679,6 +735,7 @@ class DeployCommands(_DeployBase):
             'versions': self._deploy_versions,
             'artifact': self._deploy_artifact,
             'history': self._deploy_history,
+            'failures': self._deploy_failures,
         }
 
     # =========================================================================
@@ -710,8 +767,10 @@ class DeployCommands(_DeployBase):
             from ai.account.app_deploy import handle_app_add
 
             return await handle_app_add(self, request)
+        if kind == 'node':
+            return await self._deploy_add_node(request, args)
         if kind != 'pipe':
-            raise ValueError(f"Unknown deploy kind: {kind!r} (use 'pipe' or 'app')")
+            raise ValueError(f"Unknown deploy kind: {kind!r} (use 'pipe', 'app' or 'node')")
         return await self._deploy_add_pipe(request, args)
 
     async def _deploy_add_pipe(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
@@ -729,24 +788,19 @@ class DeployCommands(_DeployBase):
         untouched; only the store's gate on ``@public``, which reads the new
         version's review state, runs after the write.
 
-        Every write names the org and actor of one session snapshot, taken
-        before the first await (R314). A session replaced on the connection
-        while the version was stored is refused (``SessionChanged``) after
-        the version's audit row: no one-step deploy and no reply.
+        The pipeline's components are checked against the nodes it names, as
+        the rail serves them to the publisher, read first; a session replaced
+        while they were read is refused before anything is written. Every
+        write names the org and actor of one session snapshot, taken after
+        that read and before the next await. A session replaced on the
+        connection while the version was stored is refused
+        (``SessionChanged``) after the version's audit row: no one-step
+        deploy and no reply.
         """
         # Publishing puts an inert artifact in the org registry — gate it on
         # holding task.control SOMEWHERE (anyone who could deploy it anyway).
         if not self._teams_with('task.control'):
             raise PermissionError("Permission 'task.control' denied")
-
-        # ONE snapshot of the session, with no await before it or before the
-        # registry write (R314): every write below (the registry row, its
-        # content, its state, the audit row, the one-step deploy) names this
-        # session's org and actor, never the next one's, and once a second
-        # `auth` replaced the session the one-step deploy and the reply are
-        # refused (the check after the audit row)
-        standing, actor = self._session_snapshot()
-        user_id = actor['userId']
 
         # The BUNDLE (plan 9, C.17b): the binary ``data`` frame is the zip of
         # the pipeline folder — the pipe at its root plus the files its store
@@ -808,21 +862,8 @@ class DeployCommands(_DeployBase):
         if 'store' not in pipeline:
             pipeline = {**pipeline, 'store': default_store_block()}
         store_block = validate_store_block(pipeline)
-        full_name = self._registry_id(project_id)
-        project_id = full_name
+        project_id = self._registry_id(project_id)
 
-        # The one-step deploy's target, read and authorized BEFORE the
-        # registry write (the same checks as rrext_deploy_pipe deploy, the
-        # pointer-time billing stamp included): a retired or foreign target
-        # must not leave a new version, withdrawn reviews and a change
-        # notification behind. _require_team owns the @me resolution and the
-        # task.control check (it reads teamId off the mapping it is handed)
-        deploy_team = billing_team = ''
-        if args.get('deployTo'):
-            deploy_team = self._require_team({'teamId': str(args['deployTo'])}, 'task.control')
-            billing_team = self._billing_team_of(deploy_team)
-
-        org_id = self._org_id()
         caller_meta = args.get('metadata') if isinstance(args.get('metadata'), dict) else {}
         # metadata.build is the SERVER's build lifecycle (stamped by the build
         # worker / seeder; it gates serving). The app door overwrites it; a
@@ -834,6 +875,120 @@ class DeployCommands(_DeployBase):
         # the ONE source of a listing, and `is_listed` reads the manifest's
         # `mode`.
         metadata = {**caller_meta, 'manifest': pipe_manifest(pipeline, store_block)}
+
+        async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
+            await write_pipe_content(org_id, user_id, entry, bundle, store_block)
+
+        # What its first start would refuse in a component refuses the publish (deployments_publish): its
+        # components are checked against the nodes it names, as the rail serves them to the publisher. One
+        # not served is left out, and the check names its provider unknown
+        from .. import node_store
+
+        standing = session_standing(getattr(self, '_account_info', None))
+        node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
+        require_standing(
+            self,
+            standing,
+            "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
+        )
+        return await self._add_version(request, args, project_id, pipeline, metadata, write_content)
+
+    async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
+        from ai.account.node_deploy import inspect_package, summary_record, write_package, write_requirement_files
+
+        # A node is code that runs inside a run, so uploading one needs the node publish permission on at
+        # least one team, whatever rung it is then pointed at, the caller's own space included
+        permission = PUBLISH_PERMISSIONS['node']
+        if not self._teams_with(permission):
+            raise PermissionError(f"Permission '{permission}' denied")
+        data = args.get('data')
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            raise ValueError('data (the .rrnode) is required as a binary frame')
+        data = bytes(data)
+        node = inspect_package(data, _developer_id_of(self))
+        # The session the permission above was checked on, read before the first await. A second `auth` may
+        # replace it during either read below: the version would then be stored for the replacing session,
+        # which never passed that check, and name it as the publisher. Checked again after both reads
+        standing = session_standing(getattr(self, '_account_info', None))
+        # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
+        # from its own definition as the engine expands it: one the engine refuses refuses the upload
+        node.update(await asyncio.to_thread(summary_record, node))
+        artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
+
+        # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
+        # versions, and a pipeline that names the node would then run whichever the rail pointed at. On a
+        # standalone server every upload is in the platform's namespace, so this is what keeps them apart
+        from ai.account.seed_apps import SEED_COMMENT
+
+        seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
+        # No await from here to the snapshot _add_version takes: it is the session that passed the check
+        require_standing(
+            self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
+        )
+        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []):
+            raise ValueError(
+                f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
+                'Choose another name for the node.'
+            )
+
+        async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
+            await write_package(org_id, user_id, entry, data)
+            # Its requirement files too, apart from the package: a run's task file is given them
+            await write_requirement_files(entry, node['module'], data)
+
+        return await self._add_version(
+            request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
+        )
+
+    async def _add_version(
+        self,
+        request: Dict[str, Any],
+        args: Dict[str, Any],
+        project_id: str,
+        artifact: Dict[str, Any],
+        metadata: Dict[str, Any],
+        write_content: Callable[[str, str, Dict[str, Any]], Awaitable[None]],
+    ) -> Dict[str, Any]:
+        """Store ``artifact`` as the next version of ``project_id``, then point ``deployTo`` at it when asked.
+
+        Shared by the pipe and node doors; each passes the content writer for
+        its kind, called with the snapshot's org and user id and the new entry.
+        """
+        full_name = project_id
+
+        # The seeders mark the versions they mint with this comment, and the mark is read as "the platform
+        # seeded this" (a seeded node keeps its name, a seeder looks for its own versions): no caller writes it
+        from ai.account.seed_apps import SEED_COMMENT
+
+        comment = str(args.get('comment') or '')
+        if comment == SEED_COMMENT:
+            raise ValueError(f'comment may not be {SEED_COMMENT!r}: the platform marks the versions it seeds with it')
+
+        # ONE snapshot of the session, with no await before it or before the
+        # registry write: every write below (the registry row, its
+        # content, its state, the audit row, the one-step deploy) names this
+        # session's org and actor, never the next one's, and once a second
+        # `auth` replaced the session the one-step deploy and the reply are
+        # refused (the check after the audit row)
+        standing, actor = self._session_snapshot()
+        user_id = actor['userId']
+
+        # The one-step deploy's target, read and authorized BEFORE the
+        # registry write (the same checks as rrext_deploy_pipe deploy, the
+        # pointer-time billing stamp included): a retired or foreign target
+        # must not leave a new version, withdrawn reviews and a change
+        # notification behind. _require_team owns the @me resolution and the
+        # check of the kind's publish permission on a team target (it reads
+        # teamId off the mapping it is handed)
+        deploy_team = billing_team = ''
+        if args.get('deployTo'):
+            deploy_team = self._require_team(
+                {'teamId': str(args['deployTo'])}, PUBLISH_PERMISSIONS[str(artifact.get('kind') or 'pipe')]
+            )
+            billing_team = self._billing_team_of(deploy_team)
+
+        org_id = self._org_id()
         # Born state (plan S8): every version is born 'private' (team and
         # personal rungs serve it; @public needs 'ready' after review). On a
         # server WITHOUT a review ladder the developer IS the admin, so the
@@ -843,9 +998,9 @@ class DeployCommands(_DeployBase):
         entry = await account.deployments_publish(
             org_id,
             project_id,
-            pipeline,
+            artifact,
             actor,
-            comment=str(args.get('comment') or ''),
+            comment=comment,
             metadata=metadata,
         )
         # The content beside the artifact: the files the block declares and
@@ -855,7 +1010,7 @@ class DeployCommands(_DeployBase):
         # 'failed' (the rail refuses to serve that state) and surfaces the
         # cause by name, as the app door does.
         try:
-            await write_pipe_content(org_id, user_id, entry, bundle, store_block)
+            await write_content(org_id, user_id, entry)
         except Exception as exc:
             try:
                 await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
@@ -888,10 +1043,10 @@ class DeployCommands(_DeployBase):
         # The version, its content, its state and its audit row are behind,
         # all under the snapshot's org and actor: the version exists and its
         # audit row says who added it. A second `auth` that replaced the
-        # session meanwhile is refused the rest (R314): the one-step deploy
+        # session meanwhile is refused the rest: the one-step deploy
         # is not made on the previous session's authority, and the reply
         # (the artifact, the org) never goes to the next session
-        # The refusals say what stands (R324): sending the request again would add another version
+        # The refusals say what stands: sending the request again would add another version
         session_changed = (
             'The session changed after the version was added, so it was not deployed and its answer was '
             'not sent: deploy that version from the deployment rail'
@@ -930,7 +1085,7 @@ class DeployCommands(_DeployBase):
             new_version: The version just added.
             actor: The deploying session's audit identity (``_actor``), read
                 with its snapshot: every withdrawal names who deployed, never
-                a session that replaced theirs meanwhile (R314).
+                a session that replaced theirs meanwhile.
         """
         try:
             rail = await account.deployments_versions(org_id, project_id)
@@ -978,7 +1133,7 @@ class DeployCommands(_DeployBase):
         if not self._teams_with('task.control'):
             raise PermissionError("Permission 'task.control' denied")
         org_id = self._org_id()
-        # The org and the actor of one session (R314): the delete is the first
+        # The org and the actor of one session: the delete is the first
         # await, so the audit row names who deleted, never a session that
         # replaced theirs meanwhile, and that session gets no reply
         standing, actor = self._session_snapshot()
@@ -1031,18 +1186,107 @@ class DeployCommands(_DeployBase):
         if not isinstance(version, int):
             raise ValueError('version is required and must be an integer')
 
-        # The artifact BODY is the full pipeline JSON — prompts and node
-        # configuration that can carry literal sensitive values. The registry
-        # is org+project scoped (one immutable version shared across teams via
-        # per-team pointers), so there is no single owning team on the artifact
-        # row. This gate requires task.monitor on SOME team (matches develop),
-        # which blocks a teamless org member but does NOT stop a monitor on one
-        # team from reading a project only ever deployed to another. Tightening
-        # to owning-team visibility needs a meta.json deployments lookup.
-        if not self._teams_with('task.monitor'):
-            raise PermissionError("Permission 'task.monitor' denied")
-        body = await account.deployments_artifact(self._org_id(), project_id, version)
+        # The artifact BODY is the full pipeline JSON: prompts and node configuration that can carry
+        # literal sensitive values. Only the readers _may_read_artifact admits see it; anyone else is
+        # answered exactly as for a version that does not exist, so a refusal says nothing of the project
+        org_id = self._org_id()
+        standing, _actor = self._session_snapshot()
+        missing = f'{project_id} v{version}: not in the registry'
+        if not await self._may_read_artifact(org_id, project_id, version):
+            raise StorageError(missing)
+        # The gate's answer is the session it read; another principal that took the connection meanwhile is
+        # answered as a missing version too, and the body never goes to it
+        if not standing_holds(self, standing):
+            raise StorageError(missing)
+        body = await account.deployments_artifact(org_id, project_id, version)
+        if not standing_holds(self, standing):
+            raise StorageError(missing)
         return self.build_response(request, body=body)
+
+    async def _may_read_artifact(self, org_id: str, project_id: str, version: int) -> bool:
+        """
+        Whether the caller may read one deployed version's artifact.
+
+        A version is one immutable copy shared by every audience that points at it, so it has no
+        owning team. The gate never admits a caller the earlier rule refused, and narrows from it:
+
+        1. ``task.monitor`` on some team of the organization, or org admin: refused otherwise, as
+           before. Nothing below can admit a caller this refuses (a scoped key without the grant
+           included).
+        2. An org admin reads every version.
+        3. The publisher of exactly this version (its ``publishedBy``) reads it: they wrote the bytes.
+        4. Otherwise a pointer someone ELSE set admits: a row of the project's history in the
+           audience of a team on which the caller holds ``task.monitor``, whose actor is not the
+           caller. A pointer the caller set themselves never admits them (any member may point their
+           own space, and a team they hold control of, at any project of the organization), and a
+           personal, @org or @public row admits no one. Each row is checked here, never by the list
+           filter alone, over every page.
+
+        A version that does not exist is decided as any other; the read that follows reports it
+        missing.
+
+        Args:
+            org_id: The caller's organization.
+            project_id: The project's registry id.
+            version: The version asked for.
+
+        Returns:
+            True when the caller may read it.
+        """
+        # Step 1: the session read once, before the first await (a second auth may replace it while
+        # this is suspended); the earlier rule first: no task.monitor anywhere, not an admin, refused
+        is_admin = self._is_org_admin()
+        monitored = self._teams_with('task.monitor')
+        if not is_admin and not monitored:
+            return False
+
+        # Step 2: an org admin reads every version
+        if is_admin:
+            return True
+
+        # Step 3: the publisher of exactly this version
+        user_id = str(getattr(self._account_info, 'userId', '') or '')
+        if user_id:
+            for entry in await account.deployments_versions(org_id, project_id):
+                if entry.get('version') != version:
+                    continue
+                by = entry.get('publishedBy')
+                if isinstance(by, dict) and str(by.get('userId') or '') == user_id:
+                    return True
+                break
+
+        # Step 4: a pointer someone else set, on a team the caller monitors. The filter narrows the
+        # read on both editions (a list is set membership); every row is still checked, since a row
+        # without the filtered key, or a backend that skips the filter, must admit nobody
+        audiences = {team_audience(team_id) for team_id in monitored}
+        page_size = 100
+        page = 1
+        while True:
+            trail = await account.deployments_history(
+                org_id,
+                project_id,
+                None,
+                {'filters': {'teamId': sorted(audiences)}, 'page': page, 'page_size': page_size},
+            )
+            rows = trail.get('rows') if isinstance(trail, dict) else None
+            if not isinstance(rows, list) or not rows:
+                return False
+            for row in rows:
+                if not isinstance(row, dict) or row.get('teamId') not in audiences:
+                    continue
+                # Only a row that SET a pointer (a deploy or a rollback) says who pointed the team here; a state
+                # change (disable, enable, remove) by someone else never turns the caller's own pointer into theirs
+                if row.get('action') not in _POINTER_SETTING_ACTIONS:
+                    continue
+                actor = row.get('actor')
+                actor_id = str(actor.get('userId') or '') if isinstance(actor, dict) else ''
+                # A row with no actor, or the caller's own, admits nobody
+                if actor_id and actor_id != user_id:
+                    return True
+            total = trail.get('total')
+            if not isinstance(total, int) or page * page_size >= total:
+                return False
+            page += 1
 
     async def _deploy_history(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """The immutable audit trail for a project (optionally one team's)."""
@@ -1054,12 +1298,135 @@ class DeployCommands(_DeployBase):
 
         # Paging happens in the BACKEND (SQL on saas): the trail is
         # append-only and unbounded, so it is never fully materialized here.
-        body = await account.deployments_history(self._org_id(), project_id, team_id, args)
+        # A failure row's record is not this read's, so nothing of it may decide the answer: a filter or a sort on
+        # `data` is left out before the backend matches (_without_data_matching)
+        body = await account.deployments_history(self._org_id(), project_id, team_id, _without_data_matching(args))
 
         # A pointer row names its audience: it carries the reader's rung and
         # handle like a deployment row; an org-wide row ('' teamId) none. A
         # publish row's own audience pair gets this reader's handle too
         if isinstance(body, dict) and isinstance(body.get('rows'), list):
             rows = [self._describe(r) if r.get('teamId') else r for r in body['rows']]
+            # A failure row says here that the version failed and when, never why: its record is read through
+            # `failures`, under the rule that guards the version's artifact, and the trail needs org membership only
+            rows = [_without_unknown_user(_without_failure_data(r)) for r in rows]
             body = {**body, 'rows': [self._with_audience_handle(r) for r in rows]}
         return self.build_response(request, body=body)
+
+    async def _deploy_failures(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        A deployment's failure record (deployment_failures): why its shared engine ended, or its schedule was refused.
+
+        Each row is readable by whoever may read that version's artifact (``_may_read_artifact``: an org admin, the
+        version's publisher, a member with task.monitor on a team its pointer serves): the record can carry the
+        engine's own text. With a ``version``, a caller who may not read it is answered as for a version that does not
+        exist; without one, the rows are those of every version the caller may read. Paged like ``history``.
+        """
+        project_id = self._registry_id(args.get('projectId'))
+        version = args.get('version')
+        if version is not None and not isinstance(version, int):
+            raise ValueError('version must be an integer')
+        org_id = self._org_id()
+        standing, _actor = self._session_snapshot()
+
+        # Step 1: the versions the caller may read
+        if version is not None:
+            if not await self._may_read_artifact(org_id, project_id, version):
+                raise StorageError(f'{project_id} v{version}: not in the registry')
+            readable = [version]
+        else:
+            readable = []
+            for entry in await account.deployments_versions(org_id, project_id):
+                number = entry.get('version')
+                if isinstance(number, int) and await self._may_read_artifact(org_id, project_id, number):
+                    readable.append(number)
+
+        # A version filter the caller sent narrows the readable versions; it never widens them, and the readable
+        # list never replaces it
+        asked = (args.get('filters') or {}).get('version')
+        if asked is not None and readable:
+            # Matched by the list convention itself (paginate_rows' filter), so it reads the filter as every list
+            # does: an empty value ([] or '') is the filter off, and "3" or "3.0" is version 3
+            matched = paginate_rows(
+                [{'version': number} for number in readable],
+                {'filters': {'version': asked}, 'page': 1, 'page_size': len(readable)},
+                default_sort=('version', 'asc'),
+                tiebreak_key='version',
+                max_size=len(readable),
+            )
+            readable = [row['version'] for row in matched['rows']]
+
+        # Step 2: those versions' failure rows, paged in the backend. A caller who may read none gets an empty page
+        filters = {**(args.get('filters') or {}), 'action': FAILURE_ACTION, 'version': readable}
+        if readable:
+            body = await account.deployments_history(org_id, project_id, None, {**args, 'filters': filters})
+        else:
+            # The same envelope as any list, paging included (the page and size asked for, or the defaults)
+            body = paginate_rows([], args)
+        if isinstance(body, dict) and isinstance(body.get('rows'), list):
+            body = {**body, 'rows': [_without_unknown_user(r) for r in body['rows']]}
+        # The gate's answer is the session it read: a principal that took the connection meanwhile gets nothing
+        if not standing_holds(self, standing):
+            raise SessionChanged(_DEPLOY_READ_SESSION_CHANGED)
+        return self.build_response(request, body=body)
+
+
+def _without_data_matching(args: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The generic trail's list arguments with every filter and sort on ``data`` left out.
+
+    The trail needs org membership only, and a failure row's record (its ``data``) is read through ``failures``
+    under the version's own rule. The rows are stripped of it after the backend answers, but the backend matches
+    first: a filter or a sort on ``data`` would let the rows, the total or the order say whether a record the caller
+    may not read holds what the caller sent. So neither reaches the backend, whatever its suffix (``data__gte``).
+    Search reads ``action`` and ``teamId`` only, on both backends, and the hosted backend matches five columns, none
+    of them ``data``, so this changes nothing there.
+
+    Args:
+        args: The request's list arguments.
+
+    Returns:
+        The same arguments without a ``data`` filter or sort.
+    """
+    filters = args.get('filters')
+    sort = args.get('sort')
+    kept_filters = (
+        {key: value for key, value in filters.items() if split_range_suffix(key)[0] != 'data'}
+        if isinstance(filters, dict)
+        else filters
+    )
+    kept_sort = (
+        [s for s in sort if not (isinstance(s, dict) and s.get('field') == 'data')] if isinstance(sort, list) else sort
+    )
+    if kept_filters == filters and kept_sort == sort:
+        # Nothing on `data`: the arguments travel to the backend untouched, the same object
+        return args
+    out = dict(args)
+    if isinstance(filters, dict):
+        out['filters'] = kept_filters
+    if isinstance(sort, list):
+        out['sort'] = kept_sort
+    return out
+
+
+def _without_unknown_user(row: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A failure row as the reads answer it: its actor with no ``userId`` key when it has none.
+
+    The engine writes a failure row as its own actor, which has no user (``deployment_failures.SYSTEM_ACTOR``), and
+    a hosted row may hold NULL there. The clients' type reads the actor's ``userId`` as a string when present, so the
+    key is left out rather than answered as null. The stored row is unchanged.
+    """
+    if not isinstance(row, dict) or row.get('action') != FAILURE_ACTION:
+        return row
+    actor = row.get('actor')
+    if isinstance(actor, dict) and 'userId' in actor and actor['userId'] is None:
+        return {**row, 'actor': {key: value for key, value in actor.items() if key != 'userId'}}
+    return row
+
+
+def _without_failure_data(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A history row as the generic trail shows it: a failure row without its record (``data``)."""
+    if isinstance(row, dict) and row.get('action') == FAILURE_ACTION and 'data' in row:
+        return {key: value for key, value in row.items() if key != 'data'}
+    return row

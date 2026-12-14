@@ -7,12 +7,13 @@ requests
 # constraint set, so everything inherits this pin — a divergent pin elsewhere fails the compile.
 pydantic==2.12.5
 httpx
-# HTTP/2 framing for the egress proxy: its gRPC relay (ai/egress/grpc_relay.py)
-# speaks h2 on both sides, and its HTTP relay's upstream client uses it where a
-# provider offers HTTP/2
+# HTTP/2 for httpx clients built with http2=True (nodes whose provider offers it)
 h2
 psutil
-tenacity
+# Below 9.2: google-genai (the Gemini nodes), 2.33 and later and all of 3.x, requires tenacity<9.2.0. With
+# the engine on a newer one a run of those nodes would bring its own copy every time, and the node tests,
+# which import google-genai beside the engine's packages, could not install it
+tenacity<9.2
 nvidia-ml-py
 croniter
 filetype
@@ -24,6 +25,5 @@ mcp>=2.0.0,<3
 # so the package must already be present when `import ai` finishes.
 pyjwt
 
-# RS256 signing of the egress proxy's Google service-account assertions
-# (ai/egress/flows/google.py): the key file's private key signs each mint
+# The OSS keyring file's AES-GCM (ai/egress/credentials_file.py)
 cryptography

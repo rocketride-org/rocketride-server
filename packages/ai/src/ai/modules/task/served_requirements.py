@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-A published agent's requirements, as a function of the versions actually served (R76 gap 1, R301).
+A published agent's requirements, as a function of the versions actually served.
 
 A member who never ran a published pipeline, or an app's pipe, must still see
 what its nodes need, so they can choose connections before the first run. The
@@ -36,8 +36,8 @@ the SERVED versions, recomputed WHOLE:
   but served nowhere, pending review, withdrawn, failed or not yet built is
   never read, so nothing unserved is shown to the org.
 - **The rows** merge each served version's needs, read from its own stored
-  bytes as a run reads them (converted, then
-  :func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
+  bytes as a run reads them
+  (:func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
   holds). A node two served versions give different types takes the row of
   the version served to the most audiences, the newer on a tie: a pending
   version never takes a live version's row.
@@ -62,7 +62,6 @@ granted by the rows; they only say what a member is offered to choose for.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
@@ -70,7 +69,6 @@ from rocketlib import warning
 
 from ai.egress.keyring import keyring_backend
 
-from .task_convert import convert_pipeline
 from .task_credentials import APP_KEY_PREFIX, app_key_for, is_dev_key, pipeline_requirements
 
 # ==== Constants ===================================================================
@@ -101,7 +99,7 @@ _run_withheld: Set[Tuple[str, str, str]] = set()
 _serve_gens: Dict[Tuple[str, str], int] = {}
 _tasks: Set['asyncio.Task[Any]'] = set()
 
-#: Every key of an app: one of its served versions names no pipes (deployed before R303)
+#: Every key of an app: one of its served versions names no pipes (deployed by an older server)
 _EVERY_KEY = '*'
 
 
@@ -215,24 +213,67 @@ async def _served(
     return kind, served, withheld
 
 
-def _needs(pipeline: Any) -> List[Dict[str, Any]]:
-    """A stored pipeline's requirements, read as a run reads it (converted first)."""
+def _flat(pipeline: Any) -> Optional[Dict[str, Any]]:
+    """A stored pipeline as a run reads it: flat, or the one wrapped under ``pipeline``; None for no object."""
     if not isinstance(pipeline, Mapping):
-        return []
+        return None
     flat = pipeline.get('pipeline') if isinstance(pipeline.get('pipeline'), Mapping) else pipeline
-    return pipeline_requirements(convert_pipeline(flat).pipeline)
+    return dict(flat)
 
 
-def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
+def _needs(pipeline: Any) -> List[Dict[str, Any]]:
+    """A stored pipeline's requirements, read as a run reads it, by the nodes the request being served resolved."""
+    flat = _flat(pipeline)
+    return pipeline_requirements(flat) if flat is not None else []
+
+
+def _platform_part(flat: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    The components of a stored pipeline that name a platform node.
+
+    A recompute runs for no person, and no one's uploaded node
+    (``<developerId>.<name>``) is served to no caller: only the platform's
+    nodes are resolved for it.
+
+    Args:
+        flat: The stored pipeline, flat (:func:`_flat`).
+
+    Returns:
+        ``{'components': [...]}``, the form ``node_store.resolve`` takes.
+    """
+    from ai.account.node_deploy import pipeline_node_name
+
+    components = flat.get('components')
+    return {
+        'components': [
+            component
+            for component in (components if isinstance(components, list) else [])
+            if isinstance(component, dict) and '.' not in str(pipeline_node_name(component.get('provider')))
+        ]
+    }
+
+
+async def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
     """
     :func:`_needs` of one served version, or None when that version cannot be read (logged by type only).
 
-    One version whose bytes do not parse or convert must not make every other
-    served version of the artifact unreadable: it is left out, and its key is
-    then never emptied on its account (review M4).
+    Its nodes' declarations are read from their definitions as the rail serves
+    them with no caller (the platform's public nodes, ``node_store.resolve``):
+    the recompute runs for no person. One version whose bytes do not parse or
+    convert, or whose nodes cannot be read, must not make every other served
+    version of the artifact unreadable: it is left out, and its key is then
+    never emptied on its account (review M4).
     """
+    from . import node_store
+
     try:
-        return _needs(read() if callable(read) else read)
+        pipeline = read() if callable(read) else read
+        flat = _flat(pipeline)
+        # Strict: a platform node whose definition cannot be read or expanded raises, so the version is
+        # unknown. Left out instead, its needs would read as none and the rows it holds would be cleared
+        nodes = await node_store.resolve(None, _platform_part(flat)) if flat is not None else {}
+        with node_store.using(nodes):
+            return _needs(pipeline)
     except Exception as exc:
         warning(f'The needs of {what} could not be read: {type(exc).__name__}; that version is left out')
         return None
@@ -253,7 +294,7 @@ async def _pipe_needs(
     unknown: Set[str] = set()
     for version in versions:
         stored = await account.deployments_artifact(org_id, pipe_id, version)
-        needs = _needs_or_none(stored, f'version {version} of {pipe_id}')
+        needs = await _needs_or_none(stored, f'version {version} of {pipe_id}')
         if needs is None:
             unknown.add(pipe_id)
             continue
@@ -270,7 +311,7 @@ async def _app_needs(
     A pipe's bytes are read from the version's source tree, and used only when
     they are the bytes the version recorded (as a by-reference run reads
     them). What cannot be read is UNKNOWN, never empty (review M2), so its rows
-    are kept: a version deployed before apps recorded their pipes (R303), which
+    are kept: a version deployed before apps recorded their pipes, which
     names none, makes every key of the app unknown (:data:`_EVERY_KEY`); a
     pipe whose bytes are not the ones recorded, or do not parse, makes its own
     key unknown.
@@ -278,7 +319,7 @@ async def _app_needs(
     from ai.account.app_deploy import recorded_pipes, registry_entry_of
     from ai.account.deployment_backend import artifact_content_dir
 
-    from .app_pipe import read_store_bytes
+    from .app_pipe import read_recorded_bytes
 
     found: Dict[str, Dict[int, List[Dict[str, Any]]]] = {}
     unknown: Set[str] = set()
@@ -299,12 +340,14 @@ async def _app_needs(
             if not isinstance(project_id, str) or not project_id or not artifact_path:
                 continue
             key = app_key_for(app_id, project_id)
-            raw = await read_store_bytes(f'{artifact_content_dir(artifact_path)}/source/{record.get("path")}')
-            if hashlib.sha256(raw).hexdigest() != record.get('sha256'):
+            raw = await read_recorded_bytes(
+                f'{artifact_content_dir(artifact_path)}/source/{record.get("path")}', record.get('sha256')
+            )
+            if raw is None:
                 warning(f'A pipe of version {version} of {app_id} is not the file it shipped: its needs are not read')
                 unknown.add(key)
                 continue
-            needs = _needs_or_none(lambda raw=raw: json.loads(raw), f'a pipe of version {version} of {app_id}')
+            needs = await _needs_or_none(lambda raw=raw: json.loads(raw), f'a pipe of version {version} of {app_id}')
             if needs is None:
                 unknown.add(key)
                 continue

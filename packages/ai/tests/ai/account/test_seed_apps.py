@@ -25,7 +25,7 @@
 A seeded version records the digest of the bundle it was copied from;
 ``bundle_changed`` compares the pod's bundle with the newest seed row's, so an
 orchestrator can re-seed only the apps whose build moved. A seeded version
-also records its pipes from the source folder beside the bundle (R303), so
+also records its pipes from the source folder beside the bundle, so
 the app runs them by reference. The local static tree is a temp directory,
 the registry and the file store are fakes.
 """
@@ -46,7 +46,7 @@ ENTRY = {'id': APP_ID, 'name': 'Home', 'version': '1.0.0', 'entry': '/apps/rocke
 
 @pytest.fixture
 def static_apps(tmp_path, monkeypatch):
-    """Point the seeder's local bundle root at a temp static/apps tree."""
+    """Point the seeder's local bundle root at a temp seed/apps tree."""
     monkeypatch.setattr(seed_apps, '_local_bundle_root', lambda app_id: str(tmp_path / app_id))
     return tmp_path
 
@@ -399,7 +399,9 @@ async def test_a_forced_reseed_with_a_repoint_hook_leaves_the_state_to_the_hook(
 
 #: The app's pipe at its app-relative path, in the .pipe file's wrapper form
 PIPE_PATH = 'pipelines/query.pipe'
-PIPE_BYTES = json.dumps({'pipeline': {'project_id': 'home-query', 'source': 'chat_1', 'components': []}}).encode()
+PIPE_BYTES = json.dumps(
+    {'pipeline': {'schema': 2, 'project_id': 'home-query', 'source': 'chat_1', 'components': []}}
+).encode()
 
 #: Where a seeded version lives in the platform org's store tree (the resolver reads the org from it)
 CONTENT = 'orgs/platform-org/files/.deployments/rocketride.home/v000001-abcdef12'

@@ -1,4 +1,4 @@
 *
 !dist/server/static/
-!dist/nodes/
+!dist/server/seed/
 **/.env

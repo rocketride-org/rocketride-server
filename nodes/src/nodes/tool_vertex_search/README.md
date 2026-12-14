@@ -19,7 +19,7 @@ It is a query-only tool, not a vector-store adapter. There is no way to add, ups
 
 ## As a tool
 
-The server-name prefix is `vertex`, producing this registered function.
+Pipeline agents call it as `<node id>.search`, where the node id is this node's id in the pipeline (for example `tool_vertex_search_1.search` for a node with id `tool_vertex_search_1`).
 
 | Function | Description |
 | --- | --- |

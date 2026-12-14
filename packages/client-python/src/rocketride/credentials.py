@@ -172,19 +172,24 @@ class CredentialsApi:
         self, credential_id: str, scopes: Optional[Sequence[str]] = None, node: Optional[str] = None
     ) -> CredentialTestResult:
         """
-        Run a credential's test: one cheap request to its provider, through the egress proxy, for each target (at most ten).
+        Ask for a credential's test. The current server answers that testing is not available (``available`` false) for every type: a node reaches its provider itself, with its connection's fields.
 
         Args:
             credential_id: An active connection of one of the person's levels.
-            scopes: The targets to test (a node's own); None, the
-                connection's own. A pattern among them runs the type's
-                listing test.
-            node: The component the Test runs for (``store_postgres``): a
-                database lacking what it needs (``needs``, pgvector) fails.
+            scopes: For compatibility only; the current server ignores it.
+                An older server tested these targets (a node's own; None,
+                the connection's own), and a pattern among them ran the
+                type's listing test.
+            node: For compatibility only; the current server ignores it. An
+                older server ran the Test for this component
+                (``store_postgres``), and a database lacking what it needed
+                (``needs``, pgvector) failed.
 
         Returns:
-            Whether the provider accepted it, and why not, per target;
-            ``available`` is False when its type has no test.
+            From the current server: ``ok`` and ``available`` False and a
+            message that testing is not available, with no provider
+            verdict. An older server answered whether the provider accepted
+            it, and why not, per target.
         """
         extra = {} if scopes is None else {'scopes': list(scopes)}
         if node is not None:
@@ -266,6 +271,24 @@ class CredentialsApi:
         body = await self._client.call('rrext_credentials', subcommand='list', **kwargs)
         return body.get('credentials', [])
 
+    async def get(self, credential_id: str) -> CredentialRecord:
+        """
+        One credential the caller can see, as :meth:`list` shows it, with which secret fields it holds.
+
+        The record also carries ``secretFieldsHeld`` (the names of the secret
+        fields it holds, sorted, never a value) or, when the server cannot say
+        which (a credential not active, or a saved secret that does not open),
+        ``heldUnknown: True`` and ``heldUnknownReason``, never both. One the
+        caller cannot see is refused as an id no credential has.
+
+        Args:
+            credential_id: The credential's id, from :meth:`list`.
+
+        Returns:
+            The credential; it never carries a secret.
+        """
+        return await self._client.call('rrext_credentials', subcommand='get', credentialId=credential_id)
+
     async def update(
         self,
         credential_id: str,
@@ -276,6 +299,7 @@ class CredentialsApi:
         destination: Mapping[str, Any] | None = None,
         status: Literal['active', 'disabled'] | None = None,
         scopes_loaded: Sequence[str] | None = None,
+        clear_secret_fields: Sequence[str] | None = None,
     ) -> CredentialRecord:
         """
         Change a credential: rename it, seal new secret fields, change its fields, or enable or disable it.
@@ -289,9 +313,15 @@ class CredentialsApi:
             name: A new name.
             fields: New non-secret fields, replacing the old; for a type
                 with scopes, ``scopes`` among them replaces what it allows.
-            secret_fields: New secret fields, replacing the old, each
-                non-empty; the keyring seals them together.
-            destination: Beside ``secret_fields`` (``{}`` included), on a
+            secret_fields: Secret fields to set, each non-empty: each
+                replaces the field it names, and every other secret field the
+                connection holds is kept; the keyring seals them together. On
+                an update whose ``fields`` change where the key goes, they
+                replace the held ones whole instead, every required one
+                included. ``{}`` is refused: a field left out is kept, so it
+                would change nothing (a connection's secret is removed by
+                deleting the connection).
+            destination: Beside ``secret_fields``, on a
                 type whose fields decide where its key goes: those sending
                 fields as the person entering the key sees them (as
                 ``sendingTo`` reports them), such as ``{'url': 'https://...'}``.
@@ -304,11 +334,18 @@ class CredentialsApi:
                 only this edit's removals and additions are applied, to the
                 scopes stored when the server writes, so a scope allowed
                 meanwhile by someone else is kept.
+            clear_secret_fields: Held optional secret fields to remove, by
+                path, at least one, none of them in ``secret_fields`` (wire
+                ``clearSecretFields``). A required one is refused: it can only
+                be replaced. One the credential does not hold removes nothing;
+                :meth:`get` says which it holds.
 
         Returns:
             The credential as it now is; it never carries a secret.
         """
         kwargs: dict = {'subcommand': 'update', 'credentialId': credential_id}
+        if clear_secret_fields is not None:
+            kwargs['clearSecretFields'] = list(clear_secret_fields)
         if name is not None:
             kwargs['name'] = name
         if fields is not None:

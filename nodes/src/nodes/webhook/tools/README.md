@@ -21,6 +21,7 @@ integrations driven by your own code rather than by an LLM.
 
 ```json
 {
+	"schema": 2,
 	"source": "tools_1",
 	"components": [
 		{ "id": "tools_1", "provider": "tools", "config": {}, "input": [] },

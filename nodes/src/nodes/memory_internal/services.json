@@ -1,5 +1,6 @@
 {
 	"title": "Memory (Internal)",
+	"version": "1.0.0",
 	"protocol": "memory_internal://",
 	"classType": ["memory"],
 	"capabilities": ["invoke"],
@@ -16,13 +17,5 @@
 	//		Defines the properties shown in the pipeline builder side panel, in order.
 	//		The node has no settings: the store is per run and keyed by the agent.
 	//
-	"properties": [],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	"properties": []
 }

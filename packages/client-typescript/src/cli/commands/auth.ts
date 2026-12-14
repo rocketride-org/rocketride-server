@@ -408,11 +408,9 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	out.line(`Probing ${uri}...`);
 	const info = await RocketRideClient.getServerInfo(uri);
 	const isSaas = (info.capabilities || []).includes('saas');
-	// The engine reports version as {version, hash, stamp}; older servers
-	// may send a plain string — display either without leaking the object
-	const rawVersion = info.version as unknown;
-	const versionDisplay = typeof rawVersion === 'string' ? rawVersion : ((rawVersion as { version?: string })?.version ?? '(unknown version)');
-	out.line(`Server ${versionDisplay || '(unknown version)'} — ${isSaas ? 'saas' : 'oss'} mode.`);
+	// `version` is the string it is declared to be: getServerInfo takes it out of the engine's
+	// build object when the server sends one, so this no longer guesses at the shape.
+	out.line(`Server ${info.version || '(unknown version)'} — ${isSaas ? 'saas' : 'oss'} mode.`);
 
 	// step: obtain a credential
 	let apikey = typeof options.apikey === 'string' ? options.apikey : '';

@@ -82,7 +82,7 @@ class DASHBOARD_TASK(TypedDict, total=False):
     projectId: str  # Project identifier
     source: str  # Source component identifier
     provider: str  # Provider name
-    launchType: str  # 'launch' or 'execute'
+    launchType: str  # 'execute': every task starts by execute
     startTime: float  # Unix timestamp when task was created
     elapsedTime: float  # Runtime duration in seconds
     completed: bool  # Whether the task has finished

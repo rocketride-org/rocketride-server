@@ -16,32 +16,32 @@ It has no pipeline lanes.
 
 ## As a tool
 
-The tool server prefix is `git` by default. It registers the following functions:
+It registers the following functions. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_git_1.status` for a node with id `tool_git_1`).
 
 | Function | Description |
 | --- | --- |
-| `git.clone` | Clones a remote repository into the request's working area. |
-| `git.init` | Initializes a repository in the request's working area. |
-| `git.status` | Returns working-tree and branch state. |
-| `git.log` | Returns filtered commit history. |
-| `git.show` | Returns one commit's metadata, patch, and statistics. |
-| `git.diff` | Produces a working-tree, staged, or ref-to-ref diff. |
-| `git.blame` | Returns per-line commit and author information. |
-| `git.file_at` | Returns a file's content at a ref. |
-| `git.write_file` | Creates or overwrites a working-tree text file. |
-| `git.stage` | Stages a non-empty list of paths. |
-| `git.commit` | Commits the staged index. |
-| `git.stash` | Pushes, pops, lists, or drops stash entries. |
-| `git.branch_list` | Lists local and optional remote branches. |
-| `git.branch_create` | Creates a branch, optionally from a ref. |
-| `git.checkout` | Checks out an existing local branch. |
-| `git.branch_delete` | Deletes a branch. |
-| `git.merge` | Merges a branch into the current branch. |
-| `git.fetch` | Fetches a remote without merging. |
-| `git.pull` | Fetches then fast-forwards the current branch. |
-| `git.push` | Pushes the current or requested branch. |
-| `git.grep` | Searches tracked content with a regular expression. |
-| `git.ls_files` | Lists tracked files, with optional prefix and untracked files. |
+| `clone` | Clones a remote repository into the request's working area. |
+| `init` | Initializes a repository in the request's working area. |
+| `status` | Returns working-tree and branch state. |
+| `log` | Returns filtered commit history. |
+| `show` | Returns one commit's metadata, patch, and statistics. |
+| `diff` | Produces a working-tree, staged, or ref-to-ref diff. |
+| `blame` | Returns per-line commit and author information. |
+| `file_at` | Returns a file's content at a ref. |
+| `write_file` | Creates or overwrites a working-tree text file. |
+| `stage` | Stages a non-empty list of paths. |
+| `commit` | Commits the staged index. |
+| `stash` | Pushes, pops, lists, or drops stash entries. |
+| `branch_list` | Lists local and optional remote branches. |
+| `branch_create` | Creates a branch, optionally from a ref. |
+| `checkout` | Checks out an existing local branch. |
+| `branch_delete` | Deletes a branch. |
+| `merge` | Merges a branch into the current branch. |
+| `fetch` | Fetches a remote without merging. |
+| `pull` | Fetches then fast-forwards the current branch. |
+| `push` | Pushes the current or requested branch. |
+| `grep` | Searches tracked content with a regular expression. |
+| `ls_files` | Lists tracked files, with optional prefix and untracked files. |
 
 All calls require an initialized repository and reject unknown arguments. `clone` requires
 `url` (optional `path`, default the repository name, and `branch`); `init` takes an optional
@@ -73,8 +73,9 @@ Credentials are only needed when the selected remote requires them.
 A local path is opened in place by each request, so agent writes persist there. A URL is
 cloned by each request that needs it into the request's working area (see
 [The request's working tree](#the-requests-working-tree)) and deleted with it when the
-request ends. Leave it blank when the agent should call `clone` or `init` itself; configure
-authentication first if that runtime clone needs a private remote.
+request ends. Leave it blank when the agent should call `clone` or `init` itself; the agent
+then clones public repositories only, since the configured credentials are given to no host
+(see [Authentication](#authentication)).
 
 ### Authentication Type
 
@@ -104,6 +105,49 @@ For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
 **Token / Password**. For SSH, select `ssh` and provide the PEM private key plus an optional
 passphrase. Secret fields are stored as secure configuration fields.
 
+When a remote asks for credentials, the token or key is given only for a URL on the
+configured repository's scheme, host and port: the remote URL in **Repository Path**, or the
+remotes of a configured local repository. A `clone` URL from the agent on any other scheme,
+host or port, a local path or a `file://` URL gets no credentials, and a request there that
+asks for them is refused. Later `fetch`, `pull` and `push` calls in such a clone get none
+either. With a local repository configured, the credentials are for that repository's own
+remotes only: a `clone` from the agent gets none, even on the same host as one of those
+remotes. A repository URL with a `#` in it is refused, and so is one whose host part (between
+`://` and the first `/`) is not a plain host: an optional user, a host name or an IPv6
+address in brackets, and an optional port. A `?`, `%`, `\`, whitespace, a control character
+or a second `@` there is refused. **Behaviour change:** a repository URL with a
+percent-encoded character before the path, such as an encoded password, is refused; put the
+password in **Token / Password** instead. A redirect to another host is refused.
+A remote call is refused when the installed `pygit2` does not let the node refuse such
+redirects.
+
+### Agent Connections
+
+With **Authentication Type** set to **Git connection**, the node holds no token of its own: the user name and token
+are the ones a **Git server** connection from Settings → Agent Connections holds, chosen for the node for yourself,
+your team or the workspace. The connection names the server's URL, `http://` or `https://` (its host, and optionally
+the path every repository stays under: `https://github.com/acme` reaches acme's repositories only), a user name
+(empty sends `git`) and the token.
+
+The node fetches the connection when the pipeline starts and keeps it for that caller until the pipeline ends. It
+gives the user name and token to libgit2 only in libgit2's own credential call, and only for a URL on the
+connection's server and port, over the same scheme (a token saved for an `https` server is never sent over `http`,
+and one saved for an `http` server goes over `http` only), and under its path, segment by segment:
+`https://github.com/acme-evil/...` or another organisation's repository on the same server gets nothing, where the
+token mode's host check would give it. A user name and password written before the host in the connection's URL are
+not used: they are no part of that comparison, and are never sent. The connection keeps its URL as written, and whoever may see the connection sees it, a login in it included: put the user name and
+token in the connection's own fields. A remote URL in **Repository Path** must be there, or the start is
+refused; a local path is opened in place, and its
+remotes get the credentials only where they are on the connection. SSH is not used on a connection, and a
+redirect to another host is refused as in every mode. A redirect to another path on the same host is one libgit2
+would follow with the token it already holds, so before each clone, fetch or push on a connection the node asks the
+server itself, with the connection's login and redirects off, for the repository's discovery request
+(`/info/refs?service=...`): a redirect off the connection's path refuses the call before libgit2 runs, and a server
+that cannot be asked refuses it too. A server that answered that request and libgit2's own differently could still
+redirect libgit2; it would be the connection's own server, the one the token is for. A Git server on a private network works as it does with a token in the node's
+settings: the token goes to the connection's host name and nowhere else. Every other Authentication Type, and every
+pipeline saved before connections existed, runs as before and asks for no connection.
+
 ## Notes
 
 ### The request's working tree
@@ -123,7 +167,8 @@ lifetime: it is always one request.
 
 ### Write boundaries
 
-`write_file` and `stage` reject traversal and `.git` paths, but a local configured
+`write_file` and `stage` reject traversal and `.git` paths, `.git` in any letter case
+(`.GIT/config`, `.Git/HEAD`) included, on every platform and filesystem, case-sensitive ones too, but a local configured
 repository is otherwise writable once read-only mode is disabled. Use a temporary clone or a
 sandboxed working copy when an agent should not alter the original checkout.
 

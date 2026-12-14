@@ -112,7 +112,8 @@ import { useAppState, AppStateProvider } from './components/contexts/AppStateCon
 import { createToolChannel, asToolStateMessage, asToolEventMessage } from './components/workspace/toolChannel';
 import { createToolOpClient, createToolOpServer, asToolCallMessage, asToolReplyMessage, DEFAULT_OP_TIMEOUT_MS } from './components/workspace/toolOps';
 import { typedToolChannel, useToolState, useConnectionReady, publishHostConnectionState, HOST_CONNECTION_TOPIC } from './components/workspace/toolProtocol';
-import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, usePref } from './components/workspace/prefsStore';
+import { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub } from './components/workspace/prefsStore';
+import { usePref } from './components/workspace/usePref';
 import { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from './workspace/devToolPins';
 import { appPartition } from './workspace/workspaceStore';
 import { ToolHostProvider, useToolHost, createLoopbackPeer } from './components/workspace/toolHost';
@@ -254,8 +255,11 @@ export type { IChoiceOption, IChoiceDialogProps } from './components/modal/Choic
 // the shell types its SYSTEM partition (ShellPrefsMap); each app privately
 // types its own keys and receives a pre-scoped partition (scopedPrefs) —
 // isolation by construction, no shared flat bag.
-export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, prefsTopic, usePref } from './components/workspace/prefsStore';
+export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, prefsTopic } from './components/workspace/prefsStore';
+export { usePref } from './components/workspace/usePref';
 export type { IPrefsBus, IPrefsHub } from './components/workspace/prefsStore';
+// The retained topic carrying one partition's setting overrides (prefsTopic's twin)
+export { settingsTopic } from './components/workspace/prefsStore';
 export { useGridConfigAnswering } from './components/data-grid/gridConfigAnswering';
 export type { PrefsStore, ShellPrefsMap, TypedPrefsStore } from './components/workspace/prefsStore';
 // First use — what a workspace remembers about being used for the first time
@@ -271,6 +275,10 @@ export type { IGuidedTourProps, IGuidedTourStop, IGuidedTourCard } from './compo
 // partition name: what a host's strip reads and writes through the prefs store
 export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY, BUILTIN_PIN_PREFIX, hasDevToolPins } from './workspace/devToolPins';
 export { appPartition } from './workspace/workspaceStore';
+// A strip entry's pin id from its container id, and whether a pin names a store tool
+export { pinIdOf, isStoreToolPin } from './workspace/devToolPins';
+// The shell's own cross-app prefs partition name (theme, sidePanelOpen)
+export { SHELL_PARTITION } from './workspace/workspaceStore';
 
 // Tool host — host-wide capabilities beside the per-mount DevToolProps:
 // provided once per realm, read by tools, absent capabilities degrade
@@ -393,6 +401,7 @@ import { Button } from './components/button/Button';
 import { StatusBadge, StatusDot } from './components/status-badge/StatusBadge';
 import { EmptyState } from './components/empty-state/EmptyState';
 import { Banner } from './components/banner/Banner';
+import { ConnectionTestView } from './modules/agent-connections/ConnectionTestView';
 import { InputField } from './components/input-field/InputField';
 import { ToggleGroup } from './components/toggle-group/ToggleGroup';
 import { Chip, ChipAdd } from './components/chip/Chip';
@@ -461,7 +470,7 @@ import { awaitsSubscription } from './util/appServing';
 // The node-config form: the one form handler over a service's resolved
 // property model (plan §5.6.5) — a recursive render over get/set/delete(path),
 // ghost defaults, selector recursion, descriptor validation, secret masking,
-// `${ROCKETRIDE_*}` autocomplete, upload and OAuth widgets, the expose chip.
+// upload and OAuth widgets, the expose chip.
 // MULTI-TOOL by design: the pipeline canvas's config panel, sql-ui's
 // connection editor and Agent Connections all render service configs
 // through it. It depends on no tool code; hosts that support consent flows
@@ -520,6 +529,8 @@ export {
 	credentialsDeclOf, withoutCredentialFields,
 	PIPELINE_SCHEMA_VERSION, validationProblemFromResponse,
 	PUBLIC_NAME_PATTERN, publicNameProblem,
+	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
+	ConnectionTestView,
 };
 
 // Prop/config types for the kept components, plus platform data types —
@@ -536,6 +547,9 @@ export type { IConnectionCardProps, IConnectionCardAddProps } from './components
 export type { IConnectionManagerViewProps, IConnectionCardDisplay, IConnectionFormField } from './components/connection-manager/ConnectionManagerView';
 export type { IEmptyStateProps } from './components/empty-state/EmptyState';
 export type { IBannerProps, BannerVariant } from './components/banner/Banner';
+export type { IConnectionTestViewProps } from './modules/agent-connections/ConnectionTestView';
+export type { IConnectionTestResult, IConnectionTestRow } from './modules/agent-connections/api';
+export type { IServiceProbe } from './types/project';
 export type { IInputFieldProps } from './components/input-field/InputField';
 export type { IToggleGroupProps, IToggleGroupOption } from './components/toggle-group/ToggleGroup';
 export type { IChipProps, IChipAddProps } from './components/chip/Chip';
@@ -603,6 +617,8 @@ export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, Des
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
+// The names an env scope holds once the server confirmed a save (each mapped to the mask)
+export { savedEnv } from './modules/account/components/envChanges';
 
 // The FULL pipeline-schema type family — shared's project module and the
 // vscode Project webview consume all of it, so the whole set is surface.
@@ -877,6 +893,8 @@ export const shellApi = {
 	get PUBLIC_NAME_PATTERN() { return PUBLIC_NAME_PATTERN; },
 	get publicNameProblem() { return publicNameProblem; },
 	get readmeImageAllowed() { return readmeImageAllowed; },
+	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
+	get ConnectionTestView() { return ConnectionTestView; },
 } as const;
 
 // =============================================================================

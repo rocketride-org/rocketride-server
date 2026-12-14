@@ -465,11 +465,12 @@ json::Value egress() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Merge the line into a task that says one is due, in memory: the
-///		line's egress section replaces the task's (the file's keeps the
-///		addresses alone), its env becomes the task's config.env (the
-///		file's is empty). Then egress::install and the pipeline read the
-///		task as they always have
+///		Merge the line into a task that says one is due, in memory: its
+///		env becomes the task's config.env (the file's is empty), and the
+///		pipeline then reads the task as it always has. The line's egress
+///		section is kept HELD here rather than copied into the task - the
+///		engine installs no proxy from it any more, and the only reader
+///		left is the Python data server, through egress()
 ///	@param[in,out]	task
 ///		The task JSON, as loaded
 //-------------------------------------------------------------------------
@@ -498,9 +499,11 @@ Error merge(json::Value &task) noexcept {
                      "this engine took it");
     merged() = true;
 
-    // Step 3: the secrets, into the task in memory
-    if (current.isMember("egress") && !current["egress"].isNull())
-        task["egress"] = current["egress"];
+    // Step 3: the secrets, into the task in memory. The egress section is
+    // NOT copied in any more: egress::install read it from the task and is
+    // gone, so the only reader left is the Python data server, which asks
+    // for the section HELD here (engLib.launchEgress) or reads the task
+    // FILE itself - neither of which goes through the task in memory
     if (current.isMember("env")) task["config"]["env"] = current["env"];
 
     // Step 4: the env values are the task's now; the engine keeps no other

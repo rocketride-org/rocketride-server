@@ -58,6 +58,7 @@ Usage:
 
     # Define a pipeline configuration
     config: PipelineConfig = {
+        'schema': 2,
         'project_id': 'my-project',
         'source': 'webhook_input',
         'components': [
@@ -166,6 +167,10 @@ class PipelineComponent(TypedDict, total=False):
     control: list[PipelineControlConnection]  # Invoke (control-flow) connections from other components
 
 
+#: The pipeline format marker every pipeline document carries in its root ``schema`` field; 2 is the current format.
+PIPELINE_FORMAT_SCHEMA = 2
+
+
 class PipelineConfig(TypedDict, total=False):
     """
     Pipeline configuration for RocketRide data processing workflows.
@@ -176,6 +181,7 @@ class PipelineConfig(TypedDict, total=False):
     """
 
     description: str  # Pipeline description
+    schema: int  # The pipeline format marker: PIPELINE_FORMAT_SCHEMA (2) for the current format
     version: int  # Pipeline version number
     components: list[PipelineComponent]  # Array of pipeline components - REQUIRED
     source: Optional[str]  # ID of the component that serves as the pipeline entry point
@@ -239,5 +245,7 @@ class SUBMIT_RESULT(TypedDict, total=False):
     version: int  # The artifact version (absent on '@spec')
     engineKey: str  # The engine the request ran on (shape key, owner-qualified)
     converged: Literal['none', 'started']  # 'none': an existing control answered; 'started': this call created one
-    ignored: List[str]  # Server-controlled arguments a name call passed (threads/args/env/ttl/appId)
+    # Arguments the server did not apply: the server-controlled ones a name call passed
+    # (threads/args/ttl/appId), and env on any start that carried one
+    ignored: List[str]
     appId: str  # The app the spec run was started for (absent for a name call and a spec run for no app)

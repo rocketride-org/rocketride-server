@@ -21,7 +21,7 @@ cleaned shapes (`id`, `subject`, `start`, `end`, `location`, `organizer`,
 | Field | Notes |
 |-------|-------|
 | `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, held at the egress proxy (Settings > Agent Connections); the node holds none. See the parent README's Connection section. |
+| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). See the parent README's Connection section. |
 | `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`); one of the users the connection lists, spelled as listed. |
 | `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
 | `outlook_calendar.access` | `readonly` or `write` (default). Resolved by the shared `OUTLOOK_CALENDAR` spec in `core/microsoft_access.py`; scopes are never hand-entered. |
@@ -72,7 +72,13 @@ delegated, matching the auth mode and the configured tier) with admin consent.
   supported under app-only (client-credentials) authentication.
 - `outlook_calendar_delta_sync` takes `start`/`end` on the first call; pass
   the returned `delta_link` back in on subsequent calls to fetch only what
-  changed.
+  changed. Only a link of the shape the first call returns is sent: https on
+  `graph.microsoft.com`, path `/v1.0/me/calendarView/delta` when signed in as
+  a user, or `/v1.0/users/<user>/calendarView/delta` in app mode for a user
+  the Microsoft 365 users connection lists. Any other link is refused.
+  One call follows Graph's pages up to 50; past that it returns `next_link`
+  with `delta_link` null, and passing `next_link` back as `delta_link`
+  fetches the rest.
 - Rate limits are per Entra app / tenant; the node retries `429`/`5xx` with
   exponential backoff.
 

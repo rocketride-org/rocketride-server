@@ -1,6 +1,6 @@
 # tool_mem0
 
-Long-term, shared agent memory exposed as **tools** (`mem0.remember` / `mem0.recall`),
+Long-term, shared agent memory exposed as **tools** (`remember` / `recall`),
 backed by the hosted [Mem0 Platform](https://docs.mem0.ai) REST API.
 
 This is a `tool` node (`classType: ["tool"]`, no data lanes), not the agent's run-scoped
@@ -21,16 +21,19 @@ same configured scope.
 
 ## As a tool
 
-- **`mem0.remember`** → `POST /v1/memories/`: ingest conversation turns; Mem0 extracts and
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_mem0_1.remember` for a node with id `tool_mem0_1`).
+
+- **`remember`** → `POST /v1/memories/`: ingest conversation turns; Mem0 extracts and
   stores salient facts server-side.
-- **`mem0.recall`** → `POST /v1/memories/search/`: semantic search over the pool; returns
+- **`recall`** → `POST /v1/memories/search/`: semantic search over the pool; returns
   ranked memories.
 
 ## Configuration
 
-`api_key` is required, normally as a `${ROCKETRIDE_MEM0_APIKEY}` reference to the account variable
-(there is no process-environment fallback); a scope is required to store and recall. The full
-field set is in the [Schema](#schema) section below and in `services.json`.
+The node needs an API key: its own `api_key`, written in the node's API Key setting (a secure
+field), or, with `api_key` empty, the one a Mem0 connection holds (see [Credentials](#credentials));
+there is no process-environment fallback. A scope is required to store and recall. The full field
+set is in the [Schema](#schema) section below and in `services.json`.
 
 **Scope with `user_id`.** On the hosted platform a memory added with an `agent_id` / `app_id` is
 stored under the `user_id` but doesn't reliably carry that id, while `recall` AND-narrows by every
@@ -68,7 +71,21 @@ fire-and-forget. `search` returns ranked rows (handled whether the API returns a
 ### Credentials
 
 Get an API key (`m0-…`) from [app.mem0.ai](https://app.mem0.ai) → API Keys. Never commit keys:
-put a `${ROCKETRIDE_MEM0_APIKEY}` reference in the API Key field and keep the value in the account variable.
+write the key in the API Key field, a secure setting of the node, or leave **API Key** empty and
+use a Mem0 connection (below).
+
+### Agent Connections
+
+With **API Key** empty, the node holds no key of its own: it uses the one a **Mem0** connection
+holds (Settings > Agent Connections > Add connection > Mem0, then choose it for the node, for
+yourself, your team or the workspace). The connection holds the API key and, optionally, a
+**Base URL** (empty is the hosted Mem0 Platform, `https://api.mem0.ai`; set it for a self-hosted
+or enterprise Mem0). The node fetches the connection when the pipeline starts and keeps it until
+the pipeline ends; the key goes only to the connection's base URL. On a connection the base URL
+is the connection's: a **Base URL** set on the node (other than the hosted endpoint) fails the
+start saying so. A pipeline whose node has neither a key nor a connection fails to start with a
+sentence naming what to do. Every pipeline saved with a key runs exactly as before and asks for
+no connection.
 
 ## Upstream docs
 
@@ -82,7 +99,7 @@ put a `${ROCKETRIDE_MEM0_APIKEY}` reference in the API Key field and keep the va
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `mem0.agent_id` | `string` | **Agent id**<br/>Optional agent scope. Caution: on the hosted Mem0 platform an agent_id is not reliably stored on the memory but still narrows recall, so setting it can make recalls come back empty. Prefer scoping by user id; leave this empty unless you have verified it works. | `""` |
-| `mem0.api_key` | `string` | **API Key**<br/>Mem0 Platform API key (m0-...). Get it from the <b>Mem0 dashboard</b>: <a href='https://app.mem0.ai' target='_blank'>app.mem0.ai</a> → API Keys. | `""` |
+| `mem0.api_key` | `string` | **API Key**<br/>Mem0 Platform API key (m0-...). Get it from the <b>Mem0 dashboard</b>: <a href='https://app.mem0.ai' target='_blank'>app.mem0.ai</a> → API Keys. Leave it empty to use a Mem0 connection (Settings > Agent Connections) instead. | `""` |
 | `mem0.app_id` | `string` | **App id**<br/>Optional app scope. Same caveat as Agent id: it narrows recall but is not reliably stored on the hosted platform, so setting it can hide memories. Prefer scoping by user id. | `""` |
 | `mem0.base_url` | `string` | **Base URL**<br/>Mem0 REST API base URL. Defaults to the hosted endpoint; override for self-hosted / enterprise deployments. | `"https://api.mem0.ai"` |
 | `mem0.infer` | `boolean` | **Infer memories**<br/>When on (default), Mem0 runs LLM extraction to derive salient facts from the turns. When off, the raw messages are stored verbatim. | `true` |

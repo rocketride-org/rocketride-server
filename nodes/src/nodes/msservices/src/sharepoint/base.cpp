@@ -97,6 +97,17 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     bool deleted = config.serviceConfig.lookup<bool>("deleted");
     if (deleted) return {};
 
+    // IN CONNECTION MODE, CONFIG MODE SIGNS IN TO NOTHING. Config mode is
+    // what the single-component validate and the form's test open, and the
+    // app registration is not in the pipeline there: it is in a connection,
+    // which only a RUN resolves. Building a client would therefore fail for
+    // a reason that is not the person's - so the structure is validated,
+    // validateConfig says the sign-in is checked at a run, and no client is
+    // built. Settings mode is untouched and still signs in here, which is
+    // what makes a wrong secret a validate error
+    if (m_msConfig->m_fromConnection && openMode_ == OPEN_MODE::CONFIG)
+        return {};
+
     // Do not call beginEndpoint/endEndpoint for commitScan
     if (config.jobConfig["type"].asString() != task::commitScan::Task::Type) {
         auto ccode = createClient();
@@ -132,7 +143,98 @@ Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
     if (auto ccode = SharePointCppConfig::__fromJson(config, m_msConfig))
         return ccode;
 
+    // IN CONNECTION MODE THE FETCH IS NOT MADE HERE. This runs for every way
+    // an endpoint is built, the single-component validate among them, and
+    // validate signs in to nothing: what it installs is the hook, and the
+    // first fetch happens where a CLIENT is built. The hook holds `this`,
+    // and the config it writes into is this endpoint's own, so nothing of a
+    // connection is shared between endpoints or kept anywhere static
+    if (m_msConfig->m_fromConnection)
+        m_msConfig->m_refresh = [this]() noexcept { return fetchConnection(); };
+
     return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Asks the server for this node's SharePoint connection and puts its
+///		app registration on the config
+///	@returns
+///		Error
+//-------------------------------------------------------------------------
+Error IFilterEndpoint::fetchConnection() noexcept {
+    // THE ENGINE'S OWN CREDENTIAL CALL, the one the azure and objstore nodes
+    // already use (egress::credentialFields): it names the asking node from
+    // the record the SERVER put in this node's config, so nothing here - and
+    // nothing in the node's configuration - says who is asking, and it
+    // carries the current binding when there is one
+    auto served = egress::credentialFields(config, "sharepoint"_tv);
+    if (!served) return served.ccode();
+
+    auto &fields = *served;
+
+    // THE TENANT IS THE NODE'S, AND A CONNECTION FOR ANOTHER ONE IS REFUSED.
+    // The node's tenant says which directory this source reads; a connection
+    // minted for a different one would read another directory's SharePoint
+    // under a pipeline that names this one, which is worth refusing rather
+    // than following. Both tenants are named, because a person has to know
+    // which of the two to change. An empty tenant on the connection is not a
+    // mismatch: the connection simply does not pin one
+    Text connectionTenant;
+    fields.lookupAssign("tenant", connectionTenant);
+    if (connectionTenant && connectionTenant != m_msConfig->m_tenantId)
+        return APERR(Ec::NoPermissions,
+                     "the SharePoint connection is for tenant",
+                     connectionTenant, "and this source reads tenant",
+                     m_msConfig->m_tenantId);
+
+    // The app registration, as the connection holds it. Both are required of
+    // a connection: one without them cannot sign in, and saying so here
+    // names the connection rather than letting Graph answer "unauthorized"
+    Text clientId;
+    Text clientSecret;
+    fields.lookupAssign("clientId", clientId);
+    fields.lookupAssign("clientSecret", clientSecret);
+    if (!clientId || !clientSecret)
+        return APERR(Ec::InvalidParam,
+                     "the SharePoint connection has no client id or no client "
+                     "secret");
+
+    // Under the config's own lock: this config is shared by every client
+    // of this endpoint, and one of them may be signing in with these two
+    // Texts as they are written (MsConfig::m_credentialLock says why)
+    _block() {
+        std::lock_guard guard{m_msConfig->m_credentialLock};
+        m_msConfig->m_clientId = _mv(clientId);
+        m_msConfig->m_clientSecret = _mv(clientSecret);
+    }
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Checks the configuration, and says what a connection-mode source
+///		does NOT check here
+///	@param[in]	syntaxOnly
+///		Only the shape, without the node's own judgements
+///	@returns
+///		Error, or a warning that reaches the validate result's `warnings`
+//-------------------------------------------------------------------------
+Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
+    if (auto ccode = Parent::validateConfig(syntaxOnly)) return ccode;
+
+    // In its settings mode the endpoint has already signed in by the time
+    // this runs - beginEndpoint builds a client in config mode too - so a
+    // wrong secret is a validate error, as it has always been. In connection
+    // mode nothing was signed in to, and a person reading the form should be
+    // told that rather than left to assume a test happened
+    if (!m_msConfig->m_fromConnection) return {};
+
+    return APERR(Ec::Warning,
+                 "This source takes its app registration from a SharePoint "
+                 "connection, so nothing is signed in to while the form is "
+                 "open: the connection's own sign-in is checked when the "
+                 "pipeline runs");
 }
 
 //-------------------------------------------------------------------------
@@ -140,9 +242,41 @@ Error IFilterEndpoint::setConfig(const json::Value &jobConfig,
 ///		end the endpoint operation
 //-------------------------------------------------------------------------
 Error IFilterEndpoint::endEndpoint() noexcept {
-    // And call the parent
-    if (auto ccode = Parent::endEndpoint()) return ccode;
-    return {};
+    // And call the parent FIRST: it waits for the calls already in flight,
+    // and one of them may be signing in with what the connection served. A
+    // clear before that wait would hand a running sign-in an empty client id
+    // and secret, and the parent's wait can time out with the endpoint still
+    // alive, so the clear has to be after it rather than before
+    auto ccode = Parent::endEndpoint();
+
+    // WHAT THE CONNECTION SERVED GOES WHEN THE ENDPOINT DOES. The values
+    // belong to the caller this endpoint was serving, so they are dropped
+    // rather than left on a config that other references may still hold, and
+    // the hook goes with them: it holds `this`, and an endpoint that has
+    // ended must not be asked to fetch anything again. The node's own
+    // settings are left alone - they are the pipeline's, not a connection's
+    // - and the expiry is pushed into the past so nothing can sign in with
+    // what is no longer there.
+    //
+    // NOT WHEN THE ENDPOINT IS LEFT WHOLE, though. Ec::Timeout from the
+    // parent means a call is still in flight and the endpoint stays alive
+    // for it (IServiceEndpoint::endEndpointRetrying, which asks again up to
+    // its retry count); clearing then would hand that running call an empty
+    // client id and secret, and drop a hook it may be inside. The retry that
+    // succeeds clears instead, and an end that never succeeds goes with the
+    // process. Any OTHER failure did end the endpoint, so the values go.
+    //
+    // Under the config's lock, like every other write of these two
+    const bool leftWhole = ccode && ccode.code() == Ec::Timeout;
+    if (!leftWhole && m_msConfig->m_fromConnection) {
+        std::lock_guard guard{m_msConfig->m_credentialLock};
+        m_msConfig->m_refresh = {};
+        m_msConfig->m_clientId.clear();
+        m_msConfig->m_clientSecret.clear();
+        m_msConfig->m_expires_at = std::time(0);
+    }
+
+    return ccode;
 }
 
 //-------------------------------------------------------------------------

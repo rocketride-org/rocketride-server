@@ -71,16 +71,23 @@ describe('an app pipe by reference', () => {
 		expect(args.source).toBe('webhook_1');
 		expect(args.useExisting).toBe(true);
 		expect(args.name).toBe('doc');
-		expect(args.env).toEqual({ ROCKETRIDE_X: '1' });
+		expect(args).not.toHaveProperty('env');
 	});
 
-	it('submit() sends app as its fourth exactly-one choice, a spec call with the client environment', async () => {
+	it('use() still takes its released env option and sends none of it', async () => {
+		const { client, calls } = makeClientShell();
+		await client.use({ app: APP, env: { ROCKETRIDE_MODEL: 'large' } });
+		expect(calls).toHaveLength(1);
+		expect(calls[0].args).not.toHaveProperty('env');
+	});
+
+	it('submit() sends app as its fourth exactly-one choice, a spec call with no client environment', async () => {
 		const { client, calls } = makeClientShell();
 		await client.submit({ app: APP, data: 'hi' });
 		const { command, args } = calls[0];
 		expect(command).toBe('rrext_submit');
 		expect(args.app).toEqual(APP);
-		expect(args.env).toEqual({ ROCKETRIDE_X: '1' });
+		expect(args).not.toHaveProperty('env');
 		expect(args.pipeline).toBeUndefined();
 		expect(args.name).toBeUndefined();
 	});
@@ -94,7 +101,7 @@ describe('an app pipe by reference', () => {
 
 	it('refuses app beside a pipeline, a file, a name, a token or an app id, before any request', async () => {
 		const { client, calls } = makeClientShell();
-		const pipeline = { components: [], project_id: 'p' };
+		const pipeline = { schema: 2, components: [], project_id: 'p' };
 		await expect(client.use({ app: APP, pipeline })).rejects.toThrow('exactly one of pipeline, filepath or app');
 		await expect(client.use({ app: APP, filepath: 'x.pipe' })).rejects.toThrow('exactly one of pipeline, filepath or app');
 		await expect(client.use({ app: APP, token: 'renamed' })).rejects.toThrow('takes no token');

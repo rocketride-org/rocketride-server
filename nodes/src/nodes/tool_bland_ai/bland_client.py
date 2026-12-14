@@ -22,14 +22,11 @@
 # =============================================================================
 
 """
-Bland AI HTTP calls, through the node's connection at the egress proxy.
+Bland AI HTTP calls, on the control's httpx client.
 
-Each call takes the control's httpx client (``ai.egress.client.http_client``
-on ``self.server.credential()``): its base URL is the Bland AI API base at the
-proxy (the ``bland`` type's clientBase is ``/v1``), and its hook adds the
-label and the engine's token to each request. No key is sent from here: the
-proxy writes the connection's key into the ``authorization`` header, raw, as
-Bland AI takes it. Each request carries the timeout it had before the proxy.
+Each call takes the control's httpx client: its base URL is the Bland AI API
+(``/v1``), and it carries the connection's key in the ``authorization``
+header, raw, as Bland AI takes it. Each request carries its own timeout.
 """
 
 from __future__ import annotations
@@ -40,25 +37,19 @@ from urllib.parse import quote
 
 import httpx
 
-from ai.egress.client import proxy_refusal
-
-#: The seconds each request may take, as before the proxy: placing or analysing a call, and reading one.
+#: The seconds each request may take: placing or analysing a call, and reading one.
 _POST_TIMEOUT_SEC = 30
 _GET_TIMEOUT_SEC = 15
 
 
 def _call_path(call_id: str) -> str:
-    """The path of one call under the connection's URL, its id escaped as a single segment."""
+    """The path of one call under the Bland AI API, its id escaped as a single segment."""
     return f'/calls/{quote(call_id, safe="")}'
 
 
 def _checked(resp: Any) -> Dict[str, Any]:
     """
-    A 2xx answer's body; any other fails naming Bland AI and why, never the egress proxy's address (R344 L2).
-
-    httpx's own error names the request's URL, the proxy's internal address,
-    and leaves out the proxy's reason. The failure here is the proxy's own
-    refusal in its words, else Bland AI's status and the message its body carries.
+    A 2xx answer's body; any other fails naming Bland AI's status and the message its body carries.
 
     Args:
         resp: The answer, its body read.
@@ -71,9 +62,6 @@ def _checked(resp: Any) -> Dict[str, Any]:
     """
     if resp.is_success:
         return resp.json()
-    refused = proxy_refusal(resp)
-    if refused:
-        raise RuntimeError(f'Bland AI request refused by the egress proxy: {refused}')
     try:
         body = resp.json()
     except ValueError:
@@ -88,9 +76,8 @@ def _send(send: Callable[..., Any], path: str, **kwargs: Any) -> Dict[str, Any]:
     Send one request and check its answer; a transport failure fails naming its kind only.
 
     httpx's own exception (a timeout, a refused connection) names the
-    request's URL, the egress proxy's internal address, so it never leaves
-    here: the failure names Bland AI and the exception's type, as the other
-    converted tools do.
+    request's URL, so it never leaves here: the failure names Bland AI and the
+    exception's type, as the other tools do.
 
     Args:
         send: The client's ``get`` or ``post``.

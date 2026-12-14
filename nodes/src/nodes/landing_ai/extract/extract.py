@@ -35,7 +35,7 @@ from ..landing_ai_base import build_client, first_use_failure, load_schema_from_
 class Extractor:
     """Wraps the ADE ``extract`` API: parsed Markdown + JSON Schema -> structured fields."""
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], credential: Any, http_client: Any):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], apikey: str, base_url: str, http_client: Any):
         """
         Build the extractor on the control's connection; a bad/missing schema is deferred to ``extract()``.
 
@@ -45,12 +45,12 @@ class Extractor:
         Args:
             provider: The node's logical type.
             connConfig: The control's resolved config (the uploaded schema).
-            credential: The node's connection at the proxy (``self.server.credential()``).
-            http_client: The control's httpx client carrying the proxy's hooks
-                (``ai.egress.sdk.sdk_http_client``), shared by every extraction's client.
+            apikey: The key of the node's Landing.ai connection, fetched by the IGlobal.
+            base_url: ADE's API base in the connection's region.
+            http_client: The control's httpx client, shared by every extraction's client.
         """
-        # The connection's URL at the proxy and the client the SDK sends through; no key is in either
-        self._credential = credential
+        self._apikey = apikey
+        self._base_url = base_url
         self._http_client = http_client
 
         # The control's config: the upload
@@ -85,8 +85,7 @@ class Extractor:
             The extracted data, or ``{}`` when there was nothing to extract.
 
         Raises:
-            ValueError: The uploaded schema is unusable, or the egress proxy
-                refused the call, or ADE refused the connection's key, could not
+            ValueError: The uploaded schema is unusable, or ADE refused the connection's key, could not
                 be reached, or answered with any other HTTP error (one sentence
                 naming the connection as the place to fix it, or the status; the
                 SDK's error is its cause).
@@ -100,13 +99,13 @@ class Extractor:
 
         try:
             # A fresh ADE client per extraction (safe concurrency); every one sends through the one httpx client
-            client = build_client(self._credential, self._http_client)
+            client = build_client(self._apikey, self._base_url, self._http_client)
             debug(f'Landing.ai Extract: calling client.extract() ({len(markdown)} chars of markdown)')
             # schema must be a JSON string — a dict gets flattened to multipart keys and 422s.
             response = client.extract(markdown=markdown, schema=json.dumps(self._schema), strict=bool(strict))
             return self._map_response(response)
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
-            # The proxy's refusal and every ADE answer and connection failure is said
+            # Every ADE answer and connection failure is said
             # in one sentence naming the connection or the status; the error log line
             # names only the classification, the SDK's own text goes to the debug log
             # sanitized (its type named) and stays on the raised error's cause

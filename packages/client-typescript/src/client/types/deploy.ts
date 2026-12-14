@@ -147,7 +147,9 @@ export interface DeployHistoryEntry {
 	    enable/disable vocabulary (the trail is immutable). App rails also
 	    carry `delete`, a binding's lifecycle as its state (`enabled`/
 	    `disabled`/`removed`), the review transitions (`request`/`approved`/
-	    `rejected`/`withdrawn`/`failed`) and the human `reply` row at runtime:
+	    `rejected`/`withdrawn`/`failed`), the human `reply` row, and a failed
+	    engine's `engine_failed` row (shown without its record, which
+	    `deploy.failures` reads as a {@link DeployFailure}) at runtime:
 	    the union names the pipe-rail actions only, because the shell contract
 	    (append-only) re-exports this type; compare raw strings for the rest,
 	    widening first: `(entry.action as string | undefined) === 'delete'`
@@ -179,6 +181,46 @@ export interface DeployHistoryEntry {
 		from?: string;
 		to?: string;
 	} | null;
+}
+
+/** The record of one failure row: why a deployment's shared engine ended, or its schedule was refused. */
+export interface DeployFailureData {
+	/** What happened. */
+	kind?: 'failed_to_start' | 'stopped_unexpectedly' | 'exited_with_error' | 'schedule_refused';
+	/** The fixed sentence for the kind. */
+	sentence?: string;
+	/** At most 2,048 characters: the engine's own text of a failed start
+	    the publishing side started, or the server's own refusal of a
+	    scheduled run. Absent on a crash and an error exit. */
+	text?: string;
+	/** On a failed start, in place of `text`, when a caller outside the
+	    publishing team started the engine. Absent on every other kind. */
+	startedBy?: string;
+	/** The audience the run resolved through. */
+	audience?: string;
+	/** The schedule's source, on a schedule refusal. */
+	source?: string;
+	/** How many more failures of the same version and kind were held back
+	    since the last row (a crash loop writes one row, not one per end). */
+	repeated?: number;
+}
+
+/** One failure row of a deployment's history (action `engine_failed`) with its record. */
+export interface DeployFailure {
+	/**
+	 * Stable append-order key: newest first, never ties. Use as the row
+	 * identity when rendering.
+	 */
+	seq?: number;
+	/** Unix timestamp (seconds). */
+	at?: number;
+	action?: 'engine_failed';
+	teamId?: string;
+	/** The version that failed. */
+	version?: number;
+	/** The engine itself: a failure row has no human actor. */
+	actor?: DeployActor;
+	data?: DeployFailureData;
 }
 
 /** Body of `deploy.add()` — the generic rail door. */

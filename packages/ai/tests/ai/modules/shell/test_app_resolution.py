@@ -40,6 +40,8 @@ path '/'.
 
 from __future__ import annotations
 
+import asyncio
+import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -51,6 +53,7 @@ import ai.account.pipe_deploy as pipe_deploy_mod
 import ai.modules.shell.shell as shell_mod
 from ai.account import account as account_singleton
 from ai.account.store import Store
+from tests.ai.account.test_app_build import _TextBlobStore
 
 
 # =============================================================================
@@ -73,7 +76,9 @@ HOME = {
 PIN = SimpleNamespace(version=4, deployment=SimpleNamespace(org_id='org-1', team_id='@public', project_id='acme.doc'))
 
 
-def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None):
+def _client(
+    monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None, store=None
+):
     """A TestClient over the shell module's artifact routes with the resolvers faked.
 
     Args:
@@ -85,6 +90,7 @@ def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,
         pipe_servable: Pipe registry versions the caller may fetch.
         files:         {store path: bytes} the fake store serves.
         capture:       Optional list collecting the tokens resolution saw.
+        store:         A store backend to serve from in place of ``files``.
     """
 
     async def fake_apps_for_token(token: str) -> list:
@@ -109,13 +115,29 @@ def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,
             raise FileNotFoundError(path)
         return files[path]
 
+    # The handle API over the same files: bytes as given, so both readings agree
+    async def open_read(path: str) -> dict:
+        data = await read_bytes(path)
+        return {'context': io.BytesIO(data), 'size': len(data)}
+
+    async def read_chunk(path: str, context: io.BytesIO, offset: int, length: int = 4_194_304) -> bytes:
+        context.seek(offset)
+        return context.read(length)
+
+    async def close_read(path: str, context: io.BytesIO) -> None:
+        context.close()
+
+    backend = (
+        store
+        if store is not None
+        else SimpleNamespace(read_bytes=read_bytes, open_read=open_read, read_chunk=read_chunk, close_read=close_read)
+    )
+
     monkeypatch.setattr(shell_mod, '_apps_for_token', fake_apps_for_token)
     monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
     monkeypatch.setattr(pipe_deploy_mod, 'resolve_pipe_version', fake_resolve_pipe_version)
     monkeypatch.setattr(account_singleton, 'deployments_versions', fake_versions, raising=False)
-    monkeypatch.setattr(
-        Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=SimpleNamespace(read_bytes=read_bytes)))
-    )
+    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=backend)))
 
     app = FastAPI()
     app.add_api_route('/artifacts/session', shell_mod.artifacts_session, methods=['POST'])
@@ -232,6 +254,51 @@ def test_versioned_miss_is_the_one_404(monkeypatch):
     assert client.get('/pipelines/acme.doc/v4/docs/README.md').status_code == 404
 
 
+#: A pipe's binary store file: a PNG header, then every byte value
+PNG_BYTES = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + bytes(range(256))
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        PNG_BYTES,
+        '# Café über straße\n'.encode('utf-8'),
+        '# Doc Brain — 文档\n'.encode('utf-8'),
+    ],
+    ids=['binary', 'latin-1 range text', 'text above U+00FF'],
+)
+def test_a_pipes_store_file_is_served_as_its_writer_stored_it_on_a_text_backend(monkeypatch, payload):
+    """A pipe's store/ files have one writer, the file store's raw write: on a backend whose
+    read_file decodes UTF-8 and whose read_bytes is the Latin-1 pair (Azure's), the route reads
+    them raw and serves them byte-identical, where read_bytes would 404 or alter them.
+    """
+    backend = _TextBlobStore()
+    asyncio.run(backend.write_object('pipe/acme.doc/v4/dir/store/icon.png', payload))
+    client = _client(monkeypatch, store=backend)
+
+    resp = client.get('/pipelines/acme.doc/v4/store/icon.png')
+
+    assert resp.status_code == 200
+    assert resp.content == payload
+
+
+def test_an_apps_dist_file_is_still_read_through_read_bytes_on_a_text_backend(monkeypatch):
+    """An app's dist/ tree has one writer, write_bytes: the route keeps reading it through read_bytes,
+    so the non-ASCII bytes the build wrote come back whole, not the UTF-8 pairs the backend holds.
+    """
+    payload = 'export const title = "Café — Doc Brain";\n'.encode('utf-8')
+    backend = _TextBlobStore()
+    asyncio.run(backend.write_bytes('app/rocketride.home/v7/dir/remoteEntry.js', payload))
+    # What the backend holds is the Latin-1 pair encoding, so a raw read would not be the file
+    assert backend.blobs['app/rocketride.home/v7/dir/remoteEntry.js'] != payload
+    client = _client(monkeypatch, store=backend)
+
+    resp = client.get('/apps/rocketride.home/v7/remoteEntry.js')
+
+    assert resp.status_code == 200
+    assert resp.content == payload
+
+
 # =============================================================================
 # UNVERSIONED — 302 to the caller's current version
 # =============================================================================
@@ -310,27 +377,30 @@ def test_apps_session_is_gone(monkeypatch):
 # R303 — an app's pipes folder, beside its bundle on disk, is never served
 # =============================================================================
 
-#: A platform app's pipe: on disk in static/apps/<id>.source/, and in a seeded version's source/ tree
-SOURCE_PIPE = b'{"pipeline": {"project_id": "home-pipe", "components": []}}'
+#: A platform app's pipe: on disk in seed/apps/<id>.source/, and in a seeded version's source/ tree
+SOURCE_PIPE = b'{"pipeline": {"schema": 2, "project_id": "home-pipe", "components": []}}'
 
 #: What the fake shell build's SPA document holds
 SHELL_INDEX = b'<html>shell</html>'
 
 
 def _source_folder_client(tmp_path, monkeypatch):
-    """The artifact routes plus the shell route over an engine whose static tree holds the app's .source folder.
+    """The artifact routes plus the shell route over an engine whose seed tree holds the app's .source folder.
 
-    The store holds the seeded version's dist/ and, beside it, the source/
-    tree the seed writes the pipe into; only ``rocketride.home`` has a
-    registry version, as on a real engine (no row is named ``*.source``).
+    On disk the engine has ``static/shell`` (served) and, beside ``static``,
+    ``seed/apps`` (read by the seed only). The store holds the seeded
+    version's dist/ and, beside it, the source/ tree the seed writes the pipe
+    into; only ``rocketride.home`` has a registry version, as on a real
+    engine (no row is named ``*.source``).
     """
     static = tmp_path / 'static'
+    seed = tmp_path / 'seed'
     (static / 'shell').mkdir(parents=True)
     (static / 'shell' / 'index.html').write_bytes(SHELL_INDEX)
-    (static / 'apps' / 'rocketride.home').mkdir(parents=True)
-    (static / 'apps' / 'rocketride.home' / 'remoteEntry.js').write_bytes(b'export {}')
-    (static / 'apps' / 'rocketride.home.source').mkdir(parents=True)
-    (static / 'apps' / 'rocketride.home.source' / 'SQL.pipe').write_bytes(SOURCE_PIPE)
+    (seed / 'apps' / 'rocketride.home').mkdir(parents=True)
+    (seed / 'apps' / 'rocketride.home' / 'remoteEntry.js').write_bytes(b'export {}')
+    (seed / 'apps' / 'rocketride.home.source').mkdir(parents=True)
+    (seed / 'apps' / 'rocketride.home.source' / 'SQL.pipe').write_bytes(SOURCE_PIPE)
     monkeypatch.setattr(shell_mod, '_root_dir', str(tmp_path))
     monkeypatch.setattr(shell_mod, '_shell_root', str(static / 'shell'))
 
@@ -377,10 +447,17 @@ def test_the_apps_route_never_serves_an_apps_pipes(tmp_path, monkeypatch, url):
 
 @pytest.mark.parametrize(
     'url',
-    ['/shell/%2e%2e/apps/rocketride.home.source/SQL.pipe', '/shell/..%2Fapps%2Frocketride.home.source%2FSQL.pipe'],
+    [
+        '/shell/%2e%2e/apps/rocketride.home.source/SQL.pipe',
+        '/shell/..%2Fapps%2Frocketride.home.source%2FSQL.pipe',
+        # Out of static/ altogether, into the seed tree beside it
+        '/shell/%2e%2e/%2e%2e/seed/apps/rocketride.home.source/SQL.pipe',
+        '/shell/..%2F..%2Fseed%2Fapps%2Frocketride.home.source%2FSQL.pipe',
+        '/shell/%2e%2e/%2e%2e/seed/apps/rocketride.home/remoteEntry.js',
+    ],
 )
 def test_the_shell_route_never_walks_out_to_an_apps_pipes(tmp_path, monkeypatch, url):
-    """The one route that reads the static tree on disk keeps a walk out of shell/ to the SPA document."""
+    """The one route that reads the static tree on disk keeps a walk out of shell/, to the seed tree too, to the SPA document."""
     client = _source_folder_client(tmp_path, monkeypatch)
 
     resp = client.get(url, follow_redirects=False)

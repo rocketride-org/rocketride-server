@@ -50,6 +50,7 @@ const {
 	saveSourceHash,
 	setState,
 	exists,
+	NODE_TEST_CONCURRENCY_ARGS,
 } = require('../../../scripts/lib');
 
 // Paths
@@ -233,10 +234,14 @@ function makeTestRunAction() {
 				return;
 			}
 
-			await execCommand('node', ['--import', 'tsx', '--test', '--test-reporter=spec', ...testFiles], {
-				task,
-				cwd: APP_ROOT,
-			});
+			await execCommand(
+				'node',
+				['--import', 'tsx', '--test', ...NODE_TEST_CONCURRENCY_ARGS, '--test-reporter=spec', ...testFiles],
+				{
+					task,
+					cwd: APP_ROOT,
+				}
+			);
 		},
 	};
 }

@@ -168,6 +168,7 @@ def _make_instance(*, prefix='data', max_download_bytes=100, blob=None, names=No
         bucket.list_blobs.return_value = [types.SimpleNamespace(name=n) for n in names]
     glb = IGlobal.__new__(IGlobal)
     glb.client = client
+    glb.buckets = ('my-bucket',)
     inst = IInstance()
     inst.IGlobal = glb
     # This call's settings and the binding's doors (the stubbed base has none of its own)

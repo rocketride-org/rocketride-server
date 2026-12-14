@@ -27,7 +27,7 @@ The LlamaParse options the node's advanced JSON block may set, and why the other
 The block used to be merged into the ``LlamaParse`` constructor whole (every
 key but ``api_key``), so it could aim the client anywhere (``base_url``) or
 hand it another client. The node now reaches LlamaParse only through its
-connection at the egress proxy, so the block is read against an allow list:
+connection, so the block is read against an allow list:
 the SDK's own options (llama-cloud-services 0.6.94, ``LlamaParse``'s fields in
 parse/base.py). What chooses where the node itself sends (``base_url``), its
 client (``custom_client``, ``check_for_updates``), the LlamaParse key
@@ -39,7 +39,7 @@ among them (``SECRET_OPTIONS``: a model provider's key, an Azure OpenAI
 endpoint and key, a webhook URL, a proxy URL that may hold a user and
 password, an S3 output path). They are
 sent to LlamaParse as part of the job and are stored in the node's settings,
-as before the conversion (R459 tracks moving them to a connection), and no
+as before the conversion, and no
 sentence or log line of the node ever quotes a value of the block.
 
 This module is pure: the validator imports it in CONFIG mode (no SDK, no

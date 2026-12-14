@@ -184,8 +184,8 @@ test("the title is the pipeline's display name when the host knows it, never the
 });
 
 test("a pipeline document's name is its own `name`; anything else leaves the address title", () => {
-	assert.equal(pipelineNameOfText('{"name": "My Pipe 3", "components": []}'), 'My Pipe 3');
-	assert.equal(pipelineNameOfText('{"components": []}'), undefined);
+	assert.equal(pipelineNameOfText('{"schema": 2, "name": "My Pipe 3", "components": []}'), 'My Pipe 3');
+	assert.equal(pipelineNameOfText('{"schema": 2, "components": []}'), undefined);
 	assert.equal(pipelineNameOfText('{"name": 7}'), undefined);
 	assert.equal(pipelineNameOfText('{"name": "  "}'), undefined);
 	assert.equal(pipelineNameOfText('null'), undefined);

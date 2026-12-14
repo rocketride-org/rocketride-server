@@ -40,7 +40,9 @@
  *    adopts those tabs' saves off the notification bus and re-renders.
  *  - The TS setup: compiler options + bundled React types + the fetched
  *    platform types (shell.d.ts, vendored SDK) + automatic type acquisition
- *    (ata.ts) for everything the source imports.
+ *    (ata.ts) for everything the source imports. Acquisition waits for approval: a
+ *    held session downloads nothing for what its files import until an
+ *    approval (acquireTypes).
  *  - The BUILD: per-changed-file TS-worker emit (content-cached) ->
  *    Fast-Refresh instrumentation -> blob-link -> registerLocalApp into
  *    the preview realm. Remount is the baseline; a component-only save
@@ -255,6 +257,11 @@ interface ApprovedBuild {
 	readonly deps: DependencySet;
 	/** The package.json the build was approved with, for the registration meta of a session that relinks it. */
 	readonly pkg: PackageJsonLike;
+	/**
+	 * Each source model's text the build was approved with, by path: what a session that relinks it acquires
+	 * types for (acquireTypesOf). The emitted sources cannot stand in, since emit drops type-only imports.
+	 */
+	readonly typeSources: ReadonlyMap<string, string>;
 	/** The session the dependencies were settled for (their share shims carry its scope key). */
 	readonly scopeKey: string;
 }
@@ -394,9 +401,7 @@ export class WebDevSession {
 		// step: contributes.configuration preferred, bare configuration
 		// tolerated — the same extraction shape the server deploy uses
 		const contributes = m.contributes;
-		const configuration = (contributes && typeof contributes === 'object' && !Array.isArray(contributes)
-			? (contributes as Record<string, unknown>).configuration
-			: m.configuration) as Record<string, unknown> | undefined;
+		const configuration = (contributes && typeof contributes === 'object' && !Array.isArray(contributes) ? (contributes as Record<string, unknown>).configuration : m.configuration) as Record<string, unknown> | undefined;
 		const meta: DevRegistrationMeta = {
 			name: typeof m.name === 'string' && m.name ? m.name : this.appName,
 			moduleId: this.moduleId,
@@ -623,7 +628,8 @@ export class WebDevSession {
 			// then bulk-load just the TEXT files into models
 			console.log('[appdev] session open: listing working tree...');
 			await this.vfs.refresh();
-			const paths = this.vfs.listEntries()
+			const paths = this.vfs
+				.listEntries()
 				.filter((e) => e.type === 'file' && isTextFile(e.path))
 				.map((e) => e.path);
 			console.log(`[appdev] session open: loading ${paths.length} files...`);
@@ -763,6 +769,8 @@ export class WebDevSession {
 		this.awaiting = false;
 		this.unbuilt = false;
 		this.setWatch({ state: 'idle' });
+		// step: the files are the user's to run now, so their imports' types are fetched too, from here on live
+		this.acquireTypesOf(this.openSourceTexts());
 	}
 
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
@@ -782,6 +790,9 @@ export class WebDevSession {
 	private holdForUser(): void {
 		this.heldForUser = true;
 		this.adoptsOnItsOwn = false;
+		// step: type acquisition queued before the hold may hold the agent's text (a write read in by open(), or one
+		// adopted live), so it is dropped; the approval queues every open model again (acquireTypesOf)
+		this.ata?.cancel();
 		this.showHeldForUser();
 	}
 
@@ -947,15 +958,54 @@ export class WebDevSession {
 		modelRefs.set(key, (modelRefs.get(key) ?? 0) + 1);
 		this.models.set(path, model);
 		const isSource = /\.(ts|tsx)$/.test(path);
-		if (isSource) this.ata?.enqueue(path, () => model.getValue());
+		if (isSource) this.acquireTypes(path, model);
 		this.modelListeners.set(
 			path,
 			model.onDidChangeContent(() => {
-				// step: acquisition follows the keystrokes (debounced in the engine)
-				if (isSource) this.ata?.enqueue(path, () => model.getValue());
+				// step: acquisition follows the keystrokes (debounced in the engine), on a session that is not held
+				if (isSource) this.acquireTypes(path, model);
 			})
 		);
 		return model;
+	}
+
+	/**
+	 * Queues type acquisition (ata.ts) for one source model, on a session that runs what its files hold
+	 * (adoptsOnItsOwn). A held session (an agent-opened builder, a user's builder holding the agent's
+	 * change, an agent's hidden preview) downloads nothing for what the files import until an approval
+	 * comes: the user's Reload preview (approveByUser) or an approved build from the files (a boot approval
+	 * or a catch-up), each of which queues every open model (acquireTypesOf), and a relink of an approved
+	 * build, which queues the text that build was approved with. The text is taken now, not when the
+	 * debounced pass fires, so a change that arrives held in between is never read by a pass queued before
+	 * it; and a session that turns held drops what it queued before (holdForUser), since that may hold the
+	 * agent's text.
+	 *
+	 * @param path - The project-relative file path.
+	 * @param model - The file's model.
+	 */
+	private acquireTypes(path: string, model: MonacoEditorNs.ITextModel): void {
+		if (!this.adoptsOnItsOwn) return;
+		const text = model.getValue();
+		this.ata?.enqueue(path, () => text);
+	}
+
+	/** The text of every source model open now, by path: what an approval lets run, and what type acquisition reads. */
+	private openSourceTexts(): Map<string, string> {
+		const texts = new Map<string, string>();
+		for (const [path, model] of this.models) {
+			if (/\.(ts|tsx)$/.test(path)) texts.set(path, model.getValue());
+		}
+		return texts;
+	}
+
+	/**
+	 * Queues type acquisition for each file's given text: what an approval (approveByUser, an approved build
+	 * from the files, a relink of one) let run, which a held session acquired nothing for.
+	 *
+	 * @param texts - Each source file's approved text, by project-relative path.
+	 */
+	private acquireTypesOf(texts: ReadonlyMap<string, string>): void {
+		for (const [path, text] of texts) this.ata?.enqueue(path, () => text);
 	}
 
 	/**
@@ -1406,7 +1456,11 @@ export class WebDevSession {
 		// binds the PREVIEW's React through the 'react' shim.
 		const scope: Record<string, unknown> = { ...rawScope };
 		const filled: string[] = [];
-		for (const [name, local] of [['react/jsx-runtime', LocalJsxRuntime], ['react/jsx-dev-runtime', LocalJsxDevRuntime], ['rocketride', LocalRocketride]] as Array<[string, unknown]>) {
+		for (const [name, local] of [
+			['react/jsx-runtime', LocalJsxRuntime],
+			['react/jsx-dev-runtime', LocalJsxDevRuntime],
+			['rocketride', LocalRocketride],
+		] as Array<[string, unknown]>) {
 			if (!scope[name]) {
 				scope[name] = local;
 				filled.push(name);
@@ -1457,6 +1511,9 @@ export class WebDevSession {
 			if (relink && approved) {
 				sources = approved.sources;
 				deps = await this.approvedDeps(approved, scope);
+				// step: the relinked build was approved, so its text's imports are typed in the editor (a new session of
+				// the folder has acquired nothing yet; one that approved it already holds these packages, so nothing is fetched)
+				this.acquireTypesOf(approved.typeSources);
 			} else {
 				// step: settle dependencies once per package.json state — and
 				// refresh the registration meta from the SAME fresh read: in dev
@@ -1485,8 +1542,13 @@ export class WebDevSession {
 					return;
 				}
 				this.nextConfirm = null;
-				// step: on a session that does not re-render on its own this build is an approved one; a reload links it again
-				if (!this.adoptsOnItsOwn) this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey });
+				// step: on a session that does not re-render on its own this build is an approved one; a reload links it
+				// again. The models are what was approved, so their imports' types are fetched now (acquireTypesOf)
+				if (!this.adoptsOnItsOwn) {
+					const typeSources = this.openSourceTexts();
+					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey, typeSources });
+					this.acquireTypesOf(typeSources);
+				}
 			}
 
 			// step: instrument every .tsx module for Fast Refresh in this realm; the rest link as read
@@ -1530,11 +1592,7 @@ export class WebDevSession {
 				this.loadedLink = Math.max(this.loadedLink, link);
 				this.poke();
 			};
-			api.registerLocalApp(
-				this.appId,
-				() => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded),
-				this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId },
-			);
+			api.registerLocalApp(this.appId, () => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded), this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId });
 			api.invalidateApp(this.appId);
 			this.revisions++;
 			this.mounted = true;
@@ -1695,7 +1753,6 @@ export class WebDevSession {
 		this.watchListeners.add(listener);
 		return () => this.watchListeners.delete(listener);
 	}
-
 }
 
 // =============================================================================

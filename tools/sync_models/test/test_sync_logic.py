@@ -1315,14 +1315,12 @@ class TestFormatGuard:
 
     def test_a_b6_file_is_written(self, tmp_path):
         path, before = self._copy(tmp_path)
-        legacy = patcher.load(str(path))['legacy']
         profiles = get_profiles(str(path))
         profiles['models/gemini-9-pro'] = {'title': 'Gemini 9 Pro', 'model': 'models/gemini-9-pro'}
 
         patcher.patch(str(path), profiles)
 
         assert 'models/gemini-9-pro' in get_profiles(str(path))
-        assert patcher.load(str(path))['legacy'] == legacy
         assert path.read_bytes() != before
 
     @pytest.mark.parametrize('text, refusal', [(_PRE_B6, 'pre-B6'), (_NO_SELECTOR, 'no "model" selector')])
@@ -1424,16 +1422,10 @@ class TestNewProfileFields:
         assert 'apikey' not in sync_models.new_profile_fields({}, path)
 
     def test_even_a_provider_config_that_names_apikey_does_not_bring_it_back(self, tmp_path):
-        path = _services(tmp_path, '{"credentials": {"type": "nebius"}, "legacy": {"dropped": ["apikey", "base_url"]}}')
-        config = {
-            'extra_profile_fields': {
-                'base_url': 'https://api.tokenfactory.nebius.com/v1/',
-                'apikey': '${ROCKETRIDE_NEBIUS_KEY}',
-                'tier': 'x',
-            }
-        }
+        path = _services(tmp_path, '{"credentials": {"type": "nebius"}}')
+        config = {'extra_profile_fields': {'apikey': '${ROCKETRIDE_NEBIUS_KEY}', 'tier': 'x'}}
         fields = sync_models.new_profile_fields(config, path)
-        # base_url went into the connection too (legacy.dropped); an unrelated field stays
+        # The key is the connection's; an unrelated field stays
         assert fields == {'tier': 'x'}
 
     def test_a_node_without_credentials_keeps_the_key_placeholder(self, tmp_path):

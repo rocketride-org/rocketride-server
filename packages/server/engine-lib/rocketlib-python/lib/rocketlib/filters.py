@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING, Dict, Any, List, NamedTuple, Optional, TypedDi
 from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IControl, IInvoke, IJson
 from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
-from .doors import NodeFiles, NodeState
+from .doors import NodeDatabase, NodeFiles, NodeGraph, NodeState, NodeVector
 from .gateway import NodeServer, node_server
+from .credentials import BindingServer
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
@@ -237,17 +238,15 @@ class IEndpointBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, for engine-level work such as a source's scan (plan §5).
+        The engine-level ``self.server``, for work such as a source's scan.
 
-        The same object as every node's ``self.server``: a client is built
-        from the credential's resolved value, which names its control, not
-        from anything about this endpoint::
-
-            # account: the credential's resolved value from the node's config
-            with self.server.http(account) as client:
-                listing = client.get('/v1/files').json()
+        The same object every node without a credential of its own gets.
         """
-        return node_server
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(node_server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -353,8 +352,7 @@ class IFilterGlobal(IServiceGlobal, Protocol):
 
     """
     The node configuration, as the server delivered it with the open of the
-    IGlobal's first binding: env-expanded, a tree addressed by the schema's
-    paths, an OWNED dict built by the engine at slot build (never a view
+    IGlobal's first binding: a tree addressed by the schema's paths, an OWNED dict built by the engine at slot build (never a view
     into engine memory). One IGlobal, one resolved configuration: every
     control sharing it carries exactly this config.
     """
@@ -474,23 +472,34 @@ class IGlobalBase:
     """
     Base class for all IGlobals.
 
-    One IGlobal per GLOBAL KEY per node (plan 4.1 rule 1): the server keys
-    every control by a hash of its whole resolved configuration, so the
-    controls of one configuration (callers of one pipeline with the same
-    values) share one IGlobal and a control of another configuration gets its
-    own. The engine builds it on the key's first request, from the config
-    that rode that open, and ends it when the server releases the key (the
-    last control using it on the engine ended) or after it has been idle for
-    a while. Everything the configuration needs across requests - clients,
-    pools, sessions, handles - is built here in ``beginGlobal`` from
-    ``self.config`` and closed in ``endGlobal``. An instance reaches only the
-    IGlobal of its own configuration, but that IGlobal may serve several
-    callers: per-caller state belongs on the instance (``self.caller``,
-    ``self.state``), never here, and the bindings of every control sharing
-    it run concurrently on it. The engine's slot lock serializes the
-    build, the end and the claim of a binding, not the node's own methods:
-    mutable state read across I/O that releases the GIL, and a client that
-    is not thread-safe, still need their own lock here.
+    ONE IGLOBAL PER CALLER per node (plan 4.1 rule 1). The engine keys it by
+    the control a request came through, the caller inside it (their org and
+    their user) and the fingerprint of the configuration that request
+    carried. So one caller's IGlobal is never another caller's, and to a
+    caller the node looks like their own engine.
+
+    That is what makes this the place to keep a caller's CONNECTIONS,
+    CLIENTS, SESSIONS and CREDENTIALS: they are that caller's, they live as
+    long as their slot, and nothing of theirs is ever handed to anyone else.
+    Build them in ``beginGlobal`` from ``self.config`` and close them in
+    ``endGlobal``. Module scope stays shared by everything in the process
+    and holds none of it.
+
+    Two callers with no user of one control and org share that control's own
+    slot, so what an anonymous caller's IGlobal holds is the control's rather
+    than one person's. The engine builds a slot on that caller's first
+    request, from the configuration that request carried, and ends it when
+    the server releases the control (it ended, or its configuration changed),
+    when the cap on live callers of one control needs the room, or after it
+    has been idle for a while. A connection changed while an IGlobal holds it
+    takes effect when that IGlobal is next built.
+
+    The engine's slot lock serializes the build, the end and the claim of a
+    binding, not the node's own methods. One caller can still have several
+    requests in flight on one IGlobal, so mutable state read across I/O that
+    releases the GIL, and a client that is not thread-safe, still need their
+    own lock here. Per-REQUEST state belongs on the instance
+    (``self.caller``, ``self.state``), never here.
 
     These calls may all be overridden in derived
     classes. The engine will call these functions.
@@ -573,9 +582,8 @@ class IGlobalBase:
         """
         The control's resolved configuration: defaults + connConfig, flattened to the active branch.
 
-        The values are the control's, already expanded from its environment by
-        the server, so a client built from them in ``beginGlobal`` is that
-        control's client. Reading a ``param``-flagged key here raises
+        The values are the control's, so a client built from them in
+        ``beginGlobal`` is that control's client. Reading a ``param``-flagged key here raises
         ``ConfigError``: a parameter is per call and belongs in
         ``self.settings`` on the instance.
         """
@@ -586,28 +594,33 @@ class IGlobalBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, built here once per control (plan §5).
+        This node's ``self.server``, bound to its credential when it has one.
 
-        ``beginGlobal`` is where a node builds its clients. A node whose
-        service declares ``credentials`` gets a server bound to its
-        credential's resolved value (``credential`` in its config, written by
-        the server), which names this IGlobal's control, so a client built
-        from it serves exactly that control::
-
-            def beginGlobal(self):
-                cred = self.server.credential()
-                self.client = OpenAI(
-                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.server.account)
-                )
-
-        The ``api_key`` is a placeholder: the proxy writes the real key in.
-        Any other node gets the shared, unbound ``node_server``.
+        A node whose service declares ``credentials`` gets a server bound to
+        its credential's resolved value (``credential`` in its config, written
+        by the server), which names this IGlobal's control; ``beginGlobal`` is
+        where it builds its clients and keeps them. Any other node gets the
+        shared, unbound ``node_server``.
         """
         # The server's value, read from the control's own config: the resolver
         # skips the key, so self.config never serves it
         conn_config = getattr(self.glb, 'connConfig', None)
         account = conn_config.get(CREDENTIAL_KEY) if isinstance(conn_config, Mapping) else None
-        return NodeServer(account) if isinstance(account, Mapping) else node_server
+        inner = NodeServer(account) if isinstance(account, Mapping) else node_server
+
+        # Wrapped, so credentials(type) can be asked for HERE: beginGlobal is
+        # where a node asks for its credential and keeps it. Built on first
+        # use and kept - but only once the control's own value is there to
+        # build it from, for the reason the instance's property gives: a read
+        # before that (a constructor's) is answered unbound and not kept
+        if inner is node_server:
+            return BindingServer(inner, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(inner, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -1025,35 +1038,30 @@ class IFilterInstance(IServiceFilterInstance, Protocol):
 # need no bookkeeping of their own.
 # =========================================================================
 
-#: Doc.type values marking a media BEGIN payload as a stream descriptor. Mirrors
-#: ai.common.avi.descriptor.STREAM_TYPES and testdata/contracts/descriptor_keys.json;
-#: kept as a literal because rocketlib must not import ai at runtime.
-_AVI_STREAM_TYPES = ('VideoStream', 'AudioStream', 'ImageStream')
-
 #: Media handlers wrapped on every subclass, mapped to the lane they serve.
 _AVI_MEDIA_METHODS = {'writeImage': 'image', 'writeAudio': 'audio', 'writeVideo': 'video'}
 
 
 def _avi_declared_size(payload: Any) -> Optional[int]:
     """
-    Read the byte count a media BEGIN payload declares.
+    Read the byte count a media BEGIN payload declares, if it declares one.
 
-    Only the size is wanted, so this deliberately accepts payloads that
-    ``ai.common.avi.descriptor.descriptor_from_payload`` rejects: that parser also
-    demands ``metadata.objectId``, which the C++ builder emits only when the entry
-    carries one. A stream can declare a perfectly usable size without it.
+    A producer describes its stream in whatever JSON it chooses, or not at all, so this
+    asks one question of that JSON - does it name a ``size``? - and answers None to
+    everything else: no payload, bytes that are not JSON, JSON that is not an object, no
+    ``size`` key, or a ``size`` that is not a non-negative whole number. A stream whose
+    size is unknown is simply not checked, which is the whole of the rule: this lane may
+    hold a producer to a number it declared and to nothing else.
 
-    A ``type`` marker is required, though. With ``ROCKETRIDE_STREAM_DESCRIPTOR=0``
-    the engine forwards the producer's own enrichment unwrapped, and that carries a
-    ``size`` but never a ``type`` — reading it would make the kill switch quietly
-    change behaviour instead of disabling the feature.
+    No key is required of a producer here and none is inferred. There is no marker to
+    recognise a description by and nothing to recognise: the LANE already says whether
+    these bytes are audio, video or an image.
 
     Args:
         payload (Any): The raw BEGIN byte slot.
 
     Returns:
-        Optional[int]: The declared size, or None when the payload is not a stream
-        descriptor or declares no usable size.
+        Optional[int]: The declared size, or None when none was declared.
     """
     if not payload:
         return None
@@ -1061,12 +1069,9 @@ def _avi_declared_size(payload: Any) -> Optional[int]:
         data = json.loads(bytes(payload).decode('utf-8'))
     except (UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(data, dict) or data.get('type') not in _AVI_STREAM_TYPES:
+    if not isinstance(data, dict):
         return None
-    metadata = data.get('metadata')
-    if not isinstance(metadata, dict):
-        return None
-    size = metadata.get('size')
+    size = data.get('size')
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         return None
     return size
@@ -1314,23 +1319,26 @@ class Caller(NamedTuple):
     """
     Who a binding serves: the server-set caller context, frozen (plan 4.1 rule 7).
 
-    Read-only: assigning a field raises, and ``params``/``env`` are read-only
-    mapping views (``params`` is per node id, each a read-only view of that
+    Read-only: assigning a field raises, and ``params`` is a read-only
+    mapping view (per node id, each a read-only view of that
     node's values by leaf path, read-only at every depth: an object value is
     a read-only view and an array value a tuple).
     """
 
     controlId: str  #: The control the call came through (transient; never a storage key).
-    globalKey: str  #: The key of the IGlobal the binding runs on, shared by controls of one configuration.
+    #: The fingerprint of the control's resolved configuration. The engine
+    #: keys an IGlobal by control, org, user AND this, so it no longer names
+    #: a set of IGlobals shared by several controls: it says which
+    #: configuration this binding's IGlobal was built from.
+    globalKey: str
     userId: str  #: The calling user.
-    teamId: str  #: The team whose environment the control runs with.
+    teamId: str  #: The team the control runs under.
     orgId: str  #: The caller's organization.
     address: str  #: The pipe address the call resolved (developerId.pipelineId[.source]).
     rung: str  #: The rung that answered: spec, me, team or public.
     traceLevel: str  #: The binding's trace level ('' = the engine default).
     correlationId: str  #: The server-minted request id.
     params: Mapping  #: Node id -> the call's admitted parameters for that node, by leaf path.
-    env: Mapping  #: The ROCKETRIDE_* values the control's spec references.
 
 
 #: The caller of a binding that has none (a scan source's own binding, a test).
@@ -1345,7 +1353,6 @@ NO_CALLER = Caller(
     traceLevel='',
     correlationId='',
     params=MappingProxyType({}),
-    env=MappingProxyType({}),
 )
 
 
@@ -1372,8 +1379,8 @@ def freeze_caller(envelope: Any) -> Caller:
         envelope: The dict the server stamped (or a ``Caller`` already frozen).
 
     Returns:
-        Caller: Strings for the identity fields, read-only views over private
-        copies for ``params`` and ``env``.
+        Caller: Strings for the identity fields, and a read-only view over a
+        private copy of ``params``.
 
     Raises:
         TypeError: ``envelope`` is not a mapping.
@@ -1388,7 +1395,6 @@ def freeze_caller(envelope: Any) -> Caller:
         return '' if value is None else str(value)
 
     params = envelope.get('params') if isinstance(envelope.get('params'), Mapping) else {}
-    env = envelope.get('env') if isinstance(envelope.get('env'), Mapping) else {}
     return Caller(
         controlId=text('controlId'),
         globalKey=text('globalKey'),
@@ -1402,7 +1408,6 @@ def freeze_caller(envelope: Any) -> Caller:
         params=MappingProxyType(
             {str(node): _frozen(values) for node, values in params.items() if isinstance(values, Mapping)}
         ),
-        env=MappingProxyType({str(name): '' if value is None else str(value) for name, value in env.items()}),
     )
 
 
@@ -1410,6 +1415,39 @@ def freeze_caller(envelope: Any) -> Caller:
 _CALLER_KEY = '_rocketlib_caller'
 _STATE_KEY = '_rocketlib_state'
 _FILES_KEY = '_rocketlib_files'
+_DATABASE_KEY = '_rocketlib_database'
+_VECTOR_KEY = '_rocketlib_vector'
+_GRAPH_KEY = '_rocketlib_graph'
+
+#: The doors that hold a handle on the server, which ``endInstance`` closes (each for every scope word taken).
+_HANDLE_DOOR_KEYS = (_DATABASE_KEY, _VECTOR_KEY, _GRAPH_KEY)
+
+
+def _close_instance_doors(instance: Any) -> None:
+    """
+    Close every database, vector and graph door an instance built, for every scope word; never raises.
+
+    The doors an instance built are the ones under its door keys: each holds
+    the binding's door of its kind for every word taken through ``team``,
+    ``org``, ``at()`` or ``scope()``, so closing each of those closes them all.
+
+    Args:
+        instance: The node's IInstance.
+    """
+    doors = getattr(instance, '__dict__', None) or {}
+    for key in _HANDLE_DOOR_KEYS:
+        door = doors.get(key)
+        if door is None:
+            continue
+        try:
+            door._close_every_scope()
+        except Exception:  # noqa: BLE001 - a close failure never escapes endInstance; the server closes the handle at the binding's end
+            pass
+
+
+#: Where an instance keeps its server (``self.server``), built on first use
+#: and cached, on the same terms as the doors above
+_SERVER_KEY = '_rocketlib_server'
 
 
 class BindingLogger:
@@ -1615,7 +1653,11 @@ class IInstanceBase:
     # pipe (which serves the next binding after putPipe()). The server ends
     # that id with the binding, so an instance kept past it reaches nothing.
     # Whose scope each reaches the server decides from the binding; a node
-    # names a scope word at most (``self.state.at('@team')``).
+    # names a scope word at most (``self.state.at('@team')``,
+    # ``self.database.team``). The database, vector and graph doors hold a
+    # handle on the server, which the server closes when the binding ends
+    # (rolling back an open transaction); the base endInstance closes them
+    # sooner for a node that reaches it.
     # ------------------------------------------------------------------
 
     @property
@@ -1654,18 +1696,60 @@ class IInstanceBase:
         return door
 
     @property
+    def database(self) -> NodeDatabase:
+        """SQL on the database of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        # One door per instance, built on first use, reading the binding at each
+        # request like the state door. Two threads building it at once keep one,
+        # so endInstance finds every handle it opened
+        door = self.__dict__.get(_DATABASE_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_DATABASE_KEY, NodeDatabase(self._bound_correlation_id))
+        return door
+
+    @property
+    def vector(self) -> NodeVector:
+        """The vector collections of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_VECTOR_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_VECTOR_KEY, NodeVector(self._bound_correlation_id))
+        return door
+
+    @property
+    def graph(self) -> NodeGraph:
+        """The graphs of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_GRAPH_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_GRAPH_KEY, NodeGraph(self._bound_correlation_id))
+        return door
+
+    @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
+        The IGlobal's ``self.server``; build clients in ``beginGlobal`` and keep them there.
 
         Unlike the storage doors it names no binding: it is the IGlobal's,
         bound to the node's credential when it has one, which names the
-        control. A client made for one call is closed with it::
-
-            with self.server.http(self.server.account) as client:
-                answer = client.post('/v1/lookup', json={'q': text}).json()
+        control. ``credentials(type)`` asks the server for this node's
+        credential, which a node calls in ``beginGlobal`` and keeps on the
+        IGlobal.
         """
-        return self.IGlobal.server if self.IGlobal is not None else node_server
+        # The engine builds this object and only THEN binds its IGlobal
+        # (python-instance.cpp), so a node that reads self.server in its own
+        # constructor has no IGlobal yet. Such a read is answered from the
+        # unbound server and NOT kept: caching it there would serve the
+        # unbound one for the rest of the binding, which is what the IGlobal
+        # exists to replace
+        if self.IGlobal is None:
+            return BindingServer(node_server, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            # The engine handle rides with it: the ENGINE names the node and
+            # the binding for a credential request, so neither comes from
+            # anything node code passes
+            server = BindingServer(self.IGlobal.server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     def _bound_correlation_id(self) -> str:
         """
@@ -1747,6 +1831,7 @@ class IInstanceBase:
         wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
         A subclass that consumes a media lane is then given the per-object hooks it lacks (``_avi_default_hooks``),
         since the engine calls only the hooks a node defines.
+
         """
         super().__init_subclass__(**kwargs)
 
@@ -1997,17 +2082,27 @@ class IInstanceBase:
 
     def _avi_reset_lanes(self) -> None:
         """
-        Report and clear whatever the finished object left pending.
+        Report and clear whatever the finished object left pending, and start the numbering again.
 
         Runs from ``open()``, which reports but never commits: the current object is
         already the next one by then. The reset matters in its own right — an object
         can end still owing trailing ENDs, and carrying that debt across the boundary
         would swallow the next object's genuine ones.
+
+        It also clears the producer's stream numbering (``descriptor.next_stream_index``
+        keeps its count under ``_stream_counts``), because ``stream_index`` counts per
+        OBJECT and this is the object boundary. That helper also starts again when the
+        current object's id changes, but an id is not a boundary: a held pipe can close an
+        object and reopen THE SAME id on this same instance, and then the id has not
+        changed while the object has. The open is the boundary, so the open clears it.
         """
         for lane, state in (getattr(self, '_avi_lanes', None) or {}).items():
             if state.open:
                 self._avi_warn_lost(lane, state)
             state.reset()
+        # The next object's first stream on any lane is 0 again
+        if getattr(self, '_stream_counts', None) is not None:
+            self._stream_counts = {}
 
     def preventDefault(self) -> None:
         """Prevent the default action from occurring."""
@@ -2318,8 +2413,18 @@ class IInstanceBase:
         pass
 
     def endInstance(self) -> None:
-        """End the instance lifecycle."""
-        pass
+        """
+        End the instance lifecycle.
+
+        Closes the database, vector and graph doors the instance built, for
+        every scope word, rolling back a transaction left open. A node that
+        overrides it calls ``super().endInstance()`` for that; whether or not
+        it does, the server closes the binding's handles when the binding
+        ends (R7, plan Appendix K §7.2), so nothing outlives the binding. The
+        engine calls ``endInstance`` only on a node that defines one, so
+        every node keeps its own lifecycle unchanged.
+        """
+        _close_instance_doors(self)
 
     def checkChanged(self, obj: Entry) -> None:
         """Check if the given object has changed."""

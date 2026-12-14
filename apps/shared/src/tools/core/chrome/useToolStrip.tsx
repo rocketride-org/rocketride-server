@@ -44,11 +44,11 @@
 
 import { useCallback, useMemo, useRef } from 'react';
 import { ConnectionManager, ToolHostProvider, createLoopbackPeer, createToolChannel } from 'shell';
-import { appPartition } from 'shell/src/workspace/workspaceStore';
+import { appPartition } from 'shell';
 import type { DevToolProps, IPrefsHub, ToolChannel } from 'shell';
 import type { BuiltinToolServices } from '../ToolContext';
 import { builtinServesHost, getBuiltinTools } from '../registry';
-import { isStoreToolPin, pinIdOf } from 'shell/src/workspace/devToolPins';
+import { isStoreToolPin, pinIdOf } from 'shell';
 import type { SidebarToolItem } from './SidebarChrome';
 
 /** One Store row for a builtin (enable/disable, never uninstall) — the

@@ -79,6 +79,9 @@ class NERRecognizer:
                 - score: Confidence score
                 - start: Start position in text
                 - end: End position in text
+
+        Raises:
+            Exception: The model call's own error, logged and re-raised.
         """
         if not text or not text.strip():
             return []
@@ -119,8 +122,9 @@ class NERRecognizer:
             return formatted_entities
 
         except Exception as e:
+            # A failed model call is not a text with no entities: the object fails
             error(f'ner: error extracting entities: {e}')
-            return []
+            raise
 
     def get_entity_summary(self, entities: List[Dict[str, Any]]) -> Dict[str, List[str]]:
         """

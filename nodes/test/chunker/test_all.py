@@ -476,6 +476,48 @@ class TestInstanceStrategy:
         # The tokenizer is the control's, loaded once for both token calls
         assert token._encoder is again._encoder is iglobal.encoder_for('o200k_base')
 
+    @pytest.mark.parametrize(
+        'stored',
+        [
+            {'sentence': {'chunk_size': 100, 'chunk_overlap': 100}},
+            {'sentence': {'chunk_size': 100, 'chunk_overlap': 150}},
+            {'strategy': 'token', 'token': {'chunk_size': 64, 'chunk_overlap': 64}},
+        ],
+        ids=['sentence-equal', 'sentence-larger', 'token-equal'],
+    )
+    def test_the_start_refuses_an_overlap_not_below_the_size(self, stored):
+        """The node's own sizes are checked when it starts, before any call: no send would succeed with them."""
+        with pytest.raises(ValueError, match='must be less than chunk_size'):
+            _control(stored)
+
+    @pytest.mark.parametrize(
+        'stored',
+        [
+            {'sentence': {'chunk_size': 100, 'chunk_overlap': 100}},
+            {'strategy': 'token', 'token': {'chunk_size': 64, 'chunk_overlap': 80}},
+        ],
+        ids=['sentence', 'token'],
+    )
+    def test_saving_an_overlap_not_below_the_size_is_refused(self, stored):
+        """The validator refuses the same sizes when the node is saved or validated on its own."""
+        from chunker.IValidator import IValidator
+
+        validator = IValidator()
+        validator.glb = SimpleNamespace(logicalType='chunker', id='node_1', connConfig=stored)
+        with pytest.raises(ConfigError, match='must be less than chunk_size'):
+            validator.validateConfig()
+        # The shape-only check does not compare them
+        validator.validateConfig(syntaxOnly=True)
+
+    def test_saving_sizes_that_fit_validates(self):
+        from chunker.IValidator import IValidator
+
+        validator = IValidator()
+        validator.glb = SimpleNamespace(
+            logicalType='chunker', id='node_1', connConfig={'sentence': {'chunk_size': 100, 'chunk_overlap': 99}}
+        )
+        validator.validateConfig()
+
     def test_an_overlap_param_not_below_the_size_fails_the_call(self):
         with pytest.raises(ValueError, match='must be less than chunk_size'):
             self._begin({}, {'sentence.chunk_size': 100, 'sentence.chunk_overlap': 100})

@@ -31,7 +31,7 @@
 import sys
 import rocketlib
 
-# The engine's metrics bind first, as ai.node binds them (R389): the engine
+# The engine's metrics bind first, as ai.node binds them: the engine
 # starts no pipeline task until they are bound. Guarded: this debug entry
 # also runs engine commands that need no ai at all, where ai (its web
 # package's dependencies, psutil) may not be installed, or their install

@@ -5,7 +5,6 @@ These modules are mostly registry / CLI / facade glue:
 
 - ``ai.modules.pipe.pipe_validate`` — source-resolution wrapper around
   ``validatePipeline``
-- ``ai.modules.services.services`` — list / lookup a service definition
 - ``ai.modules.clients.clients`` — find-latest-file helper + download
   endpoints (Python wheel, TypeScript tgz, VSCode vsix)
 
@@ -29,6 +28,38 @@ import pytest
 import ai.modules.pipe.pipe_validate as pipe_validate_mod
 
 
+@pytest.fixture(autouse=True)
+def rail(monkeypatch):
+    """The rail serves no node to the route's validations; each resolution is recorded."""
+    from ai.modules.task import node_store
+
+    asked = []
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        asked.append((account_info, pipeline, strict))
+        return {}
+
+    monkeypatch.setattr(node_store, 'resolve', resolve)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_pipe_validate_resolves_the_nodes_the_rail_serves_with_no_caller(monkeypatch, rail):
+    """The route authenticates no caller: it validates with the nodes the rail serves no one in particular."""
+    from ai.modules.task import node_store
+
+    served = [{'protocol': 'provider_x://'}]
+    seen = []
+    monkeypatch.setattr(node_store, 'custom', lambda: served)
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(custom) or {})
+
+    pipeline = {'schema': 2, 'components': [{'id': 'a', 'provider': 'provider_x', 'config': {}}], 'source': 'a'}
+    await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+
+    assert rail == [(None, pipeline, False)]
+    assert seen == [served]
+
+
 @pytest.mark.asyncio
 async def test_pipe_validate_uses_explicit_source_param(monkeypatch):
     """An explicit ``source`` param wins over both the field and the implied source."""
@@ -41,13 +72,79 @@ async def test_pipe_validate_uses_explicit_source_param(monkeypatch):
 
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', fake_validate)
 
-    pipeline = {'components': [{'id': 'a', 'config': {'mode': 'Source'}}], 'source': 'field-src'}
+    pipeline = {'schema': 2, 'components': [{'id': 'a', 'config': {'mode': 'Source'}}], 'source': 'field-src'}
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline, source='explicit-src')
 
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'OK' in body
     assert captured['payload']['pipeline']['source'] == 'explicit-src'
     assert captured['payload']['pipeline']['version'] == 1
+
+
+def _sealing_validate(payload, custom):
+    """Stand in for the engine's validator: its echo moves each non-empty apikey into a sealed root block."""
+    import copy
+
+    echo = copy.deepcopy(payload)
+    configs = (
+        [c['config'] for c in echo['pipeline']['components']] if 'pipeline' in echo else [echo['component']['config']]
+    )
+    for config in configs:
+        if config.get('apikey'):
+            config.pop('apikey')
+            config['secureParameters'] = {'secure': ['apikey'], 'token': 'sealed'}
+    return {'errors': [], 'warnings': [], **echo}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('form', ['pipeline', 'component'])
+async def test_pipe_validate_answers_what_was_sent_never_the_engines_sealed_echo(monkeypatch, form):
+    """The reply carries the secret where the caller wrote it: a stored reply never loses it to a sealed block."""
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', _sealing_validate)
+    component = {'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': {'apikey': 'sk-plain', 'region': 'eu'}}
+    pipeline = (
+        {'schema': 2, 'name': 'P', 'components': [component]}
+        if form == 'pipeline'
+        else {'version': 1, 'component': component}
+    )
+
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+
+    body = result.body.decode()
+    assert 'secureParameters' not in body
+    assert 'sk-plain' in body
+
+
+@pytest.mark.asyncio
+async def test_pipe_validate_refuses_a_whole_pipeline_without_its_format_marker(monkeypatch):
+    """A whole pipeline with no root ``schema: 2`` is refused with the format sentence before the engine sees it."""
+    import json
+
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
+
+    seen = []
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(payload) or {})
+
+    pipeline = {'source': 'a', 'components': [{'id': 'a', 'config': {'mode': 'Source'}}]}
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+
+    body = json.loads(result.body.decode())
+    assert body['status'] == 'Error'
+    assert body['error']['message'] == FORMAT_MARKER_MISSING
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_pipe_validate_reads_a_pipeline_in_its_file_form_inside_the_wrapper(monkeypatch):
+    """``{"pipeline": {...}}`` is read inside the wrapper, as the DAP validate reads it: its marker is found."""
+    seen = []
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(payload) or {})
+
+    pipeline = {'schema': 2, 'source': 'a', 'components': [{'id': 'a', 'config': {'mode': 'Source'}}]}
+    await pipe_validate_mod.pipe_Validate(MagicMock(), {'pipeline': pipeline})
+
+    # The engine is handed the pipeline once wrapped, never the wrapper wrapped again
+    assert seen == [{'pipeline': {**pipeline, 'version': 1}}]
 
 
 @pytest.mark.asyncio
@@ -60,7 +157,7 @@ async def test_pipe_validate_uses_pipeline_field_source(monkeypatch):
         lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
     )
 
-    pipeline = {'source': 'field-src', 'components': []}
+    pipeline = {'schema': 2, 'source': 'field-src', 'components': []}
     await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     assert captured['payload']['pipeline']['source'] == 'field-src'
 
@@ -76,10 +173,11 @@ async def test_pipe_validate_resolves_implied_source(monkeypatch):
     )
 
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'src', 'config': {'mode': 'Source'}},
             {'id': 'sink', 'config': {'mode': 'Sink'}},
-        ]
+        ],
     }
     await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     assert captured['payload']['pipeline']['source'] == 'src'
@@ -91,16 +189,48 @@ async def test_pipe_validate_rejects_multiple_implied_sources(monkeypatch):
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'ok': True})
 
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'src1', 'config': {'mode': 'Source'}},
             {'id': 'src2', 'config': {'mode': 'Source'}},
-        ]
+        ],
     }
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     # Must be the specific multi-source error — a generic 'Error' envelope
     # could come from an unrelated failure inside validatePipeline.
     assert 'multiple source' in body.lower()
+
+
+@pytest.mark.asyncio
+async def test_pipe_validate_reads_a_null_config_as_empty(monkeypatch):
+    """``"config": null`` reaches the engine's validate (which names the component) instead of a raw AttributeError."""
+    captured = {}
+    monkeypatch.setattr(
+        pipe_validate_mod,
+        'validatePipeline',
+        lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
+    )
+
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'blank', 'config': None}, {'id': 'src', 'config': {'mode': 'Source'}}],
+    }
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'OK' in body and 'AttributeError' not in body
+    assert captured['payload']['pipeline']['source'] == 'src'
+
+
+@pytest.mark.asyncio
+async def test_pipe_validate_refuses_a_component_that_is_not_an_object_naming_it(monkeypatch):
+    """A component that is a string is refused with the resolver's sentence, never a raw AttributeError."""
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'ok': True})
+
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), {'schema': 2, 'components': ['reader']})
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'Pipeline component 1 must be an object, not a string' in body
+    assert 'AttributeError' not in body
 
 
 @pytest.mark.asyncio
@@ -113,7 +243,7 @@ async def test_pipe_validate_preserves_explicit_version(monkeypatch):
         lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
     )
 
-    pipeline = {'version': 3, 'components': [], 'source': 'src'}
+    pipeline = {'schema': 2, 'version': 3, 'components': [], 'source': 'src'}
     await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     assert captured['payload']['pipeline']['version'] == 3
 
@@ -149,70 +279,11 @@ async def test_pipe_validate_wraps_validate_pipeline_errors(monkeypatch):
         raise RuntimeError('bad config')
 
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', boom)
-    pipeline = {'components': [], 'source': 'x'}
+    pipeline = {'schema': 2, 'components': [], 'source': 'x'}
     result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'Error' in body
     assert 'bad config' in body
-
-
-# ---------------------------------------------------------------------------
-# services_get
-# ---------------------------------------------------------------------------
-
-
-import ai.modules.services.services as services_mod
-
-
-@pytest.mark.asyncio
-async def test_services_get_returns_all_when_no_filter(monkeypatch):
-    """No ``service`` query param -> getServiceDefinitions() is called for the full list."""
-    all_defs = {'svc-a': {'name': 'A'}, 'svc-b': {'name': 'B'}}
-    monkeypatch.setattr(services_mod, 'getServiceDefinitions', lambda custom: all_defs)
-
-    # Pass service=None explicitly — outside FastAPI, the Query(None) default
-    # is the Query *object*, which is truthy. Inside FastAPI the resolver
-    # extracts the None default.
-    result = await services_mod.services_get(service=None)
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
-    assert 'svc-a' in body
-
-
-@pytest.mark.asyncio
-async def test_services_get_returns_one_when_filter_matches(monkeypatch):
-    """A specific service name returns just that schema."""
-    monkeypatch.setattr(services_mod, 'getServiceDefinition', lambda name: {'name': name})
-
-    result = await services_mod.services_get(service='svc-x')
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
-    assert 'svc-x' in body
-
-
-@pytest.mark.asyncio
-async def test_services_get_returns_error_when_filter_misses(monkeypatch):
-    """If the requested service is unknown, the function returns an error envelope."""
-    monkeypatch.setattr(services_mod, 'getServiceDefinition', lambda name: None)
-
-    result = await services_mod.services_get(service='ghost')
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'Error' in body
-    assert 'ghost' in body
-
-
-@pytest.mark.asyncio
-async def test_services_get_answers_a_node_that_only_eaas_serves(monkeypatch):
-    """A node EaaS serves is not in the engine's registry; its definition still answers."""
-    from ai.modules.task import node_store
-
-    monkeypatch.setattr(services_mod, 'getServiceDefinition', lambda name: None)
-    monkeypatch.setattr(node_store, '_definitions', {'svc-served': {'protocol': 'svc-served://'}})
-
-    result = await services_mod.services_get(service='svc-served')
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
-    assert 'svc-served://' in body
 
 
 # ---------------------------------------------------------------------------

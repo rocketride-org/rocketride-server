@@ -40,27 +40,22 @@ _WRITER = (
 )
 
 
-def _credential(uri):
-    """The node's connection as the store reads it, aimed straight at the test server.
+def _client(module, uri):
+    """The caller's Milvus client, as the IGlobal builds it, aimed at the test server.
 
-    The store dials the connection's gRPC listener; here that is the test Milvus
-    itself, which takes no key, so the slot the client sends where its token goes
-    is ignored. The egress proxy's own part is tested in test_store_milvus_egress.py.
+    The test Milvus takes no key, so the client sends none, exactly as a
+    connection with an empty key does.
 
     Args:
+        module: The loaded driver module (its pymilvus is the installed one).
         uri: The test server's ``http://<host>:<port>``.
 
     Returns:
-        The credential.
+        The client.
     """
-    from ai.egress.client import Credential, shared_ssl_context
-
     url = urlsplit(uri)
-    return Credential(
-        url=f'http://{url.hostname}:{url.port or 19530}',
-        key='0123456789abcdef0123456789abcdef~milvus_1~',
-        verify=shared_ssl_context(),
-        token='live-test-engine-token',
+    return module.MilvusClient(
+        uri=f'http://{url.hostname}:{url.port or 19530}', token='', timeout=module.DEFAULT_TIMEOUT
     )
 
 
@@ -98,7 +93,7 @@ def _write_and_wait(config, uri):
         uri: The test server's URI.
     """
     module = _load_driver(lambda path: sys.path.insert(0, path), sys.modules.__setitem__)
-    store = module.Store('milvus', config, {}, _credential(uri))
+    store = module.Store('milvus', config, {}, _client(module, uri))
     store.addChunks([_doc('a')])
     print('written', flush=True)
     sys.stdin.read()
@@ -153,7 +148,7 @@ def open_store(monkeypatch):
         Returns:
             A new driver Store with its own Milvus client.
         """
-        store = module.Store('milvus', dict(config), {}, _credential(_URI))
+        store = module.Store('milvus', dict(config), {}, _client(module, _URI))
         stores.append(store)
         return store
 

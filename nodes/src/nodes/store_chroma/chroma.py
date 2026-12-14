@@ -31,7 +31,6 @@ from typing import List, Dict, Any, Callable, Mapping, cast
 import chromadb
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
-from rocketlib import debug
 import uuid
 import numpy as np
 import sys
@@ -88,9 +87,9 @@ class Store(DocumentStoreBase):
             provider: The node's logical type.
             config: The call's settings (defaults applied, keys by their short name).
             bag: The endpoint's shared bag.
-            client: The control's Chroma client (``client.connect``), opened on
-                the node's connection at the egress proxy for the node's tenant
-                and database, and shared by every store the control opens.
+            client: The caller's Chroma client (``client.connect``), opened on
+                the caller's own connection for the node's tenant and
+                database, and shared by every store that caller opens.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -134,12 +133,10 @@ class Store(DocumentStoreBase):
         Validate the configured top_k and coerce it to a positive int, or None.
 
         Accepts an int, a whole-number float, or an integer string, rejecting
-        bool. The schema accepts both a number and a string because env-var
-        interpolation always yields a string (e.g. '${ROCKETRIDE_TOP_K}').
+        bool. A stored config may hold the value as text.
 
         Returns None -- meaning "no override", so retrieval falls back to the
-        incoming DocFilter limit -- for an unset/blank value and for a still
-        unresolved '${...}' placeholder. Falling back to the *absence of an
+        incoming DocFilter limit -- for an unset/blank value. Falling back to the *absence of an
         override* is the correct answer here rather than a hardcoded 25: the
         whole design is that an unset top_k means "use the caller's limit".
 
@@ -174,12 +171,6 @@ class Store(DocumentStoreBase):
         elif isinstance(value, str):
             text = value.strip()
             if not text:
-                return None
-            # An unresolved '${...}' placeholder is not a limit the author
-            # chose, so it falls back to the caller's limit rather than
-            # failing the node.
-            if re.fullmatch(r'\$\{[^{}]+\}', text):
-                debug("chroma: top_k contains an unresolved env var; using the caller's DocFilter.limit")
                 return None
             try:
                 parsed = int(text)

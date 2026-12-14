@@ -42,6 +42,7 @@ const {
 	formatSyncStats,
 	execCommand,
 	runPytest,
+	capXdistArgs,
 	pytestPatternArgs,
 	PROJECT_ROOT,
 	BUILD_ROOT,
@@ -74,6 +75,7 @@ const {
 	STATE_FILE,
 	getBuildBaseEnv,
 	invokingHome,
+	SEED_DIR,
 } = require('../../../scripts/lib');
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
@@ -85,6 +87,9 @@ const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
 const SERVER_DIR = path.join(PACKAGES_DIR, 'server');
 const DIST_DIR = path.join(DIST_ROOT, 'server');
 const DIST_ARTIFACTS_DIR = path.join(DIST_ROOT, 'artifacts');
+
+// The nodes this build seeds, each in its own folder: a C++ node's library is beside its definition
+const SEED_NODES_DIR = path.join(SEED_DIR, 'nodes');
 
 // Version files generated at configuration time
 const SOURCE_EXCLUDE = ['version.h', 'version.rc'];
@@ -348,6 +353,11 @@ async function copyPythonEnv(options = {}) {
 		const pipSh = path.join(rocketridePython, 'pip', 'pip.sh');
 		await syncFile(pipSh, path.join(DIST_DIR, 'pip'), { package: true }, stats);
 	}
+
+	// The engine's Python baseline, common to every Python module (nodes, ai, ...). At the engine
+	// root, where depends() finds it among the engine's own requirement files
+	const baseline = path.join(rocketridePython, 'requirements.txt');
+	await syncFile(baseline, path.join(DIST_DIR, 'requirements.txt'), { package: true }, stats);
 
 	if (isWindows()) {
 		const libDir = path.join(vcpkgInstalled, 'lib');
@@ -888,7 +898,7 @@ async function dynamicSymbols(nm, file, undefinedOnly) {
 // dist import must be defined by the staged libc++, libc++abi or libunwind, or
 // by one of those files themselves. The loader resolves them lazily, so a
 // missing one passes every load and kills the process the first time a node
-// reaches it (the azure and msservices nodes' exception_ptr, R361)
+// reaches it (the azure and msservices nodes' exception_ptr)
 async function checkRuntimeLibs() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 
@@ -1231,29 +1241,39 @@ function makeInstallPipAction() {
 
 // Install the build/test harness deps (pytest, huggingface_hub, ...) through depends()
 // rather than a direct pip install, so they resolve under the same merged constraints
-// as everything else — the pydantic/cryptography pins in the node/ai requirements apply
-// here too, so nothing floats to 'latest' that a later install would downgrade. Runs
-// after nodes:sync/ai:sync so those requirement files are in the dist for the constraint
-// compile; depends() is idempotent (dry-run skips already-satisfied installs).
+// as everything else — the pydantic/cryptography pins in the engine's baseline and ai's
+// requirements apply here too, so nothing floats to 'latest' that a later install would
+// downgrade. Runs after ai:sync and after the baseline is staged at the engine root, so
+// those requirement files are in the dist for the constraint compile; depends() is
+// idempotent (dry-run skips already-satisfied installs).
 function makeSetupTestDepsAction() {
 	return {
 		description: 'Install build/test deps via depends',
 		run: async (ctx, task) => {
 			const enginePath = path.join(DIST_DIR, 'engine');
 			const buildReq = path.join(SERVER_DIR, 'build-requirements.txt');
-			// The node packages' shared baseline too: the root `nodes` package no
-			// longer installs it at import (a validator import resolves no pip), the
-			// engine installs it on its run path, and the test harness imports nodes
-			// without that path
-			const nodesReq = path.join(PACKAGES_DIR, '..', 'nodes', 'src', 'nodes', 'requirements.txt');
+			// The engine's Python baseline too (staged as requirements.txt at the engine
+			// root): a validator import resolves no pip, and the test harness imports
+			// nodes without a run
+			const baselineReq = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'requirements.txt');
+			// The SERVER's own runtime requirements as well. These install when a server
+			// first starts, through the same depends() the engine runs on its own path -- so a
+			// dist where a server has started once passes, and a FRESH dist fails six tests with
+			// ModuleNotFoundError on things the server itself declares: psutil from ai, google-re2
+			// from ai/web (a connection's scope patterns are matched with RE2, not Python's re).
+			// A test harness that imports `ai` is not a server start, so nothing else installs
+			// them. Test-only packages are not added here: they belong to the test requirements
+			// of the suite that needs them, and this step is part of a build.
+			const aiReq = path.join(PACKAGES_DIR, 'ai', 'src', 'ai', 'requirements.txt');
+			const aiWebReq = path.join(PACKAGES_DIR, 'ai', 'src', 'ai', 'web', 'requirements.txt');
 			task.output = 'Installing test/runtime deps via depends...';
-			const installBoth =
+			// One depends() per file, in one process: they compile into a single constraint set,
+			// so a pin in any of them applies to all four and a divergent pin fails the compile
+			// rather than letting a later install downgrade an earlier one.
+			const installAll =
 				'from depends import depends; ' +
-				`depends(${JSON.stringify(buildReq)}); depends(${JSON.stringify(nodesReq)})`;
-			await execCommand(
-				enginePath,
-				['-c', installBoth],
-				{
+				[buildReq, baselineReq, aiReq, aiWebReq].map((req) => `depends(${JSON.stringify(req)})`).join('; ');
+			await execCommand(enginePath, ['-c', installAll], {
 				task,
 				cwd: DIST_DIR,
 			});
@@ -1263,7 +1283,7 @@ function makeSetupTestDepsAction() {
 
 function makeCopyTestDataAction() {
 	return {
-		// One copy per builder invocation (R317). Its promise is published before
+		// One copy per builder invocation. Its promise is published before
 		// the copy's first await, so a run action, or this action asked for again,
 		// starting while the copy is in flight joins it: no copy ever starts while
 		// another is rewriting the binaries a run is about to execute
@@ -1337,7 +1357,7 @@ async function copyTestData(task) {
 }
 
 /**
- * Stage the test binaries and data into dist before a test binary runs (R317).
+ * Stage the test binaries and data into dist before a test binary runs.
  *
  * The binaries run from dist, so a run action invoked on its own (without
  * server:copy-test-data before it) ran whatever binary an earlier copy left
@@ -1361,6 +1381,8 @@ function makeRunAptestAction(options = {}) {
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
+			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
+			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
 		},
 	};
@@ -1373,12 +1395,14 @@ function makeRunEngtestAction(options = {}) {
 			const exe = path.join(DIST_DIR, getExecName('engtest'));
 			// engtest reads its Catch arguments from --testArgs only (engine-lib
 			// test/main.cpp, split on whitespace) and passes nothing else to
-			// Catch, so a bare --catch value was dropped and the whole suite ran
-			// (R317). aptest and nodetest pass their argv to Catch as given
+			// Catch, so a bare --catch value was dropped and the whole suite ran.
+			// aptest and nodetest pass their argv to Catch as given
 			const args = options.catch?.length ? [`--testArgs=${options.catch.join(' ')}`] : [];
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
+			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
+			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
 		},
 	};
@@ -1393,6 +1417,8 @@ function makeRunNodetestAction(options = {}) {
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
+			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
+			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
 		},
 	};
@@ -1436,10 +1462,10 @@ function makeBuildAction() {
 			// The engine and every node library are in dist now, compiled or
 			// downloaded: each C++ runtime symbol they import must resolve against
 			// the staged libc++, or the build fails here rather than a node dying
-			// at its first use in a run (R361)
+			// at its first use in a run
 			'server:check-runtime-libs',
-			// After sync, the node/ai requirement files are in the dist, so depends()
-			// has the full constraint set — install the test/runtime deps through it.
+			// After sync, the engine's own requirement files are in the dist, so depends()
+			// has the engine's constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
 			// The shell platform ships WITH the server (static/shell bundle,
 			// /client/shell tgz, the materialized .rocketride/shell package),
@@ -1580,9 +1606,6 @@ function makeTestAction() {
 					),
 					'server:compile-tests',
 					'server:copy-test-data',
-					// The engine's own tests build pipelines over Python nodes (parse to
-					// response): unpacked from the node archive, as EaaS does for a run
-					'nodes:place',
 					parallel(
 						[
 							'java:submodule-test',
@@ -1630,7 +1653,8 @@ function makeRocketlibPythonTestAction(options = {}) {
 					typeof options.pytest === 'string'
 						? options.pytest.split(/\s+/).filter(Boolean)
 						: options.pytest.flatMap((o) => String(o).split(/\s+/).filter(Boolean));
-				extraArgs.push(...tokens);
+				// A worker count given there is held to MAX_TEST_WORKERS (scripts/lib/test-workers.js)
+				extraArgs.push(...capXdistArgs(tokens));
 			}
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));
@@ -1778,13 +1802,16 @@ module.exports = {
 					// Use the pre-built engine binary from the assembled dist directory.
 					const engine = path.join(DIST_DIR, getExecName('engine'));
 
-					// Forward --trace=... and --saas from the CLI to the eaas.py process.
+					// Forward --trace=..., --saas and --runtime=... from the CLI to the eaas.py process.
 					const args = ['ai/eaas.py'];
 					if (options.trace?.length) {
 						args.push(`--trace=${options.trace.join(',')}`);
 					}
 					if (options.saas) {
 						args.push('--saas');
+					}
+					if (options.runtime) {
+						args.push(`--runtime=${options.runtime}`);
 					}
 
 					// --modelserver: true means local (default address), string means use given address

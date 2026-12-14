@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The metering surface node code can reach, and the doors it no longer has (R389).
+The metering surface node code can reach, and the doors it no longer has.
 
 Node code imports ``ai.web.metrics`` and ``rocketlib.process`` like any other
 module and shares the engine's process. Only engine-measured figures are
@@ -33,7 +33,7 @@ request, moves CPU between requests, switches charging off, wipes figures,
 closes a tree or takes the snapshot is the engine's, behind a leading
 underscore.
 
-THE LIMIT (R389). Closed, and tested here: every public call node code can
+THE LIMIT. Closed, and tested here: every public call node code can
 make (metrics, rocketlib.process, rocketlib.gateway, the metering names of
 rocketlib and engLib), and the accidents (a figure, name or event the engine
 could not write, an unbounded snapshot or a line too long for the server's
@@ -143,7 +143,7 @@ def recording(monkeypatch):
 
 
 # ============================================================================
-# THE CLOSED DOORS (R389)
+# THE CLOSED DOORS
 # ============================================================================
 
 
@@ -262,7 +262,7 @@ class TestClosedDoors:
 
 
 # ============================================================================
-# THE SECOND ROUND (R389): the bookings, the snapshot, the binding, our own threads
+# THE SECOND ROUND: the bookings, the snapshot, the binding, our own threads
 # ============================================================================
 
 
@@ -467,7 +467,7 @@ class TestBindings:
 
 
 class TestSecondReview:
-    """The second review of 305 (R389): accidents, a str subclass, the engine's own references, unattributed work."""
+    """The second review of 305: accidents, a str subclass, the engine's own references, unattributed work."""
 
     def test_a_snapshot_carries_the_events_booked_since_the_last_one(self, m):
         """Item 3: a written snapshot clears its events; an event per document never grows the next."""
@@ -781,7 +781,7 @@ class TestLowDoors:
             process._process_api_of(owner).engine.define_pool('pool', create=object, max_items=1)
         with pytest.raises(TypeError):
             process.ProcessApi('nodes.other')
-        # An API with no node type reaches no engine pool at all (R389, second review item 7)
+        # An API with no node type reaches no engine pool at all (second review item 7)
         with pytest.raises(RuntimeError):
             process.ProcessApi().engine.get('pool', timeout=0.1)
         # Nor does a name with ':' read as another node type's key
@@ -926,7 +926,7 @@ case('kept', lambda: (len(written), '3' in m._build_snapshot()['traces']))
             tmp_path,
             """
 from rocketlib import gateway
-gateway.setNodeGateway(None)  # the engine's one call: this engine has no proxy
+gateway.setNodeGateway(None)  # the engine's one call: this engine installs no gateway
 gateway._seal_test_gateway()  # what ai.node does first thing
 case('node', lambda: gateway.setNodeGateway(object()))
 case('none', lambda: gateway.setNodeGateway(None))
@@ -1125,15 +1125,15 @@ CONST_CLASS_ALLOWED = {
     '_EngineExecutor': (ThreadPoolExecutor, set()),
 }
 
-#: The public names of ``rocketlib.gateway`` (R389)
+#: The public names of ``rocketlib.gateway``
 CONST_GATEWAY_MODULE_ALLOWED = {
-    # The error self.server raises when the engine has no egress proxy
+    # The error self.server raises when the engine has no gateway installed
     'GatewayError',
     # Its subclass for a node with no connection of its own (a mode the server and the node read apart)
     'NoConnectionError',
     # The gateway's interface type: its own bodies do nothing, and installing one is the engine's one call
     'NodeGatewayLike',
-    # self.server's type: builds clients through the gateway the engine installed (CONST_NODE_SERVER_ALLOWED)
+    # self.server's type: the node's own credential's value (CONST_NODE_SERVER_ALLOWED)
     'NodeServer',
     # The unbound self.server every node without a credential shares
     'node_server',
@@ -1141,26 +1141,21 @@ CONST_GATEWAY_MODULE_ALLOWED = {
     'setNodeGateway',
 }
 
-#: The public members of ``NodeServer`` (``self.server``), each a client aimed at the proxy the engine installed
+#: The public members of ``NodeServer``, the engine's server a node's ``self.server`` wraps. A node asks
+#: for its credential through the wrapper (``rocketlib.credentials.BindingServer.credentials``), not here
 CONST_NODE_SERVER_ALLOWED = {
     'account',  # reads the node's own credential's resolved value
-    'async_http',  # an httpx asyncio client aimed at the proxy
-    'credential',  # a credential's proxy URL and label
-    'db_connect',  # a driver connection on the proxy's login lane
-    'db_engine',  # a SQLAlchemy engine on the proxy's login lane
-    'db_url',  # a SQLAlchemy URL to the proxy's database listener
-    'http',  # an httpx client aimed at the proxy
 }
 
 #: The metering names of top-level ``rocketlib`` and of the engine's ``engLib`` bindings
 CONST_ROCKETLIB_METERING_ALLOWED = {
-    # The error self.server raises when the engine has no egress proxy
+    # The error self.server raises when the engine has no gateway installed
     'GatewayError',
     # Reads the engine's busy CPU; changes nothing
     'busyCpuMs',
     # Asks the engine to send its own snapshot now; takes nothing
     'monitorMetrics',
-    # The engine's one call at its start; every later one is refused and logged (R389)
+    # The engine's one call at its start; every later one is refused and logged
     'setNodeGateway',
 }
 CONST_ENGLIB_METERING_ALLOWED = {

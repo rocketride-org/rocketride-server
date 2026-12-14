@@ -29,7 +29,9 @@ Asserts:
   (d) a turn that received nothing emits nothing,
   (e) a turn that raised does not leak its context into the next one,
   (f) each collector consumes its input, so the next node gets only the merged
-      question from `flush`, once, and never the raw input as well.
+      question from `flush`, once, and never the raw input as well,
+  (g) the engine log names the merged question's shape and a dropped turn's
+      exception type, never the caller's words.
 """
 
 from __future__ import annotations
@@ -604,3 +606,67 @@ def test_a_failed_flush_drops_its_input(build):
     inst.flush()
     assert captured.questions == []
     assert len(LOGGED_ERRORS) == 1
+
+
+# ---------------------------------------------------------------------------
+# The engine log
+# ---------------------------------------------------------------------------
+
+#: Words that must never reach the engine log: a caller's question and text.
+_CALLER_QUESTION = 'Transfer 500 EUR from the account of Jane Roe'
+_CALLER_TEXT = 'Account holder Jane Roe, IBAN DE89 3704 0044 0532 0130 00'
+
+
+def _caller_words_in(lines):
+    """The lines that carry any of the caller's recognisable words."""
+    return [line for line in lines if 'Jane Roe' in line or 'DE89' in line or '500 EUR' in line]
+
+
+def test_the_debug_log_names_the_prompts_shape_never_its_words(build, monkeypatch):
+    """
+    The merged prompt reaches the next node whole; the debug log gets its counts
+    and length only. The prompt is the caller's question, conversation, documents
+    and text, and none of it belongs in the engine log, even at the debug level.
+    """
+    from ai.common.schema import Question
+
+    inst, captured = build(question_cls=Question)
+    logged: list[str] = []
+    # The node bound `debug` at import, so the patch goes on the module it runs in
+    monkeypatch.setitem(type(inst).flush.__globals__, 'debug', lambda message, *a, **kw: logged.append(str(message)))
+    asked = Question()
+    asked.addQuestion(_CALLER_QUESTION)
+
+    inst.open(None)
+    _write(inst, 'questions', asked)
+    _write(inst, 'text', _CALLER_TEXT)
+    inst.flush()
+
+    (merged,) = captured.questions
+    prompt = merged.getPrompt()
+    assert _CALLER_QUESTION in prompt and _CALLER_TEXT in prompt
+    assert logged, 'the node logged nothing at all'
+    assert _caller_words_in(logged) == []
+    assert any(f'prompt {len(prompt)} chars' in line for line in logged)
+    assert any(f'{len(_INSTRUCTIONS)} instructions, 1 questions, 1 context' in line for line in logged)
+
+
+def test_a_dropped_turn_names_the_exception_type_never_the_callers_words(build):
+    """
+    A failure on the way out is logged at error level by its type alone: the
+    exception's text can quote the caller (here, the next node's failure carries
+    the question it was handed), and that text never goes to the engine log.
+    """
+    inst, captured = build()
+
+    def refuse(question):
+        """The next node failing with the caller's words in its message."""
+        raise ValueError(f'cannot answer: {" ".join(question.context)}')
+
+    captured.writeQuestions = refuse
+    LOGGED_ERRORS.clear()
+
+    _turn(inst, _CALLER_TEXT)
+
+    assert LOGGED_ERRORS == ['prompt node dropped a turn: ValueError']
+    assert _caller_words_in(LOGGED_ERRORS) == []

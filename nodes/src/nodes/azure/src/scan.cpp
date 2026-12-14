@@ -32,8 +32,29 @@
 #include "azure.hpp"
 
 namespace engine::store::filter::azure {
+// The same conversion as the engine's own (engLib/headers/transform.hpp),
+// which this one shadows inside the azure namespace, and fixed the same
+// way: a record that will not parse must not end the engine
 inline auto __transform(const StatInfo &prov, file::StatInfo &fs) noexcept {
-    fs = _fj<file::StatInfo>(prov.internal);
+    // THE CHECKED FORM, with the same reasoning as the stored permissions:
+    // `prov.internal` is a record the engine itself wrote with _tj (the
+    // overload above), so nothing a caller sends reaches it - but `_fj` is
+    // the non-Ex dispatch, whose ASSERTD checks in release builds too, so a
+    // record that had been corrupted or hand-edited ended the whole engine.
+    //
+    // IT CANNOT RETURN AN ERROR: ap::transform ignores what a __transform
+    // hands back, so this protocol has no error channel at all. What it can
+    // do is leave the target as the caller had it - defaulted - and say so
+    // on the json channel, which is where a record that will not parse
+    // belongs. A zeroed stat is what a reader of an unreadable record has to
+    // work with either way; an ended engine is not
+    auto read = _fjc<file::StatInfo>(prov.internal);
+    if (read.hasCcode()) {
+        LOG(Json, "A stored stat record could not be read: {}",
+            read.ccode().message());
+        return;
+    }
+    fs = _mv(*read);
 }
 
 //---------------------------------------------------------------------

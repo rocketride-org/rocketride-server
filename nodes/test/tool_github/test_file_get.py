@@ -20,6 +20,7 @@ import pytest
 import requests
 
 from ._stubs import scoped_stubs
+from ._fake_github import install
 
 TOKEN = 'sentinel-private-token-2464'
 HEADERS = {
@@ -58,8 +59,10 @@ def node(monkeypatch):
             token=TOKEN,
             private_key_pem='',
             get_token=Mock(return_value=TOKEN),
+            redactor=github_client.Redactor(),
+            session=github_client.no_cookie_session(),
         )
-        # The options are the call's settings
+        # The options the call gathers: its own settings and its control's gates
         inst._call_options = SimpleNamespace(
             default_repo='owner/repo',
             read_only=True,
@@ -69,7 +72,7 @@ def node(monkeypatch):
             retry_policy=github_client.RetryPolicy(),
         )
         request = Mock()
-        monkeypatch.setattr(github_client.requests, 'request', request)
+        install(monkeypatch, request)
         yield inst, request, github_client
 
 

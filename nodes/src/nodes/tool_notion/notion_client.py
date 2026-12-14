@@ -26,14 +26,10 @@
 """Notion API client: headers, retry, error normalization, and the
 block-tree-to-plain-text flattening that page content needs.
 
-The node holds no key. Every call goes through the control's httpx client on
-its ``notion`` connection at the egress proxy (``IGlobal.client``, built by
-``ai.egress.client.http_client``), whose base URL is Notion's API under the
-connection (the type's clientBase is /v1, so a path here is ``/search``, not
-``/v1/search``). The proxy writes the connection's integration secret into
-each request's ``Authorization: Bearer`` header; the node still sends
-``Notion-Version`` itself, since the version is the node's API contract and
-not the connection's.
+Every call goes through the control's httpx client (``IGlobal.client``),
+whose base URL is Notion's API at /v1 (so a path here is ``/search``, not
+``/v1/search``) and whose ``Authorization: Bearer`` header carries the
+connection's integration secret; each call sends ``Notion-Version`` itself.
 
 VERIFIED SURFACE: endpoints and shapes are read directly from
 developers.notion.com, not paraphrased. Notably, the 2025-09-03 API version
@@ -54,7 +50,6 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from ai.common.egress_chat import sanitize_provider_message
-from ai.egress.client import proxy_refusal
 
 NOTION_VERSION = '2026-03-11'
 DEFAULT_TIMEOUT = 30
@@ -76,7 +71,7 @@ class NotionAPIError(ValueError):
             code: Notion's error code, or this client's own (``connection_error`` ...).
             message: Notion's message, or this node's own sentence when ``plain``.
             plain: The message is a whole sentence of this node's (a refused key,
-                an unreachable service, the egress proxy's refusal), shown as it is
+                an unreachable service), shown as it is
                 rather than after ``Notion API <status> (<code>):``.
         """
         super().__init__(message if plain else f'Notion API {status_code} ({code}): {message}')
@@ -86,7 +81,7 @@ class NotionAPIError(ValueError):
 
 def _headers() -> Dict[str, str]:
     """
-    The headers every call sends: no ``Authorization``, which the egress proxy writes from the connection.
+    The headers every call sends; the client carries ``Authorization``.
 
     Returns:
         The API version and the content type.
@@ -116,8 +111,8 @@ def request(
 
     Args:
         method: The HTTP method.
-        path: The API path under the connection's URL, such as ``/search``.
-        client: The control's httpx client on its connection at the egress proxy (``IGlobal.client``).
+        path: The API path under Notion's API, such as ``/search``.
+        client: The control's httpx client (``IGlobal.client``).
         json_body: The JSON body, if any.
         params: The query parameters, if any.
         max_retries: Retries after the first attempt (0 for a write of unknown outcome).
@@ -127,7 +122,7 @@ def request(
         The parsed JSON body, or ``{}`` for an empty one.
 
     Raises:
-        NotionAPIError: Notion or the egress proxy refused the call, or Notion could not be reached.
+        NotionAPIError: Notion refused the call, or Notion could not be reached.
     """
     headers = _headers()
     for attempt in range(max_retries + 1):
@@ -137,7 +132,7 @@ def request(
             if attempt < max_retries:
                 time.sleep(base_delay * (2**attempt))
                 continue
-            # The transport's own text names the proxy's address: it stays on the cause, not in the message
+            # The transport's own text names an address: it stays on the cause, not in the message
             raise NotionAPIError(0, 'connection_error', _unreachable(exc), plain=True) from exc
         except httpx.InvalidURL as exc:
             # Not a RequestError: httpx refuses the URL before sending (a control character in
@@ -180,10 +175,7 @@ def _raise_for_error(resp: httpx.Response) -> None:
     """
     Raise the error an answer that is not a success names.
 
-    The egress proxy's own refusal (no connection chosen, a call the
-    connection does not allow, Notion unreachable from the proxy) is shown in
-    the proxy's words, which name the connection's type and what was refused,
-    never a value. A 401 is a key Notion refused: the connection's, so the
+    A 401 is a key Notion refused: the connection's, so the
     sentence names the connection and never Notion's words. Any other status
     keeps Notion's code and message, which say what to share with the
     integration or which argument was wrong, through
@@ -196,11 +188,6 @@ def _raise_for_error(resp: httpx.Response) -> None:
     Raises:
         NotionAPIError: Always.
     """
-    refused = proxy_refusal(resp)
-    if refused:
-        raise NotionAPIError(
-            resp.status_code, 'proxy_refused', f'Notion request refused by the egress proxy: {refused}', plain=True
-        )
     if resp.status_code == 401:
         raise NotionAPIError(401, 'unauthorized', KEY_REFUSED, plain=True)
     try:
@@ -278,7 +265,7 @@ def resolve_data_source_id(database_id: str, *, client: httpx.Client, data_sourc
 
     Args:
         database_id: The database (container) to resolve.
-        client: The control's httpx client on its connection at the egress proxy.
+        client: The control's httpx client.
         data_source_id: An explicit data source, which wins without a request.
 
     Returns:
@@ -312,7 +299,7 @@ def get_title_property_name(data_source_id: str, *, client: httpx.Client) -> str
 
     Args:
         data_source_id: The data source whose schema is read.
-        client: The control's httpx client on its connection at the egress proxy.
+        client: The control's httpx client.
 
     Returns:
         The title property's name.
@@ -370,7 +357,7 @@ def get_page_content(block_id: str, *, client: httpx.Client, max_depth: int = 4,
 
     Args:
         block_id: The page or block whose children are read.
-        client: The control's httpx client on its connection at the egress proxy.
+        client: The control's httpx client.
         max_depth: How many levels of nested children are read.
         _depth: The current level (the recursion's own).
 
@@ -460,7 +447,7 @@ def append_block_children(block_id: str, blocks: List[Dict[str, Any]], *, client
     Args:
         block_id: The page or block appended to.
         blocks: The blocks, in order.
-        client: The control's httpx client on its connection at the egress proxy.
+        client: The control's httpx client.
 
     Returns:
         The number of blocks appended.

@@ -25,7 +25,7 @@ from typing import List
 from rocketlib import IInstanceBase, AVI_ACTION
 from ai.common.schema import Doc, DocMetadata
 from ai.common.image import ImageProcessor
-from ai.common.avi.descriptor import descriptor_from_payload, attach_source, attach_name
+from ai.common.avi.descriptor import description_from_payload, attach_source, attach_name
 from .IGlobal import IGlobal
 
 
@@ -59,6 +59,7 @@ class IInstance(IInstanceBase):
         """
         self._image_chunk_id = 0
         self._source_descriptor = None
+        self.image_data = None
 
     def writeDocuments(self, documents: List[Doc]):
         """
@@ -109,7 +110,7 @@ class IInstance(IInstanceBase):
         # Handle AVI_BEGIN action
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the stream descriptor (source provenance), not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()
 
         # Handle AVI_WRITE action (appending chunks of the image)

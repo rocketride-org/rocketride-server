@@ -39,6 +39,7 @@ def get_tool_pipeline(project_id: str = 'a1b2c3d4-tool-test-0000-000000000001') 
     in a sandbox -- no external dependencies required.
     """
     return {
+        'schema': 2,
         'components': [
             {
                 'id': 'webhook_1',

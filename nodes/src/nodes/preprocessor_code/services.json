@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Code",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -108,36 +109,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "auto",
-		"profiles": {
-			"auto": {
-				"language": "auto",
-				"strlen": 512
-			},
-			"c": {
-				"language": "c",
-				"strlen": 512
-			},
-			"cpp": {
-				"language": "cpp",
-				"strlen": 512
-			},
-			"python": {
-				"language": "python",
-				"strlen": 512
-			},
-			"javascript": {
-				"language": "javascript",
-				"strlen": 512
-			},
-			"typescript": {
-				"language": "typescript",
-				"strlen": 512
-			}
-		},
-		"dropped": ["strlen"]
 	}
 }

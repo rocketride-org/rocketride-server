@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Fingerprinter",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -69,13 +70,5 @@
 	//		Defines the properties shown in the pipeline builder side panel, in
 	//		order. The fingerprinter has no configuration.
 	//
-	"properties": [],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	"properties": []
 }

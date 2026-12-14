@@ -20,7 +20,6 @@ subclass that supplies SQLite-compatible stubs, then exercise:
 
 from __future__ import annotations
 
-import time
 from datetime import datetime
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -42,6 +41,8 @@ from ai.common.database.db_global_base import DatabaseGlobalBase
 from ai.common.database.db_instance_base import DatabaseInstanceBase, MissingLlmError
 from ai.common.schema import Question
 from ai.common.utils import parse_bool
+
+from ...linear_time import assert_linear_time
 
 
 # ---------------------------------------------------------------------------
@@ -544,14 +545,10 @@ def test_format_db_error_leaves_text_that_resembles_a_clickhouse_echo_alone(base
 
 @pytest.mark.parametrize('filler', [' ', ' \n', '\n '])
 def test_format_db_error_time_does_not_grow_with_whitespace(base, filler):
-    # Small first: a cubic pattern takes ~0.5 s here and would take an hour at 20,000.
-    for size, limit in ((1000, 0.1), (20000, 1)):
-        exc = _wrapped(_FakeDriverError(f'bad{filler * size}value [SQL: SELECT 1]'), 'SELECT 1', {})
-
-        start = time.perf_counter()
-        base._format_db_error(exc)
-
-        assert time.perf_counter() - start < limit
+    small, large = (
+        _wrapped(_FakeDriverError(f'bad{filler * size}value [SQL: SELECT 1]'), 'SELECT 1', {}) for size in (250, 1000)
+    )
+    assert_linear_time(base._format_db_error, small, large)
 
 
 # ---------------------------------------------------------------------------
@@ -708,6 +705,18 @@ class _FakeGlobal:
     def _validateQuery(self, conn, sql):
         """Refuse every plan with the configured error."""
         return False, self._explain_error
+
+    def _generated_sql_refusal(self, _conn, _query):
+        """Stand in for ``DatabaseGlobalBase._generated_sql_refusal``: refuse nothing.
+
+        Args:
+            _conn: The connection, unused.
+            _query: The generated SQL, unused.
+
+        Returns:
+            None.
+        """
+        return None
 
 
 def _sql_instance(fake_global):
@@ -912,7 +921,7 @@ def test_write_questions_executes_query_when_valid(is_valid_value):
         'isValid': is_valid_value,
         'query': 'SELECT 1',
     }
-    inst._executeSQLQuery = lambda sql: [{'answer': 42}]
+    inst._executeSQLQuery = lambda sql, max_rows=None: [{'answer': 42}]
     fake_instance = _FakeInstance(lanes=['text'])
     inst.instance = fake_instance
 
@@ -973,7 +982,7 @@ def _executing_instance(rows, lanes):
         'isValid': True,
         'query': 'SELECT 1',
     }
-    inst._executeSQLQuery = lambda sql: rows
+    inst._executeSQLQuery = lambda sql, max_rows=None: rows
     fake_instance = _FakeInstance(lanes=lanes)
     inst.instance = fake_instance
     return inst, fake_instance
@@ -1044,7 +1053,7 @@ def _question_instance(reply, lanes, *, explain_ok=True, rows=None):
         return dict(reply)
 
     inst._buildSQLQueryOnce = build
-    inst._executeSQLQuery = lambda sql: rows
+    inst._executeSQLQuery = lambda sql, max_rows=None: rows
     fake_instance = _FakeInstance(lanes=lanes)
     inst.instance = fake_instance
     return inst, fake_instance
@@ -1208,6 +1217,18 @@ class _RaisingDatabase:
         """Raise the configured exception."""
         raise self.exc
 
+    def _generated_sql_refusal(self, _conn, _query):
+        """Stand in for ``DatabaseGlobalBase._generated_sql_refusal``: refuse nothing, so the statement runs and fails.
+
+        Args:
+            _conn: The connection, unused.
+            _query: The generated SQL, unused.
+
+        Returns:
+            None.
+        """
+        return None
+
 
 def test_execute_sql_query_reports_a_clickhouse_failure_as_none():
     """clickhouse+native:// raises a DatabaseException that is not a SQLAlchemyError; it is still a failed query."""
@@ -1271,6 +1292,7 @@ def _empty_widgets_global(base):
     fake_global.engine = base.engine
     fake_global._validateQuery = lambda conn, sql: (True, None)
     fake_global.read_only_connection = base.read_only_connection
+    fake_global._generated_sql_refusal = base._generated_sql_refusal
     return fake_global
 
 
@@ -1308,7 +1330,47 @@ def test_get_data_returns_no_rows_as_a_valid_result(base):
     """
     result = _ask_for_widgets(_empty_widgets_global(base)).get_data({'question': 'widgets'})
 
-    assert result == {'valid': True, 'rows': [], 'sql': 'SELECT id FROM widgets', 'row_limit': 250}
+    assert result == {'valid': True, 'rows': [], 'sql': 'SELECT id FROM widgets', 'row_limit': 250, 'truncated': False}
+
+
+@pytest.mark.parametrize('limit', [float('inf'), float('-inf'), 1e999, float('nan'), 'many'])
+def test_get_data_takes_the_default_limit_for_one_no_integer_holds(base, limit):
+    # inf and 1e999 raised OverflowError out of the tool; nan and a word were already the default
+    fake_global = _empty_widgets_global(base)
+    inst = _sql_instance(fake_global)
+    inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
+        'isValid': True,
+        'query': 'SELECT id FROM widgets',
+    }
+    assert inst.get_data({'question': 'widgets', 'limit': limit})['row_limit'] == 250
+
+
+@pytest.mark.parametrize(
+    'count, query, truncated',
+    [
+        (5, 'SELECT id FROM widgets ORDER BY id', False),
+        (6, 'SELECT id FROM widgets ORDER BY id', True),
+        # The model's own LIMIT above the tool's: the tool's wins
+        (20, 'SELECT id FROM widgets ORDER BY id LIMIT 100', True),
+    ],
+)
+def test_get_data_returns_at_most_its_limit_and_says_when_there_were_more(base, count, query, truncated):
+    """The reply's row_limit is what it applied: exactly the limit is whole, one row more is cut and says so."""
+    fake_global = _empty_widgets_global(base)
+    with base.engine.begin() as conn:
+        conn.exec_driver_sql('INSERT INTO widgets (id) VALUES ' + ', '.join(f'({n})' for n in range(1, count + 1)))
+    inst = _sql_instance(fake_global)
+    inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {'isValid': True, 'query': query}
+    asked = []
+    real = inst._executeSQLQuery
+    inst._executeSQLQuery = lambda sql, max_rows=None: asked.append(max_rows) or real(sql, max_rows=max_rows)
+
+    result = inst.get_data({'question': 'widgets', 'limit': 5})
+
+    assert result['row_limit'] == 5 and result['truncated'] is truncated
+    assert [row['id'] for row in result['rows']] == list(range(1, min(count, 5) + 1))
+    # One row past the limit is read, never the whole result
+    assert asked == [6]
 
 
 @pytest.mark.parametrize('reply', [{'isValid': False}, {'isValid': True, 'query': None}])
@@ -1393,6 +1455,28 @@ def test_create_table_from_data_handles_widening_int_to_float(base):
         created = base._createTableFromData(conn, 'numbers', sample)
     # The returned column map carries it.
     assert 'value' in created
+
+
+@pytest.mark.parametrize(
+    'rows, expected',
+    [
+        # A real string first: the column is text, whatever integers follow
+        ([{'a': 'abc'}, {'a': 5}], 'VARCHAR(255)'),
+        ([{'a': 'abc'}, {'a': 5}, {'a': 6}], 'VARCHAR(255)'),
+        # A string after the null default: text again, a later integer never narrows it back
+        ([{'a': None}, {'a': 'abc'}, {'a': 5}], 'VARCHAR(255)'),
+        # The control: only the null default is narrowed by the first value
+        ([{'a': None}, {'a': 5}], 'INTEGER'),
+        ([{'a': None}, {'a': None}, {'a': 5}, {'a': 2.5}], 'FLOAT'),
+    ],
+    ids=['string then int', 'string then ints', 'none string int', 'none then int', 'none then int then float'],
+)
+def test_table_from_data_never_narrows_a_column_once_a_value_was_seen(rows, expected):
+    """A first-row string followed by integers stays text (was: INTEGER, which PostgreSQL refused for 'abc')."""
+    from ai.common.database.db_global_base import table_from_data
+
+    _, columns = table_from_data('t', rows)
+    assert columns['a'][0] == expected
 
 
 def test_create_table_from_data_empty_input_returns_none(base):
@@ -1566,3 +1650,39 @@ def test_write_questions_without_llm_does_not_raise_when_text_is_wired():
 
     assert fake_instance.text_written.startswith('No LLM is connected')
     assert fake_instance.table_written is None
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle: one engine per caller, disposed of at the end
+# ---------------------------------------------------------------------------
+
+
+class _ConfiguredGlobal(_TestableGlobal):
+    """A global whose config is a plain attribute, so beginGlobal runs on a dict."""
+
+    config = None
+
+
+def test_begin_global_opens_one_engine_and_end_global_disposes_it():
+    """BeginGlobal opens the engine once; endGlobal disposes of it and drops it."""
+    iglobal = _ConfiguredGlobal.__new__(_ConfiguredGlobal)
+    iglobal.config = {'database': 'main', 'table': 'items'}
+    opened = []
+
+    def open_engine(params, **kwargs):
+        engine = create_engine('sqlite:///:memory:', poolclass=NullPool)
+        disposed = []
+        engine.dispose = lambda *a, **k: disposed.append(True)
+        opened.append((engine, disposed))
+        return engine
+
+    iglobal._open_engine = open_engine
+
+    iglobal.beginGlobal()
+    assert len(opened) == 1 and iglobal.engine is opened[0][0]
+
+    iglobal.endGlobal()
+    assert opened[0][1] == [True]
+    assert iglobal.engine is None
+    iglobal.endGlobal()
+    assert opened[0][1] == [True]

@@ -57,28 +57,26 @@ the dictionaries instead.
 
 ## Authentication
 
-The node has no `api_key` field and holds no key. Its service declares a `reducto`
+The node's configuration has no `api_key` field. Its service declares a `reducto`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Reducto type: add one in Settings → Agent Connections with your Reducto API key, then
-choose it for the node (for yourself, your team or the workspace). The node's Reducto
-client reaches Reducto through the egress proxy, which writes the connection's key into
-each request; the client carries only a placeholder key, and its base URL is the
-connection's. The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
+choose it for the node (for yourself, your team or the workspace). The node fetches the
+key from its connection when the pipeline starts and keeps it in memory for the run.
+The connection reaches Reducto's US platform (`https://platform.reducto.ai`)
 unless its **Custom endpoint** names another: the EU or AU platform, or a Reducto of your
-own. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
+own. A Reducto of your own behind a private CA, or with a self-signed certificate, takes
+that CA's PEM certificate in the connection's **CA certificate**, trusted beside the usual
+roots and the server's outbound CA, never instead of them, and used only with a Custom
+endpoint. `REDUCTO_BASE_URL` is no longer read by the node: set the address as the Custom
 endpoint of the node's Reducto connection. While the variable is set in the engine's
 environment, a pipe holding the node is refused before it starts, rather than risk
 sending the documents to another platform. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
-chosen"). A pipe saved before connections existed still opens: the `api_key` it stored is
-dropped when it is converted. Configuration validation checks the option dictionaries
+chosen"). Configuration validation checks the option dictionaries
 only; it sends nothing to Reducto.
 
 The node pins `reductoai` 0.27.0. Each request keeps the SDK's own timeout: one hour,
-with five seconds to connect. The egress proxy, though, waits at most 300 seconds for
-Reducto to start answering, so for now a parse that takes longer fails, naming the
-proxy's reason (see *Output and failure behavior*), until the proxy takes a longer wait
-for Reducto.
+with five seconds to connect.
 
 ## Notes
 
@@ -89,8 +87,6 @@ It writes text or tables only when their respective output lane has a listener.
 If the upload or the parse fails, the document fails, naming why, and the
 node writes nothing for it:
 
-- the egress proxy's own reason when it refused the request (for example a
-  parse that outlasted the proxy's wait for Reducto's answer);
 - Reducto's HTTP status when Reducto refused it (`Reducto answered HTTP 401`
   for a key it does not take);
 - a timeout or an unreachable server.

@@ -26,7 +26,6 @@ import pytest
 
 # The engine-side modules the drivers import, loaded for real before any stub is
 # in place so none of them binds to a stub.
-import ai.common.rocketride_db  # noqa: F401
 import ai.common.schema  # noqa: F401
 import ai.common.store  # noqa: F401
 from ai.common.store.store_instance_base import NO_STORE_MESSAGE

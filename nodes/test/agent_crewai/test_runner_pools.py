@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-Nested CrewAI kickoffs never run the runner's workers dry (R113): each kickoff has a metered pool of its own.
+Nested CrewAI kickoffs never run the runner's workers dry: each kickoff has a metered pool of its own.
 
 A crew called as another crew's tool blocks a worker of its caller's pool on
 the nested kickoff (``CrewAgent._run`` -> ``runner.submit`` -> ``future.result()``),

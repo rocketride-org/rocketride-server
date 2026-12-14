@@ -8,10 +8,9 @@ HTTP client helpers for the cognee node.
 
 Thin wrappers over the cognee REST API (``/api/v1/*``) so ``IInstance`` stays a
 plain adapter that's unit-testable without the engine. Every call goes through
-the control's ``httpx.Client`` on the node's Cognee connection at the egress
-proxy (``IGlobal.client``): its base URL is the connection's server at the
-proxy, and the proxy writes the connection's key into each request, so no key
-is ever in the node. Every call raises ``CogneeRequestError`` (a
+the control's ``httpx.Client`` on the node's Cognee connection
+(``IGlobal.client``): its base URL is the connection's server, and it carries
+the connection's key, if there is one. Every call raises ``CogneeRequestError`` (a
 ``RuntimeError``) on failure, with a message that names no host, URL, key or
 Cognee text; callers surface that to the agent.
 
@@ -34,7 +33,6 @@ import httpx
 
 from ai.common.egress_chat import CONNECTION_FIX
 from ai.common.utils import get_with_retry
-from ai.egress.client import proxy_refusal, proxy_refusal_reason
 
 _REMEMBER_PATH = '/api/v1/remember'
 _RECALL_PATH = '/api/v1/recall'
@@ -47,29 +45,8 @@ NODE_TITLE = 'Cognee'
 #: A key Cognee refused (its 401): the connection's key, never a field of the node's.
 KEY_REFUSED = f'{NODE_TITLE}: Cognee refused the key: {CONNECTION_FIX}'
 
-#: Every request's headers: no key (the proxy writes the connection's into X-Api-Key).
+#: Every request's headers (the client carries the connection's key in X-Api-Key).
 _HEADERS: Dict[str, str] = {'accept': 'application/json'}
-
-#: The fix for a connection whose URL is plain http where the proxy sends no key without TLS.
-_TLS_FIX = (
-    'put TLS (https) in front of the Cognee server, or, on a RocketRide server of your own, '
-    'use its private address with egress.allow_private on'
-)
-
-#: Plain http to a public address: the proxy sends a key across a public network over TLS only.
-PLAIN_HTTP_PUBLIC = (
-    f'{NODE_TITLE}: the egress proxy will not send the Cognee key over plain http to a public address: {_TLS_FIX}'
-)
-
-#: Plain http where the server allows no private address (the hosted one, or egress.allow_private off).
-PLAIN_HTTP_REFUSED = f'{NODE_TITLE}: the egress proxy will not send the Cognee key over plain http here: {_TLS_FIX}'
-
-#: The node's sentence for each plain-http refusal, by the stable code the proxy gives it
-#: (``ai.egress.destination.REFUSAL_REASONS``): never by the proxy's words, which may change.
-_PLAIN_HTTP_BY_REASON: Dict[str, str] = {
-    'plain_http_public': PLAIN_HTTP_PUBLIC,
-    'plain_http': PLAIN_HTTP_REFUSED,
-}
 
 
 class CogneeRequestError(RuntimeError):
@@ -88,7 +65,7 @@ def remember(
     Ingest text and build its knowledge graph with one non-retried request.
 
     Args:
-        client: The control's client on its connection at the egress proxy.
+        client: The control's client on its connection.
         text: The plain text to remember, sent as one UTF-8 markdown file.
         dataset: The dataset to remember it in.
         run_in_background: Queue processing and return at once when True.
@@ -141,7 +118,7 @@ def recall(
     but the wire contract always enables it so callers cannot disable provenance.
 
     Args:
-        client: The control's client on its connection at the egress proxy.
+        client: The control's client on its connection.
         query: The natural-language question.
         dataset: The dataset to recall from.
         search_type: Cognee's retrieval strategy.
@@ -185,7 +162,7 @@ def list_datasets(client: httpx.Client, *, timeout: float) -> list[dict[str, Any
     List datasets visible to the authenticated Cognee user.
 
     Args:
-        client: The control's client on its connection at the egress proxy.
+        client: The control's client on its connection.
         timeout: Each attempt's timeout, in seconds.
 
     Returns:
@@ -216,7 +193,7 @@ def get_dataset_status(
     Return a stable pending/running/completed/failed dataset status.
 
     Args:
-        client: The control's client on its connection at the egress proxy.
+        client: The control's client on its connection.
         dataset_id: The dataset's id (from :func:`list_datasets`).
         timeout: Each attempt's timeout, in seconds.
 
@@ -277,10 +254,7 @@ def _as_request_error(exc: httpx.HTTPError, op: str) -> CogneeRequestError:
     Name a failed Cognee request in one sentence an agent may see: never a host, URL, key or Cognee's text.
 
     A server out of reach and a refused key are a fixed classification naming
-    the connection, where they are fixed. The egress proxy's own refusal (no
-    connection chosen, a request its rules do not allow, the server out of its
-    reach) is shown in the proxy's words, which name no value. Any other
-    status keeps the node's message, naming the status only (402 its budget).
+    the connection, where they are fixed. Any other status keeps the node's message, naming the status only (402 its budget).
 
     Args:
         exc: The failure: an ``httpx.HTTPStatusError`` or a transport error.
@@ -289,21 +263,14 @@ def _as_request_error(exc: httpx.HTTPError, op: str) -> CogneeRequestError:
     Returns:
         The error to raise.
     """
-    # Step 1: a transport failure between the node and the proxy: the timeout first (a timeout is one too)
+    # Step 1: a transport failure: the timeout first (a timeout is one too)
     if isinstance(exc, httpx.TimeoutException):
         return CogneeRequestError(f'{NODE_TITLE}: could not reach Cognee (timed out): {CONNECTION_FIX}')
     if not isinstance(exc, httpx.HTTPStatusError):
         reason = 'TLS refused' if _caused_by_tls(exc) else 'unreachable'
         return CogneeRequestError(f'{NODE_TITLE}: could not reach Cognee ({reason}): {CONNECTION_FIX}')
 
-    # Step 2: the egress proxy's own refusal, not Cognee's: plain http it will
-    # not carry the key over (told by its reason code) says why and what to do, any other in its own words
-    refused = proxy_refusal(exc.response)
-    if refused:
-        plain_http = _PLAIN_HTTP_BY_REASON.get(proxy_refusal_reason(exc.response) or '')
-        return CogneeRequestError(plain_http or f'Cognee request refused by the egress proxy: {refused}')
-
-    # Step 3: Cognee's answer, by status. A 403 is a permission Cognee's user
+    # Step 2: Cognee's answer, by status. A 403 is a permission Cognee's user
     # lacks on a dataset, not a refused key, so it keeps the generic message
     status: Optional[int] = exc.response.status_code
     if status == 401:

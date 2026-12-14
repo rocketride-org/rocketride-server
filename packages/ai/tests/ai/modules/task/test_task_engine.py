@@ -15,9 +15,8 @@ Focus areas:
 - ``note_activity`` / ``idle_since`` / ``idle_seconds`` / ``ages`` — the engine's own inactivity timer
 - ``send_scheduled_updates`` — state setter
 
-Two methods are already exercised by separate, security-focused tests:
+One method is already exercised by separate, security-focused tests:
 
-- ``_resolve_pipeline`` — see ``test_env_var_exfil.py``
 - ``_task_file_bytes`` with the subprocess runtime's writer — see
   ``test_temp_file_security.py``
 
@@ -29,10 +28,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import base64
-import copy
 import hashlib
 import json
+import os
 import re
 import sys
 import tempfile
@@ -45,19 +43,23 @@ from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task.launcher import SubprocessLauncher
+from ai.modules.task.launcher.docker import DockerLauncher
+from ai.modules.task.launcher.k8s import K8sLauncher
+from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
     CONST_HYDRADB_DEFAULT_BASE_URL,
-    CONST_PARAM_TOKEN_SECRET_ENV,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
+    SHARED_EXIT_CRASHED,
+    SHARED_EXIT_START_FAILED,
+    SHARED_EXIT_STOPPED,
     TaskEngine,
     cap_trace_payload,
-    db_access,
     engine_env_violation,
     filter_subprocess_env,
     merge_status_notes,
-    resolve_parameter_tokens,
+    presenting_credential,
     saas_pipeline_violation,
 )
 from ai.modules.task.trace_owner import TraceOwners
@@ -98,20 +100,24 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         trace_owners=TraceOwners(),
         egress_admit=lambda engine, runtime: None,
         egress_revoke=lambda engine: None,
-        egress_forget_control=lambda control_id: None,
     )
+    # The default runtime, spawn: a hosted engine's launch gets a home of its own (_build_subprocess_env)
+    t._launcher = SimpleNamespace(isolated=False)
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
+    # No node of its pipeline has a requirement file, as __init__ leaves an engine given none
+    t.node_requirements = {}
     # Refused output lines' reports, as __init__ starts them (the teardown cancels any due)
     t._refusal_reports = {}
     t._is_terminating = False
     t.shared = False
-    # A request source's engine: it runs no work of its own, so it keeps no started values
+    # A request source's engine: it runs no work of its own
     t.self_driven = False
-    t.started_env = None
     # One hold, which lets the engine age: the control that started it
     t._holds = {'dev.user-1.acme.proj-test.src-id': True}
+    # No first holder recorded, as __init__ leaves it: the first acquire on an engine holding nothing records it
+    t._first_holder = ''
     # No binding open yet, as __init__ leaves it (a release ends the released control's bindings)
     t._bindings = {}
     t.dormant_reason = None
@@ -152,6 +158,25 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     # Channel state __init__ would have set
     TaskEngine._reset_channel_state(t)
     return t
+
+
+@pytest.fixture(autouse=True)
+def _launch_homes_in_tmp_path(monkeypatch, tmp_path):
+    """
+    A hosted or shared-host environment built here makes its launch home under the test's own folder.
+
+    Most tests build the environment without ending the launch, so the home is never removed by an end;
+    under ``tmp_path`` it goes with the test's folder instead of staying in the system temp folder. Nor does
+    such a build make the NLTK_DATA folder it defaults to under the real home of whoever runs the tests
+    (``task_home.model_cache_env``); test_task_home.py covers that folder under a home of its own.
+    """
+    import ai.modules.task.task_home as task_home
+
+    root = tmp_path / 'launch-homes'
+    root.mkdir()
+    monkeypatch.setattr(task_home, 'task_home_root', lambda: str(root))
+    monkeypatch.setattr(task_home, '_make_cache_folder', lambda path: None)
+    return root
 
 
 async def _reach_or_join(reached: asyncio.Event, call: asyncio.Future) -> None:
@@ -196,7 +221,7 @@ async def _reach_or_join(reached: asyncio.Event, call: asyncio.Future) -> None:
 def test_check_pipeline_raises_when_source_missing():
     """A pipeline whose ``source`` id is absent from components raises ValueError."""
     t = _task(source='not-there')
-    pipeline = {'components': [{'id': 'other', 'config': {}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'other', 'config': {}}]}
     with pytest.raises(ValueError, match='source component "not-there"'):
         TaskEngine._check_pipeline(t, pipeline)
 
@@ -205,7 +230,7 @@ def test_check_pipeline_creates_config_dict_if_missing():
     """A source component without ``config`` gets an empty dict inserted."""
     t = _task(source='src')
     component = {'id': 'src'}
-    pipeline = {'components': [component]}
+    pipeline = {'schema': 2, 'components': [component]}
     TaskEngine._check_pipeline(t, pipeline)
     assert component['config'] == {'mode': 'Source', 'type': 'Unknown'}
 
@@ -214,7 +239,7 @@ def test_check_pipeline_fills_mode_and_type_defaults():
     """Missing mode defaults to 'Source'; missing type defaults to the component's provider."""
     t = _task(source='src')
     component = {'id': 'src', 'provider': 'kafka', 'config': {}}
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert component['config']['mode'] == 'Source'
     assert component['config']['type'] == 'kafka'
 
@@ -227,7 +252,7 @@ def test_check_pipeline_preserves_existing_mode_and_type():
         'provider': 'kafka',
         'config': {'mode': 'Custom', 'type': 'overridden'},
     }
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert component['config']['mode'] == 'Custom'
     assert component['config']['type'] == 'overridden'
 
@@ -236,14 +261,14 @@ def test_check_pipeline_composes_status_name_from_task_name():
     """status.name = f'{task_name}.{component_name | source_id}'."""
     t = _task(source='src', task_name='daily-ingest')
     component = {'id': 'src', 'name': 'reader'}
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert t._status.name == 'daily-ingest.reader'
 
 
 def test_check_pipeline_falls_back_to_task_id_and_source_id():
     """When neither task_name nor component.name are set, ids are used."""
     t = _task(source='src')
-    TaskEngine._check_pipeline(t, {'components': [{'id': 'src'}]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [{'id': 'src'}]})
     assert t._status.name == 'task-test.src'
 
 
@@ -251,7 +276,7 @@ def test_check_pipeline_uses_config_name_when_component_name_missing():
     """If the component has no top-level name, fall back to config.name."""
     t = _task(source='src')
     component = {'id': 'src', 'config': {'name': 'from-config'}}
-    TaskEngine._check_pipeline(t, {'components': [component]})
+    TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert t._status.name == 'task-test.from-config'
 
 
@@ -265,6 +290,7 @@ def test_build_task_returns_subprocess_config_shape(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'bin' / 'engine.exe'))
 
     pipeline = {
+        'schema': 2,
         'version': 2,
         'source': 'src',
         'project_id': 'proj-1',
@@ -283,6 +309,7 @@ def test_build_task_returns_subprocess_config_shape(tmp_path, monkeypatch):
     assert config['config']['pipelineTraceLevel'] is None
     # The SHAPE of the spec (C.22): the components with empty configs, the parameters map beside them
     assert config['config']['pipeline'] == {
+        'schema': 2,
         'version': 2,
         'source': 'src',
         'project_id': 'proj-1',
@@ -303,10 +330,42 @@ def test_build_task_supplies_pipeline_version_default(monkeypatch, tmp_path):
     """An absent ``version`` field defaults to 1."""
     monkeypatch.setattr(sys, 'executable', str(tmp_path / 'engine.exe'))
 
-    pipeline = {'source': 'src', 'components': []}
+    pipeline = {'schema': 2, 'source': 'src', 'components': []}
     t = _task(pipeline=pipeline)
     config = TaskEngine._build_task(t, pipeline)
     assert config['config']['pipeline']['version'] == 1
+
+
+def test_the_task_file_carries_its_nodes_requirement_files_by_folder_unchanged():
+    """A top-level ``nodeRequirements``: {node folder: {path: text}}, each text as the server read it."""
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    t = _task(pipeline=pipeline)
+    # Line ends, a character outside ASCII and a nested path: nothing is rewritten on the way
+    requirements = {
+        'store_chroma': {'requirements.txt': 'chromadb>=0.5\r\nhttpx  # café\r\n', 'gpu/overrides.txt': 'numpy<2\n'},
+        'acme__echo': {'requirements-extra.txt': 'requests\n'},
+    }
+    t.node_requirements = requirements
+
+    task = TaskEngine._build_task(t, pipeline)
+    written = json.loads(TaskEngine._task_file_bytes(t, pipeline, '/data').decode('utf-8'))
+
+    assert task['nodeRequirements'] == requirements
+    assert written['nodeRequirements'] == requirements
+    # Beside the other top-level members, never inside the engine's config or the pipeline
+    assert 'nodeRequirements' not in written['config'] and 'nodeRequirements' not in written['config']['pipeline']
+    # The task's copy: writing it changes nothing the engine keeps for its next launch
+    task['nodeRequirements']['store_chroma']['requirements.txt'] = 'changed'
+    assert t.node_requirements['store_chroma']['requirements.txt'] == 'chromadb>=0.5\r\nhttpx  # café\r\n'
+
+
+def test_a_task_file_whose_nodes_have_no_requirement_file_has_no_such_member():
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    t = _task(pipeline=pipeline)
+    t.node_requirements = {}
+
+    assert 'nodeRequirements' not in TaskEngine._build_task(t, pipeline)
+    assert b'nodeRequirements' not in TaskEngine._task_file_bytes(t, pipeline, '/data')
 
 
 # ---------------------------------------------------------------------------
@@ -797,56 +856,36 @@ async def test_forward_task_event_non_debugger_routes_to_server_broadcast():
 
 
 # ---------------------------------------------------------------------------
-# db_access
+# presenting_credential
 # ---------------------------------------------------------------------------
 
 
-def test_db_access_detects_each_provider():
-    """Each of the three RocketRide cloud DB providers asks for its database
-    (the org one by default); the chat source makes the pipeline public.
-    """
-    for provider in ('rocketride_sql', 'rocketride_vector', 'rocketride_graph'):
-        pipeline = {'components': [{'id': 'a', 'provider': 'chat'}, {'id': 'b', 'provider': provider}]}
-        assert db_access(pipeline) == ([('org', '')], True), provider
+def _conn(auth):
+    """A connection whose account presents ``auth`` (a connection with no account for ``auth=...``)."""
+    conn = MagicMock()
+    conn._account_info = None if auth is ... else SimpleNamespace(auth=auth)
+    return conn
 
 
-def test_db_access_empty_without_db_nodes():
-    """Ordinary pipelines never trigger provisioning."""
-    pipeline = {'components': [{'id': 'a', 'provider': 'chat'}, {'id': 'b', 'provider': 'db_postgres'}]}
-    assert db_access(pipeline) == ([], True)
+def test_the_presenting_credential_is_the_connections_auth():
+    assert presenting_credential(_conn('rr_key')) == 'rr_key'
+    # The trusted in-process deploy dispatch holds none
+    assert presenting_credential(_conn('')) == ''
 
 
-def test_db_access_resolves_a_db_node_only_eaas_serves(monkeypatch):
-    """A DB node the server does not carry is resolved with the schema the node store keeps for it."""
-    import ai.modules.task.task_engine as engine
-    from ai.common import node_config
-
-    served = node_config.node_schema('rocketride_sql')
-    assert served is not None
-    pipeline = {'components': [{'id': 'db', 'provider': 'rocketride_sql'}]}
-
-    # The engine no longer knows the node; EaaS serves it
-    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
-    monkeypatch.setattr(engine.node_store, '_schemas', {'rocketride_sql': served})
-    assert db_access(pipeline) == ([('org', '')], False)
-
-    # Neither knows it: the run cannot be authorized for a database it cannot read the target of
-    monkeypatch.setattr(engine.node_store, '_schemas', {})
-    with pytest.raises(Exception, match='was not found'):
-        db_access(pipeline)
-
-
-def test_db_access_tolerates_malformed_components():
-    """Missing components / non-dict entries must not raise at task start."""
-    assert db_access({}) == ([], False)
-    assert db_access({'components': ['not-a-dict', {'no-provider': True}]}) == ([], False)
+def test_no_connection_or_no_account_presents_none():
+    assert presenting_credential(None) is None
+    assert presenting_credential(_conn(...)) is None
+    # A stand-in whose attributes are not strings is not a credential
+    assert presenting_credential(MagicMock()) is None
 
 
 # ---------------------------------------------------------------------------
-# _build_subprocess_env — RocketRide DB credential hygiene
+# _build_subprocess_env — no database credential reaches the child (R7 §7.4)
 # ---------------------------------------------------------------------------
 
-_DB_PIPELINE = {'components': [{'id': 'db', 'provider': 'rocketride_sql'}]}
+#: The connection-string names the engine once wrote into the child's environment; they stay stripped.
+_RETIRED_DB_NAMES = ('ROCKETRIDE_DB_DSNS', 'ROCKETRIDE_DB_RESOLVE_ERROR', 'ROCKETRIDE_DB_DSN')
 
 
 def _env_task(pipeline=None):
@@ -856,14 +895,23 @@ def _env_task(pipeline=None):
 
 
 async def _build_env(t):
-    """Build the env the way start_task does: from db_access of the pipeline."""
-    return await TaskEngine._build_subprocess_env(t, db_access(t._pipeline))
+    """Build the env the way start_task does."""
+    return await TaskEngine._build_subprocess_env(t)
 
 
-def _patch_resolve(monkeypatch, fake):
+def _database_questions(monkeypatch):
+    """Record every database question put to the account, authorize or resolve; R7 asks none outside a handle's open."""
     import ai.account
 
-    monkeypatch.setattr(ai.account.account, 'resolve_db_dsn', fake)
+    asked = []
+
+    async def asked_for(*args, **kwargs):
+        asked.append((args, kwargs))
+        raise AssertionError('a database is authorized and resolved only when a handle opens')
+
+    for name in ('authorize_db_target', 'authorize_door_target', 'resolve_db_dsn'):
+        monkeypatch.setattr(ai.account.account, name, asked_for, raising=False)
+    return asked
 
 
 @pytest.mark.asyncio
@@ -889,6 +937,27 @@ async def test_subprocess_env_scrubs_broker_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('provider', ['rocketride_sql', 'rocketride_vector', 'rocketride_graph'])
+async def test_a_private_engines_environment_never_holds_a_database_connection_string(monkeypatch, provider):
+    """R7 §7.4: a private engine whose pipeline has a cloud database node gets no DSN map, no resolve
+    error and no legacy single DSN, whatever the parent holds or an operator opts in, and building its
+    environment asks the account nothing about a database.
+    """
+    asked = _database_questions(monkeypatch)
+    for name in _RETIRED_DB_NAMES:
+        monkeypatch.setenv(name, 'postgresql://stale@parent/db')
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', '*')
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'db', 'provider': provider}]})
+    # A private engine: its key names its owner
+    assert not t.shared and t.engine_key.endswith(':user-1')
+
+    env = await _build_env(t)
+
+    assert [name for name in _RETIRED_DB_NAMES if name in env] == []
+    assert asked == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('parent', [None, '0', 'false', '1'])
 @pytest.mark.parametrize('opt_in', [None, '*', 'PYTHON_DOTENV_DISABLED'])
 async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_opt_in_says(monkeypatch, parent, opt_in):
@@ -905,414 +974,38 @@ async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_o
     else:
         monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
 
-    async def fake_resolve(tenant_id):
-        return 'postgresql://tenant@pooler/db?sslmode=require'
-
-    _patch_resolve(monkeypatch, fake_resolve)
     # a task with no database and one with one: both build their env here
-    for pipeline in ({}, _DB_PIPELINE):
+    for pipeline in ({}, {'schema': 2, 'components': [{'id': 'db', 'provider': 'rocketride_sql'}]}):
         env = await _build_env(_env_task(pipeline=pipeline))
         assert CONST_DOTENV_DISABLED_ENV == 'PYTHON_DOTENV_DISABLED'
         assert env[CONST_DOTENV_DISABLED_ENV] == '1'
 
 
 @pytest.mark.asyncio
-async def test_subprocess_env_injects_resolved_dsn(monkeypatch):
-    # Capture the tenant OUTSIDE the stub and assert after: _build_subprocess_env
-    # converts resolver exceptions into ROCKETRIDE_DB_RESOLVE_ERROR, so an
-    # AssertionError raised inside fake_resolve would be swallowed and surface
-    # as a missing DSN key here instead of the real tenant mismatch.
-    seen = {}
-
-    async def fake_resolve(tenant_id):
-        # The tenant is the ORG (B6) — the user is only the OSS fallback.
-        seen['tenant'] = tenant_id
-        return 'postgresql://tenant@pooler/db?sslmode=require'
-
-    _patch_resolve(monkeypatch, fake_resolve)
-    env = await _build_env(_env_task(pipeline=_DB_PIPELINE))
-    assert json.loads(env['ROCKETRIDE_DB_DSNS']) == {'org': 'postgresql://tenant@pooler/db?sslmode=require'}
-    assert seen['tenant'] == 'org-1'
-
-
-@pytest.mark.asyncio
-async def test_subprocess_env_dsn_tenant_is_the_org(monkeypatch):
-    """The DB tenant is the ORG, not the user: a deploy run (client_id='')
-    still resolves, and an org switch cannot silently re-point a user's DB
-    nodes at another database.
-    """
-    seen = {}
-
-    async def fake_resolve(tenant_id):
-        seen['tenant'] = tenant_id
-        return 'postgresql://tenant@pooler/db'
-
-    _patch_resolve(monkeypatch, fake_resolve)
-    # A deploy-shaped task: no client identity at all, org present.
-    t = _env_task(pipeline=_DB_PIPELINE)
-    t.client_id = ''
-    env = await _build_env(t)
-    assert json.loads(env['ROCKETRIDE_DB_DSNS']) == {'org': 'postgresql://tenant@pooler/db'}
-    assert seen['tenant'] == 'org-1'
-
-
-@pytest.mark.asyncio
-async def test_subprocess_env_dsn_falls_back_to_client_without_an_org(monkeypatch):
-    """OSS/single-user (no org concept): the user stays the tenant."""
-    seen = {}
-
-    async def fake_resolve(tenant_id):
-        seen['tenant'] = tenant_id
-        return 'postgresql://tenant@pooler/db'
-
-    _patch_resolve(monkeypatch, fake_resolve)
-    t = _env_task(pipeline=_DB_PIPELINE)
-    t.org_id = ''
-    await _build_env(t)
-    assert seen['tenant'] == 'client-env-test'
-
-
-@pytest.mark.asyncio
-async def test_subprocess_env_stale_dsn_does_not_survive_broker_failure(monkeypatch):
-    """A parent-env DSN must not become the node's DSN when resolution fails —
-    it could point at another tenant. The failure reason is passed down instead.
-    """
-    monkeypatch.setenv('ROCKETRIDE_DB_DSN', 'postgresql://stale@parent/other-tenant')
-
-    async def fake_resolve(client_id):
-        raise RuntimeError('DB broker request failed: HTTP 503')
-
-    _patch_resolve(monkeypatch, fake_resolve)
-    t = _env_task(pipeline=_DB_PIPELINE)
-    env = await _build_env(t)
-
-    assert 'ROCKETRIDE_DB_DSN' not in env
-    assert (
-        env['ROCKETRIDE_DB_RESOLVE_ERROR'] == 'the org database failed to resolve: DB broker request failed: HTTP 503'
-    )
-    t.debug_message.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_subprocess_env_unconfigured_account_reports_missing_cloud_db(monkeypatch):
-    """No broker on this engine (#2463): still non-fatal, but the node gets a
-    reason that names the missing cloud database, so it does not fall back to
-    the ROCKETRIDE_CLIENT_ID message nothing documents.
-    """
-
-    async def fake_resolve(client_id):
-        raise NotImplementedError('no RocketRide cloud database is configured on this server')
-
-    _patch_resolve(monkeypatch, fake_resolve)
-    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: False)
-    warn = MagicMock()
-    monkeypatch.setattr('ai.modules.task.task_engine.warning', warn)
-    t = _env_task(pipeline=_DB_PIPELINE)
-    env = await _build_env(t)
-    assert 'ROCKETRIDE_DB_DSN' not in env
-    assert env['ROCKETRIDE_DB_RESOLVE_ERROR'] == TaskEngine._NO_CLOUD_DB_REASON
-    assert 'this server has no RocketRide cloud database' in env['ROCKETRIDE_DB_RESOLVE_ERROR']
-    assert 'ROCKETRIDE_CLIENT_ID' not in env['ROCKETRIDE_DB_RESOLVE_ERROR']
-    # Missing broker config is normal on a local engine: debug only.
-    t.debug_message.assert_called_once()
-    assert 'no database broker' in t.debug_message.call_args.args[0]
-    warn.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('hosted_signal', ['flag', 'capability'])
-async def test_subprocess_env_hosted_missing_broker_warns_and_directs_to_operator(monkeypatch, hosted_signal):
-    import ai.account
-    import ai.modules.task.task_engine as engine
-
-    async def fake_resolve(client_id):
-        raise NotImplementedError('broker not configured')
-
-    _patch_resolve(monkeypatch, fake_resolve)
-    monkeypatch.setattr(engine, 'startup_args', lambda: ['--saas'] if hosted_signal == 'flag' else [])
-    monkeypatch.setattr(ai.account.account, 'capabilities', ['saas'] if hosted_signal == 'capability' else [])
-    warn = MagicMock()
-    monkeypatch.setattr(engine, 'warning', warn)
-    monkeypatch.setenv('ROCKETRIDE_DB_DSN', 'postgresql://stale@parent/other-tenant')
-    monkeypatch.setenv('RR_DB_BROKER_URL', 'https://broker.example/provision')
-    monkeypatch.setenv('RR_DB_BROKER_TOKEN', 'secret-test-token')
-    t = _env_task(pipeline=_DB_PIPELINE)
-    env = await _build_env(t)
-    reason = env['ROCKETRIDE_DB_RESOLVE_ERROR']
-    assert reason == TaskEngine._CLOUD_DB_CONFIG_ERROR_REASON
-    assert 'Contact the server operator' in reason
-    assert 'db_postgres' not in reason
-    for name in ('ROCKETRIDE_DB_DSN', 'RR_DB_BROKER_URL', 'RR_DB_BROKER_TOKEN'):
-        assert name not in env
-    warn.assert_called_once_with(f'RocketRide DB DSN not resolved: {reason}')
-    t.debug_message.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# _build_subprocess_env — per-scope authorization and the DSN map (SDD 4.6)
-# ---------------------------------------------------------------------------
-
-# One component per node type, in the shape the canvas saves: a tree addressed
-# by the schema paths (these nodes' properties all live at the root), with the
-# unset keys left to their defaults (sql: the org database).
-_SCOPED_PIPELINE = {
-    'components': [
-        {'id': 'chat_1', 'provider': 'chat', 'config': {'mode': 'Source'}},
-        {'id': 'sql_1', 'provider': 'rocketride_sql', 'config': {'table': 't'}},
-        {'id': 'vec_1', 'provider': 'rocketride_vector', 'config': {'scope': 'team'}},
-        {'id': 'graph_1', 'provider': 'rocketride_graph', 'config': {'scope': 'user', 'target': 'user-2'}},
-    ]
-}
-
-
-def _fake_db_account(monkeypatch, deny=None, owner=None):
-    """Swap the account's authorize/resolve for recorders. ``deny(target)``
-    returns a reason to refuse that target, or None to allow it. An allow
-    names the requested team or user id as its owner_id, as the SaaS
-    account does, unless ``owner(target)`` names another.
-    """
-    import ai.account
-    from ai.account.base import DbDecision
-
-    calls = {'authorize': [], 'resolve': []}
-
-    async def authorize(identity, target=None):
-        calls['authorize'].append((identity, target))
-        reason = deny(target) if deny else None
-        if reason:
-            return DbDecision(False, reason, True)
-        approved = owner(target) if owner else target.get('team_id') or target.get('user_id') or ''
-        return DbDecision(True, 'ok', False, approved)
-
-    async def resolve(client_id, scope='org', owner_id=''):
-        calls['resolve'].append((client_id, scope, owner_id))
-        return f'postgresql://{scope}-{owner_id or client_id}@pooler/db'
-
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize)
-    monkeypatch.setattr(ai.account.account, 'resolve_db_dsn', resolve)
-    return calls
-
-
-@pytest.mark.asyncio
-async def test_db_dsn_map_has_one_entry_per_scope(monkeypatch):
-    calls = _fake_db_account(monkeypatch)
-    env = await _build_env(_env_task(pipeline=_SCOPED_PIPELINE))
-
-    assert json.loads(env['ROCKETRIDE_DB_DSNS']) == {
-        'org': 'postgresql://org-org-1@pooler/db',
-        'team': 'postgresql://team-team-1@pooler/db',
-        'user:user-2': 'postgresql://user-user-2@pooler/db',
-    }
-    # The map is the only delivery: no single-DSN variable.
-    assert 'ROCKETRIDE_DB_DSN' not in env
-    assert [target for _, target in calls['authorize']] == [
-        {'scope': 'org'},
-        {'scope': 'team', 'team_id': 'team-1'},
-        {'scope': 'user', 'user_id': 'user-2'},
-    ]
-    # The org call is the unchanged single-tenant one; team and user are scoped.
-    assert calls['resolve'] == [('org-1', 'org', ''), ('org-1', 'team', 'team-1'), ('org-1', 'user', 'user-2')]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ('client_id', 'run_kind', 'owner_kind', 'expected_user'),
+    'components',
     [
-        ('user-1', 'dev', 'user', 'user-1'),  # builder run, store app, address-fed dev run
-        ('', 'deploy', 'team', ''),  # @team deploy: no user
-        ('user-1', 'deploy', 'user', 'user-1'),  # @me deploy
+        # A cloud database node beside a source.
+        [{'id': 'src', 'provider': 'webhook'}, {'id': 'db', 'provider': 'rocketride_sql'}],
+        # A DB node with its scope written in its setting.
+        [
+            {'id': 'src', 'provider': 'tools'},
+            {'id': 'db', 'provider': 'rocketride_graph', 'config': {'scope': '@team'}},
+        ],
     ],
 )
-async def test_db_identity_comes_from_the_task(monkeypatch, client_id, run_kind, owner_kind, expected_user):
-    calls = _fake_db_account(monkeypatch)
-    t = _env_task(pipeline=_DB_PIPELINE)
-    t.client_id, t._run_kind, t._owner_kind = client_id, run_kind, owner_kind
-    await _build_env(t)
-
-    identity, target = calls['authorize'][0]
-    assert target == {'scope': 'org'}
-    assert identity == {
-        'org_id': 'org-1',
-        'user_id': expected_user,
-        'team_id': 'team-1',
-        'run_kind': run_kind,
-        'owner_kind': owner_kind,
-        'public_endpoint': False,
-        'path': 'pipeline',
-        'task_id': 'task-test',
-    }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ('source', 'public'),
-    [('chat', True), ('dropper', True), ('webhook', True), ('discord', True), ('telegram', True), ('tools', False)],
-)
-async def test_public_endpoint_comes_from_the_source_nodes(monkeypatch, source, public):
-    """Every task is addressed the same way, so nothing on the task itself
-    can decide this: the pipeline's source providers do (OQ 14).
-    """
-    calls = _fake_db_account(monkeypatch)
-    pipeline = {'components': [{'id': 's', 'provider': source}, {'id': 'db', 'provider': 'rocketride_sql'}]}
-    await _build_env(_env_task(pipeline=pipeline))
-    assert calls['authorize'][0][0]['public_endpoint'] is public
-
-
-@pytest.mark.asyncio
-async def test_denial_fails_task_start_before_anything_is_provisioned(monkeypatch):
-    calls = _fake_db_account(
-        monkeypatch, deny=lambda target: 'public_endpoint_cannot_use_user_db' if target['scope'] == 'user' else None
-    )
-    with pytest.raises(PermissionError, match="user database 'user-2': public_endpoint_cannot_use_user_db"):
-        await _build_env(_env_task(pipeline=_SCOPED_PIPELINE))
-    assert calls['resolve'] == []
-
-
-@pytest.mark.asyncio
-async def test_team_deploy_asks_for_a_user_database_with_no_user(monkeypatch):
-    """A team deploy has no user: the request carries user_id='' and the
-    account layer refuses it (hard rule 1). Nothing is resolved.
-    """
-    calls = _fake_db_account(
-        monkeypatch, deny=lambda target: 'team_deploy_has_no_user' if target['scope'] == 'user' else None
-    )
-    t = _env_task(pipeline={'components': [{'id': 'g', 'provider': 'rocketride_graph', 'config': {'scope': 'user'}}]})
-    t.client_id, t._run_kind, t._owner_kind = '', 'deploy', 'team'
-    with pytest.raises(PermissionError, match='team_deploy_has_no_user'):
-        await _build_env(t)
-    assert calls['authorize'][0][1] == {'scope': 'user', 'user_id': ''}
-    assert calls['resolve'] == []
-
-
-@pytest.mark.asyncio
-async def test_own_team_named_twice_is_one_database(monkeypatch):
-    """scope=team with no target and with the run's own team id are the same
-    database: authorized and resolved once, delivered under both keys.
-    """
-    calls = _fake_db_account(monkeypatch)
-    pipeline = {
-        'components': [
-            {'id': 'a', 'provider': 'rocketride_sql', 'config': {'scope': 'team'}},
-            {'id': 'b', 'provider': 'rocketride_graph', 'config': {'scope': 'team', 'target': 'team-1'}},
-        ]
-    }
-    env = await _build_env(_env_task(pipeline=pipeline))
-    assert json.loads(env['ROCKETRIDE_DB_DSNS']) == {
-        'team': 'postgresql://team-team-1@pooler/db',
-        'team:team-1': 'postgresql://team-team-1@pooler/db',
-    }
-    assert len(calls['authorize']) == 1 and len(calls['resolve']) == 1
-
-
-@pytest.mark.asyncio
-async def test_the_engine_resolves_the_database_the_decision_named(monkeypatch):
-    """rocketride-saas #833 review: the engine provisions decision.owner_id,
-    the id that was checked, never its own re-derivation of the target.
-    """
-    calls = _fake_db_account(monkeypatch, owner=lambda target: 'team-checked' if target['scope'] == 'team' else '')
-    pipeline = {'components': [{'id': 'a', 'provider': 'rocketride_sql', 'config': {'scope': 'team'}}]}
-    env = await _build_env(_env_task(pipeline=pipeline))
-    assert calls['authorize'][0][1] == {'scope': 'team', 'team_id': 'team-1'}
-    assert calls['resolve'] == [('org-1', 'team', 'team-checked')]
-    assert json.loads(env['ROCKETRIDE_DB_DSNS']) == {'team': 'postgresql://team-team-checked@pooler/db'}
-
-
-@pytest.mark.asyncio
-async def test_malformed_scope_fails_task_start(monkeypatch):
-    """The resolver refuses the value against the schema's enum before the DB layer sees it."""
-    calls = _fake_db_account(monkeypatch)
-    pipeline = {'components': [{'id': 'sql_1', 'provider': 'rocketride_sql', 'config': {'scope': 'everyone'}}]}
-    with pytest.raises(ValueError, match="sql_1: \"scope\" must be one of \\['org', 'team', 'user'\\]") as refused:
-        await _build_env(_env_task(pipeline=pipeline))
-    # The options are named, never the value the config holds
-    assert 'everyone' not in str(refused.value)
-    assert calls['authorize'] == []
-
-
-@pytest.mark.asyncio
-async def test_authorize_raising_fails_task_start_and_issues_no_dsn(monkeypatch):
-    """An authorization check that errors (the account layer is down) fails
-    closed: the start raises and nothing is provisioned.
-    """
-    import ai.account
-
-    calls = _fake_db_account(monkeypatch)
-
-    async def authorize(identity, target=None):
-        raise RuntimeError('membership lookup failed')
-
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize)
-    with pytest.raises(RuntimeError, match='membership lookup failed'):
-        await _build_env(_env_task(pipeline=_SCOPED_PIPELINE))
-    assert calls['resolve'] == []
-
-
-@pytest.mark.asyncio
-async def test_failed_resolve_names_the_database_that_failed(monkeypatch):
-    """One failed resolve delivers no DSN at all (fail closed), and the
-    reason every node reports names the database that failed, not the org
-    database the first node asked for.
-    """
-    calls = _fake_db_account(monkeypatch)
-
-    async def resolve(client_id, scope='org', owner_id=''):
-        calls['resolve'].append((client_id, scope, owner_id))
-        if scope == 'team':
-            raise RuntimeError('DB broker rejected provision for this account (HTTP 403)')
-        return f'postgresql://{scope}@pooler/db'
-
-    import ai.account
-
-    monkeypatch.setattr(ai.account.account, 'resolve_db_dsn', resolve)
-    env = await _build_env(_env_task(pipeline=_SCOPED_PIPELINE))
-    assert 'ROCKETRIDE_DB_DSNS' not in env and 'ROCKETRIDE_DB_DSN' not in env
-    assert env['ROCKETRIDE_DB_RESOLVE_ERROR'] == (
-        "the team database 'team-1' failed to resolve: DB broker rejected provision for this account (HTTP 403)"
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ('components', 'env', 'target', 'public'),
-    [
-        # A provider that only becomes a public source after expansion.
-        (
-            [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}, {'id': 'db', 'provider': 'rocketride_sql'}],
-            {'ROCKETRIDE_SOURCE': 'webhook'},
-            {'scope': 'org'},
-            True,
-        ),
-        # A DB node and its target that only appear after expansion.
-        (
-            [
-                {'id': 'src', 'provider': 'tools'},
-                {
-                    'id': 'db',
-                    'provider': '${ROCKETRIDE_DB_NODE}',
-                    'config': {'scope': 'team', 'target': '${ROCKETRIDE_TEAM}'},
-                },
-            ],
-            {'ROCKETRIDE_DB_NODE': 'rocketride_graph', 'ROCKETRIDE_TEAM': 'team-9'},
-            {'scope': 'team', 'team_id': 'team-9'},
-            False,
-        ),
-    ],
-)
-async def test_start_authorizes_the_resolved_pipeline(monkeypatch, components, env, target, public):
-    """start_task authorizes the pipeline it runs, not the raw one: ${...}
-    expansion can turn a provider into a public source or a DB node, and a
-    target into an id (PR #2626 review).
+async def test_a_start_asks_the_account_nothing_about_databases(monkeypatch, components):
+    """R7 §7.5: nothing is approved at engine start, because nothing is handed to the engine; each
+    handle is authorized when it opens. The start writes the spec as written.
     """
     import ai.modules.task.task_engine as engine
 
-    calls = _fake_db_account(monkeypatch)
-    t = _env_task(pipeline={'components': components})
+    asked = _database_questions(monkeypatch)
+    t = _env_task(pipeline={'schema': 2, 'components': components})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value=env)
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1323,19 +1016,18 @@ async def test_start_authorizes_the_resolved_pipeline(monkeypatch, components, e
     class Launched(Exception):
         pass
 
-    monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=Launched))
+    spawn = AsyncMock(side_effect=Launched)
+    monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
     with pytest.raises(Launched):
         await TaskEngine.start_task(t)
 
-    assert [request for _, request in calls['authorize']] == [target]
-    assert calls['authorize'][0][0]['public_endpoint'] is public
-    # What RUNS keeps its placeholders (plan 6.2): the writer gets the spec as
-    # written plus the engine's default env (the referenced values), which it
-    # puts on the launch line, never in the task file (R293)
+    assert asked == []
+    # The child is spawned with no connection string in its environment
+    assert [name for name in _RETIRED_DB_NAMES if name in spawn.call_args.kwargs['env']] == []
+    # The writer gets the spec as written, and no environment beside it
     written = t._task_file_bytes.call_args.args[0]
-    default_env = t._task_file_bytes.call_args.kwargs['env']
-    assert '${' in json.dumps(written['components'])
-    assert default_env == env
+    assert written['components'] == components
+    assert 'env' not in t._task_file_bytes.call_args.kwargs
 
 
 def _without_credentialed_urls(monkeypatch):
@@ -1417,7 +1109,6 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     """
     import ai.modules.task.task_engine as engine
 
-    _fake_db_account(monkeypatch)
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
     monkeypatch.setattr(engine, 'startup_args', lambda: startup)
     # The operator set none of the settings its tasks get as flags, so only a pipeline's own could appear
@@ -1426,13 +1117,11 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     # And no runner variable makes the hosted start refuse before the spawn
     _without_credentialed_urls(monkeypatch)
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': user}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1487,7 +1176,6 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     """
     import ai.modules.task.task_engine as engine
 
-    _fake_db_account(monkeypatch)
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
     monkeypatch.setattr(engine, 'startup_args', lambda: [])
     for setting in ('RR_OAUTH_BROKER_URL', 'RR_MEDIA_FFMPEG', 'RR_MEDIA_FFMPEG_TIMEOUT'):
@@ -1495,13 +1183,11 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     # No runner variable makes the hosted start refuse for another reason first
     _without_credentialed_urls(monkeypatch)
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': ['--trace=debugOut', option]}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1529,16 +1215,13 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
 
 def _flag_task(engine, monkeypatch):
     """A private engine with one tools component, ready for start_task up to the spawn."""
-    _fake_db_account(monkeypatch)
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(engine, 'startup_args', lambda: [])
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': []}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1616,7 +1299,6 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     """
     import ai.modules.task.task_engine as engine
 
-    _fake_db_account(monkeypatch)
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
     monkeypatch.setattr(engine, 'startup_args', lambda: list(startup))
     monkeypatch.setenv('RR_OAUTH_BROKER_URL', _ENGINE_SET['--oauth-broker'])
@@ -1625,13 +1307,11 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     # A controlled environment: no runner variable (a credentialed PIP_INDEX_URL) refuses a hosted start first
     _without_credentialed_urls(monkeypatch)
-    t = _env_task(pipeline=pipeline or {'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline=pipeline or {'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
-    t._restart_env = None
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': list(user)}
-    t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {})
+    t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {}, next_engine_id=lambda: 1)
     t._server.assign_port = MagicMock(return_value=40001)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
@@ -1664,6 +1344,9 @@ _PIPELINE_COPIES = {
     '--dumps': None,
     # The launch line's flag: this launch has no line, so the engine sets none and a pipeline's copy leaves none
     '--launch-line': None,
+    # The folder of node sources: this server was started with none, so the engine sets none, and a
+    # pipeline's copy, which would have its task load code from a folder the pipeline names, leaves none
+    '--nodes': '/tmp/evil-nodes',
 }
 
 
@@ -1922,7 +1605,7 @@ def test_the_trace_levels_are_the_engines():
 )
 async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environment(monkeypatch, user, words):
     """5: after the shell split, before any token is dropped or refused for another reason; nothing is spawned. A
-    self-hosted engine runs it.
+    self-hosted engine refuses the macro in the same words, and runs an argument that is only no trace level.
     """
     with pytest.raises(ValueError) as refused:
         await _start_argv(monkeypatch, saas=True, user=user)
@@ -1930,87 +1613,12 @@ async def test_a_hosted_engine_refuses_a_start_whose_args_could_read_its_environ
     assert words in message
     assert 'OPENAI' not in message and 'PATH]' not in message and 'id)' not in message
 
-    await _start_argv(monkeypatch, saas=False, user=user)
-
-
-# ---------------------------------------------------------------------------
-# Secure parameters on a hosted engine: the decoded values (R468 (b))
-# ---------------------------------------------------------------------------
-
-#: A synthetic token text: the base64 of fake bytes, never a real key's output
-_VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(16) + bytes(12) + b'ciphertext' + bytes(16)).decode()
-
-
-def _secure_pipeline(token, *, nested=False):
-    """A spec whose component carries a secure parameter token, at the config root or nested deeper."""
-    block = {'secure': ['apikey'], 'token': token}
-    config = {'branch': {'secureParameters': block}} if nested else {'secureParameters': block}
-    return {'source': 'src', 'components': [{'id': 'src', 'provider': 'tools', 'config': config}]}
-
-
-def _decoding_to(monkeypatch, value):
-    """Stub the engine's decode: every secure parameter decodes to ``{'apikey': value}``."""
-
-    def resolve(pipeline):
-        decoded = copy.deepcopy(pipeline)
-        for component in decoded['components']:
-            component['config'].pop('secureParameters', None)
-            component['config']['apikey'] = value
-        return decoded
-
-    monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', resolve, raising=False)
-    monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'param-token-secret')
-
-
-@pytest.mark.parametrize(
-    ('value', 'env'),
-    [
-        ('$ENV[ROCKETRIDE_OPENAI_KEY]', {}),
-        ('$env[HOME]', {}),
-        # A decoded value that is a placeholder, filled with the macro from the values the start runs with
-        ('${ROCKETRIDE_KEY}', {'ROCKETRIDE_KEY': '$ENV[ROCKETRIDE_OPENAI_KEY]'}),
-    ],
-)
-def test_a_hosted_engine_refuses_a_decoded_secure_parameter_holding_the_macro(monkeypatch, value, env):
-    """6: the pre-launch refusal reads tokens still encoded; asked again on the decoded spec, with its words."""
-    import ai.modules.task.task_engine as engine
-
-    _decoding_to(monkeypatch, value)
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
-    decoded = resolve_parameter_tokens(_secure_pipeline(_VERSIONED_TOKEN))
-
-    refusal = engine.decoded_parameter_refusal(decoded, env)
-    assert refusal and 'holds $ENV[...]' in refusal and refusal.startswith('src: config.apikey holds')
-    assert 'OPENAI' not in refusal
-
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
-    assert engine.decoded_parameter_refusal(decoded, env) is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ('token', 'decoded', 'refused'),
-    [
-        (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', 'holds $ENV[...]'),
-        (_VERSIONED_TOKEN, 'sk-plain', None),
-    ],
-)
-async def test_a_hosted_engines_start_checks_its_secure_parameters_where_it_decodes_them(
-    monkeypatch, token, decoded, refused
-):
-    """6: the engine's own start refuses a decoded value holding the macro; anything else is launched. A
-    self-hosted engine launches both.
-    """
-    _decoding_to(monkeypatch, decoded)
-    pipeline = _secure_pipeline(token)
-    pipeline['components'][0]['config']['mode'] = 'Source'
-
-    if refused:
-        with pytest.raises(ValueError, match=re.escape(refused)):
-            await _start_argv(monkeypatch, saas=True, user=[], pipeline=pipeline)
+    if words == _HOLDS_MACRO:
+        with pytest.raises(ValueError) as self_hosted:
+            await _start_argv(monkeypatch, saas=False, user=user)
+        assert str(self_hosted.value) == message and 'no engine takes one' in message
     else:
-        await _start_argv(monkeypatch, saas=True, user=[], pipeline=pipeline)
-    await _start_argv(monkeypatch, saas=False, user=[], pipeline=copy.deepcopy(pipeline))
+        await _start_argv(monkeypatch, saas=False, user=user)
 
 
 @pytest.mark.parametrize('saas', [True, False])
@@ -2021,33 +1629,38 @@ def test_hosted_refusal_asks_the_gate_for_the_shared_host_on_a_hosted_engine_onl
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
     checked = []
     monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or 'no')
-    assert engine.hosted_refusal({'components': []}) == ('no' if saas else None)
+    assert engine.hosted_refusal({'schema': 2, 'components': []}) == ('no' if saas else None)
     assert checked == ([True] if saas else [])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('available', [True, False])
-async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypatch, available):
-    """The nodes a pipeline names that the server lacks are unpacked before the
-    engine starts, so its start-up scan loads them; one that cannot be had
-    refuses the launch and nothing is spawned.
+async def test_start_unpacks_none_of_the_pipelines_nodes_before_the_spawn(monkeypatch):
+    """The server puts no node of the pipeline on disk before it starts the
+    engine: the run asks for its nodes itself, over its data channel, once it
+    has started (node_fetch), so the launch goes straight to the spawn. A
+    published node is no exception, under a runtime that shares the server's
+    host as under any other.
     """
+    from ai.account import node_deploy
+    from ai.common import node_packages
+
     import ai.modules.task.task_engine as engine
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     order = []
 
-    def place(pipeline):
-        order.append(('place', [c['provider'] for c in pipeline['components']]))
-        if not available:
-            raise FileNotFoundError('llm_x.rrnode is not in releases server-v1')
+    # The two steps that would put a node's files on the server's disk: reading its package and unpacking it
+    async def read_package(node):
+        order.append(('read', node.get('module')))
+        return b''
 
-    monkeypatch.setattr(engine.node_store, 'place', place)
-    t = _task(source='src', pipeline={'components': [{'id': 'src', 'provider': 'llm_x'}]})
+    monkeypatch.setattr(node_deploy, 'read_package', read_package)
+    monkeypatch.setattr(node_packages, 'unpack', lambda name, *args: order.append(('unpack', name)))
+    t = _task(source='src', pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'llm_x'}]})
+    t.nodes = {'acme.echo': {'module': 'acme__echo', 'sha256': 'a' * 64, 'version': 1}}
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._launch_args = {}
-    t._default_env = AsyncMock(return_value={})
     t._is_debugging = lambda: False
     t._shares_host = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
@@ -2065,12 +1678,157 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
         raise Launched()
 
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
-    with pytest.raises(Launched if available else RuntimeError, match=None if available else "pipeline's nodes"):
+    with pytest.raises(Launched):
         await TaskEngine.start_task(t)
 
-    assert order == ([('place', ['llm_x']), ('spawn',)] if available else [('place', ['llm_x'])])
+    assert order == [('spawn',)]
     # A start that fails ends the run, whichever step refused it
     t._terminated.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stdio', [False, True])
+async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch, _launch_homes_in_tmp_path, stdio):
+    """A hosted engine's container or pod task gets --shared-host as a spawn
+    task does, and the pre-launch check is told the same: a stdio MCP
+    pipeline is refused there too, and nothing is started. It gets no home
+    folder on the engine's host: it keeps its image's own home.
+    """
+    import rocketlib
+
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', _get_service)
+    monkeypatch.setattr(engine, 'resolve_node_config', _mcp_node_config)
+    checked = []
+    gate = engine.saas_pipeline_violation
+    monkeypatch.setattr(
+        engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or gate(*a, **k)
+    )
+    components = [{'id': 'src', 'provider': 'llm_openai'}]
+    if stdio:
+        components.append({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'stdio'}})
+    t = _env_task(pipeline={'components': components})
+    t.source = 'src'
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+
+    class Launched(Exception):
+        pass
+
+    t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
+    refused = 'stdio MCP transport is not available on RocketRide Cloud'
+    with pytest.raises(ValueError if stdio else Launched, match=refused if stdio else None):
+        await TaskEngine.start_task(t)
+
+    assert checked == [True]
+    if stdio:
+        t._launcher.start.assert_not_awaited()
+    else:
+        spec = t._launcher.start.call_args.args[0]
+        assert (spec.hosted, spec.shared_host) == (True, True)
+        assert not {'HOME', 'USERPROFILE'} & set(spec.env)
+    assert list(_launch_homes_in_tmp_path.iterdir()) == []
+
+
+#: The services a run below names, as the engine defines them: two work on the server's files (#3508)
+_FILE_NODES = {
+    'webhook': {'capabilities': [], 'path': 'nodes.webhook'},
+    'filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
+    'local_text_output': {'capabilities': ['nosaas', 'filesystem', 'security'], 'path': 'nodes.local_text_output'},
+}
+
+
+class _Launched(Exception):
+    """What the fake runtime raises when it is asked to start the task."""
+
+
+async def _start_in(monkeypatch, runtime, provider, *, saas=False, shared=False, served=None):
+    """
+    Start a run of webhook and ``provider`` on ``runtime``'s kind of launch (its ``isolated``).
+
+    Returns:
+        The start's refusal (None when the runtime was asked to start it), and the fake launcher.
+    """
+    import rocketlib
+
+    import ai.modules.task.task_engine as engine
+
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: _FILE_NODES.get(p.lower()))
+    monkeypatch.setattr(engine.node_store, 'served', lambda p: (served or {}).get(p.lower()))
+    components = [
+        {'id': 'src', 'provider': 'webhook'},
+        {'id': 'out_1', 'name': 'Report', 'provider': provider, 'input': [{'lane': 'text', 'from': 'src'}]},
+    ]
+    t = _env_task(pipeline={'schema': 2, 'components': components})
+    t.source = 'src'
+    t.shared = shared
+    t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
+    t._launch_args = {}
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
+    t._is_debugging = lambda: False
+    t._task_file_bytes = MagicMock(return_value=b'{}')
+    t._send_status_update = AsyncMock()
+    t._terminated = AsyncMock()
+    t._launcher = MagicMock(
+        isolated=runtime.isolated, task_data_path='/opt/data', start=AsyncMock(side_effect=_Launched)
+    )
+    try:
+        await TaskEngine.start_task(t)
+    except _Launched:
+        return None, t._launcher
+    except ValueError as e:
+        return str(e), t._launcher
+    raise AssertionError('the fake runtime always raises')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher], ids=['docker', 'k8s'])
+@pytest.mark.parametrize(
+    'provider, served',
+    [
+        ('filesys', None),
+        ('local_text_output', None),
+        # A node EaaS serves is judged by its own definition
+        ('custom_out', {'custom_out': {'capabilities': ['filesystem']}}),
+    ],
+    ids=['filesys', 'local_text_output', 'served'],
+)
+@pytest.mark.parametrize('shared', [False, True], ids=['private', 'shared'])
+async def test_a_container_or_pod_task_refuses_a_node_that_works_on_the_servers_files(
+    monkeypatch, runtime, provider, served, shared
+):
+    """Refused by name before anything is started: its files would be the task's own, which go with the container
+    or the pod. A shared engine's shape still names its nodes. The same run starts under spawn.
+    """
+    refusal, launcher = await _start_in(monkeypatch, runtime, provider, shared=shared, served=served)
+
+    assert refusal == (
+        f'Node "Report" ({provider}) reads or writes files on the server\'s machine, which a task in a container or '
+        'a pod cannot reach.'
+    )
+    launcher.start.assert_not_awaited()
+
+    refusal, launcher = await _start_in(monkeypatch, SubprocessLauncher, provider, shared=shared, served=served)
+    assert refusal is None
+    launcher.start.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher, SubprocessLauncher], ids=['docker', 'k8s', 'spawn'])
+async def test_a_hosted_engine_refuses_such_a_node_in_the_hosted_policys_words_on_every_runtime(monkeypatch, runtime):
+    """Both shipped nodes are nosaas: a tenant reads that, never a word about the server's runtime."""
+    refusal, launcher = await _start_in(monkeypatch, runtime, 'local_text_output', saas=True)
+
+    assert refusal == 'Node "Report" (local_text_output) is not available on RocketRide Cloud.'
+    launcher.start.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -2080,8 +1838,8 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
 
 def test_filter_subprocess_env_is_an_allowlist():
     """Engine-tier configuration never reaches pipeline code: only the runtime
-    baseline, the ROCKETRIDE_* namespace, the settings the task acts on itself
-    pass, and no provider key does. The OAuth broker and the media
+    baseline and the settings the task acts on itself pass; no provider key
+    does, nor any name of the clients' ROCKETRIDE_* namespace. The OAuth broker and the media
     toolkit's FFmpeg ride the task's command line instead (R427), and the
     engine's AWS identity no longer passes by default (R436). The object store,
     its secret, the public address and the fetch-URL signing key stay with the
@@ -2126,7 +1884,6 @@ def test_filter_subprocess_env_is_an_allowlist():
         'http_proxy': 'http://proxy:3128',
         'PYTHONPATH': '/opt/rocketride/ai',
         'HF_HOME': '/cache/hf',
-        'ROCKETRIDE_OPENAI_KEY': 'sk-pipe',
         'RR_PROC_PRIVATE': '1',  # tasks must see the opt-in to act on it
         'RR_DUMPABLE': '1',  # and a task's engine the developer's opt-out (R348)
         'RR_POOL_STARTUP_BILLED': '1',  # the operator's pool start-up billing switch reaches the engine (R389)
@@ -2210,6 +1967,29 @@ def test_a_self_hosted_opt_in_never_puts_a_flag_only_setting_in_a_tasks_environm
         hosted_or_shared_host=False,
     )
     assert not set(env) & set(_FLAG_ONLY)
+    assert env['RR_OTHER'] == 'x'
+
+
+_OUTBOUND = {
+    'RR_OUTBOUND_PROXY': 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128',
+    'RR_OUTBOUND_CA_FILE': '/etc/rocketride/operator-ca.pem',
+}
+
+
+@pytest.mark.parametrize(
+    'opt_in',
+    ['RR_OUTBOUND_PROXY,RR_OUTBOUND_CA_FILE', 'rr_outbound_proxy rr_outbound_ca_file', 'RR_*', 'RR_OUT*', '*'],
+)
+def test_no_opt_in_puts_the_outbound_setting_in_a_tasks_environment(opt_in):
+    """The operator's outbound proxy (its URL may carry a password) and CA bundle reach an engine on its launch line
+    only: an opt-in, by exact name or by wildcard, never also puts them in its environment, and an unrelated opt-in
+    still passes.
+    """
+    env = filter_subprocess_env(
+        {'PATH': '/usr/bin', 'RR_OTHER': 'x', **_OUTBOUND, 'RR_SUBPROCESS_ENV': f'{opt_in} RR_OTHER'},
+        hosted_or_shared_host=False,
+    )
+    assert not {name.upper() for name in env} & set(_OUTBOUND)
     assert env['RR_OTHER'] == 'x'
 
 
@@ -2350,6 +2130,94 @@ def test_a_hosted_or_shared_host_engine_refuses_a_wide_opt_in_in_words(opt_in, e
 
     # A self-hosted engine takes the same opt-in as before
     filter_subprocess_env(environ, hosted_or_shared_host=False)
+
+
+#: The vendor tracing and telemetry switches, each with a value, as an engine's environment may hold them
+_TRACING = {
+    'LANGSMITH_TRACING': 'true',
+    'LANGSMITH_API_KEY': 'lsv2-key',
+    'LANGSMITH_ENDPOINT': 'https://traces.example',
+    'LANGCHAIN_TRACING_V2': 'true',
+    'LANGCHAIN_API_KEY': 'ls-key',
+    'OTEL_EXPORTER_OTLP_ENDPOINT': 'https://otel.example',
+    'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Bearer otel-key',
+    'MISTRAL_SDK_TELEMETRY': 'dedicated',
+    'MISTRAL_OTLP_TRACES_ENDPOINT': 'https://mistral-traces.example',
+    'ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES': 'true',
+}
+
+#: The opt-ins that would hand a task one, each with the entry the refusal names
+_TRACING_OPT_INS = [
+    ('LANGSMITH_TRACING', 'LANGSMITH_TRACING'),
+    ('langchain_api_key', 'LANGCHAIN_API_KEY'),
+    ('LANGSMITH_*', 'LANGSMITH_*'),
+    ('LANG*', 'LANG*'),
+    ('OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_ENDPOINT'),
+    ('OTEL*', 'OTEL*'),
+    ('OTEL_EXPORTER_*', 'OTEL_EXPORTER_*'),
+    ('MISTRAL_SDK_TELEMETRY', 'MISTRAL_SDK_TELEMETRY'),
+    ('MISTRAL_*', 'MISTRAL_*'),
+    ('ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES', 'ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES'),
+    ('ENABLE_*', 'ENABLE_*'),
+    ('PATH, GH_*, LANGSMITH_ENDPOINT', 'LANGSMITH_ENDPOINT'),
+]
+
+
+@pytest.mark.parametrize('hosted', [True, False])
+def test_no_vendor_tracing_switch_reaches_a_task_by_default(hosted):
+    """With no opt-in, no engine passes a tracing or telemetry switch: no default prefix spans one."""
+    env = filter_subprocess_env({**_TRACING, 'PATH': '/usr/bin', 'LANG': 'C.UTF-8'}, hosted_or_shared_host=hosted)
+
+    assert env == {'PATH': '/usr/bin', 'LANG': 'C.UTF-8'}
+
+
+@pytest.mark.parametrize(('opt_in', 'entry'), _TRACING_OPT_INS)
+def test_a_hosted_or_shared_host_engine_refuses_a_tracing_opt_in_in_words(opt_in, entry):
+    """An opt-in naming a tracing switch, or a prefix spanning or inside one, is refused, naming the entry, never
+    a value; a self-hosted engine still takes it, the operator's own choice.
+    """
+    from ai.modules.task.task_engine import subprocess_env_refusals
+
+    environ = {**_TRACING, 'PATH': '/usr/bin', 'RR_SUBPROCESS_ENV': opt_in}
+
+    with pytest.raises(ValueError) as raised:
+        filter_subprocess_env(environ, hosted_or_shared_host=True)
+    message = str(raised.value)
+    assert f"RR_SUBPROCESS_ENV names '{entry}', a vendor tracing or telemetry switch" in message
+    assert not any(value in message for value in _TRACING.values() if len(value) > 4)
+    # The server's start asks the same question, in the same words
+    assert any(entry in refusal for refusal in subprocess_env_refusals(environ))
+
+    passed = filter_subprocess_env(environ, hosted_or_shared_host=False)
+    assert {name for name in passed if name in _TRACING}
+
+
+def test_a_wide_opt_in_is_refused_once_not_again_as_tracing():
+    """'*' and 'A*' already refuse the start as wide opt-ins; the tracing check does not name them a second time."""
+    from ai.modules.task.task_engine import subprocess_env_refusals
+
+    refusals = subprocess_env_refusals({**_TRACING, 'RR_SUBPROCESS_ENV': '*, A*'})
+
+    assert len(refusals) == 2
+    assert not any('tracing' in refusal for refusal in refusals)
+
+
+def test_an_opt_in_near_but_outside_the_tracing_switches_is_taken():
+    """A name that only shares a stem with one (LANG passes by default, GH_TOKEN by name) refuses nothing."""
+    environ = {'LANG': 'C.UTF-8', 'GH_TOKEN': 'gh-token', 'RR_SUBPROCESS_ENV': 'GH_TOKEN, LANGUAGE'}
+
+    env = filter_subprocess_env(environ, hosted_or_shared_host=True)
+
+    assert env == {'LANG': 'C.UTF-8', 'GH_TOKEN': 'gh-token'}
+
+
+def test_a_hosted_task_gets_no_tracing_switch_even_past_the_refusal():
+    """The filter itself holds them back on a hosted or shared-host engine, whatever reaches it."""
+    import ai.modules.task.task_engine as engine
+
+    environ = {**_TRACING, 'PATH': '/usr/bin', 'RR_SUBPROCESS_ENV': ','.join(_TRACING)}
+
+    assert engine._passing_subprocess_env(environ, hosted_or_shared_host=True) == {'PATH': '/usr/bin'}
 
 
 @pytest.mark.asyncio
@@ -2516,8 +2384,6 @@ _SECRET_SHAPED = [
     'PIP_PASSWD',
     'TORCH_HUB_CREDENTIALS',
     'PYTHON_SECRET',
-    'ROCKETRIDE_OPENAI_KEY',
-    'ROCKETRIDE_QDRANT_APIKEY',
 ]
 _NOT_SECRETS = [
     'TOKENIZERS_PARALLELISM',
@@ -2529,7 +2395,6 @@ _NOT_SECRETS = [
     'HF_HOME',
     'CUDA_VISIBLE_DEVICES',
     'UV_PUBLISH_USERNAME',
-    'ROCKETRIDE_QDRANT_HOST',
 ]
 
 
@@ -2543,7 +2408,8 @@ def test_a_hosted_engine_drops_a_prefixed_name_that_looks_like_a_secret():
 
     env = filter_subprocess_env(environ, hosted_or_shared_host=True)
 
-    assert set(env) == set(_NOT_SECRETS) | {'GH_HOST', 'SLACK_BOT_TOKEN'}
+    # XDG_SESSION_TYPE is no secret, but no operator's XDG_* name passes there: the launch gets a home of its own
+    assert set(env) == set(_NOT_SECRETS) - {'XDG_SESSION_TYPE'} | {'GH_HOST', 'SLACK_BOT_TOKEN'}
 
     # A self-hosted engine passes them all, as before
     assert set(filter_subprocess_env(environ, hosted_or_shared_host=False)) == set(environ) - {'RR_SUBPROCESS_ENV'}
@@ -2639,7 +2505,7 @@ def test_a_hosted_engine_refuses_a_task_whose_index_or_proxy_carries_credentials
 _OTHER_URL_VALUED = ['PIP_CONSTRAINT', 'PIP_REQUIREMENT', 'UV_CONSTRAINT', 'UV_OVERRIDE', 'HF_ENDPOINT']
 
 
-@pytest.mark.parametrize('name', _URL_NAMES + _OTHER_URL_VALUED + ['ROCKETRIDE_REGISTRY_URL'])
+@pytest.mark.parametrize('name', _URL_NAMES + _OTHER_URL_VALUED)
 @pytest.mark.parametrize('value', _PLAIN_URLS)
 def test_a_hosted_engine_passes_an_index_or_proxy_without_credentials(name, value):
     """2: without userinfo the variable passes on every engine, by the default names and prefixes alone (no
@@ -2654,7 +2520,7 @@ def test_a_hosted_engine_passes_an_index_or_proxy_without_credentials(name, valu
     assert filter_subprocess_env(environ, hosted_or_shared_host=False) == environ
 
 
-@pytest.mark.parametrize('name', _OTHER_URL_VALUED + ['ROCKETRIDE_REGISTRY_URL', 'rocketride_mirror'])
+@pytest.mark.parametrize('name', _OTHER_URL_VALUED + ['TORCH_REGISTRY_URL', 'nltk_mirror'])
 @pytest.mark.parametrize(
     'value',
     [
@@ -2686,20 +2552,20 @@ def test_a_hosted_engine_refuses_a_credentialed_url_in_any_variable_it_would_pas
 
 
 @pytest.mark.parametrize(
-    ('name', 'value'),
+    ('name', 'value', 'passed'),
     [
         # An '@' with no scheme in a variable that is no URL-valued name: an address, not userinfo
-        ('ROCKETRIDE_ADMIN_EMAIL', 'ops@corp.example'),
-        ('ROCKETRIDE_NOTE', 'see https://docs.example/a and write to ops@corp.example'),
+        ('TORCH_ADMIN_EMAIL', 'ops@corp.example', True),
+        ('NLTK_NOTE', 'see https://docs.example/a and write to ops@corp.example', True),
         # A credentialed URL in a variable the task never gets: nothing reaches it, nothing to refuse
-        ('SOME_SERVICE_URL', 'https://u:hunter2@private.example/'),
-        ('RR_DB_URL', 'postgresql://u:hunter2@db.example/rr'),
+        ('SOME_SERVICE_URL', 'https://u:hunter2@private.example/', False),
+        ('RR_DB_URL', 'postgresql://u:hunter2@db.example/rr', False),
+        ('ROCKETRIDE_REGISTRY_URL', 'https://u:hunter2@private.example/simple', False),
     ],
 )
-def test_a_hosted_engine_refuses_no_address_and_no_variable_it_drops(name, value):
+def test_a_hosted_engine_refuses_no_address_and_no_variable_it_drops(name, value, passed):
     """M3: only a URL's userinfo in a variable the task would get counts (or any '@' in a URL-valued name)."""
     environ = {name: value, 'PATH': '/usr/bin'}
-    passed = name.startswith('ROCKETRIDE_')
 
     assert (name in filter_subprocess_env(environ, hosted_or_shared_host=True)) is passed
 
@@ -2720,11 +2586,11 @@ def test_a_stale_inherited_database_value_refuses_neither_boot_nor_start(name):
     filter_subprocess_env(stale, hosted_or_shared_host=True)
 
     # A name the task does get still refuses, and the message names it alone
-    reaching = {**stale, 'ROCKETRIDE_REGISTRY_URL': 'https://u:hunter2@private.example/simple'}
+    reaching = {**stale, 'HF_ENDPOINT': 'https://u:hunter2@private.example/simple'}
     with pytest.raises(ValueError) as raised:
         filter_subprocess_env(reaching, hosted_or_shared_host=True)
     message = str(raised.value)
-    assert message.startswith('ROCKETRIDE_REGISTRY_URL holds a URL with a user name or password in it')
+    assert message.startswith('HF_ENDPOINT holds a URL with a user name or password in it')
     assert name not in message and 'hunter2' not in message
     assert subprocess_env_refusals(reaching) == [message]
 
@@ -2778,24 +2644,24 @@ def test_pip_trusted_host_is_no_url():
     'name',
     [
         # A part that starts with a secret word
-        'ROCKETRIDE_AUTHORIZATION',
-        'ROCKETRIDE_AUTHKEY',
-        'ROCKETRIDE_SECRETKEYBASE',
+        'TORCH_AUTHORIZATION',
+        'TORCH_AUTHKEY',
+        'TORCH_SECRETKEYBASE',
         'NVIDIA_AUTHKEY',
-        'ROCKETRIDE_TOKENFILE',
+        'TORCH_TOKENFILE',
         # ... a secret word followed by digits
-        'ROCKETRIDE_OPENAI_KEY2',
-        'ROCKETRIDE_OPENAI_TOKEN1',
-        'ROCKETRIDE_DB_PASSWORD2',
+        'TORCH_OPENAI_KEY2',
+        'TORCH_OPENAI_TOKEN1',
+        'TORCH_DB_PASSWORD2',
         # ... or a part that ends with one
-        'ROCKETRIDE_OPENAIKEY',
-        'ROCKETRIDE_DBPASSWORD',
-        'ROCKETRIDE_DISCORD_BOTTOKEN',
-        'ROCKETRIDE_AZURE_ACCOUNTKEY',
+        'TORCH_OPENAIKEY',
+        'TORCH_DBPASSWORD',
+        'TORCH_DISCORD_BOTTOKEN',
+        'TORCH_AZURE_ACCOUNTKEY',
     ],
 )
 def test_a_part_that_starts_or_ends_with_a_secret_word_is_a_secret(name):
-    """M2: a prefix-admitted name (ROCKETRIDE_ and NVIDIA_ are default prefixes) with a part that starts or ends with
+    """M2: a prefix-admitted name (TORCH_ and NVIDIA_ are default prefixes) with a part that starts or ends with
     a secret word stays with a hosted engine; a self-hosted one passes it. The whole-part rule let every one of
     them through, and the starts-with rule before it the last four.
     """
@@ -2939,18 +2805,18 @@ def test_filter_subprocess_env_opt_in_names_and_prefixes():
 
 def test_filter_subprocess_env_ignores_caller_writable_opt_in():
     """ROCKETRIDE_* is writable by any authenticated client (account set_env),
-    so an opt-in spelled there must have no effect.
+    so an opt-in spelled there must have no effect (and the name itself passes no more than any other there).
     """
     env = filter_subprocess_env(
         {'ROCKETRIDE_SUBPROCESS_ENV': '*', 'RR_MASTER_KEY': 'fernet', 'PATH': '/usr/bin'}, hosted_or_shared_host=False
     )
-    assert env == {'ROCKETRIDE_SUBPROCESS_ENV': '*', 'PATH': '/usr/bin'}
+    assert env == {'PATH': '/usr/bin'}
 
 
-def test_filter_subprocess_env_star_passes_everything():
-    """A bare '*' is the explicit opt-out back to full inheritance."""
+def test_filter_subprocess_env_star_passes_everything_but_the_clients_namespace():
+    """A bare '*' is the explicit opt-out back to full inheritance, but for the clients' ROCKETRIDE_* namespace."""
     src = {'RR_SUBPROCESS_ENV': '*', 'RR_MASTER_KEY': 'fernet', 'PATH': '/usr/bin'}
-    assert filter_subprocess_env(src, hosted_or_shared_host=False) == src
+    assert filter_subprocess_env({**src, 'ROCKETRIDE_URI': 'http://x'}, hosted_or_shared_host=False) == src
 
 
 def test_filter_subprocess_env_passes_the_mocks_and_not_the_servers_own_keys():
@@ -2981,7 +2847,7 @@ def test_no_opt_in_forwards_a_datacore_credential(opt_in):
     """The datacore grant key mints a grant for ANY tenant and the broker
     token is the provisioner's bearer (rocketride-saas #975): no operator
     opt-in hands either to pipeline code. The broker's retired ROCKETRIDE_
-    spellings (R29) are kept out too, though the server refuses to start with
+    spellings are kept out too, though the server refuses to start with
     them: a process started without that check must not pass them on.
     """
     secrets = {
@@ -3006,8 +2872,10 @@ def test_no_opt_in_forwards_a_datacore_credential(opt_in):
         hosted_or_shared_host=False,
     )
     assert not {name.upper() for name in env} & secrets
-    # The ROCKETRIDE_* namespace still reaches the child, minus the token.
-    assert env.get('ROCKETRIDE_X') == '1'
+    # Nor does any other name of the clients' namespace, whatever the opt-in
+    assert 'ROCKETRIDE_X' not in env
+    # What the opt-in asked for beyond them still passes
+    assert ('RR_OTHER' in env) == (opt_in in ('RR_*', '*'))
 
 
 @pytest.mark.parametrize('opt_in', _OPT_INS + ['RR_APIKEY,RR_MCP_ENGINE_AUTH'])
@@ -3033,63 +2901,10 @@ def test_no_opt_in_forwards_the_servers_own_credentials(opt_in):
     assert ('RR_OTHER' in env) == (opt_in in ('RR_*', '*'))
 
 
-# ---------------------------------------------------------------------------
-# resolve_parameter_tokens — the child gets values, not tokens it cannot read
-# ---------------------------------------------------------------------------
-
-_TOKEN_PIPELINE = {
-    'source': 'source_1',
-    'components': [
-        {
-            'id': 'source_1',
-            'provider': 'filesys',
-            'config': {'parameters': {'secureParameters': {'secure': ['password'], 'token': 'UlJQVAI='}}},
-        }
-    ],
-}
-
-
-@pytest.fixture
-def engine_resolve(monkeypatch):
-    """Record calls to rocketlib.resolveSecureParameters and return a decoded pipeline."""
-    calls = []
-    decoded = {'source': 'source_1', 'components': [{'id': 'source_1', 'config': {'parameters': {'password': 'pw'}}}]}
-
-    def resolve(pipeline):
-        calls.append(pipeline)
-        return decoded
-
-    monkeypatch.setattr(sys.modules['rocketlib'], 'resolveSecureParameters', resolve, raising=False)
-    return SimpleNamespace(calls=calls, decoded=decoded)
-
-
-def test_resolve_parameter_tokens_without_secret_passes_through(engine_resolve):
-    """Without the deployment secret the child decodes its own tokens, as before."""
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE, environ={}) is _TOKEN_PIPELINE
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE, environ={CONST_PARAM_TOKEN_SECRET_ENV: ''}) is _TOKEN_PIPELINE
-    assert engine_resolve.calls == []
-
-
-def test_resolve_parameter_tokens_with_secret_decodes_in_engine(engine_resolve):
-    """With the deployment secret set, the engine decodes the tokens before the task file is written."""
-    result = resolve_parameter_tokens(_TOKEN_PIPELINE, environ={CONST_PARAM_TOKEN_SECRET_ENV: 'param-token-secret'})
-    assert result is engine_resolve.decoded
-    assert engine_resolve.calls == [_TOKEN_PIPELINE]
-
-
-def test_resolve_parameter_tokens_reads_process_environment(engine_resolve, monkeypatch):
-    """The default environment is the engine process's own."""
-    monkeypatch.delenv(CONST_PARAM_TOKEN_SECRET_ENV, raising=False)
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE) is _TOKEN_PIPELINE
-
-    monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'param-token-secret')
-    assert resolve_parameter_tokens(_TOKEN_PIPELINE) is engine_resolve.decoded
-
-
 def test_param_token_secret_stays_out_of_subprocess():
-    """The child never gets the secret, which is why the engine decodes for it."""
+    """The child never gets the deployment's parameter-token secret: it is the server's own."""
     env = filter_subprocess_env(
-        {'PATH': '/usr/bin', CONST_PARAM_TOKEN_SECRET_ENV: 'param-token-secret'}, hosted_or_shared_host=False
+        {'PATH': '/usr/bin', 'RR_PARAM_TOKEN_SECRET': 'param-token-secret'}, hosted_or_shared_host=False
     )
     assert env == {'PATH': '/usr/bin'}
 
@@ -3105,14 +2920,14 @@ def test_filter_subprocess_env_matches_names_case_insensitively():
 @pytest.mark.asyncio
 async def test_subprocess_env_drops_engine_credentials(monkeypatch):
     """The built env is the allowlisted view of os.environ: deployment
-    credentials stay in the engine, the pipeline namespace comes through.
+    credentials stay in the engine, and so does the clients' namespace.
     """
     monkeypatch.setenv('RR_MASTER_KEY', 'fernet')
     monkeypatch.setenv('RR_DB_URL', 'postgresql://platform')
     monkeypatch.setenv('ROCKETRIDE_OPENAI_KEY', 'sk-pipe')
     monkeypatch.setenv('PATH', '/usr/bin')
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    # A self-hosted engine: a hosted one keeps a secret-shaped ROCKETRIDE_* name too (_looks_like_a_secret)
+    # A self-hosted engine, which passed the namespace before
     import ai.modules.task.task_engine as engine
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
@@ -3121,7 +2936,7 @@ async def test_subprocess_env_drops_engine_credentials(monkeypatch):
 
     assert 'RR_MASTER_KEY' not in env
     assert 'RR_DB_URL' not in env
-    assert env['ROCKETRIDE_OPENAI_KEY'] == 'sk-pipe'
+    assert 'ROCKETRIDE_OPENAI_KEY' not in env
     assert env['PATH'] == '/usr/bin'
 
 
@@ -3353,49 +3168,24 @@ def test_task_rejects_unknown_run_classifications():
 
 
 @pytest.mark.asyncio
-async def test_task_loads_nothing_for_a_pipeline_without_placeholders():
-    """No ROCKETRIDE_* placeholder, no load: other ${...} are redacted anyway."""
-    from unittest.mock import MagicMock
-
-    source = AsyncMock(return_value={'ROCKETRIDE_KEY': 'v'})
-    task = TaskEngine(
-        server=MagicMock(),
-        id='t-1',
-        project_id='p-1',
-        source='s-1',
-        engine_key='enginehash:u-1',
-        address='acme.p-1.s-1',
-        pipeline={},
-        env_source=source,
-    )
-
-    assert (await task._resolve_pipeline({'config': 'plain', 'other': '${HOME}'})) == {
-        'config': 'plain',
-        'other': '<REDACTED>',
-    }
-    source.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_stop_during_the_first_start_load_ends_the_start(monkeypatch):
-    """A stop that lands while start_task loads the placeholder values finds no
+async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monkeypatch):
+    """A stop that lands while start_task builds the child's environment finds no
     process yet; the start then ends through _terminated() instead of
     launching the engine.
     """
     import ai.modules.task.task_engine as engine
 
-    _fake_db_account(monkeypatch)
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools', 'config': {'k': '${ROCKETRIDE_KEY}'}}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
 
-    async def load_while_stopping():
+    async def build_while_stopping():
         t._stop_reason = 'user'  # what stop_task records when it arrives now
-        return {'ROCKETRIDE_KEY': 'v'}
+        return {'PATH': '/usr/bin'}
 
-    t._env_source = load_while_stopping
+    t._build_subprocess_env = build_while_stopping
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -3416,13 +3206,11 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
     """
     import ai.modules.task.task_engine as engine
 
-    _fake_db_account(monkeypatch)
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -3452,13 +3240,11 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     import ai.modules.task.task_engine as engine
 
     # A start whose runtime never comes back with the task
-    _fake_db_account(monkeypatch)
-    t = _env_task(pipeline={'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
     t.source = 'src'
-    t._env_source = AsyncMock(return_value={})
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -3482,14 +3268,9 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     t._terminated.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_task_loads_placeholder_values_at_each_resolve():
-    """A Task given an env_source calls it every time it resolves the pipeline
-    and keeps no copy of the values; a plain env dict still works.
-    """
-    from unittest.mock import MagicMock
-
-    common = dict(
+def test_an_engine_has_no_values_for_placeholders():
+    """Nothing fills a ``${...}`` in a pipeline: an engine loads, keeps and fills no values, so it has nothing for one."""
+    task = TaskEngine(
         server=MagicMock(),
         id='t-1',
         project_id='p-1',
@@ -3498,17 +3279,9 @@ async def test_task_loads_placeholder_values_at_each_resolve():
         address='acme.p-1.s-1',
         pipeline={},
     )
-    source = AsyncMock(side_effect=[{'ROCKETRIDE_KEY': 'v1'}, {'ROCKETRIDE_KEY': 'v2'}])
-    task = TaskEngine(**common, env_source=source)
-    pipeline = {'config': '${ROCKETRIDE_KEY}'}
 
-    assert (await task._resolve_pipeline(pipeline))['config'] == 'v1'
-    assert (await task._resolve_pipeline(pipeline))['config'] == 'v2'
-    assert source.await_count == 2
-    assert not hasattr(task, '_env')
-
-    fixed = TaskEngine(**common, env={'ROCKETRIDE_KEY': 'fixed'})
-    assert (await fixed._resolve_pipeline(pipeline))['config'] == 'fixed'
+    for name in ('_env_source', 'started_env', '_load_env', '_default_env', '_resolve_pipeline'):
+        assert not hasattr(task, name), name
 
 
 def test_cap_trace_payload_passes_small_payloads_through():
@@ -3862,7 +3635,7 @@ def _mcp_node_config(provider, config):
 
 
 def _violation(*components):
-    return saas_pipeline_violation({'components': list(components)}, _get_service, _mcp_node_config)
+    return saas_pipeline_violation({'schema': 2, 'components': list(components)}, _get_service, _mcp_node_config)
 
 
 def test_saas_gate_allows_ordinary_nodes_and_http_mcp():
@@ -3897,6 +3670,7 @@ def test_saas_gate_refuses_stdio_mcp(config):
     'component',
     [
         # another service built on the MCP client node, switched to stdio
+        # old shape on purpose: the MCP transport a service resolves to; never started
         {'id': 'b', 'provider': 'tool_butterbase', 'config': {'transport': 'stdio', 'commandLine': 'x'}},
         # provider lookup is case-insensitive, so this is the MCP client with its stdio default
         {'id': 'c', 'provider': 'MCP_Client', 'config': {}},
@@ -3907,9 +3681,9 @@ def test_saas_gate_matches_the_node_not_the_provider_name(component):
     assert problem and 'stdio MCP transport' in problem
 
 
-def test_saas_gate_sees_a_nosaas_node_that_only_eaas_serves(monkeypatch):
-    """A node EaaS serves is not in the engine's registry; the hosted gate
-    still reads its capabilities and refuses it.
+def test_saas_gate_sees_a_nosaas_node_that_the_request_resolved_from_the_rail(monkeypatch):
+    """A node the rail serves is not in the engine's registry; the hosted gate
+    still reads its capabilities, as the request resolved it, and refuses it.
     """
     import rocketlib
 
@@ -3917,20 +3691,68 @@ def test_saas_gate_sees_a_nosaas_node_that_only_eaas_serves(monkeypatch):
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None)
-    pipeline = {'components': [{'id': 'src', 'provider': 'text_output'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'text_output'}]}
 
-    # Unknown to both: nothing to refuse on (the engine's own validation names an unknown provider)
-    monkeypatch.setattr(engine.node_store, '_definitions', {})
-    assert engine.hosted_refusal(pipeline) is None
+    # Unknown to both: refused, the gate fails closed (whether the node is nosaas cannot be read)
+    with engine.node_store.using({}):
+        refusal = engine.hosted_refusal(pipeline)
+    assert refusal and 'not known to this server' in refusal
 
-    monkeypatch.setattr(engine.node_store, '_definitions', {'text_output': {'capabilities': ['nosaas']}})
-    refusal = engine.hosted_refusal(pipeline)
+    resolved = {'text_output': {'definition': {'capabilities': ['nosaas']}, 'entry': {}, 'schema': {}}}
+    with engine.node_store.using(resolved):
+        refusal = engine.hosted_refusal(pipeline)
     assert refusal and 'not available on RocketRide Cloud' in refusal
+
+
+@pytest.mark.parametrize('shared_host', [True, False])
+@pytest.mark.parametrize('provider', ['no_such_node', ''])
+def test_saas_gate_refuses_a_node_with_no_definition(provider, shared_host):
+    """
+    Fails closed: a provider with no service definition (or none named) cannot be shown not to be nosaas, so it is
+    refused (failing first: it passed, safe only because component_facts refused unknown providers first).
+    """
+    problem = saas_pipeline_violation(
+        {
+            'schema': 2,
+            'components': [{'id': 'a', 'provider': 'llm_openai'}, {'id': 'x', 'name': 'Mystery', 'provider': provider}],
+        },
+        _get_service,
+        _mcp_node_config,
+        shared_host=shared_host,
+    )
+    assert problem == (
+        f'Node "Mystery" ({provider}) is not known to this server, so it cannot be shown to be available on '
+        'RocketRide Cloud.'
+    )
+
+
+def test_is_saas_engine_treats_a_failure_to_tell_as_hosted(monkeypatch):
+    """
+    Fails closed: when the account's capabilities cannot be read, the engine is taken as hosted, so the hosted
+    policy holds (failing first: any exception answered False, an OSS engine with no gate).
+    """
+    import ai.account
+    import ai.modules.task.task_engine as engine
+
+    class Unreadable:
+        @property
+        def capabilities(self):
+            raise RuntimeError('the account provider failed')
+
+    monkeypatch.setattr(engine, 'startup_args', lambda: [])
+    monkeypatch.setattr(ai.account, 'account', Unreadable(), raising=False)
+    assert engine._is_saas_engine() is True
+
+    # The pair: capabilities that read and name no saas are not hosted
+    monkeypatch.setattr(ai.account, 'account', SimpleNamespace(capabilities=()), raising=False)
+    assert engine._is_saas_engine() is False
 
 
 def test_saas_gate_off_the_engine_host_allows_stdio_mcp_but_not_nosaas():
     def violation(component):
-        return saas_pipeline_violation({'components': [component]}, _get_service, _mcp_node_config, shared_host=False)
+        return saas_pipeline_violation(
+            {'schema': 2, 'components': [component]}, _get_service, _mcp_node_config, shared_host=False
+        )
 
     assert violation({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'stdio'}}) is None
     assert 'not available on RocketRide Cloud' in violation({'id': 'f', 'provider': 'filesys'})
@@ -3962,7 +3784,7 @@ def _env_service(provider):
 
 
 def _env_violation(environ, *components):
-    return engine_env_violation({'components': list(components)}, _env_service, environ)
+    return engine_env_violation({'schema': 2, 'components': list(components)}, _env_service, environ)
 
 
 def _sentence(variable):
@@ -4067,7 +3889,7 @@ def test_hosted_refusal_runs_the_env_table_on_every_engine(monkeypatch, saas):
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
     asked = []
     monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: asked.append(True))
-    pipeline = {'components': [{'id': 'h', 'provider': 'graph_hydradb', 'config': {}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'graph_hydradb', 'config': {}}]}
 
     refusal = engine.hosted_refusal(pipeline, environ={'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE})
     assert refusal == f'Node "h" (graph_hydradb): {_sentence("HYDRA_DB_BASE_URL")}'
@@ -4085,7 +3907,7 @@ def test_hosted_refusal_reads_the_engine_process_environment_by_default(monkeypa
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
-    pipeline = {'components': [{'id': 'r', 'provider': 'reducto'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'r', 'provider': 'reducto'}]}
 
     monkeypatch.delenv('REDUCTO_BASE_URL', raising=False)
     assert engine.hosted_refusal(pipeline) is None
@@ -4103,7 +3925,7 @@ async def test_a_self_hosted_engine_start_refuses_a_node_whose_variable_is_set(m
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
     monkeypatch.setenv('TWELVELABS_BASE_URL', 'https://elsewhere.example')
     t = _flag_task(engine, monkeypatch)
-    t._pipeline = {'components': [{'id': 'src', 'provider': 'twelvelabs'}]}
+    t._pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'twelvelabs'}]}
     spawn = AsyncMock()
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
 
@@ -4128,36 +3950,41 @@ def _exit_task(exit_event_seen=False):
     t._crash = None
     t._process_killed = False
     t._start_failed = False
+    t._launch = None
     return t
 
 
-def test_process_exit_code_used_when_no_exit_event():
+@pytest.mark.asyncio
+async def test_process_exit_code_used_when_no_exit_event():
     """A task that exits before it can report (a refusal) is not recorded as exit 0."""
     t = _exit_task()
-    TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
     assert t._status.exitCode == 1
     assert t._status.exitMessage == 'Stopped'
 
 
-def test_exit_event_wins_over_process_exit_code():
+@pytest.mark.asyncio
+async def test_exit_event_wins_over_process_exit_code():
     t = _exit_task(exit_event_seen=True)
     t._status.exitMessage = 'Completed'
-    TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
     assert (t._status.exitCode, t._status.exitMessage) == (0, 'Completed')
 
 
-def test_requested_stop_keeps_its_exit_code():
+@pytest.mark.asyncio
+async def test_requested_stop_keeps_its_exit_code():
     """The kill signal of a user stop is not a task failure (no dashboard task_error)."""
     t = _exit_task()
     t._stop_reason = 'user'
-    TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
     assert t._status.exitCode == 0
 
 
-def test_unknown_process_exit_code_is_not_success():
+@pytest.mark.asyncio
+async def test_unknown_process_exit_code_is_not_success():
     """The process did not exit in time: that is not a completed task."""
     t = _exit_task()
-    TaskEngine._apply_process_exit_code(t, None, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, None, t._stop_reason)
     assert t._status.exitCode == 1
 
 
@@ -4211,6 +4038,8 @@ async def test_no_process_counts_as_failed():
 class _LingeringProcess:
     """Output closed, but the process only exits once it is killed."""
 
+    lost = None
+
     def __init__(self):
         self.returncode = None
         self.killed = False
@@ -4237,7 +4066,7 @@ async def test_a_process_that_does_not_exit_is_killed_and_reaped(monkeypatch):
     assert t._launch.killed
 
     # The server's own kill is not a crash
-    TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
+    await TaskEngine._apply_process_exit_code(t, -9, t._stop_reason)
     assert t._crash is None
 
 
@@ -4256,6 +4085,7 @@ def _ending_task(process_exit_code, *, was_running=True):
     t._is_terminating = False
     t.state = EngineState.RUNNING if was_running else EngineState.STARTING
     t._debug_stdio = t._data_client = t._task_metrics = t._launch = None
+    t._launcher = SimpleNamespace(isolated=False)
     t._status_update_task = None
     t._final_events_sent = True
     t._stop_reason = None
@@ -4305,6 +4135,107 @@ async def test_a_crash_after_running_leaves_the_holders_dormant():
 
 
 @pytest.mark.asyncio
+async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypatch):
+    """A signal to a local child arrives: the stop needs no kill, waits for a slow teardown, and gives up on nothing."""
+    said = []
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', said.append)
+    # The child is an engine, and how long one takes to end on its signal is the host's affair: on a hosted
+    # macOS runner busy with other suites it took more than the 5 s the stop allows before it kills. The case
+    # is that the signal is enough, so the child is given a minute to show it
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 60)
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        '-c',
+        'import time; time.sleep(60)',
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        t = _ending_task(None)
+        del t._process_exit_code
+        t._termination_lock = asyncio.Lock()
+        t._stop_count = 0
+        t._launch = SubprocessLaunch(process, 0, None, SimpleNamespace(release_port=MagicMock()))
+        t._launch.kill = MagicMock(wraps=t._launch.kill)
+
+        async def output_closes():
+            """The stdio reader's EOF starts the teardown, a slow one here."""
+            await process.stdout.read()
+            await asyncio.sleep(0.3)
+            await TaskEngine._terminated(t)
+
+        eof = asyncio.ensure_future(output_closes())
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=90)
+
+        assert eof.done() and process.returncode is not None
+        assert (t.state, t._status.status) == (EngineState.STOPPED, 'Stopped')
+        t._launch.kill.assert_not_called()
+        assert said == []
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_lets_go_while_the_launch_starts_leaves_the_engine_running(monkeypatch):
+    """The runtime's start outlasts the stop's bound (a pod may wait its start timeout): there is no launch to signal yet.
+
+    The engine is left running, so the server keeps its key, until the launch the start brings, which the start's
+    guard kills, has ended.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _ending_task(None, was_running=False)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+
+    await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+    assert t.state is EngineState.STOPPING and t._launch is None
+    assert t.left_running
+    t._launch = MagicMock(returncode=None)
+    assert t.left_running
+    t._launch.returncode = -9
+    assert not t.left_running
+
+
+@pytest.mark.asyncio
+async def test_a_spawn_stop_that_lets_go_after_its_child_ended_holds_no_key(monkeypatch):
+    """The child ends on its TERM, but its teardown never starts (no output reader here): the stop lets go.
+
+    Only a launch that still runs is left running; this one has its exit code.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        '-c',
+        'import time; time.sleep(60)',
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    t = _ending_task(None)
+    t._termination_lock = asyncio.Lock()
+    t._stop_count = 0
+    t._gave_up = False
+    t._launch = SubprocessLaunch(process, 0, None, SimpleNamespace(release_port=MagicMock()))
+
+    try:
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+
+        assert process.returncode is not None and t.state is EngineState.STOPPING
+        assert not t.left_running
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+@pytest.mark.asyncio
 async def test_a_crash_before_running_is_a_failed_start():
     """An engine that crashed before it confirmed running failed its start and is not retried."""
     t = _ending_task(-6, was_running=False)
@@ -4332,6 +4263,289 @@ async def test_a_start_that_failed_never_completes_whatever_its_exit_code():
     assert t.state is EngineState.FAILED and t.dormant_reason is None
     assert run_log.end_run.await_args.args[0] == 'error'
     t._server.engine_crashed.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# A shared engine's exit text: its holders read a fixed sentence, the ops stream the real one
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_each_holder_of_a_shared_engine_reads_the_fixed_end_and_the_ops_stream_the_real_one():
+    """What a shared engine did last may be another holder's work: no holder's run log carries its exit text."""
+    t = _ending_task(-6)
+    t.shared = True
+    t._server.broadcast_server_event = AsyncMock()
+    first, second = AsyncMock(), AsyncMock()
+    # Two holders, each on its own continuum
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': first, 'dev.user-2.acme.proj-test.src-id': second}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    assert t._status.exitMessage == 'Stopped unexpectedly'
+    for run_log in (first, second):
+        run_log.end_run.assert_awaited_once()
+        assert run_log.end_run.await_args.args[1] == SHARED_EXIT_CRASHED
+    ends = [
+        call.args[1]['body']
+        for call in t._server.broadcast_server_event.await_args_list
+        if call.args[1]['body'].get('kind') == 'apaevt_engine_end'
+    ]
+    assert len(ends) == 1
+    assert ends[0]['exitMessage'] == 'Stopped unexpectedly' and ends[0]['outcome'] == 'error'
+    assert ends[0]['engineKey'] == t.engine_key
+
+
+@pytest.mark.asyncio
+async def test_the_one_holder_of_a_private_engine_reads_its_own_engines_exit_text():
+    """A private engine's end is its owner's own: the run log carries the real text, and nothing goes to the ops stream."""
+    t = _ending_task(-6)
+    t._server.broadcast_server_event = AsyncMock()
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    assert run_log.end_run.await_args.args[1] == 'Stopped unexpectedly'
+    assert not [
+        call
+        for call in t._server.broadcast_server_event.await_args_list
+        if call.args[1]['body'].get('kind') == 'apaevt_engine_end'
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'exit_event, stop_reason, was_running, expected, real',
+    [
+        # A node that could not load: the engine reported why and exited before it confirmed running
+        (
+            {'exitCode': 1, 'message': "Node 'llm_1' could not load: No module named 'mistralai'"},
+            None,
+            False,
+            SHARED_EXIT_START_FAILED,
+            "Node 'llm_1' could not load: No module named 'mistralai'",
+        ),
+        # A crash while it ran
+        (dict(_SEGV), None, True, SHARED_EXIT_CRASHED, 'Stopped unexpectedly'),
+        # A requested stop
+        (None, 'user', True, SHARED_EXIT_STOPPED, ''),
+        # Any other end: a non-zero exit after it ran, no crash
+        ({'exitCode': 1, 'message': 'the queue closed'}, None, True, SHARED_EXIT_STOPPED, 'the queue closed'),
+    ],
+)
+async def test_the_one_holder_of_a_shared_engine_reads_how_it_ended_and_the_ops_stream_why(
+    exit_event, stop_reason, was_running, expected, real
+):
+    """
+    A sole holder of a shared engine may not own its pipe: it reads how the engine ended, never the engine's text.
+
+    The run log's end and a waiting request's error read the same sentence; the ops stream carries the real text.
+    """
+    from ai.modules.task.types import TaskError
+
+    t = _ending_task(0 if exit_event is None else 1, was_running=was_running)
+    t.shared = True
+    t._stop_reason = stop_reason
+    t._server.broadcast_server_event = AsyncMock()
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    if exit_event is not None:
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': exit_event})
+    await TaskEngine._terminated(t)
+
+    # The run log's end
+    assert run_log.end_run.await_args.args[1] == expected
+    # A request that was waiting on the engine
+    with pytest.raises(TaskError) as stopped:
+        await TaskEngine.wait_for_running(t)
+    assert (stopped.value.code, str(stopped.value)) == (TaskError.STOPPED, expected)
+    # The ops stream: the real text, once
+    ends = [
+        call.args[1]['body']
+        for call in t._server.broadcast_server_event.await_args_list
+        if call.args[1]['body'].get('kind') == 'apaevt_engine_end'
+    ]
+    assert [end['exitMessage'] for end in ends] == [real]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'exit_event, stop_reason, was_running, kind, sentence',
+    [
+        # A node that could not load: a failed start, with the engine's own text
+        (
+            {'exitCode': 1, 'message': "Node 'llm_1' could not load: No module named 'mistralai'"},
+            None,
+            False,
+            'failed_to_start',
+            SHARED_EXIT_START_FAILED,
+        ),
+        # A crash while it ran
+        (dict(_SEGV), None, True, 'stopped_unexpectedly', SHARED_EXIT_CRASHED),
+        # A non-zero exit after it ran, no crash
+        ({'exitCode': 1, 'message': 'the queue closed'}, None, True, 'exited_with_error', SHARED_EXIT_STOPPED),
+        # A requested stop is no failure: nothing is recorded
+        (None, 'user', True, None, None),
+    ],
+)
+async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_it(
+    exit_event, stop_reason, was_running, kind, sentence, monkeypatch
+):
+    """
+    A shared engine that fails writes the publishing team's record: the kind, its sentence, the engine's text, the
+    controls that held it and the one that started it (deployment_failures decides what of the text is kept).
+    """
+    from ai.modules.task import deployment_failures
+
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', recorded)
+    starter = SimpleNamespace(name='starter')
+    other = SimpleNamespace(name='other')
+    t = _ending_task(0 if exit_event is None else 1, was_running=was_running)
+    t.shared = True
+    t._stop_reason = stop_reason
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {'starter-key': starter, 'other-key': other}.__getitem__
+    t._holds = {'starter-key': False, 'other-key': False}
+    t._first_holder = 'starter-key'
+    t._run_logs = {}
+
+    if exit_event is not None:
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': exit_event})
+    await TaskEngine._terminated(t)
+
+    if kind is None:
+        recorded.assert_not_awaited()
+        return
+    recorded.assert_awaited_once()
+    _account, controls, got_kind, got_sentence, text, got_starter = recorded.await_args.args
+    assert (got_kind, got_sentence) == (kind, sentence)
+    assert controls == [starter, other] and got_starter is starter
+    assert text == t._status.exitMessage
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first_holder', ['', 'gone-key'], ids=['no-first-holder', 'first-holder-gone'])
+async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_starter(first_holder, monkeypatch):
+    """
+    An engine that failed before any control took a hold (its first holder is the empty one __init__ leaves), or
+    whose first holder's control is gone by its end, still writes the record, with no starter: deployment_failures
+    then leaves the engine's text out.
+    """
+    from ai.modules.task import deployment_failures
+
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', recorded)
+    other = SimpleNamespace(name='other')
+    t = _ending_task(1)
+    t.shared = True
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {'other-key': other}.__getitem__
+    t._holds = {'other-key': False}
+    t._first_holder = first_holder
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    recorded.assert_awaited_once()
+    _account, controls, got_kind, _sentence, _text, got_starter = recorded.await_args.args
+    assert controls == [other] and got_kind == 'stopped_unexpectedly' and got_starter is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_asked_for_after_a_crash_does_not_turn_the_holders_sentence_into_a_stop(monkeypatch):
+    # Failing first: holder_exit_text read the live stop reason, so a stop asked for after the teardown had already
+    # classified the end as a crash made a waiting request (and any later reader) read "The shared engine stopped"
+    from ai.modules.task import deployment_failures
+
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', AsyncMock(return_value=1))
+    t = _ending_task(1)
+    t.shared = True
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {}.__getitem__
+    t._holds = {}
+    t._first_holder = ''
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+    t._stop_reason = 'user'
+
+    assert TaskEngine.holder_exit_text(t) == SHARED_EXIT_CRASHED
+
+
+@pytest.mark.asyncio
+async def test_a_private_engines_end_records_nothing(monkeypatch):
+    """A private engine's holder reads its own text in its run log: no failure record is written for it."""
+    from ai.modules.task import deployment_failures
+
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', recorded)
+    t = _ending_task(1)
+    t._server.broadcast_server_event = AsyncMock()
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    recorded.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failure_record_the_history_never_answers_is_given_up_and_the_teardown_ends(monkeypatch):
+    """
+    Failing first: the teardown awaited the failure record with no bound, so a deployment history whose append
+    never returned held the teardown (and a failed start, which waits for it under its key's start lock) for as
+    long as the store took. The record is now given up after CONST_FAILURE_RECORD_TIMEOUT with one warning that
+    names the project, and the teardown carries on to its end.
+    """
+    import ai.modules.task.task_engine as engine
+    from ai.modules.task import deployment_failures
+
+    async def never_answers(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', never_answers)
+    # raising=False: on an engine without the bound the case still runs, and fails on the hang it pins
+    monkeypatch.setattr(engine, 'CONST_FAILURE_RECORD_TIMEOUT', 0.05, raising=False)
+    warned = []
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    t = _ending_task(1)
+    t.shared = True
+    # A shared engine has no project of its own (its project id is ''): the warning names the engine
+    t.project_id = ''
+    t._stop_reason = None
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {'starter-key': SimpleNamespace(name='starter')}.__getitem__
+    t._holds = {'starter-key': False}
+    t._first_holder = 'starter-key'
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await asyncio.wait_for(TaskEngine._terminated(t), 5)
+
+    assert len(warned) == 1
+    assert t.engine_key in warned[0] and 'was not recorded' in warned[0]
+
+
+@pytest.mark.asyncio
+async def test_a_request_waiting_on_a_stopped_private_engine_reads_its_engines_exit_text():
+    """A private engine's end is its owner's own: a waiting request's STOPPED error carries the engine's text."""
+    from ai.modules.task.types import TaskError
+
+    t = _task(
+        status=SimpleNamespace(name='', state=TASK_STATE.CANCELLED.value, exitMessage='the private run failed here')
+    )
+
+    with pytest.raises(TaskError) as stopped:
+        await TaskEngine.wait_for_running(t)
+
+    assert (stopped.value.code, str(stopped.value)) == (TaskError.STOPPED, 'the private run failed here')
 
 
 @pytest.mark.asyncio
@@ -4463,6 +4677,15 @@ async def test_a_stop_that_ends_a_process_still_alive_at_the_teardown_is_why_it_
     assert run_log.end_run.await_args.kwargs['reason'] == 'ttl'
 
 
+def _console(t):
+    """The console lines the engine itself sent for the run."""
+    return [
+        call.args[1]['body']['output']
+        for call in t._forward_task_event.await_args_list
+        if call.args[1].get('event') == 'output'
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_crash_the_engine_did_not_report_reaches_the_console():
     """A process ended by a crash signal with no >EXIT gets its console line from the server, through the engine-level route."""
@@ -4471,12 +4694,249 @@ async def test_a_crash_the_engine_did_not_report_reaches_the_console():
     t = _ending_task(-int(signal_module.SIGSEGV))
     await TaskEngine._terminated(t)
     assert t._status.status == 'Stopped unexpectedly'
-    outputs = [
-        call.args[1]['body']['output']
+    assert _console(t) == [f'Unexpected termination: SIGSEGV (code {int(signal_module.SIGSEGV)})\n']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code', [134, 137])
+async def test_a_child_process_that_exits_above_128_by_itself_is_no_signal(code):
+    """A child's signal is its negative code: 128 plus a number is a container's way only (#3397)."""
+    t = _ending_task(code)
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == ('Stopped', code)
+    assert _console(t) == []
+
+
+def _ending_container_task(code, oom_killed=False):
+    """An engine whose task in a container or a pod ended with ``code`` and no >EXIT; its runtime lost nothing."""
+    t = _ending_task(code)
+    t._launcher = SimpleNamespace(isolated=True)
+    t._launch = MagicMock(lost=None, oom_killed=AsyncMock(return_value=oom_killed), cleanup=AsyncMock())
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': AsyncMock()}
+    return t
+
+
+# A container's or a pod's code is 128 plus the Linux number of the signal that ended its task, whatever the engine's
+# platform: a Windows engine's Python knows no signal 9 and calls SIGABRT 22. Measured: docker and Kubernetes give 137
+# for an OOM kill and for a SIGKILL from outside, 134 for abort() (#3397)
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'code, crash',
+    [
+        (137, 'SIGKILL (code 9)'),
+        (134, 'SIGABRT (code 6)'),
+        (139, 'SIGSEGV (code 11)'),
+        (135, 'SIGBUS (code 7)'),
+        (136, 'SIGFPE (code 8)'),
+        (132, 'SIGILL (code 4)'),
+    ],
+)
+async def test_a_container_task_a_crash_signal_ended_stopped_unexpectedly(code, crash):
+    t = _ending_container_task(code)
+    run_log = t._run_logs['dev.user-1.acme.proj-test.src-id']
+    await TaskEngine._terminated(t)
+    # The container's own code stays on record
+    assert (t._status.status, t._status.exitCode, t._status.exitMessage) == (
+        'Stopped unexpectedly',
+        code,
+        'Stopped unexpectedly',
+    )
+    assert run_log.end_run.await_args.args[0] == 'error'
+    assert _console(t) == [f'Unexpected termination: {crash}\n']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'code, crash',
+    [
+        (137, "SIGKILL (code 9): the kernel's out-of-memory killer ended the task (OOMKilled)"),
+        # The killer sends SIGKILL only: a reason the pod gives beside another signal is about another process
+        (134, 'SIGABRT (code 6)'),
+    ],
+)
+async def test_a_container_task_the_out_of_memory_killer_ended_says_so(code, crash):
+    t = _ending_container_task(code, oom_killed=True)
+    await TaskEngine._terminated(t)
+    assert _console(t) == [f'Unexpected termination: {crash}\n']
+    assert t._launch.oom_killed.await_count == (code == 137)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code', [143, 130, 1, 255])
+async def test_a_container_task_no_crash_signal_ended_stopped(code):
+    """SIGTERM and SIGINT, the engine's own exit 1, and a node's os._exit(-1), which is 255 and no signal."""
+    t = _ending_container_task(code)
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == ('Stopped', code)
+    assert _console(t) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop_reason, killed', [('user', False), (None, True)], ids=['stop', 'engines-own-kill'])
+async def test_a_container_task_the_engine_ended_is_not_asked_about_memory(stop_reason, killed):
+    t = _ending_container_task(137, oom_killed=True)
+    t._stop_reason = stop_reason
+    t._process_killed = killed
+    await TaskEngine._terminated(t)
+    assert t._status.status == 'Stopped'
+    assert _console(t) == []
+    t._launch.oom_killed.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_container_task_that_left_with_0_and_no_report_was_cut_off():
+    """A task reports every end it reaches; with its input closed it leaves with 0 and no word."""
+    t = _ending_task(0)
+    t._launcher = SimpleNamespace(isolated=True)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode, t._status.exitMessage) == (
+        'Stopped unexpectedly',
+        1,
+        'Stopped unexpectedly',
+    )
+    assert run_log.end_run.await_args.args[0] == 'error'
+    said = [str(call) for call in t._forward_task_event.await_args_list]
+    assert any('Unexpected termination: the task ended without reporting its end' in line for line in said)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'isolated, reported, stop_reason, status, outcome',
+    [
+        # It said >EXIT itself: the 0 is its own end
+        (True, True, None, 'Completed', 'ok'),
+        # The engine stopped it
+        (True, False, 'user', 'Stopped', 'cancelled'),
+        # No CLI process stands between a child process and the engine
+        (False, False, None, 'Completed', 'ok'),
+    ],
+    ids=['reported-its-end', 'stopped-by-the-engine', 'child-process'],
+)
+async def test_an_exit_code_0_with_a_known_reason_is_no_cut_off(isolated, reported, stop_reason, status, outcome):
+    t = _ending_task(0)
+    t._launcher = SimpleNamespace(isolated=isolated)
+    t._stop_reason = stop_reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    if reported:
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': {'exitCode': 0, 'message': ''}})
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == (status, 0)
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert not any('Unexpected termination' in str(call) for call in t._forward_task_event.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_task_its_runtime_lost_ends_as_stopped_unexpectedly():
+    """The runtime says what it saw; the engine's own kill of what was left does not make that a stop."""
+    lost = 'what the runtime saw of the task'
+    t = _ending_task(-9)
+    t._launch = MagicMock(lost=lost, cleanup=AsyncMock())
+    t._process_killed = True
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode, t._status.exitMessage) == (
+        'Stopped unexpectedly',
+        -9,
+        'Stopped unexpectedly',
+    )
+    assert run_log.end_run.await_args.args[0] == 'error'
+    assert any(f'Unexpected termination: {lost}' in str(call) for call in t._forward_task_event.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'reported, stop_reason, exit_code, outcome',
+    [
+        # It reported a failure of its own before its pod went: its own code stands
+        (True, None, 3, 'cancelled'),
+        # The engine stopped it, and deleted what was left
+        (False, 'user', 0, 'cancelled'),
+    ],
+    ids=['reported-its-end', 'stopped-by-the-engine'],
+)
+async def test_what_the_runtime_saw_is_not_asked_of_a_task_that_reported_or_was_stopped(
+    reported, stop_reason, exit_code, outcome
+):
+    t = _ending_task(-9)
+    t._launch = MagicMock(lost='what the runtime saw of the task', cleanup=AsyncMock())
+    t._stop_reason = stop_reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    if reported:
+        await TaskEngine.on_event(
+            t, {'type': 'event', 'event': 'apaevt_exit', 'body': {'exitCode': 3, 'message': 'failed'}}
+        )
+    await TaskEngine._terminated(t)
+    assert (t._status.status, t._status.exitCode) == ('Stopped', exit_code)
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert not any('Unexpected termination' in str(call) for call in t._forward_task_event.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'exit_code, reported, stop_reason, state, status',
+    [
+        (-6, _SEGV, None, TASK_STATE.CANCELLED, 'Stopped unexpectedly'),
+        (0, None, None, TASK_STATE.COMPLETED, 'Completed'),
+        (0, None, 'user', TASK_STATE.CANCELLED, 'Stopped'),
+    ],
+    ids=['crash', 'clean-end', 'stop'],
+)
+async def test_completed_is_set_with_the_end_state(exit_code, reported, stop_reason, state, status):
+    """A status sent while the launch cleans up reads Stopping, not completed; the final status reads both."""
+    t = _ending_task(exit_code)
+    t._stop_reason = stop_reason
+    if reported:
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(reported)})
+    t._an_open_by_pipe = {}
+    t._an_idle_total = t._an_idle_longest = t._an_idle_longest_at = t._an_idle_since = 0.0
+    t._send_status_update = TaskEngine._send_status_update.__get__(t)
+    # The periodic status loop sends while the launch is still cleaning up
+    t._launch = MagicMock(lost=None, cleanup=t._send_status_update)
+    await TaskEngine._terminated(t)
+
+    sent = [
+        (call.args[1]['body']['state'], call.args[1]['body']['completed'])
         for call in t._forward_task_event.await_args_list
-        if call.args[1].get('event') == 'output'
+        if call.args[1]['event'] == 'apaevt_status_update'
     ]
-    assert outputs == [f'Unexpected termination: SIGSEGV (code {int(signal_module.SIGSEGV)})\n']
+    stopping = (TASK_STATE.STOPPING.value, False)
+    # The teardown's first status, the one during the cleanup, the final one
+    assert sent == [stopping, stopping, (state.value, True)]
+    assert t._status.status == status
+
+
+@pytest.mark.asyncio
+async def test_the_final_status_carries_no_gpu_reading():
+    """The last status of a task reads zero for the gauges that are zero by data, and ABSENT for the GPU nobody can read any more.
+
+    A task that ended at 97% used to emit ``final: true`` carrying that 97:
+    the process is gone, so no device reading belongs to it, and a chart whose
+    last known value is 97 draws a finished task still burning a GPU. The
+    process's own gauges are different - its CPU and its memory really are
+    zero now, and are stated as zero.
+    """
+    t = _ending_task(0)
+    t._status.metrics.cpu_percent = 42.0
+    t._status.metrics.cpu_memory_mb = 1024.0
+    t._status.metrics.gpu_memory_mb = 2048.0
+    t._status.metrics.gpu_percent = 97.0
+
+    await TaskEngine._terminated(t)
+
+    final = [
+        call.args[1]['body']
+        for call in t._forward_task_event.await_args_list
+        if call.args[1]['event'] == 'apaevt_status_update' and call.args[1]['body'].get('final')
+    ]
+    assert len(final) == 1, 'the final status is the last status-shaped broadcast of the task'
+    metrics = final[0]['metrics']
+    assert (metrics['cpu_percent'], metrics['cpu_memory_mb'], metrics['gpu_memory_mb']) == (0.0, 0.0, 0.0)
+    assert metrics['gpu_percent'] is None, 'no reading, not a measured zero'
 
 
 # ---------------------------------------------------------------------------
@@ -4565,7 +5025,6 @@ def _startable_task(monkeypatch):
     t = _task()
     t._status = SimpleNamespace(state=TASK_STATE.NONE.value, completed=False, startTime=None)
     t._launch_args = {}
-    t._resolve_pipeline = AsyncMock(return_value={'components': []})
     t._check_pipeline = MagicMock()
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._is_debugging = MagicMock(return_value=False)
@@ -4580,6 +5039,8 @@ def _startable_task(monkeypatch):
         node_id=1,
         # No egress proxy runs: the launch gets no egress block
         egress_admit=lambda engine, runtime: None,
+        # No other engine runs
+        engines={},
     )
     t._launcher = SubprocessLauncher(t._server)
     # start() creates the task data directory: one that exists, not the one next to the interpreter
@@ -4627,22 +5088,6 @@ async def test_start_task_passes_only_the_token_hash_ahead_of_pipeline_args(monk
     assert not any(t._data_token in value for value in env.values())
 
 
-@pytest.mark.parametrize('self_driven', [True, False])
-async def test_a_self_driven_engines_started_values_are_the_ones_its_start_loaded(monkeypatch, self_driven):
-    """The building control's snapshot is replaced by what the start loads: a stored value changed since is the one run."""
-    # An engine built with the building control's values, whose owner's stored value changed before the start
-    t, _ = _startable_task(monkeypatch)
-    t.self_driven = self_driven
-    t.started_env = {'ROCKETRIDE_TONE': 'dry'} if self_driven else None
-    t._default_env = AsyncMock(return_value={'ROCKETRIDE_TONE': 'warm'})
-
-    with pytest.raises(_LaunchStop):
-        await TaskEngine.start_task(t)
-
-    # A self-driven engine is compared by the values it runs on; any other keeps none
-    assert t.started_env == ({'ROCKETRIDE_TONE': 'warm'} if self_driven else None)
-
-
 async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(monkeypatch):
     """MUST 1 (R57): with no one control to take its config from, the start fails and ends its run; nothing launches.
 
@@ -4652,8 +5097,6 @@ async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(mo
     # An engine whose key names its owner but no control, with the real task-file writer
     t, launches = _startable_task(monkeypatch)
     t.self_driven = True
-    t.started_env = {}
-    t._default_env = AsyncMock(return_value={})
     del t._task_file_bytes
 
     with pytest.raises(RuntimeError, match="^Refusing to run: the source's engine names no control in its key"):
@@ -4662,85 +5105,6 @@ async def test_a_self_driven_engine_that_names_no_one_control_fails_its_start(mo
     # The start failed and ended its run before any process was launched
     assert launches == [] and t._start_failed
     t._terminated.assert_awaited_once()
-
-
-#: A secure parameter's value once the deployment secret decrypts it.
-PLAIN_SECRET = 'decrypted-bot-token-7c41-never-in-a-task-file'
-
-
-@pytest.mark.parametrize('decrypting', [True, False])
-async def test_a_self_driven_start_with_secure_parameters_is_refused_before_any_task_file_is_written(
-    monkeypatch, decrypting
-):
-    """R286 not built yet: secure parameters on a scan or a listener are refused, decrypted or not; no file is written.
-
-    With RR_PARAM_TOKEN_SECRET set the server decrypts them into the config
-    (``resolve_parameter_tokens``), so a self-driven engine's task file would
-    carry their plain values. Without it they stay encrypted: refused the same.
-    """
-    import rocketlib
-    from ai.modules.task import task_engine
-    from ai.modules.task.launcher import subprocess as subprocess_launcher
-
-    # A deployment secret, and a decrypter that merges the plain value into the config as the engine's does
-    if decrypting:
-        monkeypatch.setenv(CONST_PARAM_TOKEN_SECRET_ENV, 'deployment-secret')
-    else:
-        monkeypatch.delenv(CONST_PARAM_TOKEN_SECRET_ENV, raising=False)
-
-    def decrypt(pipeline):
-        for component in pipeline['components']:
-            secure = component['config'].pop('secureParameters', None)
-            if secure:
-                component['config'].setdefault('parameters', {})['botToken'] = PLAIN_SECRET
-        return pipeline
-
-    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', decrypt)
-    written = []
-
-    async def write_task_file(task_id, data):
-        written.append(data)
-        raise AssertionError('no task file may be written')
-
-    monkeypatch.setattr(subprocess_launcher, 'write_task_file', write_task_file)
-
-    # A listener's engine whose stored config carries a secure parameter, with the real task-file writer
-    t, launches = _startable_task(monkeypatch)
-    t.self_driven = True
-    t.started_env = {}
-    t.started_config = None
-    t._default_env = AsyncMock(return_value={})
-    t._pipeline = {
-        'source': 'telegram_1',
-        'components': [
-            {
-                'id': 'telegram_1',
-                'provider': 'telegram',
-                'config': {'parameters': {'mode': 'polling'}, 'secureParameters': {'token': 'encrypted-blob'}},
-            }
-        ],
-    }
-    del t._task_file_bytes
-    built = []
-    real_build = TaskEngine._build_task
-
-    def recording_build(self, *args, **kwargs):
-        built.append(args[0])
-        return real_build(self, *args, **kwargs)
-
-    monkeypatch.setattr(task_engine.TaskEngine, '_build_task', recording_build)
-
-    with pytest.raises(RuntimeError) as refused:
-        await TaskEngine.start_task(t)
-
-    # The fixed refusal, before any file: nothing written, nothing launched, the run ended
-    assert str(refused.value) == task_engine.CONST_SELF_DRIVEN_SECURE_PARAMETERS
-    assert written == [] and launches == [] and t._start_failed
-    t._terminated.assert_awaited_once()
-    # The writer saw the decrypted value (with the secret set) and refused it
-    assert len(built) == 1
-    assert (PLAIN_SECRET in json.dumps(built[0])) is decrypting
-    assert t.started_config is None
 
 
 async def test_data_connection_presents_the_token(monkeypatch):
@@ -4897,25 +5261,12 @@ async def test_start_task_retries_a_run_log_open_that_failed_in_the_previous_run
     assert t._run_log_failed == set()
 
 
-@pytest.mark.parametrize(
-    ('provider', 'kind', 'expected'),
-    [
-        ('${ROCKETRIDE_SOURCE}', 'listener', False),
-        ('${ROCKETRIDE_SOURCE}', 'scan', True),
-        ('discord', 'listener', False),
-    ],
-    ids=['variable_listener', 'variable_scan', 'literal_listener'],
-)
-async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, provider, kind, expected):
-    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, its variables resolved.
+@pytest.mark.parametrize(('kind', 'expected'), [('listener', False), ('scan', True)])
+async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypatch, kind, expected):
+    """CodeRabbit (#3750 AQ8D2, #3767): the metrics bill the source the run LAUNCHES, by its kind.
 
     A private engine bills its whole run only when its entry source is a scan
-    (``own_source``). Its provider written ``${ROCKETRIDE_SOURCE}`` resolves to
-    Discord here: a listener is never billed its idle CPU, whether named
-    literally or through the variable, and a scan named through it is. On
-    the code before, the kind was read from the stored spec, whose
-    ``${ROCKETRIDE_SOURCE}`` names no definition: the variable listener got
-    ``own_source=True``, billed as a scan.
+    (``own_source``): a listener is never billed its idle CPU, and a scan is.
     """
     import ai.account
     import rocketlib
@@ -4924,9 +5275,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     t, _ = _startable_task(monkeypatch)
     t._status.name = ''
     t.shared, t.self_driven, t.app_id = False, True, ''
-    t._pipeline = {'source': 'src-id', 'components': [{'id': 'src-id', 'provider': provider}]}
-    # The owner's values for the run: what ${ROCKETRIDE_SOURCE} names
-    t._default_env = AsyncMock(return_value={'ROCKETRIDE_SOURCE': 'discord'})
+    t._pipeline = {'schema': 2, 'source': 'src-id', 'components': [{'id': 'src-id', 'provider': 'discord'}]}
     control = SimpleNamespace(
         owner='=user/user-1',
         owner_id='user-1',
@@ -4945,7 +5294,9 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     t._forward_task_event = AsyncMock()
     t._status_update_loop = AsyncMock()
     monkeypatch.setattr(
-        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+        task_engine.asyncio,
+        'create_subprocess_exec',
+        AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None)),
     )
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -4957,7 +5308,6 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     monkeypatch.setattr(
         task_engine.node_store, 'served', lambda name: {'sourceKind': kind} if name == 'discord' else None
     )
-    monkeypatch.setattr(task_engine.node_store, 'place', lambda pipeline: None)
     metrics = MagicMock()
     monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
 
@@ -4971,7 +5321,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
 
 
 async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
-    """A crash and a kill by the server belong to the run they happened in: the next launch starts without them.
+    """A crash, a kill by the server and a stop that gave up belong to the run they happened in: the next launch starts without them.
 
     A relaunch reuses the engine object. A crash left on it would refuse the next run its `Completed`
     and record `error`; a kill flag left on it would hide the next run's own crash.
@@ -4979,12 +5329,14 @@ async def test_start_task_clears_the_previous_runs_crash_state(monkeypatch):
     t, _ = _startable_task(monkeypatch)
     t._crash = 'SIGSEGV (code 11)'
     t._process_killed = True
+    t._gave_up = True
 
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
 
     assert t._crash is None
     assert t._process_killed is False
+    assert t._gave_up is False
 
 
 async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkeypatch):
@@ -5017,7 +5369,7 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     t._status_update_loop = AsyncMock()
     sent = []
     t._send_status_update = AsyncMock(side_effect=lambda: sent.append(t._status.state))
-    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None))
     monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -5077,7 +5429,7 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
     del t._terminated
     t._teardown = AsyncMock()
     t._server.egress_revoke = MagicMock()
-    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None))
     monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
 
     # The reader under test, and stand-ins for what a running engine starts after it
@@ -5355,7 +5707,9 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     t._forward_task_event = AsyncMock()
     t._status_update_loop = AsyncMock()
     monkeypatch.setattr(
-        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+        task_engine.asyncio,
+        'create_subprocess_exec',
+        AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None)),
     )
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -5373,3 +5727,89 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     # The stubbed run started a status loop and wrote a task file: end both
     await t._status_update_task
     await t._launch.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_an_engine_running_a_published_node_passes_exact_names_only(monkeypatch):
+    """A prefix also passes credentials (HF_TOKEN, UV_INDEX_<NAME>_PASSWORD, AWS_*): a published node's engine gets none."""
+    for name, value in {
+        'HF_TOKEN': 'hf',
+        'UV_INDEX_PRIVATE_PASSWORD': 'pw',
+        'AWS_SECRET_ACCESS_KEY': 'aws',
+        'ROCKETRIDE_X': 'x',
+        'PATH': '/usr/bin',
+        'RR_SUBPROCESS_ENV': 'HF_*,AWS_*',
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: False)
+    t = _env_task()
+
+    shared = await _build_env(t)
+    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo', 'version': 1}}
+    published = await _build_env(t)
+
+    # Self-hosted, the opt-in prefixes pass them (ROCKETRIDE_* never passes); a published node's engine
+    # passes exact names only
+    assert {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY'} <= set(shared)
+    assert not {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} & set(published)
+    assert published['PATH'] == '/usr/bin'
+
+    # The server hands the run no list of its published nodes: the run asks for its nodes over its data
+    # channel (node_fetch). The engine running one gets no name the other does not, and no value names them
+    assert set(published) <= set(shared)
+    assert not [name for name, value in published.items() if 'acme__echo' in value or 'sha-1' in value]
+
+
+@pytest.mark.parametrize('isolated', [False, True], ids=['subprocess', 'container'])
+async def test_every_launch_is_given_a_folder_of_its_own_under_the_engines_as_its_task_sees_it(monkeypatch, isolated):
+    """``<engine dir>/envs/<engine id>``: beside the engine on this host, under the image's in a container or a pod."""
+    from ai.modules.task.launcher import subprocess as spawn
+
+    t, _ = _startable_task(monkeypatch)
+    ids = iter((41, 42))
+    t._server.next_engine_id = lambda: next(ids)
+    t._launcher = SimpleNamespace(
+        isolated=isolated,
+        name='docker' if isolated else 'spawn',
+        task_data_path='/data',
+        start=AsyncMock(side_effect=_LaunchStop()),
+    )
+
+    folders = []
+    for _ in range(2):
+        t._status.state = TASK_STATE.NONE.value
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
+        folders.append(t._launcher.start.call_args.args[0].env_dir)
+
+    # A restart is a new launch: a new id, a new folder
+    if isolated:
+        assert folders == ['/opt/rocketride/envs/41', '/opt/rocketride/envs/42']
+    else:
+        assert folders == [os.path.join(spawn.envs_root(), '41'), os.path.join(spawn.envs_root(), '42')]
+
+
+async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeypatch):
+    """Each launch unpacks its nodes into a folder of its own, so another run's version is in no run's way."""
+    pool = {}
+    folders = []
+    for name, sha256, version in (('a', 'sha-1', 1), ('b', 'sha-2', 2)):
+        t, launches = _startable_task(monkeypatch)
+        t.nodes = {'acme.echo': {'sha256': sha256, 'module': 'acme__echo', 'version': version}}
+        # One server: the same pool of engines, each launch its own id
+        t._server.engines = pool
+        t._server._engines_stopping = set()
+        t._server.next_engine_id = lambda version=version: version
+        pool[name] = t
+
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
+
+        # It reached the launcher, with a folder of its own for its nodes
+        ((argv, env),) = launches
+        assert env['RR_ENV_DIR'].endswith(os.path.join('envs', str(version)))
+        folders.append(env['RR_ENV_DIR'])
+        # And it is running its version when the next engine starts the other
+        t.state = EngineState.RUNNING
+
+    assert len(set(folders)) == 2

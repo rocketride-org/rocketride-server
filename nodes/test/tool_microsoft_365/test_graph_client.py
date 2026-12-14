@@ -122,14 +122,42 @@ class TestHostValidation:
         assert ok.startswith('https://login.microsoftonline.com')
 
 
-class TestAppOnlyHoldsNoCredential:
-    def test_build_auth_refuses_the_app_mode(self):
-        # The app mode runs on a Microsoft 365 users connection (test_connection_mode.py)
-        with pytest.raises(ValueError, match='Microsoft 365 users connection'):
-            gc.build_auth(SVC, 'service', {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1'})
+class TestAppOnlyAuth:
+    CFG = {'tenantId': 't1', 'clientId': 'c1', 'clientSecret': 's1', 'userPrincipalName': 'a@b.com'}
 
-    def test_no_in_node_token_minting_is_left(self):
-        assert not hasattr(gc, 'AppOnlyAuth')
+    def test_acquires_and_caches_token(self):
+        auth = gc.build_auth(SVC, 'service', self.CFG)
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T', 'expires_in': 3600})) as u:
+            assert auth.token() == 'T'
+            assert auth.token() == 'T'  # cached, no second POST
+            assert u.call_count == 1
+            req = u.call_args[0][0]
+            assert req.full_url == 'https://login.microsoftonline.com/t1/oauth2/v2.0/token'
+            assert b'client_credentials' in req.data and b'.default' in req.data
+
+    def test_expired_token_reacquired(self):
+        auth = gc.build_auth(SVC, 'service', self.CFG)
+        now = 1_700_000_000.0
+        with mock.patch.object(gc._time, 'time', return_value=now):
+            with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T1', 'expires_in': 3600})):
+                auth.token()
+        # Advance the fake clock past the 3600s lifetime (and 60s leeway).
+        with mock.patch.object(gc._time, 'time', return_value=now + 3601):
+            with mock.patch.object(gc, '_urlopen', return_value=_resp({'access_token': 'T2', 'expires_in': 3600})):
+                assert auth.token() == 'T2'
+
+    def test_missing_config_fails_loud(self):
+        with pytest.raises(ValueError, match='tenantId'):
+            gc.build_auth(SVC, 'service', {'clientId': 'c', 'clientSecret': 's'})
+
+    def test_token_http_error_response_is_closed(self):
+        auth = gc.build_auth(SVC, 'service', self.CFG)
+        body = io.BytesIO(b'rejected')
+        err = urllib.error.HTTPError('u', 401, 'nope', {}, body)
+        with mock.patch.object(gc, '_urlopen', side_effect=err):
+            with pytest.raises(ValueError, match='rejected by Microsoft'):
+                auth.token()
+        assert body.closed
 
 
 class TestBrokerUserAuth:
@@ -417,3 +445,54 @@ class TestRequest:
             with pytest.raises(ValueError, match='non-Graph URL'):
                 gc.request(SVC, self._auth(), 'GET', link)
             u.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The operator's outbound setting: proxy and CA on every Graph request
+# ---------------------------------------------------------------------------
+
+
+def test_a_graph_request_goes_through_the_operators_proxy_and_trusts_its_ca(monkeypatch):
+    # Failing first: the client sent through an opener built at import with no proxy and urllib's own roots, so behind
+    # an operator's proxy it went direct (or failed) and never trusted the operator's CA
+    from .._operator_ca import common_names, opened_connections, operator_setting, private_ca
+
+    pem = private_ca('Graph test operator CA')
+    operator_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem)
+    opened = opened_connections(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        gc._urlopen(urllib.request.Request('https://graph.microsoft.com/v1.0/me'), timeout=5)
+    [connection] = opened
+    assert (connection['host'], connection['port']) == ('proxy.corp.example', 3128)
+    assert connection['tunnel'] == 'graph.microsoft.com'
+    assert 'Graph test operator CA' in common_names(connection['context'])
+
+
+def test_with_the_operators_proxy_set_a_non_graph_url_still_never_receives_the_bearer(monkeypatch):
+    # The host check is request()'s, before any opener: a proxy changes the route, never which hosts are allowed
+    from .._operator_ca import opened_connections, operator_setting
+
+    operator_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
+    opened = opened_connections(monkeypatch)
+    auth = mock.MagicMock()
+    auth.token.return_value = 'TOK'
+    with pytest.raises(ValueError, match='non-Graph URL'):
+        gc.request(SVC, auth, 'GET', 'https://evil.example/v1.0/me')
+    assert opened == []
+
+
+def test_a_graph_request_goes_through_an_https_operator_proxy_and_a_non_graph_url_still_reaches_nothing(monkeypatch):
+    # Failing first: with an https:// operator proxy the opener went direct to Graph, and warned
+    from .._operator_ca import dialed, operator_setting
+
+    operator_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
+    sockets = dialed(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        gc._urlopen(urllib.request.Request('https://graph.microsoft.com/v1.0/me'), timeout=5)
+    assert sockets == [('proxy.corp.example', 8443)]
+    sockets.clear()
+    auth = mock.MagicMock()
+    auth.token.return_value = 'TOK'
+    with pytest.raises(ValueError, match='non-Graph URL'):
+        gc.request(SVC, auth, 'GET', 'https://evil.example/v1.0/me')
+    assert sockets == []

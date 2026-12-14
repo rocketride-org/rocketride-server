@@ -18,13 +18,13 @@ Each node in a `.pipe` file is an object with a stable identity and a behaviour:
 - **`id`**: a unique name for this node within the pipeline (e.g. `llm_1`).
 - **`provider`**: what the node _is_ (e.g. `llm_openai`, `qdrant`, `webhook`).
   The provider determines the node's behaviour and which lanes it supports.
-- **`config`**: provider-specific settings: API keys, model profiles,
+- **`config`**: provider-specific settings: API keys, models,
   collection names, instructions. Swapping a provider or model is a config edit,
   not a code change.
 - **`input`**: the data lanes this node consumes and the nodes they come from.
 
 ```json
-{ "id": "llm_1", "provider": "llm_openai", "config": { "profile": "openai-5-2" }, "input": [{ "lane": "questions", "from": "qdrant_1" }] }
+{ "id": "llm_1", "provider": "llm_openai", "config": { "model": "gpt-5.2" }, "input": [{ "lane": "questions", "from": "qdrant_1" }] }
 ```
 
 ## Class types

@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Summarization: LLM",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -127,13 +128,5 @@
 		"summarization.numberOfSummaryWords",
 		"summarization.numberOfKeyPointWords",
 		"summarization.numberOfEntities"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	]
 }

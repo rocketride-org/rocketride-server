@@ -26,24 +26,24 @@ Response save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), and the semantic check refuses a result key the
-result object already uses. IGlobal shares the same check at start.
+result object already uses. The node has no start of its own: each call
+refuses the same keys as it binds (``IInstance.beginInstance``), its own
+``laneName`` included.
 """
 
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from rocketlib import IValidatorBase, warning
+from rocketlib import ConfigError, IValidatorBase, reserved_problems
 
 # The key a result sums its text and JSON answers' token counts under. A plain string entry has no
 # room for them, and a turn entry carries its own. Not a lane: never in result_types, so the
 # Playground and the shell's chat never see it.
 TOKENS_RESULT_KEY = 'tokens'
 
-# Keys the result object holds for something other than a lane: the node writes
-# result_types, name, path, metadata and tokens; the data channel adds objectId, and
-# error when the object failed; the webhook adds status. A lane's results are a
-# list under its key, so a lane mapped to one of these would crash on append or
-# be overwritten (#2438).
-RESERVED_RESULT_KEYS = ('result_types', 'name', 'path', 'metadata', 'objectId', 'error', 'status', TOKENS_RESULT_KEY)
+# The keys the result object holds for something other than a lane are declared once, on the
+# laneName field of every response service ("reserved": the list and the sentence). The node
+# reads that declaration here and at each call; validate and publish read the same one for
+# the nodes a source reaches, so the three say the same thing (rocketlib.reserved_problems).
 
 
 def configured_keys(config: Mapping[str, Any]) -> Tuple[Optional[str], Dict[str, str]]:
@@ -54,7 +54,10 @@ def configured_keys(config: Mapping[str, Any]) -> Tuple[Optional[str], Dict[str,
 
     Returns:
         The top-level ``laneName`` (None when not set), and the ``lanes`` mapping
-        of lane type to result key, keeping only the entries that name both.
+        of lane type to result key, keeping only the entries that name both; a
+        later entry for a lane replaces an earlier one. The services file declares
+        ``lanes`` with ``itemKey: laneId`` so the reserved-key rule judges these
+        same entries (rocketlib ``_used_items``).
     """
     lanes = {}
     # The lanes specifier of the generic service
@@ -66,40 +69,35 @@ def configured_keys(config: Mapping[str, Any]) -> Tuple[Optional[str], Dict[str,
     return config.get('laneName'), lanes
 
 
-def reserved_key_error(config: Mapping[str, Any]) -> Optional[str]:
+def reserved_key_error(config: Any) -> Optional[str]:
     """Explain which configured result keys are reserved, if any.
 
     Args:
-        config: The node's resolved config.
+        config: The node's resolved config (a ``ConfigView``: its fields' declarations name the reserved keys).
 
     Returns:
         The message naming each reserved key the config uses, or None when it uses none.
     """
-    laneName, lanes = configured_keys(config)
-    reserved = sorted({key for key in (laneName, *lanes.values()) if key in RESERVED_RESULT_KEYS})
-    if not reserved:
-        return None
-    return (
-        f'Result key {", ".join(repr(key) for key in reserved)} is reserved: the result already holds '
-        f'{", ".join(RESERVED_RESULT_KEYS)}. Choose another key.'
-    )
+    sentences = reserved_problems(config)
+    return '; '.join(sentences) if sentences else None
 
 
 class IValidator(IValidatorBase):
     """Schema check through the resolver, then the reserved-key check."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
-        """Warn when a lane is mapped to a result key the result object already uses.
+        """Refuse a lane mapped to a result key the result object already uses.
 
         Args:
             syntaxOnly (bool): True checks the shape only.
 
         Raises:
-            ConfigError: The stored configuration does not fit the schema.
+            ConfigError: The stored configuration does not fit the schema, or maps a lane to a reserved key:
+                a call that keeps it would fail on it.
         """
         self.config
         if syntaxOnly:
             return
         # laneName is a param, which self.config refuses: the stored value is in the full view
         if message := reserved_key_error(self._resolved()):
-            warning(message)
+            raise ConfigError(message)

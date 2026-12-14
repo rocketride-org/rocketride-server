@@ -217,6 +217,8 @@ class IInstance(IInstanceBase):
         bucket_name, prefix = self._bucket_settings()
         if not bucket_name:
             return {'error': 'Bucket name not configured.'}
+        if not self.IGlobal.may_read(bucket_name):
+            return {'error': f'Bucket {bucket_name!r} is not one this connection may read.'}
         file_name = join_gcs_prefix(prefix, file_name)
         max_bytes = self.settings.maxDownloadBytes
 
@@ -235,9 +237,7 @@ class IInstance(IInstanceBase):
                 }
 
             # Step 4: the bytes, capped again. Read through a fresh handle of the generation
-            # just sized: the reloaded one holds Cloud Storage's own absolute mediaLink,
-            # which the session refuses to send to, while the fresh one builds its media
-            # URL on the proxy's address. The size check and the read name one version
+            # just sized, so the size check and the read name one version
             current = bucket.blob(file_name, generation=blob.generation)
             data = self._read_capped(current, max_bytes)
             if data is None:
@@ -282,6 +282,8 @@ class IInstance(IInstanceBase):
         bucket_name, node_prefix = self._bucket_settings()
         if not bucket_name:
             return ['Error: Bucket name not configured.']
+        if not self.IGlobal.may_read(bucket_name):
+            return [f'Error: Bucket {bucket_name!r} is not one this connection may read.']
 
         full_prefix = join_gcs_prefix(node_prefix, prefix)
 

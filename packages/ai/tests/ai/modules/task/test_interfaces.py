@@ -81,6 +81,7 @@ async def lookup(provider: str) -> Optional[Dict[str, Any]]:
 def _pipeline() -> Dict[str, Any]:
     """Two sources: chat → agent → two databases; tools → extract."""
     return {
+        'schema': 2,
         'project_id': 'docBrain',
         'source': 'chat',
         'components': [
@@ -138,7 +139,7 @@ async def test_name_is_the_display_name_else_the_node_id():
 
 @pytest.mark.asyncio
 async def test_a_spec_marked_source_the_catalog_does_not_know_is_still_a_source():
-    pipeline = {'components': [{'id': 'mine', 'provider': 'custom_src', 'config': {'mode': 'Source'}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'mine', 'provider': 'custom_src', 'config': {'mode': 'Source'}}]}
     interfaces = await pipe_interfaces(pipeline, 'acme', 'p', lookup)
 
     assert interfaces == {'acme.p.mine': {'source': [{'nodeId': 'mine', 'name': 'mine'}]}}
@@ -146,7 +147,7 @@ async def test_a_spec_marked_source_the_catalog_does_not_know_is_still_a_source(
 
 @pytest.mark.asyncio
 async def test_a_string_class_type_is_read_as_one_word():
-    pipeline = {'components': [{'id': 's', 'provider': 'legacy_source'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 's', 'provider': 'legacy_source'}]}
     interfaces = await pipe_interfaces(pipeline, 'acme', 'p', lookup)
 
     assert interfaces == {'acme.p.s': {'source': [{'nodeId': 's', 'name': 's'}]}}
@@ -155,12 +156,13 @@ async def test_a_string_class_type_is_read_as_one_word():
 @pytest.mark.asyncio
 async def test_unknown_nodes_and_unaddressable_components_contribute_nothing():
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'ghost', 'provider': 'no_such_node'},
             {'provider': 'db_postgres'},
             {'id': 'no_provider'},
             'not a component',
-        ]
+        ],
     }
     interfaces = await pipe_interfaces(pipeline, 'acme', 'p', lookup)
 
@@ -177,7 +179,7 @@ async def test_an_empty_spec_answers_an_empty_map():
 
 def _sourced(*components: Dict[str, Any]) -> Dict[str, Any]:
     """A spec of the given components, each marked a source."""
-    return {'components': [{**c, 'config': {'mode': 'Source'}} for c in components]}
+    return {'schema': 2, 'components': [{**c, 'config': {'mode': 'Source'}} for c in components]}
 
 
 @pytest.mark.asyncio
@@ -206,7 +208,7 @@ async def test_a_source_is_described_by_what_its_service_declares():
 @pytest.mark.asyncio
 async def test_services_that_share_the_source_class_type_alone_are_told_apart():
     # Telegram and the file system both carry ['source'] and nothing else
-    pipeline = {'components': [{'id': 'tg', 'provider': 'telegram'}, {'id': 'fs', 'provider': 'filesys'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'tg', 'provider': 'telegram'}, {'id': 'fs', 'provider': 'filesys'}]}
     sources = await pipe_sources(pipeline, 'acme', 'p', lookup)
 
     assert sources['acme.p.tg']['kind'] == 'listener'
@@ -217,7 +219,7 @@ async def test_services_that_share_the_source_class_type_alone_are_told_apart():
 
 @pytest.mark.asyncio
 async def test_a_service_that_declares_no_kind_or_an_unknown_one_is_a_scan():
-    pipeline = {'components': [{'id': 'fs', 'provider': 'filesys'}, {'id': 'odd', 'provider': 'odd_kind'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'fs', 'provider': 'filesys'}, {'id': 'odd', 'provider': 'odd_kind'}]}
     sources = await pipe_sources(pipeline, 'acme', 'p', lookup)
 
     assert sources['acme.p.fs']['kind'] == 'scan'
@@ -260,13 +262,14 @@ async def test_a_source_the_catalog_does_not_know_is_a_scan_titled_by_its_name()
 @pytest.mark.asyncio
 async def test_components_that_are_not_sources_are_not_described():
     pipeline = {
+        'schema': 2,
         'components': [
             {'id': 'agent', 'provider': 'llm_agent'},
             {'id': 'run', 'provider': 'tool_pipe'},
             {'id': 'ghost', 'provider': 'no_such_node'},
             {'provider': 'chat'},
             'not a component',
-        ]
+        ],
     }
 
     assert await pipe_sources(pipeline, 'acme', 'p', lookup) == {}

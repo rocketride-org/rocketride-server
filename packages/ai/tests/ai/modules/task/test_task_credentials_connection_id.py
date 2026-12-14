@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The connection a node runs on (R377), asked of the keyring only once no node is missing a credential.
+"""The connection a node runs on, asked of the keyring only once no node is missing a credential.
 
 A file keyring whose key cannot be read cannot say a row's connection id.
 That is the run's own failure, and never hides the refusal that names the
@@ -37,8 +37,7 @@ from ai.modules.task.task_credentials import REASON_NOT_CHOSEN
 from ai.modules.task.types import TaskError
 
 # The credentialed catalog's fixtures, used by name
-from .test_credentials import _node, _proxied, _stored, catalog, engines, keyring, stores  # noqa: F401
-from .test_task_engine_sharing import _start
+from .test_credentials import _node, _proxied, _start_told, _stored, catalog, engines, keyring, stores  # noqa: F401
 
 
 @pytest.mark.asyncio
@@ -56,7 +55,7 @@ async def test_a_keyring_that_cannot_say_a_connection_id_never_hides_a_node_with
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored(_node('store_1'), _node('store_2', collection='stinky', access='write')))
+        await _start_told(ts, _stored(_node('store_1'), _node('store_2', collection='stinky', access='write')))
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert [(entry['node'], entry['reason']) for entry in refused.value.wire_fields()['missing']] == [

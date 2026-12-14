@@ -9,9 +9,12 @@ them into the pipeline on the `tags` lane, and can export, download or delete
 blobs as a target. It is marked internal, so it is not offered on the canvas and
 is reached through task or pipeline configuration only.
 
-The node holds no account key and no endpoint. It reaches the storage account
-through a **connection** (see Authentication below), and every request goes
-out through the server's egress proxy, which signs it with the connection's key.
+The node's saved configuration holds no account key and no endpoint: what it
+keeps is an account label, the containers it may read, and which connection to
+ask for. When it opens, it asks the server for that **connection** (see
+Authentication below), builds its Blob client from the connection's own key and
+endpoint, and talks to the storage account directly. The key lives in that
+client for as long as the client does, and nowhere else.
 
 ## Lanes
 
@@ -28,8 +31,7 @@ the container, and it must be one of the node's containers.
 
 The name the node's object paths start with (`/<account>/<container>/...`), in
 a storage account's form: 3 to 24 lowercase letters and digits. It is a label
-only: the storage account itself is the connection's. A converted pipe keeps its
-old account name here.
+only: the storage account itself is the connection's.
 
 ### Containers
 
@@ -53,65 +55,73 @@ this node, or whose connection does not allow the node's containers, does not
 start: the refusal names the node and what is missing.
 
 The key is the connection's, kept encrypted in the server's keyring. The node
-never sees it: its Blob client sends each request to the egress proxy with a
-label naming the run and the node, and the proxy writes the date and the Shared
-Key signature on the way out. The proxy forwards only blob requests in the
-containers the connection allows, and reads of those containers themselves
-(their blob listing, properties and access policy). Anything else is refused
-before it leaves the server: the account's container list, creating or deleting
-a container, a copy from another blob, and immutability or legal-hold changes.
+asks the server for it over the engine's own channel when it opens an endpoint,
+and the server answers with the connection's fields; the request names the node,
+from the record the server put in the node's configuration, so the server
+decides which connection answers it. The key lives only in the client the node
+builds from it, and never in a log, an error message or the pipeline's data.
 
-The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment
-(they point at the proxy's open-egress listener) and keeps TLS verification on.
-The Blob client retries a timeout, a throttle (429) or a server error (500,
-502, 503, 504) up to three times; a proxy refusal (400 or 403) fails at once.
-A storage account the proxy could not reach (its 502) or that did not answer in
-time (its 504) is said so, with the proxy's cause: a TLS check, DNS, a refused
-connection, a timeout. A failed TLS check names the connection's two fields that
-settle it: **CA certificate (optional)**, for an account behind a private CA,
-and **Verify the storage account's certificate**, to turn off only for a
-self-signed one whose CA cannot be given.
+**The containers the node may reach are its own `containers`**, and that is
+checked on every operation that names one - a scan, a read, a write, a stat, a
+change check, a delete and a permissions read - before any request is built. A
+container the node does not list never leaves it, whatever named it. The
+account's own container list is not read either: the account's root scans the
+listed containers instead.
+
+The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment and
+keeps TLS verification on. The Blob client retries a timeout, a throttle (429)
+or a server error (500, 502, 503, 504) up to three times; the account's own
+refusal (401 or 403) fails at once. An account that could not be reached, or
+that did not answer, is said so, and because the commonest cause a person can
+act on is a certificate the engine does not trust, that error names the
+connection's field that settles it: **CA certificate (optional)**, for an
+account behind a private CA or a self-signed one (a self-signed certificate is
+its own CA). The account's certificate is always verified: there is no switch
+to turn the check off, and the error ends "Certificate verification can no
+longer be turned off". A CA field holding no certificate that can be read fails
+the start, naming the field.
+
+A connection that names **no** CA is verified against whatever its SDK's
+transport trusts by default - the platform's own roots - and the engine's
+bundle is not involved at all. The rules below are about a connection that
+names one.
+
+A connection's CA is trusted **beside** the usual roots, never instead of them:
+the node writes the engine's roots plus that certificate to one file of its own
+and points the SDK at it. Where the engine ships no roots file and the platform
+has none to read - a Windows engine, whose system trust is a certificate store
+that cannot be read into a PEM - the connection's certificate is what is
+trusted, which is what the SDK would do with it in any case.
+Each client owns its trust file for as long as the client lives.
 
 Only the storage account's own 404 for the blob reads as a blob that is gone:
 error code `BlobNotFound`, or no code while the blob's container is there (asked
 once per container). A missing container (`ContainerNotFound`: deleted, renamed
-or mistyped), a refusal (the proxy's, which it marks with `x-rr-proxy: refused`,
-or a 401 or 403), any other status and a transport failure are errors, never a
-deletion, so nothing that syncs deletions acts on files that are still there.
+or mistyped), a refusal (401 or 403), any other status and a transport failure
+are errors, never a deletion, so nothing that syncs deletions acts on files that
+are still there. A refusal whose answer carries no body to explain it - a HEAD's
+does not - says what its status means and what to check, rather than handing on
+a bare number.
 
-Under Kubernetes the hop to the proxy is TLS, and the node trusts every
-certificate of the proxy's CA bundle, a chain or several roots.
+### Paths, targets and endpoint keys
 
-### Converting a saved pipe
-
-A pipe saved with the account's name, key and endpoint suffix is converted when
-it is opened, validated, started or published:
-
-- the key and the suffix are dropped;
-- the account name becomes the account label;
-- the containers are filled from the first segment of each include path.
-
-The conversion names the account, the suffix and the containers it found, so
-the connection is chosen for them. A pipe whose include path starts with a
-pattern, or with a container its listed containers leave out, is refused.
+A node whose include path starts with a pattern, or with a container its listed
+containers leave out, is refused.
 
 An account's system containers (`$root`, `$web`, `$logs`) are containers like
 any other: list them in `containers` and in the node's connection by those
 names.
 
-One kind of saved pipe needs a change by hand, and the node says so when it is
-validated or started: one that wrote (an export) with no include paths. The
-conversion finds no container, so `containers` is empty. The node names the
-container its store path writes into; list it in `containers` and in the
-node's connection.
+A target (an export) whose `containers` is empty is refused when it is
+validated or started, and the node names the container its store path writes
+into; list it in `containers` and in the node's connection.
 
-A new node's endpoint is keyed by the account label and the node's id. A
-converted node keeps the key the old node made, the account name and the
-endpoint suffix, which the conversion writes into its hidden `stateKey`, so its
-objects keep their URLs and nothing keyed by them starts over. It holds while the
-node's connection is for that account at that suffix; a connection for another
-account or suffix keys the node anew. The node keeps no delta state of its own
-(it is not a sync source).
+A new node's endpoint is keyed by the account label and the node's id. A node
+that already holds an endpoint key in its hidden `stateKey` keeps it, and its
+objects keep their URLs, while the node's connection is for the account and
+endpoint suffix that key names; a connection for another account or suffix keys
+the node anew, and its objects get new URLs. The node keeps no delta state of
+its own (it is not a sync source).
 
 ### Save-time validation
 

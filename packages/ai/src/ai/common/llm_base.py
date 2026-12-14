@@ -18,6 +18,7 @@ from typing import Callable, List, Optional
 
 from rocketlib import IInstanceBase, invoke_function, warning
 from ai.common.chat import ChatCall
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.schema import Question, Answer, AnswerError
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR
 from ai.common.llm_adapter import turn_usage
@@ -136,11 +137,13 @@ class LLMBase(IInstanceBase):
                     on_reasoning_chunk=on_reasoning_chunk,
                 )
             except Exception as e:
-                warning(f'writeQuestions: LLM call failed: {type(e).__name__}: {e}')
+                # The provider's raw text can echo the key it refused: what is shown is sanitized
+                said = sanitize_provider_message(str(e))
+                warning(f'writeQuestions: LLM call failed: {type(e).__name__}: {said}')
                 if is_turn(question):
                     answer = Answer(error=_turn_error(e))
                 else:
-                    err_msg = f'**LLM error** — {type(e).__name__}: {e}'
+                    err_msg = f'**LLM error** — {type(e).__name__}: {said}'
                     answer = Answer()
                     answer.setAnswer(err_msg)
                 # A turn that failed after burning tokens still spent them: the adapters

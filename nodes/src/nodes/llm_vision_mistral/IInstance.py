@@ -25,6 +25,7 @@ from .IGlobal import IGlobal
 from ai.common.llm_base import LLMBase
 from rocketlib import AVI_ACTION, warning
 from ai.common.schema import Doc
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.avi.descriptor import rename_ext
 
 
@@ -112,7 +113,9 @@ class IInstance(LLMBase):
             try:
                 answer = self._question(question)
             except Exception as e:
-                warning(f'Mistral Vision: inference failed for chunk {doc.metadata.chunkId}: {e}')
+                warning(
+                    f'Mistral Vision: inference failed for chunk {doc.metadata.chunkId}: {sanitize_provider_message(str(e))}'
+                )
                 continue
 
             # Emit a text Doc preserving the original metadata (chunkId, time_stamp, etc.)

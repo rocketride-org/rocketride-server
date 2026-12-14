@@ -31,14 +31,12 @@ the SDK's v1/v2 (tenant vs database) API drift. v2 scopes data by ``database``
 + ``collection`` (the older ``tenant_id`` / ``sub_tenant_id`` names remain
 accepted as deprecated aliases).
 
-Every request goes through the httpx client the node built on its connection
-at the egress proxy (``ai.egress.client.http_client``): its base URL is the
-connection's at the proxy, and the proxy writes the connection's key into
-each request, so this client never holds one. Paths are sent relative to
-that base URL.
+Every request goes through the httpx client the node's IGlobal built from its
+connection: its base URL is the connection's endpoint and it carries the key.
+Paths are sent relative to that base URL.
 
-This module is engine-free (only stdlib, httpx and the shared HTTP and
-egress helpers) so it is unit-testable without the runtime.
+This module is engine-free (only stdlib, httpx and the shared HTTP helpers)
+so it is unit-testable without the runtime.
 """
 
 from __future__ import annotations
@@ -49,7 +47,6 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from ai.common.utils import get_with_retry, post_with_retry
-from ai.egress.client import proxy_refusal
 
 #: HydraDB's public endpoint: the ``hydradb`` connection's origin unless it names a Custom endpoint.
 DEFAULT_BASE_URL = 'https://api.hydradb.com'
@@ -61,22 +58,17 @@ class HydraDBError(RuntimeError):
 
 def _failure(path: str, error: Exception) -> HydraDBError:
     """
-    The error a failed request raises: the path and why, never a header, a body or the proxy's address.
+    The error a failed request raises: the path and why, never a header or a body.
 
     Args:
         path: The request's path (no query).
         error: What the shared helper raised once its attempts were spent.
 
     Returns:
-        The error: the egress proxy's own reason when it refused the request,
-        the status HydraDB answered with, or the transport failure's text.
+        The error: the status HydraDB answered with, or the transport failure's text.
     """
-    response = getattr(error, 'response', None)
-    reason = proxy_refusal(response) if response is not None else None
-    if reason:
-        return HydraDBError(f'HydraDB request to {path} failed: the egress proxy refused it: {reason}')
     if isinstance(error, httpx.HTTPStatusError):
-        # httpx's own text names the URL, which is the proxy's address with the query's values
+        # httpx's own text names the URL, with the query's values
         return HydraDBError(f'HydraDB request to {path} failed: HydraDB answered HTTP {error.response.status_code}')
     return HydraDBError(f'HydraDB request to {path} failed: {error}')
 
@@ -95,7 +87,7 @@ class HydraDBClient:
         """
         Args:
             database: The database every request names.
-            http: The httpx client on the node's connection at the egress proxy.
+            http: The httpx client the IGlobal built on the node's connection (its endpoint and key).
             collection: The collection a call that names none uses.
             timeout: Each attempt's timeout, in seconds.
         """
@@ -105,7 +97,7 @@ class HydraDBClient:
         self.timeout = timeout
 
     def _headers(self) -> Dict[str, str]:
-        # No authorization: the egress proxy writes the connection's key into each request
+        # The key rides on the httpx client the IGlobal built, never here
         return {'Content-Type': 'application/json'}
 
     def _post(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:

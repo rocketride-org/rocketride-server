@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-The OSS keyring: credentials in a file the server owns (egress proxy plan §4).
+The OSS keyring: credentials in a file the server owns.
 
 On OSS the server keeps its keyring in ``credentials.json``; the SaaS extension
 registers its database backend in this one's place. Only the server reads and
-writes the file. Engines and nodes never see it, its key or anything decrypted
-from it: the egress proxy asks :meth:`FileKeyringBackend.secret` for a key at
-the moment it swaps a label for it.
+writes the file. Engines and nodes never see it or its key: the server's
+credential fetch asks :meth:`FileKeyringBackend.secret` for a connection's
+secret fields and hands a node only its own connection's fields.
 
 The file:
 
@@ -107,10 +107,11 @@ The file:
   see; a published pipeline's requirements have none and are the org's.
 - **Scopes** of an account are what it allows: catalog short names and
   targets (a collection's name), each non-empty printable text that is one
-  path segment the egress proxy can match (``rules.usable_target``: no
-  ``/``, ``\\``, ``%`` or dot segment; a server decodes ``%`` before it
-  routes, so ``a%62`` would reach ``ab``). Another is refused as it is
-  given; one read from the file is kept, and the proxy never matches it.
+  path segment the shared scope rule can match (``ai.common.scopes``,
+  ``usable_target``: no ``/``, ``\\``, ``%`` or dot segment; a server
+  decodes ``%`` before it routes, so ``a%62`` would reach ``ab``). Another
+  is refused as it is given; one read from the file is kept, so the keyring
+  still opens and an operator can remove it, and the rule never matches it.
 - **Writes** go to a temporary file in the same folder, are flushed to disk and
   swapped in with ``os.replace``, under an exclusive lock on
   ``credentials.json.lock`` (and a thread lock), so a crash or two writers
@@ -164,8 +165,8 @@ from typing import (
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef, ScopeEdit, connection_id_from, secret_fields
-from .rules import target_refusal, usable_target
+from .keyring import AccountRef, RowCheck, ScopeEdit, SecretEdit, connection_id_from, secret_fields
+from ai.common.scopes import target_refusal, usable_target
 
 if TYPE_CHECKING:
     from .origins import KeyGuard
@@ -190,8 +191,8 @@ SCOPE_KINDS = ('user', 'team', 'org')
 #: :meth:`~FileKeyringBackend.secret`.
 ACTIVE = 'active'
 
-#: Every status an account may have. ``auth_required`` is the one the proxy
-#: flips an OAuth account to when its refresh token is refused (plan §6.1).
+#: Every status an account may have. ``auth_required`` marks a sign-in to
+#: renew (an OAuth refresh refused), never one a person sets.
 STATUSES = ('active', 'disabled', 'auth_required')
 
 # An account name travels inside labels, so it follows the label's rule (label.py)
@@ -283,7 +284,7 @@ class AccountNotFound(CredentialsError, KeyError):
 
 
 class AccountInactive(AccountNotFound):
-    """The account exists but is not active: to the proxy, as good as gone, so its secret is not handed out."""
+    """The account exists but is not active: as good as gone, so the credential fetch never hands out its secret."""
 
 
 @dataclass(frozen=True)
@@ -492,13 +493,17 @@ def _check_scopes(value: Any) -> List[str]:
 
 def _check_given_scopes(value: Any) -> List[str]:
     """
-    Check the scopes a management call gives an account: what it allows, which the egress proxy grants.
+    Check the scopes a management call gives an account: what it allows, by the shared scope rule.
 
-    A scope the egress proxy could never match in a request's path
-    (:func:`~ai.egress.rules.usable_target`: ``/``, ``\\``, ``%``, a dot
-    segment) is refused, with the refusal every place that takes a target
-    gives. The file's own scopes are read without this check, so a keyring
-    holding one stored before it still opens; the proxy never matches it.
+    The rule is :mod:`ai.common.scopes`, which decides what a connection's
+    scopes admit (:func:`~ai.common.scopes.scopes_admit`). A scope it could
+    never match (:func:`~ai.common.scopes.usable_target`: ``/``, ``\\``,
+    ``%``, a dot segment) is refused on save, with the refusal every place
+    that takes a target gives (:func:`~ai.common.scopes.target_refusal`).
+    The file's own scopes are read without this check, so a keyring holding
+    one stored before it still opens and an operator can remove it; it
+    admits nothing, because a node's target that is not usable is refused at
+    start with the same refusal.
 
     Args:
         value: The value given; None is no scopes.
@@ -507,7 +512,7 @@ def _check_given_scopes(value: Any) -> List[str]:
         The scopes, sorted and without repeats.
 
     Raises:
-        CredentialsInvalid: As :func:`_check_scopes`, or a scope the proxy cannot match.
+        CredentialsInvalid: As :func:`_check_scopes`, or a scope the scope rule cannot match.
     """
     scopes = _check_scopes(value)
     if not all(usable_target(scope) for scope in scopes):
@@ -517,11 +522,11 @@ def _check_given_scopes(value: Any) -> List[str]:
 
 def _check_scope_edit(edit: Any, scopes: Any) -> Optional[ScopeEdit]:
     """
-    Check an edit of an account's scopes (R254) before the write that applies it.
+    Check an edit of an account's scopes before the write that applies it.
 
     What it adds is checked as any scope given is (:func:`_check_given_scopes`).
     What it removes needs only to be names: removing a scope stored before
-    that check (one the proxy never matches) is how it goes.
+    that check (one the scope rule never matches) is how an operator removes it.
 
     Args:
         edit: The edit given, or None.
@@ -588,6 +593,29 @@ def _check_status(value: Any) -> str:
     return value
 
 
+def _check_revision(value: Any) -> int:
+    """
+    Check an account's revision: how many writes it has had since revisions began.
+
+    Args:
+        value: The value read (0 for a row written before revisions existed).
+
+    Returns:
+        The value.
+
+    Raises:
+        CredentialsInvalid: It is not a whole number of at least 0 (a bool is not one).
+    """
+    if type(value) is not int or value < 0:
+        raise CredentialsInvalid('revision', "An account's revision is a whole number of at least 0")
+    return value
+
+
+def _next_revision(old: Mapping[str, Any]) -> int:
+    """The revision a write of ``old`` gives its row: one more than it had (0 for a row with none)."""
+    return int(old.get('revision', 0)) + 1
+
+
 def _check_secret(value: Any) -> str:
     """
     Check a secret without ever repeating it.
@@ -606,7 +634,9 @@ def _check_secret(value: Any) -> str:
             connection's, is one). The message says which, never what the
             value was. Several members are one secret: a database login's
             password and its read-only user's, an S3 key's session token;
-            the proxy reads every member a row holds.
+            a node is handed every member a row holds, except that a login
+            with a read-only user is handed a tier's user and password only
+            when the row's scopes grant that tier (``write``, ``read``).
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
@@ -618,7 +648,7 @@ def _check_secret(value: Any) -> str:
     except UnicodeEncodeError:
         raise CredentialsInvalid('secret', 'A secret is text that can be written as UTF-8') from None
 
-    # The proxy reads what it opens with the same definition, so a secret
+    # The credential fetch reads what it opens with the same definition, so a secret
     # accepted here is one a node can use, not one that fails on first use.
     # It checks the members as decoded too: a JSON escape can spell in ASCII
     # an unpaired surrogate the check above never sees
@@ -921,6 +951,7 @@ def _account_ref(account: Mapping[str, Any]) -> AccountRef:
         origin=account['origin'],
         fields=copy.deepcopy(account['fields']),
         scopes=tuple(account['scopes']),
+        revision=str(account.get('revision', 0)),
     )
 
 
@@ -1344,7 +1375,7 @@ class FileKeyringBackend:
 
     def connection_id(self, row_id: str) -> str:
         """
-        A stable, non-secret id of an account (R377), from the key file's key (``keyring.connection_id_from``).
+        A stable, non-secret id of an account, from the key file's key (``keyring.connection_id_from``).
 
         Args:
             row_id: The account's id.
@@ -1575,7 +1606,8 @@ class FileKeyringBackend:
             secret: The credential's secret fields (its key, password, private
                 key or refresh token) as one JSON object's text, each member
                 non-empty text (``{"apikey": "..."}``), as many members as the
-                type has secret fields (the proxy reads every one).
+                type has secret fields (a node is handed every one, but a
+                login with a read-only user only the tiers its scopes grant).
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.
@@ -1613,6 +1645,7 @@ class FileKeyringBackend:
             row = dict(account)
             row['id'] = self._new_id(doc)
             row['created_at'] = row['updated_at'] = _now()
+            row['revision'] = 0
             _seal(key, row, secret)
             return _Doc(_key_id(key), doc.accounts + [row], doc.choices, doc.requirements), _stored(row)
 
@@ -1631,6 +1664,8 @@ class FileKeyringBackend:
         status: Optional[str] = None,
         scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
+        row_check: Optional[RowCheck] = None,
+        secret_edit: Optional[SecretEdit] = None,
     ) -> StoredAccount:
         """
         Change an account. Each argument left as None keeps its value.
@@ -1644,14 +1679,24 @@ class FileKeyringBackend:
             row_id: The account's id.
             org_id: The caller's org: an account of another org is not found.
             name: A new name.
-            secret: New secret fields (a rotation), as one JSON object's text
-                like ``create``'s.
+            secret: New secret fields replacing the held ones whole, as one
+                JSON object's text like ``create``'s: an update that moves
+                where the key goes. Never with ``secret_edit``.
+            secret_edit: Some secret fields, each replacing the one held, and
+                the ones its ``clear`` names removed, every other held field
+                kept (keyring.SecretEdit); a name both given and removed is
+                refused (``field`` ``clearSecretFields``). Applied
+                under the file's lock to the secret the file holds then and
+                sealed under a fresh nonce. The held secret must open and be
+                fields. With ``key_guard``, refused as ``KeyNotCarried`` when
+                the update moves a sending field on the account as the file
+                holds it then: the kept fields would reach the new place.
             origin: A new origin; ``''`` clears it.
             fields: New fields, replacing the old; ``{}`` clears them.
             scopes: New scopes, replacing the old; ``()`` clears them.
             status: A new status, one of :data:`STATUSES`.
             scope_edit: An edit of the scopes, applied inside this write to
-                the scopes the file holds then (R254); never with ``scopes``.
+                the scopes the file holds then; never with ``scopes``.
             key_guard: The rules the update is held to (T1): a fields update
                 without a new key moves no stored key, and a key carried or
                 cleared goes where its stated destination says. Checked
@@ -1663,6 +1708,12 @@ class FileKeyringBackend:
                 still replaces a secret that does not open. Never given with
                 ``origin``: the guard reads where the key goes with the
                 origin the account was saved with.
+            row_check: A check of the account as this write will keep it
+                (keyring.RowCheck): called inside this write, under the file's
+                lock, once the change is applied and the secret sealed, with
+                the account and a reader of the secret fields it would hold.
+                What it raises is raised as it came, and the file is not
+                written.
 
         Returns:
             The account as it is now, without its secret.
@@ -1696,6 +1747,18 @@ class FileKeyringBackend:
             changes['status'] = _check_status(status)
         if secret is not None:
             secret = _check_secret(secret)
+        # The given fields checked as a secret is, before the lock; never beside a whole secret
+        if secret_edit is not None:
+            if secret is not None:
+                raise CredentialsInvalid('secret', 'An update gives new secret fields whole or as an edit, not both')
+            if not isinstance(secret_edit, SecretEdit) or not (secret_edit.fields or secret_edit.clear):
+                raise CredentialsInvalid('secretFields', 'A secret edit gives or removes at least one secret field')
+            both = sorted(set(dict(secret_edit.fields)) & set(secret_edit.clear))
+            if both:
+                raise CredentialsInvalid(
+                    'clearSecretFields', f'{", ".join(both)} cannot be both given and removed in one update'
+                )
+            _check_secret(json.dumps(dict(secret_edit.fields)))
         # An edit's names checked as given scopes are, before the lock
         edit = _check_scope_edit(scope_edit, scopes)
         # The guard reads the saved origin: a new one beside it would move the key past the check
@@ -1703,8 +1766,8 @@ class FileKeyringBackend:
             raise CredentialsInvalid(
                 'origin', 'An update held to where its key goes keeps the origin it was saved with'
             )
-        # A guard carrying a key skips the old secret: only a write that replaces it may say so
-        if key_guard is not None and key_guard.carries_key and secret is None:
+        # A guard carrying a key skips the old secret: only a write that replaces it, or edits it, may say so
+        if key_guard is not None and key_guard.carries_key and secret is None and secret_edit is None:
             raise CredentialsInvalid('secret', 'An update held to carrying a key writes that key')
 
         def change(doc: _Doc) -> Tuple[_Doc, StoredAccount]:
@@ -1720,6 +1783,13 @@ class FileKeyringBackend:
                 if not key_guard.carries_key and key_guard.moved(stored):
                     holds_key = bool(secret_fields(self._open(self._master_key(doc, create=False), old)))
                 key_guard.check(stored, holds_key)
+                if secret_edit is not None:
+                    # An edit keeps the held fields: they would go where the update moves the key
+                    moved = key_guard.moved(stored)
+                    if moved:
+                        from .origins import KeyNotCarried
+
+                        raise KeyNotCarried(moved)
             row = copy.deepcopy(old)
             row.update(changes)
             if edit is not None:
@@ -1729,12 +1799,30 @@ class FileKeyringBackend:
                 except ValueError as error:
                     raise CredentialsInvalid('scopes', str(error)) from None
             row['updated_at'] = _now()
+            # Every write moves it, a secret-only rotation included: updated_at is to the second, this is not
+            row['revision'] = _next_revision(old)
             renamed = row['name'] != old['name']
             if renamed and _identity(row) in doc.by_identity:
                 raise AccountExists('name', f'This scope already has a {row["provider"]} account named {row["name"]!r}')
-            if secret is not None or renamed:
+            if secret_edit is not None:
+                # The held fields as the file holds them now, each given one replacing its own
+                key = self._master_key(doc, create=False)
+                held = secret_fields(self._open(key, old))
+                if held is None:
+                    raise CredentialsInvalid(
+                        'secretFields',
+                        "This connection's saved secret is not kept as fields: enter every secret field again",
+                    )
+                _seal(key, row, _check_secret(json.dumps(secret_edit.apply(held))))
+            elif secret is not None or renamed:
                 key = self._master_key(doc, create=False)
                 _seal(key, row, secret if secret is not None else self._open(key, old))
+            if row_check is not None:
+                # The account as this write would keep it, and its secret fields opened only if asked:
+                # a rotation's new ones, else those it keeps
+                row_check(
+                    _stored(row), lambda: secret_fields(self._open(self._master_key(doc, create=False), row)) or {}
+                )
             accounts = [row if account['id'] == row_id else account for account in doc.accounts]
             return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
 
@@ -1783,6 +1871,7 @@ class FileKeyringBackend:
             # The file's canonical order, as every write keeps it
             row['scopes'] = sorted(merged)
             row['updated_at'] = _now()
+            row['revision'] = _next_revision(old)
             accounts = [row if account['id'] == row_id else account for account in doc.accounts]
             return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
 
@@ -2003,7 +2092,9 @@ class FileKeyringBackend:
             item: The entry.
 
         Returns:
-            The entry, with only the known keys, in their canonical form.
+            The entry: the known keys in their canonical form, then any key this version does not know, kept as it
+            was written. A later version's field (a row written by a newer server, then edited by this one) must
+            survive this version's rewrite, so a key it does not read is carried through, never dropped.
 
         Raises:
             CredentialsFileError: The entry is not well formed.
@@ -2026,11 +2117,17 @@ class FileKeyringBackend:
                 'updated_at': _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
                 'nonce': _check_sealed('nonce', item.get('nonce'), _NONCE_BYTES, _NONCE_BYTES),
                 'ciphertext': _check_sealed('ciphertext', item.get('ciphertext'), _TAG_BYTES + 1, None),
+                # Absent on a row written before revisions existed: it is revision 0 until its next write
+                'revision': _check_revision(item.get('revision', 0)),
             }
             _check_org_scope(account)
         except CredentialsInvalid as e:
             # The field's name only: its value may be a secret pasted in the wrong place
             raise self._corrupt(f'account {index} has no valid {e.field}') from None
+        # A key this version does not know (a newer server's field) is kept as written, so a rewrite keeps it
+        for name, value in item.items():
+            if name not in account:
+                account[name] = copy.deepcopy(value)
         return account
 
     def _choice_from_file(self, index: int, item: Any) -> Dict[str, Any]:

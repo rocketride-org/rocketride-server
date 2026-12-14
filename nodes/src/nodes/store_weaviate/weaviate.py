@@ -39,7 +39,7 @@ import time
 
 import weaviate
 from weaviate.client import WeaviateClient
-from weaviate.classes.init import AdditionalConfig, Timeout, Auth
+from weaviate.classes.init import AdditionalConfig, GrpcConfig, Timeout, Auth
 from weaviate.classes.query import Filter, MetadataQuery
 from weaviate.collections.collection import Collection
 from weaviate.classes.config import VectorDistances
@@ -52,6 +52,8 @@ from rocketlib import debug
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
+from ai.common.utils.outbound import current as outbound_setting
+from ai.common.utils.outbound import roots_pem
 
 
 # How long a trash update pauses after a page that left the number of pending
@@ -269,12 +271,126 @@ def _first_use_message(profile: str, reason: str, e: BaseException) -> str:
     return f"Weaviate: could not reach Weaviate ({reason}): check the node's {field}"
 
 
+#: gRPC reads grpc_proxy, https_proxy and http_proxy from the environment unless a channel turns that off.
+_NO_ENVIRONMENT_PROXY = ('grpc.enable_http_proxy', 0)
+
+
+def _additional_config() -> AdditionalConfig:
+    """
+    The client's timeouts, and nothing taken from the engine's environment.
+
+    REST goes over httpx with ``trust_env`` off (no proxy and no trust roots
+    from the environment). The gRPC channel turns off the proxy variables
+    gRPC reads, and its trust roots are certifi's, which a secure channel
+    otherwise takes from ``GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`` when it is set.
+
+    The operator's outbound setting (ai.common.utils.outbound), when the
+    install names one: REST sends through its proxy, and gRPC trusts its CA
+    beside certifi's roots. REST's own roots stay httpx's (the driver takes
+    none), and gRPC takes no proxy (``grpc.enable_http_proxy`` stays off).
+
+    Returns:
+        The configuration every client mode is opened with.
+    """
+    from grpc import ssl_channel_credentials
+
+    outbound = outbound_setting()
+    # certifi's roots, with the operator's CA beside them when the install names one
+    credentials = ssl_channel_credentials(root_certificates=roots_pem().encode('ascii'))
+    # Only when the install names a proxy: unset, the client takes none, as before
+    proxies: Dict[str, Any] = {}
+    if outbound is not None and outbound.proxy:
+        # Imported only here, so a client with no proxy loads exactly what it did before
+        from weaviate.classes.init import Proxies
+
+        proxies['proxies'] = Proxies(http=outbound.proxy_url(), https=outbound.proxy_url())
+    return AdditionalConfig(
+        timeout=Timeout(init=30, query=60, insert=120),  # Values in seconds
+        trust_env=False,
+        grpc_config=GrpcConfig(channel_options=[_NO_ENVIRONMENT_PROXY], credentials=credentials),
+        **proxies,
+    )
+
+
+def _connect(config: Mapping) -> WeaviateClient:
+    """
+    Open the client for the node's host type; the client connects as it opens.
+
+    Three modes: Weaviate Cloud with the node's key, a local server with no
+    key, and a local server with a key.
+
+    Args:
+        config: The control's resolved config (``IGlobal.config``).
+
+    Returns:
+        The connected client.
+    """
+    # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
+    host = re.sub(r'^https?://', '', (config['host'] or '').strip()).rstrip('/')
+    # The ports exist on the local branch, the key on the cloud branch
+    port = config.get('port')
+    grpc_port = config.get('grpc_port')
+    apikey = config.get('apikey')
+    if apikey is not None:
+        apikey = apikey.strip()
+
+    if config['profile'] == 'cloud':
+        return weaviate.connect_to_weaviate_cloud(
+            cluster_url=host,
+            auth_credentials=Auth.api_key(apikey),
+            additional_config=_additional_config(),
+        )
+    if apikey is None or apikey == '':
+        return weaviate.connect_to_local(
+            host=host,
+            port=port,
+            grpc_port=grpc_port,
+            additional_config=_additional_config(),
+        )
+    return weaviate.connect_to_local(
+        host=host,
+        port=port,
+        grpc_port=grpc_port,
+        auth_credentials=Auth.api_key(apikey),
+        additional_config=_additional_config(),
+    )
+
+
+def open_client(config: Mapping) -> WeaviateClient:
+    """
+    Open the caller's one client, once, when the pipeline starts (``IGlobal._build_client``).
+
+    Opening the client is the node's first call to Weaviate (the save does
+    not probe): a failure is named here, never in the client's raw words,
+    which can carry the address. An HTTP answer that is not a refused key
+    (a 403: the key's roles) shows Weaviate's own words, sanitized, since
+    they say which permission is missing.
+
+    Args:
+        config: The control's resolved config (``IGlobal.config``).
+
+    Returns:
+        The connected client; the IGlobal closes it in ``endGlobal``.
+    """
+    profile = config['profile']
+    try:
+        return _connect(config)
+    except Exception as e:
+        reason = _first_use_reason(e)
+        if reason is not None:
+            # The engine keeps only the sentence's str(), not the chained error
+            _log_failed_start(e)
+            raise RuntimeError(_first_use_message(profile, reason, e)) from e
+        answered = _answered_message(e)
+        if answered is not None:
+            _log_failed_start(e)
+            raise RuntimeError(answered) from e
+        raise
+
+
 class Store(DocumentStoreBase):
-    apikey: str | None = None
     node: str = 'weaviate'
     collection: str = ''
-    host: str = ''
-    port: int = 0
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
     similarity: str = 'Cosine'
@@ -297,110 +413,28 @@ class Store(DocumentStoreBase):
         }
     )
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: WeaviateClient):
         """
         Initialize the weaviate vector store.
+
+        The store holds no address and no key: the client is the caller's,
+        opened once by ``IGlobal.beginGlobal`` and shared by every store the
+        caller opens.
 
         Args:
             provider: The node's logical type.
             config: The resolved node config (defaults applied, active branch flattened).
             bag: The endpoint's shared bag.
+            client: The caller's Weaviate client; closed by the IGlobal, never here.
         """
         # Init the base
         super().__init__(provider, config, bag)
 
         # Save our parameters
         self.collection = config['collection']
-
-        # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-        self.host = re.sub(r'^https?://', '', (config['host'] or '').strip()).rstrip('/')
-        # The ports exist on the local branch, the key on the cloud branch
-        self.port = config.get('port')
-        self.grpc_port = config.get('grpc_port')
-        self.apikey = config.get('apikey')
-        if self.apikey is not None:
-            self.apikey = self.apikey.strip()
-
         self.threshold_search = config['score']
-
-        profile = config['profile']
-
         self.similarity = self.similarityDict['cosine']
-
-        # Opening the client is the store's first call to Weaviate (the save
-        # no longer probes, R418): a failure is named here, never in the
-        # client's raw words, which can carry the address. An HTTP answer that
-        # is not a refused key (a 403: the key's roles) shows Weaviate's own
-        # words, sanitized, since they say which permission is missing
-        try:
-            self._connect(profile)
-        except Exception as e:
-            reason = _first_use_reason(e)
-            if reason is not None:
-                # The engine keeps only the sentence's str(), not the chained error
-                _log_failed_start(e)
-                raise RuntimeError(_first_use_message(profile, reason, e)) from e
-            answered = _answered_message(e)
-            if answered is not None:
-                _log_failed_start(e)
-                raise RuntimeError(answered) from e
-            raise
-
-        return
-
-    def _connect(self, profile: str) -> None:
-        """
-        Open the client for the node's host type; the client connects as it opens.
-
-        Args:
-            profile: The host type, ``'cloud'`` or ``'local'``.
-        """
-        if profile == 'cloud':
-            self.client = weaviate.connect_to_weaviate_cloud(
-                cluster_url=self.host,
-                auth_credentials=Auth.api_key(self.apikey),
-                additional_config=AdditionalConfig(
-                    timeout=Timeout(init=30, query=60, insert=120)  # Values in seconds
-                ),
-            )
-        else:
-            if self.apikey is None or self.apikey == '':
-                self.client = weaviate.connect_to_local(
-                    host=self.host,
-                    port=self.port,
-                    grpc_port=self.grpc_port,
-                    additional_config=AdditionalConfig(
-                        timeout=Timeout(init=30, query=60, insert=120)  # Values in seconds
-                    ),
-                )
-            else:
-                self.client = weaviate.connect_to_local(
-                    host=self.host,
-                    port=self.port,
-                    grpc_port=self.grpc_port,
-                    auth_credentials=Auth.api_key(self.apikey),
-                    additional_config=AdditionalConfig(
-                        timeout=Timeout(init=30, query=60, insert=120)  # Values in seconds
-                    ),
-                )
-
-    def __del__(self):
-        """
-        Deinitialize the weaviate client.
-        """
-        # Deinit everything we did
-        self.collection = ''
-        self.renderChunkSize = 0
-        self.similarity = 'cosine'
-
-        # Close the client to omit memory leaks
-        if self.client is not None:
-            self.client.close()
-        self.client = None
-
-        self.apikey = None
-        self.vectorSize = 0
-        self.collectionObj = None
+        self.client = client
 
     def _doesCollectionExist(self) -> bool:
         """

@@ -1,5 +1,6 @@
 {
 	"title": "Face Detection",
+	"version": "1.0.0",
 	"protocol": "face_detection://",
 	"classType": ["image"],
 	"capabilities": ["experimental", "debug"],
@@ -116,18 +117,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "short",
-		"profiles": {
-			"short": {
-				"title": "BlazeFace Short-Range",
-				"profile": "short",
-				"threshold": 0.5,
-				"emit_landmarks": true
-			}
-		},
-		"dropped": []
 	}
 }

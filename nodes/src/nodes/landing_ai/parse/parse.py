@@ -34,9 +34,9 @@ from ..landing_ai_base import build_client, first_use_failure
 class Parser:
     """Wraps the ADE ``parse`` API: document bytes -> (Markdown text, tables)."""
 
-    def __init__(self, provider: str, bag: Dict[str, Any], credential: Any, http_client: Any):
+    def __init__(self, provider: str, bag: Dict[str, Any], apikey: str, base_url: str, http_client: Any):
         """
-        Build the parser on the control's connection at the egress proxy.
+        Build the parser from the control's connection.
 
         ``model`` is a per-call parameter: ``parse()`` takes it from the caller.
         The key and the region are the connection's, so the config holds neither.
@@ -44,14 +44,14 @@ class Parser:
         Args:
             provider: The node's logical type.
             bag: The endpoint bag.
-            credential: The node's connection at the proxy (``self.server.credential()``).
-            http_client: The control's httpx client carrying the proxy's hooks
-                (``ai.egress.sdk.sdk_http_client``), shared by every parse's client.
+            apikey: The key of the node's Landing.ai connection, fetched by the IGlobal.
+            base_url: ADE's API base in the connection's region.
+            http_client: The control's httpx client, shared by every parse's client.
         """
         self.bag = bag
 
-        # The connection's URL at the proxy and the client the SDK sends through; no key is in either
-        self._credential = credential
+        self._apikey = apikey
+        self._base_url = base_url
         self._http_client = http_client
 
         debug('Landing.ai Parse: initialized on its connection')
@@ -72,8 +72,7 @@ class Parser:
             The Markdown text and the Markdown of every table chunk.
 
         Raises:
-            ValueError: The egress proxy refused the call, or ADE refused the
-                connection's key, could not be reached, or answered with any
+            ValueError: ADE refused the connection's key, could not be reached, or answered with any
                 other HTTP error (one sentence naming the connection as the place
                 to fix it, or the status; the SDK's error is its cause).
             Exception: Any other failure, as the SDK raised it.
@@ -88,12 +87,12 @@ class Parser:
 
         try:
             # A fresh ADE client per parse (safe concurrency); every one sends through the one httpx client
-            client = build_client(self._credential, self._http_client)
+            client = build_client(self._apikey, self._base_url, self._http_client)
             debug(f'Landing.ai Parse: calling client.parse() ({len(file_data)} bytes, name={file_name})')
             response = client.parse(document=(file_name, file_data), model=model)
             return self._map_response(response)
         except Exception as e:  # noqa: BLE001 — log, then re-raise so the failure isn't silently empty
-            # The proxy's refusal and every ADE answer and connection failure is said
+            # Every ADE answer and connection failure is said
             # in one sentence naming the connection or the status; the error log line
             # names only the classification, the SDK's own text goes to the debug log
             # sanitized (its type named) and stays on the raised error's cause

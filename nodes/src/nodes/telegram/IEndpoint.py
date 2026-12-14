@@ -30,6 +30,8 @@ from urllib.parse import urlparse
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
+from ai.common.utils.outbound import aiohttp_kwargs
+
 from rocketlib import (
     IEndpointBase,
     monitorUser,
@@ -40,6 +42,40 @@ from rocketlib import (
     getObject,
     AVI_ACTION,
 )
+
+
+def _failure(e: BaseException) -> str:
+    """Name a failure by its kind and HTTP status, never by its text.
+
+    Every Bot API URL carries the bot token in its path, and aiohttp puts the
+    request URL into the text of its errors: a connection timeout reads
+    "Connection timeout to host <url>", and a ClientResponseError (including the
+    ContentTypeError that ``resp.json()`` raises on a non-JSON reply) ends with
+    "url=<url>". A log line or a raised error that quoted such an exception would
+    publish the token, so the node describes a failure by this instead.
+
+    Args:
+        e (BaseException): The exception to describe.
+
+    Returns:
+        str: The exception's type name, with the HTTP status in front when the
+            exception carries one, e.g. ``'ConnectionTimeoutError'`` or
+            ``'HTTP 502 (ClientResponseError)'``.
+    """
+    status = getattr(e, 'status', None)
+    if isinstance(status, int) and status:
+        return f'HTTP {status} ({type(e).__name__})'
+    return type(e).__name__
+
+
+#: How long ``_run`` waits for the bot's start, in seconds.
+START_TIMEOUT = 30
+
+#: The credential type the connection mode asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'telegram'
+
+#: Where the bot token comes from (the root setting authMode); absent or anything else is the node's own settings
+AUTH_MODES = ('settings', 'connection')
 
 
 class IEndpoint(IEndpointBase):
@@ -55,12 +91,67 @@ class IEndpoint(IEndpointBase):
 
     target: IEndpointBase | None = None
     _poll_task: asyncio.Task | None = None
+    #: The running ``_startup`` (its task on the server loop), so a start the wait gave up on can be ended there
+    _startup_task: asyncio.Task | None = None
     _http_session = None  # aiohttp.ClientSession
+    #: What each of the session's requests takes so the operator's outbound proxy and CA apply (aiohttp_kwargs):
+    #: ``ssl``, and ``proxy`` when the install names one. Read once, when the session opens
+    _outbound: Dict[str, Any] = {}
     _bot_token: str = ''
+    #: The Telegram connection's bot token, in the connection mode only (set on the instance in beginEndpoint)
+    _connection_token: str = ''
     _mode: str = 'polling'
     _webhook_url: str = ''
     _webhook_secret: str = ''
+    #: What Telegram refused a webhook registration with (HTTP status and error code), for the start's error
+    _webhook_refusal: str = ''
     _inflight: set
+
+    def _auth_mode(self) -> str:
+        """Where the bot token comes from: the root setting ``authMode``; absent or unknown is the node's settings."""
+        try:
+            mode = self.endpoint.serviceConfig['authMode']
+        except Exception:
+            return 'settings'
+        return mode if isinstance(mode, str) and mode in AUTH_MODES else 'settings'
+
+    def beginEndpoint(self) -> None:
+        """
+        In the connection mode, fetch the node's Telegram connection for this control and hold its token here.
+
+        A self-driven source asks in beginEndpoint: the control's own work, which the server answers as such
+        (``rocketlib.credentials``). The token stays on this instance until endEndpoint. A bot token in the node's
+        own settings beside a connection is refused rather than either one silently winning.
+
+        Raises:
+            RuntimeError: A bot token of the node's own beside the connection, no connection to be had (the server's
+                words, and what to do), or a connection whose token is empty. Never quotes a token.
+        """
+        super().beginEndpoint()
+        if self._auth_mode() != 'connection':
+            return
+        if str(self._get_telegram_config().get('botToken') or '').strip():
+            raise RuntimeError(
+                'Telegram Bot signs in with a Telegram connection, so its own Bot Token must be empty; clear it, or '
+                'set Sign in with to these settings'
+            )
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise RuntimeError(
+                f'Telegram Bot signs in with a Telegram connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        token = str(fields.get('token') or '').strip()
+        if not token:
+            raise RuntimeError("Telegram Bot: the Telegram connection's bot token is empty")
+        self._connection_token = token
+
+    def endEndpoint(self) -> None:
+        """The control is done with the endpoint: the bot token it held (the connection's, or its own) goes with it."""
+        for name in ('_connection_token', '_bot_token'):
+            self.__dict__.pop(name, None)
+        super().endEndpoint()
 
     def _get_telegram_config(self) -> Dict[str, Any]:
         """Read the Telegram config block from serviceConfig parameters.
@@ -88,10 +179,19 @@ class IEndpoint(IEndpointBase):
         webhook with Telegram or starts the long-polling background task.
         Publishes connection info and a ready status via monitorUser/monitorStatus.
 
+        A start that fails, or is cancelled because ``_run`` stopped waiting
+        for it, closes the session it opened and never reaches the polling
+        task. Its error names the kind of failure only (see ``_failure``).
+
         Returns:
             None
+
+        Raises:
+            RuntimeError: The bot token is missing, or the webhook or polling
+                setup failed.
         """
         self._inflight = set()
+        self._startup_task = asyncio.current_task()
 
         # Config was already loaded in _run() (sync context) — use stored values
         if not self._bot_token:
@@ -100,16 +200,40 @@ class IEndpoint(IEndpointBase):
 
         import aiohttp
 
-        self._http_session = aiohttp.ClientSession()
+        # The bot's own session, kept while the endpoint runs: aiohttp's default store would keep a
+        # cookie Telegram set and send it back on every later call, and nothing here needs one (the
+        # bot token is in the URL). DummyCookieJar is aiohttp's own store that keeps nothing.
+        self._http_session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+        # aiohttp takes its proxy and verification per request: every call below spreads these. The machine's
+        # store, as aiohttp's own default context trusts, with the operator's CA beside it when one is set
+        self._outbound = aiohttp_kwargs(system_store=True)
 
-        if self._mode == 'webhook':
-            self._webhook_secret = secrets.token_hex(32)
-            if not await self._setup_webhook():
-                monitorStatus('Telegram Bot: webhook setup failed')
-                raise RuntimeError('Telegram Bot startup aborted: webhook registration failed')
-        else:
-            await self._clear_webhook()
-            self._poll_task = asyncio.create_task(self._poll_loop())
+        failure = ''
+        try:
+            if self._mode == 'webhook':
+                self._webhook_secret = secrets.token_hex(32)
+                self._webhook_refusal = ''
+                if not await self._setup_webhook():
+                    refusal = self._webhook_refusal
+                    failure = f'webhook registration failed ({refusal})' if refusal else 'webhook registration failed'
+            else:
+                await self._clear_webhook()
+                self._poll_task = asyncio.create_task(self._poll_loop())
+        except asyncio.CancelledError:
+            # _run gave up waiting and cancelled the start: the session must not outlive it, and
+            # re-raising stops the start before it creates the polling task.
+            await self._close_session()
+            raise
+        except Exception as e:
+            failure = f'{self._mode} setup failed: {_failure(e)}'
+
+        # Raised here, outside the handler, so the aiohttp error (whose text carries the token in
+        # its URL) is not chained onto the error the task reports.
+        if failure:
+            await self._close_session()
+            debug(f'Telegram: startup aborted: {failure}')
+            monitorStatus(f'Telegram Bot: {failure}')
+            raise RuntimeError(f'Telegram Bot startup aborted: {failure}')
 
         info = {
             'url-text': 'Telegram Bot',
@@ -119,6 +243,47 @@ class IEndpoint(IEndpointBase):
         }
         monitorUser([info])
         monitorStatus('Telegram Bot ready - waiting for messages')
+
+    def _start_on_loop(self, server_loop: asyncio.AbstractEventLoop, timeout: float = START_TIMEOUT) -> None:
+        """Run ``_startup`` on ``server_loop`` and wait for it; a start that fails or outlasts the wait leaves nothing.
+
+        Args:
+            server_loop: The loop that hosts the bot's session and polling task.
+            timeout: How long to wait for the start, in seconds.
+
+        Raises:
+            Exception: The wait's timeout, or the error ``_startup`` raised; neither carries a URL.
+        """
+        startup_future = None
+        try:
+            startup_future = asyncio.run_coroutine_threadsafe(self._startup(), server_loop)
+            startup_future.result(timeout=timeout)
+        except Exception as e:
+            if startup_future is not None:
+                # A start the wait gave up on may still be running there. cancel() asks the loop to cancel
+                # it, but it can report success for a start that completes in the same loop pass as the
+                # cancel (the start's task is then done before the cancel reaches it, and the cancel does
+                # nothing). So whatever cancel() returned, the loop then ends what the start left: it
+                # waits for the start to end and shuts down any polling task and session it opened.
+                startup_future.cancel()
+                try:
+                    asyncio.run_coroutine_threadsafe(self._end_failed_start(), server_loop).result(timeout=10)
+                except Exception as cleanup_error:
+                    debug(f'telegram _shutdown raised: {_failure(cleanup_error)}')
+            # What reaches here is the wait's timeout or an error _startup raised itself, neither of
+            # which carries a URL, so it is re-raised as it is; the log names its kind all the same.
+            debug(f'telegram _startup raised: {_failure(e)}')
+            raise
+
+    async def _end_failed_start(self) -> None:
+        """Cancel the start if it still runs, wait for it to end, then shut down what it left; safe to repeat."""
+        task = self._startup_task
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            # asyncio.wait returns when the task is done, whatever it ended with, and raises nothing
+            await asyncio.wait({task})
+        await self._shutdown()
 
     async def _shutdown(self):
         """Gracefully tear down the bot session.
@@ -151,6 +316,23 @@ class IEndpoint(IEndpointBase):
 
         monitorUser()
 
+    async def _close_session(self):
+        """Close the aiohttp session opened by a start that did not complete.
+
+        Best effort: the start is already failing, so an error from closing
+        is logged by its kind and the start's own error is the one raised.
+
+        Returns:
+            None
+        """
+        session, self._http_session = self._http_session, None
+        if session is None:
+            return
+        try:
+            await session.close()
+        except Exception as e:
+            debug(f'Telegram: session close error: {_failure(e)}')
+
     # -------------------------------------------------------------------------
     # Webhook management
     # -------------------------------------------------------------------------
@@ -173,11 +355,14 @@ class IEndpoint(IEndpointBase):
         await self._delete_webhook()
         url = f'https://api.telegram.org/bot{self._bot_token}/setWebhook'
         async with self._http_session.post(
-            url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}
+            url, json={'url': self._webhook_url, 'secret_token': self._webhook_secret}, **self._outbound
         ) as resp:
             data = await resp.json()
             if not data.get('ok'):
-                debug(f'Telegram: setWebhook failed: {data}')
+                # The session does not raise for a status, so the refusal is read here: its HTTP status and
+                # Telegram's error code name it, never the reply's text
+                self._webhook_refusal = f'HTTP {resp.status}, error {data.get("error_code")}'
+                debug(f'Telegram: setWebhook failed: {self._webhook_refusal}')
                 return False
         return True
 
@@ -192,10 +377,10 @@ class IEndpoint(IEndpointBase):
         """
         try:
             url = f'https://api.telegram.org/bot{self._bot_token}/deleteWebhook'
-            async with self._http_session.post(url) as resp:
+            async with self._http_session.post(url, **self._outbound) as resp:
                 await resp.json()
         except Exception as e:
-            debug(f'Telegram: deleteWebhook error: {e}')
+            debug(f'Telegram: deleteWebhook error: {_failure(e)}')
 
     async def _clear_webhook(self):
         """Clear any previously registered webhook before starting polling.
@@ -239,6 +424,7 @@ class IEndpoint(IEndpointBase):
                     url,
                     params=params,
                     timeout=aiohttp.ClientTimeout(total=35),
+                    **self._outbound,
                 ) as resp:
                     data = await resp.json()
 
@@ -247,7 +433,7 @@ class IEndpoint(IEndpointBase):
                 updates = data.get('result', []) if ok else []
 
                 if not ok:
-                    debug(f'Telegram: getUpdates error response: {data}')
+                    debug(f'Telegram: getUpdates error response: error {data.get("error_code")}')
                     await asyncio.sleep(5)
                     continue
 
@@ -259,7 +445,7 @@ class IEndpoint(IEndpointBase):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                debug(f'Telegram polling error: {e}')
+                debug(f'Telegram polling error: {_failure(e)}')
                 await asyncio.sleep(5)
 
     # -------------------------------------------------------------------------
@@ -363,7 +549,7 @@ class IEndpoint(IEndpointBase):
                 await self._send_message(chat_id, reply)
 
         except Exception as e:
-            debug(f'Telegram: error processing update {uid}: {e}')
+            debug(f'Telegram: error processing update {uid}: {_failure(e)}')
 
     # -------------------------------------------------------------------------
     # Pipeline execution — text
@@ -404,7 +590,7 @@ class IEndpoint(IEndpointBase):
             return answers[0] if answers else ''
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
-            debug(f'Telegram: text pipeline error: {e}')
+            debug(f'Telegram: text pipeline error: {type(e).__name__}')
             return ''
         finally:
             self.target.putPipe(pipe)
@@ -475,16 +661,50 @@ class IEndpoint(IEndpointBase):
         try:
             pipe.open(entry)
 
+            # IMPORTED HERE, NOT AT THE TOP OF THE MODULE. `ai.common.avi`
+            # pulls its frame extractor in its __init__, which imports
+            # rocketlib's own names, and this endpoint is loaded standalone
+            # against a STUBBED rocketlib by its tests (and by anything else
+            # that reads the class without the engine). A module-level import
+            # breaks that load outright; media_inspect imports the same
+            # helpers inside its method for the same reason
+            from ai.common.avi.descriptor import description_to_payload
+
+            # ONE WHOLE OBJECT AS ONE STREAM, so its number is 0 and its name
+            # is the object's, which a receiver reads off the current object
+            # rather than from here. What only this producer can say is the
+            # stream's own byte length: the engine fills it in from the
+            # object's Entry today, and when that injection goes, a stream
+            # with no declared size is one whose delivery nothing can check
+            # (rocketlib's media lane compares what arrives against it)
             if mime_type.startswith('image/'):
-                pipe.writeImage(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeImage(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeImage(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeImage(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('audio/'):
-                pipe.writeAudio(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeAudio(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeAudio(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeAudio(AVI_ACTION.END, mime_type)
             elif mime_type.startswith('video/'):
-                pipe.writeVideo(AVI_ACTION.BEGIN, mime_type)
+                pipe.writeVideo(
+                    AVI_ACTION.BEGIN,
+                    mime_type,
+                    description_to_payload(
+                        size=len(file_data), source_mime=mime_type, origin='ingested', stream_index=0
+                    ),
+                )
                 pipe.writeVideo(AVI_ACTION.WRITE, mime_type, file_data)
                 pipe.writeVideo(AVI_ACTION.END, mime_type)
             else:
@@ -504,7 +724,7 @@ class IEndpoint(IEndpointBase):
 
         except Exception as e:
             monitorFailed(len(file_data))
-            debug(f'Telegram: binary pipeline error ({mime_type}): {e}')
+            debug(f'Telegram: binary pipeline error ({mime_type}): {type(e).__name__}')
             return ''
         finally:
             self.target.putPipe(pipe)
@@ -530,10 +750,10 @@ class IEndpoint(IEndpointBase):
         """
         try:
             url = f'https://api.telegram.org/bot{self._bot_token}/getFile'
-            async with self._http_session.get(url, params={'file_id': file_id}) as resp:
+            async with self._http_session.get(url, params={'file_id': file_id}, **self._outbound) as resp:
                 data = await resp.json()
             if not data.get('ok'):
-                debug(f'Telegram: getFile failed for {file_id}: {data}')
+                debug(f'Telegram: getFile failed: error {data.get("error_code")}')
                 return None
             file_path = data['result']['file_path']
             file_size = data['result'].get('file_size')
@@ -542,13 +762,13 @@ class IEndpoint(IEndpointBase):
                 debug(f'Telegram: file {file_id} too large ({file_size} bytes), skipping')
                 return None
             download_url = f'https://api.telegram.org/file/bot{self._bot_token}/{file_path}'
-            async with self._http_session.get(download_url) as resp:
+            async with self._http_session.get(download_url, **self._outbound) as resp:
                 content = await resp.read()
                 if len(content) == 0:
                     debug(f'Telegram: WARNING — 0 bytes downloaded! headers={dict(resp.headers)}')
                 return content
         except Exception as e:
-            debug(f'Telegram: download error for {file_id}: {e}')
+            debug(f'Telegram: download error for {file_id}: {_failure(e)}')
             return None
 
     async def _send_message(self, chat_id: int, text: str):
@@ -571,12 +791,12 @@ class IEndpoint(IEndpointBase):
             if len(text) > 4096:
                 text = text[:4093] + '...'
             url = f'https://api.telegram.org/bot{self._bot_token}/sendMessage'
-            async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}) as resp:
+            async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}, **self._outbound) as resp:
                 data = await resp.json()
                 if not data.get('ok'):
-                    debug(f'Telegram: sendMessage failed: {data}')
+                    debug(f'Telegram: sendMessage failed: error {data.get("error_code")}')
         except Exception as e:
-            debug(f'Telegram: sendMessage error: {e}')
+            debug(f'Telegram: sendMessage error: {_failure(e)}')
 
     # -------------------------------------------------------------------------
     # Server lifecycle
@@ -601,7 +821,8 @@ class IEndpoint(IEndpointBase):
         """
         # Read config HERE (sync context)
         config = self._get_telegram_config()
-        self._bot_token = config.get('botToken', '')
+        # The bot token: the connection's, fetched in beginEndpoint, in the connection mode; else the node's own
+        self._bot_token = self._connection_token if self._auth_mode() == 'connection' else config.get('botToken', '')
         self._mode = config.get('mode', 'polling')
         self._webhook_url = config.get('webhookUrl', '')
         debug(f'Telegram _run: mode={self._mode!r} token_present={bool(self._bot_token)}')
@@ -638,12 +859,7 @@ class IEndpoint(IEndpointBase):
         # duration of the subprocess.
         from ai.node import server_loop
 
-        try:
-            startup_future = asyncio.run_coroutine_threadsafe(self._startup(), server_loop)
-            startup_future.result(timeout=30)
-        except Exception as e:
-            debug(f'telegram _startup raised: {e}')
-            raise
+        self._start_on_loop(server_loop)
 
         # Block scanObjects() until something signals shutdown. Today
         # nothing in the codebase sets this event in production — the
@@ -661,7 +877,7 @@ class IEndpoint(IEndpointBase):
             shutdown_future = asyncio.run_coroutine_threadsafe(self._shutdown(), server_loop)
             shutdown_future.result(timeout=10)
         except Exception as e:
-            debug(f'telegram _shutdown raised: {e}')
+            debug(f'telegram _shutdown raised: {_failure(e)}')
 
     def scanObjects(self, _path: str, _scanCallback: Callable[[Dict[str, Any]], None]):
         """Entry point called by the RocketRide engine to start the node.

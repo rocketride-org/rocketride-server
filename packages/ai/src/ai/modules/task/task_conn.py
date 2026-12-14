@@ -34,7 +34,7 @@ Primary Responsibilities:
 1. Provides a unified DAP interface combining task, data, and monitor commands
 2. Manages WebSocket connections for DAP clients with complete protocol support
 3. Routes DAP commands to appropriate specialized command handlers
-4. Handles task lifecycle operations (launch, execute, attach, terminate)
+4. Handles task lifecycle operations (execute, the only start; attach, terminate)
 5. Facilitates real-time data processing requests to running tasks
 6. Manages event monitoring and subscription services
 7. Provides connection management and transport layer integration
@@ -42,7 +42,7 @@ Primary Responsibilities:
 
 Command Categories:
 -------------------
-- Task Commands: lifecycle management (launch, execute, attach, terminate, pause, continue)
+- Task Commands: lifecycle management (execute, the only start; attach, terminate, pause, continue)
 - Data Commands: real-time data processing requests (ext_process)
 - Monitor Commands: event subscription and monitoring (ext_monitor)
 - Standard DAP: debugging protocol commands (initialize, breakpoints, etc.)
@@ -64,8 +64,13 @@ import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
 from ai.common.dap import DAPConn, TransportBase
-from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
-from . import legacy_wire
+from ai.constants import (
+    CONST_ACCEPT_PROTOCOL_1,
+    CONST_AUTH_MAX_ATTEMPTS_PER_CONN,
+    CONST_SERVER_FEATURES,
+    CONST_WIRE_PROTOCOL,
+)
+from . import legacy_wire, run_log_seal
 from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
 from .commands.cmd_data import DataCommands
@@ -76,6 +81,7 @@ from .commands.cmd_cprofile import CProfileCommands
 from .commands.cmd_account import AccountCommands
 from .commands.cmd_app import AppCommands
 from .commands.cmd_credentials import CredentialsCommands
+from .commands.cmd_doors import DoorsCommands
 from .commands.cmd_public import PublicCommands
 from .commands.cmd_deploy import DeployCommands
 from .commands.cmd_pipe import DeployPipeCommands
@@ -100,8 +106,11 @@ Permissions Management
 
 task.monitor        Allow turning on/off monitoring for a specific task
 task.data           Allow submitting data to a specific task
-task.control        Allow launch/execute/terminate
-task.debug          Allow debugging a specific task
+task.control        Allow execute/terminate
+task.debug          Kept for a new use; nothing checks it since the launch command went
+app.publish         Allow publishing an app (ai.account.models.PUBLISH_PERMISSIONS)
+pipeline.publish    Allow publishing a pipeline
+node.publish        Allow publishing a node
 """
 
 
@@ -207,6 +216,7 @@ class TaskConn(
     AccountCommands,
     AppCommands,
     CredentialsCommands,
+    DoorsCommands,
     PublicCommands,
     DeployCommands,
     DeployPipeCommands,
@@ -232,7 +242,7 @@ class TaskConn(
 
     Command Routing:
     - DAP standard commands (initialize, terminate, etc.) → specialized handlers
-    - Task commands (launch, execute, attach) → TaskCommands mixin
+    - Task commands (execute, the only start; attach) → TaskCommands mixin
     - Data commands (ext_process) → DataCommands mixin
     - rrext_submit (resolve + one request) → SubmitCommands mixin
     - Monitor commands (ext_monitor) → MonitorCommands mixin
@@ -247,13 +257,22 @@ class TaskConn(
     - AccountCommands: Account management (profile, keys, organizations, teams, billing)
     - AppCommands: App marketplace (developer, submission, catalog, admin, pricing)
     - CredentialsCommands: rrext_credentials, the caller's keyring (picking and managing credentials)
+    - DoorsCommands: rrext_doors_probe, the doors' on-demand probe for the connection's own user
     - DAPConn: Base DAP protocol implementation and transport handling
 
     Attributes:
         _connection_id: Unique identifier for this DAP connection session
         _server: Reference to TaskServer for task lookup and management
         transport: Communication layer for DAP message exchange
+        deploy_dispatch: True only on the connection the server's own
+            in-process deploy dispatch builds (``start_server_task_as_team``),
+            the one start that holds no credential. Set in Python by that
+            builder, never from the wire, so no client can claim it; the doors
+            read it per binding (``binding_is_dispatch``, R7 C21).
     """
+
+    # No connection a client opens is the deploy dispatch
+    deploy_dispatch: bool = False
 
     def __init__(
         self,
@@ -301,6 +320,7 @@ class TaskConn(
         AccountCommands.__init__(self, connection_id, server, transport, **kwargs)
         AppCommands.__init__(self, connection_id, server, transport, **kwargs)
         CredentialsCommands.__init__(self, connection_id, server, transport, **kwargs)
+        DoorsCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployPipeCommands.__init__(self, connection_id, server, transport, **kwargs)
         LogCommands.__init__(self, connection_id, server, transport, **kwargs)
@@ -365,9 +385,8 @@ class TaskConn(
 
         The base packet carries ``message`` and, for an exception that has
         one, ``code``. A ``TaskError`` adds the fields its code declares for
-        the wire (``TaskError.wire_fields``): ``TASK_ENV_CHANGED`` carries
-        ``names``, the variables whose values differ, so a client names them
-        without reading the prose; ``TASK_AUTH_REQUIRED`` carries ``missing``,
+        the wire (``TaskError.wire_fields``), so a client reads them without
+        reading the prose: ``TASK_AUTH_REQUIRED`` carries ``missing``,
         ``pipelineKey`` and, on a host with a public origin, ``authUrl``.
 
         Args:
@@ -491,6 +510,9 @@ class TaskConn(
         self._messages_out += 1
         # Update last activity timestamp so idle-time tracking stays accurate
         self._last_activity = time.time()
+        # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
+        # is the last check, for a path that does not; the message is the same object when it holds none
+        message = run_log_seal.backstop(message)
         # A 1.x client reads the old field spellings: add them at the edge
         if self._protocol == 1:
             message = legacy_wire.encode(message)
@@ -682,7 +704,12 @@ class TaskConn(
 
             # Apps are already populated in AccountInfo by the account service
             # (desktop apps with full manifest + subscription status).
-            return self.build_response(request, body=result.to_connect_result())
+            # The answer names what this server does beyond the protocol's base:
+            # an SDK sends a one-frame request, and drops its per-pipe SSE
+            # subscription, only to a server that says it runs them
+            body = result.to_connect_result()
+            body['serverFeatures'] = list(CONST_SERVER_FEATURES)
+            return self.build_response(request, body=body)
 
     @staticmethod
     def _negotiate_protocol(args: Dict[str, Any]) -> int:
@@ -881,7 +908,7 @@ class TaskConn(
         the sys.admin/internal superusers pass outright (they may hold no
         membership rows at all). The session's devTeam carries NO
         authorization meaning: it exists for dev-run billing and
-        environment layering only. Commands that target a SPECIFIC object
+        the run's team layer only. Commands that target a SPECIFIC object
         use verify_team_permission against the addressed team instead.
 
         The deploy dispatch's synthetic identities are unchanged by the union:
