@@ -69,7 +69,7 @@ import { FilterStrip } from './FilterStrip';
 import type { IGridFilterDef } from './FilterStrip';
 import type { IDataGridPersistence } from './persistence';
 import { createMessageGridPersistence } from './gridConfigChannel';
-import { rowSelectionOptions, useRowKeyboard } from './useRowKeyboard';
+import { useRowKeyboard } from './useRowKeyboard';
 
 // One lazy shared message adapter backs every grid that supplies only a
 // tableId — the adapter caches per table, so sharing is safe, and laziness
@@ -222,27 +222,13 @@ export interface IDataGridProps<Row extends Record<string, unknown>> {
 	/** Row click (ignored for clicks on action buttons inside the row). */
 	onRowClick?: (row: Row) => void;
 	/**
-	 * Enter on the focused row. Setting this or `selectable` turns on
+	 * Enter on the focused row. Setting this turns on
 	 * keyboard rows: Arrow Up/Down, Page Up/Down and Home/End (also with
 	 * Ctrl) move focus between the displayed rows, a click focuses its row,
 	 * and tabbing back into the grid resumes from the row focused last. Pass
 	 * the `onRowClick` handler too when Enter should do what a click does.
 	 */
 	onRowActivate?: (row: Row) => void;
-	/**
-	 * Row selection: a click outside action buttons, or Space on the focused
-	 * row, toggles the row. Read when the grid is built. Also turns on
-	 * keyboard rows.
-	 */
-	selectable?: boolean;
-	/**
-	 * The selected rows after each change. A data replace keeps the rows
-	 * whose Tabulator index value (`id` unless `options.index` names another
-	 * field) is still present, and reports only when the set changed. A
-	 * local page turn keeps the selection; a remote (`fetchPage`) page turn
-	 * replaces the rows, so it reports the selection empty.
-	 */
-	onSelectionChange?: (rows: Row[]) => void;
 	/** Remote load failure (prior rows are kept; an overlay shows briefly). */
 	onLoadError?: (error: Error) => void;
 	/**
@@ -582,7 +568,7 @@ function exportTimestamp(): string {
  * @returns The grid container element.
  */
 function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProps<Row>, ref: ForwardedRef<IDataGridHandle>): ReactElement {
-	const { tableId, title, actions, noSearch, noExport, columns, data, fetchPage, remoteSort = false, pageSizes = DEFAULT_PAGE_SIZES, paginate = true, height, emptyTitle, emptyDescription, onRowClick, onRowActivate, selectable = false, onSelectionChange, onLoadError, persistence, autoColumns = false, filters, onFiltersChange, fetchDistinct, options } = props;
+	const { tableId, title, actions, noSearch, noExport, columns, data, fetchPage, remoteSort = false, pageSizes = DEFAULT_PAGE_SIZES, paginate = true, height, emptyTitle, emptyDescription, onRowClick, onRowActivate, onLoadError, persistence, autoColumns = false, filters, onFiltersChange, fetchDistinct, options } = props;
 
 	// ── Instance state ──────────────────────────────────────────────────────
 	const containerRef = useRef<HTMLDivElement>(null);
@@ -600,8 +586,8 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 	fetchRef.current = fetchPage;
 	const rowClickRef = useRef(onRowClick);
 	rowClickRef.current = onRowClick;
-	// Keyboard rows and row selection (opt-in; useRowKeyboard.ts).
-	const rowKeys = useRowKeyboard<Row>({ containerRef, tableRef, builtRef, epoch, title, onRowActivate, selectable, onSelectionChange });
+	// Keyboard rows (opt-in; useRowKeyboard.ts).
+	const rowKeys = useRowKeyboard<Row>({ containerRef, tableRef, builtRef, epoch, title, onRowActivate });
 	const loadErrorRef = useRef(onLoadError);
 	loadErrorRef.current = onLoadError;
 	// An explicit adapter wins; with only a tableId the grid persists over
@@ -1588,14 +1574,10 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => persistenceRef.current?.write(tableId!, type, blob),
 					}
 				: {}),
-			// Selection is driven by the grid (useRowKeyboard): 'highlight'
-			// keeps Tabulator's selection state without its click handlers.
-			selectableRows: selectable ? 'highlight' : false,
 			...options,
 			// columnDefaults from `options` was already folded in above; make
 			// sure a plain `...options` spread doesn't clobber the merge.
 			...(options?.columnDefaults ? { columnDefaults: { ...columnDefaultsBase, ...options.columnDefaults } } : {}),
-			...rowSelectionOptions(selectable, options?.rowFormatter),
 		} as Options;
 
 		// Step 2: create the instance and wire events.
