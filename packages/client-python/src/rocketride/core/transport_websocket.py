@@ -352,7 +352,7 @@ class TransportWebSocket(TransportBase):
 
         except asyncio.CancelledError:
             # disconnect() cancelled us after draining — clean exit
-            reason = 'Disconnected by application'
+            reason = 'Disconnected by request'
             has_error = False
 
         except Exception as e:

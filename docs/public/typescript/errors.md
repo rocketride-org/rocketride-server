@@ -19,8 +19,13 @@ What the SDK throws, when, and how to catch it.
 | A command the server refuses: `use()`, `validate()`, `restart()`, or any `call()` | `CommandException`; `code` says why, when the server sends one |
 | A `submit()` the server refuses | `PipeException`, with the server's `code` |
 | Argument errors, and a refused `terminate()` or `getTaskStatus()` | plain `Error` |
+| `use()` or `submit()` with a pipeline file that does not exist | Node's `ENOENT` error (`code: 'ENOENT'`, `path`), with the message `Pipeline file not found: '<path>'. ...` |
 | `sendFiles` with a non-positive `maxConcurrent` | `RangeError` |
 | `Answer.getJson()` on non-JSON content | throws |
+
+With a `requestTimeout` on the client or a timeout on the call, a request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. With neither (the default), it waits for an answer. `getTaskStatus()` is the exception: its timeout defaults to 15 seconds, a number in `{ timeout }` replaces that default, and `{ timeout: false }` leaves only the client's `requestTimeout`.
+
+`disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; that timeout does not throw, though a failure while closing the connection still can.
 
 ```typescript
 import { RocketRideClient, AuthenticationException, ConnectionException, LoginAttemptCancelledError } from 'rocketride';

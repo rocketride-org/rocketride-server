@@ -250,6 +250,67 @@ async def test_the_caller_hears_a_disconnect_only_after_its_connect(monkeypatch)
     assert heard == ['dropped']
 
 
+@pytest.mark.asyncio
+async def test_a_raising_disconnect_handler_is_logged_and_the_teardown_still_runs(monkeypatch):
+    """As in TypeScript: the caller's error is logged, and the client's own disconnect handling still runs."""
+    shell = _ClientShell()
+    shell._connect_subscribers = []
+    shell._caller_connected = True
+    shell._caller_on_connected = None
+    logged = []
+    shell.debug_message = logged.append
+
+    async def on_disconnected(reason, has_error):
+        raise ValueError('handler failed')
+
+    shell._caller_on_disconnected = on_disconnected
+    teardown = []
+
+    async def record(self, *args):
+        teardown.append(args)
+
+    monkeypatch.setattr(DAPClient, 'on_disconnected', record)
+
+    await shell.on_disconnected('closed', True)
+
+    assert teardown == [('closed', True)]
+    assert logged == ['Error handler failed in user disconnected event handler']
+
+
+@pytest.mark.asyncio
+async def test_a_raising_connect_or_connect_error_handler_is_logged_and_the_chain_still_runs(monkeypatch):
+    """As in TypeScript: the caller's error is logged, and the client's own handling still runs."""
+    shell = _ClientShell()
+    shell._connect_subscribers = []
+    logged = []
+    shell.debug_message = logged.append
+
+    async def raising(*args):
+        raise ValueError('handler failed')
+
+    shell._caller_on_connected = raising
+    shell._caller_on_connect_error = raising
+    chain = []
+
+    async def record_connected(self, info):
+        chain.append(('connected', info))
+
+    async def record_connect_error(self, error):
+        chain.append(('connect_error', str(error)))
+
+    monkeypatch.setattr(DAPClient, 'on_connected', record_connected)
+    monkeypatch.setattr(DAPClient, 'on_connect_error', record_connect_error)
+
+    await shell.on_connected('info')
+    await shell.on_connect_error(ConnectionError('refused'))
+
+    assert chain == [('connected', 'info'), ('connect_error', 'refused')]
+    assert logged == [
+        'Error handler failed in user connected event handler',
+        'Error handler failed in user on_connect_error handler',
+    ]
+
+
 def test_a_listener_registered_twice_is_two_registrations_and_a_disposer_removes_its_own_once():
     shell = _ClientShell()
     shell._connect_subscribers = []

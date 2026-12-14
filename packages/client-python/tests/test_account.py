@@ -80,3 +80,16 @@ async def test_invite_member_sends_the_same_request_and_returns_none():
     result = await AccountApi(fake).invite_member('org-1', **INVITE_ARGS, team_assignments=TEAMS, dev_team_id='team-1')
     assert fake.calls[0][1]['devTeamId'] == 'team-1'
     assert result is None
+
+
+@pytest.mark.asyncio
+async def test_set_default_org_and_resend_invite_send_the_typescript_requests():
+    """set_default_org() and resend_invite() send what TypeScript's setDefaultOrg/resendInvite send, and return None."""
+    fake = FakeClient()
+    api = AccountApi(fake)
+    assert await api.set_default_org('org-1') is None
+    assert await api.resend_invite('org-1', 'user-1') is None
+    assert fake.calls == [
+        ('rrext_account_me', {'subcommand': 'set_default_org', 'orgId': 'org-1'}),
+        ('rrext_account_members', {'subcommand': 'resend_invite', 'orgId': 'org-1', 'userId': 'user-1'}),
+    ]
