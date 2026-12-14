@@ -36,4 +36,5 @@ export type { BuiltinToolServices } from './ToolContext';
 // resolved (see ToolMount's header) — never a mounting policy of their own.
 export { ToolMount } from './ToolMount';
 export type { IToolMountProps, ToolDescriptorSource, ToolDescriptorStatus } from './ToolMount';
+export { ToolPrefsProvider, toolPrefsStore } from './ToolPrefsProvider';
 export { useArmedToolPeers } from './useArmedToolPeers';

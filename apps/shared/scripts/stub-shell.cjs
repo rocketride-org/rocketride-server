@@ -29,8 +29,11 @@
  * serves and no copy can drift) and its README image rule the same way,
  * serves the tool-channel plumbing the explorer bridge drives
  * (`typedToolChannel` as the shell's identity cast, the op client and server
- * from the shell's pure toolOps source, and `ConnectionManager` as a realm
- * with no connected client),
+ * from the shell's pure toolOps source, `PrefsProvider` and `usePrefs` from
+ * the shell's own PrefsContext source (so a provider a test mounts is the one
+ * its components read), `realmPrefsHub` and `appPartition` from their own
+ * sources, and `ConnectionManager` as a realm with no connected client whose
+ * prefs bus is the one a test installs on `globalThis.__shellTestPrefsBus`),
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -141,13 +144,17 @@ const stub = {
 	// The connected client: the one a test installs on globalThis.__shellTestClient, none by default.
 	getClient: () => globalThis.__shellTestClient,
 	// The bus: a test's emits (file-change notices and the like) go nowhere, and
-	// the realm has no connected client (the explorer bridge reads that).
+	// the realm has no connected client (the explorer bridge reads that). Prefs
+	// topics and ops go to the bus a test installs on
+	// globalThis.__shellTestPrefsBus, none by default.
 	ConnectionManager: {
 		getInstance: () => ({
 			emit: () => {},
 			on: () => () => {},
 			getClient: () => null,
 			isConnected: () => false,
+			subscribe: (topic, cb) => globalThis.__shellTestPrefsBus?.subscribe(topic, cb) ?? (() => {}),
+			emitOp: (op, params) => globalThis.__shellTestPrefsBus?.emitOp(op, params),
 		}),
 	},
 	// registerBuiltinTool contributes settings for builtins that declare a
@@ -255,6 +262,8 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  */
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
+	'components/contexts/PrefsContext.tsx': ['PrefsProvider', 'usePrefs'],
+	'components/workspace/prefsStore.ts': ['realmPrefsHub'],
 	'components/workspace/toolOps.ts': ['createToolOpServer', 'createToolOpClient'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'workspace/devToolPins.ts': [

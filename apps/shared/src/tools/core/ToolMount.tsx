@@ -49,6 +49,7 @@ import React from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { AppDescriptor, DevToolProps } from 'shell';
 import { getBuiltinTool } from './registry';
+import { ToolPrefsProvider, toolPrefsStore } from './ToolPrefsProvider';
 
 // =============================================================================
 // STYLES
@@ -181,15 +182,21 @@ export const ToolMount: React.FC<IToolMountProps> = ({
 		);
 	}
 
+	// Prefs land in the partition the full app writes: a store tool's own
+	// app id, a builtin's storage app (the same rule as the tool strip's
+	// services).
+	const storageAppId = builtin ? (builtin.manifest.storageAppId ?? builtin.manifest.id) : appId;
 	return (
-		<div style={styles.host}>
-			<Component
-				channel={channel}
-				{...(documents !== undefined ? { documents } : {})}
-				{...(docKey !== undefined ? { docKey } : {})}
-				{...(activeDocKey !== undefined ? { activeDocKey } : {})}
-			/>
-		</div>
+		<ToolPrefsProvider store={toolPrefsStore(storageAppId)}>
+			<div style={styles.host}>
+				<Component
+					channel={channel}
+					{...(documents !== undefined ? { documents } : {})}
+					{...(docKey !== undefined ? { docKey } : {})}
+					{...(activeDocKey !== undefined ? { activeDocKey } : {})}
+				/>
+			</div>
+		</ToolPrefsProvider>
 	);
 };
 
