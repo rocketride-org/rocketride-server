@@ -40,11 +40,11 @@ from ai.modules.task.engine_key import connections_of, engine_key, properties_di
 
 MODULE_PATH = Path(engine_key_module.__file__).resolve()
 
-#: A resolved fixture: two components, wiring out of file order, a placeholder.
+#: A resolved fixture: two components, wiring out of file order.
 FIXTURE = {
     'resolved_config': {
         'webhook_1': {'type': 'webhook', 'mode': 'Source'},
-        'prompt_1': {'instructions': ['${ROCKETRIDE_TONE}'], 'depth': 2},
+        'prompt_1': {'instructions': ['Be brief.'], 'depth': 2},
     },
     'types': {'webhook_1': 'webhook', 'prompt_1': 'prompt'},
     'components': [

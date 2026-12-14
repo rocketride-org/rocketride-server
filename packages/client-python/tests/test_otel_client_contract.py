@@ -274,6 +274,7 @@ class TestPrivateEventHookContract:
 class TestBridgeAgainstRealClient:
     """End to end with only the socket faked: real client, real SDK dispatch."""
 
+    @pytest.mark.full
     async def test_events_reach_the_mappers_through_the_real_sdk_dispatch(self):
         client = offline_client()
         task, stop_event, mapper, metrics = await _bridge_session(client)
@@ -294,6 +295,7 @@ class TestBridgeAgainstRealClient:
         assert metrics.statuses == [{'state': 3}]
         assert mapper.closed is True
 
+    @pytest.mark.full
     async def test_hook_is_restored_on_the_real_client_after_shutdown(self):
         """A bridge run must leave the real client's hook exactly as it found it."""
         client = offline_client()
@@ -306,6 +308,7 @@ class TestBridgeAgainstRealClient:
         assert await task == 0
         assert vars(client)[CLIENT_EVENT_HOOK] is None
 
+    @pytest.mark.full
     async def test_wildcard_subscription_as_the_real_sdk_encodes_it(self):
         """The documented ingester scope, asserted at the DAP-command level."""
         client = offline_client()
@@ -325,6 +328,7 @@ class TestBridgeAgainstRealClient:
         recorded = next(iter(client._monitor_keys.values()))
         assert sorted(recorded) == sorted(MONITOR_TYPES)
 
+    @pytest.mark.full
     async def test_fixture_replay_exports_real_spans_and_metrics(self):
         """
         The recorded wire fixture, driven through every real layer.
@@ -389,6 +393,7 @@ class TestLiveOtlpCollector:
     completes without raising after real spans have been handed to it.
     """
 
+    @pytest.mark.full
     async def test_fixture_replay_flushes_to_the_configured_collector(self):
         from rocketride.otelbridge.setup import build_providers
 

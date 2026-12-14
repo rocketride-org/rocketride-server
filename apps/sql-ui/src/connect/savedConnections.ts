@@ -115,7 +115,7 @@ export const savedConnectionsStore = createSavedConnectionsStore<SavedSqlConnect
 	// record deleted, or naming another connection) are forgotten in the
 	// keyring, one after another; a write that failed retires nothing. A pair
 	// a later change brought back by then (A -> B -> A within one write) is
-	// current again and keeps its choice (R351)
+	// current again and keeps its choice
 	afterCommit: async (previous, next, client) => {
 		for (const pair of retiredPairs(previous, next)) {
 			if (!isCurrentPair(pair, savedConnectionsStore.list())) await forgetDirectPair(client, pair);

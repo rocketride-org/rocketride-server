@@ -1166,6 +1166,7 @@ def test_fixture_commits_never_land_in_an_inherited_repository(tmp_path, monkeyp
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='the stand-in git is a POSIX shell script')
+@pytest.mark.full
 def test_fixture_git_commands_are_bounded(tmp_path, monkeypatch):
     # A git that never answers fails the test after the timeout instead of hanging the run
     stand_in = tmp_path / 'bin' / 'git'

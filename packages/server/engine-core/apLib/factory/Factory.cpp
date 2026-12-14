@@ -75,7 +75,7 @@ ErrorOr<FACTORY> Factory::findFactory(iTextView type,
             return *iter;
     }
 
-    // A module refused at load says why, by name (R394)
+    // A module refused at load says why, by name
     if (auto refusal = nodeRefusal(name); !refusal.empty())
         return APERRL(Error, Ec::FactoryNotFound, refusal);
 
@@ -105,7 +105,7 @@ bool &Factory::nodeModulesSupported() noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		The engine's layout stamp node modules are checked against at load
-///		(R394); 0 until the engine sets it
+///		; 0 until the engine sets it
 //-------------------------------------------------------------------------
 uint64_t &Factory::nodeAbi() noexcept {
     static uint64_t stamp = 0;
@@ -206,7 +206,7 @@ void Factory::loadNode(iTextView name) noexcept {
     }
 
     // Let the node register its factories, if it was built against this
-    // engine's class layout (admitNode, R394); refused, the lookup that
+    // engine's class layout (admitNode); refused, the lookup that
     // wanted it fails with the refusal's words
     auto abiOf =
         plat::dynamicBind<uint64_t()>(node.libPath, ROCKETRIDE_NODE_ABI);
@@ -229,7 +229,7 @@ void Factory::loadNode(iTextView name) noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		The gate a mapped node module passes before its initializeNode runs
-///		(R394). Mapping it has run its static initializers already; what it
+///		. Mapping it has run its static initializers already; what it
 ///		registers, and every instance the engine makes of it, waits for
 ///		initializeNode. Its classes derive from the engine's and it reads
 ///		their members by offset, so a module built against another layout
@@ -287,7 +287,7 @@ Text Factory::admitNode(iTextView name, const file::Path &libPath,
 //-------------------------------------------------------------------------
 /// @details
 ///		Why the node module declaring a name was refused at load, empty if
-///		it was not (R394)
+///		it was not
 //-------------------------------------------------------------------------
 Text Factory::nodeRefusal(iTextView name) noexcept {
     auto guard = nodeLock().acquire();
