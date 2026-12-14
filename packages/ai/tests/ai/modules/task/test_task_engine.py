@@ -4139,6 +4139,10 @@ async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypa
     """A signal to a local child arrives: the stop needs no kill, waits for a slow teardown, and gives up on nothing."""
     said = []
     monkeypatch.setattr('ai.modules.task.task_engine.warning', said.append)
+    # The child is an engine, and how long one takes to end on its signal is the host's affair: on a hosted
+    # macOS runner busy with other suites it took more than the 5 s the stop allows before it kills. The case
+    # is that the signal is enough, so the child is given a minute to show it
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 60)
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         '-c',
@@ -4162,7 +4166,7 @@ async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypa
             await TaskEngine._terminated(t)
 
         eof = asyncio.ensure_future(output_closes())
-        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=90)
 
         assert eof.done() and process.returncode is not None
         assert (t.state, t._status.status) == (EngineState.STOPPED, 'Stopped')

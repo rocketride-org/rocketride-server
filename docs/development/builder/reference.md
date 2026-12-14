@@ -46,7 +46,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 
 | Module | Description | Commands |
 | ------ | ----------- | -------- |
-| `ai` | AI/ML modules | build, clean, test |
+| `ai` | AI/ML modules | build, clean, test, test-full |
 | `aparavi-ui` | Aparavi AQL chat application | build, clean, dev |
 | `builder` | Build system maintenance | inject, update |
 | `check-externals` | 3rd-party interface contract test framework | run, test |

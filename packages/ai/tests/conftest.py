@@ -77,6 +77,27 @@ def pytest_configure(config):
     _SYS_MODULES_GUARD.register(config)
 
 
+# The long-running test files, relative to this folder: every case in one is marked ``full``. ``ai:test`` leaves
+# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). Each took the hosted Linux
+# runner's main pass from 0.8 to 5.6 minutes (measured 2026-12-13), at 2 seconds a case or more
+FULL_TEST_FILES = (
+    'ai/common/utils/test_outbound.py',
+    'ai/account/test_oss_default_grant.py',
+    'ai/modules/task/test_task_crash.py',
+    'ai/modules/shell/test_engine_statuses.py',
+    'rocketlib/test_frame_injection.py',
+)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    """Mark every case of a long-running file ``full``, before the marker expression selects."""
+    full = {(Path(__file__).parent / name).resolve() for name in FULL_TEST_FILES}
+    for item in items:
+        if Path(str(item.path)).resolve() in full:
+            item.add_marker(pytest.mark.full)
+
+
 @pytest.fixture(autouse=True)
 def _reset_store_singleton():
     """Drop the Store process singleton around every test.

@@ -658,9 +658,20 @@ function makeRunPytestAction(options = {}) {
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
 
 			// Warmup only concerns the dynamic tests; collecting just those keeps it quick.
-			const testsDir = mode === 'warmup' ? path.join(TEST_DIR, 'test_dynamic_full.py') : TEST_DIR;
+			let testsDir = mode === 'warmup' ? path.join(TEST_DIR, 'test_dynamic_full.py') : TEST_DIR;
 			if (mode === 'warmup') {
 				extraArgs.unshift(path.join(TEST_DIR, 'test_dynamic.py'));
+			}
+			// nodes:test-full's own part: only the full tests. nodes:test runs the rest after it
+			const fullOnly = mode === 'run' && options.full_only;
+			if (fullOnly) {
+				const [first, ...rest] = fullTestTargets();
+				if (!first) {
+					task.output = 'No full node tests found';
+					return;
+				}
+				testsDir = first;
+				extraArgs.unshift(...rest);
 			}
 
 			if (!options.test_full) {
@@ -726,7 +737,8 @@ function makeRunPytestAction(options = {}) {
 			}
 			await pytest();
 
-			if (mode !== 'run') return;
+			// The static checks below belong to nodes:test, which follows a full-only run
+			if (mode !== 'run' || fullOnly) return;
 
 			// The node README schema validator's own tests live at the repo
 			// root; they are part of the node contract, so they run here.
@@ -773,6 +785,31 @@ function makeRunPytestAction(options = {}) {
 			});
 		},
 	};
+}
+
+/**
+ * The full node tests: every `test_*_full.py` file and `test_*_full` folder under the test folder, the ones
+ * nodes:test leaves out.
+ *
+ * @param {string} [root]  The test folder.
+ * @returns {string[]} Their absolute paths, sorted; a file inside a full folder is not listed again.
+ */
+function fullTestTargets(root = TEST_DIR) {
+	const found = [];
+	const walk = (folder) => {
+		for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+			const full = path.join(folder, entry.name);
+			if (entry.isDirectory()) {
+				if (entry.name === '__pycache__') continue;
+				if (/^test_.*_full$/.test(entry.name)) found.push(full);
+				else walk(full);
+			} else if (/^test_.*_full\.py$/.test(entry.name)) {
+				found.push(full);
+			}
+		}
+	};
+	walk(root);
+	return found.sort();
 }
 
 function makeDocsGenerateAction() {
@@ -870,6 +907,36 @@ function makeTestAction(options = {}) {
 		})
 	);
 	return { description: 'Testing nodes', steps };
+}
+
+/**
+ * nodes:test-full: the long-running tests first, then everything nodes:test runs.
+ *
+ * The long-running tests are the full node tests (`fullTestTargets`: the `fulltest` profiles, with their
+ * models) and the doors' tests of the ai package (ai:run-pytest-doors), which the door nodes depend on. The
+ * doors' tests are left out when the caller selects tests (--pytest, --pytest-pattern, --markers): the
+ * selection names node tests. A report-only run (--list-skipped, --warmup=plan) covers the full and the
+ * ordinary node tests in one listing, as before.
+ *
+ * @param {object} [options]  Builder options, as nodes:test takes them.
+ * @returns {object} The action, its steps.
+ */
+function makeFullTestAction(options = {}) {
+	if (options.listSkipped || options.warmup === 'plan') {
+		return makeTestAction({ ...options, test_full: true });
+	}
+	const selects = !!(options.pytest || options.pytestPattern || options.markers);
+	return {
+		description: 'Testing nodes, the long-running tests first',
+		steps: [
+			{
+				name: 'nodes:test-full:long',
+				action: () => makeTestAction({ ...options, test_full: true, full_only: true }),
+			},
+			...(selects ? [] : ['ai:run-pytest-doors']),
+			'nodes:test',
+		],
+	};
 }
 
 // nodes:test --runtime=docker needs a daemon and the node image of this engine
@@ -1553,7 +1620,7 @@ const nodesModule = {
 			}),
 		},
 		{ name: 'nodes:test', action: (options) => makeTestAction({ ...options, test_full: false }) },
-		{ name: 'nodes:test-full', action: (options) => makeTestAction({ ...options, test_full: true }) },
+		{ name: 'nodes:test-full', action: (options) => makeFullTestAction(options) },
 		{
 			name: 'nodes:test-contracts',
 			action: () => ({
@@ -1668,3 +1735,5 @@ module.exports.isTestNode = isTestNode;
 module.exports.CPP_NODE_DIRS = CPP_NODE_DIRS;
 module.exports.syncNodes = syncNodes;
 module.exports.capture = capture;
+module.exports.fullTestTargets = fullTestTargets;
+module.exports.makeFullTestAction = makeFullTestAction;

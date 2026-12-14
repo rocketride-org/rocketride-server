@@ -13,7 +13,7 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 
-const { readNode, syncNodes, isTestNode, capture } = require('./tasks');
+const { readNode, syncNodes, isTestNode, capture, fullTestTargets, makeFullTestAction } = require('./tasks');
 
 // What every test node declares in each of its services files, and no seeded node may declare
 // together: a test node added under another name fails here rather than in a release
@@ -358,6 +358,54 @@ test('in this tree every test node is left out, and no node left in declares its
 		names.filter((name) => !isTestNode(name) && name !== 'core').sort()
 	);
 	fs.rmSync(out, { recursive: true, force: true });
+});
+
+test('the full node tests are the test_*_full files and folders, and nothing inside a full folder twice', () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'full-targets-'));
+	try {
+		for (const file of [
+			'test_dynamic.py',
+			'test_dynamic_full.py',
+			'discord/live/test_engine_full.py',
+			'discord/live/test_engine.py',
+			'test_models_full/test_a.py',
+			'test_models_full/test_b_full.py',
+			'__pycache__/test_dynamic_full.py',
+		]) {
+			fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+			fs.writeFileSync(path.join(root, file), '');
+		}
+		assert.deepStrictEqual(
+			fullTestTargets(root).map((found) => path.relative(root, found).replace(/\\/g, '/')),
+			['discord/live/test_engine_full.py', 'test_dynamic_full.py', 'test_models_full']
+		);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('nodes:test-full runs the full node tests, the doors tests, then nodes:test', () => {
+	const { steps } = makeFullTestAction({});
+	assert.deepStrictEqual(
+		steps.map((step) => (typeof step === 'string' ? step : step.name)),
+		['nodes:test-full:long', 'ai:run-pytest-doors', 'nodes:test']
+	);
+});
+
+test('nodes:test-full leaves the doors tests out of a run the caller selects', () => {
+	for (const options of [{ pytest: ['-k question'] }, { pytestPattern: 'llm' }, { markers: 'skip_node' }]) {
+		const { steps } = makeFullTestAction(options);
+		assert.deepStrictEqual(
+			steps.map((step) => (typeof step === 'string' ? step : step.name)),
+			['nodes:test-full:long', 'nodes:test']
+		);
+	}
+});
+
+test('nodes:test-full keeps its report-only runs in one listing', () => {
+	const names = (action) => action.steps.map((step) => (typeof step === 'string' ? step : step.name)).filter(Boolean);
+	assert.ok(names(makeFullTestAction({ listSkipped: true })).includes('nodes:run-pytest-full:list-skipped'));
+	assert.ok(names(makeFullTestAction({ warmup: 'plan' })).includes('nodes:warmup-models'));
 });
 
 test('a command that does not finish by its deadline is killed and reported', async () => {
