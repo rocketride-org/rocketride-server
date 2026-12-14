@@ -32,6 +32,7 @@
 import type { RocketRideClient } from 'rocketride';
 import { createExplorerSession } from 'shared/explorer';
 import type { ExplorerSession } from 'shared/explorer';
+import { invalidateCounts } from '../sql/countCache';
 import { directAddressFor, revivalFor } from './resolver';
 import type {
 	SqlEndpoint,
@@ -85,7 +86,13 @@ class SqlToolSession implements SqlSession {
 	async execute(sql: string, opts?: { params?: unknown[]; idempotent?: boolean }): Promise<SqlExecuteResult> {
 		const params = opts?.params;
 		const input = params && params.length > 0 ? { sql, params } : { sql };
-		return this.tools.invoke<SqlExecuteResult>('execute', input, { idempotent: opts?.idempotent === true });
+		try {
+			return await this.tools.invoke<SqlExecuteResult>('execute', input, { idempotent: opts?.idempotent === true });
+		} finally {
+			// Anything not marked a read may have changed row counts, even when
+			// it failed (part of a batch or DDL can commit before the error).
+			if (opts?.idempotent !== true) invalidateCounts(this.endpoint.key);
+		}
 	}
 
 	async getSchema(table?: string): Promise<SqlSchemaResponse> {
