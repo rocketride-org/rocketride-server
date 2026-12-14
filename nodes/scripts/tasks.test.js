@@ -13,7 +13,16 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 
-const { readNode, syncNodes, isTestNode, capture, fullTestTargets, makeFullTestAction } = require('./tasks');
+const {
+	readNode,
+	syncNodes,
+	isTestNode,
+	capture,
+	fullTestTargets,
+	makeFullTestAction,
+	makeTestAction,
+	makeContainerRuntimeTestAction,
+} = require('./tasks');
 
 // What every test node declares in each of its services files, and no seeded node may declare
 // together: a test node added under another name fails here rather than in a release
@@ -406,6 +415,16 @@ test('nodes:test-full keeps its report-only runs in one listing', () => {
 	const names = (action) => action.steps.map((step) => (typeof step === 'string' ? step : step.name)).filter(Boolean);
 	assert.ok(names(makeFullTestAction({ listSkipped: true })).includes('nodes:run-pytest-full:list-skipped'));
 	assert.ok(names(makeFullTestAction({ warmup: 'plan' })).includes('nodes:warmup-models'));
+});
+
+test('container:test runs only the tests that start a task; nodes:test --runtime=docker runs them all', () => {
+	// The pytest run is the one step inside the test server's bracket
+	const runStep = (action) => action.steps.find((step) => step._type === 'bracket').steps[0].name;
+	const [docker] = makeContainerRuntimeTestAction({}).steps;
+	const run = docker.then.find((step) => step.name === 'container:test-runtime:run');
+	assert.strictEqual(runStep(run.action()), 'nodes:run-pytest-tasks');
+	assert.strictEqual(runStep(makeTestAction({ test_full: false, runtime: 'docker' })), 'nodes:run-pytest');
+	assert.strictEqual(runStep(makeTestAction({ test_full: false, runtime: 'k8s' })), 'nodes:run-pytest');
 });
 
 test('a command that does not finish by its deadline is killed and reported', async () => {

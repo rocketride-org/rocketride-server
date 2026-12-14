@@ -197,6 +197,7 @@ class _RecordingSession:
         pass
 
 
+@pytest.mark.full
 def test_pacing_holds_between_sources_of_one_host():
     endpoint = make_endpoint(
         [

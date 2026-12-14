@@ -66,6 +66,7 @@ def test_start_twice_is_refused_and_stop_twice_is_safe():
         _ = proxy.loop
 
 
+@pytest.mark.full
 def test_stop_cancels_the_connections_still_served_and_awaits_their_cleanup():
     # A handler waiting on a silent client: stop cancels it on the loop, its
     # cleanup runs before the loop stops, and the client sees the close

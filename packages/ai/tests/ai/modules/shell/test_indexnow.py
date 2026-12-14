@@ -412,6 +412,7 @@ async def test_the_failed_paths_are_bounded(sent, warnings, monkeypatch):
     assert any('dropped' in w for w in warnings)
 
 
+@pytest.mark.full
 async def test_the_swap_never_waits_and_builds_arriving_meanwhile_coalesce(sent, monkeypatch):
     await _build(*_version(1))
     gate = asyncio.Event()

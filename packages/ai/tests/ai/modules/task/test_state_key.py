@@ -236,6 +236,7 @@ def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
     assert state_key.pin_store(AZURE_RULE, {'key': plain['key']}) == plain['store']
 
 
+@pytest.mark.full
 def test_a_crafted_pin_key_is_refused_quickly():
     import time
 
@@ -246,6 +247,7 @@ def test_a_crafted_pin_key_is_refused_quickly():
     assert time.perf_counter() - started < 2.0
 
 
+@pytest.mark.full
 def test_a_rule_of_several_captures_over_a_key_that_reads_no_way_stops_quickly():
     """The search is bounded by steps, not only by readings: a key with many separators that never reads back."""
     import time

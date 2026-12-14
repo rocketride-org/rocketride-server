@@ -1035,6 +1035,7 @@ async def test_a_graceful_stop_ends_every_live_run_and_uploads_its_tail(istore, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(istore, spool_root, monkeypatch):
     """A store that does not answer costs the stop its bound; the writer is cut off closed, and its stream's next open closes the chapter."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1066,6 +1067,7 @@ async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(isto
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_for(istore, spool_root, monkeypatch):
     """A connection that closed ended its run as the stop began: the stop waits for that end's upload, in its bound."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1114,6 +1116,7 @@ async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(istore, spool_root, monkeypatch):
     """A writer the stop finds opening is not passed over: it is ended once it is open."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1146,6 +1149,7 @@ async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(ist
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_whose_engine_is_tearing_down_writes_its_own_outcome(istore, spool_root, monkeypatch):
     """A clean exit still sending its final events is not closed as interrupted in front of them."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1264,6 +1268,7 @@ async def test_a_close_that_failed_still_closes_the_writer_before_it_is_deregist
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatch):
     """A deadline shared by the stop's seals: a later seal spends what is left of it, never a fresh bound."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1300,6 +1305,7 @@ async def test_a_healthy_run_started_after_the_deadline_still_gets_its_end(istor
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_an_ending_run_whose_engine_never_ends_it_is_sealed_after_half_the_bound(istore, spool_root, monkeypatch):
     """The engine marked its teardown and then hung: the stop waits half its bound, then closes the run as interrupted.
 

@@ -422,6 +422,7 @@ def test_disconnect_releases_the_shared_local_copy(monkeypatch, fake_torch):
     assert model._shared is None and model._model is None
 
 
+@pytest.mark.full
 def test_inference_reports_lock_wait_as_queue_time(fake_torch):
     """Time blocked on another thread's forward pass is queue wait, not compute."""
     recorder = _ForwardRecorder(delay=0.5)

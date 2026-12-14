@@ -1027,6 +1027,7 @@ _ONCE_QUADRATIC = {
 
 
 @pytest.mark.parametrize('shape', sorted(_ONCE_QUADRATIC))
+@pytest.mark.full
 def test_the_scanner_is_linear_on_shapes_that_were_once_quadratic(shape):
     # Four times the text, up to a tenth of the cap, costs about four times as much (linear_time.py)
     make = _ONCE_QUADRATIC[shape]

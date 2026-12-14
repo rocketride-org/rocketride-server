@@ -529,6 +529,7 @@ class TestFilesystemStore(BaseStoreTest):
 
     @pytest.mark.parametrize('end', ['close_write', 'discard_write'])
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_close_or_discard_cancelled_while_the_temporary_closes_still_finishes(self, store, temp_dir, end):
         """Cancelled during the temporary's close: the close commits and the discard removes, then the cancel is raised; no temporary is orphaned."""
         await store.write_object('doc/catalog.json', b'the old content')
@@ -1950,6 +1951,7 @@ class TestStoreIntegration:
         return entered, release
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_discard_arriving_during_a_commit_waits_and_the_commit_lands_whole(self, monkeypatch):
         """The commit began first, so it wins: the teardown's discard waits for it, then finds the handle closed."""
         store = Store(MemoryStore())
@@ -1975,6 +1977,7 @@ class TestStoreIntegration:
         assert not store._shared_handles and not store._shared_write_locks
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_close_arriving_during_a_discard_is_refused_and_the_old_content_stands(self, monkeypatch):
         """The discard began first: the node's close waits for it, then is refused; nothing is committed."""
         store = Store(MemoryStore())
@@ -1997,6 +2000,7 @@ class TestStoreIntegration:
         assert not store._shared_handles and not store._shared_write_locks
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_teardown_cancelled_while_it_waits_for_a_handle_lock_still_ends_every_handle(self):
         """Cancelled while an operation holds the first handle's lock: it waits for it, ends that handle and the next, then raises the cancel; no path stays reserved."""
         store = Store(MemoryStore())
@@ -2032,6 +2036,7 @@ class TestStoreIntegration:
         await fs.close_write(reopened)
 
     @pytest.mark.asyncio
+    @pytest.mark.full
     async def test_a_commit_cancelled_mid_replace_holds_the_paths_lock_until_its_worker_ends(
         self, temp_dir, monkeypatch
     ):

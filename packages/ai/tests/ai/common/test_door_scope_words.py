@@ -31,6 +31,7 @@ from ai.common.door_scope_words import (
 )
 
 
+@pytest.mark.full
 def test_a_value_of_many_spaces_is_refused_without_searching_every_way_to_split_it():
     """The reason for the rewrite, measured.
 

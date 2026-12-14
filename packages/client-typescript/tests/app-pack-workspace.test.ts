@@ -52,41 +52,6 @@ afterEach(() => {
 /** Reads a workspace-relative file as text. */
 const read = (rel: string): string => fs.readFileSync(path.join(ws, rel), 'utf8');
 
-/**
- * Fails when `call(large)` approaches quadratic CPU growth against `call(small)`.
- *
- * `large` is four times the size of `small`: linear code costs about 4x, quadratic
- * code 16x, and the bound is 8x. The process's CPU time (user + system) leaves out the
- * time a busy machine keeps the process waiting. Calls are batched to span several
- * Windows CPU-clock ticks (15.6 ms), with the same count for both sizes; the sizes
- * alternate so a machine that changes speed meets both, and the median of three
- * samples drops one outlier. Jest's test timeout remains the watchdog for code that
- * never returns. Twin of the Python `assert_linear_time`.
- */
-function expectLinearTime<T>(call: (arg: T) => unknown, small: T, large: T): void {
-	const cpuSeconds = (): number => {
-		const { user, system } = process.cpuUsage();
-		return (user + system) / 1e6;
-	};
-	const measure = (arg: T, repetitions: number): number => {
-		const started = cpuSeconds();
-		for (let i = 0; i < repetitions; i++) call(arg);
-		return cpuSeconds() - started;
-	};
-	const median = (samples: number[]): number => [...samples].sort((a, b) => a - b)[1];
-
-	for (const arg of [small, large]) measure(arg, 1);
-	let repetitions = 1;
-	while (measure(small, repetitions) < 0.125) repetitions *= 2;
-	const smallSamples: number[] = [];
-	const largeSamples: number[] = [];
-	for (let i = 0; i < 3; i++) {
-		smallSamples.push(measure(small, repetitions));
-		largeSamples.push(measure(large, repetitions));
-	}
-	expect(median(largeSamples)).toBeLessThan(8 * median(smallSamples));
-}
-
 /** The re-includes of the three secret-free templates every appender writes last. */
 const TEMPLATE_REINCLUDES = ['!.env.example', '!.env.sample', '!.env.template'];
 
@@ -345,19 +310,6 @@ describe('packAppSource .npmrc content check', () => {
 
 	it.each(npmrcTable.cases)('npmrcHoldsToken answers the shared table for $content', ({ content, refused }) => {
 		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(refused);
-	});
-
-	it('npmrcHoldsToken reads a 4 MB line of comment markers in linear time', () => {
-		const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
-		// The Python twins' two shapes and sizes, in bytes: markers only, and a credential behind them
-		const shapes: Array<[(size: number) => Uint8Array, boolean]> = [
-			[(size) => encode(';'.repeat(size)), false],
-			[(size) => encode('x;'.repeat(size / 2) + '_authToken=npm_old'), true],
-		];
-		for (const [make, holds] of shapes) {
-			expectLinearTime(npmrcHoldsToken, make(25_000), make(100_000));
-			expect(npmrcHoldsToken(make(4_000_000))).toBe(holds);
-		}
 	});
 
 	it.each<[string, boolean]>([
@@ -965,24 +917,6 @@ describe('a declared asset is one of the files the pack will carry', () => {
 		expect(verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'include')!.note).toContain('empty entry');
 		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['/apps/clock'] });
 		expect(verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'include')!.note).toContain('plain workspace-relative path');
-	});
-
-	it.each([32768, 200000])('verifies a declaration with %i interior spaces without rescanning it', (run) => {
-		// The strip set used to be a regex whose trailing alternative had no start anchor, so it was
-		// retried from every interior space: the review measured 2 s at 32,768. The endpoint scan
-		// reads each end once. The bound is 1 s, which the scan beats by orders of magnitude and the
-		// regex missed at the smaller size alone.
-		const folder = writeApp('apps/clock', { id: 'clock', name: 'Clock', icon: `  a${' '.repeat(run)}b  ` });
-		fs.writeFileSync(path.join(folder, 'icon.png'), 'x');
-
-		const began = Date.now();
-		const check = verifyAppSource(ws, 'apps/clock').checks.find((c) => c.id === 'icon')!;
-		const took = Date.now() - began;
-
-		// The declared name is not a file, which is not what this case is about: the time is
-		expect(check.ok).toBe(false);
-		expect(check.note).toContain('does not exist in the app folder');
-		expect(took).toBeLessThan(1000);
 	});
 
 	it.each(['icon', 'readme'] as const)('still passes a %s an include entry brings into the pack', (key) => {

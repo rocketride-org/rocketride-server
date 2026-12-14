@@ -540,6 +540,7 @@ def test_prefer_standby_takes_a_standby_else_any(standby_second):
     run(scenario())
 
 
+@pytest.mark.full
 def test_prefer_standby_does_not_wait_on_a_dead_host_again_in_its_second_pass(monkeypatch):
     # [dead, primary]: the first pass spends the dead host's bound, the primary is no standby; the second
     # pass goes straight to the primary. Waiting on the dead host again would spend what is left of the budget

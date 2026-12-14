@@ -1361,6 +1361,7 @@ def test_a_refused_resume_is_asked_again_while_the_session_still_waits(monkeypat
     assert inst.read_file({'path': 'a'})['session'] == 'resumed' and session.calls.count('resume') == 3
 
 
+@pytest.mark.full
 def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(monkeypatch, logs):
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.1)
     session = _Session()
@@ -1371,6 +1372,7 @@ def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(
     assert any('still being torn down' in line and 'not asked again' in line for line in logs)
 
 
+@pytest.mark.full
 def test_calls_queued_behind_a_resume_refused_for_the_whole_budget_ask_once_each(monkeypatch, logs):
     # Found in review of the rework: each queued call waited out a budget of its own, one after another under the
     # lock (four calls, eight minutes at the real 120 s).
@@ -1392,6 +1394,7 @@ def test_calls_queued_behind_a_resume_refused_for_the_whole_budget_ask_once_each
     assert session.calls.count('resume') <= 1.0 / 0.01 + 4
 
 
+@pytest.mark.full
 def test_calls_queued_behind_a_given_up_resume_that_tenki_carried_out_are_resumed(monkeypatch, logs):
     # Found in the second review: the last refused ask was carried out (the session went on to RESUMING), and the calls
     # queued behind it failed with the pause instead of waiting for the resume.
@@ -1411,6 +1414,7 @@ def test_calls_queued_behind_a_given_up_resume_that_tenki_carried_out_are_resume
     assert sorted(result.get('session', 'error') for result in results) == ['error', 'resumed', 'resumed']
 
 
+@pytest.mark.full
 def test_a_pause_after_one_whose_resume_was_given_up_gets_a_budget_of_its_own(monkeypatch, logs):
     # Found in the second review: the give-up mark outlived a session that came back without the node's resume.
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.1)
@@ -2045,6 +2049,7 @@ def test_a_command_cut_off_by_an_ended_session_is_not_run_again_and_nothing_is_c
     assert len(client.created) == 1
 
 
+@pytest.mark.full
 def test_a_started_command_whose_recovery_fails_says_part_of_its_work_may_be_done(monkeypatch, logs):
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.05)
     session = _pause_on_first_run(_Session(), run_error=mod.SessionTerminatedError(_CUT))

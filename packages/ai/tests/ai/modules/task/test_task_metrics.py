@@ -3333,6 +3333,7 @@ def test_a_poisoned_figure_from_a_node_stops_no_snapshot(fake_psutil, no_gpu, mo
 
 
 @pytest.mark.parametrize('billed', [False, True], ids=['startup-unpaid', 'startup-billed'])
+@pytest.mark.full
 def test_work_a_node_puts_in_a_pools_create_moves_no_cpu(fake_psutil, no_gpu, monkeypatch, billed):
     """Item 3: A's node cannot define a pool in its request; a pool from beginGlobal makes A's item with 150 ms of work.
 
@@ -5210,6 +5211,7 @@ def test_sampler_gpu_half_reads_zero(monkeypatch, fake_psutil):
     fake_nvml.nvmlDeviceGetComputeRunningProcesses.assert_not_called()
 
 
+@pytest.mark.full
 async def test_monitoring_loop_reads_the_sampler(fake_psutil, no_gpu):
     """The background loop takes its CPU and memory from the sampler."""
     sampler = _Sampler([(80.0, 256 * 1024 * 1024)] * 50)
@@ -5229,6 +5231,7 @@ async def test_monitoring_loop_reads_the_sampler(fake_psutil, no_gpu):
     assert status.metrics.cpu_memory_mb == pytest.approx(256.0)
 
 
+@pytest.mark.full
 async def test_monitoring_loop_bills_nothing_without_a_reading(fake_psutil, no_gpu):
     """A sampler with no reading keeps the last values on show; they are not billed again."""
     sampler = _Sampler([(80.0, 256 * 1024 * 1024)])
@@ -5249,6 +5252,7 @@ async def test_monitoring_loop_bills_nothing_without_a_reading(fake_psutil, no_g
     assert status.metrics.cpu_memory_mb == pytest.approx(256.0)
 
 
+@pytest.mark.full
 async def test_a_slow_ledger_write_never_stops_sampling(fake_psutil, no_gpu, monkeypatch):
     """Review item 8: a report's debit write hangs on the ledger; the loop keeps sampling, and one report's writes run at a time.
 

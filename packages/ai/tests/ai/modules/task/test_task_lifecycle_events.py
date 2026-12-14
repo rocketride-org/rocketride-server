@@ -545,6 +545,7 @@ async def _never(*args, **kwargs) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next_event(catalog, engines, monkeypatch):
     """The ttl pass's stop and the next control's event go through within the deadline; the others still hear them."""
     # Two controls of one engine; a hung subscriber of the task channel and the dashboard, and a healthy one

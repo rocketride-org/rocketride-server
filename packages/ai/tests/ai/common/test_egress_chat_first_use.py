@@ -432,6 +432,7 @@ def test_keep_end_scans_the_texts_end_and_drops_the_word_the_cut_split():
     assert 'ABCDEFGHIJ' not in sanitize_provider_message(text, keep_end=True)
 
 
+@pytest.mark.full
 def test_a_megabyte_of_error_page_sanitizes_at_once():
     """Every caller is covered by the sanitizer's own cap: a megabyte costs milliseconds, not seconds."""
     text = ('Incorrect API key sk-' + 'A' * 50 + ' at https://api.x.com/v1 ') * 12000
@@ -469,6 +470,7 @@ _PATHOLOGICAL = {
 
 
 @pytest.mark.parametrize('body', list(_PATHOLOGICAL.values()), ids=list(_PATHOLOGICAL))
+@pytest.mark.full
 def test_no_pattern_is_quadratic(body):
     """Each pattern runs in linear time on 32,000 characters: safe even without the scan limit."""
     for name, pattern in vars(egress_chat).items():

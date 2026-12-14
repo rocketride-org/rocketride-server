@@ -61,6 +61,7 @@ def hooked(monkeypatch):
 class TestPeriodicReport:
     """A snapshot each interval while a request tree is open, and none after stop()."""
 
+    @pytest.mark.full
     def test_sends_only_while_a_tree_is_open(self, hooked):
         manager, sent, arrived = hooked
         periodic = taskhook._PeriodicReport(0.01)
@@ -76,6 +77,7 @@ class TestPeriodicReport:
         threading.Event().wait(0.05)
         assert len(sent) == count  # nothing after stop()
 
+    @pytest.mark.full
     def test_a_closed_tree_not_yet_delivered_is_sent_while_nothing_is_open(self, hooked):
         """A closed tree whose object-end snapshot failed is sent by the next interval, not left until the next object."""
         manager, sent, arrived = hooked

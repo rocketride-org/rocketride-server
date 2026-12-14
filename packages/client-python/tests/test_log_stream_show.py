@@ -39,6 +39,8 @@ import copy
 import json
 import time
 
+import pytest
+
 from rocketride.log_stream import LogEventStream
 
 PROJECT, SOURCE = 'myPipe', 'dropper_1'
@@ -230,6 +232,7 @@ async def _stalled(client, reader=None, seconds=30.0):
 # =============================================================================
 
 
+@pytest.mark.full
 def test_show_delivers_one_snapshot_of_the_position_then_every_later_event_in_order():
     async def body():
         session, items = LogEventStream(_recorded_run(), PROJECT, SOURCE), []
@@ -246,6 +249,7 @@ def test_show_delivers_one_snapshot_of_the_position_then_every_later_event_in_or
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_show_of_a_stream_that_never_logged_gives_a_null_status_then_the_first_run_as_it_arrives():
     async def body():
         client = HarnessClient()
@@ -262,6 +266,7 @@ def test_show_of_a_stream_that_never_logged_gives_a_null_status_then_the_first_r
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_show_of_a_position_before_the_first_run_gives_a_null_status_then_the_whole_run():
     async def body():
         session, items = LogEventStream(_recorded_run(), PROJECT, SOURCE), []
@@ -274,6 +279,7 @@ def test_show_of_a_position_before_the_first_run_gives_a_null_status_then_the_wh
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_show_goes_live_where_a_finished_recording_ends_so_the_next_run_is_delivered():
     async def body():
         client = _recorded_run()
@@ -291,6 +297,7 @@ def test_show_goes_live_where_a_finished_recording_ends_so_the_next_run_is_deliv
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_show_keeps_trying_while_the_server_cannot_be_reached_and_delivers_nothing_before_the_snapshot():
     async def body():
         client = _recorded_run()
@@ -313,6 +320,7 @@ def test_show_keeps_trying_while_the_server_cannot_be_reached_and_delivers_nothi
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_later_show_replaces_an_earlier_one():
     async def body():
         client = _recorded_run()
@@ -333,6 +341,7 @@ def test_a_later_show_replaces_an_earlier_one():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_superseded_show_never_moves_the_position_of_the_show_that_replaced_it():
     async def body():
         client = _recorded_run()
@@ -359,6 +368,7 @@ def test_a_superseded_show_never_moves_the_position_of_the_show_that_replaced_it
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_superseded_play_never_takes_the_transport_back_from_the_show_that_replaced_it():
     async def body():
         client = _recorded_run()
@@ -383,6 +393,7 @@ def test_a_superseded_play_never_takes_the_transport_back_from_the_show_that_rep
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_pause_freezes_the_position_a_show_still_reaching_its_own_does_not_move_it_afterwards():
     async def body():
         client = _recorded_run()
@@ -407,6 +418,7 @@ def test_a_pause_freezes_the_position_a_show_still_reaching_its_own_does_not_mov
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_show_recovers_from_a_read_that_fails_after_the_snapshot_without_a_second_snapshot():
     async def body():
         client = _recorded_run()
@@ -434,6 +446,7 @@ def test_show_recovers_from_a_read_that_fails_after_the_snapshot_without_a_secon
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_show_stops_at_pause_resumes_with_play_and_ends_at_close():
     async def body():
         client = _recorded_run()
@@ -465,6 +478,7 @@ def test_show_stops_at_pause_resumes_with_play_and_ends_at_close():
 # =============================================================================
 
 
+@pytest.mark.full
 def test_play_still_pauses_where_a_finished_recording_ends():
     async def body():
         client = _recorded_run()
@@ -487,6 +501,7 @@ def test_play_still_pauses_where_a_finished_recording_ends():
 # ---- a positioning still reading, and the call that lands meanwhile ----
 
 
+@pytest.mark.full
 def test_a_later_seek_supersedes_a_seek_still_reading():
     async def body():
         client = _recorded_run()
@@ -504,6 +519,7 @@ def test_a_later_seek_supersedes_a_seek_still_reading():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_seek_supersedes_a_show_still_reaching_its_position():
     async def body():
         client = _recorded_run()
@@ -522,6 +538,7 @@ def test_a_seek_supersedes_a_show_still_reaching_its_position():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_positionless_play_supersedes_a_play_still_reaching_its_position_nothing_replays():
     async def body():
         client = _recorded_run()
@@ -548,6 +565,7 @@ def test_a_positionless_play_supersedes_a_play_still_reaching_its_position_nothi
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_pause_supersedes_a_play_still_reaching_its_position():
     async def body():
         client = _recorded_run()
@@ -567,6 +585,7 @@ def test_a_pause_supersedes_a_play_still_reaching_its_position():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_close_supersedes_a_show_still_reaching_its_position():
     async def body():
         client = _recorded_run()
@@ -601,6 +620,7 @@ _REPLACEMENTS = {
 }
 
 
+@pytest.mark.full
 def test_a_show_replaced_from_its_own_snapshot_handler_delivers_no_events_whichever_call_replaces_it():
     async def body():
         for name, replace in _REPLACEMENTS.items():
@@ -621,6 +641,7 @@ def test_a_show_replaced_from_its_own_snapshot_handler_delivers_no_events_whiche
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_every_other_call_cancels_that_retry_too_seek_play_and_close():
     async def body():
         shown = []
@@ -649,6 +670,7 @@ def test_every_other_call_cancels_that_retry_too_seek_play_and_close():
 # ---- a delivery under way, and the call that lands on it ----
 
 
+@pytest.mark.full
 def test_a_play_that_replaces_a_live_show_stops_it_at_once_an_arrival_during_the_wait_is_the_plays():
     async def body():
         client = _recorded_run()
@@ -672,6 +694,7 @@ def test_a_play_that_replaces_a_live_show_stops_it_at_once_an_arrival_during_the
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_seek_stops_delivery_until_the_next_play():
     async def body():
         client = _recorded_run()
@@ -695,6 +718,7 @@ def test_a_seek_stops_delivery_until_the_next_play():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_positionless_play_on_a_live_show_hands_delivery_to_the_new_callback():
     async def body():
         client = _recorded_run()
@@ -712,6 +736,7 @@ def test_a_positionless_play_on_a_live_show_hands_delivery_to_the_new_callback()
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_pause_cancels_the_retry_of_a_read_that_failed_mid_delivery():
     async def body():
         client = _recorded_run()
@@ -742,6 +767,7 @@ def test_a_pause_cancels_the_retry_of_a_read_that_failed_mid_delivery():
 # ---- a pause from the snapshot handler, and two catalog answers out of order ----
 
 
+@pytest.mark.full
 def test_a_show_paused_from_its_own_snapshot_handler_is_still_a_shown_stream_the_play_that_resumes_it_goes_live():
     async def body():
         client = _recorded_run()
@@ -767,6 +793,7 @@ def test_a_show_paused_from_its_own_snapshot_handler_is_still_a_shown_stream_the
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_older_catalog_answer_never_replaces_a_newer_one():
     async def body():
         client = _recorded_run()
@@ -798,6 +825,7 @@ def _record_more(client, seq):
     client.segments[0] += _line('output', seq, seq - 1, output=f'disk only {seq}\n') + '\n'
 
 
+@pytest.mark.full
 def test_an_arrival_while_a_failed_read_waits_to_be_made_again_is_delivered_after_what_the_disk_holds():
     async def body():
         client = _recorded_run()
@@ -827,6 +855,7 @@ def test_an_arrival_while_a_failed_read_waits_to_be_made_again_is_delivered_afte
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_arrival_between_a_play_and_its_first_read_is_delivered_after_what_was_kept():
     async def body():
         client = _recorded_run()
@@ -849,6 +878,7 @@ def test_an_arrival_between_a_play_and_its_first_read_is_delivered_after_what_wa
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_arrival_during_a_positioning_read_is_delivered_after_the_recording():
     async def body():
         client = _recorded_run()
@@ -874,6 +904,7 @@ def test_an_arrival_during_a_positioning_read_is_delivered_after_the_recording()
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_arrival_during_the_history_walk_is_delivered_after_what_the_disk_holds():
     async def body():
         client = _recorded_run()
@@ -899,6 +930,7 @@ def test_an_arrival_during_the_history_walk_is_delivered_after_what_the_disk_hol
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_arrival_during_a_rewound_walk_waits_its_turn_behind_the_whole_recording():
     async def body():
         client = _recorded_run()
@@ -946,6 +978,7 @@ def _taken(bodies, **scope):
     return asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_dev_stream_takes_its_own_project_and_sources_dev_events_and_nothing_elses():
     unstamped = {'project_id': PROJECT, 'source': SOURCE, 'runKind': 'dev'}
     assert _taken(
@@ -962,6 +995,7 @@ def test_a_dev_stream_takes_its_own_project_and_sources_dev_events_and_nothing_e
     ) == [1, 6]
 
 
+@pytest.mark.full
 def test_a_team_stream_takes_that_audiences_deploy_events_only():
     assert _taken(
         [
@@ -974,6 +1008,7 @@ def test_a_team_stream_takes_that_audiences_deploy_events_only():
     ) == [2, 4]
 
 
+@pytest.mark.full
 def test_a_team_stream_named_by_its_bare_team_id_takes_that_teams_deploy_events():
     assert _taken(
         [
@@ -987,6 +1022,7 @@ def test_a_team_stream_named_by_its_bare_team_id_takes_that_teams_deploy_events(
     ) == [2, 5]
 
 
+@pytest.mark.full
 def test_a_personal_deploy_stream_takes_the_callers_own_deploy_events_never_a_teams_or_an_orgs():
     assert _taken(
         [
@@ -1000,6 +1036,7 @@ def test_a_personal_deploy_stream_takes_the_callers_own_deploy_events_never_a_te
     ) == [1, 5]
 
 
+@pytest.mark.full
 def test_a_pinned_stream_takes_its_versions_pinned_run_only():
     assert _taken(
         [
@@ -1013,6 +1050,7 @@ def test_a_pinned_stream_takes_its_versions_pinned_run_only():
     ) == [1, 4]
 
 
+@pytest.mark.full
 def test_a_host_feed_of_the_same_events_delivers_nothing_twice():
     async def body():
         client = HarnessClient()
@@ -1028,6 +1066,7 @@ def test_a_host_feed_of_the_same_events_delivers_nothing_twice():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_host_feed_is_tested_as_the_clients_is_another_continuums_event_is_refused():
     async def body():
         client = HarnessClient()
@@ -1051,6 +1090,7 @@ def test_a_host_feed_is_tested_as_the_clients_is_another_continuums_event_is_ref
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_pinned_stream_refuses_on_the_clients_feed_a_body_that_names_no_version():
     # It is another run's: the server stamps every control's copy with its version
     bodies = [
@@ -1060,11 +1100,13 @@ def test_a_pinned_stream_refuses_on_the_clients_feed_a_body_that_names_no_versio
     assert _taken(bodies, team_id='=team/t1', version=3) == [2]
 
 
+@pytest.mark.full
 def test_a_server_that_predates_the_stamps_sends_no_rung_and_a_pinned_stream_takes_its_events():
     # No rung and no version: the monitor scope decides, as before the stamps
     assert _taken([_live(1, runKind='deploy', audience='=team/t1')], team_id='=team/t1', version=3) == [1]
 
 
+@pytest.mark.full
 def test_a_hosts_feed_is_the_streams_own_a_pinned_stream_takes_an_unversioned_body_from_it():
     async def body():
         client = HarnessClient()
@@ -1078,6 +1120,7 @@ def test_a_hosts_feed_is_the_streams_own_a_pinned_stream_takes_an_unversioned_bo
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_stamp_sent_as_none_reads_as_absent():
     # A pinned stream refuses a None version as it refuses none, and a None project_id falls back to projectId
     pinned = [_live(1, runKind='deploy', audience='=team/t1', rung='spec', version=None)]
@@ -1122,6 +1165,7 @@ def _three_segments():
 # ---- the catalog decides the order, never the cache ----
 
 
+@pytest.mark.full
 def test_a_session_shown_live_and_then_an_earlier_position_delivers_every_segment_between():
     async def body():
         client = _three_segments()
@@ -1138,6 +1182,7 @@ def test_a_session_shown_live_and_then_an_earlier_position_delivers_every_segmen
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_cached_copy_of_a_segment_that_was_still_being_written_is_read_again_where_it_ends():
     async def body():
         client = _three_segments()
@@ -1161,6 +1206,7 @@ def test_a_cached_copy_of_a_segment_that_was_still_being_written_is_read_again_w
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_position_in_a_segment_that_holds_nothing_before_it_replays_no_earlier_segment():
     async def body():
         client = _recorded_run()
@@ -1187,6 +1233,7 @@ def test_a_position_in_a_segment_that_holds_nothing_before_it_replays_no_earlier
 # ---- the wire is never trusted to be complete ----
 
 
+@pytest.mark.full
 def test_a_gap_in_the_arrivals_sends_a_live_stream_back_to_the_disk():
     async def body():
         client = _recorded_run()
@@ -1210,6 +1257,7 @@ def test_a_gap_in_the_arrivals_sends_a_live_stream_back_to_the_disk():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_arrival_during_that_catch_up_waits_in_the_bucket_and_is_delivered_in_order():
     async def body():
         client = _recorded_run()
@@ -1233,6 +1281,7 @@ def test_an_arrival_during_that_catch_up_waits_in_the_bucket_and_is_delivered_in
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_gap_the_disk_does_not_fill_either_is_crossed_once_the_disk_was_read_after_the_arrival():
     async def body():
         client = _recorded_run()
@@ -1264,6 +1313,7 @@ def test_a_gap_the_disk_does_not_fill_either_is_crossed_once_the_disk_was_read_a
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_run_of_gaps_is_paced_the_second_catch_up_waits_and_nothing_is_lost_meanwhile():
     async def body():
         client = _recorded_run()
@@ -1289,6 +1339,7 @@ def test_a_run_of_gaps_is_paced_the_second_catch_up_waits_and_nothing_is_lost_me
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_connection_that_comes_back_reads_the_disk_without_waiting_for_an_arrival():
     async def body():
         client = _recorded_run()
@@ -1306,6 +1357,7 @@ def test_a_connection_that_comes_back_reads_the_disk_without_waiting_for_an_arri
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_live_stream_played_at_a_speed_above_0_delivers_a_catch_up_at_once_however_long_it_sat_idle():
     async def body():
         client = _recorded_run()
@@ -1325,6 +1377,7 @@ def test_a_live_stream_played_at_a_speed_above_0_delivers_a_catch_up_at_once_how
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_catalog_stored_while_the_loop_walks_is_walked_too():
     async def body():
         client = _recorded_run()
@@ -1357,6 +1410,7 @@ def test_a_catalog_stored_while_the_loop_walks_is_walked_too():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_reconnect_that_lands_while_the_loop_is_walking_is_not_lost():
     async def body():
         client = _recorded_run()
@@ -1388,6 +1442,7 @@ def test_a_reconnect_that_lands_while_the_loop_is_walking_is_not_lost():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_read_already_in_flight_is_not_taken_for_a_read_of_a_segment_sealed_after_it_was_asked():
     async def body():
         client = _recorded_run()
@@ -1419,6 +1474,7 @@ def test_a_read_already_in_flight_is_not_taken_for_a_read_of_a_segment_sealed_af
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_empty_answer_for_the_last_segment_has_a_time_too():
     async def body():
         client = _recorded_run()
@@ -1454,6 +1510,7 @@ def test_an_empty_answer_for_the_last_segment_has_a_time_too():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_catalog_answer_that_was_on_its_way_when_the_connection_came_back_does_not_undo_the_reconnect():
     async def body():
         client = _recorded_run()
@@ -1491,6 +1548,7 @@ def test_a_catalog_answer_that_was_on_its_way_when_the_connection_came_back_does
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_empty_answer_for_a_span_that_is_no_longer_the_last_is_asked_again():
     async def body():
         client = _recorded_run()
@@ -1529,6 +1587,7 @@ def test_an_empty_answer_for_a_span_that_is_no_longer_the_last_is_asked_again():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_position_is_read_from_the_span_that_covers_it_when_the_read_ends():
     async def body():
         client = _recorded_run()
@@ -1579,6 +1638,7 @@ def test_a_fetch_that_is_done_but_not_yet_collected_is_not_joined():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_seek_joined_to_an_older_empty_answer_for_its_span_asks_again():
     async def body():
         client = _recorded_run()
@@ -1609,6 +1669,7 @@ def test_a_seek_joined_to_an_older_empty_answer_for_its_span_asks_again():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_older_empty_answer_for_the_last_span_is_asked_again_before_the_walk_hands_over():
     async def body():
         client = _recorded_run()
@@ -1638,6 +1699,7 @@ def test_an_older_empty_answer_for_the_last_span_is_asked_again_before_the_walk_
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_segment_evicted_while_its_reader_waited_is_not_put_back_by_the_touch():
     async def body():
         client = _recorded_run()
@@ -1653,6 +1715,7 @@ def test_a_segment_evicted_while_its_reader_waited_is_not_put_back_by_the_touch(
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_runs_end_is_followed_by_one_more_read_of_the_disk_for_the_run_end_marker():
     async def body():
         client = _recorded_run()
@@ -1672,6 +1735,7 @@ def test_a_runs_end_is_followed_by_one_more_read_of_the_disk_for_the_run_end_mar
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_two_reads_of_one_segment_at_once_append_what_was_recorded_once():
     async def body():
         client = _recorded_run()
@@ -1693,6 +1757,7 @@ def test_two_reads_of_one_segment_at_once_append_what_was_recorded_once():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_seq_is_a_whole_number_a_boolean_is_not_a_continuum_stamp():
     async def body():
         client = HarnessClient()
@@ -1712,6 +1777,7 @@ def test_a_seq_is_a_whole_number_a_boolean_is_not_a_continuum_stamp():
 # ---- a callback that fails ----
 
 
+@pytest.mark.full
 def test_a_callback_that_raises_loses_nothing_and_stops_nothing():
     async def body():
         client = _recorded_run()
@@ -1736,6 +1802,7 @@ def test_a_callback_that_raises_loses_nothing_and_stops_nothing():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_debug_callback_that_raises_while_the_failure_is_reported_stops_nothing_either():
     async def body():
         client = _recorded_run()
@@ -1755,6 +1822,7 @@ def test_a_debug_callback_that_raises_while_the_failure_is_reported_stops_nothin
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_exception_that_cannot_even_be_put_into_words_stops_nothing():
     class Wordless(Exception):
         def __str__(self):
@@ -1777,6 +1845,7 @@ def test_an_exception_that_cannot_even_be_put_into_words_stops_nothing():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_an_async_callback_is_run_and_one_that_raises_is_reported_the_same_way():
     async def body():
         client = _recorded_run()
@@ -1800,6 +1869,7 @@ def test_an_async_callback_is_run_and_one_that_raises_is_reported_the_same_way()
 # ---- the monitor registration ----
 
 
+@pytest.mark.full
 def test_the_monitor_is_registered_through_the_clients_ref_count_and_released_once():
     async def body():
         client = _recorded_run()
@@ -1821,6 +1891,7 @@ def test_the_monitor_is_registered_through_the_clients_ref_count_and_released_on
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_monitor_the_server_refused_is_never_released():
     async def body():
         client = _recorded_run()
@@ -1835,6 +1906,7 @@ def test_a_monitor_the_server_refused_is_never_released():
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_monitor_the_server_refused_is_asked_for_again_by_the_next_positioning():
     async def body():
         client = _recorded_run()
@@ -1853,6 +1925,7 @@ def test_a_monitor_the_server_refused_is_asked_for_again_by_the_next_positioning
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_session_built_outside_a_loop_registers_its_monitor_with_its_first_position():
     client = _recorded_run()
     session = LogEventStream(client, PROJECT, SOURCE)
@@ -1868,6 +1941,7 @@ def test_a_session_built_outside_a_loop_registers_its_monitor_with_its_first_pos
     asyncio.run(body())
 
 
+@pytest.mark.full
 def test_a_scoped_and_pinned_streams_monitor_key_names_its_audience_and_its_version():
     async def body():
         client = HarnessClient()

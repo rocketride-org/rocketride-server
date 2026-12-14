@@ -79,6 +79,7 @@ def test_run_uses_shared_server_when_available_and_sets_target():
     assert shared.app.state.target is ep.target
 
 
+@pytest.mark.full
 def test_run_blocks_until_shutdown_event_is_set():
     """_run() must not return until self._shutdown_event is set."""
     ep = _make_endpoint()

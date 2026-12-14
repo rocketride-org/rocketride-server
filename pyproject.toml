@@ -96,7 +96,7 @@ addopts = [
 ]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "full: a long-running test of the ai package: left out of ai:test, run by ai:test-full",
+    "full: a long-running or real-time-dependent test: left out of the test tasks, run by the test-full tasks",
     "integration: marks tests as integration tests",
 ]
 filterwarnings = [

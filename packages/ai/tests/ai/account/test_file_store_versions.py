@@ -516,6 +516,7 @@ def _open_lock(path: str) -> int:
     return os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
 
 
+@pytest.mark.full
 def test_readers_hold_a_files_lock_together_and_a_writer_waits_for_them(tmp_path):
     """A shared lock is shared on every platform: two readers hold it at once, and a writer gets it when they let go."""
     lock = str(tmp_path / 'm.lock')
@@ -569,6 +570,7 @@ def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_many_reads_of_one_file_at_once_all_answer_promptly():
     """Readers do not queue behind each other: 64 reads of one file at once finish well inside one lock wait."""
     root = tempfile.mkdtemp()

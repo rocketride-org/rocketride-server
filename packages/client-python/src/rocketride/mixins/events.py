@@ -228,6 +228,10 @@ class EventMixin(DAPClient):
         if self._caller_on_debug_message is not None:
             self._caller_on_debug_message(f'[{self._msg_type}]: {msg}')
 
+    def debug_protocol_enabled(self) -> bool:
+        """A caller's ``on_protocol_message`` reads every frame's line, whatever the logging level is."""
+        return getattr(self, '_caller_on_protocol_message', None) is not None or super().debug_protocol_enabled()
+
     def debug_protocol(self, packet: str) -> None:
         """Forward protocol messages to the user callback (if set) after internal logging."""
         super().debug_protocol(packet)

@@ -473,6 +473,7 @@ class _GatedEmbeddings(_RecordingEmbeddings):
         return super().embed_query(text)
 
 
+@pytest.mark.full
 def test_embedding_openai_probes_a_cold_model_without_holding_up_a_built_one(monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

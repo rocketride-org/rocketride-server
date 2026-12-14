@@ -919,6 +919,7 @@ def test_a_table_that_cannot_be_created_fails_the_batch_naming_it(door):
         DoorSqlSession(door, name='@org').insert_rows('absent', [['not', 'a', 'row']])
 
 
+@pytest.mark.full
 def test_calls_on_one_pipe_never_interleave_with_a_batch(door):
     """The session's lock holds the batch's catalog read, CREATE and INSERT together, as PipeConnection.held does."""
     session = DoorSqlSession(door, name='@org')

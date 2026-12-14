@@ -482,6 +482,7 @@ async def _discard_during_close(store, fs, handle_id, entered, release):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_azure_a_discard_during_a_commit_never_strips_its_blocks(azure_store, azure_mocks):
     """The commit began first: the discard waits, and the block list committed names every block, never the last alone."""
     _, mock_blob = azure_mocks
@@ -497,6 +498,7 @@ async def test_azure_a_discard_during_a_commit_never_strips_its_blocks(azure_sto
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_s3_a_discard_during_a_commit_never_aborts_it(s3_store, s3_mock):
     """The multipart's completion began first: the discard waits, and no abort races the completion."""
     s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}
@@ -514,6 +516,7 @@ async def test_s3_a_discard_during_a_commit_never_aborts_it(s3_store, s3_mock):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_s3_a_close_during_a_discard_is_refused_and_completes_nothing(s3_store, s3_mock):
     """The abort began first: the node's close waits, then is refused, and the upload is never completed."""
     s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}

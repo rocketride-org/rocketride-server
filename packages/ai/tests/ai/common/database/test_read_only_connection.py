@@ -750,6 +750,7 @@ def test_live_postgres_fails_a_backtick_before_anything_after_it_runs(live):
         assert conn.exec_driver_sql("SELECT count(*) FROM pg_operator WHERE strpos(oprname, '`') > 0").scalar() == 0
 
 
+@pytest.mark.full
 def test_live_postgres_chain_of_reads_lifts_the_time_limit(live):
     """On PostgreSQL a later SELECT of a ;-chain can switch the time limit off, so is_sql_safe refuses any chain.
 
@@ -769,6 +770,7 @@ def test_live_postgres_chain_of_reads_lifts_the_time_limit(live):
     assert time.monotonic() - start > glb.READ_QUERY_TIMEOUT + 1
 
 
+@pytest.mark.full
 def test_live_server_stops_a_long_query(live):
     """A query that would run long is stopped by the server's time limit, when it is reached.
 
@@ -803,6 +805,7 @@ def test_live_connection_is_ordinary_again_after_the_block(live):
             assert tuple(conn.exec_driver_sql(session).one()) == case['session_default']
 
 
+@pytest.mark.full
 def test_live_explain_check_stops_near_the_limit(live):
     """The EXPLAIN check is time-limited too: on MySQL, whose planner runs a constant subquery, the limit stops it.
 

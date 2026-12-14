@@ -1268,7 +1268,7 @@ class TestDepends:
 # =============================================================================
 
 #: The ai package of this source tree, whose message sanitizer the resolver tail uses
-_TREE_AI = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'ai', 'src', 'ai'))
+_TREE_AI = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'ai', 'src', 'ai'))
 
 
 @pytest.fixture

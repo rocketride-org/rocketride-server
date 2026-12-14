@@ -596,8 +596,9 @@ class TransportStdio(TransportBase):
             raise ConnectionError('Subprocess stdin not available for sending commands')
 
         try:
-            # Log outgoing message for protocol debugging (a credential.get reply's body withheld, then masked)
-            if self._on_caller_debug_protocol:
+            # Log outgoing message for protocol debugging (a credential.get reply's body withheld, then masked):
+            # built only while the protocol level is on (_debug_protocol_on)
+            if self._debug_protocol_on():
                 self._debug_protocol(traced('SEND', message))
 
             # Serialize message to JSON with newline delimiter

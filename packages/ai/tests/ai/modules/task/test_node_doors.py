@@ -996,6 +996,7 @@ async def test_an_ended_binding_leaves_the_engines_owner_set_and_an_open_in_flig
     assert not files._shared_handles and not files._shared_write_locks
 
 
+@pytest.mark.full
 async def test_a_hold_change_closes_the_engine_level_file_handles_and_forgets_their_owner(files, monkeypatch):
     # (Failing first: a hold change ended the '' binding for the doors listener only, so
     # the engine-level files handle stayed open, its path write-locked and unreachable, until the engine ended)
@@ -1236,6 +1237,7 @@ async def test_a_node_write_that_completes_still_commits(files):
     await node_doors.release_engine(engine)
 
 
+@pytest.mark.full
 async def test_a_close_answered_timeout_while_its_commit_runs_keeps_the_handle_until_the_commit_ends(monkeypatch):
     # fs_close outlives its deadline (node_doors._OUTLIVES_DEADLINE): the node is told timeout while the commit runs
     # on; its next request on the handle waits for the commit (FileHandle.lock) and then finds the handle closed

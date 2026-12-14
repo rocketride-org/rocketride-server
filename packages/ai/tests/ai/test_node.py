@@ -151,6 +151,7 @@ def test_setup_does_not_reload_the_engine_dotenv(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_setup_blocks_until_on_startup_fires(monkeypatch):
     """``_setup`` must not return until the WebServer's on_startup callback runs."""
     monkeypatch.setattr(sys, 'argv', ['node.py', '--data_port=12345'])
@@ -232,6 +233,7 @@ def test_setup_returns_even_when_startup_callback_never_fires(monkeypatch):
     )
 
 
+@pytest.mark.full
 def test_setup_reraises_without_waiting_out_the_timeout(monkeypatch):
     """A ``serve()`` that dies before the callback fires is reported at once.
 
@@ -624,6 +626,7 @@ def test_a_listener_that_binds_after_the_startup_wait_is_still_announced(monkeyp
     assert _wait_until(lambda: calls == [('CHN', '1'), ('CHN', '2')]), calls
 
 
+@pytest.mark.full
 def test_a_server_that_ends_before_listening_is_never_announced(monkeypatch):
     """The watcher stops when serve() ends: a port nobody holds is never offered to the engine."""
     calls = _capture_signals(monkeypatch)

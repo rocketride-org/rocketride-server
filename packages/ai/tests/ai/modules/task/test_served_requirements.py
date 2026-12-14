@@ -235,6 +235,7 @@ async def test_a_registry_that_cannot_be_read_leaves_the_rows_and_never_raises(w
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_serve_change_during_a_recompute_runs_it_again_so_the_newer_set_stands(world, monkeypatch):
     ring, registry = world
     registry.artifacts[1] = {'needs': [_need('store_1')]}
@@ -292,6 +293,7 @@ async def test_a_dev_runs_rows_are_still_its_persons(world):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_runs_wait_for_the_first_recompute_is_bounded_and_the_recompute_goes_on(world, monkeypatch):
     ring, registry = world
     registry.artifacts[1] = {'needs': [_need('store_1')]}
@@ -573,6 +575,7 @@ async def test_a_publishers_serve_change_makes_another_orgs_next_run_recompute(w
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_publishers_serve_change_during_another_orgs_first_run_leaves_that_run_to_recompute_again(
     world, monkeypatch
 ):
@@ -818,6 +821,7 @@ async def test_one_served_version_that_cannot_be_read_leaves_the_others_and_neve
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_first_runs_recompute_outliving_the_bound_is_held_until_it_ends(world, monkeypatch):
     # Review M5: after the bound only the loop's weak reference held the shielded task
     ring, registry = world
@@ -863,6 +867,7 @@ async def test_an_app_version_the_registry_cannot_read_keeps_its_rows(world, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_scheduled_recompute_never_holds_its_caller_and_still_runs(world, monkeypatch):
     # CodeRabbit on #3711: the deploy broadcast waited on the registry read
     ring, registry = world

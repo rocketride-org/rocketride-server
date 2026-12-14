@@ -129,6 +129,17 @@ class DAPBase:
             def _debug_protocol(message: str) -> None:
                 debug(Lvl.DebugProtocol, message)
 
+            # The protocol level, asked per frame before its trace line is built: the kernel drops the line
+            # unless the level is on. A rocketlib without the check traces every frame, as before
+            try:
+                from rocketlib import isLevelEnabled
+
+                def _debug_protocol_enabled() -> bool:
+                    return isLevelEnabled(Lvl.DebugProtocol)
+
+            except ImportError:
+                _debug_protocol_enabled = None
+
         except ImportError:
             # Create a logger for DAP components
             logger = logging.getLogger('rocketride')
@@ -142,9 +153,13 @@ class DAPBase:
             def _debug_protocol(message: str) -> None:
                 logger.log(3, message)
 
+            def _debug_protocol_enabled() -> bool:
+                return logger.isEnabledFor(3)
+
         # Setup the callbacks for debug messages
         self._call_debug_message = _debug_message
         self._call_debug_protocol = _debug_protocol
+        self._call_debug_protocol_enabled = _debug_protocol_enabled
 
         # Setup the transport if specified and bind it
         self._transport = kwargs.get('transport', None)
@@ -163,6 +178,7 @@ class DAPBase:
         transport.bind(
             on_debug_message=self.debug_message,
             on_debug_protocol=self.debug_protocol,
+            on_debug_protocol_enabled=self.debug_protocol_enabled,
             on_receive=self.on_receive,
             on_connected=self.on_connected,
             on_disconnected=self.on_disconnected,
@@ -310,6 +326,23 @@ class DAPBase:
         # Log with debug output level, including the message type prefix for identification
         if self._call_debug_message:
             self._call_debug_message(f'[{self._msg_type}]: {msg}')
+
+    def debug_protocol_enabled(self) -> bool:
+        """
+        Whether a protocol trace line given to ``debug_protocol`` would go anywhere now.
+
+        The transport asks before it builds a frame's trace line (a redacted copy
+        of the whole frame), so the line is built only when something reads it.
+        Here that is the protocol logging level. A subclass whose
+        ``debug_protocol`` hands the line to another reader as well says so by
+        overriding this, or that reader stops getting lines while the level is off.
+
+        Returns:
+            bool: True when the protocol level is on, or when it cannot be asked
+                (an engine library without the check): every frame is traced then, as before.
+        """
+        enabled = getattr(self, '_call_debug_protocol_enabled', None)
+        return True if enabled is None else enabled()
 
     def debug_protocol(self, packet: str) -> None:
         """

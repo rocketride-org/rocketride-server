@@ -472,6 +472,7 @@ async def test_an_exit_line_whose_process_still_runs_is_ignored_with_an_exit_sou
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_an_exit_line_never_stalls_the_reader_and_one_is_judged_at_a_time(monkeypatch):
     """A forged line from a running process returns at once; repeats while one is judged start nothing new."""
     monkeypatch.setattr(transport_stdio, 'CONST_EXIT_FRAME_WAIT_SECONDS', 0.5)
@@ -729,6 +730,7 @@ async def test_the_end_of_stdout_waits_for_its_exit_line_to_be_judged():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_cancelled_reader_does_not_wait_for_an_exit_line_to_be_judged():
     """
     disconnect() cancels the reader before it terminates the process: the reader ends at once, the judge left running.
@@ -1045,6 +1047,7 @@ async def _settled(stub, tries: int = 200) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_caller_cancelled_mid_close_does_not_skip_the_teardown():
     """The close a caller is cancelled out of still ends the transport and tells its owner.
 
@@ -1074,6 +1077,7 @@ async def test_a_caller_cancelled_mid_close_does_not_skip_the_teardown():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_second_awaiter_sees_the_teardown_complete_when_the_first_is_cancelled():
     """What a co-awaiter gets, said plainly rather than implied.
 

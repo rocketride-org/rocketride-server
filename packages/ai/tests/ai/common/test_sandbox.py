@@ -167,6 +167,7 @@ def test_runtime_exception_lands_in_stderr_with_exit_one():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_timeout_exits_with_minus_one_and_timed_out_flag():
     """A long-running script (much longer than the configured timeout) is killed."""
     # 1-second budget; the loop spins for far longer than that.

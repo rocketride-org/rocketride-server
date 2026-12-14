@@ -604,6 +604,7 @@ def _probe_per_construction(cls, probes=1):
     return original, probing, len(names)
 
 
+@pytest.mark.full
 def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     """Constructing a node's instance costs a small fraction of what a per-construction method probe would."""
     # What this test is for. A pipe slot is pooled and a node's instance is

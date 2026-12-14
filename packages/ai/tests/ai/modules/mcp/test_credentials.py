@@ -552,6 +552,7 @@ async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, mon
     assert creds.evaluate(_connection_spec(), connections)['status'] == creds.UNCONFIRMED
 
 
+@pytest.mark.full
 async def test_a_failed_list_read_leaves_no_context_read_running_past_its_deadline(monkeypatch):
     # gather does not cancel a sibling: the unanswered context read must still end at its own deadline
     monkeypatch.setattr('ai.modules.mcp.tools._common.DEFAULT_TIMEOUT_SECONDS', 0.05)

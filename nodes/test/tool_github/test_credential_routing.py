@@ -642,6 +642,7 @@ def test_after_a_reinstall_the_401_leads_to_the_404_rule(github, rsa_private_key
     assert github.bearer_for('/repos/acme/api/languages') == 'ghs_fake_12_1'
 
 
+@pytest.mark.full
 def test_two_calls_in_flight_with_the_same_revoked_token_are_both_retried(github, rsa_private_key_pem):
     github.installations = {'acme/app': 11}
     barrier = threading.Barrier(2)

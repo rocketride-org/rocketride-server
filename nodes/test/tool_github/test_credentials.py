@@ -744,6 +744,7 @@ def test_map_entries_keep_their_own_token_caches(github, rsa_private_key_pem):
     assert len(github.requests_to('/app/installations/5/access_tokens')) == 2
 
 
+@pytest.mark.full
 def test_dropping_one_installations_token_does_not_wait_for_another_slots_mint(github, rsa_private_key_pem):
     github.installations = {'acme/api': 11, 'beta/api': 22}
     with real_node(app_config(rsa_private_key_pem)) as inst:

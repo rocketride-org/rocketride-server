@@ -177,6 +177,7 @@ def _assert_refused(lines: List[str], cause: str) -> None:
     assert not any(MARKER in line or TOKEN in line for line in lines)
 
 
+@pytest.mark.full
 def test_stdin_closed_before_the_line_refuses_the_run_at_once(tmp_path):
     """A server that ends before it writes: EOF is the cause, without waiting out the timeout.
 

@@ -860,6 +860,7 @@ def _stamp_units(prepare) -> float:
     return stamp / reference
 
 
+@pytest.mark.full
 def test_the_stamp_and_record_cost_stays_within_its_budget():
     """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
     assert _server() is not None

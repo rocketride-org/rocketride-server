@@ -1353,6 +1353,7 @@ def test_the_limit_on_mounted_directories_is_16_mib():
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='the bootstrap runs in a Linux pod; macOS has no timeout(1)')
+@pytest.mark.full
 def test_bootstrap_unpacks_the_start_stream_and_removes_the_environment_file(tmp_path):
     """The bootstrap runs to the engine; the task file stays in the data directory, the environment file does not."""
     import subprocess
@@ -1890,6 +1891,7 @@ async def test_the_watch_is_started_again_when_it_ends(monkeypatch):
     assert await launch.wait() == 0
 
 
+@pytest.mark.full
 async def test_the_launcher_ends_a_watch_that_ran_its_time_and_starts_another(monkeypatch):
     """The launcher ends the watch itself: kubectl is not told when to stop."""
     _no_waiting(monkeypatch)

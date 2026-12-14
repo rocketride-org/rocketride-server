@@ -401,6 +401,7 @@ def test_transport_error_reports_type_not_url(server):
     assert 'ConnectionError' in str(exc.value)
 
 
+@pytest.mark.full
 def test_timeout_bounds_whole_body_read(server):
     # Each byte arrives well inside the per-read timeout; only a whole-fetch
     # deadline stops it. With no Content-Length the read ends "normally" when
@@ -412,6 +413,7 @@ def test_timeout_bounds_whole_body_read(server):
     assert time.monotonic() - start < 10
 
 
+@pytest.mark.full
 def test_timeout_bounds_slow_response_headers(server):
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
@@ -431,6 +433,7 @@ def test_allow_list_is_matched_against_the_url_that_is_sent(server):
     assert fetcher.fetch(f'{server}/json', params={'a': '1'}).json()['ua']
 
 
+@pytest.mark.full
 def test_dns_lookup_is_bounded_by_the_timeout(server, monkeypatch):
     release = threading.Event()
     finished = threading.Event()

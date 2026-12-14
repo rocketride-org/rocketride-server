@@ -270,6 +270,7 @@ def test_failed_webhook_start_names_the_failure_not_the_token(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_start_that_times_out_closes_its_session_and_never_polls(monkeypatch, said, opened, server_loop):
     """When _run stops waiting for _startup, the start must not go on to poll.
 
@@ -355,6 +356,7 @@ def test_a_webhook_registration_telegram_refuses_names_its_status_not_the_token(
     _assert_token_absent([*said.lines, _error_text(raised.value)])
 
 
+@pytest.mark.full
 def test_a_start_that_completes_in_the_same_pass_as_the_cancel_leaves_nothing_running(said, server_loop):
     """The wait gives up and cancels while the start's last step is under way; the step completes anyway.
 
