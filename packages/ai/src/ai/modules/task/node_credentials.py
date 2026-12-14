@@ -133,7 +133,9 @@ def _declaration(control: 'TaskControl', node_id: str, type_name: str) -> Tuple[
     for component, stored in zip(components, control.config):
         if str(component.get('id') or '') != node_id:
             continue
-        decl = node_credential(str(component.get('provider') or ''), stored)
+        # The node's definition as the control resolved it at its start: this request resolved no node
+        with control.own_nodes():
+            decl = node_credential(str(component.get('provider') or ''), stored)
         if decl is None or decl.type != type_name:
             break
         return decl, stored

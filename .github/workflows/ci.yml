@@ -89,7 +89,8 @@ jobs:
               - 'nodes/**/overrides.txt'
               - 'packages/ai/**/requirement*.txt'
               - 'packages/ai/**/overrides.txt'
-              - 'packages/server/engine-lib/rocketlib-python/lib/depends.py'
+              - 'packages/rocketlib/lib/depends.py'
+              - 'packages/rocketlib/requirements.txt'
               - 'packages/server/scripts/tasks.js'
               - '.github/workflows/_build.yaml'
               - 'packages/ai/src/ai/modules/task/launcher/**'
@@ -367,6 +368,8 @@ jobs:
       - run: node --test scripts/lib/registry.test.js
       # Flags a task module declares, accepted for its own commands only
       - run: node --test scripts/lib/module-options.test.js
+      # Each pytest target's arguments, and ai:run-pytest's slow phase
+      - run: node --test scripts/lib/pytest-targets.test.js
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream
@@ -504,6 +507,60 @@ jobs:
             fi
           fi
           node packages/client-typescript/scripts/freeze-client-api.js --released "$base"
+
+  # ---------------------------------------------------------------------------
+  #  Engine cache — publish the engine bundles this run compiled and tested.
+  #
+  #  The build job packs a bundle only for an engine it compiled itself, and
+  #  uploads it only after aptest and engtest passed on it (`builder
+  #  engine:test`). This job puts those bundles into the `engine-cache` release
+  #  under the signature of their C++ sources, where `builder engine:fetch`
+  #  finds them: the next build of the same sources, on any branch, downloads
+  #  the engine and the C++ node libraries instead of compiling them.
+  #
+  #  It runs whatever the rest of the build job concluded (a red Python suite
+  #  says nothing about the engine), and it is the only job here that can write
+  #  a release: the build and test steps keep a read-only token. A pull request
+  #  from a fork gets a read-only token from GitHub whatever is asked for here,
+  #  and is not run at all; one from a branch of this repository publishes, as
+  #  its author could by hand.
+  # ---------------------------------------------------------------------------
+  engine-cache:
+    name: Engine cache
+    needs: build
+    if: >-
+      !cancelled() &&
+      needs.build.result != 'skipped' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the publisher
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Download the engine bundles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: engine-bundle-*
+          merge-multiple: true
+          path: engine-bundles
+
+      - name: Publish to the engine cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! ls engine-bundles/*.manifest.json >/dev/null 2>&1; then
+            echo "No engine was compiled and tested in this run: nothing to publish." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          find engine-bundles -type f | sort
+          node scripts/release/engine-cache-publish.mjs engine-bundles | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   #  Gatekeeper — the ONLY job to mark as "Required" in branch protection.

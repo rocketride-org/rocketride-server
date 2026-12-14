@@ -200,6 +200,7 @@ CHAIN = {
 }
 
 
+@pytest.mark.full
 def test_a_call_in_flight_when_the_pipe_is_put_back_finishes_in_its_own_binding(tmp_path):
     """
     A worker's write still inside the next node when the call's pipe is put back: putPipe waits for it.
@@ -340,6 +341,7 @@ loader.endLoad()
     assert begun == '1'
 
 
+@pytest.mark.full
 def test_a_pipe_whose_late_call_outlives_the_bound_is_quarantined_then_given_back(tmp_path):
     """
     A call still running when putPipe's wait gives up keeps its pipe out of the pool until it ends.
@@ -631,6 +633,7 @@ one.endLoad()
         assert _case(lines, name) == 'written', name
 
 
+@pytest.mark.full
 def test_two_threads_touching_a_node_first_build_it_once_and_whole(tmp_path):
     """
     Two Python threads touching a node first under one binding build it once, and neither uses it half built (review of #3710, item 4).

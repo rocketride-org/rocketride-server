@@ -611,7 +611,7 @@ class TransportWebSocket(TransportBase):
 
                 # Create debug version for logging
                 arguments['data'] = f'<{len(binary_data)} bytes>'
-                if self._on_caller_debug_protocol:
+                if self._debug_protocol_on():
                     self._debug_protocol(traced('SEND', message))
                 arguments.pop('data', None)
 
@@ -626,7 +626,7 @@ class TransportWebSocket(TransportBase):
 
             else:
                 # Standard JSON message
-                if self._on_caller_debug_protocol:
+                if self._debug_protocol_on():
                     self._debug_protocol(traced('SEND', message))
 
                 if self._is_fastapi_websocket():

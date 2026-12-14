@@ -422,7 +422,10 @@ class TestDataOperations:
                     headers={'Authorization': f'Bearer {TEST_CONFIG["auth"]}', 'Content-Type': 'text/plain'},
                     method='POST',
                 )
-                with urllib.request.urlopen(request, timeout=TEST_CONFIG['timeout']) as answer:
+                # The door is the only request of this suite with a deadline of its own: the SDK calls beside
+                # it wait for their answer. 120 s, as the CLI integration cases allow: on a hosted macOS
+                # runner that runs four suites at once, the door's answer did not come within 30 s
+                with urllib.request.urlopen(request, timeout=120.0) as answer:
                     return json.loads(answer.read().decode('utf-8'))
 
             answer = await asyncio.to_thread(_post)

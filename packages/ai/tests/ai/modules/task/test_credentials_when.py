@@ -418,22 +418,24 @@ def test_a_bad_when_is_reported_when_the_services_are_loaded():
 
 
 @pytest.mark.asyncio
-async def test_the_catalog_build_logs_a_bad_when(monkeypatch):
-    from ai.modules.task import services_catalog
+async def test_a_node_versions_expansion_logs_a_bad_when_once(monkeypatch):
+    from collections import OrderedDict
+
+    from ai.modules.task import node_store
 
     warned = []
-    monkeypatch.setattr(services_catalog, 'warning', warned.append)
-    raw = {'services': {'store_bad': {'credentials': {'type': 'qdrant'}}, 'plain': {}}, 'version': 1}
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinition', lambda name: _moded_block(when={'auth': ['vault']}))
-    monkeypatch.setattr(node_config, 'node_schema', lambda provider: copy.deepcopy(MODED_SCHEMA))
-    services_catalog.invalidate()
-    try:
-        await services_catalog.get_summary()
-    finally:
-        services_catalog.invalidate()
+    monkeypatch.setattr(node_store, 'warning', warned.append)
+    monkeypatch.setattr(node_store, '_expanded', OrderedDict())
+    # The engine takes the block (it checks the shape); its when names a value the node's setting does not have
+    monkeypatch.setattr(node_store, 'engine_entry', lambda definition: copy.deepcopy(MODED_SCHEMA))
+    definition = {**_moded_block(when={'auth': ['vault']}), 'protocol': 'store_bad://'}
+    node = {'nodeId': 'store_bad', 'sha256': 'bad', 'services': {'services.json': definition}, 'icons': {}}
+
+    await node_store.expanded(node)
+    await node_store.expanded(node)
+
     assert warned == [
-        'SERVICE_CREDENTIALS_INVALID: The services.json of store_bad declares its credential wrongly: '
+        'NODE_CREDENTIALS_INVALID: The services.json of store_bad declares its credential wrongly: '
         '"credentials.when" gives "auth" \'vault\', which is not one of its values'
     ]
 

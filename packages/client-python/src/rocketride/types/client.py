@@ -387,6 +387,9 @@ class ConnectResult(TypedDict, total=False):
         endpoints (list[str] | None): The API key's task-address scope — patterns
             (``developerId.pipelineId.source`` or ``developerId.pipelineId.*``) the key may send
             to; None for an unscoped key. Enforced server-side where a task address is resolved.
+        serverFeatures (list[str]): What this server does beyond the wire protocol's base, by name;
+            absent from a server that names none. ``'process'``: a whole small request runs in one
+            frame, and a request's SSE events reach the connection that opened it with no subscription.
     """
 
     userToken: str
@@ -410,6 +413,7 @@ class ConnectResult(TypedDict, total=False):
     apps: list[AppManifestEntry]
     waitlisted: bool
     endpoints: list[str] | None
+    serverFeatures: list[str]
 
 
 class ServerInfoResult(TypedDict, total=False):

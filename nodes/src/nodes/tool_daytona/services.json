@@ -1,5 +1,6 @@
 {
 	"title": "Daytona",
+	"version": "1.0.0",
 	"protocol": "tool_daytona://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

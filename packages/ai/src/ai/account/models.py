@@ -409,7 +409,20 @@ _FULL_TEAM_PERMISSIONS = [
     'task.monitor',
     'task.debug',
     'task.store',
+    'app.publish',
+    'pipeline.publish',
+    'node.publish',
 ]
+
+# The team permission that lets a member publish each kind of artifact on the
+# rail, by the kind a registry version carries. Publishing is uploading a
+# version and pointing a rung at it; starting and controlling runs is
+# ``task.control``.
+PUBLISH_PERMISSIONS = {
+    'app': 'app.publish',
+    'pipe': 'pipeline.publish',
+    'node': 'node.publish',
+}
 
 
 def resolve_task_permissions(account_info: AccountInfo, task_team_id: str) -> list[str]:

@@ -1,5 +1,6 @@
 {
 	"title": "Pipedrive",
+	"version": "1.0.0",
 	"protocol": "tool_pipedrive://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

@@ -1,5 +1,6 @@
 {
 	"title": "Landing.ai Extract",
+	"version": "1.0.0",
 	"protocol": "landing_ai_extract://",
 	"classType": ["data"],
 	"capabilities": [],

@@ -28,7 +28,8 @@
  * Commands:
  *   build  - Compile TypeScript and create package
  *   clean  - Remove build artifacts
- *   test   - Run tests
+ *   test   - Run tests (all but the *.full.test.* files)
+ *   test-full - Run the *.full.test.* files (real time decides them), then test
  *   freeze - Mint/replace the contract floor for the current package version
  *   check  - Verify the contract floors are current & unbroken (no writes)
  *   regen  - Regenerate derived contract artifacts from the immutable floors
@@ -317,7 +318,33 @@ function makeStopTestServerAction() {
 	};
 }
 
-function makeRunJestAction(options = {}) {
+/**
+ * The test files whose cases real elapsed time decides (a measured duration, a fixed wait
+ * expected to have run out, a limit on a live server): `*.full.test.*`. client-typescript:test
+ * leaves them out; client-typescript:test-full runs them, then client-typescript:test.
+ */
+const FULL_TEST_PATTERN = '\\.full\\.test\\.';
+
+/**
+ * The jest arguments that pick a run's test files.
+ *
+ * @param {'quick'|'full'} selection - 'full': only the `*.full.test.*` files; 'quick': every other one.
+ * @returns {string[]} The arguments.
+ */
+function jestSelectionArgs(selection) {
+	if (selection === 'full') return [`--testPathPattern=${FULL_TEST_PATTERN}`];
+	// Given on the command line, the ignore list replaces jest's default, so node_modules is named again
+	return ['--testPathIgnorePatterns=/node_modules/', `--testPathIgnorePatterns=${FULL_TEST_PATTERN}`];
+}
+
+/**
+ * Action factory for one jest run inside the ts-test-server bracket.
+ *
+ * @param {Object} [options] - Builder options; `options.jest` adds jest arguments.
+ * @param {'quick'|'full'} [selection] - Which test files the run takes (jestSelectionArgs).
+ * @returns {Object} Action with run method.
+ */
+function makeRunJestAction(options = {}, selection = 'quick') {
 	return {
 		run: async (ctx, task) => {
 			// Load .env for test configuration
@@ -338,7 +365,7 @@ function makeRunJestAction(options = {}) {
 				ROCKETRIDE_APIKEY: bracket.apikey || process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
 			};
 
-			const jestArgs = ['--verbose', '--colors'];
+			const jestArgs = ['--verbose', '--colors', ...jestSelectionArgs(selection)];
 			if (options.jest) {
 				jestArgs.push(...options.jest);
 			}
@@ -437,7 +464,8 @@ module.exports = {
 		{ name: 'client-typescript:post-build', action: makePostBuildAction },
 		{ name: 'client-typescript:create-package', action: makeCreateNpmPackageAction },
 		{ name: 'client-typescript:sync', action: makeCopyToServerStaticAction },
-		{ name: 'client-typescript:run-jest', action: makeRunJestAction },
+		{ name: 'client-typescript:run-jest', action: (options) => makeRunJestAction(options, 'quick') },
+		{ name: 'client-typescript:run-jest-full', action: (options) => makeRunJestAction(options, 'full') },
 		{ name: 'client-typescript:cli-parity', action: makeCliParityAction },
 		{ name: 'client-typescript:gen-pipeline-ref', action: makeGenPipelineRefAction },
 		{ name: 'client-typescript:docs-generate', action: () => ({ steps: ['client-typescript:gen-pipeline-ref'] }) },
@@ -488,6 +516,28 @@ module.exports = {
 						steps: ['client-typescript:run-jest'],
 					}),
 					'client-typescript:cli-parity',
+				],
+			}),
+		},
+		{
+			// The long-running tests first (the *.full.test.* files, against a test server of their
+			// own), then everything client-typescript:test runs.
+			name: 'client-typescript:test-full',
+			action: (options) => ({
+				description: 'Testing client-typescript, the long-running tests first',
+				steps: [
+					'server:build',
+					parallel(
+						['ai:build', 'nodes:build', 'client-python:build', 'client-typescript:build'],
+						'Build dependencies'
+					),
+					bracket({
+						name: 'ts-test-server',
+						setup: makeStartTestServerAction(options),
+						teardown: makeStopTestServerAction(),
+						steps: ['client-typescript:run-jest-full'],
+					}),
+					'client-typescript:test',
 				],
 			}),
 		},

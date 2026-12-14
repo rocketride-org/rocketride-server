@@ -121,6 +121,7 @@ def test_the_loader_is_called_as_the_facade_calls_it():
     assert Loader.loads == [('m', 'cpu', {'revision': '1'}), ('n', None, {'task': 'ner'})]
 
 
+@pytest.mark.full
 def test_the_last_release_drops_the_copy_after_the_idle_hold(monkeypatch):
     monkeypatch.setattr(shared, 'CONST_MODEL_IDLE_SECONDS', 0.05)
     Loader = _loader()
@@ -200,6 +201,7 @@ def test_two_models_never_load_at_once():
     assert Loader.state['peak'] == 1
 
 
+@pytest.mark.full
 def test_a_model_already_loaded_never_waits_for_another_models_load():
     gate = threading.Event()
     Slow = _loader(gate=gate)
@@ -294,6 +296,7 @@ def test_device_aliases_key_as_one_device():
     assert sorted(key[2] for key in shared.loaded_models()) == ['', 'cpu', 'cuda:0']
 
 
+@pytest.mark.full
 def test_a_wait_for_the_shared_lock_is_reported_as_queue_wait(monkeypatch):
     """CodeRabbit on #3610: a pipeline call that waited for the copy reports the wait, not as compute."""
     from ai.common.models.transformers import transformers as mod

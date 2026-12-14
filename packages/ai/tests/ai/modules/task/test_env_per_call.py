@@ -248,14 +248,14 @@ async def test_the_person_acting_in_another_org_gets_the_config_as_written(catal
 
 @pytest.mark.asyncio
 async def test_a_submit_to_another_persons_control_by_id_carries_no_env(catalog, engines, deployments, frames):
-    """submit(name='=control/<id>') by a teammate: no frame of the round trip carries an env."""
+    """submit(name='=control/<id>') by a teammate: the round trip's one frame carries no env."""
     ts = _server()
     control = await _team_run(ts, deployments, _person('user-x', 'team-x', 'team-1'))
     conn = _conn(ts, _person('user-y', 'team-y', 'team-1'))
 
     await conn.on_rrext_submit(conn.build_request('rrext_submit', arguments={'name': control.control_id, 'data': 'q'}))
 
-    assert [f['subcommand'] for f in frames] == ['open', 'write', 'close']
+    assert [f['subcommand'] for f in frames] == ['process']
     assert all('env' not in f['_caller'] for f in frames)
     assert all(f['_caller']['globalKey'] == control.global_key for f in frames)
     assert _instructions(control, frames[0]['_caller']) == ['Be brief.']

@@ -56,7 +56,9 @@ def account(monkeypatch):
 
 
 def test_the_oss_default_grant_holds_none_of_the_removed_names(account):
-    """The local Development team carries the six team permissions (task.debug kept), and none of the removed ones."""
+    """The local Development team carries every team permission (task.debug kept, the three publish permissions
+    among them), and none of the removed ones.
+    """
     info = asyncio.run(account.authenticate('anything'))
     (team,) = info.organization['teams']
 
@@ -68,6 +70,9 @@ def test_the_oss_default_grant_holds_none_of_the_removed_names(account):
         'task.monitor',
         'task.debug',
         'task.store',
+        'app.publish',
+        'pipeline.publish',
+        'node.publish',
     }
     # The org admin's expansion, which the OSS identity resolves through, carries none of them either
     assert not _REMOVED & set(_FULL_TEAM_PERMISSIONS)

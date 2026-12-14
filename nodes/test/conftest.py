@@ -45,7 +45,7 @@ from typing import Dict, Any, List
 # user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py
 # of every pytest root, since no module is importable from all of them: packages/ai/tests,
 # nodes/test, packages/client-python/tests, packages/client-mcp/tests,
-# packages/server/engine-lib/rocketlib-python/tests, tools/contract_checks/test,
+# packages/rocketlib/tests, tools/contract_checks/test,
 # tools/sync_models/test and tests/.
 def _own_store() -> str:
     """Name a fresh, empty store for the run when the runner named none; return it, or '' when the runner did.
@@ -366,6 +366,25 @@ def pytest_addoption(parser):
         default=None,
         help='Also write the --warmup-models / --list-skipped report to PATH (the builder prints it at the end).',
     )
+    group.addoption(
+        '--tasks-only',
+        action='store_true',
+        default=False,
+        help='Run only the tests that reach the test server, the ones that can start a task; deselect the rest.',
+    )
+
+
+# The fixtures a test reaches the test server through: this file's ``client`` (named by the ``server_available``
+# it depends on, since several test files have a ``client`` of their own that is no server client) and all built
+# on it; ``rig``, the doors' and the vector tools' own connection; ``engine``, the live Discord tests' session.
+_SERVER_FIXTURES = frozenset({'server_available', 'rig', 'engine'})
+
+
+def _reaches_the_server(item) -> bool:
+    """Whether a test can start a task: it uses a server fixture, or is marked ``requires_server``."""
+    if _SERVER_FIXTURES.intersection(getattr(item, 'fixturenames', ())):
+        return True
+    return item.get_closest_marker('requires_server') is not None
 
 
 def _worker_count(config) -> int:
@@ -654,15 +673,33 @@ class _WarmupMode(_CollectMode):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip the database-door tests when nodes:test runs its tasks in containers or pods.
+    """Skip the database-door tests, and the cases of nodes that work on the server's files, when nodes:test runs
+    its tasks in containers or pods.
 
     A docker or k8s task gets no doors yet: its engine refuses the first call with "this engine has no doors"
     (docs/public/product/operate/self-hosting/task-containers.md). Every door test runs through a ``rig`` fixture.
+    A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
+
+    With ``--tasks-only``, first deselect every test that does not reach the test server: where the tasks run
+    cannot change the result of a test that starts none (container:test, after nodes:test ran them all).
     """
+    if config.getoption('tasks_only', False):
+        dropped = [item for item in items if not _reaches_the_server(item)]
+        if dropped:
+            items[:] = [item for item in items if _reaches_the_server(item)]
+            config.hook.pytest_deselected(items=dropped)
+
     runtime = os.environ.get('RR_TEST_TASK_RUNTIME', '')
     if runtime not in ('docker', 'k8s'):
         return
     skip = pytest.mark.skip(reason=f'--runtime={runtime}: a task in a container or a pod has no database doors yet')
+    refused = pytest.mark.skip(
+        reason=f"--runtime={runtime}: a node that works on the server's files is refused in a container or a pod"
+    )
     for item in items:
         if 'rig' in getattr(item, 'fixturenames', ()):
             item.add_marker(skip)
+        params = getattr(getattr(item, 'callspec', None), 'params', {})
+        node = params.get('node_test_config') or params.get('node_fulltest_config')
+        if node and 'filesystem' in node[0].capabilities:
+            item.add_marker(refused)

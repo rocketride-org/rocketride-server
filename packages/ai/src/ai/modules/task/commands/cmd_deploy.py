@@ -56,8 +56,8 @@
 # a team needs task.control on THAT team (cmd_pipe.py).
 # =============================================================================
 
+import asyncio
 import json
-import os
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
 
 from rocketlib import debug
@@ -78,7 +78,7 @@ from ai.account.audience import (
 )
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
 from ai.account.store import StorageError
-from ai.account.models import resolve_team_permissions, team_id_of_name
+from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
 from ai.account.pipe_bundle import (
     default_store_block,
     pipe_manifest,
@@ -455,6 +455,35 @@ class _DeployBase(DAPConn):
         self.verify_team_permission(audience.id, perm)
         return team_audience(audience.id)
 
+    async def _require_publish_target(self, args: Dict[str, Any], org_id: str, project_id: str) -> str:
+        """
+        The deploy target of a verb that publishes: ``_require_team`` with the publish permission of the
+        artifact's own kind (``PUBLISH_PERMISSIONS``).
+
+        One verb points a rung at a pipeline or at a node, and which it is shows only in the registry: the
+        first deploy of a name fixes its kind. A team target needs that kind's permission on the team. A
+        node needs it on at least one of the caller's teams whatever the target, the caller's own space
+        included, because a node is code that runs inside a run. ``@org`` stays the org admins'.
+
+        Args:
+            args: The request's arguments (``teamId`` names the target).
+            org_id: The caller's org.
+            project_id: The registry name being published.
+
+        Returns:
+            The target's audience, as ``_require_team`` returns it.
+
+        Raises:
+            PermissionError: The caller lacks the kind's publish permission where it is needed.
+            ValueError: Not a deploy target.
+        """
+        entries = await account.deployments_versions(org_id, project_id)
+        kind = str((entries[0] if entries else {}).get('kind') or 'pipe')
+        permission = PUBLISH_PERMISSIONS.get(kind, PUBLISH_PERMISSIONS['pipe'])
+        if kind == 'node' and not self._teams_with(permission):
+            raise PermissionError(f"Permission '{permission}' denied")
+        return self._require_team(args, permission)
+
     def _is_org_admin(self) -> bool:
         """True for org.admin on the caller's org — and for the sys.admin /
         internal superusers (mirrors ``resolve_team_permissions``' rule).
@@ -495,7 +524,8 @@ class _DeployBase(DAPConn):
 
         Raises:
             ValueError: The version is not on the rail, is an app's, declares
-                roots, or the gate refuses it.
+                roots, records a build that did not end 'ok', or the gate
+                refuses it.
         """
         entries = await account.deployments_versions(org_id, project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
@@ -515,6 +545,18 @@ class _DeployBase(DAPConn):
             )
         if refusal:
             raise ValueError(refusal)
+
+        # A version the platform seeded is born 'ready' and records in its build whether its files were
+        # stored (seed_nodes.seed_node): one whose seed stopped or failed has no package for a run to
+        # download. A version uploaded through this door records no build, and its state says the same
+        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+        build_status = str(build.get('status') or '')
+        if build_status and build_status != 'ok':
+            raise ValueError(
+                f'Version {version} of {project_id} is not complete (build {build_status!r}): '
+                'its files were not all stored, so the store cannot serve it'
+            )
 
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
@@ -596,6 +638,13 @@ class _DeployBase(DAPConn):
         # Disable/remove is the kill switch: every run resolved through the
         # deployment releases its hold before anyone is told
         await release_deployment_holds(self._server, org_id, team_id, project_id, action)
+        # A public binding moved (a version published, repointed, enabled, disabled or removed there): on the
+        # platform's org, the credential types its nodes declare are read again from the rows. A schedule, a
+        # source's configuration and a run are a pipeline's and move no binding: they read nothing again
+        if team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
+            from .. import node_store
+
+            await node_store.public_binding_changed(org_id)
         await broadcast_deploy_changed(self._server, org_id, team_id, project_id, action)
 
     async def _dispatch_deploy(self, request: Dict[str, Any], handlers: Dict[str, Any], label: str) -> Dict[str, Any]:
@@ -739,10 +788,14 @@ class DeployCommands(_DeployBase):
         untouched; only the store's gate on ``@public``, which reads the new
         version's review state, runs after the write.
 
-        Every write names the org and actor of one session snapshot, taken
-        before the first await. A session replaced on the connection
-        while the version was stored is refused (``SessionChanged``) after
-        the version's audit row: no one-step deploy and no reply.
+        The pipeline's components are checked against the nodes it names, as
+        the rail serves them to the publisher, read first; a session replaced
+        while they were read is refused before anything is written. Every
+        write names the org and actor of one session snapshot, taken after
+        that read and before the next await. A session replaced on the
+        connection while the version was stored is refused
+        (``SessionChanged``) after the version's audit row: no one-step
+        deploy and no reply.
         """
         # Publishing puts an inert artifact in the org registry — gate it on
         # holding task.control SOMEWHERE (anyone who could deploy it anyway).
@@ -826,25 +879,63 @@ class DeployCommands(_DeployBase):
         async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
             await write_pipe_content(org_id, user_id, entry, bundle, store_block)
 
+        # What its first start would refuse in a component refuses the publish (deployments_publish): its
+        # components are checked against the nodes it names, as the rail serves them to the publisher. One
+        # not served is left out, and the check names its provider unknown
+        from .. import node_store
+
+        standing = session_standing(getattr(self, '_account_info', None))
+        node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
+        require_standing(
+            self,
+            standing,
+            "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
+        )
         return await self._add_version(request, args, project_id, pipeline, metadata, write_content)
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
-        from ai.account.node_deploy import RAIL_ENV, inspect_package, write_package
+        from ai.account.node_deploy import inspect_package, summary_record, write_package, write_requirement_files
 
-        if os.environ.get(RAIL_ENV) != '1':
-            raise ValueError(f'Uploading nodes is off on this server (it runs without {RAIL_ENV}=1)')
-        if not self._teams_with('task.control'):
-            raise PermissionError("Permission 'task.control' denied")
+        # A node is code that runs inside a run, so uploading one needs the node publish permission on at
+        # least one team, whatever rung it is then pointed at, the caller's own space included
+        permission = PUBLISH_PERMISSIONS['node']
+        if not self._teams_with(permission):
+            raise PermissionError(f"Permission '{permission}' denied")
         data = args.get('data')
         if not isinstance(data, (bytes, bytearray)) or not data:
             raise ValueError('data (the .rrnode) is required as a binary frame')
         data = bytes(data)
         node = inspect_package(data, _developer_id_of(self))
+        # The session the permission above was checked on, read before the first await. A second `auth` may
+        # replace it during either read below: the version would then be stored for the replacing session,
+        # which never passed that check, and name it as the publisher. Checked again after both reads
+        standing = session_standing(getattr(self, '_account_info', None))
+        # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
+        # from its own definition as the engine expands it: one the engine refuses refuses the upload
+        node.update(await asyncio.to_thread(summary_record, node))
         artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
+
+        # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
+        # versions, and a pipeline that names the node would then run whichever the rail pointed at. On a
+        # standalone server every upload is in the platform's namespace, so this is what keeps them apart
+        from ai.account.seed_apps import SEED_COMMENT
+
+        seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
+        # No await from here to the snapshot _add_version takes: it is the session that passed the check
+        require_standing(
+            self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
+        )
+        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []):
+            raise ValueError(
+                f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
+                'Choose another name for the node.'
+            )
 
         async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
             await write_package(org_id, user_id, entry, data)
+            # Its requirement files too, apart from the package: a run's task file is given them
+            await write_requirement_files(entry, node['module'], data)
 
         return await self._add_version(
             request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
@@ -866,6 +957,14 @@ class DeployCommands(_DeployBase):
         """
         full_name = project_id
 
+        # The seeders mark the versions they mint with this comment, and the mark is read as "the platform
+        # seeded this" (a seeded node keeps its name, a seeder looks for its own versions): no caller writes it
+        from ai.account.seed_apps import SEED_COMMENT
+
+        comment = str(args.get('comment') or '')
+        if comment == SEED_COMMENT:
+            raise ValueError(f'comment may not be {SEED_COMMENT!r}: the platform marks the versions it seeds with it')
+
         # ONE snapshot of the session, with no await before it or before the
         # registry write: every write below (the registry row, its
         # content, its state, the audit row, the one-step deploy) names this
@@ -880,10 +979,13 @@ class DeployCommands(_DeployBase):
         # pointer-time billing stamp included): a retired or foreign target
         # must not leave a new version, withdrawn reviews and a change
         # notification behind. _require_team owns the @me resolution and the
-        # task.control check (it reads teamId off the mapping it is handed)
+        # check of the kind's publish permission on a team target (it reads
+        # teamId off the mapping it is handed)
         deploy_team = billing_team = ''
         if args.get('deployTo'):
-            deploy_team = self._require_team({'teamId': str(args['deployTo'])}, 'task.control')
+            deploy_team = self._require_team(
+                {'teamId': str(args['deployTo'])}, PUBLISH_PERMISSIONS[str(artifact.get('kind') or 'pipe')]
+            )
             billing_team = self._billing_team_of(deploy_team)
 
         org_id = self._org_id()
@@ -898,7 +1000,7 @@ class DeployCommands(_DeployBase):
             project_id,
             artifact,
             actor,
-            comment=str(args.get('comment') or ''),
+            comment=comment,
             metadata=metadata,
         )
         # The content beside the artifact: the files the block declares and

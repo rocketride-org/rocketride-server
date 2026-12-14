@@ -1,5 +1,6 @@
 {
 	"title": "LangChain",
+	"version": "1.0.0",
 	"protocol": "agent_langchain://",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],

@@ -2,7 +2,7 @@
  * Shared Toolchain Utilities
  *
  * The C/C++ build environment a native build runs in: the Visual Studio
- * installation on Windows, the LLVM overlay on Linux. server:setup-tools
+ * installation on Windows, the LLVM overlay on Linux. engine:setup-tools
  * discovers it and writes the build.* state these read.
  */
 const os = require('os');
@@ -22,7 +22,7 @@ async function getWindowsToolchain() {
 	if (!vsRoot || !(await exists(vsRoot))) {
 		throw new Error(
 			'Visual Studio build path not set. ' +
-				'Run server:setup-tools first (e.g. run builder server:setup-tools --autoinstall).'
+				'Run engine:setup-tools first (e.g. run builder engine:setup-tools --autoinstall).'
 		);
 	}
 	const ninjaPath = path.join(
@@ -66,7 +66,7 @@ async function getVsEnvironment() {
 	if (!buildEnv || typeof buildEnv !== 'object' || Object.keys(buildEnv).length === 0) {
 		throw new Error(
 			'Visual Studio environment not in state. ' +
-				'Run server:setup-tools first (e.g. run builder server:setup-tools --autoinstall).'
+				'Run engine:setup-tools first (e.g. run builder engine:setup-tools --autoinstall).'
 		);
 	}
 	vsEnvCache = overlayEnv(process.env, buildEnv);

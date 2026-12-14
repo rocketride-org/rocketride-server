@@ -31,7 +31,6 @@
 # =============================================================================
 
 import asyncio
-import json
 import os
 import re
 from abc import ABC, abstractmethod
@@ -403,24 +402,13 @@ class AccountBase(ABC):
         """
         pass
 
-    def node_index(self) -> dict:
-        """The nodes this server serves: {contract, archive, nodes: {name: {sha256, services, icons, requires}}}."""
-        from ai.common import node_release
-
-        return json.loads(node_release.read_index())
-
-    def node_package(self, name: str, sha256: str) -> bytes:
-        """The <name>.rrnode the index lists with that digest."""
-        from ai.common import node_release
-
-        return node_release.read_package(name, sha256)
-
     async def get_public_apps(self) -> list:
         """
         Return apps visible to unauthenticated users.
 
-        OSS reads ``dist/server/static/apps.json`` and filters by
-        ``public !== false``.  SaaS queries the DB for ``owner_type='public'``.
+        Both editions answer from the rail: the versions bound to the public
+        audience. OSS reads its file-backed registry, SaaS its database. The
+        build's ``seed/apps.json`` is read only by the seed, never here.
 
         Returns:
             List of app manifest dicts (same shape as apps.json entries).
@@ -1520,6 +1508,38 @@ class AccountBase(ABC):
         from .seed_apps import seed_apps_from_manifest
 
         return await seed_apps_from_manifest(self, org_id, actor, force=force, seed_entry=seed_entry)
+
+    def platform_org_id(self) -> str:
+        """The org the platform's own seeds are registered under.
+
+        The org ``seed_apps_from_manifest`` and ``seed_nodes_from_manifest``
+        are run with: where a seeded node's rail rows are. A standalone
+        server has one org, ``'local'``; the SaaS account names its platform
+        org.
+
+        Returns:
+            The org id.
+        """
+        return 'local'
+
+    async def seed_nodes_from_manifest(self, org_id: str, actor: dict) -> dict:
+        """Walk nodes.json and seed every seeded node that is absent or changed.
+
+        The nodes' counterpart of ``seed_apps_from_manifest``: each entry
+        becomes a pre-approved rail version of kind 'node', with its package
+        and served files in the store, bound to the public audience. A node
+        whose newest seed version matches the build is left as it is.
+
+        Args:
+            org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+            actor: Audit actor for the registry rows.
+
+        Returns:
+            ``{total, seeded, skipped, failed}`` counts, plus ``error`` when nodes.json is missing.
+        """
+        from .seed_nodes import seed_nodes_from_manifest
+
+        return await seed_nodes_from_manifest(self, org_id, actor)
 
     async def deployments_history_append(
         self, org_id: str, project_id: str, action: str, actor: dict, version: int = None, data: dict = None

@@ -1475,6 +1475,7 @@ class TestWriterFailures:
 
         assert len(warnings) == 2 and 'server closed the connection' in warnings[1]
 
+    @pytest.mark.full
     def test_rows_rejected_this_run_are_reported_at_stop(self):
         pipe = _FakePipe(fail=RuntimeError('SQL execution failed: Error 22P02: invalid input syntax for type json'))
         warnings = []
@@ -1775,6 +1776,7 @@ class TestWriterThread:
         finally:
             writer.stop(timeout=5.0)
 
+    @pytest.mark.full
     def test_stopping_during_a_stuck_write_ends_the_worker_once_the_write_returns(self):
         """No pipe is borrowed after stop(), and the rows left behind are counted exactly."""
         release = threading.Event()
@@ -1803,6 +1805,7 @@ class TestWriterThread:
             'Discord capture: stopped with 2 row(s) unwritten (the writer was still busy)'
         ]
 
+    @pytest.mark.full
     def test_a_stop_that_does_not_time_out_still_returns_the_pipe(self):
         release = threading.Event()
         pipe = _StuckPipe(release)
@@ -1817,6 +1820,7 @@ class TestWriterThread:
 
         assert target.borrowed == target.returned == 1
 
+    @pytest.mark.full
     def test_stop_keeps_to_its_budget_even_with_a_full_queue(self):
         """Queueing the stop marker and the drain share one budget, not one each."""
         release = threading.Event()
@@ -1847,6 +1851,7 @@ class TestWriterThread:
         join.assert_called_once_with(0.0)
         assert stop_returned, 'stop() did not return within 30 s'
 
+    @pytest.mark.full
     def test_a_full_queue_still_lets_the_worker_end(self):
         release = threading.Event()
         pipe = _StuckPipe(release)
