@@ -2843,7 +2843,9 @@ class TaskMetrics:
                         read = reading is not None
                     else:
                         read = self._sample_cpu_memory()
-                    self._sample_gpu()
+                    # BENCHMARK: GPU sampling commented out. The NVML call blocks the event loop
+                    # for about 600 ms every other sample when the GPU is idle (2026-12-14)
+                    # self._sample_gpu()
 
                     # Accumulate into totals; a sampler with no reading, or a process
                     # psutil cannot read, left the last values in place, which are not
