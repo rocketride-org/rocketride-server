@@ -36,7 +36,6 @@ export type {
 	SqlSchemaForeignKey,
 	SqlSchemaTable,
 	SqlSchemaResponse,
-	SqlGetSqlResult,
 	SqlSession,
 	SqlProbeResult,
 } from './types';

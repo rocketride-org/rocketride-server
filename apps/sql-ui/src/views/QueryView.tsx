@@ -60,7 +60,6 @@ import type { DecorationRange, EditorCursorState, SqlEditorHandle } from '../com
 import CellInspector from '../components/CellInspector';
 import HistoryPanel from '../components/HistoryPanel';
 import SavedQueriesPanel from '../components/SavedQueriesPanel';
-import AskBar from '../components/AskBar';
 import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
 import { splitStatements, splitStatementsIn, statementAtOffset } from '../sql/split';
@@ -1040,9 +1039,6 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 						</Button>
 					</Banner>
 				)}
-
-				{/* A question in words becomes SQL in a new query; nothing runs. */}
-				<AskBar endpoint={endpoint} />
 
 				{/* SQL the app wrote, shown before it runs. */}
 				{untouchedGenerated && <Banner variant="info">Generated preview: review, then Run</Banner>}
