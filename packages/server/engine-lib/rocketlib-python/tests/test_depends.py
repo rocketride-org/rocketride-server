@@ -2715,6 +2715,37 @@ class TestRunEnvironment:
         assert installs == [(str(tool), str(run.cache / 'constraints.txt'))]
         assert depends._env_dir is None
 
+    def test_ai_requirements_put_back_while_the_install_waits_are_found_at_the_next_try(
+        self, run, exe_dir, monkeypatch
+    ):
+        """The real refusal, not a stand-in for it: ai's requirements are away (a build syncing ai), the
+        compile refuses as ``InputsUnsettled``, and the try after they are back installs as usual.
+        """
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        ai_requirements = exe_dir / 'ai' / 'requirements.txt'
+        kept = ai_requirements.read_text(encoding='utf-8')
+        ai_requirements.unlink()
+        with pytest.raises(depends.InputsUnsettled, match='Refusing to compile constraints'):
+            depends.ensure_constraints(str(tool))
+
+        waits = []
+
+        def put_back(seconds):
+            waits.append(seconds)
+            ai_requirements.write_text(kept, encoding='utf-8')
+
+        installs = []
+        monkeypatch.setattr(depends.time, 'sleep', put_back)
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: installs.append(a))
+        monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        depends.depends(str(tool))
+
+        assert waits == [depends._SETTLE_SECONDS]
+        assert installs == [(str(tool), str(run.cache / 'constraints.txt'))]
+        assert depends._env_dir is None
+
     def test_files_that_never_hold_still_fail_the_install_and_cost_no_private_folder(self, run, exe_dir, monkeypatch):
         """Every try finds the files changed: the caller's error, as it stands, and no folder is adopted."""
         tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
