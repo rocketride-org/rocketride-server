@@ -1903,8 +1903,15 @@ async def test_the_launcher_ends_a_watch_that_ran_its_time_and_starts_another(mo
         await asyncio.sleep(0)
     assert first.killed
     assert len(cli.watches) >= 2 and cli.spawned[1] == cli.spawned[0]
-    # And the new one tells a task started now of its pod
+    # And the new one tells a task started now of its pod. A watch reads its time when it starts, so the ones
+    # started so far still end after 0.05 s: an event fed to one of those as it ends is lost. The task is
+    # started once a watch that began after the change is the one running
     monkeypatch.setattr(k8, 'CONST_WATCH_MAX_LIFE', 300)
+    short_lived = len(cli.watches)
+    deadline = time.monotonic() + 5
+    while len(cli.watches) <= short_lived and time.monotonic() < deadline:
+        await asyncio.sleep(0)
+    assert len(cli.watches) > short_lived
     launch = await launcher.start(_spec())
     cli.emit('Succeeded', exit_code='0')
     assert await launch.wait() == 0
