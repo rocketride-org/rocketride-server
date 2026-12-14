@@ -92,11 +92,12 @@ CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity befor
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
-CONST_SUBMIT_CLOSE_SECONDS = (
-    5.0  # bound on the CLEANUP close after a failed submit() write; the write's failure is what the caller sees
-)
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
+# What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
+# frame (cmd_data), and a request's SSE events reach the connection that opened it with no subscription,
+# stamped with the request's own number. The SDKs share the name (FEATURE_ONE_FRAME)
+CONST_SERVER_FEATURES = ('process',)
 CONST_ACCEPT_PROTOCOL_1 = (
     True  # a login with no `protocol` is protocol 1, translated at the connection (plan 11.3); False refuses it
 )
@@ -204,7 +205,10 @@ CONST_DATA_OPEN_TARGET_WAIT = CONST_MAX_READY_TIME
 # =============================================================================
 CONST_CHANNEL_CHUNK = 1024 * 1024  # bytes per frame; a larger reply is pulled in chunks
 CONST_CHANNEL_MAX_INLINE = 64 * 1024 * 1024  # largest reply assembled in memory without a sink
-CONST_CHANNEL_CONNECT_TIMEOUT = 30.0  # seconds a task's request waits for the engine's connection
+# Seconds a task's request waits for the engine's connection: as long as the engine itself waits for a task to
+# become ready. At 30 seconds a task gave up on an engine that was only busy (a test server whose log pipe
+# was full answered 29 seconds late), and ended a start the engine was still waiting for
+CONST_CHANNEL_CONNECT_TIMEOUT = float(CONST_MAX_READY_TIME)
 CONST_CHANNEL_REQUEST_TIMEOUT = 30.0  # seconds for one exchange (a request, or one chunk read)
 CONST_CHANNEL_HANDLER_TIMEOUT = 60.0  # seconds a command handler may run on the engine
 CONST_CHANNEL_STREAM_IDLE = 60.0  # seconds an unread stream lives on the engine
@@ -291,5 +295,5 @@ CONST_SCALE_DOWN_DRAIN_TIME_S = 2  # scale down if drain time below this (second
 CONST_SCALE_DOWN_DELAY_S = 300  # ...sustained for this long (5 min)
 CONST_REPLICA_MANAGER_INTERVAL_S = 10  # seconds between auto-scaling checks
 
-# The node index format this engine reads (nodes/scripts/tasks.js NODES_CONTRACT)
+# The format of an uploaded node package this server reads: the `contract` its .rrnode marker names
 CONST_NODES_CONTRACT = 2

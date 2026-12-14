@@ -58,6 +58,7 @@ from ai.modules.task.launcher.docker import (
     DockerLauncher,
     DockerStatsSampler,
     docker_config,
+    UV_OFFLINE_INDEX_NAMES,
     is_host_only,
     parse_percent,
     parse_size,
@@ -83,28 +84,32 @@ def _engine_on_linux(monkeypatch):
 
 
 class FakeProcess:
-    """The attached ``docker start -a -i``: a pid, a code and the container's stdin."""
+    """The attached ``docker start -a -i``: a pid, a code, the container's stdin and the CLI's stderr."""
 
-    def __init__(self, returncode=None, stdin=None):
-        """A running container's CLI, or one that already exited with ``returncode``."""
+    def __init__(self, returncode=None, stdin=None, stderr=b'', exit_code=-9):
+        """A running container's CLI, which exits with ``exit_code`` once waited for, or one that exited with ``returncode``."""
         self.pid = 777
         self.returncode = returncode
+        self.exit_code = exit_code
         self.killed = False
         self.stdin = stdin
+        self.stderr = asyncio.StreamReader()
+        self.stderr.feed_data(stderr)
+        self.stderr.feed_eof()
 
     def kill(self):
         """SIGKILL: the next wait() reaps it."""
         self.killed = True
 
     async def communicate(self, input=None):
-        """Nothing more to read: reap it as wait() does."""
+        """Reap it as wait() does, and read its stderr to the end."""
         await self.wait()
-        return b'', b''
+        return b'', await self.stderr.read()
 
     async def wait(self):
-        """Exit with the code given, or as killed (-9) when there is none."""
+        """Exit with the code given, or with ``exit_code`` (as killed, -9, unless a test says otherwise)."""
         if self.returncode is None:
-            self.returncode = -9
+            self.returncode = self.exit_code
         return self.returncode
 
 
@@ -131,14 +136,18 @@ class FakeCli:
         self.attach_error = None
         # The attached CLI's stdin: takes everything, unless a test gives one that waits or fails
         self.stdin = _Stdin()
-        # What `inspect --format {{.State.Status}}` answers, in turn; the last one sticks
+        # What `inspect --format {{.State.Status}}` answers, in turn; the last one sticks; 'gone' is no container
         self.states = ['running']
         self.networks = json.dumps({'bridge': {'IPAddress': '172.17.0.5'}})
+        # How the attached CLI ends: FakeProcess's returncode, exit_code and stderr
+        self.start_cli = {}
 
     def _inspect(self, args):
         """Answer the two inspect queries the launcher makes."""
         if '{{.State.Status}}' in args:
             state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+            if state == 'gone':
+                return CliResult(1, '\n', f'Error: No such object: {args[-1]}\n')
             return CliResult(0, state + '\n', '')
         return CliResult(0, self.networks, '')
 
@@ -158,7 +167,7 @@ class FakeCli:
         self.order.append(args[0])
         if self.attach_error:
             raise self.attach_error
-        return FakeProcess(stdin=self.stdin)
+        return FakeProcess(stdin=self.stdin, **self.start_cli)
 
     def commands(self):
         """The subcommands run so far, in order."""
@@ -282,6 +291,56 @@ def test_config_refuses_an_unknown_publish_value(monkeypatch):
         docker_config({}, {'RR_DOCKER_PUBLISH': 'sometimes'})
 
 
+def test_config_consults_the_index_unless_told_otherwise(monkeypatch):
+    """uv_offline is false by default; RR_DOCKER_UV_OFFLINE or the server config turn it on, in any case."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    assert docker_config({}, {})['uv_offline'] == 'false'
+    assert docker_config({}, {'RR_DOCKER_UV_OFFLINE': 'TRUE'})['uv_offline'] == 'true'
+    assert docker_config({'docker': {'uv_offline': True}}, {})['uv_offline'] == 'true'
+    # Said outright, false is false, and the server config wins over the variable either way
+    assert docker_config({}, {'RR_DOCKER_UV_OFFLINE': 'FALSE'})['uv_offline'] == 'false'
+    assert docker_config({'docker': {'uv_offline': False}}, {})['uv_offline'] == 'false'
+    assert docker_config({'docker': {'uv_offline': False}}, {'RR_DOCKER_UV_OFFLINE': 'true'})['uv_offline'] == 'false'
+
+
+def test_config_refuses_an_unknown_uv_offline_value(monkeypatch):
+    """RR_DOCKER_UV_OFFLINE takes true or false; anything else is an error, not a guess."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    with pytest.raises(ValueError, match='uv_offline'):
+        docker_config({}, {'RR_DOCKER_UV_OFFLINE': 'no'})
+
+
+@pytest.mark.parametrize('name', ['UV_INDEX_URL', 'UV_DEFAULT_INDEX'])
+def test_config_refuses_an_index_in_pypis_place_offline(monkeypatch, name):
+    """Offline, a task given an index in PyPI's place finds nothing in the image's cache: refused, unless turned off."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    mirror = {name: 'https://mirror.example/simple'}
+    offline = {'RR_DOCKER_UV_OFFLINE': 'true'}
+    with pytest.raises(ValueError, match=f'{name}.*RR_DOCKER_UV_OFFLINE=false'):
+        docker_config({}, {**mirror, **offline})
+    # By default a task consults the index, so one in PyPI's place is the index it asks: nothing to refuse
+    assert docker_config({}, mirror)['uv_offline'] == 'false'
+    assert docker_config({}, {**mirror, 'RR_DOCKER_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
+    assert docker_config({'docker': {'uv_offline': False}}, mirror)['uv_offline'] == 'false'
+    # The server config wins over the variable: the way out it names is the config's key
+    with pytest.raises(ValueError, match=f'{name}.*docker.uv_offline to false in the server configuration') as refused:
+        docker_config({'docker': {'uv_offline': True}}, {**mirror, 'RR_DOCKER_UV_OFFLINE': 'false'})
+    assert 'RR_DOCKER_UV_OFFLINE' not in str(refused.value)
+    # PyPI's own index is the one the cache was filled from; with a trailing slash uv files it elsewhere
+    assert docker_config({}, {name: 'https://pypi.org/simple', **offline})['uv_offline'] == 'true'
+    with pytest.raises(ValueError, match=name):
+        docker_config({}, {name: 'https://pypi.org/simple/', **offline})
+
+
+@pytest.mark.parametrize('name', ['UV_EXTRA_INDEX_URL', 'UV_INDEX', 'UV_FIND_LINKS'])
+def test_config_keeps_an_index_added_to_pypis(monkeypatch, name):
+    """An index added to PyPI's, or find-links, leaves the image's cache in reach: offline installs still work."""
+    monkeypatch.setattr(dk, 'engine_version', lambda: '3.4.0')
+    added = {name: 'https://mirror.example/simple'}
+    assert docker_config({}, {**added, 'RR_DOCKER_UV_OFFLINE': 'true'})['uv_offline'] == 'true'
+    assert docker_config({}, added)['uv_offline'] == 'false'
+
+
 # ---------------------------------------------------------------------------
 # Address mode, from what the daemon is
 # ---------------------------------------------------------------------------
@@ -321,6 +380,9 @@ def test_ip_mode_needs_the_engine_on_linux(monkeypatch):
         ('tcp://[::1]:2375', False),
         # The same rule as the loopback rewrite: all of 127/8 is this machine
         ('tcp://127.0.0.2:2375', False),
+        ('tcp://127.1:2375', False),
+        ('tcp://0.0.0.0:2375', False),
+        ('tcp://localhost.:2375', False),
         ('tcp://10.0.0.5:2376', True),
         ('ssh://builder', True),
         ('ssh://me@builder:22', True),
@@ -487,17 +549,24 @@ async def test_create_removes_itself_when_it_exits():
     assert '--rm' in cli.call('create').args
 
 
-async def test_a_container_already_run_and_removed_counts_as_started(monkeypatch):
-    """It exited and --rm removed it before the poll: the CLI's own code is the container's."""
+@pytest.mark.parametrize(
+    'state, code, said',
+    [
+        ('removing', 1, b'task says boom\n'),
+        ('gone', 1, b'task says boom\n'),
+        ('gone', 3, b'Error response from daemon: a docker the task itself ran\n'),
+    ],
+    ids=['removing', 'gone', 'gone-other-code'],
+)
+async def test_a_container_already_run_and_removed_counts_as_started(monkeypatch, state, code, said):
+    """It exited and --rm is removing it, or has: the CLI's own code is the container's, its stderr the task's."""
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
     cli = FakeCli(wait=CliResult(1, '', 'Error: No such container: c0ffee'))
-    original = cli._inspect
-    cli.responses['inspect'] = lambda args: (
-        CliResult(1, '', 'Error: No such object: c0ffee') if '{{.State.Status}}' in args else original(args)
-    )
+    cli.states = ['created', state]
+    cli.start_cli = {'exit_code': code, 'stderr': said}
     launch = await _launcher(cli, publish='true').start(_spec())
-    launch.process.returncode = 3
-    assert await launch.wait() == 3
+    assert await launch.process.stderr.read() == said
+    assert await launch.wait() == code
 
 
 async def test_create_carries_the_isolation_and_limits():
@@ -563,13 +632,15 @@ async def test_host_only_variables_stay_out_and_the_cli_keeps_its_own():
     """Variables of the engine's host stay out; the CLI itself runs with the engine's PATH, HOME and docker settings."""
     cli = FakeCli()
     spec = _spec()
-    spec.env.update(DOCKER_API_VERSION='1.41', DOCKER_TLS='0')
+    spec.env.update(DOCKER_API_VERSION='1.41', DOCKER_TLS='0', UV_NO_CACHE='1')
     environ = {'PATH': '/usr/bin', 'HOME': '/home/eas', 'DOCKER_API_VERSION': '1.43', 'DOCKER_TLS': '1'}
     await _launcher(cli, environ=environ).start(spec)
     create = cli.call('create')
     names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
     for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'XDG_CACHE_HOME', 'DOCKER_API_VERSION', 'DOCKER_TLS'):
         assert host_only not in names
+    # The engine's own choice to skip its cache: the task installs from the image's
+    assert 'UV_NO_CACHE' not in names
     assert 'LANG' in names
     # The CLI runs with the engine's PATH, HOME and docker settings, not the task's
     assert create.env['PATH'] == '/usr/bin'
@@ -619,6 +690,92 @@ async def test_models_volume_and_hf_home_only_when_configured(tmp_path):
     plain = FakeCli()
     await _launcher(plain).start(_spec())
     assert '-v' not in plain.call('create').args
+
+
+async def test_uv_offline_true_has_a_task_install_its_packages_offline():
+    """Turned on, UV_OFFLINE=1 goes in by name, whether the engine passed another value or none: uv uses the cache."""
+    cli = FakeCli()
+    await _launcher(cli, uv_offline='true').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'UV_OFFLINE' in names
+    assert create.env['UV_OFFLINE'] == '1'
+    assert _launcher(uv_offline='true').container_env(_spec(), {})['UV_OFFLINE'] == '1'
+
+
+async def test_a_task_consults_the_index_by_default():
+    """By default the launcher sets no UV_OFFLINE: the task gets the engine's own value, if it passes one."""
+    told = FakeCli()
+    await _launcher(told).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.call('create').env['UV_OFFLINE'] == '0'
+
+    untold = FakeCli()
+    await _launcher(untold).start(_spec())
+    create = untold.call('create')
+    assert 'UV_OFFLINE' not in create.args
+    assert 'UV_OFFLINE' not in create.env
+    assert 'UV_OFFLINE' not in _launcher().container_env(_spec(), {})
+
+
+CONTAINER_ENV_DIR = '/opt/rocketride/envs/7'
+
+
+async def test_a_container_is_told_its_launch_folder_and_looks_for_its_nodes_there(monkeypatch, tmp_path):
+    """A server with no node sources: RR_ENV_DIR goes in by name, --nodes=<env dir>/nodes ahead of the pipeline's."""
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '')
+    cli = FakeCli()
+    # Neither the engine's environment nor a mount names the folder: the runtime does, last
+    env = {**_spec().env, 'RR_ENV_DIR': str(tmp_path)}
+    spec = _spec(env_dir=CONTAINER_ENV_DIR, env=env, args=['--nodes=/pipe'])
+
+    await _launcher(cli, mounts='RR_ENV_DIR').start(spec)
+
+    create = cli.call('create')
+    names = [create.args[i + 1] for i, a in enumerate(create.args) if a == '-e']
+    assert 'RR_ENV_DIR' in names
+    assert create.env['RR_ENV_DIR'] == CONTAINER_ENV_DIR
+    argv = create.args[create.args.index('rocketride/node:3.4.0') + 1 :]
+    assert [a for a in argv if a.startswith('--nodes=')] == [f'--nodes={CONTAINER_ENV_DIR}/nodes', '--nodes=/pipe']
+    # The container makes its folder itself: nothing is made on the server's host
+    assert os.listdir(tmp_path) == []
+
+
+async def test_a_container_of_a_server_with_node_sources_is_passed_no_nodes_folder_and_still_its_launch_folder(
+    monkeypatch,
+):
+    """A container cannot see the server's sources, so it is passed none, as before; RR_ENV_DIR is still set."""
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '/repo/nodes/src/nodes')
+    cli = FakeCli()
+
+    await _launcher(cli).start(_spec(env_dir=CONTAINER_ENV_DIR))
+
+    create = cli.call('create')
+    assert create.env['RR_ENV_DIR'] == CONTAINER_ENV_DIR
+    assert not [a for a in create.args if a.startswith('--nodes=')]
+
+
+async def test_a_container_launch_without_a_folder_is_started_as_before(monkeypatch):
+    monkeypatch.setattr(dk, 'nodesSourceDir', lambda: '')
+    cli = FakeCli()
+
+    await _launcher(cli).start(_spec())
+
+    create = cli.call('create')
+    assert 'RR_ENV_DIR' not in create.env
+    assert not [a for a in create.args if a.startswith('--nodes=')]
+
+
+async def test_uv_offline_false_leaves_the_engines_own_choice():
+    """Turned off, the launcher sets nothing: the task gets the engine's UV_OFFLINE, if it passes one."""
+    told = FakeCli()
+    await _launcher(told, uv_offline='false').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.call('create').env['UV_OFFLINE'] == '0'
+
+    untold = FakeCli()
+    await _launcher(untold, uv_offline='false').start(_spec())
+    create = untold.call('create')
+    assert 'UV_OFFLINE' not in create.args
+    assert 'UV_OFFLINE' not in create.env
 
 
 async def test_a_relative_models_path_goes_in_absolute(monkeypatch, tmp_path):
@@ -754,78 +911,28 @@ async def test_task_file_goes_in_as_a_tar_stream_before_start():
     assert cli.attached == [['start', '-a', '-i', 'c0ffee']]
 
 
-def _node(root, name, files):
-    """A node folder unpacked on the engine's disk: its files and the digest of its package."""
-    folder = root / name
+async def test_only_the_task_file_is_copied_in():
+    """Nothing but the task file goes into the container: the run downloads its nodes itself after it starts."""
+    cli = FakeCli()
+    await _launcher(cli).start(_spec())
+    assert [call.args for call in cli.calls if call.args[0] == 'cp'] == [['cp', '-', 'c0ffee:/opt/data']]
+
+
+def test_a_directory_belongs_to_the_user_given_whatever_the_engines_disk_says(tmp_path):
+    """Every member is that user's; folders and programs 0755, other files 0644, whatever the engine's disk says."""
+    folder = tmp_path / 'mocks'
     folder.mkdir()
-    for file, text in {**files, '.rrnode.sha256': name}.items():
-        (folder / file).write_text(text)
-    return str(folder)
+    for name in ('IGlobal.py', 'tool.cmd'):
+        (folder / name).write_text('')
+    os.chmod(folder / 'IGlobal.py', 0o666)
+    os.chmod(folder / 'tool.cmd', 0o755)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w') as tar:
+        dk.add_directory(tar, str(folder), 'mocks', 2**20, 1001, 1001)
 
-
-async def test_the_runs_nodes_go_in_as_a_tar_stream_before_start(tmp_path):
-    """The packaged nodes the run loads reach the image's nodes folder before the container
-    starts, each with its digest file: the task's scan loads them, and depends() keeps its lock.
-    """
-    cli = FakeCli()
-    nodes = [
-        _node(tmp_path, 'embed_y', {'__init__.py': ''}),
-        _node(tmp_path, 'llm_x', {'IGlobal.py': 'x = 1', 'requirements.txt': 'openai'}),
-    ]
-    await _launcher(cli).start(_spec(nodes=nodes))
-
-    copies = [call for call in cli.calls if call.args[0] == 'cp']
-    assert [call.args for call in copies] == [
-        ['cp', '-', 'c0ffee:/opt/data'],
-        ['cp', '-', 'c0ffee:/opt/rocketride/nodes'],
-    ]
-    archive = tarfile.open(fileobj=io.BytesIO(copies[1].stdin))
-    assert sorted(archive.getnames()) == [
-        'embed_y',
-        'embed_y/.rrnode.sha256',
-        'embed_y/__init__.py',
-        'llm_x',
-        'llm_x/.rrnode.sha256',
-        'llm_x/IGlobal.py',
-        'llm_x/requirements.txt',
-    ]
-    assert archive.extractfile('llm_x/IGlobal.py').read() == b'x = 1'
-    assert len(cli.order) - cli.order[::-1].index('cp') - 1 < cli.order.index('start')
-
-
-async def test_the_runs_nodes_belong_to_the_user_the_task_runs_as(monkeypatch, tmp_path):
-    """Every member is the task user's; folders and programs 0755, other files 0644, whatever the engine's disk says."""
-    _ids(monkeypatch, 1001, 1001)
-    node = _node(tmp_path, 'llm_x', {'IGlobal.py': '', 'tool.cmd': ''})
-    os.chmod(os.path.join(node, 'IGlobal.py'), 0o666)
-    os.chmod(os.path.join(node, 'tool.cmd'), 0o755)
-    cli = FakeCli()
-    await _launcher(cli).start(_spec(nodes=[node]))
-
-    (_, copy) = [call for call in cli.calls if call.args[0] == 'cp']
-    members = {member.name: member for member in tarfile.open(fileobj=io.BytesIO(copy.stdin)).getmembers()}
+    members = {member.name: member for member in tarfile.open(fileobj=io.BytesIO(buffer.getvalue())).getmembers()}
     assert {(m.uid, m.gid, m.uname, m.gname) for m in members.values()} == {(1001, 1001, '', '')}
-    assert [members[name].mode for name in ('llm_x', 'llm_x/IGlobal.py', 'llm_x/tool.cmd')] == [0o755, 0o644, 0o755]
-
-
-def test_links_in_a_node_folder_stay_out(tmp_path):
-    """Only the folder's own files go in: a link could carry anything of the engine's host into the task."""
-    node = _node(tmp_path, 'llm_x', {'IGlobal.py': ''})
-    (tmp_path / 'secret').write_text('not for the task')
-    try:
-        os.symlink(tmp_path / 'secret', os.path.join(node, 'leak.txt'))
-    except OSError:
-        pytest.skip('this host cannot make a symbolic link')
-    archive = tarfile.open(fileobj=io.BytesIO(dk.nodes_tar([node], 1000, 1000)))
-    assert sorted(archive.getnames()) == ['llm_x', 'llm_x/.rrnode.sha256', 'llm_x/IGlobal.py']
-
-
-def test_nodes_over_their_limit_are_refused(monkeypatch, tmp_path):
-    """They are read into memory at every start, so their size is capped."""
-    monkeypatch.setattr(dk, 'CONST_NODES_SIZE_LIMIT', 1024)
-    node = _node(tmp_path, 'llm_x', {'model.bin': 'x' * 4096})
-    with pytest.raises(ValueError, match="run's nodes take more than"):
-        dk.nodes_tar([node], 1000, 1000)
+    assert [members[name].mode for name in ('mocks', 'mocks/IGlobal.py', 'mocks/tool.cmd')] == [0o755, 0o644, 0o755]
 
 
 async def test_create_finds_the_clis_config_but_the_task_never_sees_it():
@@ -948,22 +1055,30 @@ async def test_exit_is_watched_only_once_the_container_has_started(monkeypatch):
     assert await launch.wait() == 42
 
 
-async def test_a_container_that_never_starts_is_removed(monkeypatch):
-    """The CLI died while the container was still only created: an error, and the container goes."""
+START_REFUSAL = 'Error response from daemon: Bind for 127.0.0.1:20009 failed: port is already allocated'
+LONG_START_REFUSAL = f'Error response from daemon: {"x" * 5000} port is already allocated'
+
+
+@pytest.mark.parametrize(
+    'states, end, said',
+    [
+        (['created'], {'returncode': 1}, START_REFUSAL),
+        (['created'], {'returncode': 1}, LONG_START_REFUSAL),
+        (['created', 'removing'], {'exit_code': 1}, START_REFUSAL),
+        (['created', 'gone'], {'exit_code': 1}, START_REFUSAL),
+        (['created', 'gone'], {'exit_code': 1}, LONG_START_REFUSAL),
+    ],
+    ids=['created', 'created-long', 'removing', 'gone', 'gone-long'],
+)
+async def test_a_container_that_never_starts_is_removed(monkeypatch, states, end, said):
+    """The daemon refused the start, seen while it is still created or as --rm removes it: its reason, and it goes."""
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
     cli = FakeCli()
-    cli.states = ['created']
-    original_attach = cli.attach
-
-    async def dead_attach(args):
-        """Attach, and find the CLI already dead."""
-        process = await original_attach(args)
-        process.returncode = 1
-        return process
-
-    cli.attach = dead_attach
-    with pytest.raises(DockerError, match='did not start'):
+    cli.states = states
+    cli.start_cli = dict(end, stderr=f'{said}\n'.encode())
+    with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee did not start: {said[-4000:]}'
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
     assert 'wait' not in cli.commands()
 
@@ -1034,6 +1149,51 @@ async def test_terminate_and_kill_go_through_the_daemon():
     kills = [c.args for c in cli.calls if c.args[0] == 'kill']
     assert kills == [['kill', '-s', 'TERM', 'c0ffee'], ['kill', 'c0ffee']]
     gate.set()
+
+
+# ---------------------------------------------------------------------------
+# Whether the kernel's out-of-memory killer ended the container (#3397)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_daemon_is_asked_for_the_containers_oom_event(monkeypatch):
+    """Its events keep a container's oom after --rm removed it (measured: inspect no longer finds it)."""
+    cli = FakeCli(wait=CliResult(0, '137\n', ''), events=CliResult(0, 'oom\n', ''))
+    launch = await _launcher(cli).start(_spec())
+    await launch.wait()
+    monkeypatch.setattr(dk.time, 'time', lambda: 1765400000.25)
+    assert await launch.oom_killed()
+    look = cli.call('events')
+    # Up to now, as the daemon keeps them: a later --until makes the daemon stream until then
+    assert look.args == [
+        'events',
+        '--until',
+        '1765400000.250',
+        '--filter',
+        'container=c0ffee',
+        '--filter',
+        'event=oom',
+        '--format',
+        '{{.Action}}',
+    ]
+    assert look.timeout == 2.0
+
+
+def _events_timed_out(args):
+    """A docker events that did not answer in time."""
+    raise DockerError('docker events timed out after 2 s')
+
+
+@pytest.mark.parametrize(
+    'events',
+    [CliResult(0, '', ''), CliResult(1, '', 'Cannot connect to the Docker daemon'), _events_timed_out],
+    ids=['no-oom-event', 'events-failed', 'events-timed-out'],
+)
+async def test_a_container_with_no_oom_event_to_show_was_not_killed_for_memory(events):
+    """A docker kill -s KILL from outside, or an answer docker cannot give: the SIGKILL alone decides."""
+    launch = await _launcher(FakeCli(wait=CliResult(0, '137\n', ''), events=events)).start(_spec())
+    await launch.wait()
+    assert not await launch.oom_killed()
 
 
 def _running_engine(launch):
@@ -1503,6 +1663,36 @@ async def test_an_engine_that_ends_before_reading_the_launch_line_is_logged_by_t
         ('postgresql://u@[::1]:5432,db.internal:5432/app', 'postgresql://u@[::1]:5432,db.internal:5432/app'),
         ('postgresql://u@127.0.0.1:5432,db.internal:5432/app', 'postgresql://u@127.0.0.1:5432,db.internal:5432/app'),
         ('postgresql://u:p,w@127.0.0.1:5432/db', 'postgresql://u:p,w@host.docker.internal:5432/db'),
+        # Every spelling a task's C library dials as its own machine (#3508): a trailing dot, the names under
+        # localhost, 127/8 as inet_aton reads it, the unspecified addresses, IPv4 written as IPv6
+        ('localhost.:5590', 'host.docker.internal:5590'),
+        ('LocalHost.:5590', 'host.docker.internal:5590'),
+        ('ws://localhost.:5590/models', 'ws://host.docker.internal:5590/models'),
+        ('models.localhost:5590', 'host.docker.internal:5590'),
+        ('127.1:5590', 'host.docker.internal:5590'),
+        ('127.0.1:5590', 'host.docker.internal:5590'),
+        ('0x7f000001:5590', 'host.docker.internal:5590'),
+        ('0X7F.1:5590', 'host.docker.internal:5590'),
+        ('0177.0.0.1:5590', 'host.docker.internal:5590'),
+        ('2130706433:5590', 'host.docker.internal:5590'),
+        ('0.0.0.0:5590', 'host.docker.internal:5590'),
+        ('0:5590', 'host.docker.internal:5590'),
+        ('ws://0.0.0.0:5590/models', 'ws://host.docker.internal:5590/models'),
+        ('[::]:5590', 'host.docker.internal:5590'),
+        ('[::ffff:127.0.0.1]:5590', 'host.docker.internal:5590'),
+        ('[::ffff:7f00:2]:5590', 'host.docker.internal:5590'),
+        ('[::ffff:0.0.0.0]:5590', 'host.docker.internal:5590'),
+        ('ws://[::ffff:127.0.0.1]:5590/models', 'ws://host.docker.internal:5590/models'),
+        # ...and nothing that only looks like one
+        ('localhost.example.com:5590', 'localhost.example.com:5590'),
+        ('localhost..:5590', 'localhost..:5590'),
+        ('mylocalhost:5590', 'mylocalhost:5590'),
+        ('128.1:5590', '128.1:5590'),
+        ('0127.0.0.1:5590', '0127.0.0.1:5590'),
+        ('127.0.0.256:5590', '127.0.0.256:5590'),
+        ('cafe:5590', 'cafe:5590'),
+        ('[::127.0.0.1]:5590', '[::127.0.0.1]:5590'),
+        ('[::ffff:10.0.0.4]:5590', '[::ffff:10.0.0.4]:5590'),
     ],
 )
 def test_rewrite_loopback(address, expected):
@@ -1532,6 +1722,7 @@ def test_parse_size_and_percent_reject_junk():
         'PATH',
         'HOME',
         'UV_CACHE_DIR',
+        'UV_NO_CACHE',
         'XDG_RUNTIME_DIR',
         'SSL_CERT_FILE',
         'HF_HUB_CACHE',
@@ -1714,11 +1905,36 @@ async def test_stats_sampler_reads_cpu_and_memory():
     assert cli.calls[0].args == ['stats', '--no-stream', '--format', '{{json .}}', 'c0ffee']
 
 
-@pytest.mark.parametrize('result', [CliResult(1, '', 'gone'), CliResult(0, 'not json', ''), CliResult(0, '', '')])
-async def test_stats_sampler_returns_none_when_it_cannot_read(result):
-    """A failed or unreadable docker stats is no reading."""
-    cli = FakeCli(stats=result)
+@pytest.mark.parametrize(
+    'result, why',
+    [
+        (
+            CliResult(1, '', 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is it running?'),
+            'Cannot connect to the Docker daemon',
+        ),
+        (CliResult(0, 'not json', ''), 'JSONDecodeError'),
+        (CliResult(0, '', ''), 'IndexError'),
+        (CliResult(0, json.dumps({'CPUPerc': '--', 'MemUsage': '-- / --'}), ''), "CPU '--', memory '-- / --'"),
+    ],
+    ids=['refused', 'not-json', 'empty', 'no-values'],
+)
+async def test_stats_sampler_returns_none_when_it_cannot_read_and_says_why_once(monkeypatch, result, why):
+    """A failed or unreadable docker stats is no reading; the log says why, once per task, not at every sample."""
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    sampler = DockerStatsSampler(FakeCli(stats=result), 'c0ffee')
+    assert await sampler.sample() is None
+    assert await sampler.sample() is None
+    assert len(said) == 1 and said[0].startswith('[docker] the stats of c0ffee cannot be read') and why in said[0]
+
+
+async def test_stats_sampler_says_nothing_of_a_container_already_gone(monkeypatch):
+    """The last sample comes after the task ended, when --rm has removed the container: no reading, and no line."""
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    cli = FakeCli(stats=CliResult(1, '', 'Error response from daemon: No such container: c0ffee\n'))
     assert await DockerStatsSampler(cli, 'c0ffee').sample() is None
+    assert said == []
 
 
 async def test_stats_sampler_returns_none_when_docker_does_not_answer():
@@ -1735,7 +1951,7 @@ async def test_stats_sampler_returns_none_when_docker_does_not_answer():
 @pytest.fixture
 def _no_docker_environment(monkeypatch):
     """Settings exported in the developer's shell do not reach the launcher."""
-    for name in [n for n in os.environ if n.startswith('RR_DOCKER_')]:
+    for name in [n for n in os.environ if n.startswith('RR_DOCKER_') or n in UV_OFFLINE_INDEX_NAMES]:
         monkeypatch.delenv(name)
 
 

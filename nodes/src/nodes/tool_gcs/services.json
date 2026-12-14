@@ -1,5 +1,6 @@
 {
 	"title": "Google Cloud Storage",
+	"version": "1.0.0",
 	"protocol": "tool_gcs://",
 	"classType": ["tool"],
 	"capabilities": ["noremote", "invoke"],

@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Reducto",
+	"version": "1.0.0",
 
 	//
 	// Required:

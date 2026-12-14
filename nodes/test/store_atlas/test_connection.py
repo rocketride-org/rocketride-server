@@ -72,7 +72,7 @@ def _start(monkeypatch, stored):
     driver.MongoClient = mongo_client
     monkeypatch.setitem(sys.modules, 'nodes.store_atlas.atlas', driver)
     glb = IGlobal.__new__(IGlobal)
-    glb.glb = SimpleNamespace(logicalType='mongodb+srv', connConfig=dict(stored))
+    glb.glb = SimpleNamespace(logicalType='mongodb', connConfig=dict(stored))
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
     return glb, mongo_client
 
@@ -249,13 +249,13 @@ def test_the_save_of_a_node_with_no_string_names_no_problem_with_it(monkeypatch)
     warnings = []
     monkeypatch.setattr(atlas_validator, 'warning', warnings.append)
     validator = atlas_validator.IValidator()
-    validator.glb = SimpleNamespace(logicalType='mongodb+srv', connConfig={}, id='atlas_1', name='atlas_1')
+    validator.glb = SimpleNamespace(logicalType='mongodb', connConfig={}, id='atlas_1', name='atlas_1')
     validator.validateConfig()
     assert warnings == []
 
     validator = atlas_validator.IValidator()
     validator.glb = SimpleNamespace(
-        logicalType='mongodb+srv', connConfig={'database': 'bad/name'}, id='atlas_1', name='atlas_1'
+        logicalType='mongodb', connConfig={'database': 'bad/name'}, id='atlas_1', name='atlas_1'
     )
     validator.validateConfig()
     assert len(warnings) == 1 and warnings[0].startswith('Database name contains invalid characters')

@@ -1,5 +1,6 @@
 {
 	"title": "MCP Client",
+	"version": "1.0.0",
 	"protocol": "mcp_client://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

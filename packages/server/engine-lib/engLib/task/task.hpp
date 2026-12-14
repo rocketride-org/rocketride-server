@@ -55,7 +55,6 @@ using namespace engine::store;
 #include "./tasks/ScanConsole.hpp"
 #include "./tasks/CommitScan.hpp"
 #include "./tasks/SearchBatch.hpp"
-#include "./tasks/Services.hpp"
 #include "./tasks/Sysinfo.hpp"
 #include "./tasks/Tokenize.hpp"
 #include "./tasks/Transform.hpp"

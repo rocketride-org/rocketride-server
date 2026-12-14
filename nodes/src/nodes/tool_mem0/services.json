@@ -1,5 +1,6 @@
 {
 	"title": "Mem0",
+	"version": "1.0.0",
 	"protocol": "tool_mem0://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

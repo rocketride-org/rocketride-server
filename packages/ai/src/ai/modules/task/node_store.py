@@ -21,599 +21,736 @@
 # SOFTWARE.
 
 """
-The node packages EaaS serves: the nodes the server's index lists and its
-nodes/ folder does not hold. Their definitions travel with each catalogue,
-validation and stack call as the engine's custom services; before a run starts,
-the ones its pipeline names are unpacked into nodes/, so the run's start-up
-scan loads them.
+The nodes one request resolved from the rail, and one node version's definition as the engine expands it.
+
+The server knows no node when it starts. A request that needs nodes resolves
+the ones its pipeline names, for the pipeline's owner, as the rail serves them
+(:func:`resolve`): a seeded node (``rocketride.<type>``, named by its type) and
+a published one (``<developerId>.<name>``) alike. The request then serves them
+to its own lookups (:func:`use`): a validation, a start, one node's settings
+form. Their definitions travel with each engine call of that request as the
+engine's custom services (:func:`custom`).
+
+A node version's definition is read once: a seeded node's from its version's
+``dist/`` files in the store, an uploaded node's from its row. The engine
+expands it, and the result is kept by the version's content digest
+(:func:`expanded`): a version never changes, so nothing is ever dropped but by
+the bound. A node the engine has itself (a server started
+``--nodes=<folder>``) is the engine's own, and is left to it.
+
+The credential types are settled, process-wide, from the declarations the
+platform's public node versions record (:func:`refresh_declarations`,
+:func:`declarations`), read from the rows alone.
+
+The server installs no node: a run downloads the ones its pipeline names once
+it has started (``node_fetch``, ``ai/node.py``).
 """
 
+import asyncio
 import base64
+import contextlib
 import contextvars
 import copy
-import json
+import io
 import os
-import tempfile
-import threading
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+import re
+import zipfile
+from collections import OrderedDict
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from rocketlib import IJson, getServiceDefinition, getServiceDefinitions, warning
+from rocketlib import warning
 
 from ai.account import account
-from ai.common import node_packages, node_release
-from ai.constants import CONST_NODES_CONTRACT
+from ai.common.node_summary import engine_entry
 
-# name -> index entry, provider (logical type) -> name, provider -> definition with its icon inline, and
-# provider -> the schema the engine resolved from that definition; providers are keyed in lower case, as
-# the engine ignores case when it looks one up
-_nodes: Dict[str, Dict[str, Any]] = {}
-_providers: Dict[str, str] = {}
-_definitions: Dict[str, Dict[str, Any]] = {}
-_schemas: Dict[str, Dict[str, Any]] = {}
+#: How many expanded node versions are kept in this process, the least recently used dropped first
+EXPANDED_CACHE_SIZE = 512
 
 # What `rocketlib.resolveConfig` consumes of a service the engine lists
 _SCHEMA_KEYS = ('properties', 'params', 'capabilities')
 
-# Every node the index lists that start() did not refuse, and provider -> name of those the engine found on disk
-# at start: a copy an earlier run unpacked is the engine's own from then on, yet a run in a container of its own
-# needs it as much
-_index: Dict[str, Dict[str, Any]] = {}
-_on_disk: Dict[str, str] = {}
+# (content digest, node id) -> {definition, entry, schema}: one node version as the engine expanded it. The
+# digest is the node folder's, which several ids of one folder share (a folder may define several nodes),
+# so the id is part of the key
+_expanded: 'OrderedDict[Tuple[str, str], Dict[str, Any]]' = OrderedDict()
 
-# Two runs naming the same node must not unpack it at once
-_unpacking = threading.Lock()
+# The nodes the request being served resolved: provider -> node (``use``)
+_resolved: contextvars.ContextVar[Dict[str, Dict[str, Any]]] = contextvars.ContextVar('resolved_nodes', default={})
 
-# Whether start() has run in this process: until it has, what the server serves is not known, so nothing
-# built from the engine's answer for this process's custom services may be kept (credential_types)
-_started = False
+# The credential declarations of the platform's public node versions, or None until they have been read
+_declarations: Optional[List[Dict[str, Any]]] = None
 
-# Why this process serves none of the index's nodes, as a caller may read it, or None: a fixed sentence per
-# case with its code, never the logged text (which can hold an exception, a path or the node names). A
-# credential refusal names it: a type only a served node declares is otherwise just unknown, with no reason
-_unavailable: Optional[str] = None
+# Whether the last read of the declarations failed
+_declarations_unreadable = False
 
+# How many reads of the declarations have begun, and which of them the declarations kept came from
+_refreshes_begun = 0
+_refresh_kept = 0
 
-def started() -> bool:
-    """Whether this process has read the node index (start), so `custom()` is what it serves."""
-    return _started
-
-
-def unavailable() -> Optional[str]:
-    """Why this process serves none of the index's nodes, in words fit for a caller (no server detail), or None."""
-    return _unavailable
+#: What a caller is told when the declarations could not be read: its code and a fixed sentence, no server detail
+DECLARATIONS_UNREADABLE = (
+    "NODE_REGISTRY_UNAVAILABLE: the server could not read its nodes' credential types from the rail; see the "
+    "server's log"
+)
 
 
-# The published nodes the control being built or started resolved: provider -> node (``use``)
-_published: contextvars.ContextVar[Dict[str, Dict[str, Any]]] = contextvars.ContextVar('published_nodes', default={})
+# ==== One node version ===========================================================
 
 
-def start() -> None:
-    """Keep what the index lists and nodes/ does not hold; an index it cannot use serves nothing."""
-    global _started, _unavailable
-    _unavailable = None
-    try:
-        _start()
-    finally:
-        _started = True
-        # Nothing built before now, for this process's served nodes, may stand: the engine's credential
-        # types and the services catalogue are built again at their next use, with them
-        from ai.egress.credential_types import forget_credential_types
-
-        from . import services_catalog
-
-        forget_credential_types()
-        services_catalog.invalidate()
+def _inline_icon(definition: Dict[str, Any], svg: Optional[str]) -> Dict[str, Any]:
+    """A definition passed as JSON has no folder, so its icon travels as a data: URL (or not at all)."""
+    definition = copy.deepcopy(definition)
+    icon = definition.get('icon')
+    if isinstance(icon, str) and icon.startswith('data:'):
+        return definition
+    if svg is None:
+        definition.pop('icon', None)
+    else:
+        definition['icon'] = 'data:image/svg+xml;base64,' + base64.b64encode(svg.encode('utf-8')).decode('ascii')
+    return definition
 
 
-#: What a caller is told for each way the store serves nothing: its code and a fixed sentence, no server detail.
-_AFTER = "; see the server's log, and restart the server once it is fixed"
-VERSION_MISMATCH = f"NODE_VERSION_MISMATCH: the server's node index is for another engine version{_AFTER}"
-INDEX_UNREADABLE = f'NODE_REGISTRY_UNAVAILABLE: the server could not read its node index{_AFTER}'
-NODES_READ_ONLY = f"NODE_REGISTRY_UNAVAILABLE: the server's nodes folder cannot be written{_AFTER}"
+def _icon_of(node: Dict[str, Any], definition: Dict[str, Any]) -> Optional[str]:
+    """A node version's icon as SVG text: its summary's, else the uploaded row's icon file; None for none."""
+    summary = node.get('summary') if isinstance(node.get('summary'), dict) else {}
+    svg = summary.get('iconSvg')
+    if isinstance(svg, str) and svg:
+        return svg
+    icons = node.get('icons') if isinstance(node.get('icons'), dict) else {}
+    icon = definition.get('icon')
+    svg = icons.get(icon) if isinstance(icon, str) else None
+    return svg if isinstance(svg, str) else None
 
 
-def _serve_nothing(logged: str, said: str) -> None:
+async def definition_of(node: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Log why the index's nodes are not served, and keep the caller's sentence for a credential refusal to name.
+    The authored definition of a resolved node version.
+
+    An uploaded node's row holds its definitions (``services``): the one of its own protocol is the node's.
+    A seeded node's row names its definition file (``definition``), which the version's ``dist/`` tree in the
+    store holds (``seed_nodes._write_version_files``); a definition may carry comments, as every
+    services.json does.
 
     Args:
-        logged: The full reason, for the server's log only.
-        said: The fixed sentence a caller may read (:data:`VERSION_MISMATCH` and the others).
+        node: The version's ``metadata.node`` with its ``artifactPath`` (``resolve_nodes``,
+            ``resolve_platform_nodes``, ``list_nodes``).
+
+    Returns:
+        The definition as authored.
+
+    Raises:
+        ValueError: The row names no definition, or the file is not a JSON object.
+        Exception: The store cannot read the file.
     """
-    global _unavailable
-    _unavailable = said
-    warning(logged)
+    import json5
+
+    from ai.account.deployment_backend import artifact_content_dir
+    from ai.account.node_deploy import own_definition
+    from ai.account.store import Store
+
+    if isinstance(node.get('services'), dict):
+        definition = own_definition(node)
+        if definition is None:
+            raise ValueError(f'{node.get("nodeId")}: its row holds no definition of its own protocol')
+        return definition
+    name = node.get('definition')
+    if isinstance(name, dict):
+        # A node already merged with its expansion carries the definition itself
+        return name
+    if not isinstance(name, str) or not name:
+        raise ValueError(f'{node.get("nodeId")}: its row names no definition file')
+    path = f'{artifact_content_dir(str(node.get("artifactPath") or ""))}/dist/{name}'
+    data = await Store.instance()._store.read_bytes(path)
+    definition = json5.loads(data.decode('utf-8-sig'))
+    if not isinstance(definition, dict):
+        raise ValueError(f'{node.get("nodeId")}/{name} is not a JSON object')
+    return definition
 
 
-def _start() -> None:
-    """The work of :func:`start`."""
-    try:
-        index = account.node_index()
-        if index.get('contract') != CONST_NODES_CONTRACT:
-            _serve_nothing(
-                f'NODE_VERSION_MISMATCH: node index contract {index.get("contract")}, engine reads '
-                f'{CONST_NODES_CONTRACT}; only the nodes the server carries are available until the server is restarted',
-                VERSION_MISMATCH,
-            )
-            return
-        nodes, providers, definitions, on_disk = _served(index)
-        offered = set(nodes)
-        # A node that only references a type is refused before the engine is asked: once a run places
-        # it, the engine walks its folder, and with no declarer of the type on disk no engine starts
-        _drop_reference_only(nodes, providers, definitions)
-        # The engine parses them now: a definition it refuses would fail every catalogue call. A
-        # definition in the old node format is refused here, like one on disk, and so is a connection
-        # form that differs from the one the server's own nodes register for its type. A refused node
-        # is left out, named, and the others are served. What the engine lists for each is the
-        # resolved schema a server-side lookup needs before the node is unpacked. The internal ones
-        # are asked for too: a pipeline names them like any other (`response`), and the listing a UI
-        # gets leaves them out. A node that imports a refused one cannot run either: it is left out
-        # too, naming why, and the set left is asked again, until a call takes it as it stands
-        while True:
-            listing = _listed(nodes, providers, definitions)
-            refused = offered - set(nodes)
-            if not _drop_dependents(index, nodes, providers, definitions, refused):
-                break
-        schemas = _schemas_of(listing, definitions)
-        # A refused node's package never replaces a copy on disk: the next start would load what this one refused
-        _replace_stale(index, refused)
-    except Exception as e:
-        _serve_nothing(
-            f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are '
-            'available until the server is restarted',
-            INDEX_UNREADABLE,
-        )
+def _expansion_key(node: Dict[str, Any]) -> Tuple[str, str]:
+    """The key a node version's expansion is kept under: its content digest and its id."""
+    return str(node.get('sha256') or ''), str(node.get('nodeId') or '').lower()
+
+
+async def expanded(node: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A node version as the engine expands it: kept by its content digest, so it is read and expanded once.
+
+    Args:
+        node: A resolved node version (``definition_of`` reads it).
+
+    Returns:
+        ``{definition, entry, schema}``: the authored definition with its icon inline (a data: URL), the
+        entry the engine resolved from it, and the schema a config is resolved against (``properties``,
+        ``params``, ``capabilities``). Shared: read, never changed.
+
+    Raises:
+        Exception: The definition cannot be read, or the engine refuses it (the engine's sentence). The
+            caller decides: a run is refused, a single node is answered as not found.
+    """
+    key = _expansion_key(node)
+    if not key[0]:
+        return await _expand(node)
+    found = _expanded.get(key)
+    if found is not None:
+        _expanded.move_to_end(key)
+        return found
+    # Requests that need one version at the same moment share one read and one expansion of it. The
+    # expansion is a task of its own that keeps its own result (``_keep``), and every request waits on it
+    # shielded: one cancelled while it waits takes neither the expansion nor another request's answer with it
+    pending = _expanding.get(key)
+    if pending is None:
+        pending = asyncio.ensure_future(_expand(node))
+        _expanding[key] = pending
+        pending.add_done_callback(lambda done: _keep(key, done))
+    return await asyncio.shield(pending)
+
+
+# The expansions under way, by the key they are kept under: a second request for one waits for the first
+_expanding: Dict[Tuple[str, str], 'asyncio.Future[Dict[str, Any]]'] = {}
+
+
+def _keep(key: Tuple[str, str], done: 'asyncio.Future[Dict[str, Any]]') -> None:
+    """
+    Keep an expansion that ended, and let the next request for a failed one read again.
+
+    Runs when the expansion's task ends, before any request waiting on it goes on.
+
+    Args:
+        key: The key the expansion is kept under (``_expansion_key``).
+        done: The expansion's task, ended.
+    """
+    _expanding.pop(key, None)
+    if done.cancelled() or done.exception() is not None:
         return
-    # The copies on disk load in every run, whether or not more can be unpacked. A node refused here is never
-    # placed, so what a copy on disk imports is followed only through the others
-    _index.update({name: entry for name, entry in index['nodes'].items() if name not in refused})
-    _on_disk.update(on_disk)
-    problem = _unwritable(node_release.nodes_dir()) if nodes else None
-    if problem:
-        # A read-only install: say so once, rather than refuse every run that names one
-        _serve_nothing(
-            f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available until the server is restarted: {", ".join(sorted(nodes))}',
-            NODES_READ_ONLY,
-        )
+    _expanded[key] = done.result()
+    while len(_expanded) > EXPANDED_CACHE_SIZE:
+        _expanded.popitem(last=False)
+
+
+async def _expand(node: Dict[str, Any]) -> Dict[str, Any]:
+    """Read a node version's definition and have the engine expand it (:func:`expanded` keeps the result)."""
+    authored = await definition_of(node)
+    definition = _inline_icon(authored, _icon_of(node, authored))
+    entry = await asyncio.to_thread(engine_entry, definition)
+    result = {
+        'definition': definition,
+        'entry': entry,
+        'schema': {name: entry[name] for name in _SCHEMA_KEYS if name in entry},
+    }
+    _report_declaration(definition, result['schema'])
+    return result
+
+
+def _report_declaration(definition: Dict[str, Any], schema: Dict[str, Any]) -> None:
+    """Log a credentials block the engine took but that breaks a rule needing the node's schema, once per version."""
+    if 'credentials' not in definition:
         return
-    _nodes.update(nodes)
-    _providers.update(providers)
-    _definitions.update(definitions)
-    _schemas.update(schemas)
-    # A credentials block the engine took but that breaks a rule needing the node's schema (its
-    # "when" keys and values): said once, here, as the engine says a block it refuses. Imported
-    # here: the credentials module reads this store lazily
+    # Imported here: the credentials module imports the egress types, which this module's importers need not load
     from .task_credentials import declaration_problems
 
-    for problem in declaration_problems(definitions, schemas.get):
+    provider = str(definition.get('protocol') or '').split(':')[0].lower()
+    try:
+        problems = declaration_problems({provider: definition}, {provider: schema}.get)
+    except Exception:  # noqa: BLE001 - a log line only; a run checks the block again
+        return
+    for problem in problems:
         warning(f'NODE_CREDENTIALS_INVALID: {problem}')
 
 
-def _listed(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> Any:
+# ==== One node version's requirement files =======================================
+
+#: How many node versions' requirement files are kept in this process, the least recently used dropped first
+REQUIREMENTS_CACHE_SIZE = 512
+
+# (content digest, node id) -> {path inside the node: text}: one node version's requirement and override
+# files. A version never changes, so an entry is never stale
+_requirements: 'OrderedDict[Tuple[str, str], Dict[str, str]]' = OrderedDict()
+
+
+async def requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
     """
-    The engine's listing with the served definitions, leaving out each node the engine refuses.
+    The requirement and override files of one node version, as text.
 
-    One call lists them all. Only when the engine refuses that call is the served set built again,
-    a node at a time in name order: the set accepted so far plus the next node, in ONE call; a node
-    whose call is refused waits, the set stays, and the nodes that waited are asked again, against
-    the grown set, until a pass accepts none of them (a node that references a type another served
-    node declares is so taken once its declarer is in). Each node still refused then is dropped from
-    nodes, providers and definitions (in place) with a warning naming it and giving the
-    engine's sentence. The set served is by construction one the engine accepted together. The
-    node's publisher has no channel from here: the warning, in the server's log, is what says it.
-
-    On the failure path only: about one call per served node, each listing the set accepted so far
-    (about 60 ms for every node of a release, so a few seconds in all, once, at the start).
+    A run installs its Python packages before it has any node, so the server writes these into its task
+    file. They are read from the version's ``dist/`` folder in the store, where a seed and an upload put
+    them apart from the package (``seed_nodes.served_files``, ``node_deploy.write_requirement_files``). A
+    version stored before they were kept there has none in ``dist/``: its package is read instead. The
+    result is kept by the version's content digest and id, so a version is read once.
 
     Args:
-        nodes: The served nodes, name -> index entry; a refused one is removed.
-        providers: Provider -> node name; a refused node's providers are removed.
-        definitions: Provider -> definition; a refused node's definitions are removed.
+        node: The version's row as ``resolve_kinds`` returns it (``artifactPath``, ``sha256``, ``nodeId``,
+            ``module``, ``orgId``).
 
     Returns:
-        What getServiceDefinitions listed for the nodes left; None when none is left.
+        ``{path inside the node: text}`` of every ``requirement*.txt`` and ``overrides.txt``, each exactly
+        as stored; ``{}`` for a node with none. The caller's own copy.
+
+    Raises:
+        UnicodeDecodeError: One of the files is not UTF-8 text.
+        Exception: The store cannot list or read the files, or the package cannot be read.
     """
-    try:
-        return getServiceDefinitions(list(definitions.values()), True)
-    except Exception:  # noqa: BLE001 - the set is built again a node at a time, and each refusal named
-        pass
+    key = _expansion_key(node)
+    found = _requirements.get(key) if key[0] else None
+    if found is not None:
+        _requirements.move_to_end(key)
+        return dict(found)
+    files = await _read_requirement_files(node)
+    if key[0]:
+        _requirements[key] = files
+        while len(_requirements) > REQUIREMENTS_CACHE_SIZE:
+            _requirements.popitem(last=False)
+    return dict(files)
 
-    def own(name: str) -> List[Any]:
-        return [definitions[p] for p, owner in providers.items() if owner == name and p in definitions]
 
-    accepted: List[Any] = []
-    listing: Any = None
-    refused: Dict[str, str] = {}
-    waiting = [name for name in sorted(nodes) if own(name)]
-    while waiting:
-        still: List[str] = []
-        for name in waiting:
+async def _read_requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
+    """Read a node version's requirement files: its ``dist/`` folder's, else its package's."""
+    from ai.account.deployment_backend import artifact_content_dir
+    from ai.account.node_deploy import read_package
+    from ai.account.store import Store
+    from ai.common.node_packages import is_requirement_file, node_files
+
+    # Step 1: the files kept apart from the package. The listing names every file under the folder by its
+    # path in the store
+    store = Store.instance()._store
+    root = f'{artifact_content_dir(str(node.get("artifactPath") or ""))}/dist/'
+    found: Dict[str, bytes] = {}
+    for path in await store.list_files(root):
+        if path.startswith(root) and is_requirement_file(path[len(root) :]):
+            found[path[len(root) :]] = await store.read_bytes(path)
+
+    # Step 2: none there: a version stored before they were kept apart, or a node that has none. The
+    # package holds the whole node folder, so it answers both
+    if not found:
+        with zipfile.ZipFile(io.BytesIO(await read_package(node))) as archive:
+            files = node_files(archive, str(node.get('module') or ''))
+        found = {rel: data for rel, data in files.items() if is_requirement_file(rel)}
+
+    # As stored: a file that is not UTF-8 raises, never a guess at its text
+    return {rel: found[rel].decode('utf-8') for rel in sorted(found)}
+
+
+# ==== The node sources' requirement files ========================================
+
+# The engine's definition of a node does not say which folder it came from, so the folders of the node
+# sources are read here, once per process:
+# node sources folder -> {provider: [(folder name, definition file)]}: the definition files whose text
+# names the provider as a protocol (``_scan_source_definitions``)
+_source_definitions: Dict[str, Dict[str, List[Tuple[str, str]]]] = {}
+# node sources folder -> {provider: folder name, or None}: each provider asked for, as its definition
+# file, parsed, settled it (``_source_module``)
+_source_modules: Dict[str, Dict[str, Optional[str]]] = {}
+
+# A protocol member in a definition's text, quoted either way or not at all: its scheme is a provider
+_PROTOCOL_MEMBER = re.compile(r"""["']?protocol["']?\s*:\s*["']([^"':/\s]+):""")
+
+
+def _scan_source_definitions(sources: str) -> Dict[str, List[Tuple[str, str]]]:
+    """
+    The definition files of a folder of node sources, by the provider each one's text names.
+
+    The files the engine's scan reads: ``<sources>/<folder>/services*.json``. Each is searched as text, not
+    parsed: a start waits for this, and parsing every definition takes seconds. What the text names is
+    settled by parsing the one file a provider needs (:func:`_source_module`). A compiled node's folder
+    (it holds a ``CMakeLists.txt``) is left out: what runs of it is the library its package carries, never
+    its sources. A file that cannot be read is left out too: the engine reports it when it scans.
+
+    Args:
+        sources: The folder of node sources.
+
+    Returns:
+        ``{provider in lower case: [(folder name, definition file path)]}``, in folder and file order.
+    """
+    found: Dict[str, List[Tuple[str, str]]] = {}
+    for folder in sorted(os.listdir(sources)):
+        root = os.path.join(sources, folder)
+        if not os.path.isdir(root) or os.path.isfile(os.path.join(root, 'CMakeLists.txt')):
+            continue
+        for name in sorted(os.listdir(root)):
+            if not re.fullmatch(r'services\..*\.json|services\.json', name):
+                continue
             try:
-                listing = getServiceDefinitions(accepted + own(name), True)
-            except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal; the node waits
-                refused[name] = str(e)
-                still.append(name)
+                with open(os.path.join(root, name), encoding='utf-8') as file:
+                    text = file.read()
+            except (OSError, ValueError):
                 continue
-            accepted.extend(own(name))
-            refused.pop(name, None)
-        if len(still) == len(waiting):
-            break
-        waiting = still
-    for name in sorted(refused):
-        warning(f'NODE_REFUSED: {name} is not served: {refused[name]}')
-        _leave_out(name, nodes, providers, definitions)
-    return listing if accepted else None
+            for provider in {match.lower() for match in _PROTOCOL_MEMBER.findall(text)}:
+                found.setdefault(provider, []).append((folder, os.path.join(root, name)))
+    return found
 
 
-def _services_of(listed: Any) -> Dict[str, Any]:
-    """Every service a `getServiceDefinitions` listing holds, by lower-case name."""
-    services = (IJson.toDict(listed) if listed is not None else {}).get('services') or {}
-    return {str(name).lower(): entry for name, entry in services.items()}
-
-
-def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
-    """The resolved schema the engine made of each served definition: provider -> what `resolveConfig` consumes.
+def _source_module(sources: str, provider: str) -> Optional[str]:
+    """
+    The folder of the node sources that defines ``provider`` as a Python node, or None.
 
     Args:
-        listed: What `getServiceDefinitions(custom, True)` returned: every service the engine knows and the
-            custom ones, the internal ones included.
-        providers: The providers served, in lower case.
+        sources: The folder of node sources.
+        provider: A provider a pipeline names, in lower case.
 
     Returns:
-        The schema of each provider the listing holds.
+        The folder's name: the first whose definition, parsed, has ``provider`` as its protocol. None when
+        the sources define no such node, or only as a compiled one.
     """
-    by_name = _services_of(listed)
-    schemas: Dict[str, Dict[str, Any]] = {}
-    for provider in providers:
-        entry = by_name.get(provider)
-        if isinstance(entry, dict):
-            schemas[provider] = {key: entry[key] for key in _SCHEMA_KEYS if key in entry}
-    return schemas
+    import json5
 
-
-def _served(index: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, Any], Dict[str, str]]:
-    """The index's nodes not on disk (name -> entry, provider -> name, provider -> definition), and those on disk.
-
-    The last map is provider -> name of the nodes the engine finds on disk.
-    """
-    nodes: Dict[str, Any] = {}
-    providers: Dict[str, str] = {}
-    definitions: Dict[str, Any] = {}
-    on_disk: Dict[str, str] = {}
-    for name, entry in index['nodes'].items():
-        services = {file: json.loads(text) for file, text in entry['services'].items()}
-        protocols = [service['protocol'].split(':')[0] for service in services.values() if 'protocol' in service]
-        # A node found on disk (a development tree, or the server still carries it) is the engine's own;
-        # one with no service, a library others import, is placed only through their `requires`
-        if protocols and all(getServiceDefinition(provider) is not None for provider in protocols):
-            for provider in protocols:
-                on_disk.setdefault(provider.lower(), name)
-            continue
-        for provider in protocols:
-            if providers.setdefault(provider.lower(), name) != name:
-                warning(
-                    f'Node index: {provider} is in both {providers[provider.lower()]} and {name}; {name} is not served for it'
-                )
-        nodes[name] = entry
-        for service in services.values():
-            provider = service.get('protocol', '').split(':')[0].lower()
-            if providers.get(provider) == name:
-                definitions[provider] = _inline_icon(service, entry['icons'])
-    return nodes, providers, definitions, on_disk
-
-
-def _drop_dependents(
-    index: Dict[str, Any],
-    nodes: Dict[str, Any],
-    providers: Dict[str, str],
-    definitions: Dict[str, Any],
-    refused: Set[str],
-) -> bool:
-    """
-    Leave out each served node that imports a refused one, directly or through another, with a warning naming it.
-
-    A node's requires are placed with it (place); one that is refused is never placed, so a node that
-    imports it would start without its code. refused grows with each node left out here.
-
-    Args:
-        index: The node index.
-        nodes: The served nodes, name -> index entry; a node left out is removed.
-        providers: Provider -> node name; its providers are removed.
-        definitions: Provider -> definition; its definitions are removed.
-        refused: The names refused so far.
-
-    Returns:
-        Whether a node was left out: the set left is then one the engine has not yet taken together.
-    """
-    dropped = False
-    changed = True
-    while changed:
-        changed = False
-        for name in sorted(nodes):
-            missing = sorted(set(index['nodes'].get(name, {}).get('requires') or ()) & refused)
-            if not missing:
+    if sources not in _source_definitions:
+        _source_definitions[sources] = _scan_source_definitions(sources)
+    settled = _source_modules.setdefault(sources, {})
+    if provider not in settled:
+        settled[provider] = None
+        for folder, path in _source_definitions[sources].get(provider, []):
+            # The text named the provider; the definition as the engine reads it (comments and all) decides
+            try:
+                with open(path, encoding='utf-8') as file:
+                    definition = json5.loads(file.read())
+            except (OSError, ValueError):
                 continue
-            warning(f'NODE_REFUSED: {name} is not served: it imports {", ".join(missing)}, which is not served')
-            refused.add(name)
-            _leave_out(name, nodes, providers, definitions)
-            changed = dropped = True
-    return dropped
-
-
-#: The members of a credentials block that declare its connection's form, as the engine reads them
-_FORM_KEYS = ('label', 'description', 'properties', 'oneOf')
-
-
-def _drop_reference_only(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> None:
-    """
-    Leave out each served node whose credentials block only references a type, with a warning naming it.
-
-    A run that names the node places its folder, and the engine walks every folder placed: there its
-    block must find a node on disk that declares the type, and a served sibling is not on disk, so no
-    engine would start. A node declares the form of the type it uses, as every node does.
-
-    Args:
-        nodes: The served nodes, name -> index entry; a node left out is removed.
-        providers: Provider -> node name; its providers are removed.
-        definitions: Provider -> definition; its definitions are removed.
-    """
-    for name in sorted(nodes):
-        for provider, owner in sorted(providers.items()):
-            block = definitions.get(provider, {}).get('credentials') if owner == name else None
-            if isinstance(block, dict) and not any(key in block for key in _FORM_KEYS):
-                warning(
-                    f'NODE_REFUSED: {name} is not served: its credentials block declares no form for the type it '
-                    f'uses ({block.get("type")})'
-                )
-                _leave_out(name, nodes, providers, definitions)
+            protocol = definition.get('protocol') if isinstance(definition, dict) else None
+            if str(protocol or '').split(':')[0].lower() == provider:
+                settled[provider] = folder
                 break
+    return settled[provider]
 
 
-def _leave_out(name: str, nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> None:
-    """Remove a node, its providers and their definitions from the served set (in place)."""
-    del nodes[name]
-    for provider in [provider for provider, owner in providers.items() if owner == name]:
-        providers.pop(provider, None)
-        definitions.pop(provider, None)
-
-
-def _replace_stale(index: Dict[str, Any], refused: Iterable[str] = ()) -> None:
-    """Replace the copies an earlier release unpacked into nodes/ with this index's, so the next run loads them.
-
-    The engine's start-up scan does not load a folder whose digest this index does not name: such a node is
-    served from this release's definition, and its folder is replaced here, so the engines started from now
-    on load this release's code. A copy of a node this index no longer lists is named, so it can be deleted.
+def _read_source_requirements(sources: str, modules: Iterable[str]) -> Dict[str, Dict[str, str]]:
     """
-    refused = set(refused)
-    for name, entry in index['nodes'].items():
-        # A node the engine refused in this start is never written over a copy on disk
-        if name in refused:
-            continue
-        folder = os.path.join(node_release.nodes_dir(), name)
-        # None: the server's own folder, or nothing there
-        old = node_packages.digest_of(folder)
-        if old is None or old == entry['sha256']:
-            continue
-        try:
-            with _unpacking:
-                # The new copy may import a node not on disk, which no pipeline naming this one would place
-                for other in _with_requires([name], index['nodes']):
-                    if other in refused:
-                        continue
-                    sha256 = index['nodes'][other]['sha256']
-                    path = os.path.join(node_release.nodes_dir(), other)
-                    on_disk = node_packages.digest_of(path)
-                    # A folder with no digest is the server's own
-                    if other == name or (on_disk != sha256 and (on_disk is not None or not os.path.isdir(path))):
-                        node_packages.unpack(
-                            other, account.node_package(other, sha256), sha256, node_release.nodes_dir()
-                        )
-        except Exception as e:
-            warning(f"Node {name}: {folder} holds an earlier release's copy and could not be replaced ({e}); delete it")
-            continue
-        warning(
-            f"Node {name}: replaced the copy an earlier release unpacked with this release's; the engines started from now on load it"
-        )
-    # A folder with a digest is EaaS's own copy: one this release does not list is not loaded (no digest of this
-    # index is its own), and is named so it can be deleted
-    nodes_dir = node_release.nodes_dir()
-    for name in sorted(os.listdir(nodes_dir)) if os.path.isdir(nodes_dir) else []:
-        folder = os.path.join(nodes_dir, name)
-        if name not in index['nodes'] and node_packages.digest_of(folder) is not None:
-            warning(
-                f'Node {name}: {folder} holds a node an earlier release unpacked and this release does not list; delete it'
-            )
+    The requirement and override files of node folders of the node sources, as they are on disk now.
+
+    Args:
+        sources: The folder of node sources.
+        modules: The node folders' names.
+
+    Returns:
+        ``{folder name: {path inside the folder, with '/': text}}``, an entry for every folder: ``{}`` for
+        one that has none.
+
+    Raises:
+        OSError: A file cannot be read.
+        UnicodeDecodeError: A file is not UTF-8 text.
+    """
+    from ai.common.node_packages import is_requirement_file
+
+    found: Dict[str, Dict[str, str]] = {}
+    for module in modules:
+        root = os.path.join(sources, module)
+        files: Dict[str, str] = {}
+        for folder, _, names in os.walk(root):
+            for name in names:
+                rel = os.path.relpath(os.path.join(folder, name), root).replace(os.sep, '/')
+                if is_requirement_file(rel):
+                    # newline='' keeps the file's own line ends: the text is the file's, unchanged
+                    with open(os.path.join(folder, name), encoding='utf-8', newline='') as file:
+                        files[rel] = file.read()
+        found[module] = dict(sorted(files.items()))
+    return found
 
 
-def _unwritable(nodes_dir: str) -> Optional[str]:
-    """Why a node cannot be unpacked into nodes_dir, or None: it is staged in nodes/ and moved in place."""
-    try:
-        # A real write: os.access does not see read-only mounts
-        with tempfile.NamedTemporaryFile(dir=nodes_dir):
-            pass
-    except OSError as e:
-        return f'{nodes_dir} is not writable ({e})'
-    return None
+def source_requirement_files(providers: Iterable[str]) -> Dict[str, Dict[str, str]]:
+    """
+    The requirement files of the nodes among ``providers`` that the server's node sources define.
+
+    A server started ``--nodes=<folder>`` runs a node of that folder from the folder, whatever version the
+    rail holds, and may run one the rail does not hold at all. So such a node's requirement files are the
+    folder's, read at each start (sources change while a server runs). The keys also tell the run which
+    folder each of its nodes is in, before it has loaded anything. A compiled node is not among them: its
+    library comes from its package, so its rail version's files stand.
+
+    Args:
+        providers: The providers a pipeline names, in their one form and lower case (``_providers_of``).
+
+    Returns:
+        ``{folder name: {path inside the folder: text}}`` for each such node, ``{}`` for one with no
+        requirement or override file; nothing on a server started with no node sources.
+
+    Raises:
+        OSError: A file cannot be read.
+        UnicodeDecodeError: A file is not UTF-8 text.
+    """
+    # Imported here: tests replace the engine's answer on the module
+    from rocketlib import nodesSourceDir
+
+    sources = nodesSourceDir()
+    if not sources:
+        return {}
+    # Read in the caller's own turn, with no await: a few small local files, and starts that arrive
+    # together keep the order they arrived in
+    modules = {_source_module(sources, provider) for provider in sorted(providers)} - {None}
+    return _read_source_requirements(sources, sorted(modules))
 
 
-def _inline_icon(service: Dict[str, Any], icons: Dict[str, str]) -> Dict[str, Any]:
-    """A definition passed as JSON has no folder, so its icon travels as a data: URL."""
-    service = copy.deepcopy(service)
-    svg = icons.get(service.get('icon', ''))
-    if svg is None:
-        service.pop('icon', None)
-    else:
-        service['icon'] = 'data:image/svg+xml;base64,' + base64.b64encode(svg.encode('utf-8')).decode('ascii')
-    return service
+async def run_requirements(pipeline: Dict[str, Any], nodes: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    """
+    The requirement files a run of ``pipeline`` is handed in its task file, by node folder.
+
+    Each node comes from where the run loads it: a node the server's node sources define, from the sources
+    (:func:`source_requirement_files`); every other, from the version the rail serves the run's owner
+    (:func:`requirement_files`). The sources' files replace the rail version's of the same folder, and
+    name the nodes the rail does not serve at all (a test node, a node only in the sources).
+
+    Args:
+        pipeline: The run's pipeline (``components``).
+        nodes: The versions the rail serves the run's owner, seeded and published (``resolve_kinds``).
+
+    Returns:
+        ``{node folder: {path inside the folder: text}}``. Providers that share a folder share one entry,
+        and a node with no requirement file has none.
+
+    Raises:
+        Exception: A version's or a source folder's files cannot be read, or one is not UTF-8 text.
+    """
+    # The sources first: their answer stands for every folder they define, also when it is "none", and
+    # the rail's version of such a folder is not read at all
+    components = pipeline.get('components')
+    read = source_requirement_files(_providers_of(components if isinstance(components, list) else []))
+    for node in nodes:
+        module = str(node.get('module') or '')
+        if module and module not in read:
+            read[module] = await requirement_files(node)
+    return {module: files for module, files in read.items() if files}
+
+
+# ==== A request's nodes ==========================================================
+
+
+def _key(provider: Any) -> str:
+    """The provider a lookup is keyed by: the one form a pipeline names a node in, in lower case."""
+    from ai.account.node_deploy import pipeline_node_name
+
+    return str(pipeline_node_name(str(provider or ''))).lower()
+
+
+def _providers_of(components: Iterable[Any]) -> Set[str]:
+    """Every provider a pipeline names, in its one form and in lower case. A run loads nothing else."""
+    return {_key(component.get('provider')) for component in components if isinstance(component, dict)} - {''}
 
 
 def use(nodes: Dict[str, Dict[str, Any]]) -> None:
-    """Serve ``nodes`` (``resolve_nodes``) to the lookups of this request alone, as the engine's custom services are."""
-    _published.set(nodes)
+    """Serve ``nodes`` (``resolve``) to the lookups of the request being served, and to no other request."""
+    _resolved.set(dict(nodes or {}))
+
+
+@contextlib.contextmanager
+def using(nodes: Dict[str, Dict[str, Any]]) -> Iterator[None]:
+    """Serve ``nodes`` to the lookups made inside the block, then serve again what was served before it."""
+    token = _resolved.set(dict(nodes or {}))
+    try:
+        yield
+    finally:
+        _resolved.reset(token)
 
 
 def published_definitions(nodes: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Each resolved node's definitions, provider -> definition, the icon inlined as for an index node."""
-    definitions: Dict[str, Dict[str, Any]] = {}
-    for node in nodes.values():
-        for service in node['services'].values():
-            provider = str(service.get('protocol', '')).split(':')[0].lower()
-            if provider in nodes:
-                definitions[provider] = _inline_icon(service, node['icons'])
-    return definitions
+    """Each resolved node's definition, provider -> definition, its icon inline; a node left to the engine has none."""
+    return {
+        _key(provider): node['definition']
+        for provider, node in (nodes or {}).items()
+        if isinstance(node, dict) and isinstance(node.get('definition'), dict) and 'entry' in node
+    }
 
 
 def custom() -> List[Dict[str, Any]]:
-    """The definitions of the nodes EaaS serves, this request's published ones included, for the engine's `custom` argument."""
-    return list({**_definitions, **published_definitions(_published.get())}.values())
+    """The definitions of the nodes the request being served resolved, for an engine call's ``custom`` argument."""
+    return list(published_definitions(_resolved.get()).values())
+
+
+def _served_node(provider: str) -> Optional[Dict[str, Any]]:
+    """The resolved node of ``provider`` the request being served holds, or None."""
+    node = _resolved.get().get(_key(provider))
+    return node if isinstance(node, dict) and 'entry' in node else None
 
 
 def served(provider: str) -> Optional[Dict[str, Any]]:
-    """The definition of a node EaaS serves, for a lookup the engine cannot answer."""
-    published = _published.get()
-    if provider.lower() in published:
-        return published_definitions(published).get(provider.lower())
-    return _definitions.get(provider.lower())
+    """The definition of a node the request being served resolved from the rail, for a lookup the engine cannot answer."""
+    node = _served_node(provider)
+    return node['definition'] if node is not None else None
 
 
 def schema(provider: str) -> Optional[Dict[str, Any]]:
-    """The resolved schema of a node EaaS serves (`properties`, `params`, `capabilities`): what the engine's
-    `getServiceSchema` answers for a node it carries. `ai.common.node_config.node_schema` falls back to it.
     """
-    published = _published.get()
-    if provider.lower() in published:
-        return published[provider.lower()]['schema']
-    return _schemas.get(provider.lower())
+    The resolved schema of a node the request being served resolved from the rail.
 
-
-def _providers_of(components: Iterable[Dict[str, Any]]) -> Set[str]:
-    """Every provider a pipeline names, in lower case. A run loads nothing else: no node inserts another."""
-    return {str(component.get('provider', '')).lower() for component in components if isinstance(component, dict)}
-
-
-def _with_requires(names: Iterable[str], nodes: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The names with the nodes they import (the `requires` of nodes, by default the served ones), each after them.
-
-    A node is unpacked only once what it imports is, so a failed unpack never leaves one on disk without them:
-    after a restart the engine loads it as its own and nothing would place them.
+    What the engine's ``getServiceSchema`` answers for a node it has itself (``properties``, ``params``,
+    ``capabilities``). ``ai.common.node_config.node_schema`` falls back to it.
     """
-    nodes = _nodes if nodes is None else nodes
-    order: List[str] = []
-    seen: Set[str] = set()
-
-    def visit(name: str) -> None:
-        if name in seen:
-            return
-        seen.add(name)
-        for other in sorted(nodes[name].get('requires', [])):
-            if other in nodes:
-                visit(other)
-        order.append(name)
-
-    for name in sorted(names):
-        visit(name)
-    return order
+    node = _served_node(provider)
+    return node['schema'] if node is not None else None
 
 
-def place(pipeline: Dict[str, Any], isolated: bool = False) -> List[str]:
-    """Unpack into nodes/ each node the pipeline names that the server does not carry.
+async def resolve_kinds(
+    account_info: Any, pipeline: Dict[str, Any], *, strict: bool = True, engine_rows: bool = True
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """
+    The nodes ``pipeline`` names, as the rail serves them to ``account_info``: the published ones and the seeded ones.
+
+    Each node the engine does not have itself is merged with its expansion (:func:`expanded`); one the engine
+    has (``getServiceDefinition`` answers it: a server started ``--nodes=<folder>``) keeps its row alone, for
+    the run to be handed, and is the engine's to list, validate and expand.
 
     Args:
-        pipeline: The resolved pipeline.
-        isolated: The run's task sees only nodes/ (a container or a pod): a node the engine loads
-            from a source tree (nodes/src/nodes), which nodes/ has no folder of, is unpacked too.
+        account_info: The pipeline's owner, or None for a run with no caller.
+        pipeline: The whole pipeline (``components``) or one component (``component``).
+        strict: True for a run and a validation: a published node no rung serves the owner raises, unless
+            the engine has it itself (it runs from the node sources, with no row), and so does a
+            definition the engine refuses. False for a lookup that describes what it can: such a node is
+            left out (a refusal is logged).
+        engine_rows: Also read the rail's rows of the nodes the engine has (a run is handed them: the
+            library of a compiled node comes from its package). False reads none of them.
 
     Returns:
-        The index's nodes the run loads from nodes/: the nodes placed, then the copies an earlier run
-        unpacked that the pipeline names or a placed node imports. A folder with no digest is the
-        server's own and is not named.
-    """
-    providers = _providers_of(pipeline.get('components', []))
-    names = _with_requires({_providers[p] for p in providers if p in _providers})
-    loaded = _with_requires(set(names) | {_on_disk[p] for p in providers if p in _on_disk}, _index)
-    nodes_dir = node_release.nodes_dir()
-    with _unpacking:
-        for name in names:
-            sha256 = _nodes[name]['sha256']
-            # Already unpacked: the package is not read, so a launch does not open the node archive
-            if node_packages.digest_of(os.path.join(nodes_dir, name)) != sha256:
-                node_packages.unpack(name, account.node_package(name, sha256), sha256, nodes_dir)
-        # The image of an isolated task holds only the server's own nodes
-        for name in loaded if isolated else []:
-            if name not in names and not os.path.isdir(os.path.join(nodes_dir, name)):
-                sha256 = _index[name]['sha256']
-                node_packages.unpack(name, account.node_package(name, sha256), sha256, nodes_dir)
-        return names + [
-            name
-            for name in loaded
-            if name not in names and node_packages.digest_of(os.path.join(nodes_dir, name)) is not None
-        ]
-
-
-async def resolve(account_info: Any, pipeline: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
-    """The published nodes ``pipeline`` names (whole, or one ``component``) as the caller's rungs serve them,
-    every one they serve with no pipeline; each with its definition as the engine parsed it and its schema.
-
-    The definitions go through the engine's parser here, as an index node's do at ``start``: one it refuses
-    refuses the run, and the catalogue (no pipeline) leaves it out. Empty with the rail off.
-    """
-    from ai.account.node_deploy import resolve_nodes
-
-    providers = None
-    if pipeline is not None:
-        providers = _providers_of(pipeline.get('components') or [pipeline.get('component')])
-    nodes = await resolve_nodes(account_info, providers)
-    if nodes:
-        definitions = published_definitions(nodes)
-        try:
-            listed = getServiceDefinitions(list(definitions.values()), True)
-        except Exception:
-            if pipeline is not None:
-                raise
-            # The catalogue leaves out each node the engine refuses alone, as _listed does for index nodes
-            for provider in list(nodes):
-                try:
-                    getServiceDefinitions([definitions[provider]], True)
-                except Exception as e:  # noqa: BLE001 - the engine's sentence goes to the warning
-                    warning(f'NODE_REFUSED: {provider} is not served: {e}')
-                    del nodes[provider], definitions[provider]
-            listed = getServiceDefinitions(list(definitions.values()), True) if definitions else None
-        schemas = _schemas_of(listed, definitions)
-        services = _services_of(listed)
-        for provider, node in nodes.items():
-            node['schema'] = schemas.get(provider, {})
-            node['definition'] = services.get(provider, {})
-    return nodes
-
-
-async def place_published(nodes: Dict[str, Dict[str, Any]], in_use: Iterable[Dict[str, Dict[str, Any]]] = ()) -> None:
-    """Unpack into nodes/ the version each resolved published node names, unless it is there already.
+        ``(published, seeded)``: provider -> the version's row (``resolve_nodes``,
+        ``resolve_platform_nodes``), with ``definition``, ``entry`` and ``schema`` for each node the engine
+        does not have. A seeded node no rung serves is left out (the engine says so if it has none).
 
     Raises:
-        RuntimeError: An engine in ``in_use`` (its ``nodes``) runs another version of one of them.
+        PermissionError: ``strict``, and a published node no rung serves the owner (or no owner) that the
+            engine does not have itself.
+        Exception: ``strict``, and a definition cannot be read or the engine refuses it.
     """
-    import asyncio
+    # Imported here: tests replace the engine's lookup on the module
+    from rocketlib import getServiceDefinition
 
-    from ai.account.node_deploy import read_package
+    from ai.account.node_deploy import resolve_nodes, resolve_platform_nodes
 
-    in_use = list(in_use)
-    for provider, node in nodes.items():
-        # Every engine reads the one nodes/: while one runs a version, no other version of that node starts
-        running = next(
-            (used[provider] for used in in_use if provider in used and used[provider]['sha256'] != node['sha256']), None
-        )
-        if running is not None:
-            raise RuntimeError(
-                f'{provider} v{running["version"]} is running on this server; v{node["version"]} runs once it stops'
-            )
-        folder = os.path.join(node_release.nodes_dir(), node['module'])
-        if node_packages.digest_of(folder) == node['sha256']:
-            continue
-        data = await read_package(node)
-        await asyncio.to_thread(_locked_unpack, node['module'], data, node['sha256'])
+    components = pipeline.get('components') if 'components' in pipeline else [pipeline.get('component')]
+    providers = _providers_of(components if isinstance(components, list) else [])
+    if not engine_rows:
+        providers = {provider for provider in providers if getServiceDefinition(provider) is None}
+    named = sorted(provider for provider in providers if '.' in provider)
+    published: Dict[str, Dict[str, Any]] = {}
+    for provider in named:
+        try:
+            published.update(await resolve_nodes(account_info, [provider]))
+        except PermissionError:
+            # A node the engine has itself (--nodes=<folder>) is the one that runs, published or not: like a
+            # seeded node of the node sources, it has no row to hand the run. Any other refuses a run
+            if strict and getServiceDefinition(provider) is None:
+                raise
+    seeded = await resolve_platform_nodes(account_info, providers)
+    for nodes in (published, seeded):
+        for provider, node in list(nodes.items()):
+            if getServiceDefinition(provider) is not None:
+                continue
+            try:
+                nodes[provider] = {**node, **(await expanded(node))}
+            except Exception as e:
+                if strict:
+                    raise
+                warning(f'NODE_REFUSED: {provider} v{node.get("version")} is not served: {e}')
+                del nodes[provider]
+    return published, seeded
 
 
-def _locked_unpack(name: str, data: bytes, sha256: str) -> None:
-    """Unpack one package under the lock every placement takes."""
-    with _unpacking:
-        node_packages.unpack(name, data, sha256, node_release.nodes_dir())
+async def resolve(account_info: Any, pipeline: Dict[str, Any], *, strict: bool = True) -> Dict[str, Dict[str, Any]]:
+    """
+    The nodes ``pipeline`` names that the request serves to its lookups, as the rail serves them to ``account_info``.
+
+    Args:
+        account_info: The pipeline's owner, or None for a run with no caller.
+        pipeline: The whole pipeline (``components``) or one component (``component``).
+        strict: As :func:`resolve_kinds` takes it.
+
+    Returns:
+        provider -> the node: its row's keys with ``definition``, ``entry`` and ``schema``. A node the engine
+        has itself is not among them: the engine answers for it.
+
+    Raises:
+        PermissionError: ``strict``, and a published node no rung serves the owner.
+        Exception: ``strict``, and a definition cannot be read or the engine refuses it.
+    """
+    published, seeded = await resolve_kinds(account_info, pipeline, strict=strict, engine_rows=False)
+    return {provider: node for provider, node in {**seeded, **published}.items() if 'entry' in node}
+
+
+# ==== The credential declarations ================================================
+
+
+async def refresh_declarations() -> None:
+    """
+    Read the credential declarations of the platform's public node versions, and drop the credential types built before.
+
+    One read of the publish rows (each carries its version's node record). A binding that does not serve,
+    a row of another org, a version that records no declaration, and a node the engine has itself (its
+    sources declare its type) are left out; one declaration per node id. A read that fails is logged and
+    reported (:func:`unavailable`) until the next read succeeds. It replaces nothing: a server that has
+    read the declarations keeps the ones it read, and one that never has (its start) knows none.
+
+    Reads overlap: every public binding that moves starts one. The one begun last read the rail after
+    every change before it, so a read that ends after a later one has been kept changes nothing.
+    """
+    global _declarations, _declarations_unreadable, _refreshes_begun, _refresh_kept
+    from rocketlib import getServiceDefinition
+
+    from ai.account.audience import PUBLIC_AUDIENCE, audience_fields
+    from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
+    from ai.account.pipe_deploy import pipe_serving_block_of
+    from ai.egress.credential_types import forget_credential_types
+
+    _refreshes_begun += 1
+    begun = _refreshes_begun
+    try:
+        platform_org = account.platform_org_id()
+        rows = await account.publish_list(platform_org, 'node', [audience_fields(PUBLIC_AUDIENCE)])
+        found: Dict[str, Dict[str, Any]] = {}
+        for row in rows or []:
+            node = row.get('node') if isinstance(row.get('node'), dict) else {}
+            declaration = node.get('declaration')
+            node_id = str(row.get('projectId') or '').lower()
+            if not isinstance(declaration, dict) or not node_id or node_id in found:
+                continue
+            if str(row.get('orgId') or platform_org) != platform_org:
+                continue
+            artifact_state = str(row.get('artifactState') or DEFAULT_REVIEW_STATE)
+            if pipe_serving_block_of(str(row.get('state') or ''), artifact_state, public=True):
+                continue
+            provider = str(declaration.get('protocol') or '').split(':')[0]
+            if provider and getServiceDefinition(provider) is not None:
+                continue
+            found[node_id] = declaration
+        read: Optional[List[Dict[str, Any]]] = [found[node_id] for node_id in sorted(found)]
+    except Exception as e:  # noqa: BLE001 - the types are unknown until the next read; the reason is logged
+        warning(f'NODE_REGISTRY_UNAVAILABLE: the credential declarations could not be read from the rail ({e})')
+        read = None
+    # An older read that ends last would put back what a later one already replaced (a disabled node's type)
+    if begun < _refresh_kept:
+        return
+    _refresh_kept = begun
+    _declarations_unreadable = read is None
+    if read is None and _declarations is not None:
+        # Nothing reads the rail again until the next public binding moves: dropping what the last read
+        # found would refuse every platform node's credential type over one rail error until then
+        return
+    _declarations = read
+    forget_credential_types()
+
+
+async def public_binding_changed(org_id: str) -> None:
+    """
+    A binding of ``org_id``'s public rung moved: on the platform's org, read the declarations again.
+
+    Called by the deploy doors after a version is published, repointed, enabled, disabled or removed on
+    the public rung. Never raises: a door's mutation never fails over it.
+
+    Args:
+        org_id: The org whose public binding moved.
+    """
+    try:
+        platform_org = account.platform_org_id()
+    except Exception:  # noqa: BLE001 - an account with no platform org has no platform nodes
+        return
+    if org_id == platform_org:
+        await refresh_declarations()
+
+
+def declarations() -> Tuple[bool, List[Dict[str, Any]]]:
+    """
+    The credential declarations of the platform's public node versions, as last read.
+
+    Returns:
+        ``(known, declarations)``: ``known`` is False until a read has succeeded in this process.
+    """
+    return _declarations is not None, list(_declarations or [])
+
+
+def unavailable() -> Optional[str]:
+    """Why the last read of the credential declarations failed, in words fit for a caller (no server detail), or None."""
+    return DECLARATIONS_UNREADABLE if _declarations_unreadable else None

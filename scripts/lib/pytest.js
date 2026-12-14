@@ -26,6 +26,7 @@ const path = require('path');
 const { glob } = require('glob');
 const { execCommand } = require('./exec');
 const { exists } = require('./fs');
+const { NODE_SOURCES_DIR } = require('./paths');
 
 /**
  * Run pytest with empty-directory skip.
@@ -78,7 +79,11 @@ async function runPytest({ engine, testsDir, extraArgs = [], execOpts = {} }) {
 	}
 
 	const args = ['-m', 'pytest', testsDir, ...extraArgs];
-	await execCommand(engine, args, execOpts);
+	// The suites use the nodes of the source tree (the test_* nodes exist
+	// nowhere else): the engine looks there first when RR_NODES names the
+	// folder. The caller's environment, or the builder's own, may name another
+	const env = { RR_NODES: NODE_SOURCES_DIR, ...(execOpts.env ?? process.env) };
+	await execCommand(engine, args, { ...execOpts, env });
 	return { skipped: false };
 }
 

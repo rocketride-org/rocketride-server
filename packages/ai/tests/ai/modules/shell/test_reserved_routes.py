@@ -59,7 +59,7 @@ def test_every_root_route_the_engine_serves_is_reserved(monkeypatch, tmp_path):
         root = '/' + getattr(route, 'path', '').lstrip('/').split('/', 1)[0]
         roots.setdefault(root, []).append(route)
     # The check must read the real table, not an empty one, the shell module's own routes included.
-    assert {'/.well-known', '/status', '/version', '/webhook', '/services', '/shell', '/apps'} <= set(roots)
+    assert {'/.well-known', '/status', '/version', '/webhook', '/shell', '/apps'} <= set(roots)
     # Only the public-page handler is exempt, on '/' and the catch-all, which
     # nothing else serves: it answers the paths pages claim, so reserving
     # them would refuse every page. Every other root route, a shell module

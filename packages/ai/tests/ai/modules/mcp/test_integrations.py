@@ -8,7 +8,9 @@ import json
 
 import pytest
 
+from ai.common.node_summary import summary_of
 from ai.modules.mcp import credentials as credentials_mod
+from ai.modules.mcp.errors import normalize_error
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import integrations
 from ai.modules.mcp.tools import register_all
@@ -19,56 +21,68 @@ from .conftest import FakeEngineClient
 _VARIABLES = ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY', 'ROCKETRIDE_PINECONE_APIKEY']
 
 
+def _listing(definitions):
+    """The services list the server serves for ``definitions``.
+
+    Each node's summary is the one the server makes of it (``summary_of``):
+    its display fields, and its credentials block or else its ``secrets``.
+    """
+    services = {name: summary_of(definition, None) for name, definition in definitions.items()}
+    return {'services': services, 'version': 'x'}
+
+
+def _engine(definitions, **kwargs):
+    """An engine that lists ``definitions`` (`_listing`) and serves each in full by name."""
+    return FakeEngineClient(services=_listing(definitions), service_defs=definitions, **kwargs)
+
+
 # Credentials are declared on the properties themselves, so these definitions
 # are the whole input. Each setting still names an account variable ("env"),
 # as definitions did before the variable path was removed: the tool must
 # neither read the caller's variables nor wire one as a ${NAME} placeholder.
-def _services_with_catalog_nodes():
+def _catalog_definitions():
     return {
-        'services': {
-            'ocr': {
-                'title': 'OCR',
-                'protocol': 'ocr',
-                'classType': ['source'],
-                'description': 'Optical character recognition component',
-                # No secret anywhere -- must never appear as an integration.
-                'properties': [{'name': 'language', 'type': 'string'}],
-            },
-            'store_qdrant': {
-                'title': 'Qdrant',
-                'protocol': 'qdrant',
-                'classType': ['store'],
-                'description': 'Vector store',
-                'documentation': 'https://qdrant.tech/documentation/',
-                'properties': [
-                    {'name': 'url', 'title': 'Cluster URL', 'type': 'string', 'env': 'ROCKETRIDE_QDRANT_URL'},
-                    {
-                        'name': 'apikey',
-                        'title': 'API key',
-                        'type': 'string',
-                        'secret': True,
-                        'env': 'ROCKETRIDE_QDRANT_APIKEY',
-                    },
-                ],
-            },
-            'store_pinecone': {
-                'title': 'Pinecone',
-                'protocol': 'pinecone',
-                'classType': ['store'],
-                'description': 'Vector store',
-                'documentation': 'https://docs.pinecone.io/',
-                'properties': [
-                    {
-                        'name': 'apikey',
-                        'title': 'API key',
-                        'type': 'string',
-                        'secret': True,
-                        'env': 'ROCKETRIDE_PINECONE_APIKEY',
-                    },
-                ],
-            },
+        'ocr': {
+            'title': 'OCR',
+            'protocol': 'ocr',
+            'classType': ['source'],
+            'description': 'Optical character recognition component',
+            # No secret anywhere -- must never appear as an integration.
+            'properties': [{'name': 'language', 'type': 'string'}],
         },
-        'version': 'x',
+        'store_qdrant': {
+            'title': 'Qdrant',
+            'protocol': 'qdrant',
+            'classType': ['store'],
+            'description': 'Vector store',
+            'documentation': 'https://qdrant.tech/documentation/',
+            'properties': [
+                {'name': 'url', 'title': 'Cluster URL', 'type': 'string', 'env': 'ROCKETRIDE_QDRANT_URL'},
+                {
+                    'name': 'apikey',
+                    'title': 'API key',
+                    'type': 'string',
+                    'secret': True,
+                    'env': 'ROCKETRIDE_QDRANT_APIKEY',
+                },
+            ],
+        },
+        'store_pinecone': {
+            'title': 'Pinecone',
+            'protocol': 'pinecone',
+            'classType': ['store'],
+            'description': 'Vector store',
+            'documentation': 'https://docs.pinecone.io/',
+            'properties': [
+                {
+                    'name': 'apikey',
+                    'title': 'API key',
+                    'type': 'string',
+                    'secret': True,
+                    'env': 'ROCKETRIDE_PINECONE_APIKEY',
+                },
+            ],
+        },
     }
 
 
@@ -110,7 +124,7 @@ def test_list_integrations_description_names_the_set_on_the_node_status_and_no_v
 
 @pytest.mark.asyncio
 async def test_list_integrations_bare_lists_only_credentialed_nodes():
-    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=_VARIABLES)
+    engine = _engine(_catalog_definitions(), env_keys=_VARIABLES)
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -129,25 +143,53 @@ async def test_list_integrations_bare_lists_only_credentialed_nodes():
 
 
 @pytest.mark.asyncio
+async def test_list_integrations_bare_reads_the_services_list_alone():
+    # The list's summaries carry each node's credential needs: no node's full
+    # definition is read, and the list is read once
+    engine = _engine(_catalog_definitions())
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    await registry.handler('list_integrations')(engine, None, {})
+
+    assert engine.get_services_calls == 1
+    assert engine.get_service_calls == []
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_bare_lists_a_node_by_its_listed_secrets_not_its_definition():
+    # A summary's secrets list the node, whatever its full definition holds;
+    # a definition's secret setting that the list does not carry lists nothing
+    definitions = _catalog_definitions()
+    listing = _listing(definitions)
+    del listing['services']['store_qdrant']['secrets']
+    listing['services']['ocr']['secrets'] = [{'path': 'token', 'title': 'Token', 'required': True}]
+    engine = FakeEngineClient(services=listing, service_defs=definitions)
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {})
+
+    assert [row['name'] for row in result['integrations']] == ['ocr', 'store_pinecone']
+
+
+@pytest.mark.asyncio
 async def test_list_integrations_bare_sorted_by_name():
-    services = {
-        'services': {
-            'store_qdrant': {
-                'title': 'Qdrant',
-                'protocol': 'qdrant',
-                'classType': ['store'],
-                'properties': [{'name': 'apikey', 'secret': True}],
-            },
-            'store_pinecone': {
-                'title': 'Pinecone',
-                'protocol': 'pinecone',
-                'classType': ['store'],
-                'properties': [{'name': 'apikey', 'secret': True}],
-            },
+    definitions = {
+        'store_qdrant': {
+            'title': 'Qdrant',
+            'protocol': 'qdrant',
+            'classType': ['store'],
+            'properties': [{'name': 'apikey', 'secret': True}],
         },
-        'version': 'x',
+        'store_pinecone': {
+            'title': 'Pinecone',
+            'protocol': 'pinecone',
+            'classType': ['store'],
+            'properties': [{'name': 'apikey', 'secret': True}],
+        },
     }
-    engine = FakeEngineClient(services=services)
+    engine = _engine(definitions)
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -176,7 +218,7 @@ async def test_list_integrations_bare_with_no_credentialed_node_reads_nothing():
 @pytest.mark.asyncio
 async def test_list_integrations_does_not_depend_on_a_variable_read():
     # A variable read that would fail changes nothing: none is made
-    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=RuntimeError('scope denied'))
+    engine = _engine(_catalog_definitions(), env_keys=RuntimeError('scope denied'))
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -192,7 +234,7 @@ async def test_list_integrations_does_not_depend_on_a_variable_read():
 
 @pytest.mark.asyncio
 async def test_list_integrations_detail_of_a_secret_only_node_names_its_settings():
-    engine = FakeEngineClient(services=_services_with_catalog_nodes(), env_keys=_VARIABLES)
+    engine = _engine(_catalog_definitions(), env_keys=_VARIABLES)
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -213,14 +255,30 @@ async def test_list_integrations_detail_of_a_secret_only_node_names_its_settings
         },
     }
     assert engine.get_environment_keys_calls == 0
+    # The detail reads that one node's full definition, and not the list
+    assert engine.get_service_calls == ['store_qdrant']
+    assert engine.get_services_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_detail_of_a_node_with_no_credential_is_bad_request():
+    engine = _engine(_catalog_definitions())
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'ocr'})
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'BadRequest'
+    assert engine.get_service_calls == ['ocr']
 
 
 @pytest.mark.asyncio
 async def test_no_reply_of_the_catalog_or_the_tool_holds_a_placeholder_with_the_variables_present():
     # The caller has every variable the definitions name: a catalog that still
     # wired variables would answer ${ROCKETRIDE_...} for each node here
-    services = _services_with_catalog_nodes()
-    engine = FakeEngineClient(services=services, env_keys=_VARIABLES)
+    definitions = _catalog_definitions()
+    engine = _engine(definitions, env_keys=_VARIABLES)
     registry = ToolRegistry()
     integrations.register(registry)
     handler = registry.handler('list_integrations')
@@ -228,8 +286,11 @@ async def test_no_reply_of_the_catalog_or_the_tool_holds_a_placeholder_with_the_
     replies = [await handler(engine, None, {})]
     for name in ('store_qdrant', 'store_pinecone'):
         replies.append(await handler(engine, None, {'name': name}))
-    catalog = credentials_mod.catalog_from_definitions(services['services'])
-    for spec in catalog.values():
+    catalogs = (
+        credentials_mod.catalog_from_definitions(definitions),
+        credentials_mod.catalog_from_summaries(_listing(definitions)['services']),
+    )
+    for spec in (spec for catalog in catalogs for spec in catalog.values()):
         state = credentials_mod.evaluate(spec)
         replies.append(dataclasses.asdict(spec))
         replies.append(credentials_mod.describe_state(spec, state))
@@ -253,6 +314,82 @@ async def test_list_integrations_unknown_name_is_bad_request():
     assert result['error_type'] == 'BadRequest'
     assert 'nope' in result['message']
     assert result['hint']
+
+
+class _Refused(RuntimeError):
+    """The SDK's refusal of a command (its ``CommandException`` is a RuntimeError holding the DAP result)."""
+
+    def __init__(self, message):
+        """Keep the server's failed response as the SDK does."""
+        super().__init__(message)
+        self.dap_result = {'success': False, 'message': message}
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_unknown_name_the_server_refuses_still_says_where_the_names_are():
+    # The server answers an unknown name with a refusal, which the SDK raises: it does not answer None
+    said = "Service 'nope' not found. Please check the service name and try again."
+
+    class Engine(FakeEngineClient):
+        async def get_service(self, name):
+            self.get_service_calls.append(name)
+            raise _Refused(said)
+
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    try:
+        result = await registry.handler('list_integrations')(Engine(), None, {'name': 'nope'})
+    except RuntimeError as exc:
+        # What the dispatch layer makes of a handler's exception (handlers._on_call_tool)
+        result = normalize_error(exc)
+
+    assert result['ok'] is False
+    assert result['message'] == said
+    assert result['hint'] == 'call list_integrations for valid names'
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_a_lost_connection_during_the_detail_is_still_raised():
+    # Only the server's refusal is answered in band: the dispatch layer still sees a transport failure
+    class Engine(FakeEngineClient):
+        async def get_service(self, name):
+            raise ConnectionResetError('engine went away')
+
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    with pytest.raises(ConnectionError):
+        await registry.handler('list_integrations')(Engine(), None, {'name': 'store_qdrant'})
+
+
+@pytest.mark.asyncio
+async def test_list_integrations_detail_of_an_internal_node_is_unknown_as_the_bare_list_leaves_it_out():
+    # A pipeline may name an internal node, so the server answers its full definition by name; the
+    # services list never carries it, and the detail names no integration the list does not
+    from rocketlib import PROTOCOL_CAPS
+
+    definitions = _connection_definitions()
+    definitions['azure'] = {
+        'title': 'Azure Blob',
+        'protocol': 'azure',
+        'classType': ['source'],
+        'capabilities': int(PROTOCOL_CAPS.INTERNAL) | int(PROTOCOL_CAPS.NETWORK),
+        'credentials': {'type': 'azure_blob', 'label': 'Azure Blob'},
+    }
+    engine = _connection_engine(definitions)
+    registry = ToolRegistry()
+    integrations.register(registry)
+
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'azure'})
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'BadRequest'
+    assert result['hint'] == 'call list_integrations for valid names'
+    assert engine.get_service_calls == ['azure']
+    # The same node without the internal bit is an integration: the bit alone leaves it out
+    definitions['azure']['capabilities'] = int(PROTOCOL_CAPS.NETWORK)
+    assert (await registry.handler('list_integrations')(engine, None, {'name': 'azure'}))['ok'] is True
 
 
 def test_two_auth_method_node_names_its_default_token_required_and_the_app_key_optional():
@@ -298,10 +435,10 @@ def test_shipped_tool_github_runs_on_a_github_connection_and_wires_nothing():
 # --- nodes that run on a keyring connection (R276) ----------------------------
 
 
-def _services_with_connection_nodes():
+def _connection_definitions():
     """Two nodes that take their secret in their own setting beside three with a `credentials` block each."""
-    services = _services_with_catalog_nodes()
-    services['services'].update(
+    definitions = _catalog_definitions()
+    definitions.update(
         {
             'llm_openai': {
                 'title': 'OpenAI',
@@ -324,7 +461,7 @@ def _services_with_connection_nodes():
             },
         }
     )
-    return services
+    return definitions
 
 
 def _openai_record(**extra):
@@ -345,9 +482,8 @@ def _openai_record(**extra):
     }
 
 
-def _connection_engine(**overrides):
+def _connection_engine(definitions=None, **overrides):
     kwargs = {
-        'services': _services_with_connection_nodes(),
         'env_keys': _VARIABLES,
         # xai is not served here; anthropic is served but nobody has one
         'credential_types': [{'type': 'openai', 'label': 'OpenAI'}, {'type': 'anthropic', 'label': 'Anthropic'}],
@@ -356,7 +492,7 @@ def _connection_engine(**overrides):
         'credential_context': {'homeTeam': {'id': 'team-secret-id', 'name': 'Research'}},
     }
     kwargs.update(overrides)
-    return FakeEngineClient(**kwargs)
+    return _engine(_connection_definitions() if definitions is None else definitions, **kwargs)
 
 
 @pytest.mark.asyncio
@@ -391,10 +527,10 @@ async def test_list_integrations_lists_connection_nodes_with_their_readiness():
 async def test_list_integrations_lists_a_secret_only_node_through_its_block_once_it_gains_one():
     # The same Pinecone definition with a credentials block added: listed as a
     # connection node, with nothing else changed
-    services = _services_with_connection_nodes()
-    services['services']['store_pinecone']['credentials'] = {'type': 'pinecone', 'label': 'Pinecone'}
+    definitions = _connection_definitions()
+    definitions['store_pinecone']['credentials'] = {'type': 'pinecone', 'label': 'Pinecone'}
     engine = _connection_engine(
-        services=services,
+        definitions,
         credential_types=[{'type': 'openai', 'label': 'OpenAI'}, {'type': 'pinecone', 'label': 'Pinecone'}],
         credential_records=[_openai_record(id='conn-2', name='Vectors', type='pinecone', scope='user')],
     )

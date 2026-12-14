@@ -50,11 +50,11 @@ def node_schema(provider: str) -> Optional[Dict[str, Any]]:
     """
     schema = getServiceSchema(provider)
     if schema is None:
-        # A node EaaS serves and has not unpacked is not in the engine's
-        # registry: its schema is the one the engine resolved from its
-        # definition when the node store started. The store exists only in a
-        # process that started it (EaaS), so it is read where it is loaded and
-        # never imported from here.
+        # A node the rail serves is not in the engine's registry: its schema
+        # is the one the engine resolved from its definition when the request
+        # being served resolved the node (node_store.use). The store is
+        # loaded only in the server's process, so it is read where it is
+        # loaded and never imported from here.
         store = sys.modules.get('ai.modules.task.node_store')
         schema = store.schema(provider) if store is not None and provider else None
     return None if schema is None else IJson.toDict(schema)

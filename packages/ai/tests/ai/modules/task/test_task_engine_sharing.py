@@ -3121,6 +3121,14 @@ class _Deployments:
         self.artifacts: Dict[tuple, Dict[str, Any]] = {}
         self.developer_orgs = {'acme': 'org-1'}
 
+    def platform_org_id(self):
+        """The org the platform's seeds are under: none is seeded here, so no node resolves from it."""
+        return 'local'
+
+    async def publish_get(self, org_id, kind, app_id, audience):
+        """One publish binding: none in memory (a run with no caller asks the public binding of each node)."""
+        return None
+
     async def check_spend(self, org_id):
         """No balance in memory: the org may always open a pipe."""
         return None
@@ -3169,6 +3177,9 @@ class _Deployments:
         # from the one publish table — the team and personal pointers and the
         # public row alike, each with its audience and the review state of
         # the version it points at
+        if kind == 'node':
+            # This rail holds no node: a start that asks for the rows of a node its pipeline names finds none
+            return []
         assert kind == 'pipe'
         rows = []
         for (org, slot, project), dep in self.deployments.items():
@@ -3692,10 +3703,20 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
     """Each control's spec resolves its callers' version of a published node: one version shares, two do not."""
     versions = iter(['sha-1', 'sha-2', 'sha-1'])
 
-    async def resolve(account_info, pipeline):
-        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        # A start's resolution (the published nodes, then the seeded ones); a lookup's reads none here
+        if not engine_rows:
+            return {}, {}
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}, {}
 
-    monkeypatch.setattr(task_server.node_store, 'resolve', resolve)
+    async def requirement_files(node):
+        # The rail's files of a version, which the stand-in rows above have no store path for
+        return {'requirements.txt': f'echo-of-{node["sha256"]}\n'}
+
+    monkeypatch.setattr(task_server.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server.node_store, 'requirement_files', requirement_files)
+    # A server started with no node sources: every node's files are its rail version's
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
     ts = _server()
     a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
     b = await _publish(ts, _pipeline(), user='user-b', org='org-b')
@@ -3705,3 +3726,52 @@ async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engi
     assert a.nodes['acme.echo']['sha256'] == 'sha-1' and b.nodes['acme.echo']['sha256'] == 'sha-2'
     # The engine unpacks the version its key names
     assert a.task.nodes == a.nodes and b.task.nodes == b.nodes
+    # And its task file carries that version's requirement files, by the node's folder
+    assert a.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-1\n'}}
+    assert b.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-2\n'}}
+    assert a.task.node_requirements == a.node_requirements and b.task.node_requirements == b.node_requirements
+    # The files are no part of the engine key: the third control, served the first version, shares its engine
+    assert c.node_requirements == a.node_requirements
+
+
+@pytest.mark.asyncio
+async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refused_on_the_spec_as_built(
+    catalog, engines, deployments, monkeypatch
+):
+    """The call reads its source's kind before the run's nodes are resolved: the kind the spec is built with decides."""
+    monkeypatch.setitem(DEFAULTS, 'telegram_src', {'mode': 'Source'})
+    monkeypatch.setitem(PATHS, 'telegram_src', 'nodes.telegram_src')
+    monkeypatch.setitem(CLASSES, 'telegram_src', ['source'])
+    monkeypatch.setitem(KINDS, 'telegram_src', 'listener')
+    # The call's own read answered from the node version served before the promotion: a request source
+    monkeypatch.setattr(TaskServer, '_drives_itself', staticmethod(lambda components, source, nodes=None: False))
+    ts = _server()
+    listener = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'name': 'Doc brain',
+        'source': 'src_1',
+        'components': [
+            {'id': 'src_1', 'provider': 'telegram_src', 'config': {}},
+            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'src_1'}]},
+        ],
+    }
+    deployments.deploy('=team/team-1', pipeline=listener)
+    data_only = AccountInfo(
+        auth='rr_key',
+        userId='user-a',
+        devTeam='team-1',
+        teamOrder=['team-1'],
+        organization={
+            'id': 'org-1',
+            'name': '',
+            'permissions': [],
+            'teams': [{'id': 'team-1', 'name': 'Team-1', 'permissions': ['task.data']}],
+            'developerId': 'acme',
+        },
+    )
+
+    with pytest.raises(PermissionError, match="Permission 'task.control' denied for this task"):
+        await _resolve(ts, 'acme.docBrain', data_only, 'task.data')
+
+    assert list(ts._task_control) == [] and ts._engines == {}

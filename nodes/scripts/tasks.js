@@ -34,7 +34,6 @@ const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
 const { spawn: spawnProcess } = require('child_process');
-const AdmZip = require('adm-zip');
 const { stripComments } = require('jsonc-parser');
 const {
 	syncDir,
@@ -46,6 +45,7 @@ const {
 	readDirSafe,
 	PROJECT_ROOT,
 	DIST_ROOT,
+	SEED_DIR,
 	OVERLAY_ROOT,
 	startServer,
 	stopServer,
@@ -66,7 +66,7 @@ const {
 	isWindows,
 	loadPackageJson,
 } = require('../../scripts/lib');
-const { nodeLibrary, stageNodeLibrary, makeNodeModule } = require('./node-build');
+const { nodeLibrary, stageNodeLibrary, stagedLibrary, makeNodeModule } = require('./node-build');
 const {
 	WSL_ENV,
 	WSL_PROBE_SCRIPT,
@@ -99,25 +99,31 @@ const SRC_NODE_DIRS = new Map(
 const TEST_DIR = path.join(PACKAGE_DIR, 'test');
 const DIST_DIR = path.join(DIST_ROOT, 'server', 'nodes');
 
-// The Python nodes ship in one archive, each under <name>/, beside the index.json that names it
-const PACKAGES_DIR = path.join(DIST_ROOT, 'nodes');
+// The folder in the server's nodes/ where an older build kept each seeded node's requirement
+// files, without its code. A sync removes it, and forgets its files, which were packaged under
+// their source paths
+const STALE_REQUIREMENTS_DIR = 'node-requirements';
 
-// A packaged node's requirement files stay in the server, without its code, for the
-// constraints solve and the image's wheel cache; the dash keeps it from importing
-const REQUIREMENTS_DIR = path.join(DIST_DIR, 'node-requirements');
+// The developer id a seeded node is published under on the rail: its id there is
+// rocketride.<logical type> (scripts/lib/registerApp.js PLATFORM_DEVELOPER_ID is the apps' one)
+const PLATFORM_DEVELOPER_ID = 'rocketride';
 
-// The index format the engine reads; bump it when that format changes
-const NODES_CONTRACT = 2;
+// The version of a definition that names none
+const SEED_NODE_VERSION = '1.0.0';
+
+// The only folder a node may import from besides its own: it is in every engine
+const SHARED_NODE = 'core';
 
 // The longest a probe of capture() may take: the bound the docker runtime puts on its short CLI calls
 const CAPTURE_TIMEOUT_MS = 60000;
 
-// The node the engine itself needs stays in the server; so do the C++ ones
+// The node the engine itself needs stays in the server. Every other node, Python or C++, is a
+// seed: a run downloads it from the rail
 const SERVER_NODES = new Set(['core']);
 
 // A test node (a folder named test_*) is for this repository's suites, which load it from
-// nodes/src/nodes in a source tree; no packaged build carries it: not the archive, not the
-// index, not the server's nodes or their requirement files
+// nodes/src/nodes in a source tree; no packaged build carries it: not the seeds, not the
+// server's nodes
 const isTestNode = (name) => name.startsWith('test_');
 
 // Build inputs or runtime files - none of it belongs in dist.
@@ -152,7 +158,7 @@ function makeSyncNodesAction() {
 			task.output = 'Scanning for changes...';
 			const stats = {};
 			const packages = await syncNodes(stats);
-			task.output = `${formatSyncStats(stats)}, ${Object.keys(packages).length} packages`;
+			task.output = `${formatSyncStats(stats)}, ${Object.keys(packages).length} seeded nodes`;
 		},
 	};
 }
@@ -161,32 +167,134 @@ function makeSyncNodesAction() {
 const SYNC = {
 	srcNodeDirs: SRC_NODE_DIRS,
 	distDir: DIST_DIR,
-	packagesDir: PACKAGES_DIR,
-	archiveName: async () => `rocketride-nodes-v${(await loadPackageJson()).version}.zip`,
+	seedDir: SEED_DIR,
+	// `keep` names the files of the seed folder the source does not hold (a C++ node's library):
+	// they are neither copied nor removed
+	copySeed: (src, dest, stats, keep = []) =>
+		syncDir(src, dest, { package: true, ignore: [...IGNORE, ...keep] }, stats),
+	recordSeed: (file, packaged) => setState(['package', file], [packaged]),
 	libraryOf: nodeLibrary,
+	// A C++ node's library, put into its seed folder: the names of its files there
+	stageLibrary: async (name, src, stats) => {
+		await stageNodeLibrary(name, src, stats);
+		return stagedLibrary(name, src);
+	},
 	copyFile: (src, dest, stats) => syncFile(src, dest, { package: true }, stats),
 	copyNode: (name, src, stats) => syncNode(name, src, stats),
 	forget: (src) => setState(['package', src], null),
 };
 
-// The server keeps core and the C++ nodes; every other node goes into the archive beside
-// index.json, and only its requirement files stay in the server. Returns the index's nodes
+// The server keeps core; every other node, Python or C++, is a seed (seed/nodes/<name>/, listed in
+// seed/nodes.json), its requirement files with it, and nothing of it stays in the server. Returns
+// the seeded nodes: name -> {services: {definition file: its JSON text}, requires}
 async function syncNodes(stats, sync = SYNC) {
 	sync = { ...SYNC, ...sync };
-	const requirementsDir = path.join(sync.distDir, path.basename(REQUIREMENTS_DIR));
-	const archive = await sync.archiveName();
-	const { zip, packages, sources } = await packageNodes(stats, sync, requirementsDir);
-	await dropStale(sync, packages, sources, requirementsDir, archive);
-	await writeIndex(stats, sync, archive, zip, packages);
+	const { packages, sources, libraries } = await packageNodes(stats, sync);
+	await dropStale(sync);
+	await writeSeeds(stats, sync, packages, sources, libraries);
 	return packages;
 }
 
-// Copies the server's nodes into it and packs every other one into the archive, with only its
-// requirement files left in the server; the archive, the index's entries and each node's source folder
-async function packageNodes(stats, { srcNodeDirs, distDir, libraryOf, copyFile, copyNode, forget }, requirementsDir) {
-	const zip = new AdmZip();
+// Copies every packaged node into the seed root, seed/nodes/<name>/, and writes seed/nodes.json:
+// the manifest the server's seed step reads to publish each node on the rail, shaped like the
+// apps' seed/apps.json. A node that left the source leaves the seed. `libraries` names the
+// library files of each C++ node, which are in its seed folder already
+async function writeSeeds(stats, { seedDir, copySeed, recordSeed, forget }, packages, sources, libraries = {}) {
+	const nodesDir = path.join(seedDir, 'nodes');
+	const entries = [];
+	for (const name of Object.keys(packages).sort()) {
+		await copySeed(sources[name], path.join(nodesDir, name), stats, libraries[name] ?? []);
+		entries.push(...seedEntries(name, sources[name], packages[name].services));
+	}
+
+	// Two definitions under one id would be one node on the rail
+	const seen = new Map();
+	for (const entry of entries) {
+		const first = seen.get(entry.id);
+		if (first) {
+			throw new Error(
+				`${entry.moduleId}/${entry.services} and ${first.moduleId}/${first.services} both define ${entry.id}`
+			);
+		}
+		seen.set(entry.id, entry);
+	}
+
+	// One namespace across apps and nodes: the rail refuses a node under an app's id, so the
+	// build says so first. The app build checks the other way (scripts/lib/registerApp.js)
+	const refuseAppIds = () => {
+		const taken = seedIdsOf(path.join(seedDir, 'apps.json'), 'apps');
+		for (const entry of entries) {
+			if (taken.has(entry.id.toLowerCase())) {
+				throw new Error(
+					`${entry.moduleId}/${entry.services} defines ${entry.id}, which is an app's id: ` +
+						'a node and an app may not share one. Change the protocol of the definition.'
+				);
+			}
+		}
+	};
+	refuseAppIds();
+
+	for (const name of await readDirSafe(nodesDir)) {
+		if (name in packages) continue;
+		await fs.promises.rm(path.join(nodesDir, name), { recursive: true, force: true });
+		// Or server:package still lists the copy
+		await forget(path.join(PACKAGE_DIR, 'src', 'nodes', name));
+	}
+
+	const manifest = path.join(seedDir, 'nodes.json');
+	await fs.promises.mkdir(seedDir, { recursive: true });
+	await fs.promises.writeFile(manifest, `${JSON.stringify({ nodes: entries }, null, '\t')}\n`);
+	// Again now that the manifest is there: an app registered by a parallel build while this one
+	// was copying saw no nodes.json, so neither check saw the other's id
+	refuseAppIds();
+	// Packaged relative to dist/server, as seed/apps.json is
+	await recordSeed(manifest, 'seed/nodes.json');
+}
+
+// The ids a seed manifest lists under `key` ('apps' in apps.json, 'nodes' in nodes.json), in
+// lower case; none when the build has not written that manifest (yet)
+function seedIdsOf(file, key) {
+	if (!fs.existsSync(file)) return new Set();
+	const listed = JSON.parse(fs.readFileSync(file, 'utf8'))[key] ?? [];
+	return new Set(listed.map((entry) => String(entry.id).toLowerCase()));
+}
+
+// The seed manifest's entries of one node folder: one per definition file, since a folder can
+// hold several (tool_google_workspace defines Gmail, Calendar and more). Each is shaped like an
+// apps.json entry, its fields taken from the definition; `services` names the definition file
+function seedEntries(name, srcDir, services) {
+	const hasReadme = fs.existsSync(path.join(srcDir, 'README.md'));
+	return Object.keys(services)
+		.sort()
+		.map((file) => {
+			const definition = JSON.parse(services[file]);
+			const logicalType = String(definition.protocol ?? '').replace(/:\/\/$/, '');
+			if (!logicalType) throw new Error(`${name}/${file} names no protocol`);
+			const id = `${PLATFORM_DEVELOPER_ID}.${logicalType}`;
+			const description = definition.description ?? '';
+			return {
+				id,
+				moduleId: name,
+				services: file,
+				publisher: '',
+				name: definition.title ?? logicalType,
+				description: Array.isArray(description) ? description.join('') : String(description),
+				version: definition.version ?? SEED_NODE_VERSION,
+				// Rail paths, as an app's are: the server answers them from the version's store folder
+				readme: hasReadme ? `/nodes/${id}/README.md` : '',
+				icon: definition.icon ? `/nodes/${id}/${definition.icon}` : '',
+				categories: Array.isArray(definition.classType) ? definition.classType : [],
+				mode: 'free',
+			};
+		});
+}
+
+// Copies the server's nodes into it and reads every other one, none of which stays in the server;
+// each seeded node's entry, its source folder and a C++ node's library file names
+async function packageNodes(stats, { srcNodeDirs, distDir, libraryOf, stageLibrary, copyFile, copyNode, forget }) {
 	const packages = {};
 	const sources = {};
+	const libraries = {};
 
 	for (const [name, srcDir] of srcNodeDirs) {
 		const src = path.join(srcDir, name);
@@ -196,152 +304,93 @@ async function packageNodes(stats, { srcNodeDirs, distDir, libraryOf, copyFile, 
 			continue;
 		}
 
-		// Left out, and an older build's copy in the server goes (its requirement files go
-		// in dropStale, since it is not packaged)
+		// Left out, and an older build's copy in the server goes
 		if (isTestNode(name)) {
 			await removeDir(path.join(distDir, name));
 			await forget(src);
 			continue;
 		}
 
-		const lib = await libraryOf(name, src);
-		if (lib || SERVER_NODES.has(name)) {
+		if (SERVER_NODES.has(name)) {
 			await copyNode(name, src, stats);
 			continue;
 		}
 
-		const { files, entry } = await packageNode(name, src);
-		for (const [file, data] of Object.entries(files)) zip.addFile(`${name}/${file}`, data);
+		// A C++ node is seeded like any other, with the library it was built into in its seed
+		// folder: the seed's digest covers the library, so a rebuilt one is a new version on the rail
+		if (await libraryOf(name, src)) libraries[name] = await stageLibrary(name, src, stats);
+
+		const entry = await readNode(name, src);
+		// A run holds only the nodes its pipeline names, so a node that imports another node's
+		// folder would not find it: refused here, where the author of the import sees it
+		const foreign = entry.requires.filter((other) => other !== SHARED_NODE);
+		if (foreign.length) {
+			throw new Error(
+				`The node ${name} imports another node (${foreign.map((other) => `nodes.${other}`).join(', ')}). ` +
+					`A node may import only its own folder and nodes.${SHARED_NODE}; ` +
+					`move what they share into nodes.${SHARED_NODE}.`
+			);
+		}
 		packages[name] = entry;
 		sources[name] = src;
 
-		// It no longer ships inside the server archive, but its requirements do
+		// Not in the server's nodes/: a run downloads it, and its requirement files are in its seed
 		await removeDir(path.join(distDir, name));
 		await forget(src);
-		for (const file of await readDirSafe(src)) {
-			if (!/^(requirement.*\.txt|overrides\.txt)$/.test(file)) continue;
-			await copyFile(path.join(src, file), path.join(requirementsDir, name, file), stats);
+	}
+
+	return { packages, sources, libraries };
+}
+
+// Removes from the server's nodes/ what this build does not put there: whatever an older build
+// left that the source does not hold, such as an index.json, a nodes/__init__.py, the folder of a
+// node the source no longer has, or the folder of seeded nodes' requirement files
+async function dropStale({ srcNodeDirs, distDir, forget }) {
+	// Each of those requirement files was packaged under its own source file: forgotten, or
+	// server:package still lists it
+	const requirementsDir = path.join(distDir, STALE_REQUIREMENTS_DIR);
+	for (const name of await readDirSafe(requirementsDir)) {
+		const src = path.join(srcNodeDirs.get(name) ?? path.join(PACKAGE_DIR, 'src', 'nodes'), name);
+		for (const file of await readDirSafe(path.join(requirementsDir, name))) {
+			await forget(path.join(src, file));
 		}
 	}
 
-	// A node it needs that the server keeps is on disk already; only packaged ones are listed
-	for (const entry of Object.values(packages)) {
-		entry.requires = entry.requires.filter((other) => other in packages);
-	}
-	// A run unpacks a node only after the nodes it imports (node_store._with_requires), so a
-	// failed unpack never leaves one on disk without them. Nodes that import each other have no
-	// such order: refused here, where the author of the import sees it
-	const cycle = requiresCycle(packages);
-	if (cycle) {
-		throw new Error(
-			`Nodes import each other: ${cycle.join(' -> ')}. ` +
-				'Move what they share into one of them, or into a node both import.'
-		);
-	}
-	return { zip, packages, sources };
-}
-
-// The first cycle among the packaged nodes' `requires`, as the names along it (the first
-// repeated at the end), or null when every node can be placed after the nodes it imports
-function requiresCycle(packages) {
-	const done = new Set();
-	const visit = (name, trail) => {
-		if (trail.includes(name)) return [...trail.slice(trail.indexOf(name)), name];
-		if (done.has(name)) return null;
-		for (const other of packages[name].requires) {
-			const cycle = visit(other, [...trail, name]);
-			if (cycle) return cycle;
-		}
-		done.add(name);
-		return null;
-	};
-	for (const name of Object.keys(packages).sort()) {
-		const cycle = visit(name, []);
-		if (cycle) return cycle;
-	}
-	return null;
-}
-
-// Removes what this build no longer ships: a file an older build left in the server, another
-// version's archive, and the requirement files of a node that is gone or no longer has them
-async function dropStale({ srcNodeDirs, distDir, packagesDir, forget }, packages, sources, requirementsDir, archive) {
-	// Such as a nodes/__init__.py
 	for (const name of await readDirSafe(distDir)) {
-		if (srcNodeDirs.has(name) || name === path.basename(requirementsDir)) continue;
+		if (srcNodeDirs.has(name)) continue;
 		await fs.promises.rm(path.join(distDir, name), { recursive: true, force: true });
+		// Or server:package still lists the copy
 		await forget(path.join(PACKAGE_DIR, 'src', 'nodes', name));
 	}
-
-	// Another version's archive, so it is not published again
-	for (const file of await readDirSafe(packagesDir)) {
-		if (file !== archive && file !== 'index.json') {
-			await fs.promises.rm(path.join(packagesDir, file), { recursive: true, force: true });
-		}
-	}
-	for (const name of await readDirSafe(requirementsDir)) {
-		for (const file of await readDirSafe(path.join(requirementsDir, name))) {
-			if (name in packages && fs.existsSync(path.join(sources[name], file))) continue;
-			await fs.promises.rm(path.join(requirementsDir, name, file), { force: true });
-			// Or server:package still lists the copy
-			await forget(path.join(sources[name] ?? path.join(PACKAGE_DIR, 'src', 'nodes', name), file));
-		}
-		if (!(name in packages)) {
-			await fs.promises.rm(path.join(requirementsDir, name), { recursive: true, force: true });
-		}
-	}
 }
 
-// Writes the archive and its index beside the server, and the index into the server too
-async function writeIndex(stats, { distDir, packagesDir, copyFile }, archive, zip, packages) {
-	const index = { contract: NODES_CONTRACT, archive, nodes: packages };
-	await fs.promises.mkdir(packagesDir, { recursive: true });
-	await fs.promises.writeFile(path.join(packagesDir, archive), zip.toBuffer());
-	await fs.promises.writeFile(path.join(packagesDir, 'index.json'), JSON.stringify(index));
-	// The server archive carries its own copy, so an engine reads the index of the build that made it
-	await copyFile(path.join(packagesDir, 'index.json'), path.join(distDir, 'index.json'), stats);
-}
-
-// The digest of a node's files ({path inside the node: bytes}), as ai.common.node_packages.content_digest:
-// the sha256 of '<path>\0<sha256 hex of the file>\n' for each file in path order (code point, as Python sorts)
-function contentDigest(files) {
-	const digest = crypto.createHash('sha256');
-	for (const file of Object.keys(files).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) {
-		digest.update(`${file}\0${crypto.createHash('sha256').update(files[file]).digest('hex')}\n`);
-	}
-	return digest.digest('hex');
-}
-
-// A node's files with its .rrnode marker, keyed by their path inside the node, and its index entry
-async function packageNode(name, srcDir) {
+// What the build reads of a node's folder: its definitions ({definition file: its JSON text, the
+// comments removed}) and the other node folders its Python imports (`requires`)
+async function readNode(name, srcDir) {
 	const { glob } = require('glob');
 
-	// Definitions travel as text so Python reads 1.0 as a float; JSON.parse checks they are plain JSON
 	const services = {};
-	const icons = {};
 	const requires = new Set();
-	const files = {};
-	// Paths with '/' on every OS: they are part of the digest
 	const found = await glob('**', { cwd: srcDir, nodir: true, ignore: IGNORE });
 	for (const file of found.map((entry) => entry.replace(/\\/g, '/')).sort()) {
-		const data = await fs.promises.readFile(path.join(srcDir, file));
-		files[file] = data;
-		// Another node it imports must be on disk beside it
 		if (file.endsWith('.py')) {
-			for (const [, other] of data.toString('utf8').matchAll(/^\s*(?:from|import)\s+nodes\.(\w+)/gm)) {
+			const text = await fs.promises.readFile(path.join(srcDir, file), 'utf8');
+			for (const [, other] of text.matchAll(/^\s*(?:from|import)\s+nodes\.(\w+)/gm)) {
 				if (other !== name) requires.add(other);
 			}
 		}
 		if (!/^services.*\.json$/.test(file)) continue;
 
-		const text = stripComments(data.toString('utf8'));
+		// JSON.parse checks the definition is plain JSON once its comments are removed
+		const text = stripComments(await fs.promises.readFile(path.join(srcDir, file), 'utf8'));
 		const { icon } = JSON.parse(text);
 		services[file] = text;
-		if (icon) icons[icon] = await fs.promises.readFile(path.join(srcDir, icon), 'utf8');
+		// The rail serves the icon by the path the definition names
+		if (icon && !fs.existsSync(path.join(srcDir, icon))) {
+			throw new Error(`${name}/${file} names the icon ${icon}, which is not in the node's folder`);
+		}
 	}
-	files['.rrnode'] = Buffer.from(JSON.stringify({ name }));
-
-	const sha256 = contentDigest(files);
-	return { files, entry: { sha256, services, icons, requires: [...requires].sort() } };
+	return { services, requires: [...requires].sort() };
 }
 
 // The environment of an engine started here, and of the docker and kubectl it runs: this
@@ -605,9 +654,20 @@ function makeRunPytestAction(options = {}) {
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
 
 			// Warmup only concerns the dynamic tests; collecting just those keeps it quick.
-			const testsDir = mode === 'warmup' ? path.join(TEST_DIR, 'test_dynamic_full.py') : TEST_DIR;
+			let testsDir = mode === 'warmup' ? path.join(TEST_DIR, 'test_dynamic_full.py') : TEST_DIR;
 			if (mode === 'warmup') {
 				extraArgs.unshift(path.join(TEST_DIR, 'test_dynamic.py'));
+			}
+			// nodes:test-full's own part: only the full tests. nodes:test runs the rest after it
+			const fullOnly = mode === 'run' && options.full_only;
+			if (fullOnly) {
+				const [first, ...rest] = fullTestTargets();
+				if (!first) {
+					task.output = 'No full node tests found';
+					return;
+				}
+				testsDir = first;
+				extraArgs.unshift(...rest);
 			}
 
 			if (!options.test_full) {
@@ -673,7 +733,8 @@ function makeRunPytestAction(options = {}) {
 			}
 			await pytest();
 
-			if (mode !== 'run') return;
+			// The static checks below belong to nodes:test, which follows a full-only run
+			if (mode !== 'run' || fullOnly) return;
 
 			// The node README schema validator's own tests live at the repo
 			// root; they are part of the node contract, so they run here.
@@ -722,6 +783,31 @@ function makeRunPytestAction(options = {}) {
 	};
 }
 
+/**
+ * The full node tests: every `test_*_full.py` file and `test_*_full` folder under the test folder, the ones
+ * nodes:test leaves out.
+ *
+ * @param {string} [root]  The test folder.
+ * @returns {string[]} Their absolute paths, sorted; a file inside a full folder is not listed again.
+ */
+function fullTestTargets(root = TEST_DIR) {
+	const found = [];
+	const walk = (folder) => {
+		for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+			const full = path.join(folder, entry.name);
+			if (entry.isDirectory()) {
+				if (entry.name === '__pycache__') continue;
+				if (/^test_.*_full$/.test(entry.name)) found.push(full);
+				else walk(full);
+			} else if (/^test_.*_full\.py$/.test(entry.name)) {
+				found.push(full);
+			}
+		}
+	};
+	walk(root);
+	return found.sort();
+}
+
 function makeDocsGenerateAction() {
 	return {
 		run: async (ctx, task) => {
@@ -754,24 +840,13 @@ function makeInstallTestDepsAction() {
 				ENGINE,
 				[
 					'-c',
-					'import sys; from depends import depends; depends(sys.argv[1])',
+					// shared: the packages are for the test run that follows, so they go into the
+					// engine's packages or this step fails
+					'import sys; from depends import depends; depends(sys.argv[1], shared=True)',
 					path.join(TEST_DIR, 'requirements.txt'),
 				],
 				{ task, cwd: PACKAGE_DIR }
 			);
-		},
-	};
-}
-
-// Unpacks every node of the node archive into the server's nodes/, through the code a run uses
-// (scripts/place-nodes.py). EaaS places the nodes a pipeline names before that run's engine
-// starts; a test that loads a node without EaaS stands in for such an engine and needs them there.
-// nodes:sync removes them again, so a test target places them after its build.
-function makePlaceNodesAction() {
-	return {
-		run: async (ctx, task) => {
-			task.output = 'Unpacking the nodes...';
-			await execCommand(ENGINE, [path.join(__dirname, 'place-nodes.py')], { task, cwd: PACKAGE_DIR });
 		},
 	};
 }
@@ -822,13 +897,42 @@ function makeTestAction(options = {}) {
 			name: 'node-test-server',
 			setup: makeStartTestServerAction(options),
 			teardown: makeStopTestServerAction(options),
-			// The server has started by now, with the nodes still in their archive, so every run it
-			// starts goes the way a release's does: the definition from the index, the node placed
-			// before the engine. The pytest processes load nodes themselves and need them on disk.
-			steps: ['nodes:place', { name: runName, action: makeRunPytestAction(options) }],
+			// The server and the pytest processes look for a node in the source tree first (RR_NODES,
+			// set by startServer and runPytest); a run takes any other node from the rail
+			steps: [{ name: runName, action: makeRunPytestAction(options) }],
 		})
 	);
 	return { description: 'Testing nodes', steps };
+}
+
+/**
+ * nodes:test-full: the long-running tests first, then everything nodes:test runs.
+ *
+ * The long-running tests are the full node tests (`fullTestTargets`: the `fulltest` profiles, with their
+ * models) and the doors' tests of the ai package (ai:run-pytest-doors), which the door nodes depend on. The
+ * doors' tests are left out when the caller selects tests (--pytest, --pytest-pattern, --markers): the
+ * selection names node tests. A report-only run (--list-skipped, --warmup=plan) covers the full and the
+ * ordinary node tests in one listing, as before.
+ *
+ * @param {object} [options]  Builder options, as nodes:test takes them.
+ * @returns {object} The action, its steps.
+ */
+function makeFullTestAction(options = {}) {
+	if (options.listSkipped || options.warmup === 'plan') {
+		return makeTestAction({ ...options, test_full: true });
+	}
+	const selects = !!(options.pytest || options.pytestPattern || options.markers);
+	return {
+		description: 'Testing nodes, the long-running tests first',
+		steps: [
+			{
+				name: 'nodes:test-full:long',
+				action: () => makeTestAction({ ...options, test_full: true, full_only: true }),
+			},
+			...(selects ? [] : ['ai:run-pytest-doors']),
+			'nodes:test',
+		],
+	};
 }
 
 // nodes:test --runtime=docker needs a daemon and the node image of this engine
@@ -962,7 +1066,9 @@ function makeBuildImageAction(options = {}) {
 			);
 
 			// Tagged twice: container:sync overlays <version> from <version>-clean,
-			// and compares this engine with the one the label records
+			// and compares this engine with the one the label records. The seeded nodes
+			// are a context of their own: the wheel cache is warmed from their requirement
+			// files, which never land in the image
 			task.output = `Building ${node}...`;
 			await execCommand(
 				'docker',
@@ -973,6 +1079,8 @@ function makeBuildImageAction(options = {}) {
 					path.join(dockerDir, 'Dockerfile.node'),
 					'--build-arg',
 					`ENGINE_BASE=${base}`,
+					'--build-context',
+					`seed-nodes=${path.join(SEED_DIR, 'nodes')}`,
 					'--label',
 					`rocketride.engine-sha256=${await engineSha256()}`,
 					'-t',
@@ -991,7 +1099,8 @@ function makeBuildImageAction(options = {}) {
 
 // Stage 0 of the container tests: the node image as a run gets it, checked by
 // docker/test-node-image.sh (the release workflow runs the same script before
-// signing). container:test then runs nodes:test through the docker runtime.
+// signing), with the seeded nodes the image's cache was warmed from.
+// container:test then runs nodes:test through the docker runtime.
 function makeTestImageAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -1000,7 +1109,8 @@ function makeTestImageAction(options = {}) {
 
 			const { node } = await imageNames();
 			task.output = `Checking ${node}...`;
-			await execCommand('sh', [path.join(PROJECT_ROOT, 'docker', 'test-node-image.sh'), node], {
+			const script = path.join(PROJECT_ROOT, 'docker', 'test-node-image.sh');
+			await execCommand('sh', [script, node, path.join(SEED_DIR, 'nodes')], {
 				task,
 				verbose: options.verbose,
 			});
@@ -1436,7 +1546,6 @@ async function syncNode(name, srcDir, stats) {
 	const distDir = path.join(DIST_DIR, name);
 
 	await syncDir(srcDir, distDir, { mirror: false, package: true, ignore: IGNORE }, stats);
-	await stageNodeLibrary(name, srcDir, stats);
 }
 
 // Why the image tasks cannot run here, or null. They are Linux only (elsewhere
@@ -1478,7 +1587,6 @@ const nodesModule = {
 	actions: [
 		// Internal actions
 		{ name: 'nodes:sync', action: makeSyncNodesAction },
-		{ name: 'nodes:place', action: makePlaceNodesAction },
 		{ name: 'nodes:start-server', action: makeStartTestServerAction },
 		{ name: 'nodes:stop-server', action: makeStopTestServerAction },
 		{ name: 'nodes:run-contracts', action: makeRunContractTestsAction },
@@ -1500,7 +1608,7 @@ const nodesModule = {
 			}),
 		},
 		{ name: 'nodes:test', action: (options) => makeTestAction({ ...options, test_full: false }) },
-		{ name: 'nodes:test-full', action: (options) => makeTestAction({ ...options, test_full: true }) },
+		{ name: 'nodes:test-full', action: (options) => makeFullTestAction(options) },
 		{
 			name: 'nodes:test-contracts',
 			action: () => ({
@@ -1514,7 +1622,8 @@ const nodesModule = {
 				description: 'Cleaning nodes',
 				run: async (ctx, task) => {
 					await removeDir(DIST_DIR);
-					await removeDir(PACKAGES_DIR);
+					await removeDir(path.join(SEED_DIR, 'nodes'));
+					await fs.promises.rm(path.join(SEED_DIR, 'nodes.json'), { force: true });
 					task.output = 'Cleaned nodes';
 				},
 			}),
@@ -1608,9 +1717,9 @@ module.exports = [nodesModule, containerModule, ...CPP_NODES.map(makeNodeModule)
 // Export paths for external use
 module.exports.DIST_DIR = DIST_DIR;
 module.exports.TEST_DIR = TEST_DIR;
-module.exports.packageNode = packageNode;
+module.exports.readNode = readNode;
 module.exports.isTestNode = isTestNode;
-module.exports.contentDigest = contentDigest;
 module.exports.syncNodes = syncNodes;
-module.exports.NODES_CONTRACT = NODES_CONTRACT;
 module.exports.capture = capture;
+module.exports.fullTestTargets = fullTestTargets;
+module.exports.makeFullTestAction = makeFullTestAction;

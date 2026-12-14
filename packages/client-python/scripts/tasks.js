@@ -280,10 +280,16 @@ function makeSetupTestDepsAction() {
 		description: 'Install client-python test deps via depends',
 		run: async (ctx, task) => {
 			task.output = `Installing client-python test deps (${TEST_REQUIREMENTS})...`;
-			// engine.exe uses an isolated environment - cwd must be dist/server
+			// engine.exe uses an isolated environment - cwd must be dist/server.
+			// shared: the packages are for the test run that follows, so they go
+			// into the engine's packages or this step fails
 			await execCommand(
 				ENGINE,
-				['-c', 'import sys; from depends import depends; depends(sys.argv[1])', TEST_REQUIREMENTS],
+				[
+					'-c',
+					'import sys; from depends import depends; depends(sys.argv[1], shared=True)',
+					TEST_REQUIREMENTS,
+				],
 				{ task, cwd: SERVER_DIR }
 			);
 		},
