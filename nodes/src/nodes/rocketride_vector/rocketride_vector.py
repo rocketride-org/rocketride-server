@@ -438,8 +438,7 @@ class Store(DocumentStoreBase):
             metric=self.metric,
             model=modelName,
             index={'m': self.hnsw_m, 'ef_construction': self.hnsw_ef_construction},
-            # Named only for a hybrid table: any other ensure stays the call an older rocketlib takes
-            **({'keywords': True} if self.hybrid else {}),
+            keywords=self.hybrid,
         )
         if result.get('created') and vectorSize > HNSW_MAX_DIMS:
             warning(
