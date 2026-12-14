@@ -36,9 +36,9 @@ node's own setting for it, which wins. Never ``RR_*``, ``AWS_*``, ``HF_*``,
 the node's setting.
 
 ``ROCKETRIDE_*`` is the clients' namespace (the address and key an SDK, a CLI
-or the extension reads), so a program gets none of it from the engine; a value
-a pipeline names as ``${ROCKETRIDE_*}`` in the node's setting arrives there
-filled in by the server, like any config value. A ``PYTHON*``, ``UV_*`` or
+or the extension reads), so a program gets none of it from the engine; a
+``${ROCKETRIDE_*}`` written in the node's setting arrives there as that text,
+since nothing fills it. A ``PYTHON*``, ``UV_*`` or
 ``PIP_*`` name that looks like a secret (``UV_PUBLISH_TOKEN``,
 ``UV_INDEX_<NAME>_PASSWORD``; the rule the hosted task filter uses,
 ``ai.common.secret_names``) does not pass either.

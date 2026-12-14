@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Saving a LlamaParse node checks its config against the schema and its advanced block locally, and nothing else (R418).
+Saving a LlamaParse node checks its config against the schema and its advanced block locally, and nothing else.
 
 ``validateConfig`` runs on the server's event loop, so it must never leave the
 process: it imports no SDK, installs nothing and calls nobody; a connection's

@@ -25,7 +25,7 @@ Doors API namespace for the RocketRide Python SDK.
 
 The RocketRide cloud database nodes (rocketride_sql, rocketride_vector,
 rocketride_graph) hold no connection: the server reaches each scope's
-database for them through its doors (R7). This namespace asks the server to
+database for them through its doors. This namespace asks the server to
 test one door for the signed-in person, on demand: whether the scope's
 database can be reached, has what the door needs (pgvector, Apache AGE) and,
 for the graph door, holds the graph. It never runs at save or validate.

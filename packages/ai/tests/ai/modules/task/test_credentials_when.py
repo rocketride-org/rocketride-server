@@ -49,7 +49,6 @@ from ai.modules.task.task_credentials import (
     applies,
     check_credentials,
     credential_decl,
-    env_scope_refusals,
     node_credential,
     pipeline_requirements,
     service_credential,
@@ -227,8 +226,6 @@ def resolved(monkeypatch):
         ({'bogus': 1}, False),
         ({'bogus': 1, 'auth': 'connection'}, True),
         ({'bogus': 1, 'auth': 'key'}, False),
-        # A reference kept unexpanded is a set value, compared as its text: no mode is it
-        ({'auth': '${ROCKETRIDE_AUTH}'}, False),
     ],
 )
 def test_the_declaration_applies_by_the_nodes_resolved_mode(resolved, stored, expected):
@@ -254,12 +251,12 @@ def test_a_key_known_to_rule_the_node_out_wins_over_one_whose_value_is_unknown(r
 
 
 @pytest.mark.parametrize('listed', [(None,), ('x',)])
-def test_a_reference_kept_unexpanded_is_a_set_value_that_neither_null_nor_a_text_holds(resolved, listed):
-    # D14 corrected: a Slack pipe reading its webhook URL from a variable is in webhook mode, never
-    # asked for a connection; resolved or not, the reference is compared as its text
+def test_a_set_value_is_compared_as_written_so_neither_null_nor_another_text_holds(resolved, listed):
+    # A Slack pipe with its webhook URL written is in webhook mode, never asked for a connection;
+    # resolved or not, the value is compared as written
     decl = CredentialDecl('qdrant', when=(('hook', listed),))
-    assert applies(decl, STORE, {'hook': '${ROCKETRIDE_HOOK}'}) is False
-    assert applies(decl, STORE, {'bogus': 1, 'hook': '${ROCKETRIDE_HOOK}'}) is False
+    assert applies(decl, STORE, {'hook': 'https://example.com/h'}) is False
+    assert applies(decl, STORE, {'bogus': 1, 'hook': 'https://example.com/h'}) is False
 
 
 def test_only_a_key_that_cannot_be_determined_at_all_applies_the_declaration(resolved):
@@ -285,8 +282,6 @@ def test_only_a_key_that_cannot_be_determined_at_all_applies_the_declaration(res
         ({'hook': '\t\n'}, True),
         # A value: null does not hold
         ({'hook': 'https://example.com/h'}, False),
-        # A reference kept unexpanded is a set value, never empty: null does not hold
-        ({'hook': '${ROCKETRIDE_HOOK}'}, False),
     ],
 )
 def test_a_null_holds_for_a_setting_absent_or_empty_once_resolved(resolved, stored, expected):
@@ -390,7 +385,7 @@ def test_a_declaration_without_when_applies_to_every_node_and_resolves_nothing(s
     monkeypatch.setattr(node_config, 'resolve_node_config', never)
     decl = service_credential(STORE)
     assert decl is not None and decl.when == ()
-    for stored in ({}, None, 'not a config', {'collection': '${ROCKETRIDE_X}'}, {'bogus': 1}):
+    for stored in ({}, None, 'not a config', {'collection': 'stinky'}, {'bogus': 1}):
         assert applies(decl, STORE, stored) is True
         assert node_credential(STORE, stored) == decl
 
@@ -423,40 +418,41 @@ def test_a_bad_when_is_reported_when_the_services_are_loaded():
 
 
 @pytest.mark.asyncio
-async def test_the_catalog_build_logs_a_bad_when(monkeypatch):
-    from ai.modules.task import services_catalog
+async def test_a_node_versions_expansion_logs_a_bad_when_once(monkeypatch):
+    from collections import OrderedDict
+
+    from ai.modules.task import node_store
 
     warned = []
-    monkeypatch.setattr(services_catalog, 'warning', warned.append)
-    raw = {'services': {'store_bad': {'credentials': {'type': 'qdrant'}}, 'plain': {}}, 'version': 1}
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinition', lambda name: _moded_block(when={'auth': ['vault']}))
-    monkeypatch.setattr(node_config, 'node_schema', lambda provider: copy.deepcopy(MODED_SCHEMA))
-    services_catalog.invalidate()
-    try:
-        await services_catalog.get_summary()
-    finally:
-        services_catalog.invalidate()
+    monkeypatch.setattr(node_store, 'warning', warned.append)
+    monkeypatch.setattr(node_store, '_expanded', OrderedDict())
+    # The engine takes the block (it checks the shape); its when names a value the node's setting does not have
+    monkeypatch.setattr(node_store, 'engine_entry', lambda definition: copy.deepcopy(MODED_SCHEMA))
+    definition = {**_moded_block(when={'auth': ['vault']}), 'protocol': 'store_bad://'}
+    node = {'nodeId': 'store_bad', 'sha256': 'bad', 'services': {'services.json': definition}, 'icons': {}}
+
+    await node_store.expanded(node)
+    await node_store.expanded(node)
+
     assert warned == [
-        'SERVICE_CREDENTIALS_INVALID: The services.json of store_bad declares its credential wrongly: '
+        'NODE_CREDENTIALS_INVALID: The services.json of store_bad declares its credential wrongly: '
         '"credentials.when" gives "auth" \'vault\', which is not one of its values'
     ]
 
 
-def test_the_requirements_and_rule_6_say_a_bad_declaration_rather_than_skip_it_in_silence(moded, monkeypatch):
-    """L3: what check_credentials reports as an error, the requirements and the rule-6 scan log in its words."""
+def test_the_requirements_say_a_bad_declaration_rather_than_skip_it_in_silence(moded, monkeypatch):
+    """L3: what check_credentials reports as an error, the requirements log in its words."""
     warned = []
     monkeypatch.setattr(task_credentials, 'warning', warned.append)
     monkeypatch.setitem(BLOCK, 'when', {'auth': ['vault']})
 
     assert pipeline_requirements(_stored(_node('store_1'))) == []
-    assert env_scope_refusals([('store_1', STORE, {})]) == {}
     said = 'The services.json of store_q declares its credential wrongly: "credentials.when" gives "auth" \'vault\''
-    assert len(warned) == 2 and all(message.startswith(said) for message in warned)
+    assert len(warned) == 1 and warned[0].startswith(said)
 
 
 # =============================================================================
-# EVERY PER-NODE READER: requirements, rule 6, validation, start
+# EVERY PER-NODE READER: requirements, validation, start
 # =============================================================================
 
 
@@ -464,14 +460,6 @@ def test_the_requirements_list_a_node_whose_declaration_applies_and_omit_one_who
     pipeline = _stored(_node('store_1'), _node('store_2', auth='connection'), _node('store_3', auth='key'))
 
     assert pipeline_requirements(pipeline) == [{**_need('store_2'), 'pipeline': 'Doc brain'}]
-
-
-def test_rule_6_reads_no_scope_of_a_node_whose_declaration_does_not_apply(moded):
-    nodes = [
-        ('store_1', STORE, {'collection': '${ROCKETRIDE_X}'}),
-        ('store_2', STORE, {'collection': '${ROCKETRIDE_X}', 'auth': 'connection'}),
-    ]
-    assert list(env_scope_refusals(nodes)) == ['store_2']
 
 
 @pytest.mark.asyncio
@@ -518,7 +506,7 @@ async def test_a_start_asks_no_connection_of_a_node_whose_declaration_does_not_a
 
 @pytest.mark.asyncio
 async def test_every_per_node_reader_goes_through_node_credential(catalog, engines, moded, monkeypatch):
-    """Condition 4: rule 6, the requirements, both lookups of a validation and the start all ask the one function."""
+    """Condition 4: the requirements, a validation and the start all ask the one function."""
     import inspect
 
     asked = []
@@ -530,13 +518,13 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
         return real(provider, stored)
 
     monkeypatch.setattr(task_credentials, 'node_credential', counting)
-    # The connection mode with a scope set from the environment: rule 6 refuses it, and the
-    # validation's lookup for a refused node is asked as well as its lookup for any other
-    refused = _node('store_1', auth='connection', collection='${ROCKETRIDE_X}')
     pipeline_requirements(_stored(_node('store_2')))
-    env_scope_refusals([('store_2', STORE, {})])
     await check_credentials(
-        [refused, _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1', told=_caller('user-a')
+        [_node('store_1', auth='connection'), _node('store_2')],
+        org_id='org-1',
+        user_id='user-a',
+        team_id='team-1',
+        told=_caller('user-a'),
     )
     ring = _Keyring(ROW, everyone=ROW.row_id)
     set_keyring_backend(ring)
@@ -546,9 +534,10 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
         set_keyring_backend(None)
 
     callers = {function for function, _line in asked}
-    assert callers == {'env_scope_refusals', 'pipeline_requirements', 'check_credentials', 'resolve_credentials'}
-    # Both of check_credentials' lookups: the refused node's and every other node's
-    assert len({line for function, line in asked if function == 'check_credentials'}) == 2
+    assert callers == {'pipeline_requirements', 'check_credentials', 'resolve_credentials'}
+    # check_credentials asks it from one place, once for each node
+    validation = [line for function, line in asked if function == 'check_credentials']
+    assert len(validation) == 2 and len(set(validation)) == 1
 
 
 # =============================================================================
