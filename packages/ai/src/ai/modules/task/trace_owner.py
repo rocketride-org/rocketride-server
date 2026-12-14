@@ -70,6 +70,12 @@ class TraceOwner:
         app_id: The app a spec run was started for (``''`` for none): part
             of the usage row's key, and what the account side pays the
             app's publisher from.
+        request_seq: The opener's own number of the request that started the
+            tree (its DAP ``seq``), for a request sent in one frame: the
+            opener learns the tree's id only from the answer, so its events
+            are delivered to it stamped with this number, which it holds
+            from before it sent the request. None for a tree an open
+            started: its opener has the id from the open's answer.
     """
 
     control_key: str
@@ -81,6 +87,7 @@ class TraceOwner:
     team: str = ''
     version: Optional[int] = None
     app_id: str = ''
+    request_seq: Optional[int] = None
 
 
 # ==== The registry ===============================================================
@@ -113,12 +120,13 @@ class TraceOwners:
         team: str = '',
         version: Optional[int] = None,
         app_id: str = '',
+        request_seq: Optional[int] = None,
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
 
         Args:
-            trace_id: The wire traceId the open answered with.
+            trace_id: The wire traceId of the tree (the server numbers it before the request goes out).
             control_key: The owning control's registry key.
             conn_id: The opener's connection id.
             billing: The caller's paying unit for this tree (plan 8.3).
@@ -127,6 +135,7 @@ class TraceOwners:
             team: The answering publication's audience slot (``''`` on a dev run).
             version: The answering artifact version (None on a dev run).
             app_id: The app the control's spec run was started for (``''`` for none).
+            request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
         """
         if not trace_id:
             return
@@ -143,6 +152,7 @@ class TraceOwners:
                 team=team,
                 version=version,
                 app_id=app_id,
+                request_seq=request_seq,
             ),
         )
 
@@ -193,6 +203,7 @@ class TraceOwners:
             team=owner.team,
             version=owner.version,
             app_id=owner.app_id,
+            request_seq=owner.request_seq,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:
@@ -220,7 +231,7 @@ class TraceOwners:
 
     def opened_by(self, conn_id: Any) -> List[Tuple[str, TraceOwner]]:
         """
-        The live trees one connection opened, as a session's end closes them (R324).
+        The live trees one connection opened, as a session's end closes them.
 
         A snapshot, so the caller may release trees while it walks it.
 

@@ -35,6 +35,8 @@ when the import is unavailable.
 import sys
 import types
 
+import pytest
+
 
 def _stub_module(name: str, **attrs) -> None:
     """Register an inert module stub for ``name`` if it cannot be imported."""
@@ -60,3 +62,17 @@ _stub_module(
     debug=lambda *_args, **_kwargs: None,
     args=types.SimpleNamespace(),
 )
+
+
+@pytest.fixture(autouse=True)
+def launch_folders_in_the_tests_own_directory(monkeypatch, tmp_path):
+    """
+    Keep every launch folder a test makes or removes out of the engine's own ``envs/`` folder.
+
+    The subprocess runtime makes ``<engine dir>/envs/<engine id>/`` for a launch and removes it at the
+    launch's end; a test that starts one through the real runtime would do both beside the engine the
+    tests run under, where a server started from the same folder keeps its runs' folders.
+    """
+    from ai.modules.task.launcher import subprocess as spawn
+
+    monkeypatch.setattr(spawn, 'envs_root', lambda: str(tmp_path / 'envs'))

@@ -1,5 +1,6 @@
 {
 	"title": "Object Detection",
+	"version": "1.0.0",
 	"protocol": "detect://",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],

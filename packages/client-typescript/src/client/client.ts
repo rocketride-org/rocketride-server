@@ -28,8 +28,8 @@ import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
@@ -196,6 +196,8 @@ export class DataPipe {
 	private _traceId?: string;
 	private _opened = false;
 	private _closed = false;
+	/** True while this pipe holds the SSE subscription a server without one-frame requests needs. */
+	private _subscribed = false;
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -316,24 +318,30 @@ export class DataPipe {
 			this._token = controlId;
 		}
 
-		// If an SSE callback was provided, subscribe (the server narrows by
-		// slot) and register under the request tree: the slot is reused by the
-		// next binding once this pipe closes, the traceId never is
+		// If an SSE callback was provided, register it under the request tree:
+		// the slot is reused by the next binding once this pipe closes, the
+		// traceId never is. A server that names one-frame requests delivers a
+		// tree's events to the connection that opened it, whatever that
+		// connection subscribed to, so no subscription is sent; any other
+		// server narrows a subscription by slot
 		if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
-			try {
-				await this._client.setEvents(this._token, ['SSE'], this._pipeId);
-			} catch (err) {
-				// Roll back: don't leave the pipe half-open on the server.
+			if (!this._client._oneFrame) {
 				try {
-					await this.close();
-				} catch {
-					// Best-effort cleanup
+					// Set before the await: the server can have stored the entry even when the request fails or times out
+					this._subscribed = true;
+					await this._client.setEvents(this._token, ['SSE'], this._pipeId);
+				} catch (err) {
+					// Roll back: don't leave the pipe half-open on the server.
+					try {
+						await this.close();
+					} catch {
+						// Best-effort cleanup
+					}
+					const errMsg = err instanceof Error ? err.message : String(err);
+					const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
+					throw new PipeException({ message: msg });
 				}
-				const errMsg = err instanceof Error ? err.message : String(err);
-				const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
-				throw new PipeException({ message: msg });
 			}
-
 			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
 			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
 		}
@@ -490,16 +498,19 @@ export class DataPipe {
 			this._closed = true;
 			this._opened = false;
 
-			// Unregister SSE callback and scoped monitor subscription
+			// Unregister the SSE callback, and the subscription an older server needed
 			if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
 				if (this._client._ssePipeCallbacks.get(this._pipeId) === this._onSSE) {
 					this._client._ssePipeCallbacks.delete(this._pipeId);
 				}
 				this._client._sseTraceCallbacks.delete(this._traceId);
-				try {
-					await this._client.setEvents(this._token, [], this._pipeId);
-				} catch {
-					// Best-effort cleanup
+				if (this._subscribed) {
+					this._subscribed = false;
+					try {
+						await this._client.setEvents(this._token, [], this._pipeId);
+					} catch {
+						// Best-effort cleanup
+					}
 				}
 			}
 		}
@@ -625,6 +636,7 @@ export class RocketRideClient extends DAPClient {
 	private _apikey?: string;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
+	private _setEnvKey?: string;
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -651,6 +663,28 @@ export class RocketRideClient extends DAPClient {
 	 * reused. `_ssePipeCallbacks` keeps its frozen type and is no longer read.
 	 */
 	readonly _sseTraceCallbacks = new Map<string, (type: string, data: Record<string, unknown>) => Promise<void>>();
+
+	/**
+	 * SSE callbacks by a one-frame request's own number (its DAP `seq`). Such a
+	 * request is answered only when it has run, so its traceId is not known
+	 * while its events arrive: the server stamps this connection's copy of each
+	 * with the number the request was sent under (`requestSeq`).
+	 */
+	private readonly _sseRequestCallbacks = new Map<number, (type: string, data: Record<string, unknown>) => Promise<void>>();
+
+	/**
+	 * Whether the connected server runs a whole small request in one `process`
+	 * frame. It says so in its login answer (`serverFeatures`). Such a server
+	 * numbers its request trees and delivers a tree's SSE events to the
+	 * connection that opened it, stamped with the request's own number. A
+	 * server that does not say so gets a pipe (open, write, close) and the
+	 * pipe's own SSE subscription.
+	 *
+	 * @returns True when the server named the feature at this login
+	 */
+	get _oneFrame(): boolean {
+		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_ONE_FRAME);
+	}
 
 	// Desired state model — replaces old flag soup
 	private _desiredState: 'detached' | 'attached' | 'authenticated' = 'detached';
@@ -766,9 +800,11 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * `config.env` is copied as the configured environment map when provided;
 	 * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
-	 * `config.uri` overrides `ROCKETRIDE_URI`; `config.auth` supplies the fallback
-	 * credential used when `login()` receives no credential and the configured environment
-	 * has no `ROCKETRIDE_APIKEY`.
+	 * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
+	 * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
+	 * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+	 * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+	 * `auth` falls through to it), as in the Python client.
 	 *
 	 * The client does not load `.env` files; load them into `process.env` before construction
 	 * (for example, start Node with `--env-file=.env`).
@@ -777,7 +813,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param config.auth - Optional initial API key; `login()` can also use
 	 *   `ROCKETRIDE_APIKEY` from the configured environment
 	 * @param config.uri - Server URI (default: CONST_DEFAULT_WEB_CLOUD)
-	 * @param config.env - Environment variables dictionary for configuration and substitution
+	 * @param config.env - Environment variables dictionary for the client's own connection
 	 * @param config.onEvent - Callback for server events
 	 * @param config.onConnected - Callback when connection is established
 	 * @param config.onDisconnected - Callback when connection is lost
@@ -800,8 +836,7 @@ export class RocketRideClient extends DAPClient {
 	 * const client = new RocketRideClient({
 	 *   env: {
 	 *     ROCKETRIDE_APIKEY: 'your-api-key',
-	 *     ROCKETRIDE_URI: 'wss://your-server.com',
-	 *     ROCKETRIDE_PROJECT_ID: 'my-project'
+	 *     ROCKETRIDE_URI: 'wss://your-server.com'
 	 *   }
 	 * });
 	 * ```
@@ -1041,7 +1076,9 @@ export class RocketRideClient extends DAPClient {
 		}
 		const envKey = this._env['ROCKETRIDE_APIKEY'];
 		const envCredential = typeof envKey === 'string' && envKey.trim() !== '' ? envKey : undefined;
-		return credential ?? envCredential ?? this._apikey ?? '';
+		// A key passed in code wins over ROCKETRIDE_APIKEY, as in Python: the login arg, then the key the last
+		// setEnv() gave, then the constructor auth (or the last login's credential), then the configured env.
+		return credential || this._setEnvKey || this._apikey || envCredential || '';
 	}
 
 	private _createLifecycleOperation(endpoint: string, credentialKey: string, priority: LifecyclePriority): LoginLifecycleOperation {
@@ -1537,8 +1574,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional URI override and/or timeout.
 	 * @returns ConnectResult with user identity on success.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment. The transport stays attached.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1632,8 +1669,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
 	 * @param options - Optional overrides: uri and/or timeout.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication).
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment.
 	 */
 	async connect(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1663,19 +1700,22 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
-	 * Update the environment variables used for pipeline substitution.
+	 * Update the environment variables the client reads for its own connection.
 	 *
 	 * Replaces the client's env dictionary (seeded from `config.env` or, in
-	 * Node, from `process.env`) with a copy of the given map. {@link use} reads
-	 * it to build the `ROCKETRIDE_*` substitution env sent with the pipeline.
-	 * `login()` also consults `ROCKETRIDE_APIKEY` from it when no explicit
-	 * credential is supplied. Mirrors the Python SDK's `set_env`.
+	 * Node, from `process.env`) with a copy of the given map. From this call
+	 * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+	 * credential the next `login()` sends when it is given none, ahead of the
+	 * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+	 * SDK's `set_env`.
 	 *
 	 * @param env - The new environment map; copied, so later caller-side
 	 *   mutations have no effect.
 	 */
 	setEnv(env: Record<string, string>): void {
 		this._env = { ...env };
+		const key = this._env['ROCKETRIDE_APIKEY'];
+		this._setEnvKey = typeof key === 'string' && key.trim() !== '' ? key : undefined;
 	}
 
 	// ============================================================================
@@ -1700,6 +1740,27 @@ export class RocketRideClient extends DAPClient {
 	// ============================================================================
 	// EXECUTION METHODS
 	// ============================================================================
+
+	/** A pipeline wrapped as `{ pipeline: { ... } }` (a `.pipe` file's shape) is unwrapped, as in the Python client. A null is passed through. */
+	private static _unwrapPipeline(spec: PipelineConfig): PipelineConfig {
+		return (spec as { pipeline?: PipelineConfig } | null)?.pipeline ?? spec;
+	}
+
+	/**
+	 * Read a `.pipe` / JSON pipeline file (Node.js only) and unwrap it.
+	 *
+	 * A file that does not exist rejects with Node's own error (`code: 'ENOENT'`, `path`), its message
+	 * replaced by the Python client's. Any other read error is thrown unchanged.
+	 */
+	private async _readPipelineFile(filepath: string): Promise<PipelineConfig> {
+		// Load the file without static fs imports (browser-safe bundle)
+		const fsPromises = await this._loadNodeFsPromises();
+		const fileContent = await fsPromises.readFile(filepath, 'utf-8').catch((err: { code?: string; message: string }) => {
+			if (err?.code === 'ENOENT') err.message = `Pipeline file not found: '${filepath}'. Please provide a valid file path or use inline pipeline configuration.`;
+			throw err;
+		});
+		return RocketRideClient._unwrapPipeline(JSON.parse(fileContent));
+	}
 
 	/**
 	 * Load Node.js fs/promises at runtime without static imports.
@@ -1735,29 +1796,6 @@ export class RocketRideClient extends DAPClient {
 			readFile: (path: string, encoding: string) => Promise<string>;
 			stat: (path: string) => Promise<{ size: number }>;
 		};
-	}
-
-	/**
-	 * The environment a spec call sends: the client's `ROCKETRIDE_*` values
-	 * with the per-call values laid over them. `use()`, a spec `submit()`
-	 * and `restart()` all send it. A restart keeps the client's own values
-	 * only: a one-off value passed to an earlier `use()` or `submit()` is
-	 * not kept, so pass it to `restart({ env })` again.
-	 *
-	 * @param env - Unfiltered per-call values merged over the filtered client environment.
-	 * @returns The environment map to send (empty when there is nothing to send).
-	 */
-	private _rocketEnv(env?: Record<string, string>): Record<string, string> {
-		// Only the ROCKETRIDE_* entries of _env (seeded by config.env/process.env
-		// or replaced by setEnv) go: the rest of the process environment is not the server's
-		const rocketEnv: Record<string, string> = {};
-		for (const [k, v] of Object.entries(this._env)) {
-			if (k.startsWith('ROCKETRIDE_')) rocketEnv[k] = v;
-		}
-
-		// The per-call values win over the client's own
-		if (env) Object.assign(rocketEnv, env);
-		return rocketEnv;
 	}
 
 	// ============================================================================
@@ -1842,8 +1880,9 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Start an RocketRide pipeline for processing data.
 	 *
-	 * This method loads a pipeline configuration and sends the client's configured
-	 * `ROCKETRIDE_*` values plus any per-use overrides to the server for substitution.
+	 * This method loads a pipeline configuration and sends it to the server. No
+	 * environment values go with it: nothing fills a `${...}` in a pipeline,
+	 * which is text like any other in its setting.
 	 *
 	 * When loading from a file via `filepath`, the client automatically unwraps `.pipe` files
 	 * that use the `{ "pipeline": { ... } }` wrapper format. If the file contains a top-level
@@ -1900,6 +1939,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.args - Command line arguments to pass to pipeline
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
 	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
+	 * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
 	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
 	 *
@@ -1935,7 +1975,7 @@ export class RocketRideClient extends DAPClient {
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** Optional display name for the task (e.g. shown in dashboard). */
 			name?: string;
-			/** Unfiltered per-use values merged over the filtered `ROCKETRIDE_*` client environment. */
+			/** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
 			env?: Record<string, string>;
 			/** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
 			appId?: string;
@@ -1943,7 +1983,7 @@ export class RocketRideClient extends DAPClient {
 			app?: AppPipeRef;
 		} = {}
 	): Promise<Record<string, unknown> & { token: string }> {
-		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, env, appId, app } = options;
+		const { token, filepath, pipeline, source, threads, useExisting, args, ttl, pipelineTraceLevel, name, appId, app } = options;
 
 		// Validate required parameters
 		if (app !== undefined) {
@@ -1966,14 +2006,9 @@ export class RocketRideClient extends DAPClient {
 				throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 			}
 
-			// Load file in Node.js without static fs imports (browser-safe bundle)
-			const fsPromises = await this._loadNodeFsPromises();
-			const fileContent = await fsPromises.readFile(filepath, 'utf-8');
-			const parsed = JSON.parse(fileContent);
-			// .pipe files wrap the config in { "pipeline": { ... } } — unwrap if present
-			pipelineConfig = parsed.pipeline ?? parsed;
+			pipelineConfig = await this._readPipelineFile(filepath);
 		} else {
-			pipelineConfig = pipeline!;
+			pipelineConfig = RocketRideClient._unwrapPipeline(pipeline!);
 		}
 
 		// Build execution request with all parameters: the pipeline (a deep
@@ -2014,12 +2049,6 @@ export class RocketRideClient extends DAPClient {
 		// The app the spec is run for: the server stamps the run with it
 		if (appId !== undefined) {
 			arguments_.appId = appId;
-		}
-		// The client's ROCKETRIDE_* values with the per-use overrides on top
-		// (the same map restart() sends, so a restart keeps them)
-		const rocketEnv = this._rocketEnv(env);
-		if (Object.keys(rocketEnv).length > 0) {
-			arguments_.env = rocketEnv;
 		}
 		// Derive display name from filepath if not explicitly provided
 		const nameSource = filepath ?? app?.pipe;
@@ -2067,7 +2096,7 @@ export class RocketRideClient extends DAPClient {
 	 * is REQUIRED on a spec call (`invalid_argument` naming the field).
 	 *
 	 * The pipeline stays up after the call and expires on its idle ttl.
-	 * `threads`/`args`/`env`/`ttl`/`appId` apply to spec calls only; a name call
+	 * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
 	 * ignores them and lists them in `ignored`. `appId` names the app a spec is
 	 * run for, exactly as on `use()`: attribution only, the server runs the
 	 * spec in the app's namespace and stamps the usage with it; a named
@@ -2080,8 +2109,11 @@ export class RocketRideClient extends DAPClient {
 	 * preview has no version, so there the app passes `version` itself (as on
 	 * `use()`).
 	 * Data up to `SUBMIT_INLINE_MAX` bytes
-	 * travels inline in the one request; larger data, and every call with
-	 * `onSSE`, streams through a pipe on the control the server answered with.
+	 * travels inline in the one request; larger data streams through a pipe on
+	 * the control the server answered with. A call with `onSSE` goes inline
+	 * to a server that names one-frame requests among its login answer's
+	 * `serverFeatures` (it stamps the request's events with the request's
+	 * number); to any other it streams.
 	 *
 	 * @param options.name - The pipeline's address (XOR with pipeline/filepath)
 	 * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
@@ -2097,7 +2129,6 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.threads - Engine threads (spec calls only)
 	 * @param options.args - Engine arguments (spec calls only)
 	 * @param options.ttl - Idle ttl in seconds (spec calls only)
-	 * @param options.env - `ROCKETRIDE_*` overrides (spec calls only)
 	 * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -2124,7 +2155,6 @@ export class RocketRideClient extends DAPClient {
 			threads?: number;
 			args?: string[];
 			ttl?: number;
-			env?: Record<string, string>;
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
 			appId?: string;
@@ -2134,7 +2164,7 @@ export class RocketRideClient extends DAPClient {
 	): Promise<SUBMIT_RESULT> {
 		// Step 0: the retired team option, from an untyped caller, is refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
-		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, env, pipelineTraceLevel, appId, app } = options;
+		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app } = options;
 
 		// Step 1: exactly one of name / pipeline / filepath / app
 		if ([name, pipeline, filepath, app].filter((value) => value !== undefined).length !== 1) {
@@ -2165,11 +2195,9 @@ export class RocketRideClient extends DAPClient {
 				if (typeof window !== 'undefined') {
 					throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 				}
-				const fsPromises = await this._loadNodeFsPromises();
-				const parsed = JSON.parse(await fsPromises.readFile(filepath, 'utf-8'));
-				spec = parsed.pipeline ?? parsed;
+				spec = await this._readPipelineFile(filepath);
 			} else {
-				spec = pipeline!;
+				spec = RocketRideClient._unwrapPipeline(pipeline!);
 			}
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
@@ -2186,16 +2214,13 @@ export class RocketRideClient extends DAPClient {
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
-		// A spec call sends the map use() and restart() send (the client's
-		// ROCKETRIDE_* values, the per-call ones on top); a name call sends
-		// only an explicit env, which the server lists in `ignored`
-		const rocketEnv = name === undefined ? this._rocketEnv(env) : { ...(env ?? {}) };
-		if (Object.keys(rocketEnv).length > 0) {
-			arguments_.env = rocketEnv;
-		}
 
-		// Step 3: inline in one request, unless the SDK must stream
-		const inline = data !== undefined && onSSE === undefined && data.length <= SUBMIT_INLINE_MAX;
+		// Step 3: inline in one request, unless the SDK must stream. A call
+		// with an SSE callback goes inline only to a server that stamps a
+		// one-frame request's events with the request's number (it names the
+		// feature in its login answer); to any other it streams, as it always did
+		const sseInline = onSSE === undefined || this._oneFrame;
+		const inline = data !== undefined && sseInline && data.length <= SUBMIT_INLINE_MAX;
 		if (inline) {
 			arguments_.data = data;
 		}
@@ -2208,7 +2233,8 @@ export class RocketRideClient extends DAPClient {
 		// OUT_OF_CREDITS, TASK_*) on a PipeException
 		const submitRequest = this.buildRequest('rrext_submit', { arguments: arguments_ });
 		this._onTrace?.(TraceType.Request, redactProtocolMessage(submitRequest));
-		const submitResponse = await this.request(submitRequest);
+		// The inline request's SSE events reach onSSE by the request's own number
+		const submitResponse = await this._requestListening(submitRequest, inline ? onSSE : undefined);
 		if (submitResponse.success === false) {
 			this._onTrace?.(TraceType.Error, redactProtocolMessage(submitResponse));
 			const message = String(submitResponse.message ?? '');
@@ -2273,23 +2299,17 @@ export class RocketRideClient extends DAPClient {
 	 * open finish on what they opened on. The IDEs' Restart action is this
 	 * call (Play is `use()`).
 	 *
-	 * Your own dev run restarts with the environment `use()` sends: the
-	 * client's `ROCKETRIDE_*` values with `options.env` laid over them, the
-	 * top layer of its environment chain. A one-off value passed to an
-	 * earlier `use()` or `submit()` is not kept: pass it in `options.env`
-	 * again, where it keeps its precedence. A team's DEPLOYED run (`teamId`)
-	 * takes no caller environment: the client's values are not sent for it,
-	 * and an `env` passed is forwarded as given and not applied.
+	 * No environment values go with a restart: the pipeline carries its own
+	 * settings, and the client's environment is read only for its own connection.
 	 *
 	 * @param options.token - The existing control id. Optional in the type, as it was in SDK 1.x, where the server looked the run up; a restart now needs it, so a call without one throws before anything is sent. Resolve it with `getTaskToken()` first when you hold only project/source.
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.pipeline - The pipeline configuration to restart with.
 	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-	 * @param options.env - `ROCKETRIDE_*` overrides laid over the client's own values, as `use()` takes them (your own dev run only).
 	 * @throws Error when `options.token` is missing or empty.
 	 */
-	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string; env?: Record<string, string> }): Promise<void> {
+	async restart(options: { token?: string; projectId: string; source: string; pipeline: Record<string, unknown>; teamId?: string }): Promise<void> {
 		// Step 1: the type keeps `token` optional so code written for SDK 1.x
 		// compiles; the server no longer resolves the run from project/source,
 		// so a missing id is refused here with the way to get one
@@ -2297,14 +2317,7 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('restart() needs the control id in options.token: read it with getTaskToken({ projectId, source }) first');
 		}
 
-		// Step 2: the environment use() sends: the client's own values, with
-		// this call's env over them (a one-off value an earlier use() carried
-		// is not kept unless passed again here). A team's deployed run is not
-		// a spec control: the server keeps no caller environment for it, so
-		// only an explicit env goes, as submit() sends for a name
-		const rocketEnv = options.teamId ? { ...(options.env ?? {}) } : this._rocketEnv(options.env);
-
-		// Step 3: one round-trip; the server puts the pipeline on the same
+		// Step 2: one round-trip; the server puts the pipeline on the same
 		// control, so there is nothing to return
 		try {
 			await this.call('restart', {
@@ -2313,7 +2326,6 @@ export class RocketRideClient extends DAPClient {
 				source: options.source,
 				pipeline: options.pipeline,
 				...(options.teamId ? { teamId: options.teamId } : {}),
-				...(Object.keys(rocketEnv).length > 0 ? { env: rocketEnv } : {}),
 			});
 		} catch (err) {
 			const errorMsg = err instanceof Error ? err.message : String(err);
@@ -2384,8 +2396,7 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Returns the unresolved pipeline for a running task.
 	 *
-	 * The pipeline is returned exactly as stored — ${ROCKETRIDE_*} placeholders are
-	 * NOT substituted, so no secrets are included in the response.
+	 * The pipeline is returned exactly as stored.
 	 *
 	 * @param token - The control id returned by {@link getTaskToken} or a `use()` result.
 	 * A run of another organization's published pipeline is refused: only the
@@ -2485,6 +2496,16 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('data must be either a string or Uint8Array');
 		}
 
+		// A small payload goes in ONE request: the server opens, writes and
+		// closes for it (a streamed pipe is three round trips for the same
+		// result). A larger payload, and a server that does not name the
+		// request among its features, keep the pipe below
+		if (buffer.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
+			// The retired option is refused here as the pipe's constructor refuses it
+			refuseTeamOption(team);
+			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
+		}
+
 		// Create and use a temporary pipe for the data
 		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params);
 
@@ -2502,6 +2523,68 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 			throw error;
+		}
+	}
+
+	/**
+	 * Send a whole small payload in one `process` request: what a pipe's open,
+	 * write and close do together.
+	 *
+	 * The request's SSE events reach `onSSE` by the request's own number: the
+	 * callback is registered under it before the request is sent, and the
+	 * server stamps the number on this connection's copy of each event
+	 * (`requestSeq`), so none is missed while the request runs.
+	 *
+	 * @param token - The control id, or an address the server resolves as an open does
+	 * @param objinfo - The object info as the pipe's open would send it
+	 * @param mimetype - The MIME type; undefined is application/octet-stream, the pipe's own default
+	 * @param buffer - The payload
+	 * @param params - Per-call parameter values by public name
+	 * @param onSSE - Callback for the request's SSE events
+	 * @returns The close body
+	 * @throws PipeException when the server refused the request or the pipeline failed it
+	 */
+	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT> {
+		const request = this.buildRequest('rrext_process', {
+			arguments: {
+				subcommand: 'process',
+				object: objinfo,
+				mimeType: mimetype ?? 'application/octet-stream',
+				...(params ? { params } : {}),
+				data: buffer,
+			},
+			token,
+		});
+		const response = await this._requestListening(request, onSSE);
+		if (!this.didFail(response)) {
+			return (response.body ?? {}) as PIPELINE_RESULT;
+		}
+		throw new PipeException({ ...response, message: String(response.message ?? '') || 'Failed to process the data.' });
+	}
+
+	/**
+	 * Send a request whose SSE events reach `onSSE` by the request's own number.
+	 *
+	 * `request()` numbers the frame as it sends it, before it first yields, so
+	 * the number is read off the frame once the call has started: nothing can
+	 * arrive between the two, and the callback is in place before any event of
+	 * the request is.
+	 *
+	 * @param request - The request to send
+	 * @param onSSE - Callback for the request's SSE events; none sends the request as request() does
+	 * @returns The server's response
+	 */
+	private async _requestListening(request: DAPMessage, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<DAPMessage> {
+		const pending = this.request(request);
+		const seq = request.seq;
+		if (onSSE === undefined || typeof seq !== 'number') {
+			return pending;
+		}
+		this._sseRequestCallbacks.set(seq, onSSE);
+		try {
+			return await pending;
+		} finally {
+			this._sseRequestCallbacks.delete(seq);
 		}
 	}
 
@@ -2711,6 +2794,18 @@ export class RocketRideClient extends DAPClient {
 			const objinfo = { name: `Question ${this._nextChatId}` };
 			this._nextChatId += 1;
 
+			// The question as JSON data for the AI system
+			const questionJson = JSON.stringify(question.toDict());
+			const questionBytes = new TextEncoder().encode(questionJson);
+
+			// A question goes in ONE request, as send() sends a small payload: the server
+			// opens, writes and closes for it, and its SSE events reach onSSE by the request's
+			// number. A larger one, and a server that does not name the request among its
+			// features, keep the pipe below
+			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
+				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
+			}
+
 			// Create pipe instance — no provider filter so chat() works with chat, webhook,
 			// and dropper sources. The rocketride-question MIME type routes to the 'questions' lane.
 			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE);
@@ -2720,8 +2815,6 @@ export class RocketRideClient extends DAPClient {
 				await pipe.open();
 
 				// Send the question as JSON data to the AI system
-				const questionJson = JSON.stringify(question.toDict());
-				const questionBytes = new TextEncoder().encode(questionJson);
 				await pipe.write(questionBytes);
 
 				// Close the pipe and get the AI's response
@@ -2847,7 +2940,8 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			this._connectResult = eventBody as unknown as ConnectResult;
+			// What the server does is said once, at login: a refresh of the account keeps it
+			this._connectResult = { ...(eventBody as unknown as ConnectResult), serverFeatures: this._connectResult?.serverFeatures };
 			if (this._connectResult?.userToken) {
 				this._apikey = this._connectResult.userToken;
 			}
@@ -2857,17 +2951,22 @@ export class RocketRideClient extends DAPClient {
 		// by the request tree (never by the slot, which the next pipe reuses)
 		if (eventType === 'apaevt_sse') {
 			const traceId = (eventBody as Record<string, unknown>)?.traceId;
-			if (typeof traceId === 'string') {
-				const cb = this._sseTraceCallbacks.get(traceId);
-				if (cb) {
-					try {
-						const body = eventBody as Record<string, unknown>;
-						const type = (body.type as string) ?? '';
-						const data = (body.data as Record<string, unknown>) ?? {};
-						await cb(type, data);
-					} catch (error) {
-						this.debugMessage(`Error in SSE callback for trace ${traceId}: ${error}`);
-					}
+			let cb = typeof traceId === 'string' ? this._sseTraceCallbacks.get(traceId) : undefined;
+			// ... or to the callback of the one-frame request the server names by its number
+			if (!cb) {
+				const requestSeq = (eventBody as Record<string, unknown>)?.requestSeq;
+				if (typeof requestSeq === 'number') {
+					cb = this._sseRequestCallbacks.get(requestSeq);
+				}
+			}
+			if (cb) {
+				try {
+					const body = eventBody as Record<string, unknown>;
+					const type = (body.type as string) ?? '';
+					const data = (body.data as Record<string, unknown>) ?? {};
+					await cb(type, data);
+				} catch (error) {
+					this.debugMessage(`Error in SSE callback for trace ${traceId}: ${error}`);
 				}
 			}
 		}
@@ -3932,14 +4031,22 @@ export class RocketRideClient extends DAPClient {
 	 *   that replaces the file between the two can have its file deleted. The
 	 *   version is an OPAQUE string: compare it for equality only, never parse
 	 *   it. A server that predates versions ignores it and deletes
-	 *   unconditionally.
+	 *   unconditionally. An empty string or `null` is refused before anything
+	 *   is sent: `null` means "only while no file is there" for a write, which
+	 *   a delete cannot mean.
+	 * @throws Error if `ifVersion` is given but is not a non-empty string
+	 *   (nothing is sent)
 	 * @throws CommandException if the file does not exist or the delete fails;
 	 *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
 	 *   or gone (the refused attempt deleted nothing)
 	 */
 	async fsDelete(path: string, options?: { ifVersion?: string }): Promise<void> {
 		this.validateStorePath(path);
-		const ifVersion = options?.ifVersion;
+		const ifVersion: unknown = options?.ifVersion;
+		// Refused here, as the Python SDK does: a server that predates versions ignores ifVersion and would delete unconditionally
+		if (ifVersion !== undefined && (typeof ifVersion !== 'string' || !ifVersion)) {
+			throw new Error('fsDelete: ifVersion is a version string; leave it out for an unconditional delete');
+		}
 		await this.call('rrext_store', ifVersion === undefined ? { subcommand: 'fs_delete', path } : { subcommand: 'fs_delete', path, ifVersion });
 	}
 
@@ -4737,8 +4844,10 @@ export class RocketRideClient extends DAPClient {
 	 * Returns the server's cached service catalog: one SUMMARY per service
 	 * with the display fields (title, classType, lanes, ...) plus a
 	 * deduplicated icon table (`icons`) that each summary's `icon` id
-	 * points into. Configuration schema is not included — call
-	 * {@link getService} when the user opens the configure panel.
+	 * points into. A summary also carries `credentials` (the credential
+	 * type the node runs on) or `secrets` (the settings of its own config
+	 * that hold a secret) when they apply. Configuration schema is not
+	 * included — call {@link getService} for one node's full definition.
 	 *
 	 * @returns Promise resolving to `{ services, icons, version }` where
 	 *          services maps service names to their summaries
@@ -4761,17 +4870,8 @@ export class RocketRideClient extends DAPClient {
 	 * }
 	 * ```
 	 */
-	getServices(): Promise<ServicesResponse>;
-	getServices(options: { definitions: true }): Promise<ServiceDefinitionsResponse>;
-	getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse>;
-	async getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse> {
-		// definitions: every entry is the FULL definition (configuration
-		// schema included) and there is no icons table — the bulk form of
-		// getService(), for callers that need every service's properties
-		return this.call<ServicesResponse | ServiceDefinitionsResponse>(
-			'rrext_services',
-			options?.definitions ? { definitions: true } : {}
-		);
+	async getServices(): Promise<ServicesResponse> {
+		return this.call<ServicesResponse>('rrext_services', {});
 	}
 
 	/**

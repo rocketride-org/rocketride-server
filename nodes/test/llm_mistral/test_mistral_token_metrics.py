@@ -115,7 +115,7 @@ def _make_chat(response: _Response, *, fail_times: int = 0) -> Any:
     completions = _Completions()
     chat = _node.Chat.__new__(_node.Chat)
     chat._client = type('_Client', (), {'chat': completions})()
-    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_mistral' (R520)
+    # The node's name on its usage counters, as __init__ sets it from the provider name 'llm_mistral'
     chat.usage_provider = 'mistral'
     # Built without __init__: its one call, as a node whose model is config has
     chat._control_call = chat.resolve_call({'model': _MODEL, 'modelTotalTokens': 100000})
@@ -132,7 +132,7 @@ def test_chat_reports_input_and_output():
     c = _counters()
     assert c['llm_input_tokens'] == 310
     assert c['llm_output_tokens'] == 90
-    # The same counts per provider and model, for the request's own status (R520)
+    # The same counts per provider and model, for the request's own status
     assert c[f'llm.input:mistral:{_MODEL}'] == 310
     assert c[f'llm.output:mistral:{_MODEL}'] == 90
     # The SDK's UsageInfo carries no cache detail, so those counters stay absent.

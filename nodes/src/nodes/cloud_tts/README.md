@@ -94,6 +94,20 @@ Each record is sent to the vendor in a single request, so the vendor's per-reque
 
 Each vendor request has a 120-second HTTP timeout and raises for a non-success HTTP status. The whole MP3 clip is read from the response before it is written; the node does not stream audio. The lane handler logs a `Cloud TTS synthesis failed` warning and re-raises the exception, so a failed request does not emit a partial audio clip.
 
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `audio` lane, for each clip the provider returns:
+
+- `source_mime` — the emitted stream's own mime type
+- `size` — the stream's byte length; always known: the clip is complete before it is sent
+- `format` — container or codec short name; the part of the mime after its slash, e.g. `mpeg`. A mime with no slash gives the whole of it, and only an empty mime, or one ending in the slash, leaves the key out
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; one text pass speaks ONE clip, so a number above 0 means this node was asked to speak more than once for the same object
+
 ## Upstream docs
 
 - [OpenAI text-to-speech documentation](https://platform.openai.com/docs/guides/text-to-speech)

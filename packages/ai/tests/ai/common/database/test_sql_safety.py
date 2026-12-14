@@ -266,6 +266,8 @@ def test_into_inside_string_does_not_false_positive():
         'SELECT 1 -- x\r; DROP TABLE t',
         # MySQL reads --1 as minus minus one, not a comment
         "SELECT 1--1 INTO OUTFILE '/tmp/f'",
+        # ... and -- before a non-ASCII space is not one either
+        'SELECT a --  FOR UPDATE',
         # MySQL runs the body of /*! */ and /*M! */, and a /*+ */ hint can lift the time limit
         "SELECT 1 /*! INTO OUTFILE '/tmp/f' */",
         "SELECT 1 /*M! INTO OUTFILE '/tmp/f' */",
