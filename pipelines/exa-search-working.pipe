@@ -1,4 +1,5 @@
 {
+  "schema": 2,
   "viewport": {
     "x": 89.25,
     "y": 66.4375,
@@ -15,7 +16,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {

@@ -195,3 +195,18 @@ test('a saved multi-line secret still shows its masked value with Replace, and R
 	assert.equal(textareaOf(tree).style.WebkitTextSecurity, 'disc');
 	assert.ok(buttonOf(tree, 'Show'));
 });
+
+test('a value saved securely offers Remove beside Replace when the host allows it, and Remove calls back', () => {
+	let removed = 0;
+	const widget = shallow(TextWidget, textareaProps({ secret: true, storedSecurely: true, stored: undefined, onRemove: () => removed++ }));
+	const tree = widget.render();
+	const remove = buttonOf(tree, 'Remove');
+	assert.ok(remove, 'no Remove');
+	assert.ok(buttonOf(tree, 'Replace'));
+	remove.onClick();
+	assert.equal(removed, 1);
+
+	// Without onRemove, or disabled, there is none
+	assert.equal(buttonOf(shallow(TextWidget, textareaProps({ secret: true, storedSecurely: true, stored: undefined })).render(), 'Remove'), undefined);
+	assert.equal(buttonOf(shallow(TextWidget, textareaProps({ secret: true, storedSecurely: true, stored: undefined, disabled: true, onRemove: () => removed++ })).render(), 'Remove'), undefined);
+});

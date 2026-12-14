@@ -178,8 +178,12 @@ class AgentBase(ABC):
 
         with turn_usage() as read_usage:
             try:
-                # Add this call's instructions
-                for inst in self.instructions_of(iInstance):
+                # Add this call's instructions to a copy: the lane hands this same
+                # Question to every listener, so the next agent must not see them
+                instructions = self.instructions_of(iInstance)
+                if instructions:
+                    question = question.model_copy(update={'instructions': list(question.instructions or [])})
+                for inst in instructions:
                     question.addInstruction('Additional Instruction', inst.strip())
 
                 # The task's id is deliberately not read here. It is the

@@ -1,6 +1,7 @@
 {
 	"title": "Local Text Output",
-	"protocol": "local-text-output://",
+	"version": "1.0.0",
+	"protocol": "local_text_output://",
 	"classType": ["target"],
 	"capabilities": ["nosaas", "filesystem", "security"],
 	"register": "endpoint",
@@ -56,13 +57,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
 	}
 }

@@ -24,8 +24,7 @@
  * node:test suite for a node's `credentials` block: reading it, the paths its
  * fields occupy, keeping them out of the node's properties and parameters,
  * out of validation, and out of the rendered node form; and a value left
- * under one of them, which a save passes over (that conversion still sees
- * it is convertOnOpen's case, in apps/shared beside it). Run via
+ * under one of them, which a save passes over. Run via
  * `./builder shell:test`.
  */
 

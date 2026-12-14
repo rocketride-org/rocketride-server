@@ -26,9 +26,9 @@ import pytest
 from rocketlib.config import ConfigError
 
 from ai.common.schema import Question
-from ai.egress.client import PLACEHOLDER_KEY
 
-from test._egress import egress_credential
+
+from rocketlib.testing.credentials import StandInServer
 
 from test.framework.replicas import NODES_DIR, Call, Owner, Replica, ReplicaServer, run
 
@@ -38,13 +38,15 @@ NODE_DIR = NODES_DIR / 'llm_openai'
 NODE_ID = 'llm_1'
 ALICE = Owner(orgId='org-a', userId='alice', config=(('model', 'gpt-4o'),))
 
-#: The node's connection at the egress proxy, as the IGlobal's ``self.server.credential()`` returns it
-CREDENTIAL = egress_credential('http://127.0.0.1:7480/h/openai/v1')
+#: The key of the node's OpenAI connection, as the stand-in server serves it
+KEY = 'sk-test-connection-key'  # gitleaks:allow
 
 #: Every request the provider received: the values the call bound
 SENT: list = []
 #: Every LangChain object a replica built
 BUILT: list = []
+#: Every raw openai client a replica built
+BUILT_RAW: list = []
 
 
 class _Bound:
@@ -80,10 +82,11 @@ class _ChatOpenAI:
 
 
 class _OpenAI:
-    """Stand-in for the raw openai client (the Responses path of reasoning models)."""
+    """Stand-in for the raw openai client (the Responses path of reasoning models): records what it was built with."""
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+        BUILT_RAW.append(self)
 
 
 @pytest.fixture(autouse=True)
@@ -96,6 +99,7 @@ def _provider(monkeypatch):
     monkeypatch.setattr(openai, 'OpenAI', _OpenAI)
     SENT.clear()
     BUILT.clear()
+    BUILT_RAW.clear()
 
 
 def _ask(owner, **params):
@@ -118,12 +122,12 @@ def _replica(server):
     """
     A replica of the node; its IGlobal's endpoint bag is the harness's (the chat never writes it).
 
-    The harness runs no egress proxy, so the IGlobal's ``self.server`` hands
-    out the tests' connection, as the engine's does for a node with a credential.
+    The IGlobal's ``self.server`` is the stand-in, which serves the node's
+    connection as the engine's does.
     """
     replica = Replica(server, NODE_DIR, 'llm_openai', NODE_ID)
     replica._global_class.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
-    replica._global_class.server = SimpleNamespace(credential=lambda: CREDENTIAL)
+    replica._global_class.server = StandInServer({'openai': {'apikey': KEY}})
     return replica
 
 
@@ -153,9 +157,9 @@ def test_one_control_serves_two_models_and_two_temperatures_without_a_rebuild():
         {'model': 'gpt-4o', 'max_tokens': 16384, 'temperature': 0},
     ]
     assert len(BUILT) == 1, 'the client is built once, from the environment'
-    # On the connection at the proxy, with no key of the node's own
-    assert BUILT[0].kwargs['base_url'] == CREDENTIAL.url
-    assert BUILT[0].kwargs['api_key'] == PLACEHOLDER_KEY
+    # With the connection's key
+
+    assert BUILT[0].kwargs['api_key'] == KEY
 
 
 def test_two_replicas_answer_as_one_does():
@@ -189,3 +193,59 @@ def test_a_parameter_read_through_the_control_config_raises():
                     glb.config[key]
         finally:
             replica.end()
+
+
+# ==== The connection ============================================================
+
+
+def test_the_key_is_fetched_once_for_the_iglobal_and_the_clients_closed_at_its_end():
+    with ReplicaServer() as server:
+        replica = _replica(server)
+        try:
+            run(CALLS, [replica])
+            fetches = replica._global_class.server.fetches
+        finally:
+            replica.end()
+
+    assert fetches == [('openai', ())], 'one fetch, in beginGlobal; none per request'
+    assert [raw.kwargs['api_key'] for raw in BUILT_RAW] == [KEY]
+    http_client = BUILT_RAW[0].kwargs['http_client']
+    assert BUILT[0].kwargs['http_client'] is http_client, "both clients send through the chat's own HTTP client"
+    assert http_client.is_closed, "endGlobal closed the chat's own HTTP client"
+    async_client = BUILT[0].kwargs['http_async_client']
+    assert async_client.trust_env is False and async_client.is_closed, "and the chat's own async client"
+
+
+def test_each_chat_has_its_own_http_client_so_closing_one_leaves_the_other_working():
+    with ReplicaServer() as server:
+        first, second = _replica(server), _replica(server)
+        try:
+            run(CALLS, [first, second])
+            clients = [llm.kwargs['http_client'] for llm in BUILT]
+            assert len(clients) == 2 and clients[0] is not clients[1], 'one HTTP client per chat'
+            first.end()
+            assert sorted(client.is_closed for client in clients) == [False, True], 'only the ended chat closed'
+        finally:
+            first.end()
+            second.end()
+    assert all(client.is_closed for client in clients)
+
+
+def test_a_refused_fetch_fails_the_start_with_its_code():
+    from rocketlib.testing.credentials import CredentialRefused
+
+    with ReplicaServer() as server:
+        replica = _replica(server)
+        replica._global_class.server.refuse('openai', 'not_chosen', 'No connection is chosen for this node')
+        try:
+            with pytest.raises(Exception) as failed:
+                run(CALLS[:1], [replica])
+        finally:
+            replica.end()
+    assert 'No connection is chosen for this node' in str(failed.value) or isinstance(failed.value, CredentialRefused)
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for name in ('IGlobal.py', 'IInstance.py', 'openai_client.py'):
+        source = (NODE_DIR / name).read_text(encoding='utf-8')
+        assert 'ai.egress' not in source and 'egress_chat' not in source, name

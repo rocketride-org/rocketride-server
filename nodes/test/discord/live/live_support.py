@@ -211,8 +211,8 @@ def _load_node(real_discord: bool = True):
     """Load ``IEndpoint`` + ``text_utils`` with only the engine stubbed.
 
     Mirrors ``test_process_message._load_endpoint_class`` (synthetic package,
-    ``sys.modules`` restored afterwards so the collection-time isolation guard
-    in ``nodes/test/_sys_modules_guard.py`` stays happy) but keeps the real
+    ``sys.modules`` restored afterwards so the node tests' sys.modules guard
+    (``nodes/test/_sys_modules_watch.py``) stays happy) but keeps the real
     ``discord`` package, because the point of this layer is to talk to Discord.
     """
     rocketlib = types.ModuleType('rocketlib')
@@ -844,7 +844,7 @@ ENGINE_CONFIG_KEYS = {
     'supportChannelId': '',
     'teamRoleId': '',
     'driverBotId': '',
-    # The bot under test (the identity behind the engine's token variable).
+    # The bot under test (the identity behind ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN).
     # Optional: the full engine suite needs it to @mention the bot.
     'botUserId': '',
     'driverTokenEnvFile': '',

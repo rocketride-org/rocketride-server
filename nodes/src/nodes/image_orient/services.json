@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Image Orientation Fixer",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -210,15 +211,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default"
-			}
-		},
-		"dropped": []
 	}
 }

@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Question",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -91,13 +92,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
 	}
 }

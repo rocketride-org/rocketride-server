@@ -28,9 +28,9 @@ DeepL tool node instance.
 
 Exposes ``deepl_translate`` (translate text into a target language) and
 ``deepl_write`` (rewrite text in a chosen style or tone) as @tool_function
-methods backed by the DeepL REST API, reached through the control's
-connection at the egress proxy (``IGlobal.client``). The connection's region
-(Pro or Free) decides the host; the node sends no key and picks no host.
+methods backed by the DeepL REST API, reached on the control's client
+(``IGlobal.client``), which carries the connection's key on the API of its
+region (Pro or Free).
 
 Structure: the @tool_function methods own all input validation and the
 "no HTTP call on invalid input" guarantee. The module-scope pure helpers
@@ -50,11 +50,10 @@ from rocketlib import IInstanceBase, debug, tool_function
 
 from ai.common.egress_chat import CONNECTION_FIX, sanitize_provider_message
 from ai.common.utils import normalize_tool_input, post_with_retry
-from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
-# The two DeepL calls, under the connection's URL (the deepl type has no clientBase).
+# The two DeepL calls, under the region's API.
 DEEPL_TRANSLATE_PATH = '/v2/translate'
 DEEPL_WRITE_PATH = '/v2/write/rephrase'
 
@@ -67,8 +66,7 @@ KEY_REFUSED = f'{NODE_TITLE}: DeepL refused the key: {CONNECTION_FIX}'
 # A key sent to the other plan's host: DeepL answers 403 "Wrong endpoint. Use
 # https://api-free.deepl.com" (a Free key on the Pro host) or "... Use
 # https://api.deepl.com" (a Pro key on the Free host). The old node chose the
-# host from the key; the connection's region chooses it now. The node knows
-# neither the key nor the region (its URL is the proxy's), so the host DeepL
+# host from the key; the connection's region chooses it now. The host DeepL
 # names picks the sentence; one naming neither host covers both ways.
 WRONG_REGION_FREE_KEY = f'{KEY_REFUSED} (a DeepL API Free key, ending :fx, needs a connection of the Free region)'
 WRONG_REGION_PRO_KEY = f'{KEY_REFUSED} (a DeepL API Pro key, not ending :fx, needs a connection of the Pro region)'
@@ -448,15 +446,14 @@ def _request(
     client: Optional[httpx.Client], path: str, payload: Dict[str, Any], shaper: Any, error_factory: Any
 ) -> Dict[str, Any]:
     """
-    POST ``payload`` to DeepL through the connection and shape the response, returning an error dict on failure.
+    POST ``payload`` to DeepL on the control's client and shape the response, returning an error dict on failure.
 
-    No key goes with the request: the egress proxy writes the connection's
-    into the ``Authorization`` header (``DeepL-Auth-Key <key>``) and sends the
-    request to the connection's region.
+    The client carries the connection's key in its ``Authorization`` header
+    (``DeepL-Auth-Key <key>``) and its base URL is the connection's region's API.
 
     Args:
         client: The control's httpx client on its connection (``IGlobal.client``), or None before ``beginGlobal``.
-        path: The DeepL path under the connection's URL.
+        path: The DeepL path under the region's API.
         payload: The JSON body.
         shaper: Maps a parsed response body to the tool's result.
         error_factory: Builds the tool's failure result from a message.
@@ -475,7 +472,7 @@ def _request(
         # resp.json() raises json.JSONDecodeError (a ValueError) on a body that is not JSON
         return error_factory('DeepL returned a non-JSON response body')
     except httpx.HTTPError as exc:
-        # The failure's own text (DeepL's body, the proxy's address) is logged sanitized, never shown whole
+        # The failure's own text (DeepL's body, an address) is logged sanitized, never shown whole
         debug(f'tool_deepl: request to {path} failed: {type(exc).__name__}: {sanitize_provider_message(str(exc))}')
         return error_factory(_error_message(exc))
 
@@ -486,8 +483,7 @@ def _error_message(exc: httpx.HTTPError) -> str:
     """
     Name a failed DeepL request in one sentence, and where to fix it.
 
-    The egress proxy's own refusal is shown as the proxy words it (the
-    connection's type and what was refused, never a value). A refused key and
+    A refused key and
     a service that could not be reached are a fixed classification naming the
     connection, never a host, URL or key: a 403 DeepL answers with "Wrong
     endpoint" is a key of the other plan than the connection's region, and the
@@ -513,13 +509,8 @@ def _error_message(exc: httpx.HTTPError) -> str:
         reason = 'TLS refused' if _caused_by_tls(exc) else 'unreachable'
         return f'{NODE_TITLE}: could not reach DeepL ({reason}): {CONNECTION_FIX}'
 
-    # Step 2: the egress proxy's own refusal (no connection chosen, a rule), not DeepL's
+    # Step 2: DeepL's answer, by status
     resp = exc.response
-    refused = proxy_refusal(resp)
-    if refused:
-        return f'DeepL request refused by the egress proxy: {refused}'
-
-    # Step 3: DeepL's answer, by status
     status = resp.status_code
     message = _deepl_message(resp)
     if status == 403 and 'wrong endpoint' in message.lower():

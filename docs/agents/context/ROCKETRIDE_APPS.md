@@ -544,14 +544,17 @@ zipped upload caps at 50 MB; hitting it usually means an over-broad
 
 **No `.env` files in an app.** The pack (and the server's deploy door
 again) refuses any `.env` file it would ship — `.env`, `.env.local`,
-`.env.<mode>`, `prod.env`, `.envrc`, `.flaskenv`, anything under a `.env`
-folder, and the credentials files `.dev.vars` and `.netrc` — naming the
-file: remove it or add it to `.gitignore`. The templates `.env.example`,
-`.env.sample` and `.env.template` ship fine, and so does an `.npmrc` that
-holds registry settings and no token (never put an auth token in it; the
-server build removes `.npmrc` files before it installs). The server build
-runs rsbuild with `.env` loading off, so a `PUBLIC_*` value in a `.env` file
-never reaches the bundle. Credentials live in Agent Connections; public build-time
+`.env.<mode>`, `env.<mode>` (`env.local`), `prod.env`, `x.env.json`,
+`.envrc`, `.flaskenv`, anything under a `.env` folder, and the credentials
+files `.dev.vars` and `.netrc` — naming the file: remove it or add it to
+`.gitignore`. The templates `.env.example`, `.env.sample` and
+`.env.template` ship fine, and so does an `.npmrc` that holds registry
+settings and no token; an `.npmrc` with an `_authToken`, `_auth` or
+`_password` line on any registry is refused the same way, unless its value
+is only an environment reference (`_authToken=${NPM_TOKEN}`). The server build
+removes `.npmrc` files before it installs, and runs rsbuild with `.env`
+loading off, so a `PUBLIC_*` value in a `.env` file never reaches the bundle.
+Credentials live in Agent Connections; public build-time
 settings (a feature flag, a public endpoint) go in the app's own source — a
 config module such as `src/config.ts` — never in `.env` files.
 
@@ -1042,21 +1045,29 @@ documents and layout — see [The Documents System](#the-documents-system).
 ### Data in the RocketRide cloud databases
 
 Tables your app's pipelines write with `rocketride_sql`, `rocketride_vector`
-or `rocketride_graph` belong to the organization, team or member the run
-belongs to, never to the app:
+or `rocketride_graph` belong to the organization, team or person the node's
+`scope` names, resolved for each request, never to the app:
 
 - Each organization has one database shared by its members, plus one per
-  team and one personal database per member. A store app's pipelines run in
-  the organization of the person using the app, so its data lands in that
-  organization's databases, not the publisher's.
+  team and one personal database per member. The node's `scope` picks one:
+  `@org` (the default, and what `""` is read as) the caller's organization,
+  `@team` the caller's default team, `@<team name>` a team the caller is a
+  member of, and `@me` the caller's own. A store app's pipelines run in the organization of
+  the person using the app, so its data lands in that organization's
+  databases, never the publisher's. Full table: ROCKETRIDE_COMPONENT_REFERENCE.md,
+  "RocketRide Cloud Database Nodes".
+- The server runs every statement; no connection string reaches the task or
+  the app.
 - There is no database or schema per app: every app using the same database
   can read, change and drop the other apps' tables in its `public` schema, so
   prefix your table names.
 - Uninstalling the app, or ending its subscription, leaves its tables in
   place. Only a member leaving, a team being deleted or an organization being
   deleted retains a database; after 30 days it is dumped and deleted.
-- Each database runs up to 6 transactions at once on RocketRide Cloud; there
-  are no storage, table or query-rate quotas. Backups cover the whole cluster
+- An open transaction holds one of the database's server connections until
+  it ends, and each server process allows 3 open transactions per database
+  at once (a `begin` past that is refused, naming the limit); there are no
+  storage, table or query-rate quotas. Backups cover the whole cluster
   only, and there is no export: read data out through the nodes.
 
 Full rules: https://docs.rocketride.ai/operate/cloud-databases
@@ -1248,9 +1259,12 @@ scaffold a custom node for a store app.
 No key ever ships inside your app bundle or `.pipe` file. A node with a
 `credentials` block takes its key from the connection chosen for it in
 Agent Connections; your app's pipe, run by reference, uses the app's
-connection choices. Other settings may use `${ROCKETRIDE_*}` placeholders,
-filled server-side when the pipe starts from the variables stored for the
-org, team or user.
+connection choices. Every other setting (model, URL, collection, prompt) is
+written in the node's settings; a value that should vary per request is a
+pipeline parameter, passed per call with `submit`/`pipe`/`send` params, and
+only for a field the node marks as a parameter, never a secret. Nothing fills
+a `${ROCKETRIDE_...}` placeholder: it is text like any other in its setting
+(a setting that takes a number refuses it).
 
 ### Token management
 
@@ -1319,8 +1333,8 @@ it as unreliable.
 
 - Isolation — whatever state the pipeline holds in memory (accumulated
   documents, warm models, conversation state) belongs to that user alone.
-- Cost — each user's task runs and bills under their own identity, and
-  `${ROCKETRIDE_*}` placeholders resolve from *their* environment layers.
+- Cost — each user's task runs and bills under their own identity, on the
+  connections chosen for its nodes.
 - Cleanup — each instance idles out on its own `ttl`; `terminate(token)`
   ends only that user's instance. Pass `useExisting: true` routinely so a
   reload re-attaches instead of erroring while the previous instance lives.

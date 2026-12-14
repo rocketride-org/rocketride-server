@@ -83,6 +83,19 @@ def test_shape_execute_result_reports_an_overflow_as_none():
         assert shape_execute_result(conn.execute(text('SELECT id FROM t')), 1) is None
 
 
+def test_sanitize_value_reads_a_bytea_memoryview_as_its_bytes():
+    """Failing first: psycopg2's bytea is a memoryview, whose str() was '<memory at 0x...>'.
+
+    The data was lost and a heap address shown to the model; it is decoded as a ``bytes`` value is. The mutation
+    pair: ``bytes`` and ``bytearray`` read the same, and every other type is as before.
+    """
+    sanitize_value = db_connection_module.sanitize_value
+    assert sanitize_value(memoryview(b'hi\xff')) == sanitize_value(b'hi\xff') == 'hi�'
+    assert sanitize_value(bytearray(b'ok')) == 'ok'
+    assert '<memory at' not in str(db_connection_module.sanitize_row({'b': memoryview(b'x'), 'n': 1}))
+    assert sanitize_value({'a': [1]}) == '{"a": [1]}' and sanitize_value('s') == 's'
+
+
 # ---------------------------------------------------------------------------
 # The aborted-transaction check
 # ---------------------------------------------------------------------------

@@ -49,6 +49,32 @@ _const auto Level = Lvl::ServicePipe;
 
 //-------------------------------------------------------------------------
 /// @details
+///		The fields of a binding's caller that decide which IGlobal its
+///		nodes run on, as the engine read them when it set the caller:
+///		the control it came through, the caller's org and user, and the
+///		fingerprint of the configuration its frame carried.
+///
+///		Held here, on the pipe, rather than read from the caller dict at
+///		each node's first touch: that dict is the object node code reads
+///		as self.caller, so a node that changed a field in it would change
+///		which slot the nodes below it in the pipe bind to, and under
+///		per-caller IGlobals that is another caller's slot
+//-------------------------------------------------------------------------
+struct CallerKey {
+    Text controlId;
+    Text orgId;
+    Text userId;
+    Text fingerprint;
+
+    /// The configuration list the frame carried, captured with the key so a
+    /// slot keyed by a fingerprint is built from the configuration that
+    /// fingerprint names. A handle, not a copy: null when the frame carried
+    /// none
+    py::object config;
+};
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Define the common class for this filter
 //-------------------------------------------------------------------------
 class IFilterGlobal : public IServiceFilterGlobal {
@@ -86,7 +112,7 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The engine's metrics entry points (R389): the four task hooks
+    ///		The engine's metrics entry points: the four task hooks
     ///		and the snapshot's build and written calls. ai.web.metrics
     ///		hands them to the engine once, as it is first imported
     ///		(engLib._bindMetrics); the engine holds them from then on and
@@ -103,7 +129,7 @@ public:
         py::object objectEnd;
         py::object taskEnd;
         // The longest line the server's reader takes: a longer snapshot
-        // line is never written, nor marked written (R389)
+        // line is never written, nor marked written
         size_t lineLimit = 0;
     };
     static inline MetricsEntry *metricsEntry = nullptr;
@@ -251,7 +277,7 @@ public:
     ///		The binding generation: bumped by every getPipe() that hands
     ///		this pipe out. Each instance of the chain binds to it on its
     ///		first touch and is ended by putPipe() (plan 4.1 rule 2);
-    ///		0 = never handed out. Atomic: a node's handle (R325) reads
+    ///		0 = never handed out. Atomic: a node's handle reads
     ///		it from any thread
     //-----------------------------------------------------------------
     std::atomic<uint64_t> generation{0};
@@ -260,14 +286,14 @@ public:
     /// @details
     ///		Set by putPipe() once the binding's endInstance pass is done,
     ///		cleared by the getPipe() that hands the pipe out again: from
-    ///		then on a node's handle refuses a new call (R325)
+    ///		then on a node's handle refuses a new call
     //-----------------------------------------------------------------
     std::atomic<bool> closing{false};
 
     //-----------------------------------------------------------------
     /// @details
     ///		Calls a node's handle has made into this pipe's instances and
-    ///		not finished (R325): putPipe() waits for them, a bounded time,
+    ///		not finished: putPipe() waits for them, a bounded time,
     ///		before the pipe can serve another binding, so a call another
     ///		thread started during this binding never lands in the next
     //-----------------------------------------------------------------
@@ -276,7 +302,7 @@ public:
     //-----------------------------------------------------------------
     /// @details
     ///		The generation putPipe() is ending, and the thread ending it,
-    ///		set at the start of putPipe() (R351): from then on an instance
+    ///		set at the start of putPipe(): from then on an instance
     ///		of the chain is bound to that generation only by the ending
     ///		thread itself (a node's endInstance writing on into the next
     ///		node), never by another thread's call, which would construct
@@ -290,7 +316,7 @@ public:
     /// @details
     ///		Unused: the place of the v3 layout's `quarantined` flag, kept
     ///		the same size so the members after it keep their offsets
-    ///		(R394). Its role is quarantinedGeneration's, at the class's
+    ///		. Its role is quarantinedGeneration's, at the class's
     ///		end
     //-----------------------------------------------------------------
     std::atomic<bool> quarantinedReserved{false};
@@ -309,7 +335,7 @@ public:
 
     // A test's hook (none in the engine): runs in takeQuarantine() between
     // its read of the mark and its compare and exchange, the moment another
-    // thread may move the mark on to a later binding's (R351 item 8)
+    // thread may move the mark on to a later binding's
     static inline std::function<void(IFilterInstance &)>
         takeQuarantineBeforeExchange;
 
@@ -333,20 +359,66 @@ public:
     ///		cleared by putPipe(). A null handle means no caller
     ///		(C++-driven work). The instance API exposes it read-only, so
     ///		node code cannot replace it.
-    ///		Never keyed, never indexed: a node reaches only its own
+    ///		Never keyed, never indexed: a node reaches only its own.
+    ///
+    ///		PRIVATE, with setCaller and clearCaller the only ways to move
+    ///		it, because the key it implies (callerKey) must move with it:
+    ///		a pooled pipe whose caller was cleared while its key stayed
+    ///		would bind the PREVIOUS caller's IGlobal
     //-----------------------------------------------------------------
-    py::object caller;
+    const py::object &caller() const noexcept { return m_caller; }
+
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The binding's correlationId (R396), read from the caller
+    ///		Take a PARENT's caller context and the key the engine captured
+    ///		for it, together: a sub-pipe runs on its parent's binding, so
+    ///		it must run on the same IGlobal, and re-reading the parent's
+    ///		dict here would let a node that changed a field in it send the
+    ///		sub-pipe elsewhere. C++ only, called in getPipe. Call it
+    ///		holding the GIL
+    ///	@param[in]	value
+    ///		The parent's caller context
+    ///	@param[in]	key
+    ///		The parent's captured key
+    ///	@param[in]	binding
+    ///		The parent's binding, carried rather than re-read from the
+    ///		caller: re-reading would take it from the dict node code
+    ///		holds, so a node could change which request its sub-pipe's
+    ///		egress is attributed to, and would find nothing at all on a
+    ///		caller that is not a dict (a frozen one), which would attribute
+    ///		the child to engine-level work instead of its parent's request
+    //-----------------------------------------------------------------
+    void adoptCaller(py::object value, CallerKey key, Text binding) {
+        m_caller = _mv(value);
+        m_callerKey = _mv(key);
+        setBinding(_mv(binding));
+    }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Clear the caller context and the key it implies, TOGETHER: a
+    ///		pipe whose caller was cleared while its key stayed would bind
+    ///		the previous caller's IGlobal. putPipe and the instance's
+    ///		destructor call this as the binding ends, so the next binding
+    ///		of a pooled pipe starts with none of the last one's identity.
+    ///		Call it holding the GIL
+    //-----------------------------------------------------------------
+    void clearCaller() {
+        m_caller = {};
+        m_callerKey = {};
+    }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The binding's correlationId, read from the caller
     ///		context when the opener sets it, under the GIL, and cleared
     ///		with it: what Binder::callMethods makes current on the thread
     ///		it dispatches each of this binding's calls on
     ///		(egress::BindingScope), so the C++ egress clients name it on
     ///		every request. Null for C++-driven work. Held as one immutable
     ///		shared string, since a node's handle may call from another
-    ///		thread (R325): every call takes a snapshot of the pointer with
+    ///		thread: every call takes a snapshot of the pointer with
     ///		no copy of the text, and a new binding replaces the pointer
     ///		whole. The pointer is read and replaced only through the
     ///		shared_ptr atomic functions: libc++ (the Linux and macOS
@@ -379,22 +451,88 @@ public:
     void setCaller(py::object value) {
         Text binding;
         py::object id;
+        CallerKey captured;
         if (py::isinstance<py::dict>(value)) {
             auto context = value.cast<py::dict>();
             if (context.contains("correlationId"))
                 id = context["correlationId"];
+
+            // The fields that decide WHICH IGLOBAL this binding's nodes run
+            // on, read ONCE, here, where the engine itself sets the caller.
+            // The dict is the same object node code reads as self.caller, so
+            // a node could otherwise change which slot the nodes BELOW it in
+            // the pipe bind to - and under per-caller IGlobals that would be
+            // another caller's. Read from the engine's copy from here on
+            // A field that is PRESENT but not a string fails the bind. It
+            // must not read as empty: empty is the slot every caller with
+            // no user of that control shares, so a bad value would quietly
+            // join a caller to it instead of refusing
+            const auto field = [&context](const char *name) -> Text {
+                if (!context.contains(name)) return {};
+                const py::object member = context[name];
+                if (member.is_none()) return {};
+                if (!py::isinstance<py::str>(member))
+                    throw APERR(Ec::InvalidParam,
+                                "The caller's", name,
+                                "is not text, so which IGlobal this binding "
+                                "runs on cannot be read");
+                return Text{member.cast<std::string>()};
+            };
+            captured.controlId = field("controlId");
+            captured.orgId = field("orgId");
+            captured.userId = field("userId");
+            captured.fingerprint = field("globalKey");
+
+            // A control named with NO fingerprint is not refused: it keys a
+            // slot with the fingerprint part empty. The server stamps one on
+            // every frame, so that slot belongs to callers the server did
+            // not stamp - C++-driven work, and a test - which carry no
+            // server configuration either.
+            //
+            // Two such callers of one control and org therefore SHARE that
+            // slot whatever configuration each was built from, since an
+            // empty fingerprint tells two unstamped configurations apart
+            // from nothing. That is the price of not refusing them, and it
+            // reaches no server-stamped request: a stamped frame always has
+            // a fingerprint, so it can never land on this slot
+            // The CONFIGURATION this frame carried, captured with the key:
+            // the slot is keyed by the fingerprint, and it must be built
+            // from the configuration that fingerprint names, so the build
+            // reads this handle rather than looking the key up in the dict
+            // again. What remains possible, and is not worth a deep copy on
+            // every binding: a node mutating the list's CONTENTS before its
+            // own node is first touched, which can only change its own
+            // caller's slot
+            if (context.contains("config")) captured.config = context["config"];
         } else if (!value.is_none() && py::hasattr(value, "correlationId")) {
             id = value.attr("correlationId");
         }
         if (id && py::isinstance<py::str>(id))
             binding = id.cast<std::string>();
-        caller = value.is_none() ? py::object{} : _mv(value);
+        m_caller = value.is_none() ? py::object{} : _mv(value);
+        m_callerKey = _mv(captured);
         setBinding(_mv(binding));
     }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Which IGlobal this binding's nodes run on, as the ENGINE read
+    ///		it when it set the caller: the control, the caller's org and
+    ///		user, and the fingerprint of the configuration the frame
+    ///		carried. Captured rather than re-read per node, because the
+    ///		caller dict is the one node code holds
+    //-----------------------------------------------------------------
+    const CallerKey &callerKey() const noexcept { return m_callerKey; }
 
 private:
     // Only through std::atomic_load_explicit / std::atomic_store_explicit
     std::shared_ptr<const Text> m_binding;
+
+    /// The key fields, read once in setCaller
+    CallerKey m_callerKey;
+
+    /// The caller context, moved only by setCaller and clearCaller
+    py::object m_caller;
 
 public:
 
@@ -426,7 +564,7 @@ public:
 
     //=================================================================
     // Members added after the v3 layout, appended so every member
-    // before them keeps its offset (R394). A module built against an
+    // before them keeps its offset. A module built against an
     // older layout is still refused at load (abi.hpp): appending does
     // not keep a derived class's own members where they were
     //=================================================================
@@ -434,20 +572,20 @@ public:
     //-----------------------------------------------------------------
     /// @details
     ///		The generation a putPipe() quarantined, 0 for none: set when
-    ///		its wait for the calls in flight timed out (R351). The pipe
+    ///		its wait for the calls in flight timed out. The pipe
     ///		stays busy, so getPipe() skips it (and builds another when
     ///		none is free), and the last of those calls to end gives it
     ///		back. Taken by compare and exchange of the generation, and
     ///		only while no call is in flight, so it is given back once,
     ///		and a count-out that stalled past the pipe's next binding
-    ///		never takes that binding's mark (R351 item 8)
+    ///		never takes that binding's mark
     //-----------------------------------------------------------------
     std::atomic<uint64_t> quarantinedGeneration{0};
 
     //-----------------------------------------------------------------
     /// @details
     ///		Threads the engine drives through this pipe's chain right
-    ///		now, not counted in flight (R392): a lane of callMethods, a
+    ///		now, not counted in flight: a lane of callMethods, a
     ///		Python node's source-mode entry or a control, each counted by
     ///		the thread's outermost InChain mark of the pipe (a C++ driver,
     ///		or a holder writing through a raw instance). Python's putPipe
@@ -459,7 +597,7 @@ public:
     //-----------------------------------------------------------------
     /// @details
     ///		The binding generation a getPipe() from Python handed out, 0
-    ///		for none (R392). Python's putPipe puts back only a binding
+    ///		for none. Python's putPipe puts back only a binding
     ///		Python took: a binding a C++ driver took (pipetask's
     ///		processItem, a task's source pipe) is put back by its driver,
     ///		which writes through the raw pipe with no generation check,
@@ -480,7 +618,7 @@ public:
     ///		left bound to a caller's binding, holding its global slot, for
     ///		the next request (third round, item 2). Each keeps the
     ///		request's binding, which its end runs in as the pass did
-    ///		(R396): the pipe's own is cleared by then
+    ///		: the pipe's own is cleared by then
     //-----------------------------------------------------------------
     struct Unended {
         ServiceInstance instance;

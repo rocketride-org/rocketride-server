@@ -53,7 +53,8 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     if (ccode = Url::toPath(object.url(), path)) return ccode;
 
     Text bucket, key;
-    endpoint.extractBucketAndKeyFromPath(path, bucket, key);
+    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key))
+        return refused;
 
     // Define a request to read the object header metadata
     const auto objectReq =
@@ -62,7 +63,7 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     // get the object header from the bucket, on a client made again if an
     // error dropped it. A failure is mapped as every other call's is: the
     // proxy's refusal named as the proxy's, and the client dropped, so the
-    // next call makes it again (R333)
+    // next call makes it again
     if (ccode = ensureClient()) return ccode;
     auto objectResp = m_streamClient->HeadObject(objectReq);
     if (!objectResp.IsSuccess())

@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Webhook",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -86,13 +87,5 @@
 		"hideForm",
 		"type",
 		"source.mode"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	]
 }

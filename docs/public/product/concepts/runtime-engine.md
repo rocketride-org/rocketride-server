@@ -16,7 +16,9 @@ The engine is a native, multithreaded **C++ runtime**, not a thin wrapper
 around HTTP calls. It is built for throughput and reliability: nodes that have
 no dependency on one another run concurrently, and data streams between them
 rather than buffering the whole pipeline in memory. The same binary powers a
-quick local iteration loop and a production workload.
+quick local iteration loop and a production workload. Most nodes are Python; the
+engine is C++ and hosts them, so you can read and change a node without
+touching the engine. See [Debug a pipeline](/guides/debugging).
 
 ## What the engine does
 

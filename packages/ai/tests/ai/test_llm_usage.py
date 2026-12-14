@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The per-model LLM token names' two rules (R520): a bound per table, and the model folded away for a holder who does not own the pipe."""
+"""The per-model LLM token names' two rules: a bound per table, and the model folded away for a holder who does not own the pipe."""
 
 from ai.llm_usage import (
     CONST_LLM_LABEL_MAX,

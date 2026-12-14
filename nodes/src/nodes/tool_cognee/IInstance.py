@@ -30,18 +30,20 @@ class IInstance(IInstanceBase):
         This call's dataset scope, override gate, retrieval defaults and request timeout.
 
         Returns:
-            The values the tools read, from the call's settings (the dataset stripped).
+            The values the tools read: the dataset scope and its override gate from the
+            control (the node's settings, which a call cannot widen), the rest from the
+            call's settings.
 
         Raises:
             ValueError: The dataset is blank, which would silently widen the scope to the server default.
         """
         settings = self.settings
-        dataset = settings.dataset.strip()
+        dataset = self.IGlobal.dataset
         if not dataset:
             raise ValueError('tool_cognee: dataset is required')
         return SimpleNamespace(
             dataset=dataset,
-            allow_dataset_override=settings.allow_dataset_override,
+            allow_dataset_override=self.IGlobal.allow_dataset_override,
             search_type=settings.search_type,
             top_k=settings.top_k,
             request_timeout=settings.request_timeout,
@@ -49,7 +51,7 @@ class IInstance(IInstanceBase):
 
     def _client(self) -> httpx.Client:
         """
-        The control's HTTP client on its Cognee connection at the egress proxy.
+        The control's HTTP client on its Cognee connection.
 
         Returns:
             The client ``IGlobal.beginGlobal`` built.
@@ -245,7 +247,7 @@ def _required_string(args: Dict[str, Any], field: str, *, tool_name: str) -> str
 
 
 def _dataset(args: Dict[str, Any], call: SimpleNamespace, *, tool_name: str) -> str:
-    """Resolve the call's operator dataset and allow alternate scopes only when the call enables them."""
+    """Resolve the node's operator dataset and allow alternate scopes only when the node's config enables them."""
     if 'dataset' not in args:
         return call.dataset
     value = args['dataset']

@@ -1,5 +1,6 @@
 {
 	"title": "Skills",
+	"version": "1.0.0",
 	"protocol": "tool_skills://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
@@ -58,15 +59,5 @@
 			}
 		}
 	},
-	"properties": ["type", "tool_skills.skills", "tool_skills.folder"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Default"
-			}
-		},
-		"dropped": []
-	}
+	"properties": ["type", "tool_skills.skills", "tool_skills.folder"]
 }

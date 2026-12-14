@@ -45,10 +45,6 @@ from ai.common.utils import decode_data_url
 from . import credentials, github_client
 
 _INSTALLATION_ID_RE = re.compile(r'[0-9]+')
-# A ${ROCKETRIDE_<name>} placeholder that no variable filled stays in the text as written.
-# Only such a complete placeholder is named in a message; any other "${" is refused
-# without printing what follows it, which may be the rest of the map, tokens included.
-_PLACEHOLDER_RE = re.compile(r'\$\{(ROCKETRIDE_[A-Za-z0-9_]{1,120})\}')
 _APP_FIELDS = frozenset({'appId', 'privateKey', 'installationId'})
 # The node credential's fields for each authType; any of them set means the node has one.
 _NODE_FIELDS = {'pat': ('token',), 'app': ('appId', 'privateKey', 'installationId')}
@@ -184,36 +180,16 @@ def _entry_name(pattern: str) -> str:
     return f'the credentialMap entry for {pattern}'
 
 
-def _check_filled(where: str, value: str, *, in_text: bool = False) -> None:
-    """Refuse a placeholder no variable filled, printing only a variable name, never the value.
+def _check_filled(where: str, value: str) -> None:
+    """Refuse a credentialMap value that holds ``<REDACTED>``, never printing the value.
 
-    ``in_text`` is set for values of a map given as JSON text: the pipeline's placeholders
-    are resolved in one pass, so a placeholder inside a variable's own text stays as written.
+    ``<REDACTED>`` stands where a credential was taken out, so it is not a credential to send.
+    The message names the entry and the node's Credential map setting, never the value.
     """
-    found = _PLACEHOLDER_RE.search(value)
-    if found is not None:
-        name = '${' + found.group(1) + '}'
-        if in_text:
-            raise ValueError(
-                f'tool_github: {where} still holds the placeholder {name}. Placeholders inside a credentialMap '
-                'given as JSON text (one variable that holds the whole map) are not resolved, because the '
-                "variable's own text is not scanned again; put literal values in that variable, or write the "
-                'map as an object in the pipeline to use a placeholder per value'
-            )
-        how = 'is set to' if found.group(0) == value.strip() else 'uses the placeholder'
-        raise ValueError(
-            f'tool_github: {where} {how} {name}, but no variable of that name was found. Add it to '
-            'the org, team or user environment variables; in a user-owned run your own variables apply'
-        )
-    if '${' in value:
-        raise ValueError(
-            f'tool_github: {where} has a "${{" that does not start a complete ${{ROCKETRIDE_<name>}} placeholder '
-            '(only ROCKETRIDE_ variables resolve); check the braces and the variable name'
-        )
     if '<REDACTED>' in value:
         raise ValueError(
-            f'tool_github: {where} uses a variable whose name does not start with ROCKETRIDE_; '
-            'only ROCKETRIDE_<name> variables resolve in a pipeline'
+            f'tool_github: {where} holds <REDACTED> in place of a credential; write the credential itself in the '
+            "node's Credential map setting"
         )
 
 
@@ -222,7 +198,7 @@ def read_credential_map(raw):
 
     The canvas form edits it as rows of ``credentialRepository`` and ``credentialValue``; a
     hand-written pipeline may write a JSON object of repository to credential instead, or
-    JSON text of either form from a placeholder. Every key must be an exact ``owner/repo``,
+    JSON text of either form. Every key must be an exact ``owner/repo``,
     an owner entry or the default entry, and every value a token, the JSON text of an App
     credential (``appId``, ``privateKey``, optional ``installationId``) or, in a hand-written
     pipeline, that App credential as an object. Messages name a bad key by its position and
@@ -230,13 +206,11 @@ def read_credential_map(raw):
     """
     if raw is None:
         return None
-    in_text = isinstance(raw, str)
-    if in_text:
+    if isinstance(raw, str):
         text = raw.strip()
         if not text:
             return None
-        # The whole map is one placeholder that no variable filled.
-        if _PLACEHOLDER_RE.fullmatch(text) or text == '<REDACTED>':
+        if text == '<REDACTED>':
             _check_filled('credentialMap', text)
         try:
             # strict=False: a PEM's line breaks may stand in a string as they are.
@@ -263,7 +237,7 @@ def read_credential_map(raw):
             )
         if pattern in entries:
             raise ValueError(f'tool_github: {_entry_name(pattern)} appears twice (keys are not case sensitive)')
-        entries[pattern] = _map_credential(_entry_name(pattern), value, in_text=in_text)
+        entries[pattern] = _map_credential(_entry_name(pattern), value)
     return credentials.CredentialMap(entries) if entries else None
 
 
@@ -312,10 +286,10 @@ def _rows_to_map(rows: list) -> dict:
     return entries
 
 
-def _map_credential(where: str, value, *, in_text: bool = False):
+def _map_credential(where: str, value):
     """One credentialMap value: a token, the JSON text of an App credential, or that object."""
     if isinstance(value, str):
-        _check_filled(where, value, in_text=in_text)
+        _check_filled(where, value)
         if value.lstrip().startswith('{'):
             # The JSON text of an App credential: the canvas form edits every value as text.
             try:
@@ -329,7 +303,7 @@ def _map_credential(where: str, value, *, in_text: bool = False):
                     f'tool_github: {where} must be a token or the JSON text of an object with appId, '
                     'privateKey and an optional installationId'
                 )
-            return _map_credential(where, value, in_text=in_text)
+            return _map_credential(where, value)
         token = value.strip()
         if not token or any(char.isspace() for char in token):
             raise ValueError(f'tool_github: {where} must be a non-empty token without spaces or line breaks')
@@ -356,7 +330,7 @@ def _map_credential(where: str, value, *, in_text: bool = False):
             kinds = 'a string' if name == 'privateKey' else 'a string or a number'
             raise ValueError(f'tool_github: {where}: {name} must be {kinds}')
         if isinstance(field, str):
-            _check_filled(f'{where}: {name}', field, in_text=in_text)
+            _check_filled(f'{where}: {name}', field)
     try:
         app = read_app(value.get('appId'), value.get('privateKey'), value.get('installationId'))
     except ValueError as exc:
@@ -387,8 +361,61 @@ def read_tools(raw) -> frozenset:
     return names
 
 
+def _whole_number(cfg, key: str, default: int, highest: int) -> int:
+    """An integer setting from 0 to ``highest``; absent or None is ``default``, anything else fails naming ``key``."""
+    value = cfg.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= highest:
+        raise ValueError(f'tool_github: {key} must be a whole number from 0 to {highest}')
+    return value
+
+
+def read_control_options(cfg) -> dict:
+    """
+    Read the options that widen what a call may do with the node's credential.
+
+    The read-only gate, the tool allowlist, the GraphQL mutation gate and the
+    rate-limit retry policy are the node's configuration, read once when the
+    control starts, so no call can widen them. Writes are allowed only when
+    ``readOnly`` reads exactly false, and mutations only when
+    ``graphqlAllowMutations`` reads exactly true. At start the configuration is
+    the resolved view, which gives a setting the stored config leaves absent or
+    None the schema's default: ``readOnly`` false (writes allowed),
+    ``graphqlAllowMutations`` false, ``tools`` empty (every tool), and each
+    retry setting its default. The exact comparisons keep a non-boolean value
+    closed, and an absent or None gate closed for a direct caller that passes a
+    plain mapping.
+
+    Args:
+        cfg: The control's configuration (``IGlobal.config``, the resolved view at start).
+
+    Returns:
+        ``readOnly``, ``tools`` (the names; empty means every tool), ``graphqlAllowMutations``,
+        ``rateLimitBudgetSeconds`` and ``rateLimitMaxRetries``.
+
+    Raises:
+        ValueError: ``tools`` is not a list of names, or a retry setting is out of its range.
+    """
+    return {
+        'readOnly': cfg.get('readOnly') is not False,
+        'tools': read_tools(cfg.get('tools')),
+        'graphqlAllowMutations': cfg.get('graphqlAllowMutations') is True,
+        'rateLimitBudgetSeconds': _whole_number(
+            cfg, 'rateLimitBudgetSeconds', github_client.DEFAULT_RETRY_BUDGET_SECONDS, 600
+        ),
+        'rateLimitMaxRetries': _whole_number(cfg, 'rateLimitMaxRetries', github_client.DEFAULT_MAX_RETRIES, 10),
+    }
+
+
 def read_options(cfg) -> dict:
-    """Read the non-auth options of the resolved config (the scalars arrive typed and ranged)."""
+    """
+    Read a call's own options: the default repository and the GraphQL response cap.
+
+    Neither widens what a call may do with the credential: every tool takes the
+    repository as an argument anyway, and the cap only decides whether the node
+    reads a response GitHub has already sent. The scalars arrive typed and ranged.
+    """
     default_repo = _text(cfg.get('defaultRepo'))
     try:
         credentials.check_scope(default_repo, None)
@@ -396,9 +423,5 @@ def read_options(cfg) -> dict:
         raise ValueError('tool_github: defaultRepo must be a repository in owner/repo form') from None
     return {
         'defaultRepo': default_repo,
-        'tools': read_tools(cfg.get('tools')),
-        'graphqlAllowMutations': cfg.graphqlAllowMutations,
         'graphqlMaxResponseBytes': cfg.graphqlMaxResponseBytes,
-        'rateLimitBudgetSeconds': cfg.rateLimitBudgetSeconds,
-        'rateLimitMaxRetries': cfg.rateLimitMaxRetries,
     }

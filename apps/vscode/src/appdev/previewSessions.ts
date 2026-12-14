@@ -14,9 +14,10 @@
 // (host.preview.session) at each mount and on every account change, and the
 // host answers for the identity it is signed in as NOW.
 //
-// - The window credential is never stored: it is read from the connection
-//   (resolveAuthCredential) at each ask, and only while the host holds a
-//   known identity, so a panel opened under one account can never hand that
+// - The window credential is never stored here: it is read from the live
+//   connection at each ask (resolveAuthCredential: the credential that
+//   connection presented at connect, never the stored sign-in, R495), and
+//   only while the host holds a known identity, so a panel opened under one account can never hand that
 //   account's credential to another, and an organization switch within one
 //   user gets a working credential without reopening the panel.
 // - The preview's own token cannot be minted again, so the host keeps it,
@@ -181,7 +182,7 @@ export function followHost(tokens: PreviewTokens, host: IPreviewTokenHost): () =
 export interface IPreviewSessionSource {
 	/** The host's identity now ('' when not connected, or signed out). */
 	identity(): string;
-	/** The window's credential (the connection's own: resolveAuthCredential). */
+	/** The window's credential: the one the live connection presented (resolveAuthCredential); rejects when there is none. */
 	windowCredential(): Promise<string>;
 }
 

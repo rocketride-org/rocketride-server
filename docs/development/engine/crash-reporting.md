@@ -64,12 +64,16 @@ read them.
 The uid and the executable hash keep separate users and separate installs apart.
 Two instances of the *same* install running as the *same* user still share one
 database, which then holds the unreported dumps of both. Give each instance its
-own `ROCKETRIDE_CRASHDB_DIR` to keep them apart.
+own `RR_CRASHDB_DIR` to keep them apart.
 
 | Variable | Purpose |
 | --- | --- |
-| `ROCKETRIDE_CRASHPAD_HANDLER` | Override the handler path (relocated installs, containers). |
-| `ROCKETRIDE_CRASHDB_DIR` | Override the crash database directory. The same ownership and mode checks apply, so let the engine create it -- a directory you pre-create with the usual `0755` umask is rejected. `chmod 700` it if it must exist first. |
+| `RR_CRASHPAD_HANDLER` | Override the handler path (relocated installs, containers). |
+| `RR_CRASHDB_DIR` | Override the crash database directory. The same ownership and mode checks apply, so let the engine create it -- a directory you pre-create with the usual `0755` umask is rejected. `chmod 700` it if it must exist first. |
+
+They were `ROCKETRIDE_CRASHPAD_HANDLER` and `ROCKETRIDE_CRASHDB_DIR`. The engine reads only the new names, and a
+server whose environment still sets an old one refuses to start and names its replacement. Each task's engine
+gets both settings from the server by name.
 
 ## Kernel core dumps (Linux)
 
@@ -78,9 +82,10 @@ it starts, with or without `--dumps`. So the kernel makes no core dump of it:
 not to a `core` file, and not through a piped `core_pattern` (systemd-coredump,
 apport, WSL's `wsl-capture-crash`). A piped pattern takes a dump whatever
 `RLIMIT_CORE` says, so `ulimit -c 0` does not stop it. A core holds the
-engine's whole memory. Every engine fatality ends in `abort()`, and before
-this the kernel held the dying process until all of its memory had streamed
-to the host's handler. That took seconds, longer than the server waits from
+engine's whole memory. A crash, and an engine fatality once a fatality
+handler is up (below), end in `abort()`, and before this the kernel held the
+dying process until all of its memory had streamed to the host's handler.
+That took seconds, longer than the server waits from
 an engine's crash line to its exit, so the server refused the crash line and
 reported `SIGABRT` instead. With `--dumps`, Crashpad still writes its minidump:
 it sets the flag for the dump and clears it again.
@@ -123,9 +128,41 @@ fast fail's `0xc0000602`: these skip the engine's handlers. Its console then
 shows `Unexpected termination: <name> (code <N>)`, for example
 `Unexpected termination: SIGKILL (code 9)`. Any other exit code, such as
 `exit(-1)` or Ctrl+C, reads `Stopped`. A start that fails with a fatal error
-before the monitor is up, such as a log file that cannot be opened, differs by
-platform: on Windows it exits with code 1 and reads `Stopped`; on Linux and
-macOS it ends in `abort()` and reads `Unexpected termination: SIGABRT (code 6)`.
+before any fatality handler is up, such as a log file that cannot be opened,
+exits with code 1 on every platform, writes no dump and reads `Stopped`; a
+crash then still ends as a crash. The monitor registers a fatality handler as
+it starts. On Linux with `--dumps`, Crashpad registers one earlier, as it
+starts in `plat::init()`: a fatal error after Crashpad starts and before the
+monitor is up, such as a failed allocation, is still dumped and ends in
+`abort()`.
+
+A task in a container or a pod (`--runtime=docker`, `--runtime=k8s`) is a Linux
+process whatever the engine's platform, so it reads as on Linux above. Its
+runtime reports the signal that ended it as an exit code of 128 plus the
+signal's number, which the engine reads by Linux's numbers; an out-of-memory
+kill adds what the runtime saw. [Tasks in
+Containers](../../public/product/operate/self-hosting/task-containers.md#when-a-task-ends-without-reporting-it)
+has the details. A crash the engine reports itself reads the same in every
+runtime. With `--dumps` the task writes its dump inside the container, which is
+removed when the task ends. A start that fails with a fatal error before any
+fatality handler is up reads `Stopped` in a pod, but `Failed to start` in a
+container: the engine ends before the server reads the container's address.
+
+A CLI process carries such a task's input and output. When that connection
+ends first, the task's input closes and `--autoterm` ends the task with exit
+code 0 and no `>EXIT`. The engine reads that pair as a task that was cut off:
+`Stopped unexpectedly`, with `Unexpected termination: <what happened>` in the
+console, and exit code 1 on record. A node whose own code ends the process with
+exit code 0 looks the same from outside and reads the same.
+
+A pod task can be lost in two more ways, and both read `Stopped unexpectedly`
+on every platform. Its output has ended and its pod shows no exit code: the
+engine deletes the pod. Or its pod is gone before it showed an exit code, and
+the engine had not deleted it. A pod that someone else deletes while its task
+runs gets `SIGTERM` first: the task reports its cancel and reads `Stopped`, as
+a cancel from outside does for a child process. A forced delete
+(`--grace-period=0 --force`) can remove the pod before that report arrives;
+the task then reads `Stopped unexpectedly`, as above.
 
 A stop by the server reads `Stopped` with exit code 0 and an empty exit message
 on every platform, also after a restart, whatever the engine reports while it
@@ -137,7 +174,7 @@ A dump left in the database is already a complete minidump: take it from there.
 
 ```bash
 # after the crash -- the glob avoids computing the exe hash yourself
-# (with ROCKETRIDE_CRASHDB_DIR set, look in "$ROCKETRIDE_CRASHDB_DIR"/pending/)
+# (with RR_CRASHDB_DIR set, look in "$RR_CRASHDB_DIR"/pending/)
 ls -l "${TMPDIR:-/tmp}"/rocketride-crashdb-$(id -u)-*/pending/*.dmp
 ```
 

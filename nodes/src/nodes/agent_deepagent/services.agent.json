@@ -1,5 +1,6 @@
 {
 	"title": "Deep Agent",
+	"version": "1.0.0",
 	"protocol": "agent_deepagent://",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],
@@ -72,21 +73,5 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["type", "agent_description", "system_prompt", "instructions", "require_tool_call"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"advanced_mode": false,
-				"instructions": [],
-				"agent_description": "",
-				"system_prompt": "",
-				"require_tool_call": false
-			}
-		},
-		"dropped": [
-			"advanced_mode"
-		]
-	}
+	"properties": ["type", "agent_description", "system_prompt", "instructions", "require_tool_call"]
 }

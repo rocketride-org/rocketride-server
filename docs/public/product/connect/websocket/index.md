@@ -1,5 +1,6 @@
 ---
 title: WebSocket protocol
+description: "The RocketRide engine's native WebSocket protocol: connection, message format, lanes by MIME type, keepalive and timeouts, for debugging or custom clients."
 sidebar_label: WebSocket
 ---
 
@@ -29,7 +30,8 @@ send so you can debug, trace, or build your own client.
   of the control (never persist it; `execute` returns the task's `address` beside
   it).
   Cloud requires a key. The SDKs and the CLI also need one for a local engine;
-  an engine started without a key (no `RR_APIKEY`) accepts any non-empty value.
+  an engine started without a key (no `RR_APIKEY`) accepts any non-empty value,
+  and only starts that way on `127.0.0.1` or `localhost`.
 
 The default port is applied only when the URI omits one, point the client at a
 different host or port to reach a remote or self-hosted engine.
@@ -177,10 +179,18 @@ own beside `message`, so a client never reads them out of the prose:
 	"request_seq": 3,
 	"command": "execute",
 	"success": false,
-	"message": "Task \"acme.docBrain.webhook_1\" is already running with other values of ROCKETRIDE_TONE: restart the task to apply the new ones, or pass useExisting to use it as it runs",
-	"code": "TASK_ENV_CHANGED",
-	"names": ["ROCKETRIDE_TONE"],
-	"trace": { "file": "task_server.py", "lineno": 3893 }
+	"message": "The pipeline needs a credential for \"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)",
+	"code": "TASK_AUTH_REQUIRED",
+	"missing": [
+		{
+			"node": "llm_openai_1",
+			"type": "openai",
+			"reason": "none_chosen",
+			"scopes": [],
+			"text": "\"llm_openai_1\" (openai: none_chosen: choose a OpenAI connection)"
+		}
+	],
+	"trace": { "file": "task_credentials.py", "lineno": 2609 }
 }
 ```
 
@@ -190,7 +200,6 @@ own beside `message`, so a client never reads them out of the prose:
 | `TASK_AMBIGUOUS` | An unscoped lookup matched several running tasks; retry with a scope. |
 | `TASK_COMPLETED` | The task finished before the request could be served. A start (`execute`, a run-now, a scheduled fire) of a source that runs by itself (a scan or a listener) whose run finished cleanly before it was seen running is not refused: it counts as started. A request source that finished before it could take data still gets this code. |
 | `TASK_STOPPED` | The task was stopped or cancelled before the request. |
-| `TASK_ENV_CHANGED` | An `execute` (`use()`) of a pipeline your live control already runs with other `ROCKETRIDE_*` values; the frame carries `names` beside `code` and `message`, the variables that differ as a list of strings, never their values. Restart the task to apply them, or pass `useExisting` to use it as it runs. |
 | `OUT_OF_CREDITS` | The org is out of credit, so the task refuses a new pipe; clears when it tops up. |
 
 These codes ride command replies. A task key rejected while the connection is
@@ -203,15 +212,15 @@ once a command is in flight.
 
 ### Validation (`rrext_validate`)
 
-Validation accepts a full pipeline or a `{version, component}` payload. It
-resolves `${ROCKETRIDE_*}` references for validation and returns the submitted
-template config in the response. The echoed config receives the usual
-structural normalization when its submitted field types permit it.
+Validation accepts a full pipeline or a `{version, component}` payload and
+returns the config as submitted, not normalized; a full pipeline gets only its
+`version` and resolved `source` added.
 
-When a reference was substituted, errors, warnings and validation exceptions
-use fixed messages listing the submitted references. Diagnostic counts and
-integer `ccode` values are retained. Component ids refer to the submitted
-components. With no substitution, diagnostic messages keep their usual text.
+A `${ROCKETRIDE_...}` placeholder, like any `${...}`, is ordinary text:
+nothing fills it, and its setting takes it as it takes any other text (a setting
+that must be a number refuses it). Choose a
+connection for the node for a secret, and write any other value in the node's
+setting.
 
 ### Events
 
@@ -313,6 +322,9 @@ reads that lane; anything unmatched falls through to the raw/tags lane.
 | anything else, or no reader above | raw, delivered on `tags` |
 
 The prefix `lane/<name>` bypasses detection and targets a lane directly.
+
+On the `json` lane a body nested deeper than 256 levels (objects and arrays
+inside one another) fails the request.
 
 On the `text` lane the body is decoded as UTF-8 and delivered as **one** text when
 the pipe closes, however many `write` calls carried it. A node such as `question`

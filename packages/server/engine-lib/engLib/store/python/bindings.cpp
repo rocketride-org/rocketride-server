@@ -279,7 +279,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 
 //-----------------------------------------------------------------------------
 /// @details
-///		The binding a node's IInstance was built for (R325): the slot's
+///		The binding a node's IInstance was built for: the slot's
 ///		pooled filter instance, and the pipe generation the binding holds.
 ///		The filter instance itself serves every binding its slot takes, so
 ///		a call on it acts for whichever binding the slot serves NOW; this
@@ -294,7 +294,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 ///		lands in the next. Every field read here is atomic: the check runs
 ///		on whatever thread the node calls from.
 ///
-///		The filter instance is held weakly (R351): a handle kept past the
+///		The filter instance is held weakly: a handle kept past the
 ///		endpoint's teardown finds it gone and is refused, where a raw
 ///		pointer read freed memory. A call holds it strongly while it runs
 ///		(BoundCall), so it is never freed under the call.
@@ -302,7 +302,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 ///		Its pipe and endpoint are held weakly too, taken when the handle is
 ///		made: a call is checked, counted in and counted out without reading
 ///		the filter instance's own pipe or endpoint member, which the
-///		endpoint's teardown resets on its thread (R351 item 6). The members
+///		endpoint's teardown resets on its thread. The members
 ///		are read only once the call is admitted, and the teardown waits for
 ///		an admitted call
 ///----------------------------------------------------------------------------
@@ -321,13 +321,19 @@ struct BoundState {
     /// node, bound already, while the pass runs its endInstance (R351 item
     /// 5). The ending mark is read after the count-in (BoundCall), and set
     /// before putPipe()'s wait reads the count, so a call either sees it or
-    /// is waited for
+    /// is waited for.
+    ///
+    /// The thread ending this binding is looked at first and always
+    /// admitted: putPipe()'s pass, the endpoint's teardown running the end
+    /// of a node still bound, or a deferred end (EndingScope::endingHere).
+    /// A node's endInstance uses its own handle there, after the end has
+    /// marked the pipe closing, or the teardown has counted it back in (no
+    /// longer busy); read after those marks, it was refused
     bool live(const IServiceFilterInstancePipe *held) const noexcept {
-        if (!held || !held->busy.load() || held->closing.load() ||
-            held->generation.load() != generation)
-            return false;
-        return held->endingGeneration.load() != generation ||
-               held->endingThread.load() == std::this_thread::get_id();
+        if (!held || held->generation.load() != generation) return false;
+        if (EndingScope::endingHere(held, generation)) return true;
+        if (!held->busy.load() || held->closing.load()) return false;
+        return held->endingGeneration.load() != generation;
     }
 
     /// Whether the binding still holds, looked at from outside a call
@@ -351,7 +357,7 @@ struct BoundState {
 /// the call, counted in on the pipe and checked when it begins (refused,
 /// and counted out again, if the instance is gone or the binding ended),
 /// counted out when it ends, however it ends. While it lasts the calling
-/// thread is inside the pipe's chain (InChain, R367)
+/// thread is inside the pipe's chain (InChain)
 class BoundCall {
 public:
     explicit BoundCall(const BoundState &state)
@@ -374,7 +380,7 @@ public:
 
 private:
     /// Count the call out of its pipe; the last call out of a pipe putPipe()
-    /// quarantined gives it back (R351), once, whoever takes the mark
+    /// quarantined gives it back, once, whoever takes the mark
     /// (takeQuarantine: a count-out that stalled past the pipe's next
     /// quarantine takes nothing, R351 item 8). The endpoint is the call's
     /// own reference, so nothing is read here that the endpoint's teardown
@@ -457,6 +463,18 @@ static py::object makeBoundPipe(const ServicePipe &pipe,
 struct ParentBinding {
     uint64_t traceId = 0;   ///< The request tree to join, 0 for none
     py::object caller;      ///< The caller to carry, a null handle for none
+
+    /// The parent's CAPTURED key, carried as it is rather than re-read from
+    /// the caller dict: that dict is the object node code holds, so a node
+    /// that changed a field in it would otherwise send its sub-pipes to
+    /// another caller's IGlobal
+    filter::pipe::CallerKey callerKey;
+
+    /// The parent's binding, carried for the same reason and the one the
+    /// egress of this sub-pipe is ATTRIBUTED to. Re-reading it from the
+    /// caller would take it from the dict node code holds, and would be
+    /// empty altogether for a caller that is not a dict
+    Text binding;
 };
 
 //-----------------------------------------------------------------------------
@@ -475,11 +493,15 @@ static ParentBinding parentBinding(const py::object &parent) {
     if (py::isinstance<BoundInstance>(parent)) {
         const auto &bound = parent.cast<const BoundInstance &>();
         BoundCall call(*bound.state);
-        return {uint64_t(call.pipe().traceId), call.pipe().caller};
+        const auto held = call.pipe().binding();
+        return {uint64_t(call.pipe().traceId), call.pipe().caller(),
+                call.pipe().callerKey(), held ? *held : Text{}};
     }
     if (py::isinstance<IServiceFilterInstance>(parent)) {
         const auto &pipe = parent.cast<IServiceFilterInstance *>()->pipe;
-        return {uint64_t(pipe->traceId), pipe->caller};
+        const auto held = pipe->binding();
+        return {uint64_t(pipe->traceId), pipe->caller(), pipe->callerKey(),
+                held ? *held : Text{}};
     }
     throw py::type_error(
         "getPipe: parent must be a node's instance (self.instance) or a pipe "
@@ -487,7 +509,7 @@ static ParentBinding parentBinding(const py::object &parent) {
 }
 
 //-----------------------------------------------------------------------------
-// ONE DECLARATION OF THE INSTANCE API, FOR TWO CLASSES (R325)
+// ONE DECLARATION OF THE INSTANCE API, FOR TWO CLASSES
 //
 // IServiceFilterInstance (a pipe, an instance reached from one) and
 // IBoundInstance (a node's `self.instance`) carry the same members, declared
@@ -598,7 +620,7 @@ void defineInstanceApi(PyClass &cls) {
         // for
         .def_property_readonly(
             "caller", f(+[](I &self) -> py::object {
-                return self.pipe->caller ? self.pipe->caller : py::none();
+                return self.pipe->caller() ? self.pipe->caller() : py::none();
             }))
 
         // The node's IInstance for the current binding, constructed on
@@ -793,7 +815,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		refuses the pipe. None sets no gate. The engine's data
     ///		server calls it once, as it starts, before any node code is
     ///		loaded: the credit gate on a hosted engine, None otherwise.
-    ///		That first call is the only one (R389): the gate decides
+    ///		That first call is the only one: the gate decides
     ///		whether a caller out of credit gets a pipe, so node code that
     ///		replaced it could hand every caller unpaid pipes or refuse
     ///		every caller. A later call that would change it is refused
@@ -879,7 +901,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     engLib.PYBIND_FUNCTION(processArguments, [](py::object &argv) {
         // Call the working function. A pipeline task refuses to start
         // without the engine's metrics bound (pipe.global.cpp); other
-        // engine commands need none (R389)
+        // engine commands need none
         engine::python::executePythonArguments(argv);
     });
 
@@ -913,7 +935,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		Returns the egress section of the launch line this engine
-    ///		read from its stdin at start-up (R294): the proxy's
+    ///		read from its stdin at start-up: the proxy's
     ///		addresses and this launch's token, held in memory, never
     ///		on disk. None when the engine was started without a launch
     ///		line or its line carries no section. The Python data server
@@ -928,24 +950,44 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Releases the IGlobals of one global key on every node of
-    ///		this engine: a slot no binding holds ends now, a held one
-    ///		at its last binding's release. The data channel calls this
-    ///		when the server sends `release`, after the last control
-    ///		using the key on this engine ended. An unknown key does
-    ///		nothing; the empty key (the default slot) is never
+    ///		Releases a CONTROL's IGlobals on every node of this engine -
+    ///		EVERY caller's slot of it, since an IGlobal belongs to one
+    ///		caller: a slot no binding holds ends now, a held one at its
+    ///		last binding's release, and the configuration the control
+    ///		last sent goes with them. The data channel calls this when
+    ///		the server sends `release`: when the control ends, and on
+    ///		every path that changes its resolved configuration or env,
+    ///		because a caller must not keep a client - or a credential -
+    ///		built from a configuration that is gone. An unknown control
+    ///		does nothing; the empty control (the default slot) is never
     ///		released.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &globalKey) {
-        // The key as the slots are keyed, read while the GIL is held
-        const Text key = globalKey.cast<std::string>();
+    // THE KEY IS OPTIONAL AT THE BINDING, not only at rocketlib's wrapper.
+    // The second argument arrived with the configuration-scoped release, and
+    // a native function whose Python signature gains a REQUIRED argument is
+    // a trap for the next caller: a one-argument call raises TypeError where
+    // it used to release every slot of the control. Nothing calls it that
+    // way today - rocketlib's wrapper is its only caller and passes both -
+    // so this is not a break being fixed, it is one being prevented, and an
+    // empty key already means exactly what the one-argument call meant
+    engLib.PYBIND_FUNCTION(releaseGlobals,
+                           [](py::str controlId, py::str globalKey) {
+        // The control as the slots are keyed, read while the GIL is held
+        const Text key = controlId.cast<std::string>();
+
+        // WHICH CONFIGURATION, or every one of them. The server names the
+        // fingerprint it is retiring on a release that follows a
+        // configuration change; the other releases, and an older server,
+        // name none, and then every slot of the control goes as before
+        //
+        const Text fingerprint = globalKey.cast<std::string>();
 
         // The slot locks are taken with the GIL released, as the sweep
         // thread takes them: a node's endGlobal and a binding waiting on
         // the slot both need the interpreter meanwhile
         engine::python::UnlockPython unlock;
-        IPythonGlobalBase::releaseGlobals(key);
-    });
+        IPythonGlobalBase::releaseGlobals(key, fingerprint);
+    }, py::arg("controlId"), py::arg("globalKey") = "");
 
     //-------------------------------------------------------------
     /// @details
@@ -984,7 +1026,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Hands the engine its metrics entry points, once (R389):
+    ///		Hands the engine its metrics entry points, once:
     ///		the snapshot's build and written calls and the four task
     ///		hooks. ai.web.metrics calls it as it is first imported,
     ///		which the node engine does first thing (ai.node), before
@@ -1036,7 +1078,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Sends the engine's metrics snapshot now (R389). The engine
+    ///		Sends the engine's metrics snapshot now. The engine
     ///		builds it through the entry point it holds (ai.web.metrics'
     ///		_build_snapshot, bound once by _bindMetrics), writes the
     ///		>MET line, and only then marks it written (_snapshot_written),
@@ -1278,6 +1320,46 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		Loads nodes into this engine and registers the node types
+    ///		that are not registered yet (IServices::loadInstalled). An
+    ///		engine starts with none. Given a list of node folder names,
+    ///		it loads the shared core and those folders of the installed
+    ///		nodes, and no other: a run passes the nodes its pipeline
+    ///		names, once they are in its nodes folder and before the
+    ///		pipeline is loaded; the server passes an empty list. Given
+    ///		None (the default), it loads every installed node. Either
+    ///		way the node sources are scanned first, once, in an engine
+    ///		started --nodes=<folder>. It may be called again after more
+    ///		nodes are installed.
+    ///		Raises when a definition it finds is refused.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(
+        loadInstalledNodes,
+        [](py::object folders) {
+            if (folders.is_none()) {
+                if (auto ccode = IServices::loadInstalled()) throw ccode;
+                return;
+            }
+            std::vector<Text> names;
+            for (auto name : folders)
+                names.emplace_back(py::cast<std::string>(name));
+            if (auto ccode = IServices::loadInstalled(names)) throw ccode;
+        },
+        py::arg("folders") = py::none());
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		The folder of node sources this engine was started with
+    ///		(application::nodesSourceDir: --nodes=<folder>, resolved),
+    ///		or an empty string when it was given none. The server asks,
+    ///		to start its runs with the same folder.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(nodesSourceDir, []() -> std::string {
+        return application::nodesSourceDir().str().c_str();
+    });
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Returns the RAW service definition for a logical type - the
     ///		services.json as authored. Plan gating (pipeline_validation
     ///		reads "plans") and the hosted capability refusal read its
@@ -1362,18 +1444,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Returns every credential type, resolved, by name: the
-    ///		shared ones (services.credentials.json), the ones the
-    ///		registered nodes declare for themselves, and the ones the
+    ///		Returns every credential type, resolved, by name: every
+    ///		registered node's form of it, merged, and the forms the
     ///		caller's custom services declare, which only this call
     ///		sees. Each is {type, label, description, properties (the
-    ///		connection's fields, expanded), origin, auth, and allow,
-    ///		deny, bodyTargets, usage, includeUsage, clientBase,
-    ///		authorize, token, refresh, protocol, tiers when the type has
-    ///		them}: a login type has protocol and, optionally, tiers, and
-    ///		none of the HTTP lane's members. The engine is the one
-    ///		parser of the types: the server and the egress proxy read
-    ///		them here.
+    ///		connection's top-level fields, expanded), oneOf when the
+    ///		type has it}. The engine is the one parser of the forms: the
+    ///		server reads them here.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(
         getCredentialTypes,
@@ -1520,22 +1597,6 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             return pyjson::jsonToDict(*result);
         },
         py::arg("config"), py::arg("custom") = py::list());
-
-    ///-------------------------------------------------------------
-    /// @details
-    ///		Defines the resolveSecureParameters function which can be
-    ///		called by a python to replace the secure parameter tokens
-    ///		in a pipeline with the values they hold.
-    ///-------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(
-        resolveSecureParameters, [](py::dict pipeline) -> py::dict {
-            json::Value root(json::objectValue);
-            root["pipeline"] = pyjson::dictToJson(pipeline);
-
-            store::pipeline::PipelineConfig config(_mv(root));
-            config.resolveSecureParameters().checkThrow();
-            return pyjson::jsonToDict(config.root()["pipeline"]);
-        });
 
     ///-------------------------------------------------------------
     /// @details
@@ -1698,7 +1759,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                          })
         .PYBIND_FUNCTION(fromDict, [](Entry &entry, py::dict dict) {
             json::Value jval = pyjson::dictToJson(dict);
-            Entry::__fromJson(entry, jval, true);
+            if (auto ccode = Entry::__fromJson(entry, jval, true)) throw ccode;
         });
 
     //-------------------------------------------------------------
@@ -1759,8 +1820,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // A new binding. With a parent, it joins the request tree the
         // parent instance is serving; a tree is never named by its id from
         // Python, so a node joins only a tree it holds an instance of, and
-        // only while that instance's binding lasts (R325)
-        // The pipe comes back as a handle held to the new binding (R351): a
+        // only while that instance's binding lasts
+        // The pipe comes back as a handle held to the new binding: a
         // kept sub-pipe used after its putPipe() acts for no caller, as a
         // node's own handle does
         //
@@ -1773,15 +1834,27 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // The two are exclusive: a sub-pipe's caller is not the opener's to
         // choose. caller= is also refused on a pipe that already carries one.
         //
-        // caller= is reachable from any holder of an endpoint handle, node
-        // code included, so a new tree's caller is not by itself evidence of
-        // who opened it. Nothing is served on the strength of it: the server
-        // answers a binding from its own record of what it issued (R524), and
-        // every node of a pipeline shares this process anyway
+        // caller= now CHOOSES AN IGLOBAL, because a slot is keyed by the
+        // caller: naming another user of the control would bind that user's
+        // IGlobal and whatever it holds. So node code may not name one at
+        // all - a thread inside a pipe's chain is running node code, and the
+        // engine's own openers never are - and it has no need to, since a
+        // sub-pipe inherits its parent's caller through parent=.
+        //
+        // WHAT THAT DOES NOT CLOSE, by design and not by omission: a thread
+        // the node started itself carries no chain mark, so its
+        // getPipe(caller=...) is ACCEPTED. That is the intended boundary
+        // rather than a gap left for later: every node of a pipeline shares
+        // one engine process, so node code that wanted another caller's
+        // IGlobal could reach it inside that process whatever this binding
+        // refused. The engine PROCESS is the boundary, and this check exists
+        // to keep the chain honest about which caller a REQUEST serves, not
+        // to stand in for one
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               py::object parentObject, py::object callerObject) -> py::object {
+               py::object parentObject, py::object callerObject,
+               std::optional<uint64_t> traceId) -> py::object {
                 // The tree to join and the caller to carry, read off the
                 // parent in one pass; an empty one starts a tree
                 const ParentBinding parent = parentBinding(parentObject);
@@ -1801,6 +1874,28 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "getPipe: caller is for a new request tree - "
                                 "a sub-pipe carries its parent's caller");
 
+                // Node code may not name a caller: it would be choosing
+                // which caller's IGlobal the new tree's nodes run on.
+                // A LIFECYCLE CALLBACK IS NODE CODE TOO: it is called
+                // directly by the engine, with no chain mark, so asking
+                // InChain alone left endInstance and its kin outside the
+                // restriction
+                if (!callerObject.is_none()
+                    && (InChain::innermost() || LifecycleScope::inside()))
+                    throw APERR(Ec::InvalidParam,
+                                "getPipe: caller is the server's to set - "
+                                "open a sub-pipe with parent= to run for "
+                                "this request's caller");
+
+                // The id a new tree starts under is the server's to name,
+                // with the caller it names: the server numbers its requests,
+                // so it holds a request's id before the request runs. Named
+                // with no caller (node code, a sub-pipe) it is refused
+                if (traceId && callerObject.is_none())
+                    throw APERR(Ec::InvalidParam,
+                                "getPipe: traceId is the server's to set, "
+                                "with the caller of a new request tree");
+
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
                 auto level = self.config.pipelineTraceLevel;
@@ -1818,14 +1913,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Retrieve the pipe, letting others run meanwhile
                 auto result = [&] {
                     engine::python::UnlockPython unlock;
-                    return self.getPipe(level, parent.traceId);
+                    return traceId ? self.getPipeAs(level, *traceId)
+                                   : self.getPipe(level, parent.traceId);
                 }();
                 pipeRefusal = nullptr;
                 if (refusal) throw *refusal;
                 if (!result) throw result.ccode();
 
                 // The pipe, held to the binding just stamped onto it, and
-                // marked as Python's to put back (R392). Nothing else holds
+                // marked as Python's to put back. Nothing else holds
                 // the binding yet, so its generation is read here safely
                 auto pipe = *result;
 
@@ -1850,23 +1946,31 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 const uint64_t generation = pipe->generation.load();
                 pipe->pythonGeneration.store(generation);
 
-                // The caller, and with it the binding's correlationId
-                // (R396), under the GIL. putPipe() clears both, so a pipe
+                // The caller, and with it the binding's correlationId,
+                // under the GIL. putPipe() clears both, so a pipe
                 // from a reused slot carries none; one that does is not
                 // overwritten, it is refused, and the pipe goes back
                 if (const py::object &caller =
                         parent.caller ? parent.caller : callerObject;
                     caller && !caller.is_none()) {
-                    if (pipe->caller)
+                    if (pipe->caller())
                         throw APERR(Ec::InvalidCommand,
                                     "getPipe: the pipe already has a caller");
-                    pipe->setCaller(caller);
+
+                    // A SUB-PIPE adopts its parent's caller AND the key the
+                    // engine captured for it; a new tree reads the key from
+                    // the caller the opener named, which is the server's
+                    if (parent.caller)
+                        pipe->adoptCaller(caller, parent.callerKey,
+                                          parent.binding);
+                    else
+                        pipe->setCaller(caller);
                 }
                 handedOver = true;
                 return makeBoundPipe(pipe, self.endpoint, generation);
             },
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
-            py::arg("caller") = py::none())
+            py::arg("caller") = py::none(), py::arg("traceId") = py::none())
 
         .PYBIND_FUNCTION(
             putPipe,
@@ -1876,7 +1980,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // serve another caller, whose binding this would end), or a
                 // raw pipe. Every refusal below is a RuntimeError, as a
                 // stale handle's is (BoundState::fail), so one except clause
-                // catches every put that is not the binding's own (R367)
+                // catches every put that is not the binding's own
                 static constexpr const char *putBackAlready =
                     "putPipe: this pipe was already put back; its slot may "
                     "be serving another call";
@@ -1903,7 +2007,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         "putPipe: pipe must be a pipe getPipe returned");
                 }
 
-                // Only the endpoint that gave the pipe takes it back (R367):
+                // Only the endpoint that gave the pipe takes it back:
                 // putPipe() ends the binding of the slot the pipe's id names
                 // on the endpoint it is called on and frees the pipe there,
                 // so another endpoint's pipe would end a binding of this
@@ -1914,7 +2018,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         "putPipe: this pipe is not this endpoint's; it is put "
                         "back on the endpoint that gave it");
 
-                // Never from code the pipe is serving (R367): a node putting
+                // Never from code the pipe is serving: a node putting
                 // its own pipe back (self.instance, or a handle reached from
                 // it) would end the binding and free the slot while the write
                 // that called the node is still inside the chain, and the
@@ -1927,7 +2031,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         "back; its holder puts it back once the call has "
                         "returned");
 
-                // Only a binding a getPipe() from Python took (R392): a C++
+                // Only a binding a getPipe() from Python took: a C++
                 // driver's binding (pipetask's processItem, a source pipe)
                 // is put back by the driver, which writes on through the
                 // raw pipe between its lanes with no generation check. Put
@@ -1941,17 +2045,6 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     throw std::runtime_error(
                         "putPipe: this pipe was not taken by a getPipe from "
                         "Python; the engine puts it back itself");
-
-                // Nor while another thread drives the chain (R392): a C++
-                // driver's lane, a source-mode call or a control through a
-                // raw instance is not counted in flight, so putPipe() would
-                // not wait for it and would free the slot under it. A call
-                // through a node's handle is counted in flight and waited
-                // for, so it does not refuse the holder's own put
-                if (pipe->driving.load() > 0)
-                    throw std::runtime_error(
-                        "putPipe: another thread is inside this pipe's chain; "
-                        "it is put back once that call has returned");
 
                 // One put per binding, claimed on the pipe, so every handle
                 // of the binding (.pipe and .next hand out more) shares it:
@@ -1967,6 +2060,28 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     !pipe->putGeneration.compare_exchange_strong(claimed,
                                                                  generation))
                     throw std::runtime_error(putBackAlready);
+
+                // Nor while another thread drives the chain: a C++
+                // driver's lane, a source-mode call or a control through a
+                // raw instance is not counted in flight, so putPipe() would
+                // not wait for it and would free the slot under it. A call
+                // through a node's handle is counted in flight and waited
+                // for, so it does not refuse the holder's own put. Looked at
+                // AFTER the claim: a driver counts itself in and only then
+                // looks at the claim (InChain::refused), so one that came in
+                // after a look made before the claim was missed. Now either
+                // this sees its count, or it sees the claim and runs
+                // nothing. Refused, the claim is given back, so the holder's
+                // put once the driver has returned is the binding's one put.
+                // Both atomics must stay sequentially consistent (see
+                // InChain::refused)
+                if (pipe->driving.load() > 0) {
+                    uint64_t mine = generation;
+                    pipe->putGeneration.compare_exchange_strong(mine, claimed);
+                    throw std::runtime_error(
+                        "putPipe: another thread is inside this pipe's chain; "
+                        "it is put back once that call has returned");
+                }
 
                 // Return the pipe to the endpoint for reuse, letting others
                 // run meanwhile; a binding's teardown failure (an endInstance
@@ -2066,7 +2181,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		Declare the handle a node's IInstance holds as `instance`
-    ///		(R325): the same API, acting on the slot's filter instance
+    ///		: the same API, acting on the slot's filter instance
     ///		while the binding the IInstance was built for holds the pipe,
     ///		and refused after. The instances it reaches are handles held
     ///		to the same binding; it has a node instance's target members
@@ -2211,15 +2326,128 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<IServiceFilterInstancePipe, IServiceFilterInstance>(
         engLib, "IServiceFilterPipe");
 
+    // The handle `loader.target` hands out. It holds the loader's shared
+    // state, and through it the endpoint's own reference, so a handle kept
+    // past endLoad keeps the endpoint ALIVE rather than naming freed memory -
+    // the endpoint's destruction waits for the last handle. Once the end has
+    // run, every use is refused.
+    //
+    // It FORWARDS instead of listing members: `loader.target` is used as a
+    // whole endpoint (getPipe, putPipe, config, bag, openMode), so a listed
+    // handle would both break those callers and drift from IServiceEndpoint at
+    // the next member added. rocketlib's IServiceEndpoint is a Protocol, so a
+    // forwarding object satisfies it structurally.
+    //
+    // A callable comes back wrapped, and the wrapper re-checks at CALL time:
+    // `f = ep.getPipe` before the end, called after, must refuse. Returning
+    // the endpoint's own bound method would not do - its __self__ is the
+    // endpoint object, not this handle, so it could outlive the handle and the
+    // reference that keeps the endpoint alive
+    py::class_<LoaderHandle>(engLib, "ILoaderTarget")
+        .def("__getattr__",
+             [](const LoaderHandle &handle,
+                const std::string &name) -> py::object {
+                 const LoaderTargetPtr &state = handle.state;
+                 if (!state || !state->endpoint)
+                     throw APERR(Ec::InvalidCommand,
+                                 "the loader has no endpoint");
+                 if (state->ended.load())
+                     throw APERR(Ec::InvalidCommand,
+                                 "the loader's endpoint has ended");
+
+                 // Which endpoint this handle forwards to: the loader's own,
+                 // or the nested one handed out by the endpoint branch below
+                 const ServiceEndpoint forward =
+                     handle.nested ? handle.nested : state->endpoint;
+
+                 py::object endpoint = py::cast(
+                     forward.get(), py::return_value_policy::reference);
+                 py::object member = endpoint.attr(name.c_str());
+
+                 // An IJson is a VIEW, not a value: PYBIND_PROP_READONLY
+                 // builds it from a reference into the endpoint's config
+                 // (the macro at the top of this file returns (type)member),
+                 // and IJson's copy constructor keeps the SAME raw pointer,
+                 // so neither the property nor a copy of it owns anything.
+                 // A caller that kept one would read freed memory once the
+                 // endpoint went, and would also go on reading the config
+                 // after the end, which this handle exists to refuse.
+                 //
+                 // So hand out a SNAPSHOT: built through the class's own
+                 // dict constructor, the one constructor that owns its
+                 // value. It cannot dangle and it cannot see the endpoint
+                 // again. Built in Python rather than with py::cast of a C++
+                 // temporary, because casting one would invoke that same
+                 // non-owning copy constructor and leave the new instance
+                 // pointing into the dead temporary
+                 // AND IT SAYS SO WHEN IT IS WRITTEN TO. A snapshot is a
+                 // copy: a write to it would change the copy and vanish,
+                 // which is the one thing a reader must not be allowed to
+                 // believe worked. Marked as a snapshot, so every mutator
+                 // refuses with a sentence naming what to do instead -
+                 // write through the object that owns it, or keep what
+                 // toDict() hands back
+                 //
+                 // snapshotChild does exactly this, and a CHILD of a
+                 // snapshot needs the same treatment for the same reason,
+                 // so the root is built by the same function rather than
+                 // by a second copy of the reasoning here
+                 if (py::isinstance<IJson>(member))
+                     return engine::python::snapshotChild(
+                         *member.cast<IJson &>().getJsonValue());
+
+                 // AN ENDPOINT REACHED THROUGH THE HANDLE IS A HANDLE TOO.
+                 // `target` is the one endpoint-typed member IServiceEndpoint
+                 // has, and pybind hands it out NON-OWNING: the class carries
+                 // pybind11's default holder, so a shared-pointer property
+                 // comes back as a reference_internal view of the endpoint
+                 // the pointer named. A caller that kept that view would go
+                 // on reading an endpoint after endLoad - the one thing this
+                 // handle exists to refuse - and would outlive the reference
+                 // that keeps it alive. So it goes back as a handle on the
+                 // same state, holding the endpoint's own reference.
+                 //
+                 // The branch is reached by TYPE and resolved by pointer, so
+                 // a second endpoint member added to IServiceEndpoint is
+                 // refused here rather than handed out raw: it needs its own
+                 // line beside this one. A member that is not set is None, as
+                 // it was before
+                 if (py::isinstance<IServiceEndpoint>(member)) {
+                     if (member.cast<IServiceEndpoint *>() ==
+                         forward->target.get())
+                         return py::cast(LoaderHandle{state, forward->target});
+                     throw APERR(Ec::InvalidCommand, "the endpoint",
+                                 name.c_str(),
+                                 "cannot be reached through the loader");
+                 }
+
+                 if (!py::isinstance<py::function>(member)) return member;
+
+                 // Captures the state, so the wrapper itself keeps the
+                 // endpoint alive, and re-checks when it is called
+                 return py::cpp_function(
+                     [state, forward, name](py::args args, py::kwargs kwargs)
+                         -> py::object {
+                         if (state->ended.load())
+                             throw APERR(Ec::InvalidCommand,
+                                         "the loader's endpoint has ended");
+                         py::object self = py::cast(
+                             forward.get(),
+                             py::return_value_policy::reference);
+                         return self.attr(name.c_str())(*args, **kwargs);
+                     });
+             });
+
     py::class_<ILoader>(engLib, "ILoader")
         .PYINIT(py::init<>())
         .PYBIND(beginLoad, &ILoader::beginLoad, py::arg("pipes") = py::dict())
         .PYBIND_PROP_READONLY_CUSTOM(
             target,
             [](const ILoader &obj) -> py::object {
-                return obj.target ? py::cast(obj.target.get(),
-                                             py::return_value_policy::reference)
-                                  : py::none();
+                auto state = obj.handle();
+                return state && state->endpoint
+                           ? py::cast(LoaderHandle{state})
+                           : py::none();
             })
         .PYBIND(endLoad, &ILoader::endLoad)
         .def_static(

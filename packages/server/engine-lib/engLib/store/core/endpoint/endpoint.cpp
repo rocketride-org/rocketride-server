@@ -109,14 +109,14 @@ Error IServiceEndpoint::endEndpoint() noexcept {
     // R351) runs inside the chain's filters: it reads their pipe, pDown and
     // endpoint, and the binder reaches the filters after the one it called
     // by raw pointer. Ending the stacks under it reset those members under
-    // the call and freed the filters it was inside (R351 item 6). So new
+    // the call and freed the filters it was inside. So new
     // calls are refused from here (closing: a call either sees it, or is
     // seen in flight below, the order putPipe() uses), and those in flight
     // are waited for, a bounded time, with the quarantine their last one
     // gives back. One still running then keeps the endpoint whole: no stack
     // and no global is ended, and none is freed, since the filters hold the
     // endpoint. A leak, where ending them under it is a crash; returned as
-    // this end's error (R351 item 6). The ending mark stays set, so nothing
+    // this end's error. The ending mark stays set, so nothing
     // more is handed out or put back, and a later endEndpoint() waits again
     // and finishes (the filters hold the endpoint, so its destructor does
     // not run meanwhile). The open mode is kept for that end, which reads it
@@ -166,6 +166,22 @@ Error IServiceEndpoint::endEndpoint() noexcept {
         // Get the last stack
         auto instanceStack = _mv(instanceStacks.back());
         instanceStacks.pop_back();
+
+        // This thread ends the binding the stack's pipe still holds: a node's
+        // endInstance run by its filter's end may use its own handle, and is
+        // admitted, though the pipe is marked closing and counted back in
+        // (EndingScope). The pipe IS read here (its generation), so the cast
+        // must be sound, and it is: element 0 of an instance stack is the
+        // pipe by construction, which buildInstancePipe() and getPipe() in
+        // endpoint.pipes.cpp also rely on, taking a stack's pipe as its
+        // element 0. The stack holds the pipe alive while it is read and its
+        // filters end
+        const IServiceFilterInstancePipe *head =
+            !instanceStack.empty() && instanceStack.front()
+                ? static_cast<const IServiceFilterInstancePipe *>(
+                      instanceStack.front().get())
+                : nullptr;
+        EndingScope ending{head, head ? head->generation.load() : 0};
 
         // For each filter in this instance stack
         while (!instanceStack.empty()) {

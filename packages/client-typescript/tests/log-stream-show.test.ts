@@ -36,7 +36,7 @@
  * as its own stream's.
  */
 
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, afterEach, jest } from '@jest/globals';
 import { LogEventStream } from '../src/client/log-stream';
 import type { RocketRideClient } from '../src/client';
 import type { LogChaptersResult, LogShowItem, LogStreamRef } from '../src/client/types/log';
@@ -1019,6 +1019,11 @@ describe('LogEventStream disk first', () => {
 		client.segments.set(0, client.segments.get(0)! + line('output', seq, seq - 1, { output: `disk only ${seq}\n` }) + '\n');
 	};
 
+	/** A test that takes the fake clock gives it back, passed or failed. */
+	afterEach(() => {
+		jest.useRealTimers();
+	});
+
 	/** A finished run recorded over THREE segments: seq 1..3, 4..6 and 7..9, one event a second. */
 	function threeSegments(): HarnessClient {
 		const client = new HarnessClient();
@@ -1157,23 +1162,25 @@ describe('LogEventStream disk first', () => {
 	});
 
 	it('a run of gaps is paced: the second catch-up waits, and nothing is lost meanwhile', async () => {
+		// The pacing is timed: on a fake clock, time passes only where the test says, so a slow runner cannot use up the wait
+		jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
 		const client = recordedRun();
 		const { session, items } = open(client);
 		await session.show('live', 0, (item) => items.push(item));
-		await settle();
+		await jest.advanceTimersByTimeAsync(30);
 		client.push('output', live(8, { output: 'first gap\n' }));
-		await settle();
+		await jest.advanceTimersByTimeAsync(30);
 		expect(seqsOf(items)).toEqual([8]);
 
 		// Another gap right after: its catch-up is not made at once
 		const reads = client.reads;
 		client.push('output', live(10, { output: 'second gap\n' }));
 		client.push('output', live(11, { output: 'behind it\n' }));
-		await settle();
+		await jest.advanceTimersByTimeAsync(30);
 		expect(seqsOf(items)).toEqual([8]);
 		expect(client.reads).toBe(reads);
 		// A quarter of a second after the first one began
-		await settle(400);
+		await jest.advanceTimersByTimeAsync(400);
 		expect(seqsOf(items)).toEqual([8, 10, 11]);
 		session.closeEventStream();
 	});

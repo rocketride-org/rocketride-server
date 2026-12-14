@@ -32,7 +32,7 @@
 // default block names none.
 // =============================================================================
 
-import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub } from 'rocketride';
+import { defaultStoreBlock, normalizePosixPath, PIPELINE_FORMAT_SCHEMA, pipeReadmeStub } from 'rocketride';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 
@@ -75,7 +75,7 @@ export async function scaffoldPipe(dir: string, pipeId: string, displayName: str
 		// Step 2: the pipe — the untitled document's components stay; the
 		// identity and the store block are the scaffold's
 		const base = project && typeof project === 'object' && !Array.isArray(project) ? (project as Record<string, unknown>) : {};
-		const pipe = { ...base, project_id: pipeId, name: displayName, store: defaultStoreBlock(), components: Array.isArray(base.components) ? base.components : [] };
+		const pipe = { ...base, schema: PIPELINE_FORMAT_SCHEMA, project_id: pipeId, name: displayName, store: defaultStoreBlock(), components: Array.isArray(base.components) ? base.components : [] };
 		await view.write(pipePath, `${JSON.stringify(pipe, null, 2)}\n`);
 		files.push(pipePath);
 		// Step 3: what the block points at — the README — and assets/

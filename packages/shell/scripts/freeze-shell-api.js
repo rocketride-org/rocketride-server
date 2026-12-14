@@ -54,8 +54,11 @@
 //              nonzero exit when vN is already PUBLISHED, i.e. present on
 //              origin/develop or origin/main (or when that cannot be proven
 //              because a ref is missing); an unchanged surface leaves vN
-//              byte-identical. Removing a member vN already froze still fails
-//              the pre-check (vN's floors stay in force while re-minting).
+//              byte-identical. vN is never released, so its own floors are
+//              lifted while it is re-minted: the surface may lose a member
+//              only vN froze, as the client's re-freeze of its in-progress
+//              floor may. Every released version's floors (v0..v(N-1)) stay in
+//              force, so a member any of them froze still cannot be dropped.
 //   --regen    RESET to a fresh v0 — drops every frozen version and re-mints v0
 //              from the CURRENT live surface (pre-1.0 policy: breaking surface
 //              changes collapse the history; no external consumers hold floors
@@ -421,8 +424,10 @@ function cleanup() {
  *
  * @param {string} [failureNote] Extra recovery instruction printed on failure
  *   (regen mode passes one because its destructive reset has already run).
+ * @param {() => void} [onFailure] Run before the exit on failure (the re-mint
+ *   puts back the derived files it held to the released floors).
  */
-function preCheck(failureNote) {
+function preCheck(failureNote, onFailure) {
 	log('Pre-check: tsc --noEmit (apps/shared + shell contract)...');
 	for (const [label, tsconfig] of [
 		['apps/shared', SHARED_UI_TSCONFIG],
@@ -433,6 +438,7 @@ function preCheck(failureNote) {
 			console.error(`[shell:freeze] Pre-check FAILED for ${label}:`);
 			console.error(r.output);
 			if (failureNote) console.error(failureNote);
+			if (onFailure) onFailure();
 			cleanup();
 			process.exit(1);
 		}
@@ -446,9 +452,11 @@ function preCheck(failureNote) {
  * its CWD, so it is run from src/ where the `../../../` reference in api.ts also
  * resolves the way tsc (file-relative) resolves it.
  *
+ * @param {() => void} [onFailure] Run before the exit on failure (the re-mint
+ *   puts back the derived files it held to the released floors).
  * @returns {string} The generated declaration body.
  */
-function generateCandidate() {
+function generateCandidate(onFailure) {
 	fs.mkdirSync(TMP_DIR, { recursive: true });
 	const candidatePath = path.join(TMP_DIR, 'candidate.d.ts');
 	const r = runNodeBin(
@@ -468,6 +476,7 @@ function generateCandidate() {
 	if (r.code !== 0 || !fs.existsSync(candidatePath)) {
 		console.error('[shell:freeze] dts-bundle-generator FAILED:');
 		console.error(r.output);
+		if (onFailure) onFailure();
 		cleanup();
 		process.exit(1);
 	}
@@ -874,12 +883,13 @@ function parseExportedTypes(candidateBody) {
  * it without deleting a frozen version file.
  *
  * @param {number} maxN - Newest frozen version number.
+ * @param {string} [versionsDir] - The folder holding the version files.
  * @returns {Map<string, number>} type name -> earliest version that froze it.
  */
-function collectFrozenTypes(maxN) {
+function collectFrozenTypes(maxN, versionsDir = VERSIONS_DIR) {
 	const earliest = new Map();
 	for (let v = 0; v <= maxN; v++) {
-		const p = path.join(VERSIONS_DIR, `v${v}.d.ts`);
+		const p = path.join(versionsDir, `v${v}.d.ts`);
 		if (!fs.existsSync(p)) continue;
 		for (const [name, arity] of parseExportedTypeInfo(fs.readFileSync(p, 'utf8'))) {
 			// The per-version shape alias is covered by the api.ts contract hold.
@@ -905,10 +915,22 @@ function collectFrozenTypes(maxN) {
  * @param {number} maxN - Newest frozen version number.
  */
 function generateConformance(maxN) {
-	const names = [...collectFrozenTypes(maxN).entries()];
+	fs.writeFileSync(CONTRACT_CHECK, conformanceSource(maxN));
+}
+
+/**
+ * The text of the conformance file for the floors of v0..v<maxN>, read from
+ * the version files in `versionsDir`. With `maxN` of -1 there are no floors.
+ *
+ * @param {number} maxN - The newest version whose floors are held.
+ * @param {string} [versionsDir] - The folder holding the version files.
+ * @returns {string} The file's text.
+ */
+function conformanceSource(maxN, versionsDir = VERSIONS_DIR) {
+	const names = [...collectFrozenTypes(maxN, versionsDir).entries()];
 	const versions = [];
 	for (let v = 0; v <= maxN; v++) {
-		if (fs.existsSync(path.join(VERSIONS_DIR, `v${v}.d.ts`))) versions.push(v);
+		if (fs.existsSync(path.join(versionsDir, `v${v}.d.ts`))) versions.push(v);
 	}
 	const lines = [];
 	lines.push('// =============================================================================');
@@ -950,7 +972,56 @@ function generateConformance(maxN) {
 		lines.push(`void _t_${name};`);
 	}
 	lines.push('');
-	fs.writeFileSync(CONTRACT_CHECK, lines.join('\n'));
+	return lines.join('\n');
+}
+
+/**
+ * Undo a failed re-mint: put vN's previous text back (when it was being
+ * rewritten), restore the derived files and remove the scratch folder. Each
+ * step runs whatever the one before it did, and a step that fails is reported
+ * on its own line and never raised: the error that stopped the re-mint stays the
+ * one its caller raises, never hidden behind a failed recovery (a vN that can be
+ * read but not written, say).
+ *
+ * @param {object} undo
+ * @param {boolean} undo.changed - Whether vN was being rewritten.
+ * @param {string} undo.versionPath - vN's file.
+ * @param {string} undo.original - vN's text before the re-mint.
+ * @param {() => void} undo.restoreDerived - Puts the derived files back.
+ * @param {() => void} [undo.cleanupFn] - Removes the scratch folder.
+ */
+function recoverFailedRemint({ changed, versionPath, original, restoreDerived, cleanupFn = cleanup }) {
+	const report = (what, failure) => console.error(`[shell:freeze --remint] ${what}: ${failure && failure.message}`);
+	if (changed) {
+		try {
+			fs.writeFileSync(versionPath, original);
+		} catch (failure) {
+			report(`could not put ${versionPath} back`, failure);
+		}
+	}
+	try {
+		restoreDerived();
+	} catch (failure) {
+		report('could not restore the derived contract files', failure);
+	}
+	try {
+		cleanupFn();
+	} catch (failure) {
+		report('could not remove the scratch folder', failure);
+	}
+}
+
+/**
+ * The newest version whose floors hold while v<prev> is re-minted: the one
+ * before it. v<prev> is the in-progress version, never released (the re-mint
+ * refuses a published one), so the live surface may lose a member only it
+ * froze; every released version's floors stay in force.
+ *
+ * @param {number} prev - The version being re-minted.
+ * @returns {number} The newest version held, -1 when none is.
+ */
+function remintFloorVersion(prev) {
+	return prev - 1;
 }
 
 // =============================================================================
@@ -980,9 +1051,16 @@ function publishedRefsFor(n) {
 	const missing = [];
 	// Step 0 — refresh the published refs first: a stale remote-tracking ref
 	// would let a version released since the last fetch pass as unreleased.
-	// A fetch that fails is a missing ref: the caller refuses rather than guess.
+	// Each is fetched by an explicit refspec into its remote-tracking ref, so a
+	// clone whose fetch mapping leaves a branch out (a single-branch clone)
+	// still refreshes it. A fetch that fails is a missing ref: the caller
+	// refuses rather than guess.
+	const refspecs = PUBLISHED_REFS.map((ref) => {
+		const branch = ref.replace(/^origin\//, '');
+		return `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+	});
 	try {
-		execFileSync('git', ['fetch', '--quiet', 'origin', ...PUBLISHED_REFS.map((ref) => ref.replace(/^origin\//, ''))], {
+		execFileSync('git', ['fetch', '--quiet', 'origin', ...refspecs], {
 			cwd: REPO_ROOT,
 			stdio: 'ignore',
 		});
@@ -1143,18 +1221,49 @@ function main() {
 			process.exit(1);
 		}
 
-		// Step M3 — the normal pre-check + bundle. vN's existing floors stay in
-		// force, so a member vN already froze cannot be dropped by re-minting.
-		preCheck();
-		const candidateBody = generateCandidate();
-
-		// Step M4 — rewrite vN only when its bundle body actually changed, so an
-		// unchanged surface leaves the file byte-identical (no fresh timestamp
-		// or commit stamp churn).
+		// Step M3 — the pre-check against the RELEASED floors only. vN is the
+		// in-progress version, so its own floors are lifted while it is
+		// re-minted: the live surface may lose a member only vN froze. The
+		// derived files are held to v0..v(N-1) for the check (stubbed when vN
+		// is v0, as --regen stubs them) and put back as they were if it fails;
+		// Step M5 regenerates them for vN.
+		const derived = [CONTRACT_CHECK, INDEX_TS, LATEST_TS];
+		const heldDerived = derived.map((file) => [file, fs.existsSync(file) ? fs.readFileSync(file) : null]);
+		const restoreDerived = () => {
+			for (const [file, bytes] of heldDerived) {
+				if (bytes === null) fs.rmSync(file, { force: true });
+				else fs.writeFileSync(file, bytes);
+			}
+		};
+		// The whole window from the first held write to vN's rewrite restores on
+		// a THROWN error too (an unwritable scratch folder, a failed write), as
+		// the pre-check and the bundle already do on their own failures
 		const versionPath = path.join(VERSIONS_DIR, `v${prev}.d.ts`);
 		const original = fs.readFileSync(versionPath, 'utf8');
-		const changed = extractBundleBody(original) !== candidateBody.trim();
-		if (changed) writeVersion(prev, candidateBody, 'shell:remint');
+		let changed = false;
+		try {
+			const floorVersion = remintFloorVersion(prev);
+			if (floorVersion >= 0) {
+				regenerateBarrels(floorVersion);
+				generateConformance(floorVersion);
+			} else {
+				fs.writeFileSync(CONTRACT_CHECK, `${MIT_HEADER}\n\nexport {};\n`);
+				fs.writeFileSync(INDEX_TS, `${MIT_HEADER}\n\nexport type ShellApiLatest = unknown;\n`);
+				fs.writeFileSync(LATEST_TS, `${MIT_HEADER}\n\nexport {};\n`);
+			}
+			preCheck(undefined, restoreDerived);
+			const candidateBody = generateCandidate(restoreDerived);
+
+			// Step M4 — rewrite vN only when its bundle body actually changed, so an
+			// unchanged surface leaves the file byte-identical (no fresh timestamp
+			// or commit stamp churn).
+			changed = extractBundleBody(original) !== candidateBody.trim();
+			if (changed) writeVersion(prev, candidateBody, 'shell:remint');
+		} catch (err) {
+			// Undone in full, and the error that stopped the re-mint is the one raised
+			recoverFailedRemint({ changed, versionPath, original, restoreDerived });
+			throw err;
+		}
 
 		// Step M5 — regenerate the derived files exactly as a freeze does. N is
 		// unchanged, so apiver keeps the same number.
@@ -1163,9 +1272,10 @@ function main() {
 			generateConformance(prev);
 			writeApiVersion(prev);
 		} catch (err) {
-			// Put the previous vN back so the tree stays consistent with the
-			// derived files that were committed alongside it.
-			if (changed) fs.writeFileSync(versionPath, original);
+			// Put the previous vN back, and the derived files committed with it,
+			// so the tree stays as it was; the error that stopped the re-mint is
+			// the one raised
+			recoverFailedRemint({ changed, versionPath, original, restoreDerived });
 			throw err;
 		}
 		cleanup();
@@ -1247,7 +1357,8 @@ function main() {
 }
 
 // The builder runs this file with node; its test (freeze-shell-api.test.js)
-// requires it for the declaration comparison alone, without running a freeze.
+// requires it for the declaration comparison, the conformance text and the
+// re-mint's floor rule, without running a freeze.
 if (require.main === module) main();
 
-module.exports = { declarationTexts };
+module.exports = { declarationTexts, conformanceSource, remintFloorVersion, recoverFailedRemint };

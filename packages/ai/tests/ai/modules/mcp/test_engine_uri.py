@@ -446,7 +446,7 @@ async def test_dropper_links_use_resolved_origin(
     origin_token = identity.MCP_ORIGIN.set(mcp_origin)
     try:
         result = await registry.handler('run_dropper_pipe')(
-            fake_engine, TaskRegistry(), {'pipeline': {'components': [], 'source': 'x'}}
+            fake_engine, TaskRegistry(), {'pipeline': {'schema': 2, 'components': [], 'source': 'x'}}
         )
     finally:
         identity.MCP_ORIGIN.reset(origin_token)

@@ -15,6 +15,7 @@ API surface mocked:
     genai.Client(api_key=...)
     client.models.generate_content(model=..., contents=..., config=...)
     response.text  ->  str
+    client.close(), with genai.Client(...) as client, await client.aio.aclose()
 """
 
 MOCK_RESPONSE_TEXT = (
@@ -71,3 +72,26 @@ class Client:
         self.project = project
         self.location = location
         self.models = _MockModels()
+        self.aio = _MockAsyncClient()
+        self.is_closed = False
+
+    def close(self):
+        """Close the sync side, as the real client does (the async side is closed through ``aio``)."""
+        self.is_closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+class _MockAsyncClient:
+    """Mimics genai.Client().aio — the async side, closed on its own with ``await aclose()``."""
+
+    def __init__(self):
+        self.is_closed = False
+
+    async def aclose(self):
+        """Close the async side."""
+        self.is_closed = True

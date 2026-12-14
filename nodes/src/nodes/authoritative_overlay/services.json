@@ -1,6 +1,7 @@
 {
 	"title": "Authoritative Overlay",
-	"protocol": "authoritative-overlay://",
+	"version": "1.0.0",
+	"protocol": "authoritative_overlay://",
 	"classType": [
 		"guard"
 	],
@@ -57,7 +58,7 @@
 	"test": [
 		{
 			"profiles": [
-				"basic"
+				"default"
 			],
 			"cases": [
 				{
@@ -78,17 +79,5 @@
 				}
 			]
 		}
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "basic",
-		"profiles": {
-			"basic": {
-				"title": "Basic: US SEC (EDGAR)",
-				"regulator_type": "sec",
-				"cik": "320193"
-			}
-		},
-		"dropped": []
-	}
+	]
 }

@@ -112,11 +112,14 @@ static thread_local InChain *t_innermostChain = nullptr;
 InChain::InChain(const ServicePipe &pipe, Kind kind) noexcept
     : m_pipe(pipe.get()), m_outer(t_innermostChain) {
     // A driver counts the thread in on the pipe only as its outermost mark
-    // of it (R392): nested in a call through a handle, the call is counted
+    // of it: nested in a call through a handle, the call is counted
     // in flight already; nested in another driver's mark, the thread is in
     if (pipe && kind == Kind::Driver && !isInside(pipe.get())) {
         pipe->driving.fetch_add(1);
         m_driving = pipe;
+        // The binding it enters, read after the count-in: refused() judges
+        // this one, whatever the slot serves by the time it looks
+        m_generation = pipe->generation.load();
     }
     t_innermostChain = this;
 }
@@ -129,6 +132,69 @@ InChain::~InChain() noexcept {
 bool InChain::isInside(const IServiceFilterInstancePipe *pipe) noexcept {
     for (auto *mark = t_innermostChain; mark; mark = mark->m_outer)
         if (mark->m_pipe == pipe) return true;
+    return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The innermost pipe whose chain this thread is inside, or none: a
+///		thread with a mark is running node code of that pipe's binding
+//-------------------------------------------------------------------------
+const IServiceFilterInstancePipe *InChain::innermost() noexcept {
+    return t_innermostChain ? t_innermostChain->m_pipe : nullptr;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A driver that counted itself in after a put claimed its binding is
+///		refused: the put will not wait for it, and frees the slot. The
+///		count-in came first (the constructor), so a put that claimed later
+///		sees it and refuses instead. A binding never handed out (generation
+///		0) has no put to claim it
+//-------------------------------------------------------------------------
+Error InChain::refused() const noexcept {
+    if (!m_driving) return {};
+    const uint64_t generation = m_generation;
+    if (!generation) return {};
+    // The binding it entered has already ended and the slot serves another:
+    // it runs nothing in that one
+    if (m_driving->generation.load() != generation)
+        return APERR(Ec::InvalidCommand,
+                     "The pipe's binding has ended; nothing more runs through "
+                     "it");
+    if (m_driving->putGeneration.load() != generation) return {};
+    if (EndingScope::endingHere(m_driving.get(), generation)) return {};
+    return APERR(Ec::InvalidCommand,
+                 "The pipe's binding is being put back; nothing more runs "
+                 "through it");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The calling thread's innermost ending scope (EndingScope); each
+///		links the one it nests in
+//-------------------------------------------------------------------------
+static thread_local EndingScope *t_innermostEnding = nullptr;
+
+EndingScope::EndingScope(const IServiceFilterInstancePipe *pipe,
+                         uint64_t generation) noexcept
+    : m_pipe(pipe), m_generation(generation), m_outer(t_innermostEnding) {
+    t_innermostEnding = this;
+}
+
+EndingScope::~EndingScope() noexcept { t_innermostEnding = m_outer; }
+
+bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
+                             uint64_t generation) noexcept {
+    if (!pipe || !generation) return false;
+    // Only an end in progress on this thread: putPipe() and the endpoint's
+    // teardown and a deferred end each hold a scope while they run. The
+    // pipe's own ending marks are not read: they outlive the put that set
+    // them, until the slot's next get, so a handle used on this thread after
+    // its put returned would pass
+    for (auto *scope = t_innermostEnding; scope; scope = scope->m_outer)
+        if (scope->m_pipe == pipe && scope->m_generation == generation)
+            return true;
     return false;
 }
 
@@ -162,7 +228,7 @@ Error Binder::callMethods(
     auto &pipe = pThis->m_pInstance->pipe;
 
     // The binding this call runs for is current on this thread while it
-    // runs (R396): the C++ egress clients (the S3 and Azure blob signers,
+    // runs: the C++ egress clients (the S3 and Azure blob signers,
     // the CONNECT tunnel) name it on every request the call's nodes make,
     // so the proxy uses a label only inside its own control's request. A
     // nested call on the same pipe makes the same binding current again
@@ -175,8 +241,12 @@ Error Binder::callMethods(
     BindDepthGuard depth{pipe->bindDepth};
 
     // This thread is inside the pipe's chain until the lane returns: a node
-    // called from here that puts the pipe back is refused (R367)
+    // called from here that puts the pipe back is refused
     InChain inChain{pipe, InChain::Kind::Driver};
+
+    // A lane that came in after a put claimed the binding runs nothing: the
+    // put does not wait for it and frees the slot (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
 
     if (depth.exceeded()) {
         ccode = APERR(Ec::Recursion, "Pipeline binding depth exceeded",
@@ -222,7 +292,7 @@ Error Binder::callMethods(
     auto traceLevel = pipe->traceLevel;
 
     // The close lane runs on every node, whatever an earlier node's close
-    // answered, so each releases what it holds (R223): its first error is
+    // answered, so each releases what it holds: its first error is
     // kept and answered once every node has closed. A real error is kept
     // over a skip (PreventDefault) that came before it
     Error firstError;
@@ -475,78 +545,6 @@ Error Binder::writeJson(const json::Value &jsonData) noexcept {
 }
 
 /**
- * @brief Kill-switch for the media stream-descriptor auto-attach.
- *
- * Default ON; set ROCKETRIDE_STREAM_DESCRIPTOR=0|false|off to disable the hook
- * without a rebuild if a consumer misbehaves. Read once (thread-safe static).
- */
-static bool isStreamDescriptorEnabled() noexcept {
-    static const bool enabled = [] {
-        const char *v = std::getenv("ROCKETRIDE_STREAM_DESCRIPTOR");
-        if (!v) return true;
-        return !(std::strcmp(v, "0") == 0 || std::strcmp(v, "false") == 0 ||
-                 std::strcmp(v, "off") == 0);
-    }();
-    return enabled;
-}
-
-/**
- * @brief Builds the media BEGIN payload carrying the stream descriptor.
- *
- * Producer side of the descriptor wire contract (consumer: descriptor_from_payload()
- * in ai/common/avi/descriptor.py; see stream_descriptor.hpp). Fault-tolerant: on any
- * failure or missing currentEntry it returns the original streamData, so the media
- * flow is never broken. Holds the GIL and runs only on BEGIN, not the hot WRITE path.
- *
- * @param streamIndexCounter The per-object index for this lane.
- * @param streamData The original BEGIN payload (empty, or a partial enrichment JSON).
- * @return The descriptor bytes, or streamData on failure.
- */
-static pybind11::bytes buildBeginPayload(IServiceFilterInstance *pInstance,
-                                         const char *streamType, Text &mimeType,
-                                         uint32_t &streamIndexCounter,
-                                         const pybind11::bytes &streamData) {
-    engine::python::LockPython lock;
-    try {
-        if (!pInstance || !pInstance->currentEntry) return streamData;
-
-        // nodeId matches the Python side (jobConfig["nodeId"]).
-        Text nodeId = pInstance->endpoint->config.jobConfig.text("nodeId");
-        uint32_t idx = streamIndexCounter++;
-
-        // A non-empty payload is partial enrichment to merge.
-        json::Value enrich;
-        if (PyBytes_GET_SIZE(streamData.ptr()) > 0) {
-            std::string in = streamData;
-            enrich.parse(in);  // best-effort; a bad payload just skips enrichment
-        }
-
-        json::Value desc = buildStreamDescriptor(
-            *pInstance->currentEntry, streamType, mimeType, nodeId, idx, enrich);
-        Text jsonStr = desc.stringify(false);
-        return pybind11::bytes(jsonStr.data(), jsonStr.length());
-    } catch (...) {
-        // Descriptor is an enhancement; its failure degrades to "no descriptor".
-        return streamData;
-    }
-}
-
-/**
- * @brief Frees a descriptor payload (built by buildBeginPayload) under the GIL.
- *
- * writeVideo/writeAudio/writeImage run with the GIL *released* (cb_writeX wraps the
- * call in UnlockPython). The descriptor py::bytes was built under a brief LockPython,
- * so its destructor must also run under the GIL — otherwise the optional frees a
- * Python object without the GIL (_PyObject_Free access violation). No-op when empty.
- */
-static void freeBeginPayload(std::optional<pybind11::bytes> &descriptor) noexcept {
-    if (!descriptor)
-        return;
-    engine::python::LockPython lock;
-    descriptor.reset();
-}
-
-/**
  * @brief Writes audio data to all bound service filter instances.
  *
  * @param action The action to perform on the audio.
@@ -556,24 +554,18 @@ static void freeBeginPayload(std::optional<pybind11::bytes> &descriptor) noexcep
  */
 Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType,
                          const pybind11::bytes &streamData) noexcept {
-    // Forward streamData as-is, except on BEGIN where we swap in the descriptor.
-    // The descriptor py::bytes is built under the GIL (in buildBeginPayload) and
-    // must be freed under the GIL too — this function runs GIL-released, so the
-    // optional is reset via freeBeginPayload() before returning, never by its own
-    // destructor at scope exit.
-    const pybind11::bytes *payload = &streamData;
-    std::optional<pybind11::bytes> descriptor;
-
-    auto guard = util::Guard{[&]() noexcept { freeBeginPayload(descriptor); }};
-
-    if (action == AVI_ACTION::BEGIN && isStreamDescriptorEnabled()) {
-        descriptor.emplace(buildBeginPayload(m_pInstance, "AudioStream", mimeType,
-                                             m_pInstance->audioStreamIndex, streamData));
-        payload = &*descriptor;
-    }
-
+    // Forward streamData untouched, BEGIN included. The producer describes its own
+    // stream there - ai.common.avi.descriptor for a Python node, the parse node's
+    // Java extractor for embedded media - and the engine is the pipe that carries it.
+    // It used to REPLACE a BEGIN payload with a descriptor built from currentEntry,
+    // merging the producer's fields into an identity block (objectId, parent,
+    // permissionId, signature, nodeId) and numbering the stream from a counter of its
+    // own. Every one of those keys is something a receiver reads off the current
+    // object, and the number is the producer's to give, so none of it is the engine's
+    // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
+    // build on BEGIN and none to free before returning.
     auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeAudio(action, mimeType, *payload);
+        return pInstance->writeAudio(action, mimeType, streamData);
     };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
@@ -582,7 +574,7 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType,
             out["mimeType"] = mimeType;
 
             engine::python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
+            out["bufferSize"] = (int)PyBytes_GET_SIZE(streamData.ptr());
         }
     };
 
@@ -601,24 +593,18 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType,
  */
 Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType,
                          const pybind11::bytes &streamData) noexcept {
-    // Forward streamData as-is, except on BEGIN where we swap in the descriptor.
-    // The descriptor py::bytes is built under the GIL (in buildBeginPayload) and
-    // must be freed under the GIL too — this function runs GIL-released, so the
-    // optional is reset via freeBeginPayload() before returning, never by its own
-    // destructor at scope exit.
-    const pybind11::bytes *payload = &streamData;
-    std::optional<pybind11::bytes> descriptor;
-
-    auto guard = util::Guard{[&]() noexcept { freeBeginPayload(descriptor); }};
-
-    if (action == AVI_ACTION::BEGIN && isStreamDescriptorEnabled()) {
-        descriptor.emplace(buildBeginPayload(m_pInstance, "VideoStream", mimeType,
-                                             m_pInstance->videoStreamIndex, streamData));
-        payload = &*descriptor;
-    }
-
+    // Forward streamData untouched, BEGIN included. The producer describes its own
+    // stream there - ai.common.avi.descriptor for a Python node, the parse node's
+    // Java extractor for embedded media - and the engine is the pipe that carries it.
+    // It used to REPLACE a BEGIN payload with a descriptor built from currentEntry,
+    // merging the producer's fields into an identity block (objectId, parent,
+    // permissionId, signature, nodeId) and numbering the stream from a counter of its
+    // own. Every one of those keys is something a receiver reads off the current
+    // object, and the number is the producer's to give, so none of it is the engine's
+    // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
+    // build on BEGIN and none to free before returning.
     auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeVideo(action, mimeType, *payload);
+        return pInstance->writeVideo(action, mimeType, streamData);
     };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
@@ -627,7 +613,7 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType,
             out["mimeType"] = mimeType;
 
             engine::python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
+            out["bufferSize"] = (int)PyBytes_GET_SIZE(streamData.ptr());
         }
     };
 
@@ -646,24 +632,18 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType,
  */
 Error Binder::writeImage(const AVI_ACTION action, Text &mimeType,
                          const pybind11::bytes &streamData) noexcept {
-    // Forward streamData as-is, except on BEGIN where we swap in the descriptor.
-    // The descriptor py::bytes is built under the GIL (in buildBeginPayload) and
-    // must be freed under the GIL too — this function runs GIL-released, so the
-    // optional is reset via freeBeginPayload() before returning, never by its own
-    // destructor at scope exit.
-    const pybind11::bytes *payload = &streamData;
-    std::optional<pybind11::bytes> descriptor;
-
-    auto guard = util::Guard{[&]() noexcept { freeBeginPayload(descriptor); }};
-
-    if (action == AVI_ACTION::BEGIN && isStreamDescriptorEnabled()) {
-        descriptor.emplace(buildBeginPayload(m_pInstance, "ImageStream", mimeType,
-                                             m_pInstance->imageStreamIndex, streamData));
-        payload = &*descriptor;
-    }
-
+    // Forward streamData untouched, BEGIN included. The producer describes its own
+    // stream there - ai.common.avi.descriptor for a Python node, the parse node's
+    // Java extractor for embedded media - and the engine is the pipe that carries it.
+    // It used to REPLACE a BEGIN payload with a descriptor built from currentEntry,
+    // merging the producer's fields into an identity block (objectId, parent,
+    // permissionId, signature, nodeId) and numbering the stream from a counter of its
+    // own. Every one of those keys is something a receiver reads off the current
+    // object, and the number is the producer's to give, so none of it is the engine's
+    // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
+    // build on BEGIN and none to free before returning.
     auto call = localfcn(auto pInstance)->Error {
-        return pInstance->writeImage(action, mimeType, *payload);
+        return pInstance->writeImage(action, mimeType, streamData);
     };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
@@ -672,7 +652,7 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType,
             out["mimeType"] = mimeType;
 
             engine::python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
+            out["bufferSize"] = (int)PyBytes_GET_SIZE(streamData.ptr());
         }
     };
 
@@ -692,11 +672,18 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
         return pInstance->writeQuestions(question);
     };
 
+    // callMethods is noexcept: a question the trace cannot serialize (such
+    // as an integer outside the 64-bit range) leaves an error in the trace
+    // instead of ending the engine (#3714)
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["questions"] = engine::python::pyjson::dictToJson(
-                question.attr("model_dump")());
+            try {
+                engine::python::LockPython lock;
+                out["questions"] = engine::python::pyjson::dictToJson(
+                    question.attr("model_dump")());
+            } catch (...) {
+                out["error"] = "The questions could not be serialized";
+            }
         }
     };
 
@@ -714,11 +701,16 @@ Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
         return pInstance->writeAnswers(answers);
     };
 
+    // As in writeQuestions: an error in the trace, never the engine's end
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["answers"] = engine::python::pyjson::dictToJson(
-                answers.attr("model_dump")());
+            try {
+                engine::python::LockPython lock;
+                out["answers"] = engine::python::pyjson::dictToJson(
+                    answers.attr("model_dump")());
+            } catch (...) {
+                out["error"] = "The answers could not be serialized";
+            }
         }
     };
 

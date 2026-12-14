@@ -85,9 +85,14 @@ class Embedding:
         if self._embedding is None:
             raise Exception(f'Could not instantiate embedding model {self._model}')
 
-        # Get the vector size and max tokens
-        self._vectorSize = self._embedding.get_sentence_embedding_dimension()
-        self._tokenSize = self._embedding.max_seq_length
+        # Get the vector size and max tokens. The engine calls no endGlobal
+        # after a failed beginGlobal, so a failure here closes what was built.
+        try:
+            self._vectorSize = self._embedding.get_sentence_embedding_dimension()
+            self._tokenSize = self._embedding.max_seq_length
+        except Exception:
+            self.close()
+            raise
 
         # Output some debug info
         debug(f'    Embedding model   : {self._model}')
@@ -96,6 +101,15 @@ class Embedding:
 
         # Clear the output, we are done loading
         monitorStatus('')
+
+    def close(self) -> None:
+        """Close the model: release the shared local weights, or the model-server connection.
+
+        Safe to call more than once: the model is dropped the first time.
+        """
+        embedding, self._embedding = self._embedding, None
+        if embedding is not None:
+            embedding.disconnect()
 
     def getVectorSize(self) -> int:
         """Return the vector size of the embedding module."""

@@ -1,5 +1,5 @@
 {
-	"comment": "R456/R464: the one table of paths every env-file predicate is tested against, so the four copies cannot drift: apps/shared/src/modules/vfs/envFiles.ts (isEnvFile, envFileKind), packages/client-typescript/src/app-pack/env-files.ts (isEnvFile, isCredentialsFile), packages/ai/src/ai/account/file_store.py and packages/client-python/src/rocketride/_app_pack.py (is_env_file, is_credentials_file). refused: the path is an env file or a credentials file, or lies under a .env folder. credentials: the file NAME is a credentials file (.dev.vars, .netrc, or a short name only they can have). No case puts a credentials file under a .env folder, so envFileKind is null when not refused, 'credentials' when credentials, else 'env'. A Windows store opens a name without its trailing dots and spaces, without its NTFS stream suffix (name::$DATA, name:stream), in any case, and by its 8.3 short name (ENV~1 for .env, ENV~1.LOC for .env.local, ENVLOC~1.BAK for .env.local.bak, EN3F2A~1 once the ~N forms run out); each spelling is refused like the long name. A POSIX store keeps a colon as an ordinary character (db:prod.env is a file named so), so a segment is read both as written and without its stream suffix, and matches when either reading does. Leading whitespace and trailing dots and whitespace are dropped from either reading. A short name whose stem could come from an env file is refused even when the long name was harmless (ENVIRO~1.TS may be environment.ts): the long name is always available.",
+	"comment": "R456/R464: the one table of paths every env-file predicate is tested against, so the four copies cannot drift: apps/shared/src/modules/vfs/envFiles.ts (isEnvFile, envFileKind), packages/client-typescript/src/app-pack/env-files.ts (isEnvFile, isCredentialsFile), packages/ai/src/ai/account/file_store.py and packages/client-python/src/rocketride/_app_pack.py (is_env_file, is_credentials_file). refused: the path is an env file or a credentials file, or lies under a .env folder. credentials: the file NAME is a credentials file (.dev.vars, .netrc, or a short name only they can have). No case puts a credentials file under a .env folder, so envFileKind is null when not refused, 'credentials' when credentials, else 'env'. A Windows store opens a name without its trailing dots and spaces, without its NTFS stream suffix (name::$DATA, name:stream), in any case, and by its 8.3 short name (ENV~1 for .env, ENV~1.LOC for .env.local, ENVLOC~1.BAK for .env.local.bak, EN3F2A~1 once the ~N forms run out); each spelling is refused like the long name. A POSIX store keeps a colon as an ordinary character (db:prod.env is a file named so), so a segment is read both as written and without its stream suffix, and matches when either reading does. Leading whitespace and trailing dots and whitespace are dropped from either reading. A short name whose stem could come from an env file is refused even when the long name was harmless (ENVIRO~1.TS may be environment.ts): the long name is always available. env.<mode> without the leading dot is an env file when every suffix is a known mode (env.local, env.production, env.development.local; not env.ts, env.example or env.local.ts), and so is any name ending .env.json (x.env.json). .npmrc stays not refused BY NAME: one holding a registry credential (_authToken, _auth, _password) is refused by its content where the bytes are read (the SDK packers and the server's deploy door), which this name table does not cover.",
 	"cases": [
 		{ "path": ".env", "refused": true, "credentials": false },
 		{ "path": ".env.local", "refused": true, "credentials": false },
@@ -74,6 +74,19 @@
 		{ "path": ".netrc:x", "refused": true, "credentials": true },
 		{ "path": ".netrc:x.env", "refused": true, "credentials": true },
 
+		{ "path": "env.local", "refused": true, "credentials": false },
+		{ "path": "env.production", "refused": true, "credentials": false },
+		{ "path": "ENV.Local", "refused": true, "credentials": false },
+		{ "path": "env.development.local", "refused": true, "credentials": false },
+		{ "path": "apps/clock/env.production.local", "refused": true, "credentials": false },
+		{ "path": "env.local. ", "refused": true, "credentials": false },
+		{ "path": " env.test", "refused": true, "credentials": false },
+		{ "path": "env.local::$DATA", "refused": true, "credentials": false },
+		{ "path": "x.env.json", "refused": true, "credentials": false },
+		{ "path": "apps/clock/prod.env.json", "refused": true, "credentials": false },
+		{ "path": "X.ENV.JSON ", "refused": true, "credentials": false },
+		{ "path": "x.env.json:x", "refused": true, "credentials": false },
+
 		{ "path": ".npmrc", "refused": false, "credentials": false },
 		{ "path": "notes:a\nb.txt", "refused": false, "credentials": false },
 		{ "path": " .env.example", "refused": false, "credentials": false },
@@ -85,6 +98,10 @@
 		{ "path": ".envoy.yaml", "refused": false, "credentials": false },
 		{ "path": "environment.ts", "refused": false, "credentials": false },
 		{ "path": "src/env.ts", "refused": false, "credentials": false },
+		{ "path": "env.example", "refused": false, "credentials": false },
+		{ "path": "env.d.ts", "refused": false, "credentials": false },
+		{ "path": "env.local.ts", "refused": false, "credentials": false },
+		{ "path": "environment.local", "refused": false, "credentials": false },
 		{ "path": ".netrc.bak", "refused": false, "credentials": false },
 		{ "path": "x.netrc", "refused": false, "credentials": false },
 		{ "path": "notes:draft.txt", "refused": false, "credentials": false },

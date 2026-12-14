@@ -35,7 +35,7 @@ This value determines both the FFmpeg input framerate and the playback speed of 
 
 ### Quality (CRF)
 
-CRF is the H.264 constant-rate-factor setting, from `0` through `51`; lower values preserve more detail and produce larger files. The standard profile uses `23`, while the high-quality profile uses `18`. Lower it when artifacts in generated or processed frames are unacceptable, and raise it when output size matters more than visual fidelity. Out-of-range values cause encoding to return no video.
+CRF is the H.264 constant-rate-factor setting, from `0` through `51`; lower values preserve more detail and produce larger files. The standard profile uses `23`, while the high-quality profile uses `18`. Lower it when artifacts in generated or processed frames are unacceptable, and raise it when output size matters more than visual fidelity. An out-of-range value fails the object with an error naming it.
 
 ## Notes
 
@@ -45,7 +45,21 @@ Frames are buffered in memory until the input object closes, so peak memory grow
 
 ### Encoding failures
 
-An empty frame sequence produces no video. FFmpeg failures, a missing or non-executable FFmpeg binary, unsupported codecs, and an encode timeout all result in no lane output rather than a partial MP4. Successful output is written in 48 KiB AVI and SSE chunks, followed by a `video_complete` SSE event.
+An empty frame sequence produces no video. FFmpeg failures, a missing or non-executable FFmpeg binary, unsupported codecs, and an encode timeout write no lane output rather than a partial MP4, and fail the object with an error naming the cause. Successful output is written in 48 KiB AVI and SSE chunks, followed by a `video_complete` SSE event.
+
+### What it says about a stream it sends
+
+A media stream carries a description on its `BEGIN`: one JSON object, chosen by the
+node that sends the stream. Nothing in the engine requires any key, so a consumer
+reads each one with a default. This is what this node sends.
+
+On the `video` lane, for each composed video:
+
+- `source_mime` — the emitted stream's own mime type; always `video/mp4`
+- `size` — the stream's byte length; always known: the whole video is encoded before it is sent
+- `origin` — how the stream came about; always `generated`
+- `stream_index` — which stream of this object, on this lane, counting from 0; one object can be flushed more than once
+- `name` — a name for this output; the object's own name, or `output.mp4`
 
 ## Upstream docs
 

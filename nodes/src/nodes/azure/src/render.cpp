@@ -163,6 +163,13 @@ Error IFilterInstance::renderStandardFile(ServicePipe &target,
     } catch (const std::exception &e) {
         return APERRLL(Error, Ec::Exception, _location,
                        "Reading the Azure blob", e);
+    } catch (...) {
+        // This function is noexcept: an exception that is not a
+        // std::exception fails the call rather than the engine
+        return APERRLL(Error, Ec::Exception, _location,
+                       "Reading the Azure blob",
+                       ": the Azure SDK failed in a way it does not "
+                       "describe");
     }
 
     // End the stream

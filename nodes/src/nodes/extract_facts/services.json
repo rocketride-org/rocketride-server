@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Fact Extractor",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -144,13 +145,5 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["facts.fields", "facts.validate", "facts.include_provenance"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	"properties": ["facts.fields", "facts.validate", "facts.include_provenance"]
 }

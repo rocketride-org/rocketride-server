@@ -388,6 +388,17 @@ An authentication method with its credentials (see Authentication), a default
 repository, a read-only switch, a tool allowlist, a GraphQL mutation switch, a GraphQL
 response cap and a rate-limit retry budget. The behavioral ones are detailed below.
 
+Read-only mode, the tool allowlist, the GraphQL mutation switch and the two rate-limit
+settings are the node's configuration, read once when the pipeline starts: each widens
+what a call may do with the node's credential (write, reach more tools, run mutations,
+keep retrying against its rate limit), so a pipeline cannot hand them to its callers,
+and a call that sends one as a parameter is refused: remove it from the call to complete it. Writes are allowed only when `readOnly` is
+`false`, and mutations only when `graphqlAllowMutations` is `true`. A setting the stored
+configuration leaves unset takes its default: read-only mode is off (writes allowed), GraphQL
+mutations are off, and an empty tool list publishes every tool. The default repository and the GraphQL response cap are parameters of
+the call: every tool takes its repository as an argument anyway, and the cap only decides
+whether the node reads a response GitHub has already sent.
+
 ### Default Repository
 
 Fallback repo in `owner/repo` format used when a tool call omits its `repo`
@@ -431,8 +442,7 @@ one per tool, in the order of the tool tables above; in a pipeline file it is th
 names, for example `["graphql", "repo_tree", "label_list"]`.
 Only these appear in the schema the agent sees,
 which keeps it small (#648), and only these can be called: a call to any other tool is
-not handled by this node. A comma-separated string, as a `${ROCKETRIDE_*}` placeholder
-may resolve to, works too. Empty or absent registers every tool. An unknown name stops
+not handled by this node. A comma-separated string of names works too. Empty or absent registers every tool. An unknown name stops
 the pipeline at start with an error listing the unknown names and every valid one. The
 allowlist does not lift read-only mode: a write tool on the list is still refused while
 `readOnly` is on.
@@ -537,57 +547,25 @@ Credentials are never tool arguments, so no client call carries one.
 
 | Mode | Holds the credential | Reaches GitHub |
 | --- | --- | --- |
-| Personal Access Token, no `credentialMap` | the node's GitHub connection | through the egress proxy, which writes the token |
+| Personal Access Token, no `credentialMap` | the node's GitHub connection | directly, with the connection's token |
 | Personal Access Token with a `credentialMap` | the map's rows, and `token` for the repositories no row names | directly |
 | GitHub App (`authType: app`), with or without a map | the node's App settings, and the map's rows | directly |
 
 ### Connection
 
-A personal access token node with no `credentialMap` holds no token. Its service declares
-the shared `github` credential type with `when` (`authType` `pat`, `credentialMap` empty),
-so such a node uses a **GitHub connection** chosen in **Settings > Agent Connections** (by a
-person, a team or the workspace). The connection holds the personal access token; the
-egress proxy writes it into each request as `Authorization: Bearer`, and the node sends
-every request, `graphql` included, to the proxy with no `Authorization` header of its own.
-A GitHub App node, and a node with a `credentialMap`, ask for no connection and run as
-before.
+A personal access token node with no `credentialMap` holds no token in its config. Its
+service declares the shared `github` credential type with `when` (`authType` `pat`,
+`credentialMap` empty), so such a node uses a **GitHub connection** chosen in **Settings >
+Agent Connections** (by a person, a team or the workspace). When the node starts it fetches
+the connection's personal access token from the server, once, and sends it to GitHub as
+`Authorization: Bearer` like any other token. A connection changed later is used when the
+node next starts. A GitHub App node, and a node with a `credentialMap`, ask for no
+connection and run as before.
 
-- **What the connection allows:** the `github` type lets through the requests this node's
-  tools send (the repository, issue, pull request, review, release, workflow, commit,
-  organization, user and search paths, and `POST /graphql`), each also under
-  `/repositories/<id>/`, where GitHub redirects a renamed or transferred repository. The
-  proxy points that redirect back at itself, so the followed request is judged the same
-  way. App-only calls (`GET /app`, `installation_repos`) are not among them: they need a
-  GitHub App.
-- **What the connection does not narrow:** no rule can read a GraphQL body, so `POST /graphql`
-  is not narrowed by the allow list: through GraphQL the connection reaches everything the
-  token can, in every repository and organization the token reaches (private repositories,
-  the owner's emails and organizations, and any mutation the token allows). The node's own
-  mutation check (`readOnly`, `graphqlAllowMutations`) runs in the node, not at the proxy.
-  The REST list has no per-repository scope either: each allowed call reaches every
-  repository the token can, not only `defaultRepo`. Give the token only the repositories
-  and permissions the node should have (a fine-grained token limited to them).
-- **A refusal by the proxy** is named in the proxy's own words (`GitHub request refused by
-  the egress proxy: ...`), which name the connection's type and what was refused, never a
-  value. It is read before anything else in the answer, so it is never taken for a GitHub
-  rate limit and never retried; a write the proxy refused was not applied. A request GitHub
-  broke off after the proxy had begun to send it (the proxy's `upstream_broken` or
-  `upstream_slow`) is no refusal: a write then says it may or may not have been applied, and
-  is not retried. A redirect to another host than the proxy is not followed (`GitHub request
-  not sent: ...`).
-- **A ref with a slash or a `%`** (`release/next`, `100%`) on `repo_tree`: the proxy refuses
-  an escaped `/` or `%` in a path, so the node first resolves the ref to its commit SHA and
-  reads the tree by that SHA (one request more; `data.sha` is that commit SHA, as before): a
-  slashed ref with `GET /repos/{owner}/{repo}/commits/{ref}`, a ref holding `%` with
-  `GET /repos/{owner}/{repo}/commits?sha={ref}&per_page=1`, where it is a query value the
-  proxy's path check never reads. Directly to GitHub the ref is sent escaped, as before.
-- **A file path with `%2F`** (`src%2Fmain.py`) on the connection is sent with that escape as
-  the `/` GitHub reads it as (a git file name cannot hold a slash), after the traversal
-  check has refused a dot or empty segment; directly to GitHub it is sent as given.
-- **Saved pipes:** a pipe saved with a `token` and no `credentialMap`, an old-profile pipe
-  included, converts with the token dropped and a notice that names no value; create a
-  GitHub connection with that token and choose it for the node. A pipe with a
-  `credentialMap` keeps its `token`, which serves the repositories no row names.
+- **What the connection reaches:** everything the token can, in every repository and
+  organization the token reaches. The node's own checks (`readOnly`,
+  `graphqlAllowMutations`, the tool allowlist) still apply. Give the token only the
+  repositories and permissions the node should have (a fine-grained token limited to them).
 
 ### Personal Access Token (`authType: pat`, default)
 
@@ -680,45 +658,33 @@ before it can select a credential or cause a request.
 
 For an app that needs a different credential per repository or organization. In the canvas
 form the map is a list of rows: **Add** a row, type the repository or owner in **Repository
-or owner** and the credential in **Credential**, a masked field that, like the token field,
-offers your `${ROCKETRIDE_...}` variables; the delete icon removes a row. In a pipeline file
-it is the same list of rows, or a JSON object of strings, with a variable per credential:
+or owner** and the credential in **Credential**, a masked field like the token field; the
+delete icon removes a row. In a pipeline file it is the same list of rows, each with a
+`credentialRepository` and a `credentialValue` written as text (the map is a secret
+setting):
 
 ```json
 [
-  {"credentialRepository": "acme/payments", "credentialValue": "${ROCKETRIDE_GITHUB_PAYMENTS_TOKEN}"},
-  {"credentialRepository": "*", "credentialValue": "${ROCKETRIDE_GITHUB_TOKEN}"}
+  {"credentialRepository": "acme/payments", "credentialValue": "github_pat_payments..."},
+  {"credentialRepository": "acme/*", "credentialValue": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\", \"installationId\": \"7890123\"}"},
+  {"credentialRepository": "partner-org/*", "credentialValue": "{\"appId\": \"123456\", \"privateKey\": \"data:application/x-pem-file;base64,LS0t...\"}"},
+  {"credentialRepository": "*", "credentialValue": "github_pat_default..."}
 ]
 ```
 
-```json
-{
-  "acme/payments": "${ROCKETRIDE_GITHUB_PAYMENTS_TOKEN}",
-  "acme/*": "{\"appId\": \"123456\", \"privateKey\": \"${ROCKETRIDE_GITHUB_APP_KEY}\", \"installationId\": \"7890123\"}",
-  "partner-org/*": "{\"appId\": \"123456\", \"privateKey\": \"${ROCKETRIDE_GITHUB_APP_KEY}\"}",
-  "*": "${ROCKETRIDE_GITHUB_TOKEN}"
-}
-```
-
-- **Keys** (a row's repository, or an object's key) are an exact `owner/repo`, an owner
+- **Keys** (a row's repository) are an exact `owner/repo`, an owner
   wildcard `owner/*`, or the default `*`.
   They are not case sensitive, like GitHub names.
-- **Values** are a token, a placeholder for one, or the JSON text of a GitHub App
+- **Values** are a token or the JSON text of a GitHub App
   credential: `appId`, `privateKey` (PEM text or a data URL, decoded like the node's own
   key) and an optional `installationId`; without one, the installation is found per
   repository as above. The canvas value input is one line: paste compact JSON with
-  the PEM's line breaks escaped as `\n`, or use a data URL or an environment variable
-  for the key. Literal line breaks belong inside an environment variable's PEM value,
-  not inside a JSON string pasted into the canvas.
-- **Placeholders** resolve in one pass over the pipeline's own text, so they work in every
-  value, inside an App entry's JSON text too.
-- **Hand-written pipelines** may write the map as the JSON object above, write an App
-  credential as a JSON object instead of its text, or set the whole field to one
-  `${ROCKETRIDE_...}` variable that holds the JSON text of either form. The node accepts
-  all of these, but the canvas form edits rows only: it shows an object or a whole-map
-  variable as an error ("must be array") until the field is rewritten as rows. A variable that holds the
-  whole map must hold literal values: its text is not scanned again, so a placeholder
-  inside it stays as written, and the run stops at start saying so.
+  the PEM's line breaks escaped as `\n`, or use a data URL for the key. Literal line
+  breaks do not belong inside a JSON string pasted into the canvas.
+- **Hand-written pipelines** write the map as rows too. The field is a list, so an object
+  of strings or the whole map as JSON text is refused when the pipeline's config is
+  checked ("expects array"), before the node reads it; a row's credential is text, so an
+  App credential is written as its JSON text, not as an object.
 - **Saved secure maps:** when the engine has encrypted the list, the canvas shows
   "Saved securely" and preserves it while other settings are edited, including maps
   stored in the selected profile. "Replace saved entries" starts an empty replacement
@@ -738,9 +704,8 @@ it is the same list of rows, or a JSON object of strings, with a variable per cr
   - unknown fields in an App object (counted, not named);
   - a malformed or non-RSA private key;
   - two keys that differ only in case;
-  - a `${ROCKETRIDE_<name>}` placeholder no variable filled, named by its variable;
-  - any other `${`, such as an unterminated placeholder. It is refused without printing
-    what follows it, which could be the rest of the map.
+  - `<REDACTED>` in place of a credential. It is refused naming the entry and the
+    node's Credential map setting, without printing the value.
 
   The messages contain no asterisk, because the engine splits error text on it: they say
   "the default entry" and "the entry for owner acme".
@@ -775,21 +740,14 @@ or `..`, or is empty between two separators (`a//b`):
 
 ### Credentials per user (user-owned runs)
 
-`${ROCKETRIDE_*}` placeholders in the node configuration resolve on the server when the run
-starts, from the environment layers that apply to the run. In a user-owned run the user's
-own environment layer applies, so each user can supply their own credential under the same
-placeholder name: beside a `credentialMap`, with `token: ${ROCKETRIDE_GITHUB_TOKEN}`, every
-user's run uses that user's `ROCKETRIDE_GITHUB_TOKEN`, and the client never holds it.
-Without a map the token is the GitHub connection's, chosen per person, team or workspace
-(see [Connection](#connection)). The same works for `privateKey`, for each `credentialMap` value (an App entry's JSON text included), and for a
-whole `credentialMap: ${ROCKETRIDE_GITHUB_CREDENTIAL_MAP}` in a hand-written pipeline. A
-variable that holds the whole map must hold literal values: placeholders inside it are not
-resolved (see [Credential map](#credential-map-credentialmap)). When no environment layer that applies
-to the run has the variable (the server's, the organization's, the team's or, in a
-user-owned run, the user's), a `credentialMap` stops the run at start with a message
-naming the variable; a `token`
-placeholder is sent as written and GitHub refuses it as bad credentials. A `token` with
-spaces or line breaks stops the run at start.
+Without a map, the token is the GitHub connection's, chosen per person, team or workspace
+(see [Connection](#connection)): in a user-owned run each user's own connection applies, so
+each user supplies their own credential and the client never holds it. A credential
+written in the node's settings (a `token` beside a `credentialMap`, a GitHub App's
+`privateKey`, or a `credentialMap` value) is the same for every run of the pipeline. A
+`${...}` is text nothing fills: in a `credentialMap` value it is sent to GitHub as the
+token's text (see [Credential map](#credential-map-credentialmap)). A `token` with spaces or line breaks
+stops the run at start.
 
 ### Credentials never reach a result
 
@@ -885,9 +843,9 @@ pytest nodes/test/tool_github/test_app_auth_live.py -v
 |---|---|---|---|
 | `github.appId` | `string` | **App ID**<br/>The numeric App ID from your GitHub App's settings page. | `""` |
 | `github.authType` | `string` | **Authentication method**<br/>Personal Access Token is simplest for individual/dev use: the token is held by a GitHub connection (Settings > Agent Connections), never by the node, unless a credential map is set. GitHub App auth mints short-lived, auto-rotating installation tokens, recommended for unattended pipelines against an org's repos. | `"pat"` |
-| `github.credentialMap` | `array` | **Credential map**<br/>Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token, a ${ROCKETRIDE_...} placeholder, or a GitHub App credential as JSON. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts. | `[]` |
+| `github.credentialMap` | `array` | **Credential map**<br/>Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token or a GitHub App credential as JSON, written in the row. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts. | `[]` |
 | `github.credentialRepository` | `string` | **Repository or owner**<br/>owner/repo for one repository, owner/* for every repository of that owner, or * for the default used when no other row matches. Not case sensitive. | `""` |
-| `github.credentialValue` | `string` | **Credential**<br/>A personal access token, a ${ROCKETRIDE_...} placeholder for one, or the JSON text of a GitHub App credential: {"appId": ..., "privateKey": ..., "installationId": optional}. | `""` |
+| `github.credentialValue` | `string` | **Credential**<br/>A personal access token, or the JSON text of a GitHub App credential: {"appId": ..., "privateKey": ..., "installationId": optional}. | `""` |
 | `github.defaultRepo` | `string` | **Default Repository**<br/>Default repo in owner/repo format (e.g. acme/myapp). Tool calls that omit the repo parameter will use this value. | `""` |
 | `github.graphqlAllowMutations` | `boolean` | **GraphQL mutations**<br/>With read-only mode off, lets graphql run a document that contains a mutation operation. Off by default: a mutation can do anything the credential allows, such as merging a pull request, deleting a branch or changing branch protection, far more than the write tools. Read-only mode refuses mutations whatever this says. | `false` |
 | `github.graphqlMaxResponseBytes` | `integer` | **GraphQL response cap (bytes)**<br/>Largest graphql response body the node reads, in bytes after decompression. A larger response returns an error naming this cap instead of the data. Default 4194304 (4 MiB). | `4194304` |

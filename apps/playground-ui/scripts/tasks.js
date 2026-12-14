@@ -32,7 +32,7 @@ const path = require('path');
 const { existsSync } = require('node:fs');
 const { readdir } = require('node:fs/promises');
 const { createAppModule } = require('../../../scripts/lib/appModule');
-const { execCommand } = require('../../../scripts/lib');
+const { execCommand, NODE_TEST_CONCURRENCY_ARGS } = require('../../../scripts/lib');
 
 const APP_ROOT = path.join(__dirname, '..');
 const TESTS_DIR = path.join(APP_ROOT, 'tests');
@@ -65,7 +65,14 @@ mod.actions.push({
 			if (testFiles.length === 0) {
 				throw new Error('No playground-ui test files found under tests/ — expected at least one *.test.ts');
 			}
-			const args = ['--import', 'tsx', '--test', '--test-reporter=spec', ...testFiles];
+			const args = [
+				'--import',
+				'tsx',
+				'--test',
+				...NODE_TEST_CONCURRENCY_ARGS,
+				'--test-reporter=spec',
+				...testFiles,
+			];
 			await execCommand('node', args, { task, cwd: APP_ROOT });
 		},
 	}),

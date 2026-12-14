@@ -10,29 +10,30 @@ from typing import Any, Tuple
 
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
-
 from . import elevenlabs_tts, openai_tts, rime_tts
 
 _MP3_MIME = 'audio/mpeg'
 
 # One entry per cloud TTS vendor. The key is matched (substring) against the node
-# logicalType to pick the vendor. Add a vendor by adding an entry here plus its
-# <vendor>_tts.synthesize(client, text, model, voice) -> bytes module and its
-# credential type in the services.*.json. The model and voice defaults are the
-# vendor's services.*.json schema.
+# logicalType to pick the vendor, and is the vendor's credential type in its
+# services.*.json. Add a vendor by adding an entry here plus its
+# <vendor>_tts module (client(api_key) and synthesize(client, text, model, voice) -> bytes).
+# The model and voice defaults are the vendor's services.*.json schema.
 _ENGINES = {
     'openai': {
+        'client': openai_tts.client,
         'synthesize': openai_tts.synthesize,
         'label': 'OpenAI TTS',
     },
     'elevenlabs': {
+        'client': elevenlabs_tts.client,
         'synthesize': elevenlabs_tts.synthesize,
         'label': 'ElevenLabs',
     },
     # Rime speakers are model-specific; services.tts_rime.json carries one
     # speaker enum per model branch, every one resolving to the `voice` key.
     'rime': {
+        'client': rime_tts.client,
         'synthesize': rime_tts.synthesize,
         'label': 'Rime',
     },
@@ -80,34 +81,23 @@ class IGlobal(IGlobalBase):
     its settings and hands to ``synthesize``. ``synthesize`` is safe to call
     repeatedly.
 
-    The node holds no key: each vendor's service declares its credential
-    (``openai``, ``elevenlabs``, ``rime``), so the server resolves the
-    connection the caller's levels chose, and the client reaches the vendor
-    through the egress proxy, which writes the connection's key into each
-    request.
+    The node fetches its key when the pipeline starts.
     """
 
     _engine: str
     _client: Any = None
 
     def beginGlobal(self):
-        """Resolve the vendor from the logicalType and build the client on the node's connection.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Resolve the vendor from the logicalType, fetch its connection and build the client from its key."""
         self._engine = _resolve_engine(self.config.node.provider)
 
         from depends import depends  # type: ignore
 
         depends(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt'))
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The client's base URL is the vendor's API base at the proxy, and its
-        # hook adds the label and the engine's token to each request
-        self._client = http_client(credential)
+        # Each vendor's credential type is its engine id (openai, elevenlabs, rime)
+        creds = self.server.credentials(self._engine)
+        self._client = _ENGINES[self._engine]['client'](creds.fields['apikey'])
 
     def synthesize(self, text: str, model: str, voice: str) -> Tuple[bytes, str]:
         """Synthesise ``text`` and return ``(mp3_bytes, mime_type)``.

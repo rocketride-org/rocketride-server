@@ -122,8 +122,8 @@ not send and arguments that do not match the tool's `inputSchema`.
   `history`, `questions` and `expectJson` are rejected in turn mode.
 - Before the LLM node, a prompt node keeps the conversation and tools and adds its
   instructions to the system prompt, and a guardrails node checks the text and tool
-  results of the last user message. Agent and context optimizer nodes read
-  `questions`, so they do not take a turn.
+  results of the last user message. Agent nodes read `questions`, so they do not
+  take a turn.
 - Reasoning blocks in `answer.message` carry provider state. Keep them as they
   are; the next request needs them.
 - With `cachePrefix=True`, the Anthropic node caches the system prompt and the

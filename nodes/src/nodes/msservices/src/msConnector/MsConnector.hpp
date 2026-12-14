@@ -232,6 +232,55 @@ inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
     }
 }
 
+/// A listing page's identity for the followed-links set: its path and query,
+/// which together name a page.
+///
+/// The two things compared are not written the same way. A listing's own URL
+/// is RELATIVE to the client's base - "sites/<id>/drives/<id>/items/<id>/
+/// delta?top=1000&select=..." - because that is what set_request_uri takes,
+/// while a next link is the ABSOLUTE URL Graph hands back. Comparing them as
+/// strings never matched, so seeding the first page's own URL did nothing and
+/// a next link naming page one was followed, handing that page out twice.
+///
+/// Joining is done the way the client itself joins, base path then request
+/// path with one slash between, rather than by URI resolution: a base with
+/// no trailing slash resolves "sites/x" against the base's PARENT, which
+/// would silently key every page under the wrong path
+inline static utility::string_t graphPageKey(
+    const web::uri &base, const utility::string_t &link) noexcept {
+    try {
+        // An ABSOLUTE link (what Graph hands back) is parsed, which is what
+        // tells its path from its host
+        if (link.find(U_STRING_T("://")) != utility::string_t::npos) {
+            const web::uri parsed(link);
+            if (parsed.query().empty()) return parsed.path();
+            return parsed.path() + U_STRING_T("?") + parsed.query();
+        }
+
+        // A RELATIVE one is split by hand rather than parsed: cpprest's uri
+        // is not relied on to accept a relative reference here, and a parse
+        // that threw would be caught below and key the page by its relative
+        // text - which is exactly the mismatch being fixed, restored
+        // silently. Plain character literals, since U_STRING_T converts a
+        // STRING
+        utility::string_t basePath = base.path();
+        if (!basePath.empty() && basePath.back() == '/') basePath.pop_back();
+
+        utility::string_t relative = link;
+        if (relative.empty() || relative.front() != '/')
+            relative = U_STRING_T("/") + relative;
+
+        // The query rides along as written; it is part of what names a page
+        // (a skiptoken lives there)
+        return basePath + relative;
+    } catch (...) {
+        // Unparseable: keyed by what it says. Such a link cannot be followed
+        // anyway, since graphClient refuses it, so the set only has to avoid
+        // treating two different ones as the same page
+        return link;
+    }
+}
+
 inline static void waitBeforeNextRequest() noexcept {
     ap::async::sleep(time::seconds(DEFAULT_WAIT));
 }
@@ -265,11 +314,118 @@ inline static bool hasStatusCode(
     return result != codes.end();
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		An answer in the 4xx range that asking again cannot change: Graph
+///		read the request and refused it. A missing permission (403), a URL
+///		it will not take (400), an item that is not there (404), a
+///		conflict (409) - the next ten asks get the same answer, so the
+///		only thing the retries buy is the time the object takes to fail.
+///
+///		TWO 4xx DO MEAN "ASK AGAIN" and are not definitive: 408, where the
+///		service timed the request out itself, and 429, a throttle, which
+///		carries the wait it wants in Retry-After. Those two keep every
+///		retry they had.
+///
+///		An answer the CALLER accepts never reaches this test: the accepted
+///		codes are checked first, so a 404 that means "not there" to a
+///		delta scan, or a 410 Gone that means "start again", still comes
+///		back as the answer it is
+///	@param[in]	code
+///		The status code Graph answered with
+///	@returns
+///		true when the request should fail on this answer, unretried
+//-------------------------------------------------------------------------
+inline static bool isDefinitiveRefusal(web::http::status_code code) noexcept {
+    return code >= 400 && code < 500 &&
+           code != web::http::status_codes::RequestTimeout &&
+           code != web::http::status_codes::TooManyRequests;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		THE SAME RULE FOR A FAILURE WITH NO ANSWER IN IT, for the ONE code
+///		that can only be a refusal. An attempt can fail before anything is
+///		sent, and a refusal among those cannot change by being asked
+///		again: a connection minted for another tenant, and a sign-in the
+///		tenant answered 401 or 403. Both are Ec::NoPermissions, and asking
+///		eleven times buys ten 15-second waits, eleven credential fetches
+///		and the same answer.
+///
+///		WHY NOTHING ELSE IS IN THIS LIST, which a first version of it got
+///		wrong. The code has to tell a refusal from a failure that may pass
+///		on the next attempt, and only this one does:
+///
+///		 - Ec::InvalidParam is what the credential fetch returns for EVERY
+///		   failure of the engine's channel, a refusal and a timeout alike
+///		   (egress.cpp wraps the Python exception). Treating it as terminal
+///		   failed a temporary timeout on its first attempt - and that retry
+///		   was the only path that asked for the token again.
+///		 - Ec::InvalidFormat is a sign-in answer of the wrong shape, which
+///		   a proxy's error page can produce as easily as the service can,
+///		   so it may well pass on the next attempt.
+///		 - Ec::RequestFailed is the transport's own failure code AND the
+///		   code a definitive sign-in refusal that is not 401 or 403 carries
+///		   (a 400 from the token endpoint), so it cannot say which it is.
+///		   That one still costs its retries; telling the two apart needs a
+///		   result the sign-in carries out of its own loop, not a code.
+///
+///		So the list is by code, deliberately one code long, and a code not
+///		in it keeps every retry it had
+///	@param[in]	failed
+///		The error an attempt returned
+///	@returns
+///		true when the request should fail on it, unretried
+//-------------------------------------------------------------------------
+inline static bool isTerminalFailure(const Error &failed) noexcept {
+    return failed == Ec::NoPermissions;
+}
+
 struct MsConfig {
     Text m_tenantId;
     Text m_clientId;
     Text m_clientSecret;
     time_t m_expires_at;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		WHERE THE APP REGISTRATION CAME FROM. False is the node's own
+    ///		settings, which is what every stored pipeline has and the default
+    ///		the form writes; true is a connection, fetched by the endpoint
+    ///		with the engine's credential call
+    //-------------------------------------------------------------------------
+    bool m_fromConnection = false;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		GUARDS THE APP REGISTRATION ABOVE, because one MsConfig is SHARED:
+    ///		createClient hands every client of an endpoint the same config, and
+    ///		each client has its own token lock, so that lock serialises nothing
+    ///		between them. In connection mode the endpoint's fetch WRITES the
+    ///		client id and secret while another client may be reading them to
+    ///		sign in, which is a data race on two Text members - a torn read at
+    ///		best, a freed buffer at worst.
+    ///
+    ///		So the fetch assigns under this lock and the sign-in copies out
+    ///		under it. The order is always fetch-then-sign-in, never the
+    ///		reverse: the refresh hook runs before the token lock is taken, so
+    ///		nothing holds this lock while waiting for that one
+    //-------------------------------------------------------------------------
+    std::mutex m_credentialLock;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		FETCHES THE CONNECTION AGAIN, set by the endpoint in connection
+    ///		mode and empty otherwise.
+    ///
+    ///		The sign-in calls it before it takes the token lock, so a secret
+    ///		rotated between two sign-ins is picked up, and so that the
+    ///		fetch - which blocks on the server and takes the GIL - is never
+    ///		made with that lock held. It checks the tenant as the first fetch
+    ///		did: a connection edited to another tenant between a start and a
+    ///		refresh is refused rather than used
+    //-------------------------------------------------------------------------
+    std::function<Error()> m_refresh;
 
     //-------------------------------------------------------------------------
     /// @details
@@ -438,8 +594,17 @@ protected:
     //-------------------------------------------------------------------------
     std::shared_ptr<MsConfig> m_msConfig;
 
+    /// @param codes
+    ///		The statuses this caller ACCEPTS, so they reach it instead of
+    ///		being retried as failures. The default is the listing pair, 200
+    ///		and 410. A caller that MEANS something by a 404 - a site's drive
+    ///		list that simply is not there - must say so here, or the 404 is
+    ///		retried to exhaustion and arrives as a plain failure with the
+    ///		status lost, and the caller's own check for it never runs
     ErrorOr<MsContainer> requestValues(
         const method &, Text url, const http_headers &header = http_headers(),
+        const std::vector<web::http::status_code> &codes =
+            CODE_FOR_OK_WITH_DELTA,
         const Text deltaKey = DELTA_KEY) noexcept;
     ErrorOr<MsContainer> requestValuesWithCallBack(
         const method &, Text url, const ScanCallBack &callback,
@@ -448,6 +613,20 @@ protected:
     ErrorOr<MsContainer> requestValue(
         const method &, Text url,
         const http_headers &header = http_headers()) noexcept;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		WAIT OUT A THROTTLED ANSWER: the service's own `Retry-After` where
+    ///		it sent one, the fixed wait where it did not.
+    ///
+    ///		Protected rather than private because a derived connector runs its
+    ///		own retry loop over a request this class does not make for it -
+    ///		Sharepoint's part-by-part download - and that loop has to wait the
+    ///		same way this class does, not a second way of its own
+    ///	@param[in]	response
+    ///		The throttled answer, read for its `Retry-After` header
+    //-------------------------------------------------------------------------
+    void waitBeforeNextRequestThrottled(http_response &response) noexcept;
 
 private:
     //-------------------------------------------------------------------------
@@ -461,8 +640,6 @@ private:
     ErrorOr<const http_response> requestAndCheck(http_client &client,
                                                  const http_request &request,
                                                  int &retries) noexcept;
-    Error checkAndWait(http_response &response, int &retries) noexcept;
-    void waitBeforeNextRequestThrottled(http_response &response) noexcept;
     //-----------------------------------------------------------------
     /// @details
     ///     lock to get token

@@ -20,7 +20,7 @@
  * file on the way. Every write the watcher makes now goes through here first.
  */
 
-import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub } from 'rocketride';
+import { defaultStoreBlock, normalizePosixPath, PIPELINE_FORMAT_SCHEMA, pipeReadmeStub } from 'rocketride';
 
 /** Which watcher event the text was read for. */
 export type PipeFileEvent = 'created' | 'changed';
@@ -90,8 +90,7 @@ export function decidePipeFile(input: PipeFileDecisionInput): PipeFileDecision {
 	// §2.1). Refused, never rewritten: the user chose it and is told why.
 	if (!SHORT_ID_PATTERN.test(projectId)) return { kind: 'refuse-dotted', projectId };
 
-	// Two files carrying one id are the publisher's own pipeline (Rod,
-	// 2026-11-16): the id is chosen by the author now, so the duplicate prompt
+	// Two files carrying one id are the publisher's own pipeline: the id is chosen by the author now, so the duplicate prompt
 	// that guarded minted GUIDs is gone; the server resolves by address.
 	// A saved pipe without a store block gets the default one (plan §9): the
 	// block is implicit, every saved pipe is listable, the author fills it in
@@ -159,12 +158,12 @@ export function withStoreBlock(text: string): string | undefined {
 }
 
 /**
- * The starter content a genuinely new, empty file receives: the minted id,
- * the default store block (plan §9: every pipeline carries one) and no
- * components.
+ * The starter content a genuinely new, empty file receives: the format
+ * marker, the minted id, the default store block (every pipeline carries
+ * one) and no components.
  */
 export function emptyPipelineSkeleton(projectId: string): string {
-	return JSON.stringify({ project_id: projectId, store: defaultStoreBlock(), components: [] }, null, 2);
+	return JSON.stringify({ schema: PIPELINE_FORMAT_SCHEMA, project_id: projectId, store: defaultStoreBlock(), components: [] }, null, 2);
 }
 
 /**

@@ -27,9 +27,9 @@ One engine per SHAPE: controls are the callers' views (owner, rung,
 control id and identified by their configuration; engines are processes
 keyed by the shape of the spec (providers, wiring, source), qualified by the
 owner on ``@spec`` and bare on the published rungs, where every caller's
-control of one shape holds one engine (a self-driven source or a RocketRide
-cloud database keeps its owner on every rung). Specs of one owner that share
-a shape share an engine whatever their configuration; a spec differing in
+control of one shape holds one engine (a self-driven source keeps its owner
+on every rung; a RocketRide cloud database node does not, R7). Specs of one
+owner that share a shape share an engine whatever their configuration; a spec differing in
 configuration under the same ``project_id`` is another control on that
 engine; another user's identical spec on ``@spec`` is another engine, on a
 published rung the same one. Terminate releases a hold; the
@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import itertools
 import asyncio
-import base64
 import copy
 import time
 from types import MethodType, SimpleNamespace
@@ -57,7 +56,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import rocketlib
-from rocketlib.config import ENV_PLACEHOLDER
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
@@ -84,6 +82,9 @@ from ai.modules.task.task_engine import TaskEngine, component_facts
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer
 from ai.modules.task.types import EngineState, TaskError
 from ai.modules.task.trace_owner import TraceOwners
+from tests.loop_sleep import patch_module_sleep
+
+from .test_task_server import _bound_ttl_pushes
 
 
 # =============================================================================
@@ -124,25 +125,15 @@ PARAMS = {'prompt': ('instructions',)}
 TYPES = {bool: 'boolean', int: 'integer', float: 'number', str: 'string', list: 'array'}
 
 
-def _from_env(value: Any) -> bool:
-    """Whether a value holds a ``${ROCKETRIDE_*}`` placeholder, as ``ConfigView.env_keys`` counts one."""
-    if isinstance(value, str):
-        return ENV_PLACEHOLDER.search(value) is not None
-    if isinstance(value, (list, tuple)):
-        return any(_from_env(item) for item in value)
-    return False
-
-
 class _View:
     """The slice of a resolved ConfigView the server reads: values, param keys, paths, descriptors, overlay."""
 
     def __init__(self, provider, config):
-        """Defaults with the stored config on top; the keys set from the environment found as the resolver finds them."""
+        """Defaults with the stored config on top."""
         self._defaults = DEFAULTS[provider]
         self._values = {**self._defaults, **(config or {})}
         self.param_keys = frozenset(PARAMS.get(provider, ()))
         self.param_paths = self.param_keys
-        self.env_keys = frozenset(key for key, value in self._values.items() if _from_env(value))
 
     def to_dict(self):
         return dict(self._values)
@@ -201,7 +192,7 @@ def engines(monkeypatch):
     """Engines that 'start' (and confirm running) and 'stop' without a subprocess; returns the stop log."""
     stopped: List[tuple] = []
 
-    async def start(self, *, credential=None):
+    async def start(self):
         # The subprocess reports its service up at once
         self.state = EngineState.STARTING
         self._confirm_running()
@@ -250,6 +241,7 @@ def clock(monkeypatch):
 def _server() -> TaskServer:
     """A TaskServer shell with the control and engine registries."""
     ts = TaskServer.__new__(TaskServer)
+    ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
     ts._engines = EngineRegistry()
     ts._engine_unavailable = {}
@@ -257,10 +249,10 @@ def _server() -> TaskServer:
     ts._deployment_revoked = {}
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1
-    ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
+    ts._ttl_stops = set()
     ts._connections = {}
     ts._connection_id = 0
     ts._unauthed_by_ip = {}
@@ -292,7 +284,7 @@ def _pipeline(*, instructions=None, parameters=None, project_id='docBrain', extr
     ]
     if extra:
         components.append(extra)
-    pipeline = {'project_id': project_id, 'name': name, 'source': 'webhook_1', 'components': components}
+    pipeline = {'schema': 2, 'project_id': project_id, 'name': name, 'source': 'webhook_1', 'components': components}
     if parameters is not None:
         pipeline['parameters'] = parameters
     return pipeline
@@ -396,16 +388,6 @@ def test_the_source_and_the_wiring_are_content(catalog):
     assert engine_content(_pipeline(), 'prompt_1', component_facts).content_hash != base
 
 
-def test_placeholders_stay_unexpanded_in_the_resolved_config(catalog):
-    """The configuration identity holds the placeholder, so it never depends on whose env fills it."""
-    spec = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    first = task_control.config_hash(engine_content(spec, 'webhook_1', component_facts))
-    again = task_control.config_hash(engine_content(copy.deepcopy(spec), 'webhook_1', component_facts))
-    assert again == first
-    other = engine_content(_pipeline(instructions=['friendly']), 'webhook_1', component_facts)
-    assert first != task_control.config_hash(other)
-
-
 def test_a_door_source_shares_and_a_self_driven_source_keeps_its_owner(catalog):
     """The entry source's declared sourceKind decides (plan 4.4): a request source shares by shape; any other drives itself."""
     door = engine_content(_pipeline(), 'webhook_1', component_facts)
@@ -434,6 +416,7 @@ def _tool_pipeline(*, instructions=None, project_id='docTool'):
     """A Pipeline Tool -> prompt pipeline: its source is a ``tool`` by classType and a ``request`` source by kind."""
     prompt_config = {} if instructions is None else {'instructions': instructions}
     return {
+        'schema': 2,
         'project_id': project_id,
         'name': 'Doc tool',
         'source': 'run',
@@ -472,8 +455,8 @@ def test_the_real_resolver_applies_schema_defaults():
     from ai.common.node_config import resolve_node_config
 
     defaults = resolve_node_config('webhook', {}).to_dict()
-    empty = {'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': {}}]}
-    spelled = {'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': dict(defaults)}]}
+    empty = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': {}}]}
+    spelled = {'schema': 2, 'source': 'w', 'components': [{'id': 'w', 'provider': 'webhook', 'config': dict(defaults)}]}
     assert (
         engine_content(empty, 'w', component_facts).config_by_index
         == engine_content(spelled, 'w', component_facts).config_by_index
@@ -751,105 +734,64 @@ def _db_pipeline(scope='org', target='', project_id='docDb'):
 
 @pytest.fixture
 def db_account(monkeypatch):
-    """An account that approves every database and records the run identity each decision was asked for."""
+    """Every database question anything asks the account, recorded: R7 asks none outside a handle's open (§7.5)."""
     import ai.account
 
     asked: List[tuple] = []
 
-    async def authorize(identity, request):
-        asked.append((identity['user_id'], identity['org_id'], dict(request)))
-        owner = request.get('team_id') or request.get('user_id') or identity['org_id']
-        return SimpleNamespace(allowed=True, reason='', owner_id=owner)
+    async def authorize(*args, **kwargs):
+        asked.append((args, kwargs))
+        return SimpleNamespace(allowed=False, reason='no database is authorized outside a handle', owner_id='')
 
     monkeypatch.setattr(ai.account.account, 'authorize_db_target', authorize, raising=False)
+    monkeypatch.setattr(ai.account.account, 'authorize_door_target', authorize, raising=False)
     return asked
 
 
 @pytest.mark.asyncio
-async def test_a_cloud_database_shape_keeps_its_owner_and_every_control_is_authorized(catalog, engines, db_account):
-    """The DSNs ride the engine process once, so a DB shape is owner-qualified; each control is authorized as itself."""
+async def test_a_cloud_database_shape_takes_the_bare_key_of_its_rung(catalog, engines, db_account):
+    """R7 §7.5: the engine holds no DSN, so a database shape shares like any other: two callers, one engine."""
     ts = _server()
     a = await _publish(ts, _db_pipeline(), user='user-a', org='org-a')
     b = await _publish(ts, _db_pipeline(), user='user-b', org='org-b')
 
     content = engine_content(_db_pipeline(), 'webhook_1', component_facts).key_hash
-    assert a.task is not b.task
-    assert (a.task.engine_key, b.task.engine_key) == (f'{content}:user-a', f'{content}:user-b')
-    assert [(user, org) for user, org, _ in db_account] == [('user-a', 'org-a'), ('user-b', 'org-b')]
-    assert a.db_approved == {'org': 'org-a'}
+    assert a is not b and a.task is b.task and len(ts._engines) == 1
+    assert a.task.engine_key == content and a.task.shared
+    assert a.task.holds == {a.key, b.key}
+    # Neither control nor the engine's start asked the account about a database
+    assert db_account == []
 
 
 @pytest.mark.asyncio
-async def test_a_control_attaching_needs_the_databases_its_engine_was_handed(catalog, engines, db_account):
-    """A running engine's process holds the DSNs of its start: a later control asking for another is refused."""
+async def test_control_reuse_compares_no_databases_and_asks_nothing(catalog, engines, db_account):
+    """A control handed to a caller who reuses it is not compared on databases, nor asked about them again."""
     ts = _server()
-    first = await _start(ts, _db_pipeline(), user='user-a')
-    # What the engine's own start approved (the fake start does not run it)
-    first.task.db_approved = dict(first.db_approved)
+    running = await _start(ts, _db_pipeline(), user='user-a', org='org-1')
 
-    # The same database: the control attaches
-    same = await _start(ts, _db_pipeline(project_id='docDbCopy'), user='user-a')
-    assert same.task is first.task
+    # The same spec under another org, and another spec with useExisting: the caller gets the running control
+    again = await _start(ts, _db_pipeline(), user='user-a', org='org-2')
+    reused = await _start(ts, _pipeline(project_id='docDb'), user='user-a', useExisting=True)
 
-    # Another database on the same shape: refused, nothing registered
-    with pytest.raises(TaskError) as refused:
-        await _start(ts, _db_pipeline(scope='team', project_id='docDbTeam'), user='user-a')
-    assert refused.value.code == TaskError.ENGINE_UNAVAILABLE and 'team' in str(refused.value)
-    assert first.task.holds == {first.key, same.key}
-    assert len(ts._task_control) == 2
+    assert again is running and reused is running and len(ts._task_control) == 1
+    assert db_account == []
+    assert not hasattr(running, 'db_approved') and not hasattr(running.task, 'db_approved')
 
 
 @pytest.mark.asyncio
-async def test_a_control_wanting_fewer_databases_or_another_org_is_refused(catalog, engines, db_account):
-    """The engine's process holds exactly its handed databases, in its org: both maps must match, and the org."""
-    ts = _server()
-    first = await _start(ts, _db_pipeline(), user='user-a', org='org-a')
-    first.task.db_approved = {**first.db_approved, 'team': 'team-1'}
-    first.task.org_id = 'org-a'
-
-    # A control that wants only some of what the process holds is refused
-    with pytest.raises(TaskError) as fewer:
-        await _start(ts, _db_pipeline(project_id='docDbFewer'), user='user-a', org='org-a')
-    assert fewer.value.code == TaskError.ENGINE_UNAVAILABLE and 'team' in str(fewer.value)
-
-    # The same user in another org resolves the same scope to another database
-    first.task.db_approved = dict(first.db_approved)
-    with pytest.raises(TaskError) as other_org:
-        await _start(ts, _db_pipeline(project_id='docDbOrgB'), user='user-a', org='org-b')
-    assert other_org.value.code == TaskError.ENGINE_UNAVAILABLE
-
-
-@pytest.mark.asyncio
-async def test_the_same_databases_from_another_org_are_refused(catalog, engines, db_account):
-    """A user scope approves the same owner in every org, but resolves to each org's database: the org alone refuses."""
-    ts = _server()
-    first = await _start(ts, _db_pipeline(scope='user'), user='user-a', org='org-a')
-    first.task.db_approved = dict(first.db_approved)
-    first.task.org_id = 'org-a'
-    assert first.db_approved == {'user': 'user-a'}
-
-    with pytest.raises(TaskError) as other_org:
-        await _start(ts, _db_pipeline(scope='user', project_id='docDbOrgB'), user='user-a', org='org-b')
-    assert other_org.value.code == TaskError.ENGINE_UNAVAILABLE
-    # The user scope's request names the user in both orgs: the maps are equal
-    assert [request.get('user_id') for _, _, request in db_account] == ['user-a', 'user-a']
-
-
-@pytest.mark.asyncio
-async def test_a_control_removed_during_its_restart_takes_no_hold(catalog, engines, db_account, clock, monkeypatch):
-    """remove_task during the account question: the restart aborts and the removed control holds nothing."""
+async def test_a_control_removed_during_its_restart_takes_no_hold(catalog, engines, clock, monkeypatch):
+    """remove_task while the wake waits: the restart aborts and the removed control holds nothing."""
     ts = _server()
     control = await _start(ts, _db_pipeline(), user='user-a', ttl=3600)
     await _idle_out(ts, clock)
     assert control.dormant
-    original = ts._authorize_control_db
+    original = ts.settle_drains
 
-    async def authorize_then_remove(target, *, credential=None):
-        approved = await original(target, credential=credential)
+    async def settle_then_remove(target):
+        await original(target)
         ts._task_control.pop(target.key, None)
-        return approved
 
-    monkeypatch.setattr(ts, '_authorize_control_db', authorize_then_remove)
+    monkeypatch.setattr(ts, 'settle_drains', settle_then_remove)
     with pytest.raises(TaskError) as removed:
         await ts.ensure_engine(control)
     assert removed.value.code == TaskError.ENGINE_UNAVAILABLE
@@ -857,59 +799,48 @@ async def test_a_control_removed_during_its_restart_takes_no_hold(catalog, engin
 
 
 @pytest.mark.asyncio
-async def test_a_dormant_control_is_reauthorized_before_it_rejoins(catalog, engines, db_account, clock, monkeypatch):
-    """Membership revoked after a control started refuses its rejoin; it stays on its stopped engine."""
-    import ai.account
-
+async def test_a_dormant_control_rejoins_without_a_database_question(catalog, engines, db_account, clock):
+    """No engine start asks the account about databases: a refusing account does not stop the wake (R7 §7.5)."""
     ts = _server()
     control = await _start(ts, _db_pipeline(), user='user-a', ttl=3600)
     stopped = control.task
     await _idle_out(ts, clock)
     assert control.dormant
 
-    async def deny(identity, request):
-        return SimpleNamespace(allowed=False, reason='no longer a member', owner_id='')
+    engine = await ts.ensure_engine(control)
 
-    monkeypatch.setattr(ai.account.account, 'authorize_db_target', deny, raising=False)
-    with pytest.raises(PermissionError, match='no longer a member'):
-        await ts.ensure_engine(control)
-    assert control.task is stopped and control.dormant
+    assert engine is not stopped and control.task is engine and not control.dormant
+    assert db_account == []
 
 
 @pytest.mark.asyncio
 async def test_a_shared_engine_carries_no_user_identity_and_no_user_env(catalog, engines, monkeypatch, tmp_path):
-    """Plan 7.2: a shared engine starts as nobody, from the shape alone; env rides each control's open."""
+    """Plan 7.2: a shared engine starts as nobody, from the shape alone; its file's env section is empty."""
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _server()
-    env_source = AsyncMock(return_value={'ROCKETRIDE_TONE': 'secret-of-a'})
-    import ai.account
-
-    monkeypatch.setattr(ai.account.account, 'get_merged_env', env_source)
     spec = _pipeline(instructions=['Be brief.'], parameters={'tone': 'prompt_1.instructions'})
     control = await _publish(ts, spec, user='user-a', pipelineTraceLevel='full')
     engine = control.task
 
-    assert engine.shared and engine._env_source is not env_source and await engine._env_source() == {}
+    assert engine.shared
     assert (engine.client_id, engine.team_id, engine.org_id, engine.address, engine.project_id) == ('', '', '', '', '')
     assert 'user-a' not in engine.id and control.address not in engine.id
     assert engine._pipelineTraceLevel == 'none' and engine._launch_args == {}
-    assert await engine._default_env(spec) == {}
 
-    task = engine._build_task(engine._pipeline, env={'ROCKETRIDE_TONE': 'secret-of-a'})
+    task = engine._build_task(engine._pipeline)
     written = task['config']['pipeline']
     assert task['config']['env'] == {}
     assert 'identity' not in task and 'storage' not in task
     assert written['project_id'] == '' and written['name'] is None and written['parameters'] == {}
     assert all(component['config'] == {} for component in written['components'])
-    assert 'secret-of-a' not in str(task) and 'docBrain' not in str(task) and 'Be brief.' not in str(task)
+    assert 'docBrain' not in str(task) and 'Be brief.' not in str(task)
 
     # Its own usage names nobody and writes no remainder debit (plan 15 item 21)
     identity = engine._metrics_identity()
     assert (identity['client_id'], identity['team_id'], identity['org_id']) == ('', '', '')
     assert identity['debit_remainder'] is False
 
-    # The control still carries its own environment to the engine on its open
-    env_source.assert_not_awaited()
+    # The control carries its own config to the engine on its open
     assert control.task is engine and control.address == 'acme.docBrain.webhook_1'
 
 
@@ -1000,7 +931,7 @@ async def test_concurrent_starters_of_one_key_start_one_engine(catalog, monkeypa
     """Concurrent starters serialize on the key's start lock; the losers attach to the winner."""
     created = []
 
-    async def slow_start(self, *, credential=None):
+    async def slow_start(self):
         created.append(self)
         await asyncio.sleep(0.01)
 
@@ -1092,6 +1023,24 @@ async def test_an_inactive_engine_stops_while_a_long_ttl_control_survives(catalo
     await ts._ttl_cycle()
     assert patient.key not in ts._task_control
     assert engines == [(engine, 'ttl')]
+
+
+@pytest.mark.asyncio
+async def test_an_engine_whose_deadline_rounds_to_the_pass_stops(catalog, engines, clock, monkeypatch):
+    """At the timer an engine stops even when its idle time rounds to just under it; never re-pushed for ever."""
+    # Its + CONST_ENGINE_IDLE_TTL rounds down to the float below: the pass reads 899.9999999997672 s idle
+    clock.now = 2096361.4739867852
+    ts = _server()
+    patient = await _start(ts, _pipeline(), user='user-a', ttl=24 * 3600)
+    engine = patient.task
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    assert engine.idle_seconds() < CONST_ENGINE_IDLE_TTL
+    _bound_ttl_pushes(monkeypatch)
+
+    await ts._ttl_cycle()
+
+    assert engines == [(engine, 'ttl')]
+    assert patient.dormant
 
 
 @pytest.mark.asyncio
@@ -1281,6 +1230,41 @@ async def test_every_running_engine_is_scheduled_once(catalog, engines, clock):
 
 
 @pytest.mark.asyncio
+async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_controls(catalog, engines, clock, monkeypatch):
+    """The control's stop runs as its own task, yet the engine check after it sees the engine stopping.
+
+    Stopped again as inactive, the engine would be marked dormant, and a control that expired would wake it.
+    The stop holds the engine stopping until the gate opens, as a real stop does while its process ends.
+    """
+    gate = asyncio.Event()
+
+    async def held_stop(self, reason='user'):
+        engines.append((self, reason))
+        self._stop_reason = reason
+        self.state = EngineState.STOPPING
+        await gate.wait()
+        self.state = EngineState.STOPPED
+        self._status.state = 6  # CANCELLED
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', held_stop)
+    ts = _server()
+    only = await _start(ts, _pipeline(), user='user-a', ttl=CONST_ENGINE_IDLE_TTL)
+    engine = only.task
+
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    assert await ts._ttl_cycle() == 2
+    # The engine check met the control's stop under way
+    assert len(ts._ttl_stops) == 1 and engines == [(engine, 'ttl')] and engine.dormant_reason is None
+
+    gate.set()
+    await asyncio.gather(*list(ts._ttl_stops))
+
+    assert engines == [(engine, 'ttl')]
+    assert engine.dormant_reason is None
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
 async def test_a_zero_ttl_holder_outlives_a_lapsing_sibling(catalog, engines, clock):
     """A ttl-0 control never expires by idle, even beside a holder that does."""
     ts = _server()
@@ -1333,7 +1317,7 @@ async def _rail_run(ts, *, trigger: str, ttl: int, source: str = 'prompt_1', wai
     return ts._task_control[result['token']]
 
 
-async def _finished(self, *, credential=None):
+async def _finished(self):
     """An engine start whose run completed cleanly before any poll saw it running: a scan of a small folder."""
     # The run is over by the time the start returns, exit code 0
     self.state = EngineState.STOPPED
@@ -1341,7 +1325,7 @@ async def _finished(self, *, credential=None):
     self._status.exitCode = 0
 
 
-async def _failed(self, *, credential=None):
+async def _failed(self):
     """An engine start whose run failed before any poll saw it running."""
     # A non-zero exit reads CANCELLED, with its message
     self.state = EngineState.FAILED
@@ -1452,7 +1436,10 @@ async def test_a_crash_inside_a_window_restarts_and_a_restart_pending_when_it_cl
         restarts.slept.append(seconds)
         await gate.wait()
 
-    monkeypatch.setattr(task_server.asyncio, 'sleep', held)
+    # On task_server alone. Held open on asyncio itself, this waits for the gate on behalf of
+    # every coroutine that sleeps while the gate is shut -- including pytest's own -- so the test
+    # would be holding far more than the backoff it means to hold.
+    patch_module_sleep(monkeypatch, task_server, held)
     second = run.task
     await _crash(second)
     clock.advance(4 * CONST_ENGINE_IDLE_TTL)
@@ -1611,7 +1598,7 @@ async def test_a_request_on_a_dormant_control_restarts_the_engine_under_the_same
 
 @pytest.mark.asyncio
 async def test_a_restart_carries_the_stopped_engines_shape(catalog, engines, clock):
-    """A private engine with a custom thread count restarts with the same key, threads and env source."""
+    """A private engine with a custom thread count restarts with the same key and threads."""
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', threads=4, ttl=3600)
     stopped = control.task
@@ -1621,7 +1608,7 @@ async def test_a_restart_carries_the_stopped_engines_shape(catalog, engines, clo
 
     assert engine.engine_key == stopped.engine_key and not engine.shared
     assert engine._threads == 4
-    assert engine._env_source is stopped._env_source
+    assert stopped.self_driven is False and engine.self_driven is False
 
 
 @pytest.mark.asyncio
@@ -1653,7 +1640,7 @@ async def test_concurrent_requests_after_a_stop_start_one_engine(catalog, engine
 
     created = []
 
-    async def slow_start(self, *, credential=None):
+    async def slow_start(self):
         created.append(self)
         await asyncio.sleep(0.01)
 
@@ -1674,7 +1661,9 @@ async def test_status_shows_stopped_then_running(catalog, engines, clock, servin
     ts = _server()
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     conn = SimpleNamespace(
+        _account_info=_account('user-a'),
         get_control=MagicMock(return_value=control),
+        verify_permission=lambda perm: None,
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,
@@ -1710,7 +1699,7 @@ async def test_a_failed_restart_leaves_the_control_dormant(catalog, engines, clo
     stopped = control.task
     await _idle_out(ts, clock)
 
-    async def failing_start(self, *, credential=None):
+    async def failing_start(self):
         raise RuntimeError('no ports')
 
     monkeypatch.setattr(TaskEngine, 'start_task', failing_start)
@@ -1768,6 +1757,7 @@ def _lister(ts, user):
     lister = SimpleNamespace(
         _server=ts,
         _account_info=_account(user),
+        verify_permission=lambda perm: None,
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,
@@ -1816,7 +1806,7 @@ async def test_a_crash_before_running_is_not_retried(catalog, engines, monkeypat
     """An engine that never confirmed running is not restarted: the control sees the failure, as before."""
     ts = _server()
 
-    async def start_without_running(self, *, credential=None):
+    async def start_without_running(self):
         return None
 
     monkeypatch.setattr(TaskEngine, 'start_task', start_without_running)
@@ -1893,7 +1883,7 @@ async def test_task_lists_show_dormant_and_starting_controls(catalog, engines, c
     # engine confirms running
     release = asyncio.Event()
 
-    async def slow_start(self, *, credential=None):
+    async def slow_start(self):
         await release.wait()
 
     monkeypatch.setattr(TaskEngine, 'start_task', slow_start)
@@ -1915,7 +1905,9 @@ async def test_status_shows_starting_while_in_the_start_gate(catalog, engines, c
     control = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     other = await _start(ts, _copy(), user='user-a', ttl=3600)
     conn = SimpleNamespace(
+        _account_info=_account('user-a'),
         get_control=MagicMock(return_value=control),
+        verify_permission=lambda perm: None,
         build_response=lambda request, body: {'body': body},
         debug_message=MagicMock(),
         verify_team_permission=lambda team_id, perm: None,
@@ -1925,7 +1917,7 @@ async def test_status_shows_starting_while_in_the_start_gate(catalog, engines, c
     # Another holder's restart holds the gate; this control waits behind it
     release = asyncio.Event()
 
-    async def slow_start(self, *, credential=None):
+    async def slow_start(self):
         await release.wait()
         self._confirm_running()
 
@@ -2059,6 +2051,25 @@ async def test_a_spec_that_cannot_be_keyed_is_refused_at_start(catalog, engines)
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_before_a_shared_engine_starts_names_its_own_reason(catalog, engines):
+    """A shared engine's holders read a fixed end, but a start refused before any engine names what refused it."""
+    ts = _server()
+    unknown = {'id': 'x_1', 'provider': 'no_such_node', 'config': {}}
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+
+    # A team's publication, on its team's rung: the rung whose engines are shared
+    with pytest.raises(TaskError) as err:
+        await _start(ts, _pipeline(extra=unknown), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+
+    assert err.value.code == TaskError.ENGINE_START_FAILED
+    assert str(err.value).startswith('The pipeline cannot start: ') and 'no_such_node' in str(err.value)
+    assert ts._task_control == {} and ts._engines == {}
+    # The same publication without the unknown node runs on a shared engine
+    control = await _start(ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+    assert control.task.shared
+
+
+@pytest.mark.asyncio
 async def test_a_restart_keeps_the_id_and_the_engine_when_the_shape_holds(catalog, engines):
     """A restart puts the new spec on the same control: its id, its engine and both holds stay."""
     ts = _server()
@@ -2094,10 +2105,10 @@ async def test_a_restart_onto_another_shape_keeps_the_other_holder_and_the_subsc
     starts = []
     start = TaskEngine.start_task
 
-    async def recorded_start(self, *, credential=None):
+    async def recorded_start(self):
         """The fixture's start, recorded."""
         starts.append(self)
-        await start(self, credential=credential)
+        await start(self)
 
     monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
     rewired = _pipeline()
@@ -2132,22 +2143,22 @@ async def test_a_restart_refuses_a_foreign_control_id(catalog, engines):
 
 
 @pytest.mark.asyncio
-async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(catalog, engines):
+async def test_a_deployment_revoked_while_a_restart_is_checked_releases_the_control(catalog, engines, monkeypatch):
     """A kill switch that lands during the restart's checks takes the control the way it takes every hold."""
     ts = _server()
     deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
     run = await _start(ts, _pipeline(), user='user-a', run_kind='deploy', owner_kind='user', deployment=deployment)
     old_engine = run.task
-    resolve_env = ts._resolve_control_env
+    resolve = task_server.resolve_credentials
 
-    async def revoked_during_setup(control, chain):
-        """Resolve the environment, the kill switch landing first."""
+    async def revoked_during_setup(control, told=None, *, record=True):
+        """Resolve the credentials, the kill switch landing first."""
         # The kill switch lands while the new spec is checked
         await asyncio.sleep(0.05)  # a monotonic tick is 15 ms on Windows
         ts._deployment_revoked[deployment] = time.monotonic()
-        return await resolve_env(control, chain)
+        return await resolve(control, told, record=record)
 
-    ts._resolve_control_env = revoked_during_setup
+    monkeypatch.setattr(task_server, 'resolve_credentials', revoked_during_setup)
 
     conn = MagicMock()
     conn._account_info = _account('user-a')
@@ -2201,22 +2212,22 @@ async def test_a_control_whose_engine_is_stopping_is_passed_over_not_reused(cata
 
 
 @pytest.mark.asyncio
-async def test_a_control_stays_registered_and_reachable_while_its_restart_is_checked(catalog, engines):
+async def test_a_control_stays_registered_and_reachable_while_its_restart_is_checked(catalog, engines, monkeypatch):
     """An event in flight and a request naming its id both still find the control during the checks."""
     ts = _server()
     dev = await _start(ts, _pipeline(), user='user-a')
     seen = {}
-    resolve_env = ts._resolve_control_env
+    resolve = task_server.resolve_credentials
 
-    async def during_setup(control, chain):
-        """Resolve the environment, noting what the registry holds meanwhile."""
+    async def during_setup(control, told=None, *, record=True):
+        """Resolve the credentials, noting what the registry holds meanwhile."""
         # The new spec is being checked on a copy: the control itself is the
         # registered one of its id, untouched
         seen['registered'] = ts._task_control.get(dev.key) is dev
         seen['checked_on_a_copy'] = control is not dev
-        return await resolve_env(control, chain)
+        return await resolve(control, told, record=record)
 
-    ts._resolve_control_env = during_setup
+    monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()
     conn._account_info = _account('user-a')
     result = await ts.restart_task({'arguments': {'token': dev.control_id, 'pipeline': _pipeline()}}, conn=conn)
@@ -2258,7 +2269,7 @@ async def test_concurrent_identical_launches_share_one_control(catalog, monkeypa
     """Two identical launches that pass the lookup together are one control: the gate rechecks before registering."""
     release = asyncio.Event()
 
-    async def held_start(self, *, credential=None):
+    async def held_start(self):
         await release.wait()
         self.state = EngineState.STARTING
         self._confirm_running()
@@ -2473,6 +2484,336 @@ async def test_stopping_an_unknown_engine_says_so():
 
 
 # =============================================================================
+# A STOP ITS RUNTIME DID NOT TAKE
+# =============================================================================
+
+
+@pytest.fixture
+def unkillable(monkeypatch):
+    """Engines that start as ``engines`` do, in a container whose runtime refuses every stop signal.
+
+    The real ``stop_task`` runs with its waits cut short: it gives up, the
+    engine stays stopping, and its launch runs on (``returncode`` None) until
+    a test ends it. Returns the engines started, in order.
+    """
+    started: List[TaskEngine] = []
+
+    async def runs_on():
+        await asyncio.Event().wait()
+
+    async def start(self):
+        # The subprocess reports its service up at once; docker wait never answers
+        self.state = EngineState.STARTING
+        self._confirm_running()
+        self._launch = MagicMock(returncode=None, lost=None, wait=AsyncMock(side_effect=runs_on), cleanup=AsyncMock())
+        started.append(self)
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(task_engine, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.01)
+    monkeypatch.setattr(task_engine, 'CONST_STOP_WAIT_TIMEOUT', 0.05)
+    monkeypatch.setattr(task_engine, 'warning', MagicMock())
+    monkeypatch.setattr(task_server, 'CONST_TEARDOWN_WAIT_TIMEOUT', 0.01)
+    return started
+
+
+async def _stop_left_running(ts, control) -> TaskEngine:
+    """The user's terminate of ``control``, which its runtime does not take: the engine is left running."""
+    engine = control.task
+    await asyncio.wait_for(ts.stop_task(control.key), timeout=5)
+    assert engine.left_running and engine._launch.kill.call_count == 1
+    return engine
+
+
+def _listener(**kwargs):
+    """A self-driven shape: the prompt as the entry source (no door classType), as a listener's."""
+    return {**_pipeline(**kwargs), 'source': 'prompt_1'}
+
+
+async def _give_up(clock, stop) -> None:
+    """Move the clock past the stop's bound until it gives up; its TERM and KILL waits are real but short."""
+
+    async def until_done():
+        while not stop.done():
+            clock.advance(task_engine.CONST_STOP_WAIT_TIMEOUT)
+            await asyncio.sleep(0.01)
+        await stop
+
+    await asyncio.wait_for(until_done(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_start_beside_an_engine_left_running_is_refused(catalog, unkillable):
+    """Run a listener, stop it (docker refuses the kill), run it again: no second engine of the key takes its input."""
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = await _stop_left_running(ts, first)
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _listener(), user='user-a')
+
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'stopping')
+    assert refused.value.engineKey == engine.engine_key and 'still runs' in str(refused.value)
+    assert refused.value.address == first.address
+    assert unkillable == [engine]
+    assert ts._engines[engine.engine_key] is engine
+    assert list(ts._task_control) == [first.key]
+
+
+#: A Play of a listener's run: the same shape, and a changed one
+_PLAYS = [
+    pytest.param(_listener(instructions='second draft'), id='same_shape'),
+    # The tool is fed by the prompt: a component nothing feeds is outside the engine's shape
+    pytest.param(
+        _listener(
+            extra={
+                'id': 'tool_1',
+                'provider': 'local_tool',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            }
+        ),
+        id='changed_shape',
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pipeline', _PLAYS)
+async def test_a_restart_over_an_engine_left_running_is_refused_and_keeps_its_predecessor(
+    catalog, unkillable, pipeline
+):
+    """
+    Play on a run whose terminate its runtime did not take: the successor is refused, the predecessor stays as it was.
+
+    The terminate's wait for the teardown ran out too, so the run stays marked stopping: the mark refuses the Play
+    (TASK_STOPPED) before the engine left running would.
+    """
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = await _stop_left_running(ts, first)
+
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    with pytest.raises(TaskError) as refused:
+        await ts.restart_task({'arguments': {'token': first.control_id, 'pipeline': pipeline}}, conn=conn)
+
+    assert refused.value.code == TaskError.STOPPED and first.stopping == 1
+    assert unkillable == [engine]
+    assert ts._task_control[first.key] is first and not first.restarting
+    assert first.task is engine and engine.holds == {first.key}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pipeline', _PLAYS)
+async def test_a_restart_over_an_engine_its_inactivity_stop_left_running_is_refused_and_keeps_its_predecessor(
+    catalog, unkillable, clock, pipeline
+):
+    """
+    Play on a run whose inactivity stop its runtime did not take: nothing marks the run stopping, and the engine
+    left running refuses the successor; the predecessor stays as it was.
+    """
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a', ttl=24 * 3600)
+    engine = first.task
+    await _idle_out(ts, clock)
+    await _give_up(clock, next(iter(ts._ttl_stops)))
+    assert engine.left_running and not first.dormant and not first.stopping
+
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    with pytest.raises(TaskError) as refused:
+        await ts.restart_task({'arguments': {'token': first.control_id, 'pipeline': pipeline}}, conn=conn)
+
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'stopping')
+    assert unkillable == [engine]
+    assert ts._task_control[first.key] is first and not first.restarting
+    assert first.task is engine and engine.holds == {first.key}
+
+
+async def _played_during_its_inactivity_stop(ts, clock):
+    """
+    A listener's run whose inactivity stop its runtime does not take, Played while that stop still signals.
+
+    The Play moves the run to a new engine of the same shape, keyed by the
+    same control (R199): the run's own key, which no other control reaches.
+    Returns the control, the engine being stopped and its stop.
+    """
+    control = await _start(ts, _listener(), user='user-a', ttl=24 * 3600)
+    old = control.task
+    await _idle_out(ts, clock)
+    stopping = next(iter(ts._ttl_stops))
+
+    conn = MagicMock()
+    conn._account_info = _account('user-a')
+    await ts.restart_task({'arguments': {'token': control.control_id, 'pipeline': _listener()}}, conn=conn)
+    assert control.moved and control.spec_engine_key == old.engine_key
+    assert not stopping.done() and old.engine_key not in ts._engines
+    return control, old, stopping
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('newer', ['live', 'left_running', 'finished', 'ending'])
+async def test_an_engine_left_running_takes_its_key_back_unless_another_serves_it(catalog, unkillable, clock, newer):
+    """
+    The Play's next request starts a new engine of the run's key while the old
+    one's stop still signals; at the give-up the old engine takes the key back
+    unless the new one still serves or was left running too.
+    """
+    ts = _server()
+    control, old, stopping = await _played_during_its_inactivity_stop(ts, clock)
+    new = await asyncio.wait_for(ts.ensure_engine(control), timeout=5)
+    assert new is not old and new.engine_key == old.engine_key
+    if newer == 'left_running':
+        new.state = EngineState.STOPPING  # its own stop gave up too
+        new._gave_up = True
+        assert new.left_running
+    elif newer == 'finished':
+        new._launch.returncode = 0
+        await asyncio.wait_for(_crash(new, exit_code=0), timeout=5)  # a clean end: Completed, not dormant
+        assert new.state is EngineState.STOPPED and not new.dormant_reason
+    elif newer == 'ending':
+        new.state = EngineState.STOPPING  # its own teardown runs
+    assert ts._engines[old.engine_key] is new  # still in the pool
+
+    await _give_up(clock, stopping)
+
+    assert old.left_running
+    assert ts._engines[old.engine_key] is (new if newer in ('live', 'left_running') else old)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('end', ['exit_code', 'teardown_without_one'])
+async def test_once_the_launch_left_running_ends_the_key_starts_again(catalog, unkillable, end):
+    """
+    The container ended (its exit code, before the teardown), or the teardown
+    ended without one: a start builds anew.
+    """
+    ts = _server()
+    engine = await _stop_left_running(ts, await _start(ts, _listener(), user='user-a'))
+    if end == 'exit_code':
+        engine._launch.returncode = 137
+        assert engine.state is EngineState.STOPPING
+    else:
+        await asyncio.wait_for(engine._terminated(), timeout=5)
+        assert engine.is_task_complete() and engine._launch.returncode is None
+
+    again = await _start(ts, _listener(), user='user-a')
+
+    assert again.task is not engine and unkillable == [engine, again.task]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('later', ['terminate', 'operator'])
+async def test_a_later_stop_signals_an_engine_left_running_again_and_holds_its_key_meanwhile(
+    catalog, unkillable, monkeypatch, later
+):
+    """
+    The run's terminate or rrext_engine_stop signals it again; no start slips
+    in while it waits; once it ends it leaves the pool.
+    """
+    ts = _server()
+    first = await _start(ts, _listener(), user='user-a')
+    engine = await _stop_left_running(ts, first)
+    monkeypatch.setattr(task_engine, 'CONST_STOP_WAIT_TIMEOUT', 60)
+    again = asyncio.ensure_future(
+        ts.stop_task(first.key) if later == 'terminate' else ts.stop_engine(engine.engine_key, 'ops')
+    )
+    await asyncio.wait({again}, timeout=0)
+    assert engine._launch.terminate.call_count == 2
+    assert ts._engines.get(engine.engine_key) is engine
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _listener(), user='user-a')
+    assert refused.value.reason == 'stopping' and unkillable == [engine]
+
+    engine._launch.returncode = 137  # the signals are taken at last
+    await asyncio.wait_for(engine._terminated(), timeout=5)  # its teardown ends the stop
+    await asyncio.wait_for(again, timeout=5)
+    assert engine.engine_key not in ts._engines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('rung', ['spec', 'public'])
+async def test_a_door_engine_left_running_does_not_hold_its_key(catalog, unkillable, rung):
+    """
+    A webhook's requests reach only the engine their control holds: the next
+    start, any org's on a published rung, builds anew.
+    """
+    ts = _server()
+    if rung == 'spec':
+        first = await _start(ts, _pipeline(), user='user-a')
+    else:
+        first = await _publish(ts, _pipeline(), user='user-a', org='org-a')
+    engine = await _stop_left_running(ts, first)
+
+    if rung == 'spec':
+        again = await _start(ts, _pipeline(), user='user-a')
+    else:
+        again = await _publish(ts, _pipeline(), user='user-b', org='org-b')
+
+    assert again.task is not engine and ts._engines[engine.engine_key] is again.task
+    assert unkillable == [engine, again.task]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('dormant', ['moved', 'crashed'])
+async def test_a_dormant_control_stays_dormant_while_the_engine_of_its_key_is_left_running(
+    catalog, unkillable, clock, dormant
+):
+    """
+    The run waits for its next request: moved by the Play, or on the new engine
+    that crashed. Its stop gave up meanwhile and the old engine took the key
+    back: the request is refused, and the run stays dormant for the next one.
+    """
+    ts = _server()
+    control, old, stopping = await _played_during_its_inactivity_stop(ts, clock)
+    held = old
+    if dormant == 'crashed':
+        held = await asyncio.wait_for(ts.ensure_engine(control), timeout=5)
+        held._launch.returncode = 139
+        await asyncio.wait_for(_crash(held), timeout=5)
+        assert held.dormant_reason == 'crash'
+    await _give_up(clock, stopping)
+    assert control.dormant and old.left_running and ts._engines[old.engine_key] is old
+
+    with pytest.raises(TaskError) as refused:
+        await asyncio.wait_for(ts.ensure_engine(control), timeout=5)
+
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'stopping')
+    assert refused.value.engineKey == old.engine_key and refused.value.address == control.address
+    assert control.dormant and control.task is held and ts._engines[old.engine_key] is old
+    assert unkillable == ([old] if held is old else [old, held])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason', ['ttl', 'user'])
+async def test_the_last_stop_after_an_inactivity_stop_gave_up_leaves_no_control_dormant(
+    catalog, unkillable, clock, reason
+):
+    """A deploy control whose engine's inactivity stop gave up is not left dormant by its own last stop."""
+    ts = _server()
+    deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
+    control = await _start(
+        ts, _pipeline(), user='user-a', run_kind='deploy', owner_kind='user', deployment=deployment, ttl=24 * 3600
+    )
+    engine = control.task
+
+    clock.advance(CONST_ENGINE_IDLE_TTL)
+    await ts._ttl_cycle()
+    await _give_up(clock, next(iter(ts._ttl_stops)))
+    assert engine.left_running and engine.dormant_reason == 'ttl'
+
+    stop = asyncio.ensure_future(ts.stop_task(control.key, reason=reason))
+    await asyncio.wait({stop}, timeout=0)
+    assert engine._launch.terminate.call_count == 2 and not stop.done()
+    engine._launch.returncode = 137  # the signals are taken this time
+    await asyncio.wait_for(engine._terminated(), timeout=5)
+    await asyncio.wait_for(stop, timeout=5)
+
+    assert engine.state is EngineState.STOPPED and not control.dormant
+
+
+# =============================================================================
 # THE TASK FILE
 # =============================================================================
 
@@ -2582,9 +2923,9 @@ def test_no_engine_names_a_user(monkeypatch, tmp_path):
         assert 'identity' not in task_file and 'storage' not in task_file
 
 
-def _written(engine, pipeline=None, env=None):
+def _written(engine, pipeline=None):
     """Each component's config as ``engine``'s task file writes it, by id."""
-    task = engine._build_task(pipeline or engine._pipeline, env)
+    task = engine._build_task(pipeline or engine._pipeline)
     return {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
 
@@ -2608,37 +2949,37 @@ async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engi
     for control in (private, shared):
         assert all(config == {} for config in _written(control.task).values())
     assert _written(scan.task) == {'prompt_1': {'instructions': ['dry']}, 'webhook_1': {}}
-    assert _written(scan.task) == scan.caller_config_by_id({})
+    assert _written(scan.task) == scan.caller_config_by_id()
 
     # The digest of what it wrote is kept for a restart or a join to compare with (R284); no other engine keeps one
-    assert scan.task.started_config == written_config_digest(scan.caller_config_by_id({}))
+    assert scan.task.started_config == written_config_digest(scan.caller_config_by_id())
     assert private.task.started_config is None and shared.task.started_config is None
 
 
 @pytest.mark.asyncio
-async def test_a_self_driven_engines_config_is_filled_with_the_values_its_start_loaded(
-    catalog, engines, deployments, monkeypatch, tmp_path
-):
-    """The placeholders take the values this start loaded (the launch line's env), not the control's earlier snapshot."""
+async def test_a_self_driven_engines_file_and_launch_line_carry_no_env(catalog, engines, monkeypatch, tmp_path):
+    """A self-driven engine's file writes its control's config as written; its launch line carries the egress alone.
+
+    Nothing fills a ``${...}`` in a pipeline, so no start has a value to
+    give one: the file's env section is empty, and the line written to
+    the engine's stdin is ``{"v":1,"egress":...}`` with no env beside it.
+    """
+    import json
+
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
     ts = _server()
-    scan = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']), user='user-a', source='prompt_1')
-    assert scan.env == {'ROCKETRIDE_TONE': 'dry'}
+    scan = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a', source='prompt_1')
 
-    # The owner's stored value changed between the control's resolve and the engine's start
     line = LaunchLine()
-    task = scan.task._build_task(scan.task._pipeline, {'ROCKETRIDE_TONE': 'warm'}, line=line)
+    egress = {'host': '127.0.0.1', 'port': 5600, 'token': 'launch-token'}
+    task = scan.task._build_task(scan.task._pipeline, egress=egress, line=line)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
-    assert written['prompt_1'] == {'instructions': ['warm']}
-    # The loaded values ride the launch line; the file's env is empty (R293)
-    assert line.env == {'ROCKETRIDE_TONE': 'warm'}
+    assert written['prompt_1'] == {'instructions': ['Be brief.']}
     assert task['config']['env'] == {} and task['launchLine'] == 1
-
-    # The spec the engine keeps, and the control's own config, still hold the placeholder
-    stored = {component['id']: component['config'] for component in scan.task._pipeline['components']}
-    assert stored['prompt_1'] == {'instructions': ['${ROCKETRIDE_TONE}']}
-    assert scan.config[scan.index_map.to_index('prompt_1')] == {'instructions': ['${ROCKETRIDE_TONE}']}
+    # The file keeps the addresses; the token rides the line, and the line holds nothing else
+    assert task['egress'] == {'host': '127.0.0.1', 'port': 5600}
+    assert json.loads(line.encode()) == {'v': 1, 'egress': egress}
+    assert not hasattr(line, 'env')
 
 
 @pytest.mark.asyncio
@@ -2719,20 +3060,14 @@ def test_an_engine_key_names_its_control_only_when_its_source_drives_itself():
 
 
 @pytest.mark.asyncio
-async def test_start_task_builds_an_owner_qualified_engine_with_the_owners_env(catalog, engines, monkeypatch):
-    """A @spec engine is its owner's: the owner's client id, trace level and environment chain (plan 6.2)."""
-    import ai.account
-
-    asked = []
-
-    async def merged(user_id, org_id, team_id):
-        asked.append((user_id, org_id, team_id))
-        return {'ROCKETRIDE_TONE': 'secret-of-a'}
-
-    monkeypatch.setattr(ai.account.account, 'get_merged_env', merged)
+async def test_start_task_builds_an_owner_qualified_engine_and_lists_a_requests_env_as_ignored(catalog, engines):
+    """A @spec engine is its owner's (client id, trace level); an ``env`` the call sends fills and refuses nothing."""
     ts = _server()
-    request = {'command': 'execute', 'arguments': {'pipeline': _pipeline(), 'pipelineTraceLevel': 'full'}}
-    await ts.start_task(
+    request = {
+        'command': 'execute',
+        'arguments': {'pipeline': _pipeline(), 'pipelineTraceLevel': 'full', 'env': {'ROCKETRIDE_MINE': 'x'}},
+    }
+    result = await ts.start_task(
         request,
         MagicMock(),
         client_id='user-a',
@@ -2740,17 +3075,16 @@ async def test_start_task_builds_an_owner_qualified_engine_with_the_owners_env(c
         team_id='team-1',
         org_id='org-1',
         developer_id='acme',
-        caller_env={'ROCKETRIDE_MINE': 'x'},
     )
     (control,) = ts._task_control.values()
     engine = control.task
 
     assert not engine.shared and engine.client_id == 'user-a'
     assert engine._pipelineTraceLevel == 'full' and control.trace_level == 'full'
-    # One chain: the engine's default is the owner's org, home team and user,
-    # with the @spec call's own values on top
-    assert await engine._env_source() == {'ROCKETRIDE_TONE': 'secret-of-a', 'ROCKETRIDE_MINE': 'x'}
-    assert asked == [('user-a', 'org-1', 'team-1')]
+    # The env is listed, never applied: neither the control nor its engine keeps one
+    assert result['converged'] == 'started' and result['ignored'] == ['env']
+    assert not hasattr(control, 'env') and not hasattr(engine, 'env')
+    assert 'ROCKETRIDE_MINE' not in str(engine._build_task(engine._pipeline))
 
 
 def test_metrics_accumulate_per_trace_for_their_own_control():
@@ -2786,6 +3120,14 @@ class _Deployments:
         self.publics: Dict[tuple, Dict[str, Any]] = {}
         self.artifacts: Dict[tuple, Dict[str, Any]] = {}
         self.developer_orgs = {'acme': 'org-1'}
+
+    def platform_org_id(self):
+        """The org the platform's seeds are under: none is seeded here, so no node resolves from it."""
+        return 'local'
+
+    async def publish_get(self, org_id, kind, app_id, audience):
+        """One publish binding: none in memory (a run with no caller asks the public binding of each node)."""
+        return None
 
     async def check_spend(self, org_id):
         """No balance in memory: the org may always open a pipe."""
@@ -2835,6 +3177,9 @@ class _Deployments:
         # from the one publish table — the team and personal pointers and the
         # public row alike, each with its audience and the review state of
         # the version it points at
+        if kind == 'node':
+            # This rail holds no node: a start that asks for the rows of a node its pipeline names finds none
+            return []
         assert kind == 'pipe'
         rows = []
         for (org, slot, project), dep in self.deployments.items():
@@ -2864,9 +3209,6 @@ class _Deployments:
 
     async def get_developer_id(self, org_id):
         return next((dev for dev, org in self.developer_orgs.items() if org == org_id), None)
-
-    async def get_merged_env(self, user_id, org_id, team_id):
-        return {}
 
 
 @pytest.fixture
@@ -3288,27 +3630,29 @@ async def test_a_crashed_request_response_engine_waits_for_a_request(catalog, en
 
 
 @pytest.mark.asyncio
-async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_its_hold(catalog, engines, clock):
+async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_its_hold(
+    catalog, engines, clock, monkeypatch
+):
     """A request on the dormant control during the restart's checks moves its hold; the restart keeps that hold."""
     ts = _server()
     dev = await _start(ts, _pipeline(), user='user-a', ttl=3600)
     stopped = dev.task
     await _idle_out(ts, clock)
     assert dev.dormant
-    resolve_env = ts._resolve_control_env
+    resolve = task_server.resolve_credentials
     moved = {}
 
-    async def during_setup(control, chain):
-        """Resolve the environment, a request restarting the dormant engine first."""
+    async def during_setup(control, told=None, *, record=True):
+        """Resolve the credentials, a request restarting the dormant engine first."""
         # An id-based request reaches the dormant control while its restart
         # is checked: ensure_engine starts the key again and the control's
         # hold moves onto the replacement engine
         if not moved:
             moved['engine'] = await ts.ensure_engine(dev)
             assert dev.task is moved['engine'] and moved['engine'] is not stopped
-        return await resolve_env(control, chain)
+        return await resolve(control, told, record=record)
 
-    ts._resolve_control_env = during_setup
+    monkeypatch.setattr(task_server, 'resolve_credentials', during_setup)
     conn = MagicMock()
     conn._account_info = _account('user-a')
     result = await ts.restart_task({'arguments': {'token': dev.control_id, 'pipeline': _pipeline()}}, conn=conn)
@@ -3323,7 +3667,7 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
 
 
 # =============================================================================
-# A DORMANT CONTROL'S RESTART, AND THE SECURE PARAMETERS THE SERVER DECODES (R468 (b))
+# A DORMANT CONTROL'S RESTART ASKS THE PRE-LAUNCH REFUSAL AGAIN
 # =============================================================================
 
 
@@ -3332,93 +3676,102 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
 async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     catalog, engines, clock, deployments, monkeypatch, hosted
 ):
-    """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose values now fill a placeholder with
-    the engine's $ENV[...] macro, before it starts an engine or takes a hold; a self-hosted engine starts it again.
+    """Item 9: ensure_engine refuses, in Step 7's words, a dormant control whose spec holds the engine's $ENV[...]
+    macro, before it starts an engine or takes a hold, on every engine, self-hosted included.
 
-    The control's values are set by hand: ensure_engine itself reloads none (``control.env`` is set by
-    ``_build_spec`` and by a restart's ``apply``), so the check reads the rules (hosted or not, the engine's
-    environment, the node definitions) as they are when the engine starts again.
+    The spec is changed by hand, standing for a control admitted before the rule: ensure_engine reads the spec
+    as written and the rules (hosted or not, the engine's environment, the node definitions) as they are when
+    the engine starts again.
     """
-    monkeypatch.setattr(deployments, 'get_merged_env', AsyncMock(return_value={'ROCKETRIDE_TONE': 'dry'}))
     ts = _server()
-    control = await _start(ts, _pipeline(instructions=['${ROCKETRIDE_TONE}']), user='user-a', ttl=3600)
+    control = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a', ttl=3600)
     stopped = control.task
     await _idle_out(ts, clock)
     assert control.dormant
 
-    control.env = {'ROCKETRIDE_TONE': '$ENV[ROCKETRIDE_OPENAI_KEY]'}
+    prompt = next(component for component in control.pipeline['components'] if component['id'] == 'prompt_1')
+    prompt.setdefault('config', {})['instructions'] = ['$ENV[ROCKETRIDE_OPENAI_KEY]']
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
 
-    if hosted:
-        with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
-            await ts.ensure_engine(control)
-        assert control.dormant and control.task is stopped
-    else:
-        engine = await ts.ensure_engine(control)
-        assert engine is not stopped and control.task is engine
+    with pytest.raises(ValueError, match=r'prompt_1: config\.instructions\[0\] holds \$ENV\[\.\.\.\]'):
+        await ts.ensure_engine(control)
+    assert control.dormant and control.task is stopped
 
 
-#: A synthetic token text: the base64 of fake bytes, never a real key's output
-_VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(44) + b'ciphertext').decode()
+@pytest.mark.asyncio
+async def test_two_versions_of_a_published_node_run_on_two_engines(catalog, engines, monkeypatch):
+    """Each control's spec resolves its callers' version of a published node: one version shares, two do not."""
+    versions = iter(['sha-1', 'sha-2', 'sha-1'])
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        # A start's resolution (the published nodes, then the seeded ones); a lookup's reads none here
+        if not engine_rows:
+            return {}, {}
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}, {}
+
+    async def requirement_files(node):
+        # The rail's files of a version, which the stand-in rows above have no store path for
+        return {'requirements.txt': f'echo-of-{node["sha256"]}\n'}
+
+    monkeypatch.setattr(task_server.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server.node_store, 'requirement_files', requirement_files)
+    # A server started with no node sources: every node's files are its rail version's
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
+    ts = _server()
+    a = await _publish(ts, _pipeline(), user='user-a', org='org-a')
+    b = await _publish(ts, _pipeline(), user='user-b', org='org-b')
+    c = await _publish(ts, _pipeline(), user='user-c', org='org-c')
+
+    assert a.task is not b.task and a.task is c.task
+    assert a.nodes['acme.echo']['sha256'] == 'sha-1' and b.nodes['acme.echo']['sha256'] == 'sha-2'
+    # The engine unpacks the version its key names
+    assert a.task.nodes == a.nodes and b.task.nodes == b.nodes
+    # And its task file carries that version's requirement files, by the node's folder
+    assert a.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-1\n'}}
+    assert b.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-2\n'}}
+    assert a.task.node_requirements == a.node_requirements and b.task.node_requirements == b.node_requirements
+    # The files are no part of the engine key: the third control, served the first version, shares its engine
+    assert c.node_requirements == a.node_requirements
 
 
-def _secure_control(token, env=None):
-    """A control's fields ``_engine_shape`` reads, its prompt's instructions in a secure parameter token."""
-    pipeline = _pipeline()
-    pipeline['components'][1]['config'] = {'secureParameters': {'secure': ['instructions'], 'token': token}}
-    return SimpleNamespace(
-        pipeline=pipeline,
-        source='webhook_1',
-        env=env or {},
-        address='acme.docBrain.webhook_1',
-        rung='public',
-        owner_id='user-a',
-        control_id='control-1',
-        app_id=None,
+@pytest.mark.asyncio
+async def test_a_source_promoted_to_a_listener_after_the_calls_own_read_is_refused_on_the_spec_as_built(
+    catalog, engines, deployments, monkeypatch
+):
+    """The call reads its source's kind before the run's nodes are resolved: the kind the spec is built with decides."""
+    monkeypatch.setitem(DEFAULTS, 'telegram_src', {'mode': 'Source'})
+    monkeypatch.setitem(PATHS, 'telegram_src', 'nodes.telegram_src')
+    monkeypatch.setitem(CLASSES, 'telegram_src', ['source'])
+    monkeypatch.setitem(KINDS, 'telegram_src', 'listener')
+    # The call's own read answered from the node version served before the promotion: a request source
+    monkeypatch.setattr(TaskServer, '_drives_itself', staticmethod(lambda components, source, nodes=None: False))
+    ts = _server()
+    listener = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'name': 'Doc brain',
+        'source': 'src_1',
+        'components': [
+            {'id': 'src_1', 'provider': 'telegram_src', 'config': {}},
+            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'src_1'}]},
+        ],
+    }
+    deployments.deploy('=team/team-1', pipeline=listener)
+    data_only = AccountInfo(
+        auth='rr_key',
+        userId='user-a',
+        devTeam='team-1',
+        teamOrder=['team-1'],
+        organization={
+            'id': 'org-1',
+            'name': '',
+            'permissions': [],
+            'teams': [{'id': 'team-1', 'name': 'Team-1', 'permissions': ['task.data']}],
+            'developerId': 'acme',
+        },
     )
 
+    with pytest.raises(PermissionError, match="Permission 'task.control' denied for this task"):
+        await _resolve(ts, 'acme.docBrain', data_only, 'task.data')
 
-def _decoding_to(monkeypatch, value):
-    """Stub the engine's decode: the prompt's secure parameters decode to ``instructions: [value]``."""
-
-    def resolve(pipeline):
-        decoded = copy.deepcopy(pipeline)
-        config = decoded['components'][1]['config']
-        config.pop('secureParameters', None)
-        config['instructions'] = [value]
-        return decoded
-
-    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', resolve, raising=False)
-    monkeypatch.setenv('RR_PARAM_TOKEN_SECRET', 'param-token-secret')
-
-
-@pytest.mark.parametrize(
-    ('token', 'decoded', 'env', 'refused'),
-    [
-        (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', {}, 'prompt_1: config.instructions[0] holds $ENV[...]'),
-        (
-            _VERSIONED_TOKEN,
-            '${ROCKETRIDE_TONE}',
-            {'ROCKETRIDE_TONE': '$Env[HOME]'},
-            'prompt_1: config.instructions[0] holds $ENV[...]',
-        ),
-        (_VERSIONED_TOKEN, 'Be brief.', {}, None),
-    ],
-)
-def test_the_server_checks_secure_parameters_where_it_decodes_them(catalog, monkeypatch, token, decoded, env, refused):
-    """Item 6: on a hosted engine ``_engine_shape`` refuses a decoded value (filled from the control's own values)
-    holding the macro, in the pre-launch refusal's words; a self-hosted engine keys every one.
-    """
-    _decoding_to(monkeypatch, decoded)
-    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)
-
-    if refused:
-        with pytest.raises(ValueError) as raised:
-            TaskServer._engine_shape(_secure_control(token, env), {})
-        assert str(raised.value).startswith(refused)
-        assert 'OPENAI' not in str(raised.value) and 'HOME' not in str(raised.value)
-    else:
-        TaskServer._engine_shape(_secure_control(token, env), {})
-
-    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
-    TaskServer._engine_shape(_secure_control(token, env), {})
+    assert list(ts._task_control) == [] and ts._engines == {}

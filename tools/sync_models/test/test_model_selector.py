@@ -10,8 +10,8 @@ Pins the sync on the B6 node format: models are the branches of the ``model`` se
   sorted order, retired ones marked `` (deprecated)``, nothing deleted, ``custom``
   never touched, nothing but constants written into a branch.
 - The round trip: a sync applied to a copy of a real services file keeps its
-  comments and ``legacy`` block, still converts every old pipe the same way,
-  resolves the new branch, and a second run changes nothing.
+  comments and every byte outside the selector's branches, resolves the new
+  branch, and a second run changes nothing.
 - The holds: a node whose branches each need a leaf the sync does not write
   takes no new model from it.
 
@@ -158,8 +158,7 @@ _TWO_BRANCHES = """{
 \t\t\t\t}
 \t\t\t}
 \t\t}
-\t],
-\t"legacy": { "profiles": { "old": { "model": "m-a" } } }
+\t]
 }
 """
 
@@ -387,7 +386,7 @@ def _comment_lines(text: str) -> List[str]:
 
 @pytest.mark.parametrize('provider', sorted(_ROUND_TRIP))
 class TestRoundTrip:
-    def test_a_sync_keeps_comments_and_legacy_and_a_second_run_is_a_no_op(self, tmp_path, provider):
+    def test_a_sync_keeps_comments_and_a_second_run_is_a_no_op(self, tmp_path, provider):
         path = _copy(tmp_path, provider)
         original = path.read_text(encoding='utf-8')
         node = read_selector(str(path))
@@ -404,10 +403,9 @@ class TestRoundTrip:
         assert report.held == [] and report.error is None
 
         text = path.read_text(encoding='utf-8')
-        # Every byte outside the selector's branches is as it was: comments, legacy, everything
+        # Every byte outside the selector's branches is as it was: comments, everything
         assert _outside(text) == _outside(original)
         assert all(line in [x.strip() for x in text.splitlines()] for line in _comment_lines(original))
-        assert json5.loads(text)['legacy'] == json5.loads(original)['legacy']
         branches = _enum(path)
         assert branches[retired]['title'].endswith(' (deprecated)')
         assert set(branches) == set(_enum(_REPO_ROOT / path.relative_to(tmp_path))) | {new_id}
@@ -416,62 +414,6 @@ class TestRoundTrip:
         again = _sync(path, models)
         assert not (again.added or again.updated or again.deprecated or again.held)
         assert path.read_text(encoding='utf-8') == text
-
-    def test_the_converter_still_resolves_it(self, tmp_path, provider):
-        rocketlib = pytest.importorskip('rocketlib')
-        task_convert = pytest.importorskip('ai.modules.task.task_convert')
-        path = _copy(tmp_path, provider)
-        before = json5.loads(path.read_text(encoding='utf-8'))
-        new_id = _ROUND_TRIP[provider]
-        _sync(path, _listing(path, new_id)[0])
-        after = json5.loads(path.read_text(encoding='utf-8'))
-
-        def schema_of(definition):
-            """The engine's resolved schema of a definition, registered under a name of its own."""
-            probe = copy.deepcopy(definition)
-            name = f'{provider}_sync_probe'
-            probe['protocol'] = f'{name}://'
-            probe['icon'] = 'data:image/svg+xml;base64,PHN2Zy8+'  # a custom definition carries its icon inline
-            entry = rocketlib.IJson.toDict(rocketlib.getServiceDefinitions([probe], True))['services'][name]
-            return {key: entry[key] for key in ('properties', 'params', 'capabilities') if key in entry}
-
-        def convert(schema, definition, profile):
-            """Convert a one-component pipe saved on an old profile, with its key as old pipes held it: (config, errors)."""
-            config = {'profile': profile, 'apikey': 'sk-old-pipe'}
-            pipe = {'name': 'p', 'components': [{'id': 'c', 'provider': provider, 'name': 'c', 'config': config}]}
-            result = task_convert.convert_pipeline(pipe, schema_for=lambda _provider: (schema, definition))
-            return result.pipeline['components'][0]['config'], result.errors
-
-        def resolves(schema, config):
-            """None when the engine resolves ``config``, else its message."""
-            try:
-                rocketlib.resolveConfig(schema, rocketlib.IJson.toDict(config))
-            except Exception as error:  # ConfigError and the engine's ValueError alike
-                return str(error)
-            return None
-
-        old_schema, new_schema = schema_of(before), schema_of(after)
-        resolved = None
-        for profile in sorted(before['legacy']['profiles']):
-            converted, errors = convert(new_schema, after, profile)
-            old_converted, old_errors = convert(old_schema, before, profile)
-            # Every old pipe converts exactly as it did before the sync, and resolves as it did
-            assert (converted, errors) == (old_converted, old_errors), profile
-            assert resolves(new_schema, converted) == resolves(old_schema, old_converted), profile
-            if resolved is None and not errors and resolves(new_schema, converted) is None:
-                resolved = converted
-        assert resolved is not None, 'no old pipe converted to a config that resolves'
-
-        # The new model is a branch the engine resolves, with the constants it pins
-        view = rocketlib.resolveConfig(new_schema, rocketlib.IJson.toDict({**resolved, 'model': new_id}))
-        constants = {e['name']: e['default'] for e in _enum(path)[new_id].get('properties') or []}
-        assert view['model'] == new_id
-        assert {name: view[name] for name in constants} == constants
-
-
-# =============================================================================
-# Holds, and what a report shows
-# =============================================================================
 
 
 class TestStampReasoning:
@@ -526,7 +468,7 @@ class TestHeldAndRecorded:
 
         assert [key for key, _profile in report.added] == ['vendor/new-model-9']
         assert report.held == []
-        assert 'serverbase' not in path.read_text(encoding='utf-8').split('"legacy"', 1)[0]
+        assert 'serverbase' not in path.read_text(encoding='utf-8')
 
     def test_a_change_the_branch_cannot_record_is_not_reported(self, tmp_path):
         # A vision node's branches pin no output limit, and no branch records its source
@@ -979,8 +921,10 @@ class TestCustomHoweverSpelled:
 class TestInsertionKeepsComments:
     @pytest.mark.parametrize('ending', ['} // reviewed m-a', '}, // reviewed m-a'])
     def test_a_comment_on_the_last_branch_stays_with_it(self, tmp_path, ending):
-        # m-a is the last member, with or without a trailing comma, and a comment on its closing line
-        text = _NO_CUSTOM.replace('\t\t\t\t}\n\t\t\t}\n\t\t}\n\t],', f'\t\t\t\t{ending}\n\t\t\t}}\n\t\t}}\n\t],')
+        # m-a is the last member, with or without a trailing comma, and a comment on its closing line.
+        # The properties list is the fixture's LAST member now that the legacy section is gone, so its
+        # closing bracket carries no comma: the tail this rewrites ends in "]" rather than "],"
+        text = _NO_CUSTOM.replace('\t\t\t\t}\n\t\t\t}\n\t\t}\n\t]', f'\t\t\t\t{ending}\n\t\t\t}}\n\t\t}}\n\t]')
         assert ending in text
         path = _write(tmp_path, text)
         profiles = get_profiles(str(path))

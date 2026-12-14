@@ -47,8 +47,7 @@ repository tree with the node lint's own JSONC reader (no engine):
 
 A node's settings are what its ``properties`` reach: a local
 ``propertyDefinitions`` entry, an inline property, or a shared definition
-(``core/services.common*.json``, ``core/services.credentials.json``: a file
-with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
+(``core/services.common*.json``: a file with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
 specifier, through groups, selector branches and array items. A shared
 secret is the referencing node's. A local definition the node never reaches
 still counts (it is declared), unless only the node's own credential type
@@ -59,6 +58,19 @@ Definitions resolve as the engine's load resolves them (services.cpp,
 shared one of the same name, each ``base`` layer is merged over the one it
 names, and the merge is the engine's recursive object merge. Each setting is
 identified by the config path the engine registers its secret under.
+
+What these rules do not see. They read each setting's ``"secret"`` flag
+and its name, never a value or a default: a key written into a default, a
+test profile or a stored pipeline passes them. Rule 3's vocabulary
+(``CREDENTIAL_WORDS``, ``CREDENTIAL_PAIRS``) has no ``serviceKey``,
+``sshKey``, ``url``, ``uri``, ``webhookUrl`` or ``*HeaderValue``, so a key
+kept under such a name and not marked secret passes all three: today
+``google.serviceKey`` (``core/services.common.google.json``, a service
+account key file) does. A URL that carries a login
+(``https://user:pass@host``) is judged by no rule here. And a connection's
+own fields (what a node's ``credentials`` block lists, for its own
+credential type) are exempt from all three: they are the connection's, not
+settings. These limits are stated, not closed: the rules are not grown here.
 """
 
 import importlib.util
@@ -66,6 +78,8 @@ import json
 import re
 from pathlib import Path
 from typing import Collection
+
+import pytest
 
 #: The repository root (this file is packages/ai/tests/ai/modules/task/).
 REPO = Path(__file__).resolve().parents[6]
@@ -143,6 +157,77 @@ WHEN_EXCUSED = {
     'nodes/src/nodes/tool_github/services.json: (unreached) github.credentialValue': (
         "a credential map row's own credential, read only when the map has rows, which the when (credentialMap: "
         '[null]) leaves out'
+    ),
+    'nodes/src/nodes/msservices/services.sharepoint.json: parameters.clientSecret': (
+        "the node's own client secret, read only in its settings mode: the when holds for authMode "
+        '"connection", and in that mode the endpoint fetches the connection and overwrites the client id and '
+        'the secret before any sign-in, so a stored value is never read there. It is not inside a selector '
+        'branch, which is what the rule looks for, because moving it under one would change the config path '
+        'of every pipeline that already stores it'
+    ),
+    'nodes/src/nodes/discord/services.json: parameters.botToken': (
+        'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the parameters group a "when" cannot name)'
+    ),
+    'nodes/src/nodes/telegram/services.json: parameters.botToken': (
+        'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the bot group a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_mcp_client/services.json: sse.bearer': (
+        'the bearer token of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the transport branch a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_mcp_client/services.json: streamable-http.bearer': (
+        'the bearer token of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the transport branch a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: apiKey': (
+        'the API key of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a key set beside the connection at the start, so the connection never serves a '
+        'call that uses it'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: basic.webhookPassword': (
+        'the webhook password of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the password sits in the webhook auth basic '
+        'branch a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: bearer.webhookToken': (
+        'the webhook token of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the token sits in the webhook auth bearer branch'
+        ' a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: header.webhookHeaderValue': (
+        'the webhook header value of the settings mode; with Sign in with a connection (authMode: [connection]) '
+        'the global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the value sits in the webhook auth header branch'
+        ' a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: jwt.webhookToken': (
+        'the webhook token of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the token sits in the webhook auth jwt branch a '
+        '"when" cannot name)'
+    ),
+    'nodes/src/nodes/graph_falkordb/services.json: password': (
+        'the password of the host and port and URL profiles; the connection profile (profile: [connection]) lists'
+        ' it only so the field keeps its stored place at the root, every profile naming it, and the node never '
+        "reads it there: the connection's login is used, so the connection never serves a call that reads it"
+    ),
+    'nodes/src/nodes/db_clickhouse/services.json: password': (
+        'the password of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a password set beside the connection at the start, so the connection never '
+        'serves a call that uses it'
+    ),
+    'nodes/src/nodes/tool_redis/services.json: password': (
+        'the password of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a password set beside the connection at the start, so the connection never '
+        'serves a call that uses it'
     ),
 }
 
@@ -433,6 +518,9 @@ def rule_one_problems(services: dict, shared: dict, excused: Collection[str] = (
     With no ``when`` the connection serves every mode, so no secret is allowed. With one, the secrets it
     covers (:func:`_covered`) are refused, unless ``excused`` names one, with its reason.
 
+    A secret is a setting whose ``"secret"`` flag is true: an unflagged key, and any value or default, is not
+    read here (rule 3 reads names; nothing reads values).
+
     Args:
         services: ``where -> (folder, service)``, as :func:`_load_tree` returns it.
         shared: The shared definitions.
@@ -485,6 +573,8 @@ def allow_list_problems(services: dict, shared: dict, allowed: Collection[str]) 
     Per setting, not per folder: a listed folder that gains a secret, or a new services file of one that
     declares any, fails as a new folder does.
 
+    It counts the ``"secret"`` flag, never a value or a default, and never a connection's own fields.
+
     Args:
         services: ``where -> (folder, service)``.
         shared: The shared definitions.
@@ -536,6 +626,9 @@ def credential_named(name: str) -> bool:
     Whether a setting's short name says it holds a key: a word of :data:`CREDENTIAL_WORDS` or a pair of
     :data:`CREDENTIAL_PAIRS`, the name split into camelCase and snake_case words (``botToken``,
     ``apiKeyId``, ``connection_string``; not ``maxTokens`` or ``tokenizer``).
+
+    Only those words: ``serviceKey``, ``sshKey``, ``url``, ``uri``, ``webhookUrl`` and a ``*HeaderValue`` name
+    read as no key here, whatever they hold.
     """
     words = [word.lower() for word in re.findall(r'[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])', name)]
     return any(word in CREDENTIAL_WORDS for word in words) or any(
@@ -587,6 +680,10 @@ def name_problems(services: dict, shared: dict, excused: Collection[str]) -> lis
     Rule 2 pins the settings marked secret; this one closes the door beside it, a key kept in a setting whose
     ``"secret": true`` was simply taken off. It reads names, not the flag, so it still holds once the engine
     ignores the flag.
+
+    It reads names only, never a value or a default, and only the names :func:`credential_named` knows: a key
+    under another name (``google.serviceKey``, ``sshKey``, a URL or a header value) passes it. A connection's
+    own fields are not settings, so it never reads them.
 
     Args:
         services: ``where -> (folder, service)``.
@@ -706,25 +803,82 @@ def test_no_setting_is_named_like_a_key_unless_excused_and_the_excuses_only_shri
     assert name_problems(services, shared, NAME_EXCUSED) == []
 
 
-def test_no_node_defines_a_setting_under_a_connection_fields_name():
-    """
-    A node's local definition never takes the name of a connection field (core/services.credentials.json).
+def _config_paths(properties) -> set:
+    """Every field path a node's config panel names: its "properties" list, through groups and selector branches."""
+    found = set()
+    for entry in properties or ():
+        if isinstance(entry, str):
+            found.add(entry)
+        elif isinstance(entry, dict):
+            if isinstance(entry.get('base'), str):
+                found.add(entry['base'])
+            found |= _config_paths(entry.get('properties'))
+            branches = entry.get('enum')
+            if isinstance(branches, dict):
+                for branch in branches.values():
+                    if isinstance(branch, dict):
+                        found |= _config_paths(branch.get('properties'))
+    return found
 
-    The engine merges a local definition over a shared one of the same name, so a node setting named like
-    its connection's field silently inherits that field's members (a connection field's "required": true makes
-    the node's own setting required, and a saved pipe without it is refused). The common definition files
-    (services.common*.json) are merged over on purpose and are not read here.
+
+def form_clashes(services: dict) -> list:
     """
-    services, shared = _load_tree(REPO)
-    connection_fields = {
-        name for name, (_definition, file) in shared.items() if file.endswith('services.credentials.json')
-    }
-    clashes = [
-        f'{where}: {name}'
-        for where, (_folder, service) in sorted(services.items())
-        for name in sorted(set(service.get('propertyDefinitions') or {}) & connection_fields)
-    ]
-    assert clashes == [], 'name the connection field <type>.connection.<field> (its field name stays)'
+    Each connection field a node also puts in its own settings, where a pipe would save it.
+
+    A node's connection form is the paths its ``credentials.properties`` lists. A form field is the
+    connection's: it is never also in the node's config panel ("properties", groups and selector branches
+    included), and its field name is never a key of a test or fulltest block's "config", the pipe config a
+    test runs with. The legacy profiles are exempt: they describe old pipes, whose fields the conversion
+    moves into a connection.
+
+    One key is the node's own and not a clash: on a node whose connection is asked for only under a "when" (a
+    sign-in mode), a test config's key naming one of the node's own settings in its panel is that setting, of the
+    mode that asks for no connection (Redis's port, for its disposable fixture server).
+
+    Args:
+        services: As :func:`_load_tree` returns them.
+
+    Returns:
+        One line per clash, naming the file, the field and where it also appears.
+    """
+    problems = []
+    for where, (_folder, service) in sorted(services.items()):
+        block = service.get('credentials')
+        if not isinstance(block, dict):
+            continue
+        form = {entry if isinstance(entry, str) else entry.get('base') for entry in block.get('properties') or ()}
+        form.discard(None)
+        local = service.get('propertyDefinitions') or {}
+        panel = _config_paths(service.get('properties'))
+        for path in sorted(form & panel):
+            problems.append(f'{where}: {path} is in its connection form and in its own settings')
+        names = {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1]: path for path in form}
+        # The node's own settings, by the name a test config sets them by, when the connection has a mode of its own
+        own = (
+            {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1] for path in panel}
+            if block.get('when')
+            else set()
+        )
+        for section in ('test', 'fulltest'):
+            block = service.get(section)
+            config = block.get('config') if isinstance(block, dict) else None
+            if isinstance(config, dict):
+                for key in sorted(set(config) & set(names) - own):
+                    problems.append(
+                        f'{where}: {names[key]} is in its connection form, and its {section} config sets {key}'
+                    )
+    return problems
+
+
+def test_no_node_puts_a_field_of_its_connection_form_in_its_own_settings():
+    """
+    A connection's field is the connection's: no node also puts it in its own settings, so no key lands in a pipe.
+
+    The form is what a node's credentials block lists; the same field in its config panel, or set by name in
+    a test's config, would put the connection's value (a key among them) into the pipe's config.
+    """
+    services, _shared = _load_tree(REPO)
+    assert form_clashes(services) == []
 
 
 # ============================================================================
@@ -1032,6 +1186,65 @@ def test_a_definition_the_connection_reaches_only_as_a_base_is_the_connections()
     assert named_entries(services, SHARED) == {
         'held/services.json: (unreached) held.unrelatedToken': 'held.unrelatedToken'
     }
+
+
+def test_a_form_field_in_the_nodes_own_settings_or_a_test_profile_is_named():
+    """The form lists demo.apikey: the same path in the config panel, or apikey in a test config, is a clash."""
+    local = {'demo.apikey': {'type': 'string', 'secret': True}, 'demo.host': {'type': 'string'}}
+    form = {'type': 'demo', 'properties': ['demo.host', 'demo.apikey']}
+    caught = {
+        'nodes/src/nodes/demo/services.json': (
+            'demo',
+            _service(
+                propertyDefinitions=local,
+                properties=[{'name': 'auth', 'properties': ['demo.apikey']}],
+                credentials=form,
+                test={'profiles': ['default'], 'config': {'apikey': '${ROCKETRIDE_APIKEY}'}},
+                legacy={'profiles': {'default': {'apikey': ''}}},
+            ),
+        )
+    }
+    assert form_clashes(caught) == [
+        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form and in its own settings',
+        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form, and its test config sets apikey',
+    ]
+    # The form alone, with the legacy profile naming the old field, is clean
+    clean = {'nodes/src/nodes/demo/services.json': ('demo', _service(propertyDefinitions=local, credentials=form))}
+    assert form_clashes(clean) == []
+
+
+@pytest.mark.parametrize('when', [{'authMode': ['connection']}, None], ids=['sign-in-mode', 'always'])
+def test_a_test_config_key_of_the_nodes_own_setting_is_its_own_only_beside_a_sign_in_mode(when):
+    """Redis's shape: its own port in its panel, a connection form with a port asked for only under a "when".
+
+    The test config's port is the node's own setting, of the mode that asks for no connection, so it is not a
+    clash. With no "when" the connection is always asked for, and the same key is one.
+    """
+    local = {
+        'demo.authMode': {'type': 'string'},
+        'demo.port': {'type': 'integer'},
+        'demo_connection.port': {'type': 'integer'},
+        'demo_connection.apikey': {'type': 'string', 'secret': True},
+    }
+    form = {'type': 'demo', 'properties': ['demo_connection.port', 'demo_connection.apikey']}
+    if when:
+        form['when'] = when
+    services = {
+        'nodes/src/nodes/demo/services.json': (
+            'demo',
+            _service(
+                propertyDefinitions=local,
+                properties=['demo.authMode', 'demo.port'],
+                credentials=form,
+                test={'profiles': ['default'], 'config': {'port': 6381, 'apikey': 'x'}},
+            ),
+        )
+    }
+    clashes = form_clashes(services)
+    # apikey is the connection's alone: always a clash
+    apikey = 'nodes/src/nodes/demo/services.json: demo_connection.apikey is in its connection form, and its test config sets apikey'
+    port = 'nodes/src/nodes/demo/services.json: demo_connection.port is in its connection form, and its test config sets port'
+    assert clashes == ([apikey] if when else [apikey, port])
 
 
 def test_an_unreached_definition_is_judged_by_its_explicit_name():

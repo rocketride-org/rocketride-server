@@ -122,13 +122,14 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Runs a credential's test: one cheap request to its provider, through the
-	 * egress proxy, for each target (at most ten).
+	 * Asks for a credential's test. The current server answers that testing is
+	 * not available (`available` false) for every type: a node reaches its
+	 * provider itself, with its connection's fields.
 	 *
 	 * @param credentialId - An active connection of one of the person's levels.
-	 * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
-	 * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
-	 * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
+	 * @param scopes - For compatibility only; the current server ignores it. An older server tested these targets (a node's own; omitted, the connection's own), and a pattern among them ran the type's listing test.
+	 * @param node - For compatibility only; the current server ignores it. An older server ran the Test for this component (`store_postgres`), and a database lacking what it needed (`needs`, pgvector) failed.
+	 * @returns From the current server: `ok` and `available` false and a message that testing is not available, with no provider verdict. An older server answered whether the provider accepted it, and why not, per target.
 	 */
 	async test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult> {
 		return this.client.call<CredentialTestResult>('rrext_credentials', { subcommand: 'test', credentialId, ...(scopes ? { scopes } : {}), ...(node ? { node } : {}) });
@@ -179,6 +180,20 @@ export class CredentialsApi {
 	}
 
 	/**
+	 * One credential the caller can see, as {@link list} shows it, with which
+	 * secret fields it holds: `secretFieldsHeld` (names, sorted, never a
+	 * value), or `heldUnknown` with `heldUnknownReason` when the server cannot
+	 * say (a credential not active, or a saved secret that does not open),
+	 * never both. One the caller cannot see is refused as an id no credential has.
+	 *
+	 * @param credentialId - The credential's id, from {@link list}.
+	 * @returns The credential; it never carries a secret.
+	 */
+	async get(credentialId: string): Promise<CredentialRecord> {
+		return this.client.call<CredentialRecord>('rrext_credentials', { subcommand: 'get', credentialId });
+	}
+
+	/**
 	 * Changes a credential: renames it, seals new secret fields, changes its
 	 * fields, or enables or disables it. Their own needs no role,
 	 * a team's `team.admin` on it, the org's an org admin; the server refuses
@@ -189,13 +204,14 @@ export class CredentialsApi {
 	 * @returns The credential as it now is; it never carries a secret.
 	 */
 	async update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord> {
-		const { name, fields, secretFields, destination, status, scopesLoaded } = changes;
+		const { name, fields, secretFields, clearSecretFields, destination, status, scopesLoaded } = changes;
 		return this.client.call<CredentialRecord>('rrext_credentials', {
 			subcommand: 'update',
 			credentialId,
 			...(name !== undefined && { name }),
 			...(fields !== undefined && { fields }),
 			...(secretFields !== undefined && { secretFields }),
+			...(clearSecretFields !== undefined && { clearSecretFields: [...clearSecretFields] }),
 			...(destination !== undefined && { destination }),
 			...(status !== undefined && { status }),
 			...(scopesLoaded !== undefined && { scopesLoaded: [...scopesLoaded] }),

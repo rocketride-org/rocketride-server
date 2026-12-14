@@ -365,6 +365,76 @@ def test_encode_local_sorts_by_length_and_restores_order(monkeypatch, fake_torch
         assert list(result[index]) == _embedding_of(sentence), f'row {index} does not belong to its sentence'
 
 
+# -----------------------------------------------------------------------------
+# SentenceTransformer.disconnect
+# -----------------------------------------------------------------------------
+
+
+class _ModelClient:
+    """Stands in for the model-server client: counts its closes, and can refuse the load."""
+
+    built = []
+    refuse = False
+
+    def __init__(self, address):
+        self.metadata = {}
+        self.disconnects = 0
+        _ModelClient.built.append(self)
+
+    def load_model(self, model_name, model_type, loader_options=None):
+        if self.refuse:
+            raise ConnectionError('Model load failed: no sentence_transformer loader')
+        self.metadata = {'embedding_dimension': 4, 'max_seq_length': 128}
+
+    def disconnect(self):
+        self.disconnects += 1
+
+
+@pytest.fixture
+def model_server(monkeypatch):
+    """Route the facade to a stand-in model server; returns the client class."""
+    monkeypatch.setattr(sentence_transformers_module, 'get_model_server_address', lambda: 'ms:5590')
+    monkeypatch.setattr(sentence_transformers_module, 'ModelClient', _ModelClient)
+    monkeypatch.setattr(_ModelClient, 'built', [])
+    monkeypatch.setattr(_ModelClient, 'refuse', False)
+    return _ModelClient
+
+
+def test_disconnect_closes_the_model_server_connection_once(model_server):
+    """disconnect() closes the connection; a second call finds nothing to close."""
+    model = sentence_transformers_module.SentenceTransformer('nomic-ai/nomic-embed-text-v1.5')
+    [client] = model_server.built
+    assert client.disconnects == 0
+
+    model.disconnect()
+    model.disconnect()
+
+    assert client.disconnects == 1
+
+
+def test_a_refused_load_closes_its_connection(model_server):
+    """The facade closes the connection a refused load opened: its caller never receives it."""
+    model_server.refuse = True
+
+    with pytest.raises(ConnectionError, match='no sentence_transformer loader'):
+        sentence_transformers_module.SentenceTransformer('nomic-ai/nomic-embed-text-v1.5')
+
+    [client] = model_server.built
+    assert client.disconnects == 1
+
+
+def test_disconnect_releases_the_shared_local_copy(monkeypatch, fake_torch):
+    """In process, disconnect() releases the facade's use of the shared weights; a second call is harmless."""
+    model = _local_encoder(monkeypatch, _ForwardRecorder(delay=0.0))
+    handle = model._shared
+
+    model.disconnect()
+    model.disconnect()
+
+    assert handle._released
+    assert model._shared is None and model._model is None
+
+
 def test_inference_reports_lock_wait_as_queue_time(fake_torch):
     """Time blocked on another thread's forward pass is queue wait, not compute."""
     recorder = _ForwardRecorder(delay=0.5)
@@ -405,3 +475,11 @@ def test_take_lock_wait_resets_between_calls(fake_torch):
     first = SentenceTransformerLoader.take_lock_wait()
     assert first >= 0.0
     assert SentenceTransformerLoader.take_lock_wait() == 0.0
+
+
+def test_disconnect_on_a_facade_that_never_connected_is_harmless():
+    """A facade whose construction stopped before any connection disconnects without error and holds nothing."""
+    facade = sentence_transformers_module.SentenceTransformer.__new__(sentence_transformers_module.SentenceTransformer)
+    facade.disconnect()
+    facade.disconnect()
+    assert facade._client is None and facade._shared is None

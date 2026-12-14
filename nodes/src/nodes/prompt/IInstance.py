@@ -97,6 +97,18 @@ class IInstance(IInstanceBase):
         """Whether anything at all was written to this node during the turn."""
         return any(getattr(self.question, lane, None) for lane in ('context', 'questions', 'documents', 'messages'))
 
+    def _shape(self) -> str:
+        """
+        Describe the merged question by its counts and the prompt's length, for the debug log.
+
+        Never the text itself: everything in it came from the caller.
+        """
+        counts = ', '.join(
+            f'{len(getattr(self.question, part, None) or [])} {part}'
+            for part in ('instructions', 'questions', 'context', 'documents', 'history', 'messages', 'tools')
+        )
+        return f'{counts}; prompt {len(self.question.getPrompt())} chars'
+
     def flush(self):
         """
         When the node is flushed, merge all inputs collected since the last flush into one question.
@@ -128,7 +140,9 @@ class IInstance(IInstanceBase):
                 instruction_name = f'User Instruction {i + 1}' if len(instructions) > 1 else 'User Instruction'
                 self.question.addInstruction(instruction_name, instruction)
 
-            debug(f'Enhanced question: {self.question.getPrompt()}')
+            # The question's shape, never its words: the prompt is the caller's
+            # question, conversation, documents and text, never the engine log's
+            debug(f'Enhanced question: {self._shape()}')
 
             # Output the single merged question
             self.instance.writeQuestions(self.question)
@@ -147,8 +161,11 @@ class IInstance(IInstanceBase):
             # something and nothing downstream will answer it, which looks from
             # the outside like the pipeline ignoring them. The exception TYPE is
             # named — a bare message reads the same for a missing config key as
-            # for a broken collaborator.
-            error(f'prompt node dropped a turn: {type(e).__name__}: {e}')
+            # for a broken collaborator. Only the type: the exception's text may
+            # quote the caller's words (a validation error echoes its input, and
+            # a failure in the next node may carry the question), and those
+            # never go to the engine log.
+            error(f'prompt node dropped a turn: {type(e).__name__}')
 
         finally:
             # The question is answered, dropped or empty: the next flush merges only

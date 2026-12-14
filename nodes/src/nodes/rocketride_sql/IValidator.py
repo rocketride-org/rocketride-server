@@ -22,78 +22,44 @@
 # =============================================================================
 
 """
-RocketRide cloud SQL save-time validation.
+RocketRide SQL save-time validation: the configuration alone.
 
-The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check is the scope / target
-check and, inside a task, a fast ``SELECT 1`` against the delivered tenant
-database. Outside a task no DSN is delivered (the server process has no run
-identity), so only the static check runs and connectivity is checked when
-the pipeline runs. psycopg2 is imported inside the probe so this module stays
-import-light.
+The engine imports this module alone in CONFIG mode. The node reaches its
+database only through the database door at run time, so nothing here
+connects, reads a DSN or reads the environment: the resolver checks the
+stored configuration against the schema, and the ``scope`` setting is
+checked to be a scope word the door takes. A value that is none is a
+validation error, as it was when the setting was an enum the resolver held
+it to (``org``, ``team``, ``user``); the resolver does not hold a string to
+its ``pattern``, so the check is made here.
 """
 
-import os
-from typing import Mapping
+from rocketlib import ConfigError, IValidatorBase
 
-from rocketlib import IValidatorBase, warning
-
-from ai.common.rocketride_db import DsnNotDelivered, db_target, resolve_rocketride_dsn
-
-
-def probe_connection(config: Mapping) -> None:
-    """
-    Check scope / target and, inside a task, probe the delivered tenant database.
-
-    Reports problems with ``warning()`` and never raises: the user is still
-    editing the node.
-
-    Args:
-        config: The resolved node config (scope, target).
-    """
-    try:
-        dsn = resolve_rocketride_dsn(*db_target(config))
-    except DsnNotDelivered:
-        return
-    except ValueError as e:
-        warning(str(e))
-        return
-
-    conn = None
-    try:
-        from depends import depends  # type: ignore
-
-        depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
-
-        import psycopg2  # type: ignore
-
-        conn = psycopg2.connect(dsn, connect_timeout=5)
-        with conn.cursor() as cur:
-            cur.execute('SELECT 1')
-    except Exception as e:
-        warning(str(e).strip().splitlines()[0] if str(e).strip() else repr(e))
-    finally:
-        try:
-            if conn is not None:
-                conn.close()
-        except Exception:
-            pass
+from ai.common.door_scope_words import scope_problem
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the scope and connectivity probe."""
+    """The resolver's schema check, then the scope word; never a connection."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, probe the tenant database.
+        Validate the stored configuration; nothing is connected either way.
+
+        The scope word is checked in both modes: it is part of the shape, as the
+        resolver's enum check of the old setting was, and reaches no network.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no network.
+            syntaxOnly (bool): True checks the shape only; the checks here have no network part.
 
         Raises:
-            ConfigError: The stored configuration does not fit the schema.
+            ConfigError: The stored configuration does not fit the schema, or its scope is no scope word the
+                database door takes.
         """
+        # Step 1: the schema, through the resolver
         config = self.config
-        if syntaxOnly:
-            return
-        probe_connection(config)
+        # Step 2: the scope word the door will be asked for; one it would refuse is an error, as a value outside
+        # the old setting's enum was
+        problem = scope_problem(config['scope'])
+        if problem is not None:
+            raise ConfigError(problem)

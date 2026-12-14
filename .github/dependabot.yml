@@ -74,14 +74,14 @@ updates:
       - dependency-name: "@types/vscode"
 
   # ---------------------------------------------------------------------------
-  # Python (pip) — root pyproject + published SDKs + node deps (ML runtime)
+  # Python (pip) — root pyproject + published SDKs + the engine's Python baseline
   # ---------------------------------------------------------------------------
   - package-ecosystem: "pip"
     directories:
       - "/"
       - "/packages/client-python"
       - "/packages/client-mcp"
-      - "/nodes/src/nodes"
+      - "/packages/server/engine-lib/rocketlib-python"
     schedule:
       interval: "monthly"
       time: "06:00"
@@ -95,8 +95,7 @@ updates:
       include: "scope"
     groups:
       # One PR per month for ALL pip bumps (minor + patch) across every Python
-      # location above — including large ML libs in nodes/src/nodes (torch,
-      # transformers, etc.).
+      # location above.
       pip-all:
         applies-to: version-updates
         update-types:

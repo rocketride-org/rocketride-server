@@ -58,6 +58,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from ..core import DAPClient, PipeException
+from ..core.constants import FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX
 from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 
 # A just-registered pipeline's per-pipe data listener can occasionally still be
@@ -309,11 +310,17 @@ class DataMixin(DAPClient):
             if body.get('controlId'):
                 self._token = body['controlId']
 
-            # If an SSE callback was provided, subscribe (the server narrows by
-            # slot) and register under the request tree: the slot is reused by
-            # the next binding once this pipe closes, the traceId never is
+            # If an SSE callback was provided, register it under the request
+            # tree: the slot is reused by the next binding once this pipe
+            # closes, the traceId never is. A server that names one-frame
+            # requests delivers a tree's events to the connection that opened
+            # it, whatever that connection subscribed to, so no subscription
+            # is sent; any other server narrows a subscription by slot
             if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
-                await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
+                if not self._client._one_frame():
+                    # Set before the await: the server can have stored the entry even when the request fails
+                    self._subscribed = True
+                    await self._client.set_events(self._token, ['SSE'], pipe_id=self._pipe_id)
                 self._client._register_sse_pipe(self._trace_id, self._on_sse)
 
             return self
@@ -413,13 +420,15 @@ class DataMixin(DAPClient):
             finally:
                 self._closed = True
 
-                # Unregister SSE callback and scoped monitor subscription
+                # Unregister the SSE callback, and the subscription an older server needed
                 if self._on_sse is not None and self._pipe_id is not None and self._trace_id is not None:
                     self._client._unregister_sse_pipe(self._trace_id)
-                    try:
-                        await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
-                    except Exception:
-                        pass  # Best-effort cleanup
+                    if getattr(self, '_subscribed', False):
+                        self._subscribed = False
+                        try:
+                            await self._client.set_events(self._token, [], pipe_id=self._pipe_id)
+                        except Exception:
+                            pass  # Best-effort cleanup
 
         async def cancel(self) -> None:
             """
@@ -577,7 +586,9 @@ class DataMixin(DAPClient):
                 or an address, bare or rooted (``@<team>/...``, ``=team/<tid>/...``),
                 the open resolves the way ``submit()`` resolves a name
             objinfo: Optional metadata about your data (e.g., {"name": "my_data.csv"})
-            mime_type: MIME type of your data (auto-detected if not provided)
+            mime_type: MIME type of your data (``application/octet-stream`` when not
+                given: a pipe is opened before any data is written, so there is nothing
+                here to detect from -- unlike ``send()``, which has the payload)
             provider: Optional provider specification
             params: Per-call parameter values by public name (the pipeline's
                 ``parameters`` map); an unknown name is refused by the server
@@ -639,7 +650,8 @@ class DataMixin(DAPClient):
                 the open resolves the way ``submit()`` resolves a name
             data: Your data as string or bytes to process
             objinfo: Optional metadata about the data (e.g., {"name": "data.txt"})
-            mimetype: MIME type of the data (auto-detected if not specified)
+            mimetype: MIME type of the data. Not given, a str is sent as ``text/plain``
+                and bytes as ``application/octet-stream``
 
             params: Per-call parameter values by public name (the pipeline's
                 ``parameters`` map); an unknown name is refused by the server
@@ -673,10 +685,27 @@ class DataMixin(DAPClient):
         # Convert string to bytes if needed
         if isinstance(data, str):
             buffer = data.encode('utf-8')
+            # The documented detection, finally done. A string with no mimetype opened the
+            # pipe as application/octet-stream -- the pipe's own default, for data nothing
+            # has looked at -- so a node that branches on text took the branch for bytes,
+            # and the one call shape where the type is not a guess was the one that
+            # guessed wrong: a str IS text, and this method has just encoded it as UTF-8.
+            # Bytes keep the octet-stream default, because there nothing can be detected
+            # without reading the payload.
+            mimetype = mimetype or 'text/plain'
         elif isinstance(data, bytes):
             buffer = data
         else:
             raise ValueError('data must be either a string or bytes')
+
+        # A small payload goes in ONE request: the server opens, writes and
+        # closes for it (a streamed pipe is three round trips for the same
+        # result). A larger payload, and a server that does not name the
+        # request among its features, keep the pipe below
+        if len(buffer) <= SUBMIT_INLINE_MAX and self._one_frame():
+            return await self._process(
+                token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse
+            )
 
         # Create and use a temporary pipe for the data
         pipe = await self.pipe(
@@ -696,6 +725,86 @@ class DataMixin(DAPClient):
                 except Exception:
                     pass  # Ignore cleanup errors
             raise
+
+    def _one_frame(self) -> bool:
+        """
+        Whether the connected server runs a whole small request in one ``process`` frame.
+
+        It says so in its login answer (``serverFeatures`` of the connect result,
+        which a disconnect clears). Such a server numbers its request trees and delivers a tree's
+        SSE events to the connection that opened it, stamped with the
+        request's own number. A server that does not say so gets a pipe
+        (open, write, close) and the pipe's own SSE subscription.
+
+        Returns:
+            bool: True when the server named the feature at this login.
+        """
+        connected = getattr(self, '_connect_result', None) or {}
+        return FEATURE_ONE_FRAME in (connected.get('serverFeatures') or ())
+
+    async def _process(
+        self,
+        token: str,
+        objinfo: Optional[Dict[str, Any]],
+        mimetype: Optional[str],
+        buffer: bytes,
+        params: Optional[Dict[str, Any]] = None,
+        on_sse=None,
+    ) -> Dict[str, Any]:
+        """
+        Send a whole small payload in one ``process`` request: what a pipe's open, write and close do together.
+
+        The request's SSE events reach ``on_sse`` by the request's own
+        number: the callback is registered under it before the request is
+        sent, and the server stamps the number on this connection's copy of
+        each event (``requestSeq``), so none is missed while the request runs.
+
+        Args:
+            token: The control id, or an address the server resolves as an open does.
+            objinfo: The object info as the pipe's open would send it.
+            mimetype: The MIME type; None is ``application/octet-stream``, the pipe's own default.
+            buffer: The payload.
+            params: Per-call parameter values by public name.
+            on_sse: async ``callback(type, data)`` for the request's SSE events, or None.
+
+        Only for a server that names the request among its ``serverFeatures`` (``_one_frame``).
+
+        Returns:
+            The close body.
+
+        Raises:
+            PipeException: The server refused the request or the pipeline failed it, or it kept failing
+                with a transient connect error past the retry.
+        """
+        arguments = {
+            'subcommand': 'process',
+            'object': objinfo if objinfo is not None else {},
+            'mimeType': mimetype or 'application/octet-stream',
+            **({'params': params} if params else {}),
+            'data': buffer,
+        }
+        for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):
+            request = self.build_request('rrext_process', arguments=dict(arguments), token=token)
+            seq = request.get('seq')
+            if on_sse is not None and isinstance(seq, int):
+                self._register_sse_request(seq, on_sse)
+            try:
+                response = await self.request(request)
+            finally:
+                if on_sse is not None and isinstance(seq, int):
+                    self._unregister_sse_request(seq)
+            if not self.did_fail(response):
+                return response.get('body', {})
+            message = response.get('message')
+            message = '' if message is None else str(message)
+            # The pipeline's data listener was still starting: the frame never reached it, so
+            # nothing ran, and it is sent once more as a pipe's open is (see the note above)
+            if attempt < _PIPE_OPEN_RETRY_ATTEMPTS and _is_transient_pipe_open_error(message):
+                await asyncio.sleep(_PIPE_OPEN_RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            response = dict(response)
+            response['message'] = message or 'Failed to process the data.'
+            raise PipeException(response)
 
     async def send_files(
         self,

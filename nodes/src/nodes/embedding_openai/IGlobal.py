@@ -40,26 +40,19 @@ class IGlobal(IGlobalBase):
     # Common methods
     # ----------------------------------
     def beginGlobal(self):
-        """Build the OpenAI embedding client on the node's connection at the egress proxy.
+        """Fetch the node's OpenAI connection and build the embedder from its key.
 
-        The node holds no key: its service declares an ``openai`` credential, so
-        the server resolves the connection its caller's levels chose, and the
-        embedder reaches OpenAI through the egress proxy, which writes the
-        connection's key into each request. The model is each call's: the
-        wrapper keeps one embedder per model a call asks for.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+        The model is each call's: the wrapper keeps one embedder per model a call asks for.
         """
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('openai')
 
-        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag, credential)
+        self.embedding = OpenAIEmbeddingWrapper(self.config.node.provider, self.config, bag, creds.fields['apikey'])
 
     def endGlobal(self):
-        """Close the embedder's clients and let it go."""
+        """Close the embedders' clients and let them go."""
         embedding, self.embedding = self.embedding, None
         if embedding is not None:
             embedding.close()

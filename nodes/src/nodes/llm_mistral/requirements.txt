@@ -1,4 +1,4 @@
 # Plugin Mistral Vision core
-# mistralai 3 is built on httpx2, the client the node builds for the egress proxy (2.x and before take an httpx one)
+# mistralai 3 is built on httpx2, the client the node builds (2.x and before take an httpx one)
 mistralai>=3
 mistral-common[sentencepiece]

@@ -25,9 +25,8 @@
 Elasticsearch / OpenSearch save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), then the checks that need no server: the
-OpenSearch password is not an unfilled ${...}, the index or collection name,
-the port, the host and the basic-auth user name. An Elastic Cloud
+resolver (``self.config``), then the checks that need no server: the index or
+collection name, the port, the host and the basic-auth user name. An Elastic Cloud
 deployment's URL and key are its Elasticsearch connection's, which no save
 reads. A save runs on the server's event
 loop, so nothing here calls the server: a wrong key or password, or an
@@ -39,8 +38,6 @@ import re
 from typing import Mapping
 
 from rocketlib import IValidatorBase, warning
-
-from ai.common.config import warn_if_credential_unresolved
 
 from .backend import resolve_backend
 from .constants import BACKEND_OPENSEARCH, CONNECTION_PROFILES
@@ -58,8 +55,7 @@ def port_number(port: object) -> int | None:
     stripped and read by ``int()`` ("9200", " 9200 "), as the probe's
     ``int(config['port'])`` read it. Anything else is not a port: a bool, a
     float with a fraction, NaN or Infinity (``int()`` of either raises), a
-    blank string or a ${...} no variable filled (the schema passes both as
-    text), or any other type.
+    blank or other non-numeric string, or any other type.
 
     Args:
         port: The stored value.
@@ -89,14 +85,18 @@ def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
     still editing the node. Each check runs whatever the other found, so a
     bad index name and a bad port are both reported. A port that is not a
     whole number (``port_number``) is reported as such, and so is an index
-    name that is not text: the resolver skips the type check for a value
-    holding a ${...}, a list or dict holding one included.
+    name that is not text.
 
     An Elastic Cloud deployment type (``on_connection``) holds no port: its
     cluster's URL is the connection's. Its index name must also start with a
-    letter or a digit: the ``elasticsearch`` connection lets through no call
-    to a hidden or system index (a name starting with ``.``), and
-    Elasticsearch refuses a name starting with ``_`` or ``-`` in any case.
+    letter or a digit, and the warning gives the reason for each prefix it
+    can be: Elasticsearch refuses a name starting with ``_`` or ``-``
+    outright, and reserves a leading ``.`` for its own hidden and system
+    indices, where a pipeline's documents have no business. What Elasticsearch
+    does with another dotted name has changed between versions, so the
+    warning says what the dot is for and leaves it there. This warning is
+    where that is said: the node sends to the index its config names, and
+    nothing between it and the cluster filters one.
 
     Args:
         config: The resolved node config (index; port on the self-managed branch).
@@ -110,7 +110,8 @@ def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
     elif on_connection and not index.strip()[0].isalnum():
         warning(
             'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
-            'the Elasticsearch connection reaches no hidden or system index'
+            "Elasticsearch refuses a name starting with '_' or '-', and reserves a leading '.' for "
+            'its own hidden and system indices'
         )
     if on_connection:
         return
@@ -127,8 +128,7 @@ def check_opensearch(config: Mapping) -> None:
 
     Reports the first problem with ``warning()`` and never raises: the user
     is still editing the node. A host, collection or user name that is not
-    text is a problem too: the resolver skips the type check for a value
-    holding a ${...}, a list or dict holding one included.
+    text is a problem too.
 
     Args:
         config: The resolved node config (host, collection, auth; username on the basic branch).
@@ -178,9 +178,6 @@ class IValidator(IValidatorBase):
             return
         logical_type = self.config.node.provider
         if resolve_backend(logical_type) == BACKEND_OPENSEARCH:
-            # An unfilled password is reported as such, naming the missing variable
-            if config['auth'] == 'basic':
-                warn_if_credential_unresolved(logical_type, 'password', config['password'])
             check_opensearch(config)
             return
         # An Elastic Cloud deployment's URL and key are its connection's, chosen per level, not saved here

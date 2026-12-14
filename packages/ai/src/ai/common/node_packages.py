@@ -27,6 +27,7 @@ start-up, so a run started afterwards loads it like any other node.
 """
 
 import contextlib
+import fnmatch
 import glob
 import hashlib
 import io
@@ -47,7 +48,9 @@ class NodePackageInvalid(RuntimeError):
 # Prefix of the folders a package is unpacked into before it takes its node's name
 _STAGING = '.rrnode-staging-'
 
-# Written into an unpacked node: the digest of the package it came from
+# Written into an unpacked node: the digest of the package it came from. A folder without it is one the
+# server carries, which the engine's nodes scan also reads (services.cpp, UnpackedDigestFile): a
+# change to one name is a change to both
 DIGEST_FILE = '.rrnode.sha256'
 
 # How often a rename is tried, and the pause between tries. On Windows a virus scanner or the
@@ -96,6 +99,24 @@ def content_digest(files: dict) -> str:
     for path in sorted(files):
         digest.update(f'{path}\0{hashlib.sha256(files[path]).hexdigest()}\n'.encode('utf-8'))
     return digest.hexdigest()
+
+
+def is_requirement_file(path: str) -> bool:
+    """
+    Whether a file of a node is one of its requirement or override files.
+
+    The names a run's installer looks for in a node folder (rocketlib ``depends``): ``requirement*.txt`` and
+    ``overrides.txt``, at any depth. A version keeps them apart from its package (its ``dist/`` folder), so
+    the server can hand a run exactly these before the run has any node.
+
+    Args:
+        path: The file's path inside the node, with ``/`` separators.
+
+    Returns:
+        True for a requirement or override file.
+    """
+    base = path.rsplit('/', 1)[-1]
+    return base == 'overrides.txt' or fnmatch.fnmatchcase(base, 'requirement*.txt')
 
 
 def _zip_digest(package: zipfile.ZipFile, name: str) -> str:

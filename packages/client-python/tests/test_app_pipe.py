@@ -84,7 +84,7 @@ def test_use_sends_app_in_place_of_a_pipeline():
     assert command == 'execute'
     assert arguments['app'] == APP and 'pipeline' not in arguments
     assert (arguments['source'], arguments['useExisting'], arguments['name']) == ('webhook_1', True, 'doc')
-    assert arguments['env'] == {'ROCKETRIDE_X': '1'}
+    assert 'env' not in arguments
 
 
 def test_submit_sends_app_as_its_fourth_exactly_one_choice():
@@ -93,7 +93,7 @@ def test_submit_sends_app_as_its_fourth_exactly_one_choice():
     [(command, arguments)] = client.calls
     assert command == 'rrext_submit'
     assert arguments['app'] == APP and 'pipeline' not in arguments and 'name' not in arguments
-    assert arguments['env'] == {'ROCKETRIDE_X': '1'}
+    assert 'env' not in arguments
 
 
 def test_validate_sends_app_in_place_of_a_pipeline():
@@ -106,13 +106,16 @@ def test_validate_sends_app_in_place_of_a_pipeline():
 @pytest.mark.parametrize(
     'call, message',
     [
-        (lambda c: c.use(app=APP, pipeline={'components': []}), 'exactly one of pipeline, filepath or app'),
+        (
+            lambda c: c.use(app=APP, pipeline={'schema': 2, 'components': []}),
+            'exactly one of pipeline, filepath or app',
+        ),
         (lambda c: c.use(app=APP, filepath='x.pipe'), 'exactly one of pipeline, filepath or app'),
         (lambda c: c.use(app=APP, token='renamed'), 'takes no token'),
         (lambda c: c.use(app=APP, app_id='store.viewer'), 'takes no app_id'),
         (lambda c: c.submit(app=APP, name='acme.docBrain'), 'exactly one of name, pipeline, filepath or app'),
         (lambda c: c.submit(app=APP, app_id='store.viewer'), 'takes no app_id'),
-        (lambda c: c.validate({'components': []}, app=APP), 'exactly one of pipeline or app'),
+        (lambda c: c.validate({'schema': 2, 'components': []}, app=APP), 'exactly one of pipeline or app'),
         (lambda c: c.validate(), 'exactly one of pipeline or app'),
         (lambda c: c.use(app={'pipe': APP['pipe']}), "needs 'appId' and 'version'"),
         (lambda c: c.submit(app={'pipe': APP['pipe'], 'appId': APP['appId']}), "needs 'appId' and 'version'"),

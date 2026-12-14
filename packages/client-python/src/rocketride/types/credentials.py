@@ -73,6 +73,10 @@ class CredentialSummary(TypedDict):
         name: The name its owner gave it.
         origin: The upstream origin it names, or '' when the provider's fixed origin applies.
         status: Whether it can be used now.
+        warnings: On a ``create`` or ``update`` answer, what the saved
+            fields ask for that its node will not do, one sentence each (a
+            region a custom endpoint replaces); absent when there is none.
+            The save stands.
     """
 
     id: str
@@ -83,6 +87,7 @@ class CredentialSummary(TypedDict):
     name: str
     origin: str
     status: CredentialStatus
+    warnings: NotRequired[list[str]]
 
 
 class CredentialRecord(CredentialSummary):
@@ -108,6 +113,13 @@ class CredentialRecord(CredentialSummary):
             key: its plain sending fields (endpoint, region, host, port,
             TLS) as the proxy reads them, never a secret, so the person
             entering the key sees where it will go. Absent otherwise.
+        secretFieldsHeld: On a ``get`` answer, the names of the secret
+            fields it holds, sorted, never a value. Absent otherwise, and
+            when the server cannot say (``heldUnknown``).
+        heldUnknown: On a ``get`` answer, True when the server cannot say
+            which secret fields it holds: not active, or a saved secret
+            that does not open. Never beside ``secretFieldsHeld``.
+        heldUnknownReason: Why ``heldUnknown``, in words a person reads.
     """
 
     fields: dict[str, Any]
@@ -118,6 +130,9 @@ class CredentialRecord(CredentialSummary):
     usedBy: NotRequired[int]
     problem: NotRequired[str]
     sendingTo: NotRequired[dict[str, Any]]
+    secretFieldsHeld: NotRequired[list[str]]
+    heldUnknown: NotRequired[bool]
+    heldUnknownReason: NotRequired[str]
 
 
 class CredentialTargetResult(TypedDict):
@@ -127,13 +142,15 @@ class CredentialTargetResult(TypedDict):
     Attributes:
         scope: The target it was run for; absent for a type with no targets.
         ok: Whether it passed: the provider answered one of the statuses the type expects.
-        status: The HTTP status the provider or the proxy answered; absent when none came back.
+        status: The HTTP status the provider answered, or, from an older
+            server that refused the request before the provider was
+            reached, the proxy's own HTTP status, with ``refusal`` set;
+            absent when none came back.
         code: The provider's own error code (``ContainerNotFound``,
             ``NoSuchBucket``, a gRPC status's name such as ``NOT_FOUND``,
             ``status_field``), or ``timed_out`` / ``unreachable``.
-        refusal: The proxy's refusal code when the proxy refused it before
-            the provider saw it (``request_not_allowed``; for gRPC, the
-            status's name).
+        refusal: A refusal code an older server sent when it refused a
+            request before the provider saw it; never set now.
         message: What it found, in words a person reads; never a body, a header's value or a secret.
         tier: A database login's user: the connection's (``write``) or
             its read-only user (``read``).
