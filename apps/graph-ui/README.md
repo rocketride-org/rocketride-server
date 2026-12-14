@@ -49,9 +49,14 @@ Opening a connection first asks the node for its `dialect`:
 
 - A Neo4j, FalkorDB or AGE node gets a Cypher editor. **Run** (or
   Ctrl/Cmd+Enter) sends the text to `read_query` on the client of the
-  document you are in, and the rows show as a plain table. A node or
-  relationship cell is shown as the reference the node returns
-  (`{"kind":"node","id":"…"}`).
+  document you are in, and the rows show as a plain table, with a count of
+  rows, nodes and relationships beside **Run**. A node cell shows its labels
+  and id (`(Person 1)`), a relationship its type and id (`[KNOWS 10]`), and a
+  path its nodes in the order walked, each arrow in the relationship's stored
+  direction (`(Person 1)<-[KNOWS 10]-(Person 2)`), inside lists and maps too.
+  A reference whose id the reply does not list shows as missing
+  (`(missing node 7)`). The node count includes each relationship's two
+  ends, even when the query returned only the relationship.
 - A refused or failed query shows the node's sentence as an error. When the
   sentence names a position (Neo4j, FalkorDB 4.x, and AGE syntax errors), the
   editor underlines the word there and puts the caret on it; an edit or a new
@@ -60,7 +65,8 @@ Opening a connection first asks the node for its `dialect`:
   it, and that refusal names no position.
 - A result is cut at the node's caps: 250 rows unless the node sets a lower
   one, and 5,000 distinct nodes or relationships. A cut result says which cap
-  cut it.
+  cut it; a row cut gives the number of rows shown, which can be below the
+  row cap when the graph server's own reply limit stopped first.
 - A graph node that runs no Cypher (`graph_arango`, `graph_hydradb`, or any
   node whose `dialect` is something else) says it does not speak Cypher, and
   offers nothing to run.

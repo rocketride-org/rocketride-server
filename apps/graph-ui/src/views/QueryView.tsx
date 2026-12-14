@@ -25,7 +25,8 @@
 // =============================================================================
 //
 // On mount the node is probed for Cypher (connect/session.ts). A Cypher node
-// gets the Cypher editor, a Run button and the raw rows as a plain table; a
+// gets the Cypher editor, a Run button and the rows as a plain table, with each
+// node, relationship and path cell resolved (graph/results.ts); a
 // node without Cypher gets a notice and nothing to run. read_query reports a
 // refusal or a Cypher error as a value (`valid: false`), shown as an error
 // banner; when the error names a position, the editor marks it and puts the
@@ -46,6 +47,7 @@ import { StylesPanel } from '../components/StylesPanel';
 import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe, ReadQueryResult } from '../connect';
 import { failureMark, locateFailure } from '../graph/errorPosition';
+import { cellText, resolveResult, truncationText } from '../graph/results';
 import { useGraphEnv } from '../graphEnv';
 import { GraphIcon } from '../icons';
 
@@ -83,43 +85,6 @@ export function probeNotice(probe: GraphProbe, nodeName: string): ProbeNotice | 
 }
 
 /**
- * The text of one result cell: strings as they are, anything else as JSON
- * (node and relationship cells are references into the reply's lists).
- *
- * @param value - The cell.
- * @returns Its text.
- */
-function cellText(value: unknown): string {
-	if (typeof value === 'string') return value;
-	if (value === undefined) return '';
-	return JSON.stringify(value);
-}
-
-/**
- * The column names of the rows, in first-seen order.
- *
- * @param rows - The result rows.
- * @returns The columns.
- */
-function columnsOf(rows: ReadQueryResult['rows']): string[] {
-	const seen = new Set<string>();
-	for (const row of rows) for (const key of Object.keys(row)) seen.add(key);
-	return [...seen];
-}
-
-/**
- * The sentence for a cut result.
- *
- * @param result - The reply.
- * @returns The sentence, or null when nothing was cut.
- */
-function truncatedText(result: ReadQueryResult): string | null {
-	if (!result.truncated) return null;
-	if (result.truncated_by === 'rows' && result.row_limit !== undefined) return `Only the first ${result.row_limit} rows are shown.`;
-	return `The result was cut at the node's ${result.truncated_by ?? 'size'} cap.`;
-}
-
-/**
  * Whether loading a query would throw away text typed since the last run or
  * load.
  *
@@ -153,6 +118,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const committed = useRef(DEFAULT_QUERY);
 	// Only the newest run writes its answer: an older one that lands last is dropped.
 	const gate = useRef(createLatestGate());
+	const resolved = useMemo(() => (result?.valid ? resolveResult(result) : null), [result]);
 
 	useEffect(() => {
 		if (!session) return undefined;
@@ -222,8 +188,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 		return <div style={styles.center}><EmptyState icon={<GraphIcon />} title={notice.title} description={notice.description} /></div>;
 	}
 
-	const columns = result?.valid ? columnsOf(result.rows) : [];
-	const cut = result?.valid ? truncatedText(result) : null;
+	const cut = resolved ? truncationText(resolved.truncation) : null;
 	return (
 		<div style={styles.root}>
 			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {probe.dialect}</div>
@@ -236,20 +201,20 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				<Button variant="ghost" pressed={drawer === 'styles'} ariaExpanded={drawer === 'styles'} title="Choose a colour, size and caption per label" onClick={() => setDrawer(drawer === 'styles' ? null : 'styles')}>
 					Styles
 				</Button>
-				{result?.valid && <span style={styles.count}>{result.rows.length} rows</span>}
+				{resolved && <span style={styles.count}>{resolved.rows.length} rows · {resolved.entities.nodes.size} nodes · {resolved.entities.relationships.size} relationships</span>}
 			</div>
 			{runError && <Banner variant="error">{runError}</Banner>}
 			{result && !result.valid && <Banner variant="error">{result.error ?? 'The node refused the query.'}</Banner>}
 			{cut && <Banner variant="warning">{cut}</Banner>}
-			{result?.valid && (
+			{resolved && (
 				<div style={styles.tableWrap}>
 					<table style={styles.table}>
 						<thead>
-							<tr>{columns.map((col) => <th key={col} style={styles.cell}>{col}</th>)}</tr>
+							<tr>{resolved.columns.map((col) => <th key={col} style={styles.cell}>{col}</th>)}</tr>
 						</thead>
 						<tbody>
-							{result.rows.map((row, i) => (
-								<tr key={i}>{columns.map((col) => <td key={col} style={styles.cell}>{cellText(row[col])}</td>)}</tr>
+							{resolved.rows.map((row, i) => (
+								<tr key={i}>{resolved.columns.map((col) => <td key={col} style={styles.cell}>{cellText(row[col])}</td>)}</tr>
 							))}
 						</tbody>
 					</table>
