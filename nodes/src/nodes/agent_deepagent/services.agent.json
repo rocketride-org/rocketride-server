@@ -2,6 +2,7 @@
 	"title": "Deep Agent",
 	"version": "1.0.0",
 	"protocol": "agent_deepagent://",
+	"permission": "read",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

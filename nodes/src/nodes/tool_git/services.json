@@ -2,6 +2,7 @@
 	"title": "Git",
 	"version": "1.0.0",
 	"protocol": "tool_git://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

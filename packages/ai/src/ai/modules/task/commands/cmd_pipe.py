@@ -791,12 +791,13 @@ class DeployPipeCommands(_DeployBase):
         for one team's publication). The retired ``team`` option is refused.
 
         Body: ``{address, rung, version, teamId?, interfaces, sources,
-        parameters}`` where ``interfaces`` is ``{address: {classType:
+        permission, parameters}`` where ``interfaces`` is ``{address: {classType:
         [{nodeId, name}]}}`` — sources under their own address, every other
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
         entry, lanes}}``, what each source's service declares about it (see
-        ``interfaces.pipe_sources``). The caller's ``@spec``
+        ``interfaces.pipe_sources``); ``permission`` is the most permissive of
+        its nodes' (``interfaces.pipe_permission``). The caller's ``@spec``
         control answers before any publication (the spec it submitted;
         ``version`` is None), as it does for ``submit()``; nothing has to be
         running on any rung.
@@ -805,7 +806,7 @@ class DeployPipeCommands(_DeployBase):
         from ..address import build_address, refuse_team_option
         from ai.common.parameters import describe_parameters
 
-        from ..interfaces import pipe_interfaces, pipe_sources
+        from ..interfaces import pipe_interfaces, pipe_permission, pipe_sources
         from ..task_control import RESOLVE_READ
 
         # Step 1: who asks, for what
@@ -845,20 +846,22 @@ class DeployPipeCommands(_DeployBase):
             self.verify_team_permission(deployment.team, 'task.data')
 
         # Step 3: the pinned artifact the decision read, projected through the catalog: its nodes resolved
-        # once, as the rail serves them to the caller (one it is not served describes nothing), for the
-        # interfaces, the sources and the parameters alike
+        # once, as the rail serves them to the caller (one it is not served describes nothing, and counts
+        # as destructive), for the interfaces, the sources, the permission and the parameters alike
         nodes = await node_store.resolve(account_info, resolution.artifact, strict=False)
         self._require_same_session(standing)
         node_store.use(nodes)
         lookup = services_catalog.lookup_in(nodes)
         interfaces = await pipe_interfaces(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
         sources = await pipe_sources(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
+        permission = await pipe_permission(resolution.artifact, lookup)
         body: Dict[str, Any] = {
             'address': pipe_address,
             'rung': pin.rung,
             'version': pin.version,
             'interfaces': interfaces,
             'sources': sources,
+            'permission': permission,
             'parameters': describe_parameters(resolution.artifact),
         }
         name = _pipeline_name(resolution.artifact)
@@ -878,13 +881,13 @@ class DeployPipeCommands(_DeployBase):
 
         Returns:
             ``{address, rung, version: None, name?, teamId?, interfaces, sources,
-            parameters}`` — a live run has no registry version to report.
+            permission, parameters}`` — a live run has no registry version to report.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, parse_address
         from ai.common.parameters import describe_parameters
 
-        from ..interfaces import pipe_interfaces, pipe_sources
+        from ..interfaces import pipe_interfaces, pipe_permission, pipe_sources
 
         # ONE reading of the control, before anything awaits: a restart may
         # put another spec on the control while the catalog is being read
@@ -902,12 +905,14 @@ class DeployPipeCommands(_DeployBase):
 
         interfaces = await pipe_interfaces(pipeline, parsed.developer_id, parsed.pipe_id, lookup)
         sources = await pipe_sources(pipeline or {}, parsed.developer_id, parsed.pipe_id, lookup)
+        permission = await pipe_permission(pipeline or {}, lookup)
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
             'rung': rung,
             'version': None,
             'interfaces': interfaces,
             'sources': sources,
+            'permission': permission,
             'parameters': describe_parameters(pipeline or {}),
         }
         name = _pipeline_name(pipeline)

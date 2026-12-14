@@ -2,6 +2,7 @@
 	"title": "Masky",
 	"version": "1.0.0",
 	"protocol": "tool_masky://",
+	"permission": "destructive",
 	"classType": ["video", "tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

@@ -405,7 +405,7 @@ class RocketRideClient(
 
         Returns:
             ``{'address', 'rung', 'version', 'name'?, 'teamId'?, 'interfaces',
-            'sources', 'parameters'}`` (``name`` is the pipeline's display
+            'sources', 'permission', 'parameters'}`` (``name`` is the pipeline's display
             name, its own ``name``, absent when it has none) where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
@@ -414,10 +414,14 @@ class RocketRideClient(
             ``listener`` or ``scan``, a service that declares none being a
             scan; ``entry`` is ``tool`` for a source that hosts tools or is
             one, else ``data``; ``lanes`` are those it declares on
-            ``_source``); and ``parameters`` is the pipeline's per-call
-            parameters as a caller sees them, ``[{'name', 'default', 'type'?,
-            'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?}]`` (no
-            node or field is told).
+            ``_source``); ``permission`` is the most the pipeline can do,
+            ``read``, ``write`` or ``destructive``: the most permissive of its
+            nodes' (a node that declares none, one you are not served, and a
+            node a user published count as ``destructive``); and
+            ``parameters`` is the pipeline's per-call parameters as a caller
+            sees them, ``[{'name', 'default', 'tool', 'type'?, 'title'?,
+            'description'?, 'enum'?, 'minimum'?, 'maximum'?}]`` (``tool`` says
+            whether an LLM may set it; no node or field is told).
 
         Raises:
             RuntimeError: No published rung serves you (``TASK_NOT_REGISTERED``),

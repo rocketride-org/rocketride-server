@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "currency_convert_explicit://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does

@@ -9,6 +9,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "zip://",
+	"permission": "write",
 	//
 	// Required:
 	//		Class type of the node - what it does

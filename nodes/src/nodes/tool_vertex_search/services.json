@@ -2,6 +2,7 @@
 	"title": "Vertex AI Vector Search",
 	"version": "1.0.0",
 	"protocol": "tool_vertex_search://",
+	"permission": "read",
 	"classType": ["tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",

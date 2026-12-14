@@ -8,6 +8,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	"protocol": "null://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does

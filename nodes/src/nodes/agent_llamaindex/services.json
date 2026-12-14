@@ -10,6 +10,7 @@
 	//		The endpoint protocol
 	//
 	"protocol": "agent_llamaindex://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node: agent (runs on the questions lane) and

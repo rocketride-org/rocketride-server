@@ -2,6 +2,7 @@
 	"title": "Luxor Sandbox",
 	"version": "1.0.0",
 	"protocol": "tool_tenki://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

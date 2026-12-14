@@ -2,6 +2,7 @@
 	"title": "Word",
 	"version": "1.0.0",
 	"protocol": "tool_word://",
+	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

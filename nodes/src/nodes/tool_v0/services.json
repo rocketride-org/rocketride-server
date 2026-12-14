@@ -2,6 +2,7 @@
 	"title": "v0 by Vercel",
 	"version": "1.0.0",
 	"protocol": "tool_v0://",
+	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

@@ -2,6 +2,7 @@
 	"title": "MCP Client",
 	"version": "1.0.0",
 	"protocol": "mcp_client://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

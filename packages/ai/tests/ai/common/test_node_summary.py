@@ -162,6 +162,7 @@ def test_every_display_field_an_entry_has_rides_its_summary():
         'tile': ['x'],
         'documentation': 'https://example.com',
         'sourceKind': 'request',
+        'permission': 'read',
         'probe': {'door': 'graph', 'scope': 'scope'},
     }
 
@@ -285,3 +286,17 @@ def test_a_summary_from_a_definition_is_the_engines_expansion_of_it():
 def test_a_definition_the_engine_refuses_raises_the_engines_sentence():
     with pytest.raises(Exception, match='properties'):
         node_summary.summary_from_definition({'protocol': 'summary_probe_old://', 'shape': []}, None)
+
+
+def test_a_definitions_permission_rides_the_engines_expansion_into_its_summary():
+    definition = {**_declaring('summary_probe_permission'), 'permission': 'write'}
+
+    assert node_summary.summary_from_definition(definition, None)['permission'] == 'write'
+
+
+def test_a_definition_with_a_permission_the_engine_does_not_know_is_refused():
+    # The seed (seed_nodes.node_summary_of) and an upload (node_deploy.summary_record) both refuse it so
+    definition = {**_declaring('summary_probe_admin'), 'permission': 'admin'}
+
+    with pytest.raises(Exception, match='permission'):
+        node_summary.summary_from_definition(definition, None)

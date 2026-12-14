@@ -2,6 +2,7 @@
 	"title": "Named Entity Recognition",
 	"version": "1.0.0",
 	"protocol": "ner://",
+	"permission": "read",
 	"classType": ["text"],
 	"capabilities": ["gpu"],
 	"register": "filter",

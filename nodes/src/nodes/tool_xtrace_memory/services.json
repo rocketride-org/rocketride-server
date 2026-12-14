@@ -2,6 +2,7 @@
 	"title": "xTrace Memory",
 	"version": "1.0.0",
 	"protocol": "tool_xtrace_memory://",
+	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

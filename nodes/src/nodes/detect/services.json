@@ -2,6 +2,7 @@
 	"title": "Object Detection",
 	"version": "1.0.0",
 	"protocol": "detect://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],
 	"register": "filter",

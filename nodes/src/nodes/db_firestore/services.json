@@ -2,6 +2,7 @@
 	"title": "Firestore",
 	"version": "1.0.0",
 	"protocol": "db_firestore://",
+	"permission": "write",
 	"classType": ["database", "tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",

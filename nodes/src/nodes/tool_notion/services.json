@@ -2,6 +2,7 @@
 	"title": "Notion",
 	"version": "1.0.0",
 	"protocol": "tool_notion://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",
