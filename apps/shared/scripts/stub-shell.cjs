@@ -63,9 +63,6 @@ const FORMAT_CATEGORY_SOURCE = path.join(
 	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
 );
 
-/** The shell's op client and server source: pure, so the stub serves the real one. */
-const TOOL_OPS_SOURCE = path.join(__dirname, '../../../packages/shell/src/components/workspace/toolOps.ts');
-
 /** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
 const ARTIFACT_URL_SOURCE = path.join(__dirname, '../../../packages/shell/src/util/artifactUrl.ts');
 /** The shell's node-config form sources: the stub serves the real form. */
@@ -224,22 +221,6 @@ const stub = {
 	// The shell's typed channel view is a cast: the same channel object.
 	typedToolChannel: (channel) => channel,
 	/**
-	 * The shell's op server, read from its source on first use.
-	 *
-	 * @returns The real createToolOpServer.
-	 */
-	get createToolOpServer() {
-		return require(TOOL_OPS_SOURCE).createToolOpServer;
-	},
-	/**
-	 * The shell's op client, read from its source on first use.
-	 *
-	 * @returns The real createToolOpClient.
-	 */
-	get createToolOpClient() {
-		return require(TOOL_OPS_SOURCE).createToolOpClient;
-	},
-	/**
 	 * The shell's README image rule, read from its source on first use (pure),
 	 * so the catalog's README tests apply the rule the shell serves.
 	 *
@@ -274,6 +255,7 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  */
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
+	'components/workspace/toolOps.ts': ['createToolOpServer', 'createToolOpClient'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',
