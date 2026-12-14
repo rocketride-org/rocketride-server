@@ -97,16 +97,23 @@ function serverArgs(): string[] {
 }
 
 /** Run the built CLI as a separate process and collect its output. */
-function runCli(args: string[]): Promise<{ code: number; output: string }> {
+function runCli(args: string[]): Promise<{ code: number; output: string; stdout: string }> {
 	return new Promise((resolve, reject) => {
 		const env = { ...process.env };
 		for (const name of CLI_ENV_VARS) delete env[name];
 
 		const child = spawn(process.execPath, [CLI_PATH, ...args], { env });
+		child.stdout.setEncoding('utf8');
+		child.stderr.setEncoding('utf8');
 
+		// stderr can land between two stdout chunks, so --json output is parsed from stdout alone
 		let output = '';
-		child.stdout.on('data', (chunk) => (output += String(chunk)));
-		child.stderr.on('data', (chunk) => (output += String(chunk)));
+		let stdout = '';
+		child.stdout.on('data', (chunk: string) => {
+			output += chunk;
+			stdout += chunk;
+		});
+		child.stderr.on('data', (chunk: string) => (output += chunk));
 
 		const timer = setTimeout(() => {
 			child.kill('SIGKILL');
@@ -120,7 +127,7 @@ function runCli(args: string[]): Promise<{ code: number; output: string }> {
 
 		child.on('close', (code) => {
 			clearTimeout(timer);
-			resolve({ code: code ?? 0, output });
+			resolve({ code: code ?? 0, output, stdout });
 		});
 	});
 }
@@ -421,7 +428,7 @@ describe('CLI profile Integration Tests', () => {
 
 		let result = await runCli(['profile', 'threads', ...tokenArgs, '--json', ...serverArgs()]);
 		expect(result.code).toBe(0);
-		const threads = JSON.parse(result.output).threads as Array<{ id: number; calls: number }>;
+		const threads = JSON.parse(result.stdout).threads as Array<{ id: number; calls: number }>;
 		const busiest = threads[0];
 
 		result = await runCli(['profile', 'threads', ...tokenArgs, ...serverArgs()]);
@@ -433,7 +440,7 @@ describe('CLI profile Integration Tests', () => {
 		result = await runCli(['profile', 'tree', ...tokenArgs, ...thread, '--json', ...serverArgs()]);
 		expect(result.code).toBe(0);
 		// Only that thread's calls, so the total is the one listed for it
-		expect(JSON.parse(result.output).total_calls).toBe(busiest.calls);
+		expect(JSON.parse(result.stdout).total_calls).toBe(busiest.calls);
 
 		result = await runCli(['profile', 'tree', ...tokenArgs, ...thread, ...serverArgs()]);
 		expect(result.code).toBe(0);
@@ -469,7 +476,7 @@ describe('CLI profile Integration Tests', () => {
 
 			let result = await runCli(['profile', 'list', '--json', ...serverArgs()]);
 			expect(result.code).toBe(0);
-			const processes = JSON.parse(result.output).processes as Array<{ token: string | null; status?: { active?: boolean } }>;
+			const processes = JSON.parse(result.stdout).processes as Array<{ token: string | null; status?: { active?: boolean } }>;
 			// The server process, listed under a null token
 			expect(processes.some((process) => process.token === null)).toBe(true);
 			expect(processes.find((process) => process.token === pipelineToken)?.status?.active).toBe(true);
