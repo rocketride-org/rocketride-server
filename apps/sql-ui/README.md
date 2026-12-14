@@ -485,6 +485,25 @@ connection, and **Clear** empties one connection's list, pins included.
 Re-running an entry that changed data asks first and quotes what it did last
 time; the rerun is a fresh run with its own entry.
 
+## Saved queries
+
+**Saved** in the query editor's header opens a drawer for this connection.
+**Save editor text** keeps the editor's statement under the name you type
+(or one taken from its first line). Each saved query can be opened into the
+editor, renamed or deleted. Opening one over text you have not run asks
+first, as loading from history does.
+
+Saved queries are stored like history: in your RocketRide workspace
+preferences on the server, under the key `sql.savedQueries`, as typed,
+literal values included, never with results. The bounds are 50 per
+connection, 16,384 characters per statement, 120 characters per name and
+256 KB across all connections. A save past a bound is refused with a
+sentence saying which one; nothing is trimmed. Each edit re-reads the stored
+list and changes one entry, so a query saved from another frame on this page
+is kept, but two edits at the same instant can still overwrite each other.
+Two browser windows or tabs each keep their own copy of your preferences, so,
+as with history, a save in one can overwrite a save made in the other.
+
 ## Relationships
 
 The table record drawer shows the table's columns, primary key and declared
