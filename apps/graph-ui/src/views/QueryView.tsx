@@ -25,10 +25,11 @@
 // =============================================================================
 //
 // On mount the node is probed for Cypher (connect/session.ts). A Cypher node
-// gets a query box, a Run button and the raw rows as a plain table; a node
-// without Cypher gets a notice and nothing to run. read_query reports a
+// gets the Cypher editor, a Run button and the raw rows as a plain table; a
+// node without Cypher gets a notice and nothing to run. read_query reports a
 // refusal or a Cypher error as a value (`valid: false`), shown as an error
-// banner; only a transport failure throws.
+// banner; when the error names a position, the editor marks it and puts the
+// caret there. Only a transport failure throws.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -36,8 +37,11 @@ import type { CSSProperties } from 'react';
 import { Banner, Button, EmptyState } from 'shell';
 import { announce } from 'shared/explorer';
 import { createLatestGate } from 'shared/utils/latestGate';
+import { CypherEditor } from '../components/CypherEditor';
+import type { CypherMark } from '../components/CypherEditor';
 import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe, ReadQueryResult } from '../connect';
+import { failureMark, locateFailure } from '../graph/errorPosition';
 import { useGraphEnv } from '../graphEnv';
 import { GraphIcon } from '../icons';
 
@@ -45,25 +49,14 @@ const styles = {
 	root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, padding: 16, gap: 12 } as CSSProperties,
 	center: { display: 'flex', flex: 1, alignItems: 'center', justifyContent: 'center' } as CSSProperties,
 	header: { fontSize: 13, color: 'var(--rr-text-secondary)' } as CSSProperties,
-	editor: {
-		width: '100%',
-		minHeight: 96,
-		boxSizing: 'border-box',
-		resize: 'vertical',
-		padding: 8,
-		fontFamily: 'var(--rr-font-mono)',
-		fontSize: 13,
-		color: 'var(--rr-text-primary)',
-		background: 'var(--rr-bg-input)',
-		border: '1px solid var(--rr-border)',
-		borderRadius: 4,
-	} as CSSProperties,
 	actions: { display: 'flex', alignItems: 'center', gap: 8 } as CSSProperties,
 	count: { fontSize: 12, color: 'var(--rr-text-secondary)' } as CSSProperties,
 	tableWrap: { flex: 1, minHeight: 0, overflow: 'auto', border: '1px solid var(--rr-border)', borderRadius: 4 } as CSSProperties,
 	table: { borderCollapse: 'collapse', fontFamily: 'var(--rr-font-mono)', fontSize: 12, width: '100%' } as CSSProperties,
 	cell: { padding: '4px 8px', borderBottom: '1px solid var(--rr-border)', textAlign: 'left', verticalAlign: 'top', whiteSpace: 'pre', color: 'var(--rr-text-primary)' } as CSSProperties,
 };
+
+const INITIAL_QUERY = 'MATCH (n) RETURN n LIMIT 25';
 
 /** What a frame shows instead of the run surface, from the probe. */
 export interface ProbeNotice {
@@ -130,7 +123,10 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const env = useGraphEnv();
 	const session = useMemo(() => (env.ready ? env.getSession(endpoint) : null), [env, endpoint]);
 	const [probe, setProbe] = useState<GraphProbe | null>(null);
-	const [query, setQuery] = useState('MATCH (n) RETURN n LIMIT 25');
+	const [query, setQuery] = useState(INITIAL_QUERY);
+	// The editor text now, so a failure is marked only in the text it was found in.
+	const queryRef = useRef(INITIAL_QUERY);
+	const [mark, setMark] = useState<CypherMark | null>(null);
 	const [running, setRunning] = useState(false);
 	const [result, setResult] = useState<ReadQueryResult | null>(null);
 	const [runError, setRunError] = useState<string | null>(null);
@@ -145,16 +141,34 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 		return () => { alive = false; };
 	}, [session]);
 
+	const edit = (text: string): void => {
+		queryRef.current = text;
+		setQuery(text);
+		setMark(null);
+	};
+
 	const run = (): void => {
-		if (!session || !query.trim()) return;
+		// The ref, not the state: Ctrl/Cmd+Enter can come before the render of the last keystroke.
+		const sent = queryRef.current;
+		if (!session || probe?.kind !== 'cypher' || !sent.trim()) return;
+		const { dialect } = probe;
 		const ticket = gate.current.take();
 		setRunning(true);
 		setRunError(null);
-		session.readQuery(query)
+		setMark(null);
+		session.readQuery(sent)
 			.then((reply) => {
 				if (!gate.current.isLatest(ticket)) return;
 				setResult(reply);
-				announce(reply.valid ? `${reply.rows.length} rows` : 'The query was refused');
+				if (reply.valid) {
+					announce(`${reply.rows.length} rows`);
+					return;
+				}
+				const error = reply.error ?? '';
+				const at = locateFailure(sent, error, dialect);
+				const next = failureMark(at, sent, queryRef.current, error);
+				if (next) setMark(next);
+				announce(at ? `The query failed at line ${at.line}, column ${at.column}` : 'The query was refused');
 			})
 			.catch((err: unknown) => {
 				if (gate.current.isLatest(ticket)) setRunError(err instanceof Error ? err.message : String(err));
@@ -176,14 +190,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	return (
 		<div style={styles.root}>
 			<div style={styles.header}>{endpoint.nodeName} · {endpoint.pipelineName} · {probe.dialect}</div>
-			<textarea
-				aria-label="Cypher query"
-				style={styles.editor}
-				value={query}
-				spellCheck={false}
-				onChange={(e) => setQuery(e.target.value)}
-				onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); run(); } }}
-			/>
+			<CypherEditor value={query} onChange={edit} onRun={run} mark={mark} />
 			<div style={styles.actions}>
 				<Button variant="primary" onClick={run} disabled={running || !query.trim()}>{running ? 'Running…' : 'Run'}</Button>
 				{result?.valid && <span style={styles.count}>{result.rows.length} rows</span>}

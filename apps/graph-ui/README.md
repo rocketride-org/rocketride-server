@@ -47,11 +47,17 @@ address, with no saved connection behind it.
 
 Opening a connection first asks the node for its `dialect`:
 
-- A Neo4j, FalkorDB or AGE node gets a query box. **Run** (or Ctrl/Cmd+Enter)
-  sends the text to `read_query` on the client of the document you are in,
-  and the rows show as a plain table. A node or relationship cell is shown
-  as the reference the node returns (`{"kind":"node","id":"…"}`).
-- A refused or failed query shows the node's sentence as an error.
+- A Neo4j, FalkorDB or AGE node gets a Cypher editor. **Run** (or
+  Ctrl/Cmd+Enter) sends the text to `read_query` on the client of the
+  document you are in, and the rows show as a plain table. A node or
+  relationship cell is shown as the reference the node returns
+  (`{"kind":"node","id":"…"}`).
+- A refused or failed query shows the node's sentence as an error. When the
+  sentence names a position (Neo4j, FalkorDB 4.x, and AGE syntax errors), the
+  editor underlines the word there and puts the caret on it; an edit or a new
+  run clears the mark. The node refuses a query whose brackets do not balance
+  or whose string, identifier or comment is not closed before any engine sees
+  it, and that refusal names no position.
 - A result is cut at the node's caps: 250 rows unless the node sets a lower
   one, and 5,000 distinct nodes or relationships. A cut result says which cap
   cut it.
@@ -65,5 +71,5 @@ Opening a connection first asks the node for its `dialect`:
 
 ## Not here yet
 
-A graph canvas, the Cypher editor and completion, query history, saved
+A graph canvas, Cypher completion, query history, saved
 queries and styles, tabs, export and a write console are later work.
