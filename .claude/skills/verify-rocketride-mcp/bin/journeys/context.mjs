@@ -88,6 +88,35 @@ export class JourneyContext {
 		});
 	}
 
+	// Tool calls through a 2026-07-28 client (bin/py/mrtr_call.py, the official Python client) that
+	// answers each question the server asks with the call's `answer`. Recorded as mrtr lines.
+	mrtr(caller, calls, engine = 'saas') {
+		const who = engine === 'oss' ? 'oss' : caller;
+		this.transcript.write(who, 'mrtr->', calls);
+		return new Promise((resolve, reject) => {
+			const child = spawn(engineOf(this.worktree), ['-I', path.join(PY, 'mrtr_call.py'), this.url(engine), this.token(caller)], {
+				cwd: this.scratch,
+				env: cleanEnv({}),
+			});
+			let out = '';
+			let err = '';
+			child.stdout.on('data', (d) => (out += d));
+			child.stderr.on('data', (d) => (err += d));
+			child.on('close', (code) => {
+				try {
+					const { results, wire } = JSON.parse(out.trim().split('\n').pop());
+					for (const line of wire) this.transcript.write(who, `mrtr ${line.dir}`, line);
+					this.transcript.write(who, '<-mrtr', results);
+					resolve(results.map((r) => ({ ...r, body: r.structured ?? null, error: Boolean(r.isError || r.error) })));
+				} catch {
+					this.transcript.write(who, '!!', { mrtrExit: code, stderr: err.slice(-2000) });
+					reject(new Error(`mrtr_call exited ${code}: ${err.slice(-400)}`));
+				}
+			});
+			child.stdin.end(JSON.stringify(calls));
+		});
+	}
+
 	async close() {
 		for (const s of this.sessions) await s.close();
 	}

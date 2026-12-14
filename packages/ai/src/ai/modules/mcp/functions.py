@@ -15,10 +15,12 @@ Some functions are ours rather than the SDK's, kept here under the same names (`
   which read and write the caller's store in the browser's workspace layout;
 - one-call ``fs_read``, ``fs_write`` and ``database.transaction``, whose SDK versions need a
   handle that outlives one MCP call;
-- ``wait_for_app_build``, the SDK's wait with its time limit capped.
+- ``wait_for_app_build``, the SDK's wait with its time limit capped;
+- ``list_components``, ``describe_component``, ``scaffold_node``, ``log_traces``, ``log_trace`` and
+  ``run_dropper_pipe``, which the SDK has no single call for.
 
-Six functions are still today's MCP tools (``LEGACY_TOOLS``): their schema and handler come from
-the tool registry until those tools are retired.
+:func:`encode` turns what a function returns into JSON (bytes as base64, dataclasses and models
+as objects), since every result travels as JSON.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import base64
 import binascii
 import codecs
 import collections.abc
+import dataclasses
 import inspect
 import io
 import json
@@ -43,6 +46,8 @@ from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Opt
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+
+from .scaffold import scaffold_node
 
 Kind = Literal['read', 'write', 'delete']
 KINDS: Tuple[str, ...] = typing.get_args(Kind)
@@ -60,12 +65,11 @@ GROUPS: Dict[str, str] = {
 
 LOCAL_ENGINE_ONLY = frozenset({'send_files'})
 
-LEGACY_TOOLS = frozenset(
-    {'list_components', 'describe_component', 'scaffold_node', 'log_traces', 'log_trace', 'run_dropper_pipe'}
-)
-
 # Parameters that mean something only on the machine running the SDK (a local file, a callback).
 _LOCAL_PARAMS = frozenset({'filepath', 'on_sse', 'on_progress', 'on_status', 'on_event'})
+
+# What a helper may take from the server rather than from the model: the run tracker.
+_SERVER_PARAMS = frozenset({'tasks'})
 
 
 # ==== The table ====================================================================================
@@ -82,8 +86,11 @@ class Function:
         kind: ``read``, ``write`` or ``delete``: which execute tool runs it.
         schema: The JSON Schema of its arguments.
         local_engine_only: Offered only on a self-hosted engine.
-        run: ``await run(engine, tasks, args)`` checks ``args`` against the schema and calls the
-            function as the caller; ``engine`` is the request's ``EngineClient``.
+        targets: The arguments that say whose a change is, for the ask before ``@org`` and ``@public``.
+        untrusted: Its result carries text someone else may have written.
+        check: ``check(args)`` returns the call's keyword arguments, or raises ``ValidationError``.
+        run: ``await run(engine, tasks, kwargs)`` calls the function with checked arguments as the
+            caller; ``engine`` is the request's ``EngineClient``.
     """
 
     name: str
@@ -92,6 +99,9 @@ class Function:
     kind: Kind
     schema: Dict[str, Any]
     local_engine_only: bool
+    targets: Tuple[str, ...]
+    untrusted: bool
+    check: Callable[[Dict[str, Any]], Dict[str, Any]]
     run: Callable[[Any, Any, Dict[str, Any]], Awaitable[Any]]
 
 
@@ -105,18 +115,22 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
     """Load the function table, one :class:`Function` per entry, in file order.
 
     Raises:
-        ValueError: An entry with an unknown group or kind, or a name that is neither an SDK
-            method, one of ``HELPERS`` nor one of ``LEGACY_TOOLS``.
+        ValueError: An entry with an unknown group or kind, a ``target`` that is not among its
+            arguments, or a name that is neither an SDK method nor one of ``HELPERS``.
     """
     entries = yaml.safe_load((path or table_path()).read_text(encoding='utf-8'))
-    legacy = _legacy_tools()
     table: Dict[str, Function] = {}
     for name, entry in entries.items():
         if entry.get('group') not in GROUPS:
             raise ValueError(f'{name}: unknown group {entry.get("group")!r}')
         if entry.get('kind') not in KINDS:
             raise ValueError(f'{name}: unknown kind {entry.get("kind")!r}')
-        schema, run = legacy[name] if name in LEGACY_TOOLS else _sdk_or_helper(name)
+        schema, check, run = _sdk_or_helper(name)
+        target = entry.get('target') or []
+        targets = tuple(target if isinstance(target, list) else [target])
+        unknown = [arg for arg in targets if not isinstance(arg, str) or arg not in (schema.get('properties') or {})]
+        if unknown:
+            raise ValueError(f'{name}: target {unknown!r} is not one of its arguments')
         table[name] = Function(
             name=name,
             description=str(entry.get('description') or ''),
@@ -124,16 +138,20 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
             kind=entry['kind'],
             schema=schema,
             local_engine_only=name in LOCAL_ENGINE_ONLY,
+            targets=targets,
+            untrusted=entry.get('untrusted') is True,
+            check=check,
             run=run,
         )
     return table
 
 
-def _sdk_or_helper(name: str) -> Tuple[Dict[str, Any], Callable]:
+def _sdk_or_helper(name: str) -> Tuple[Dict[str, Any], Callable, Callable]:
     helper = HELPERS.get(name)
-    params, takes_any = _params_model(name, helper or _sdk_method(name))
+    params, takes_any = _params_model(name, helper or _sdk_method(name), skip=_SERVER_PARAMS if helper else ())
+    takes_tasks = helper is not None and 'tasks' in inspect.signature(helper).parameters
 
-    async def run(engine: Any, tasks: Any, args: Dict[str, Any]) -> Any:
+    def check(args: Dict[str, Any]) -> Dict[str, Any]:
         args = args or {}
         unknown = [key for key in args if key not in params.model_fields]
         if unknown and not takes_any:
@@ -143,14 +161,19 @@ def _sdk_or_helper(name: str) -> Tuple[Dict[str, Any], Callable]:
         parsed = params.model_validate(args)
         kwargs = {field: getattr(parsed, field) for field in parsed.model_fields_set}
         kwargs.update(parsed.model_extra or {})
+        return kwargs
 
+    async def run(engine: Any, tasks: Any, kwargs: Dict[str, Any]) -> Any:
         async def call(sdk: Any) -> Any:
-            result = helper(sdk, **kwargs) if helper else _bound(sdk, name)(**kwargs)
+            if helper:
+                result = helper(sdk, **kwargs, tasks=tasks) if takes_tasks else helper(sdk, **kwargs)
+            else:
+                result = _bound(sdk, name)(**kwargs)
             return await result if inspect.isawaitable(result) else result
 
         return await engine.with_sdk(call)
 
-    return params.model_json_schema(), run
+    return params.model_json_schema(), check, run
 
 
 def _sdk_method(name: str) -> Callable:
@@ -167,7 +190,7 @@ def _sdk_method(name: str) -> Callable:
         owner = typing.get_type_hints(func)['return']
     target = getattr(owner, method, None)
     if not callable(target):
-        raise ValueError(f'{name}: not a Python SDK method, a helper here, or a legacy tool')
+        raise ValueError(f'{name}: not a Python SDK method or a helper here')
     return target
 
 
@@ -178,20 +201,10 @@ def _bound(sdk: Any, name: str) -> Callable:
     return target
 
 
-def _legacy_tools() -> Dict[str, Tuple[Dict[str, Any], Callable]]:
-    from .tooling import ToolRegistry
-    from .tools import register_all
-
-    registry = ToolRegistry(local_engine=True)
-    register_all(registry)
-    schemas = {tool.name: tool.input_schema for tool in registry.tools()}
-    return {name: (schemas[name], registry.handler(name)) for name in LEGACY_TOOLS}
-
-
 # ==== Input schemas from signatures ================================================================
 
 
-def _params_model(name: str, target: Callable) -> Tuple[type[BaseModel], bool]:
+def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[BaseModel], bool]:
     """The arguments model of ``target`` (its parameters after ``self``, or a helper's client), and whether it takes ``**kwargs``.
 
     Parameters with no JSON form (a callback, raw bytes) and local-machine ones are left out, so
@@ -209,7 +222,12 @@ def _params_model(name: str, target: Callable) -> Tuple[type[BaseModel], bool]:
             var_keyword = param.name
             continue
         annotation = hints.get(param.name, Any)
-        if param.kind is param.VAR_POSITIONAL or param.name in _LOCAL_PARAMS or not _has_json_form(annotation):
+        if (
+            param.kind is param.VAR_POSITIONAL
+            or param.name in _LOCAL_PARAMS
+            or param.name in skip
+            or not _has_json_form(annotation)
+        ):
             continue
         default = ... if param.default is param.empty else param.default
         if default is not ... and not _json_value(default):
@@ -1044,6 +1062,225 @@ async def deploy_verify_app(client: Any, app_root: str) -> Any:
     )
 
 
+# ==== Components, traces and the file-drop run =====================================================
+
+
+async def list_components(client: Any) -> Dict[str, Any]:
+    """List the components ready to use now, with your connections.
+
+    Ready means a component needs no connection, takes its secret in its own settings, or runs on
+    a connection type you have a connection for.
+
+    Returns:
+        ``components`` (``name``, ``category``, ``summary``, and ``connection`` for one that runs
+        on a connection), and a ``note`` when some components still need a connection.
+    """
+    from . import credentials as credentials_mod
+
+    summaries = ((await client.get_services()) or {}).get('services') or {}
+    catalog = credentials_mod.catalog_from_summaries(summaries)
+    kinds = credentials_mod.connection_kinds(list(catalog.values()))
+    connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None
+    components: List[Dict[str, Any]] = []
+    waiting = 0
+    for name, summary in summaries.items():
+        if not isinstance(summary, dict):
+            continue
+        entry = {'name': name, 'category': summary.get('classType'), 'summary': summary.get('description')}
+        spec = catalog.get(name)
+        if spec is not None and spec.connection is not None:
+            if credentials_mod.evaluate(spec, connections)['status'] != credentials_mod.CONNECTED:
+                waiting += 1
+                continue
+            entry['connection'] = spec.connection
+        components.append(entry)
+    result: Dict[str, Any] = {'components': components}
+    if waiting:
+        result['note'] = (
+            f'{waiting} more components need a connection first: get_services lists every component, '
+            "and describe_component gives one's setup steps."
+        )
+    return result
+
+
+async def describe_component(client: Any, name: str) -> Dict[str, Any]:
+    """Describe one component: its settings schema, lanes and whether its connection is ready.
+
+    Args:
+        name: The component's name, from list_components or get_services.
+
+    Returns:
+        The component's definition, plus ``credentials``, its connection readiness and setup
+        steps, for one that runs on a connection.
+    """
+    from . import credentials as credentials_mod
+    from .errors import ToolError
+
+    service = await client.get_service(name)
+    if service is None:
+        raise ToolError('NotFound', f'There is no component named {name}.', 'Call list_components for the names.')
+    result = dict(service)
+    spec = credentials_mod.catalog_from_definitions({name: service}).get(name)
+    if spec is not None:
+        kinds = credentials_mod.connection_kinds([spec])
+        connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None
+        result['credentials'] = credentials_mod.describe_state(spec, credentials_mod.evaluate(spec, connections))
+    return result
+
+
+_TRACES_GONE = (
+    'Runs are kept 7 days (dev) or 30 days (deployed), or less under the log caps. '
+    'Run the pipeline again for a fresh trace.'
+)
+
+
+async def log_traces(
+    client: Any,
+    project_id: str,
+    source: str,
+    team_id: str = '',
+    n: Annotated[int, Field(ge=1, le=100)] = 20,
+    chapter_begin_seq: Optional[int] = None,
+) -> Dict[str, Any]:
+    """List summaries of a run's traces: one per file or document that went through the pipeline.
+
+    Args:
+        project_id: The pipeline's project id.
+        source: The source component id.
+        team_id: The team whose deployed runs to read; empty for your own runs.
+        n: Most traces to return (default 20, at most 100).
+        chapter_begin_seq: A past run's ``beginSeq`` from ``log.chapters``; empty for the latest run.
+
+    Returns:
+        ``traces`` (finished) and ``open`` (still running), each with the ``beginSeq`` that
+        ``log_trace`` takes.
+    """
+    from .errors import ToolError
+
+    session = client.log.open_event_stream(project_id, source, team_id=team_id)
+    try:
+        if chapter_begin_seq is None:
+            await session.seek('live')
+        else:
+            chapters = ((await client.log.chapters(project_id, source, team_id=team_id)) or {}).get('chapters') or []
+            chapter = next((c for c in chapters if c.get('beginSeq') == chapter_begin_seq), None)
+            if chapter is None:
+                raise ToolError('NotFound', f'Run {chapter_begin_seq} was not found or has expired.', _TRACES_GONE)
+            await session.seek(chapter.get('endTime') or 'live')
+        found = (await session.get_traces(n)) or {}
+    finally:
+        session.close_event_stream()
+    result = {'traces': found.get('closed') or [], 'open': found.get('open') or []}
+    if not result['traces'] and not result['open']:
+        result['note'] = "No traces were recorded. The run may have used pipelineTraceLevel 'none'."
+    return result
+
+
+async def log_trace(client: Any, project_id: str, source: str, begin_seq: int, team_id: str = '') -> Dict[str, Any]:
+    """Read one trace: a summary plus every step it took through the pipeline, with lane data.
+
+    Args:
+        project_id: The pipeline's project id.
+        source: The source component id.
+        begin_seq: The trace's ``beginSeq``, from ``log_traces``.
+        team_id: The team whose deployed runs to read; empty for your own runs.
+
+    Returns:
+        ``summary`` and ``events``.
+    """
+    from .errors import ToolError
+
+    session = client.log.open_event_stream(project_id, source, team_id=team_id)
+    try:
+        await session.seek('live')
+        try:
+            found = (await session.get_trace(begin_seq)) or {}
+        except KeyError:
+            raise ToolError('NotFound', f'Trace {begin_seq} was not found or has expired.', _TRACES_GONE) from None
+    finally:
+        session.close_event_stream()
+    return {'summary': found.get('summary'), 'events': found.get('events') or []}
+
+
+def upload_link(client: Any, tasks: Any, token: str, address: str) -> Dict[str, Any]:
+    """A one-time link that uploads files into the run ``token`` at ``address``, as this caller.
+
+    The run is tracked so the upload route can check the link against it; a link dies with its run.
+    """
+    from . import identity
+    from .apps import upload_url
+
+    origin, engine = identity.MCP_ORIGIN.get(), identity.ENGINE_ORIGIN.get()
+    if not origin or not engine:
+        raise RuntimeError('MCP and engine origins are not bound: upload links are made only under handle_mcp')
+    tasks.add(address, instance=token)
+    nonce = tasks.issue_upload_nonce(address, identity.CALLER_AUTH.get())
+    return {
+        'token': token,
+        'upload_url': upload_url(origin, nonce),
+        'dropper_url': f'{engine}/?appid=rocketride.playground&pipe={address}',
+    }
+
+
+async def run_dropper_pipe(
+    client: Any,
+    pipeline: Dict[str, Any],
+    ttl: Optional[int] = None,
+    use_existing: Optional[bool] = None,
+    source: Optional[str] = None,
+    threads: Optional[int] = None,
+    pipelineTraceLevel: Literal['none', 'metadata', 'summary', 'full'] = 'summary',
+    *,
+    tasks: Any,
+) -> Dict[str, Any]:
+    """Start a pipeline that takes files over HTTP and return its upload link.
+
+    Args:
+        pipeline: The pipeline definition, inline.
+        ttl: Seconds the run lives; 0 for no limit.
+        use_existing: Join a run of this pipeline that is already going instead of starting one.
+        source: The source component to send to.
+        threads: Threads for the run.
+        pipelineTraceLevel: The trace detail to record (default summary, which log_traces reads).
+
+    Returns:
+        ``token`` (the run), ``upload_url`` (a one-time link for one multipart POST; each answer
+        carries the next link), ``dropper_url`` (a page where a person drops files),
+        ``projectId`` and ``source``.
+    """
+    options = {'ttl': ttl, 'use_existing': use_existing, 'source': source, 'threads': threads}
+    started = await client.use(
+        pipeline=pipeline,
+        pipelineTraceLevel=pipelineTraceLevel,
+        **{key: value for key, value in options.items() if value is not None},
+    )
+    started = started or {}
+    if not started.get('token') or not started.get('address'):
+        raise RuntimeError('The engine did not return a run token and address, so there is no run to upload into')
+    return {
+        **upload_link(client, tasks, started['token'], started['address']),
+        'projectId': started.get('projectId'),
+        'source': started.get('source'),
+    }
+
+
+def encode(value: Any) -> Any:
+    """``value`` as JSON: bytes as ``{"base64": ...}``, dataclasses and models as objects, anything else as text."""
+    if isinstance(value, (bytes, bytearray)):
+        return {'base64': base64.b64encode(bytes(value)).decode('ascii')}
+    if isinstance(value, BaseModel):
+        return encode(value.model_dump(mode='json'))
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return encode(dataclasses.asdict(value))
+    if isinstance(value, dict):
+        return {str(key): encode(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [encode(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
 def get_account_info(client: Any) -> Dict[str, Any]:
     """Who you are signed in as: your profile, org, teams and team order.
 
@@ -1067,4 +1304,10 @@ HELPERS: Dict[str, Callable[..., Any]] = {
     'deploy.create_pipe': deploy_create_pipe,
     'deploy.create_app': deploy_create_app,
     'deploy.verify_app': deploy_verify_app,
+    'list_components': list_components,
+    'describe_component': describe_component,
+    'scaffold_node': scaffold_node,
+    'log_traces': log_traces,
+    'log_trace': log_trace,
+    'run_dropper_pipe': run_dropper_pipe,
 }

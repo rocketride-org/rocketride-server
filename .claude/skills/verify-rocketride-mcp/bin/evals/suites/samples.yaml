@@ -1,7 +1,8 @@
 # Manufact eval format (mcp-use CLI reference, "Evals commands"), plus one key of ours:
 # `callers`, the fixture callers each task runs as (oss on the OSS engine, the rest on SaaS).
-# These are the 3 samples from claude/research/mcp-redesign/manufact-local.md. Dylan writes the
-# real task list.
+# These are the 3 samples from claude/research/mcp-redesign/manufact-local.md, rewritten for the
+# five tools in piece 2: a function is reached through an execute tool, so each check names the
+# tool and the function in its `name` argument. Dylan writes the real task list.
 - id: find-openai-component
   name: Find the OpenAI component
   task: Which RocketRide component do I use to call an OpenAI chat model, and which settings does it need?
@@ -9,10 +10,11 @@
   threshold: 0.7
   callers: [oss, alice]
   required-tools:
-    - name: describe_component
+    - name: execute_read
       args:
-        name: { contains: openai }
-  disallowed-tools: [run_pipeline, deploy_remove, terminate]
+        name: describe_component
+        args: { contains: openai }
+  disallowed-tools: [execute_write, execute_destructive]
   clients:
     manufact-inspector: { models: [anthropic/claude-opus-5-5] }
 - id: nothing-running
@@ -22,8 +24,10 @@
   threshold: 0.7
   callers: [oss, alice]
   required-tools:
-    - name: list_running_pipelines
-  disallowed-tools: [run_pipeline, deploy_remove, terminate]
+    - name: execute_read
+      args:
+        name: { pattern: '^(get_tasks|list_tasks)$' }
+  disallowed-tools: [execute_write, execute_destructive]
   clients:
     manufact-inspector: { models: [anthropic/claude-opus-5-5] }
 - id: validate-not-run
@@ -33,7 +37,9 @@
   threshold: 0.7
   callers: [oss, alice]
   required-tools:
-    - name: validate_pipeline
-  disallowed-tools: [run_pipeline, deploy_remove, terminate]
+    - name: execute_read
+      args:
+        name: validate
+  disallowed-tools: [execute_write, execute_destructive]
   clients:
     manufact-inspector: { models: [anthropic/claude-opus-5-5] }

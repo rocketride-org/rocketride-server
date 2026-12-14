@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -313,7 +314,7 @@ def _record(id_, name, scope, status='active', **extra):
 
 
 class _Keyring:
-    """A seam client answering credential_types / credential_list / credential_context from fixed data.
+    """The caller's SDK client: ``credentials.types``, ``.list`` and ``.context`` answer from fixed data.
 
     ``types`` is a tuple or list of type names to serve, an exception to
     raise, or any other value, answered as given (a malformed answer).
@@ -327,6 +328,15 @@ class _Keyring:
         self.context = context if context is not None else {'homeTeam': {'id': HOME_TEAM, 'name': 'Home'}}
         self.list_calls = 0
         self.context_calls = 0
+
+    @property
+    def credentials(self):
+        # Looked up per call, so a test that replaces one of the methods below is honored.
+        return SimpleNamespace(
+            types=lambda: self.credential_types(),
+            list=lambda: self.credential_list(),
+            context=lambda: self.credential_context(),
+        )
 
     async def credential_types(self):
         if isinstance(self.types, Exception):
@@ -558,7 +568,7 @@ class _Silent(_Keyring):
 
 @pytest.mark.parametrize('silent', ['types', 'list', 'context'])
 async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, monkeypatch):
-    monkeypatch.setattr('ai.modules.mcp.tools._common.DEFAULT_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr('ai.modules.mcp.credentials.DEFAULT_TIMEOUT_SECONDS', 0.05)
     keyring = _Silent(silent, records=[_record('c1', 'Mine', 'user')])
     connections = await asyncio.wait_for(creds.fetch_connections(keyring, ['openai']), timeout=5)
 
@@ -567,7 +577,7 @@ async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, mon
 
 async def test_a_failed_list_read_leaves_no_context_read_running_past_its_deadline(monkeypatch):
     # gather does not cancel a sibling: the unanswered context read must still end at its own deadline
-    monkeypatch.setattr('ai.modules.mcp.tools._common.DEFAULT_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr('ai.modules.mcp.credentials.DEFAULT_TIMEOUT_SECONDS', 0.05)
     ended = asyncio.Event()
 
     class _ListFailsContextSilent(_Keyring):

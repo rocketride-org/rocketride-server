@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from starlette.routing import Mount, Route
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
 
 from ai.constants import CONST_DEFAULT_WEB_HOST, CONST_DEFAULT_WEB_PORT
 from ai.web import oauth_resource, openai_apps_challenge
@@ -220,9 +221,8 @@ def _claimed(claimants: List[str]) -> RuntimeError:
 def _base_url_from_uri(uri: str) -> str:
     """Normalize a configured ``rocketride_uri`` to its HTTP(S) origin.
 
-    Mirrors ``WsEngineClient.base_url`` exactly (ws(s):// -> http(s)://, no
-    trailing slash) but works from the raw configured string, so callers that
-    only need the origin -- not a connected client -- don't have to build one.
+    ws(s):// becomes http(s)://, with no trailing slash. It works from the raw
+    configured string, so callers that only need the origin don't build a client.
     """
     uri = uri or ''
     if uri.startswith('ws://'):
@@ -765,6 +765,29 @@ def _log_bind_mode(bind_host: str, local_engine: bool, host_configured: bool) ->
         )
 
 
+def _transport_security(local_engine: bool, mcp_origin: str) -> Optional[TransportSecuritySettings]:
+    """The ``Host`` and ``Origin`` checks against DNS rebinding, for an engine bound to loopback.
+
+    A local engine answers only to loopback names and its own public origin (on any port: a
+    client may reach it through a local proxy or tunnel). A browser page whose name was rebound
+    to 127.0.0.1 sends its own ``Host`` and ``Origin``, so the transport refuses it (421 or 403).
+    A deployed engine is reached under names this process does not know (its public host, its
+    cluster name), and every call needs a bearer credential a rebound page never has, so its
+    checks are left off.
+    """
+    if not local_engine:
+        return None
+    names = ('127.0.0.1', 'localhost', '[::1]')
+    own = urlsplit(mcp_origin)
+    hosts = [*names, *(f'{name}:*' for name in names), own.netloc]
+    origins = [
+        *(f'{scheme}://{name}' for scheme in ('http', 'https') for name in names),
+        *(f'{scheme}://{name}:*' for scheme in ('http', 'https') for name in names),
+        f'{own.scheme}://{own.netloc}',
+    ]
+    return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
+
+
 def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     """Mount the Streamable-HTTP MCP endpoint on the engine web server.
 
@@ -851,6 +874,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         event_store=None,
         json_response=False,
         stateless=True,
+        security_settings=_transport_security(local_engine, mcp_origin),
     )
 
     # ------------------------------------------------------------------
@@ -931,6 +955,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # The origin links back to this server ride the same context: a tool
         # composing /mcp/upload/{nonce} reads it rather than the engine URI.
         origin_token = identity.MCP_ORIGIN.set(mcp_origin)
+        engine_origin_token = identity.ENGINE_ORIGIN.set(engine_origin)
         try:
             await session_manager.handle_request(scope, receive, send)
         finally:
@@ -953,6 +978,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
                         logger.warning('per-request MCP engine client close interrupted by %r; continuing drain', exc)
                         pending = exc
             finally:
+                identity.ENGINE_ORIGIN.reset(engine_origin_token)
                 identity.MCP_ORIGIN.reset(origin_token)
                 identity.REQUEST_CLIENTS.reset(clients_token)
                 identity.CALLER_AUTH.reset(auth_token)

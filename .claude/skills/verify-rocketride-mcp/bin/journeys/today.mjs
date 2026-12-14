@@ -1,5 +1,5 @@
-// Journeys that run on today's server: runs isolation, the rights matrix, publishing and the
-// README rule. They go through ops.mjs so they keep working after piece 2.
+// Journeys that ran on the server before the redesign and must keep passing: runs isolation, the
+// rights matrix, publishing and the README rule. Function calls go through ops.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
 import { run } from '../lib/proc.mjs';
@@ -14,43 +14,44 @@ const text = (r) => JSON.stringify(r?.body ?? '');
 
 async function sessions(ctx, names) {
 	const out = {};
-	for (const name of names) {
-		const session = await ctx.as(name);
-		out[name] = opsFor(ctx, session, ctx.surfaces.saas);
-	}
+	for (const name of names) out[name] = opsFor(ctx, await ctx.as(name));
 	return out;
 }
 
 export async function runsIsolation(ctx) {
 	const op = await sessions(ctx, ['alice', 'bob', 'carol']);
-	const once = await op.alice('run', { pipeline: echoPipe('rrv once'), inputs: 'hello from alice' });
-	ctx.check('alice runs a pipe and gets its output', !once.error && text(once).includes('hello from alice'), once.body?.result?.text ?? once.message);
+	const once = await op.alice('submit', { pipeline: echoPipe('rrv once'), data: 'hello from alice' });
+	ctx.check('alice runs a pipe and gets its output', !once.error && text(once).includes('hello from alice'), JSON.stringify(once.result?.text ?? once.message));
 
-	const held = await op.alice('run', { pipeline: echoPipe('rrv held'), ttl: 300 });
-	const address = held.body?.address;
-	ctx.check('alice starts a run that stays open', !held.error && address, address ?? held.message);
+	const held = await op.alice('use', { pipeline: echoPipe('rrv held'), ttl: 300 });
+	const token = held.result?.token;
+	ctx.check('alice starts a run that stays open', !held.error && token, token ?? held.message);
 
 	const denied = /Access denied: not your control/;
 	for (const [who, why] of [['carol', 'another org'], ['bob', 'same org, another team']]) {
-		for (const [name, args] of [['monitor', { address, timeout: 1 }], ['send', { address, input: 'intruder' }], ['terminate', { address }]]) {
+		for (const [name, args] of [['get_task_status', { token }], ['send', { token, data: 'intruder' }], ['terminate', { token }]]) {
 			const r = await op[who](name, args);
 			ctx.check(`${who} (${why}) cannot ${name} alice's run`, r.error && denied.test(r.message), r.message);
 		}
+		// monitor answers every token the engine refuses as gone (piece 1), with nothing of the run in it.
+		const mon = await op[who]('monitor', { token, timeout: 1 });
+		const blind = !mon.error && mon.result?.reason === 'gone' && mon.result?.state === 'unknown' && Object.keys(mon.result?.status ?? {}).length === 0;
+		ctx.check(`${who} (${why}) cannot monitor alice's run: it reads as gone, with no status`, blind || (mon.error && denied.test(mon.message)), text(mon).slice(0, 200));
 	}
-	const mon = await op.alice('monitor', { address, timeout: 1 });
-	ctx.check('alice monitors her own run', !mon.error && mon.body?.terminal === false, mon.body?.state_label ?? mon.message);
-	const sent = await op.alice('send', { address, input: 'second message' });
+	const mon = await op.alice('monitor', { token, timeout: 1 });
+	ctx.check('alice monitors her own run', !mon.error && mon.result?.state === 'running', `${mon.result?.state} (${mon.result?.reason})`);
+	const sent = await op.alice('send', { token, data: 'second message' });
 	ctx.check('alice sends to her own run and reads the output', !sent.error && text(sent).includes('second message'), text(sent).slice(0, 200));
-	const term = await op.alice('terminate', { address });
+	const term = await op.alice('terminate', { token });
 	ctx.check('alice terminates her own run', !term.error, term.message || 'terminated');
 
 	const marker = `rrv-${crypto.randomUUID()}`;
-	const [seed] = await ctx.sdk('alice', [{ method: 'fs_write_string', args: ['rrv/isolation.txt', marker] }]);
-	ctx.check('alice has a file in her store (seeded through the SDK; no MCP tool writes the store today)', seed.ok, seed.error ?? 'rrv/isolation.txt');
-	const mine = await op.alice('storeRead', { path: 'rrv/isolation.txt' });
+	const seed = await op.alice('fs_write', { path: 'rrv/isolation.txt', content: marker });
+	ctx.check('alice writes a file in her store (execute_write fs_write)', !seed.error, seed.message || 'rrv/isolation.txt');
+	const mine = await op.alice('fs_read', { path: 'rrv/isolation.txt' });
 	ctx.check('alice reads her store file through MCP', !mine.error && text(mine).includes(marker), text(mine).slice(0, 160));
 	for (const who of ['bob', 'carol']) {
-		const r = await op[who]('storeRead', { path: 'rrv/isolation.txt' });
+		const r = await op[who]('fs_read', { path: 'rrv/isolation.txt' });
 		ctx.check(`${who} cannot read alice's store file`, !text(r).includes(marker), r.message || text(r).slice(0, 160));
 	}
 }
@@ -64,8 +65,9 @@ const DENY = {
 };
 
 // alice publishes to every audience; then each caller tries what the account check decides.
-// A version goes live only with a README (piece 4f), which no MCP tool carries yet, so each caller
-// adds a version with one through the SDK and points the target at it through MCP.
+// A version goes live only with a README (piece 4f), so each caller adds a version with one through
+// the SDK and points the target at it through MCP (execute_write deploy.deploy). The TypeScript
+// client speaks 2025-11-25, so the @org and @public changes run unasked, as an older app's would.
 export async function rightsUnchanged(ctx) {
 	const op = await sessions(ctx, ['alice', 'bob', 'carol', 'alice_alpha']);
 	const dev = ctx.fixtures.orgs.A.developerId;
@@ -83,7 +85,7 @@ export async function rightsUnchanged(ctx) {
 	};
 	const add = async (who, target, expect, rule) => {
 		const project = await draft(who, `rrv ${who} ${target}`);
-		cell(who, `deploys to ${target}`, await op[who]('deployToTeam', { project_id: project, version: 1, team_id: target }), expect, rule);
+		cell(who, `deploys to ${target}`, await op[who]('deploy.deploy', { project_id: project, version: 1, team_id: target }), expect, rule);
 		return { project };
 	};
 
@@ -102,17 +104,17 @@ export async function rightsUnchanged(ctx) {
 	ctx.check('alice submits the version for review (SDK)', submit.ok, submit.error ?? 'submitted');
 	const [approve] = await ctx.sdk('root', [{ command: 'rrext_app', args: { subcommand: 'admin_approve', appId: deployed.public, version: 1 } }]);
 	ctx.check('root (sys.app) approves it (SDK)', approve.ok, approve.error ?? 'approved');
-	cell('alice', 'publishes the reviewed version to @public', await op.alice('deployToTeam', { project_id: deployed.public, version: 1, team_id: '@public' }), 'allow');
+	cell('alice', 'publishes the reviewed version to @public', await op.alice('deploy.deploy', { project_id: deployed.public, version: 1, team_id: '@public' }), 'allow');
 
 	const list = async (who) => {
-		const r = await op[who]('deployList', {});
-		const read = !r.error && Array.isArray(r.body?.deployments);
-		ctx.check(`${who} reads deploy_list`, read, r.error ? r.message : `${r.body?.deployments?.length} listed`);
-		return read ? r.body.deployments.map((d) => d.projectId) : [];
+		const r = await op[who]('deploy.list', {});
+		const read = !r.error && Array.isArray(r.result?.rows);
+		ctx.check(`${who} reads deploy.list`, read, r.error ? r.message : `${r.result?.rows?.length} listed`);
+		return read ? r.result.rows.map((d) => d.projectId) : [];
 	};
 	const lists = { alice: await list('alice'), bob: await list('bob'), carol: await list('carol'), alice_alpha: await list('alice_alpha') };
 	ctx.write('deploy-lists.json', { deployed, lists });
-	const sees = (who, key, expect) => ctx.check(`${who} ${expect ? 'sees' : 'does not see'} alice's ${key} deployment in deploy_list`, lists[who].includes(deployed[key]) === expect, lists[who].length + ' listed');
+	const sees = (who, key, expect) => ctx.check(`${who} ${expect ? 'sees' : 'does not see'} alice's ${key} deployment in deploy.list`, lists[who].includes(deployed[key]) === expect, lists[who].length + ' listed');
 	sees('alice', 'me', true);
 	sees('alice', 'alpha', true);
 	sees('alice', 'org', true);
@@ -120,20 +122,20 @@ export async function rightsUnchanged(ctx) {
 	sees('bob', 'alpha', false);
 	sees('bob', 'me', false);
 	sees('alice_alpha', 'alpha', true);
-	ctx.check('alice_alpha does not see the Beta deployment in deploy_list', !lists.alice_alpha.includes(deployed.beta), lists.alice_alpha.length + ' listed');
-	ctx.check('carol sees none of org A in deploy_list', !lists.carol.some((p) => p.startsWith(`${dev}.`)), lists.carol.length + ' listed');
+	ctx.check('alice_alpha does not see the Beta deployment in deploy.list', !lists.alice_alpha.includes(deployed.beta), lists.alice_alpha.length + ' listed');
+	ctx.check('carol sees none of org A in deploy.list', !lists.carol.some((p) => p.startsWith(`${dev}.`)), lists.carol.length + ' listed');
 
 	const teamOf = (key) => (key === 'org' ? `=org/${ctx.fixtures.orgs.A.orgId}` : `=team/${ctx.fixtures.orgs.A.teams.alpha.teamId}`);
-	cell('carol', "reads the status of alice's @org deployment", await op.carol('deployStatus', { project_id: deployed.org, team_id: teamOf('org') }), 'deny', DENY.namespace);
-	cell('carol', "lists the versions of alice's @org deployment", await op.carol('deployVersions', { project_id: deployed.org }), 'deny', DENY.namespace);
-	cell('carol', "removes alice's @org deployment", await op.carol('deployRemove', { project_id: deployed.org, team_id: teamOf('org') }), 'deny', DENY.namespace);
-	cell('carol', "removes alice's @public deployment", await op.carol('deployRemove', { project_id: deployed.public, team_id: '@public' }), 'deny', DENY.namespace);
-	cell('bob', "reads the status of alice's @Alpha deployment", await op.bob('deployStatus', { project_id: deployed.alpha, team_id: teamOf('alpha') }), 'deny', DENY.noTeam);
-	cell('bob', "disables alice's @org deployment", await op.bob('deployDisable', { project_id: deployed.org, team_id: teamOf('org') }), 'deny', DENY.orgAdmins);
-	cell('alice', 'reads the status of her own @org deployment', await op.alice('deployStatus', { project_id: deployed.org, team_id: teamOf('org') }), 'allow');
+	cell('carol', "reads the status of alice's @org deployment", await op.carol('deploy.get', { project_id: deployed.org, team_id: teamOf('org') }), 'deny', DENY.namespace);
+	cell('carol', "lists the versions of alice's @org deployment", await op.carol('deploy.versions', { project_id: deployed.org }), 'deny', DENY.namespace);
+	cell('carol', "removes alice's @org deployment", await op.carol('deploy.remove', { project_id: deployed.org, team_id: teamOf('org') }), 'deny', DENY.namespace);
+	cell('carol', "removes alice's @public deployment", await op.carol('deploy.remove', { project_id: deployed.public, team_id: '@public' }), 'deny', DENY.namespace);
+	cell('bob', "reads the status of alice's @Alpha deployment", await op.bob('deploy.get', { project_id: deployed.alpha, team_id: teamOf('alpha') }), 'deny', DENY.noTeam);
+	cell('bob', "disables alice's @org deployment", await op.bob('deploy.disable', { project_id: deployed.org, team_id: teamOf('org') }), 'deny', DENY.orgAdmins);
+	cell('alice', 'reads the status of her own @org deployment', await op.alice('deploy.get', { project_id: deployed.org, team_id: teamOf('org') }), 'allow');
 }
 
-function writeReadmePipe(dir, name, readme, developerId) {
+export function writeReadmePipe(dir, name, readme, developerId) {
 	fs.mkdirSync(dir, { recursive: true });
 	const pipe = echoPipe(name);
 	fs.writeFileSync(path.join(dir, 'echo.pipe'), JSON.stringify(pipe, null, 2));
@@ -157,10 +159,10 @@ export async function publishStillWorks(ctx) {
 	});
 	ctx.check('CLI `rocketride deploy add <pipe> --deploy-to @Alpha` publishes it', cli.code === 0, `exit ${cli.code}; see ${ctx.rel}/cli-deploy-add.log`);
 
-	const op = opsFor(ctx, await ctx.as('alice'), ctx.surfaces.saas);
+	const op = opsFor(ctx, await ctx.as('alice'));
 	for (const [route, p] of [['SDK', sdkPipe], ['CLI', cliPipe]]) {
-		const v = await op('deployVersions', { project_id: p.project });
-		const manifest = JSON.stringify(v.body ?? {});
+		const v = await op('deploy.versions', { project_id: p.project });
+		const manifest = JSON.stringify(v.result ?? {});
 		ctx.check(`the ${route}-published version names its README`, !v.error && /"readme":"[^"]+"/.test(manifest), manifest.match(/"readme":"[^"]*"/)?.[0] ?? v.message);
 	}
 
@@ -187,7 +189,7 @@ export async function readmeRuleBuilt(ctx) {
 export async function readmeRule(ctx) {
 	const dev = ctx.fixtures.orgs.A.developerId;
 	const alpha = ctx.fixtures.orgs.A.teams.alpha.teamId;
-	const op = opsFor(ctx, await ctx.as('alice'), ctx.surfaces.saas);
+	const op = opsFor(ctx, await ctx.as('alice'));
 	const sdk = async (who, method, args, kwargs = {}) => (await ctx.sdk(who, [{ method, args, kwargs }]))[0];
 	const fixes = (message) => /README/.test(message ?? '') && /"readme": "README\.md"/.test(message ?? '');
 
@@ -206,8 +208,8 @@ export async function readmeRule(ctx) {
 			ctx.check(`adding a version with ${what} straight to ${target} is refused, saying how to fix it (SDK add_pipe)`, !r.ok && fixes(r.error), r.error ?? 'went live');
 		}
 	}
-	const mcpAdd = await op('deployAdd', { pipeline: echoPipe('rrv mcp no readme'), deploy_to: '@me', comment: 'rrv readme rule' });
-	ctx.check('adding a pipeline with no README straight to @me is refused, saying how to fix it (MCP deploy_add)', mcpAdd.error && fixes(mcpAdd.message), mcpAdd.message || 'went live');
+	const mcpAdd = await op('deploy.add', { pipeline: echoPipe('rrv mcp no readme'), deploy_to: '@me', comment: 'rrv readme rule' });
+	ctx.check('adding a pipeline with no README straight to @me is refused, saying how to fix it (MCP deploy.add)', mcpAdd.error && fixes(mcpAdd.message), mcpAdd.message || 'went live');
 
 	const versions = {};
 	for (const [what, pipe] of Object.entries(unreal)) {
@@ -215,24 +217,24 @@ export async function readmeRule(ctx) {
 		versions[what] = draft.result?.artifact?.version;
 		ctx.check(`a version with ${what} is still added as a draft, with no target (SDK add_pipe)`, draft.ok, draft.error ?? `version ${versions[what]}`);
 		for (const target of ['@me', '@Alpha', '@org']) {
-			const r = await op('deployToTeam', { project_id: pipe.project, version: versions[what], team_id: target });
-			ctx.check(`pointing ${target} at a version with ${what} is refused, saying how to fix it (MCP deploy_to_team)`, r.error && fixes(r.message), r.message || 'went live');
+			const r = await op('deploy.deploy', { project_id: pipe.project, version: versions[what], team_id: target });
+			ctx.check(`pointing ${target} at a version with ${what} is refused, saying how to fix it (MCP deploy.deploy)`, r.error && fixes(r.message), r.message || 'went live');
 		}
 	}
 	const bare = unreal['no README'];
 	const [submit] = await ctx.sdk('alice', [{ method: 'submit_app', args: [bare.project, versions['no README']] }]);
 	const [approve] = await ctx.sdk('root', [{ command: 'rrext_app', args: { subcommand: 'admin_approve', appId: bare.project, version: versions['no README'] } }]);
 	ctx.check('the version with no README is submitted and approved for the store (SDK)', submit.ok && approve.ok, submit.error ?? approve.error ?? 'approved');
-	const pub = await op('deployToTeam', { project_id: bare.project, version: versions['no README'], team_id: '@public' });
-	ctx.check('pointing @public at the approved version with no README is refused, saying how to fix it (MCP deploy_to_team)', pub.error && fixes(pub.message), pub.message || 'went live');
+	const pub = await op('deploy.deploy', { project_id: bare.project, version: versions['no README'], team_id: '@public' });
+	ctx.check('pointing @public at the approved version with no README is refused, saying how to fix it (MCP deploy.deploy)', pub.error && fixes(pub.message), pub.message || 'went live');
 
 	const real = writeReadmePipe(path.join(ctx.scratch, 'real'), 'rrv real readme', README, dev);
 	for (const target of ['@me', '@org']) {
 		const r = await sdk('alice', 'deploy.add_pipe', [real.file], { deploy_to: target, comment: 'rrv readme rule' });
 		ctx.check(`a version with a real README goes live at ${target} (SDK add_pipe)`, r.ok, r.error ?? `version ${r.result?.artifact?.version}`);
 	}
-	const toAlpha = await op('deployToTeam', { project_id: real.project, version: 1, team_id: '@Alpha' });
-	ctx.check('pointing @Alpha at a version with a real README works (MCP deploy_to_team)', !toAlpha.error, toAlpha.message || 'deployed');
+	const toAlpha = await op('deploy.deploy', { project_id: real.project, version: 1, team_id: '@Alpha' });
+	ctx.check('pointing @Alpha at a version with a real README works (MCP deploy.deploy)', !toAlpha.error, toAlpha.message || 'deployed');
 
 	const old = echoPipe('rrv live before the rule');
 	const oldName = `${dev}.${old.project_id}`;
@@ -240,11 +242,11 @@ export async function readmeRule(ctx) {
 	fs.writeFileSync(spec, JSON.stringify({ orgId: ctx.fixtures.orgs.A.orgId, userId: ctx.fixtures.users.alice.userId, registryName: oldName, pipeline: old, audience: `=team/${alpha}`, billingTeam: alpha }));
 	const seeded = await run({ cmd: engineOf(ctx.worktree), args: [path.join(PY, 'publish_before_rule.py'), spec], cwd: ctx.scratch, env: saasEnv(ctx.state), logFile: path.join(ctx.dir, 'publish-before-rule.log') });
 	ctx.check('a pipe with no README is live at @Alpha from before the rule (account calls the door made then)', seeded.code === 0, `exit ${seeded.code}; see ${ctx.rel}/publish-before-rule.log`);
-	const status = await op('deployStatus', { project_id: oldName, team_id: `=team/${alpha}` });
-	ctx.check('it is still enabled at @Alpha (MCP deploy_status)', !status.error && status.body?.deployment?.state === 'enabled', status.body?.deployment?.state ?? status.message);
+	const status = await op('deploy.get', { project_id: oldName, team_id: `=team/${alpha}` });
+	ctx.check('it is still enabled at @Alpha (MCP deploy.get)', !status.error && status.result?.state === 'enabled', status.result?.state ?? status.message);
 	const ran = await sdk('alice', 'submit', [], { name: `@Alpha/${oldName}`, data: 'still live', mimetype: 'text/plain' });
 	ctx.check('it still runs by address (SDK submit)', ran.ok && JSON.stringify(ran.result).includes('still live'), ran.error ?? JSON.stringify(ran.result).slice(0, 300));
-	const repoint = await op('deployToTeam', { project_id: oldName, version: 1, team_id: '@me' });
-	ctx.check('pointing a new audience at it is refused, saying how to fix it (MCP deploy_to_team)', repoint.error && fixes(repoint.message), repoint.message || 'went live');
+	const repoint = await op('deploy.deploy', { project_id: oldName, version: 1, team_id: '@me' });
+	ctx.check('pointing a new audience at it is refused, saying how to fix it (MCP deploy.deploy)', repoint.error && fixes(repoint.message), repoint.message || 'went live');
 	ctx.note('Not covered here: "out of search". Search is pieces 4c to 4e, whose journeys (p07, p09) check it.');
 }

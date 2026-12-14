@@ -15,7 +15,7 @@ Users put files of up to 500 MB into their store through Claude's file transfers
 
 Preconditions:
 
-- For p15: the redesign surface is listed and `tools/upload.py` exists. The widget origin the host uses (`http://rrv-widget.localhost:<host port>`) is allowed on the upload route by however piece 6 configures widget origins; record the setting here.
+- For p15: the redesign surface is listed, `tools/upload.py` exists and the upload route writes into the store (`open_write` in `apps.py`); until then p15 reports not built. The widget origin the host uses (`http://rrv-widget.localhost:<host port>`) is allowed on the upload route by however piece 6 configures widget origins; record the setting here.
 
 - **Host (s1).** `bin/journeys/system.mjs` reads the tool's `ui://` resource, serves it on its own origin, connects ext-apps `AppBridge` in headless Chromium, sends the tool input and result, and screenshots `dropper-ready.png`. Choosing a file then shows the widget's answer (`dropper-after-upload.png`, `upload-observation.txt`, `host-events.json`).
 - **curl link (p15, to write).** Call `upload_file` for `rrv/up.bin`; `curl -F file=@<1 MB file> <link>` returns success and `fs_read`/`fs_stat` shows the file; the same link again is refused; a link for another path is refused; a link older than an hour is refused (shorten the hour only through a setting piece 6 adds, never by editing code).
@@ -26,4 +26,4 @@ Preconditions:
 
 - Today (491776ab4) the widget's upload from a non-local origin is blocked by CORS (`RR_CORS_ORIGINS` allows only localhost), which is the plan's unconfirmed claude.ai problem reproduced locally. s1 records it as an observation; p15 owns the fix.
 - The host stand-in does not enforce the resource's CSP the way Claude and ChatGPT do. Hosted apps stay manual checks for Dylan.
-- `run_dropper_pipe` needs a `pipeline`; the echo pipe is enough to render the widget.
+- Until piece 6, `upload_file` takes the token of a run the caller can see and its link feeds that run. s1 starts one with `execute_write run_dropper_pipe` (the echo pipe is enough), then calls `upload_file {token}`.

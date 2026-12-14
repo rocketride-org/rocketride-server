@@ -5,10 +5,10 @@ An app connected to `/mcp` sees five tools: `search`, `execute_read`, `execute_w
 ## Sub-features
 
 - `p01-five-tools`: only the 5 tools are listed on both engines; an old name errors and points to `search`. Body written.
-- `p02-execute-split`: each of the 122 functions in `operations.yaml` runs only through its kind's tool; the wrong tool errors naming the right one. Body written.
-- `p06-asks`: destructive calls and `@org` or `@public` changes ask through elicitation; declining stops the call. Body unwritten (piece 2).
-- `p16-result-shapes`: results over 40,000 characters are cut with instructions; errors carry a hint; argument errors include the schema; untrusted content is marked. Body unwritten (piece 2).
-- `p17-call-log`: every call is logged with user, team, tool and outcome. Body unwritten (piece 2).
+- `p02-execute-split`: each of the 121 functions in `operations.yaml` runs only through its kind's tool; the wrong tool errors naming the right one. Body written.
+- `p06-asks`: destructive calls and `@org` or `@public` changes ask through the 2026-07-28 round trip; declining stops the call. Body written.
+- `p16-result-shapes`: results over 40,000 characters are cut with instructions; errors carry a hint; argument errors include the schema; untrusted content is marked. Body written.
+- `p17-call-log`: every call is logged with user, team, tool and outcome. Body written.
 
 ## How to get to it (user POV)
 
@@ -20,17 +20,17 @@ An app connected to `/mcp` sees five tools: `search`, `execute_read`, `execute_w
 Preconditions:
 
 - `rrv doctor` reports the `redesign` surface on both engines.
-- `packages/client-common/operations.yaml` exists with `description`, `group` and `kind` per function.
+- `packages/client-common/operations.yaml` exists with `description`, `group` and `kind` per function, plus `target` on the 15 functions that ask before `@org` or `@public`.
 
 - **Five tools.** List tools as alice (SaaS) and as `oss`. Both lists are exactly the five names.
 - **Old name.** Call `run_pipeline`. The answer is an error whose text names `search`.
-- **Split.** For every row, call `{kind: "function", name, args: {}}` through all three execute tools with elicitation declined. The two wrong tools answer an error naming `execute_<kind>`; the right tool never answers "wrong tool". `function-table.json` and `split-misses.json` are the evidence.
-- **Asks (p06, to write).** Seed `rrv/ask.txt` with `ctx.sdk('alice', [{method: 'fs_write_string', ...}])`. Call the table's destructive store-delete function through `execute_destructive` with `session.onElicit` declining: one `elicitation/create` arrives, the call returns declined, and `execute_read` with `fs_read` still returns the file. Accept: the file is gone. Then deploy alice's pipe to `@org` through `execute_write`: an elicitation arrives; decline leaves `deploy.list` without it.
-- **Result shapes (p16, to write).** Seed a 100,000-character store file and read it through `execute_read`: the text stops at 40,000 characters and says how to get the rest. Call a function with a wrong argument type: the error has a hint and the function's input schema. Read a store file and a pipe's output: the content is marked as data.
-- **Call log (p17, to write).** After a call as bob and one as `alice_alpha`, the log piece 2 names carries one entry per call with user, team, tool and outcome. Record where the log lives in this file.
+- **Split.** For every row, call `{kind: "function", name, args: {}}` through all three execute tools. The two wrong tools answer `WrongTool` naming `execute_<kind>`; the right tool never answers `WrongTool`. Delete-kind rows go through `execute_destructive` on the 2026-07-28 client with the question declined (`ctx.mrtr`), so nothing destructive runs. `function-table.json` and `split-misses.json` are the evidence.
+- **Asks (p06).** alice writes `rrv/ask.txt` with `execute_write fs_write`. On the 2026-07-28 client, `execute_destructive fs_delete` asks once, naming the function and the path; declining answers `Declined`, and `execute_read fs_read` still returns the file. Accepting deletes it (`fs_stat` says it is gone). alice adds a version with a README through the SDK, then `execute_write deploy.deploy` to `@org` asks, naming `@org`; declining leaves `deploy.list` without it, accepting deploys it. A change aimed at `@me` runs unasked. The 2025-11-25 TypeScript client gets no question and the delete runs, as decided on 12-07.
+- **Result shapes (p16).** alice writes a 100,000-character file and reads it with `fs_read` (`length: 1000000`): the answer is cut at 40,000 characters, with `total_chars` and a hint naming `offset` and `length`. `fs_stat` with an object for `path` answers `InvalidArguments` naming `args.path`, with a hint and the function's schema, and never the value. An unknown function's hint points to `search`; an engine refusal carries a hint too. `fs_read` and `submit` answers carry the data note as a second text block after the JSON; `fs_stat` carries none.
+- **Call log (p17).** Each tool call writes one line `MCP call {json}` to the engine's stderr, which the launch writes to `~/.rocketlib/verify-rocketride-mcp/instances/<instance>/logs/saas.log` (and `oss.log`). The JSON has `user`, `org`, `team`, `key_scope`, `tool`, `function`, `outcome` (`ok`, an error type, or `asked`) and `ms`. The journey reads the lines written after its own calls as bob (a success, a failed `fs_read`, a `WrongTool`) and as `alice_alpha`, and saves them as `call-log.json`.
 
 ## Gotchas
 
+- The TypeScript SDK 1.30.0 speaks 2025-11-25 only, and the server is stateless, so it can never be asked a question: its calls run unasked. Asks are driven through `ctx.mrtr` (`bin/py/mrtr_call.py`, the official Python client in 2026-07-28 mode), which records each HTTP request body and the questions it answered.
 - The TypeScript SDK raises a JSON-RPC error for an unknown tool name on some servers instead of returning `isError`; p01 accepts either, but the text must name `search`.
-- Keep elicitation declined in p02: a mis-routed destructive function must not run.
-- Piece 2 also updates `bin/journeys/ops.mjs` (the redesign column) and reruns p18 and p21, which must still pass.
+- A team-scoped key's line shows the key's user and their home team with `key_scope: null`, so it does not tell `alice_alpha` from alice when Alpha is her home team.
