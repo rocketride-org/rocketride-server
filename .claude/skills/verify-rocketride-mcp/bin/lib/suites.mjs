@@ -70,8 +70,11 @@ export function suiteTable(state) {
 			steps: (uri) => {
 				const env = cleanEnv({ ...nodesEnv, RR_MOCK: path.join(wt, 'nodes', 'test', 'mocks'), ROCKETRIDE_URI: uri, ROCKETRIDE_APIKEY: OSS_KEY, RR_TEST_LIVE_SERVER: '1', RR_STORE_URL: `filesystem://${instancePaths(state.name).storeSuite}`, RR_TEST_PG_DSN: pgUrls(state).tenant });
 				const checks = ['test_validate_node_readme.py', 'test_lint_node_code.py', 'test_outbound_nodes.py', 'test_no_duplicate_definitions.py', 'test_lint_node_forms.py'];
+				// pytest anchors a relative --ignore-glob at the cwd (dist/server), where it matches
+				// nothing, and the full tests' large models then ran and filled the disk.
+				const full = path.join(wt, 'nodes', '**', 'test_*_full');
 				return [
-					{ cmd: engine, args: [...PYTEST, path.join(wt, 'nodes', 'test'), '--rootdir', path.join(wt, 'nodes'), '--ignore-glob', '**/test_*_full.py', '--ignore-glob', '**/test_*_full/**', '-m', 'not skip_node', '-n', '8', '--dist', 'loadgroup'], cwd: server, env },
+					{ cmd: engine, args: [...PYTEST, path.join(wt, 'nodes', 'test'), '--rootdir', path.join(wt, 'nodes'), '--ignore-glob', `${full}.py`, '--ignore-glob', `${full}/**`, '-m', 'not skip_node', '-n', '8', '--dist', 'loadgroup'], cwd: server, env },
 					...checks.map((f) => ({ cmd: engine, args: [...PYTEST, path.join(wt, 'tests', f)], cwd: wt, env })),
 				];
 			},
