@@ -26,20 +26,11 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.exc import NoSuchTableError
 
 from ai.common.database.db_instance_base import _isDbFailure
 
-from ._sqlite_node import SqliteNodeInstance, make_instance
-
-
-@pytest.fixture
-def instance():
-    """Single-threaded instance on an in-memory SQLite database."""
-    inst = make_instance(create_engine('sqlite:///:memory:'))
-    yield inst
-    inst.IGlobal.engine.dispose()
+from ._sqlite_node import SqliteNodeInstance
 
 
 # ---------------------------------------------------------------------------
