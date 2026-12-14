@@ -352,7 +352,7 @@ async def load_published(
 
 # The build-emitted, server-readable manifest file inside a version's build
 # output ({publicPages, site} only), shipped next to the pages/*.html
-# snapshots. home-ui writes it; the platform seeder mirrors static/apps/<id>/
+# snapshots. home-ui writes it; the platform seeder mirrors seed/apps/<id>/
 # into the version's store dist/, so seeded and deployed versions alike carry
 # it. Preferred over metadata.manifest: apps.json registration copies a fixed
 # field whitelist, and the file is versioned WITH the snapshots it points at.

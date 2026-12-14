@@ -131,7 +131,7 @@ public:
 //-------------------------------------------------------------------------
 /// @details
 ///		Marks the calling thread as inside one pipe's chain while it lives
-///		(R367): a lane the binder runs on the pipe (callMethods), or a call
+///		: a lane the binder runs on the pipe (callMethods), or a call
 ///		a node's handle makes into it (BoundCall). The marks of one thread
 ///		nest, innermost first. A put of a pipe from a thread inside its
 ///		chain comes from code the pipe is serving: it would end the binding
@@ -142,13 +142,13 @@ public:
 ///		A driver's mark (Kind::Driver: callMethods, the source-mode entries
 ///		of a Python node, cb_control) also counts the thread in on the
 ///		pipe's `driving` while it lives, when it is the thread's outermost
-///		mark of that pipe (R392): a driver on another thread (a C++ driver,
+///		mark of that pipe: a driver on another thread (a C++ driver,
 ///		or a holder writing through a raw instance) is not counted in flight,
 ///		so putPipe() would not wait for it, and Python's putPipe refuses
 ///		while any thread drives the pipe. A call through a node's handle
 ///		(Kind::Call, BoundCall) is not counted there, nor is a driver's mark
 ///		nested in it: that call is counted in flight, and putPipe() waits
-///		for it (R325, R351), so a holder's own put is never refused because
+///		for it, so a holder's own put is never refused because
 ///		a node's worker is mid-call
 //-------------------------------------------------------------------------
 class InChain {

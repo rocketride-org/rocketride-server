@@ -220,7 +220,7 @@ export interface SUBMIT_RESULT {
 	/** `'none'` when an existing control answered, `'started'` when this call created one */
 	converged: 'none' | 'started';
 
-	/** Server-controlled arguments a name call passed (threads/args/env/ttl/appId) */
+	/** Arguments the server did not apply: the server-controlled ones a name call passed (threads/args/ttl/appId), and `env` on any start that carried one */
 	ignored: string[];
 
 	/** The app the spec run was started for (absent for a name call and for a spec run started for no app) */

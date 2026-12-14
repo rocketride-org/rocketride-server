@@ -150,6 +150,8 @@ interface WebSocketHarness {
 	uri(label: string): string;
 	waitForAttempts(label: string, count?: number): Promise<void>;
 	attemptCount(label: string): number;
+	/** The socket of the label's latest attempt, whether or not the transport still holds it. */
+	attemptSocket(label: string): TestSocket;
 	currentSocket(transport: TransportWebSocket): TestSocket;
 	captureHandlers(socket: TestSocket): CapturedSocketHandlers;
 	open(label: string, socket: TestSocket): Promise<void>;
@@ -179,6 +181,12 @@ class NodeHarness implements WebSocketHarness {
 
 	attemptCount(label: string): number {
 		return FakeNodeWebSocket.instances.filter(({ url }) => url === this.uri(label)).length;
+	}
+
+	attemptSocket(label: string): FakeNodeWebSocket {
+		const socket = FakeNodeWebSocket.instances.filter(({ url }) => url === this.uri(label)).pop();
+		if (!socket) throw new Error(`No Node WebSocket attempt for ${label}`);
+		return socket;
 	}
 
 	currentSocket(transport: TransportWebSocket): FakeNodeWebSocket {
@@ -253,6 +261,12 @@ class BrowserHarness implements WebSocketHarness {
 
 	attemptCount(label: string): number {
 		return FakeBrowserWebSocket.instances.filter(({ url }) => url === this.uri(label)).length;
+	}
+
+	attemptSocket(label: string): FakeBrowserWebSocket {
+		const socket = FakeBrowserWebSocket.instances.filter(({ url }) => url === this.uri(label)).pop();
+		if (!socket) throw new Error(`No browser WebSocket attempt for ${label}`);
+		return socket;
 	}
 
 	currentSocket(transport: TransportWebSocket): FakeBrowserWebSocket {
@@ -642,7 +656,9 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		const transport = new TransportWebSocket(harness.uri('pre-open-timeout'));
 		const connected = outcome(transport.connect(10));
 		await harness.waitForAttempts('pre-open-timeout');
-		const socket = harness.currentSocket(transport);
+		// By its attempt, not from the transport: after the 10 ms, which a busy host can pass before this
+		// line runs, the transport has let the socket go
+		const socket = harness.attemptSocket('pre-open-timeout');
 
 		await expect(connected).resolves.toMatchObject({
 			status: 'rejected',
@@ -807,4 +823,22 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		expect(harness.listenerCount(oldSocket)).toBe(0);
 		expect(harness.listenerCount(newSocket)).toBe(0);
 	});
+});
+
+test('a refused connect to a host with two addresses names both address errors', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const transport = new TransportWebSocket(harness.uri('two-addresses'));
+	const connected = outcome(transport.connect(CONNECT_TIMEOUT_MS));
+	await harness.waitForAttempts('two-addresses');
+	// Node reports localhost (::1 and 127.0.0.1) as an AggregateError: an empty message and one error per address
+	const errors = [new Error('connect ECONNREFUSED ::1:9'), new Error('connect ECONNREFUSED 127.0.0.1:9')];
+	harness.error(harness.currentSocket(transport), Object.assign(new Error(''), { errors }));
+
+	await expect(connected).resolves.toMatchObject({
+		status: 'rejected',
+		error: { message: `Failed to connect to ${harness.uri('two-addresses')}: connect ECONNREFUSED ::1:9, connect ECONNREFUSED 127.0.0.1:9` },
+	});
+	await transport.disconnect();
+	await harness.cleanup();
 });

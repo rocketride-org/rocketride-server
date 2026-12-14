@@ -138,7 +138,14 @@ shims = importlib.import_module('nodes.tool_tenki.sdk_shims')
 for _name in _added:
     sys.modules.pop(_name, None)
 
-_SERVICES = json.loads((_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text())
+# JSON with ``//`` comment lines (the connection block's), which the engine reads and plain json does not.
+_SERVICES = json.loads(
+    '\n'.join(
+        line
+        for line in (_NODES_SRC / 'nodes' / 'tool_tenki' / 'services.json').read_text(encoding='utf-8').splitlines()
+        if not line.strip().startswith('//')
+    )
+)
 
 
 def _raise(error):
@@ -715,8 +722,13 @@ _CUT = 'session_terminated:terminate_requested: termination requested'
 
 
 def test_a_missing_key_stops_startup_before_a_client_exists(monkeypatch, logs):
+    # A blank key is the connection mode, as the server's "when" reads it: with no connection to be had the start
+    # stops naming the key setting, before the SDK is given an empty key (it would read one from the environment)
+    from rocketlib.testing.credentials import StandInServer
+
+    monkeypatch.setattr(mod.IGlobal, 'server', StandInServer())
     glb, built = _global(monkeypatch, {'apikey': '  '})
-    with pytest.raises(Exception, match='apikey is required'):
+    with pytest.raises(ValueError, match='no Luxor Sandbox connection could be had'):
         glb.beginGlobal()
     assert built == []
 
@@ -899,6 +911,13 @@ def test_the_editor_says_nothing_about_a_websocket_gateway(monkeypatch, gateway)
     assert _editor_warnings(monkeypatch, {'gateway_url': gateway}) == []
 
 
+def _no_control_plane(monkeypatch):
+    """Record each control-plane connection the node would build (the one that carries the key)."""
+    opened = []
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: opened.append(kwargs) or _ControlPlane(**kwargs))
+    return opened
+
+
 @pytest.mark.parametrize(
     ('cfg', 'retired'),
     [
@@ -927,16 +946,6 @@ def test_a_blank_endpoint_stops_startup_before_a_client_exists(monkeypatch, logs
     """The schema minLength counts whitespace; an empty endpoint would let the SDK read TENKI_API_ENDPOINT."""
     glb, built = _global(monkeypatch, {'apikey': _KEY, 'base_url': '   '})
     with pytest.raises(Exception, match='base_url is required'):
-        glb.beginGlobal()
-    assert built == []
-
-
-def test_a_blank_key_is_a_schema_error_before_a_client_exists(monkeypatch, logs):
-    """The schema requires the key (a ${ROCKETRIDE_TENKI_KEY} reference per call); the resolver names the leaf."""
-    from rocketlib.config import ConfigError
-
-    glb, built = _global(monkeypatch, {})
-    with pytest.raises(ConfigError, match='"apikey" is required'):
         glb.beginGlobal()
     assert built == []
 
@@ -1485,6 +1494,7 @@ def test_a_refused_resume_is_asked_again_while_the_session_still_waits(monkeypat
     assert inst.read_file({'path': 'a'})['session'] == 'resumed' and session.calls.count('resume') == 3
 
 
+@pytest.mark.full
 def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(monkeypatch, logs):
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.1)
     session = _Session()
@@ -1495,6 +1505,7 @@ def test_a_resume_refused_for_the_whole_budget_is_reported_and_the_session_kept(
     assert any('still being torn down' in line and 'not asked again' in line for line in logs)
 
 
+@pytest.mark.full
 def test_calls_queued_behind_a_resume_refused_for_the_whole_budget_ask_once_each(monkeypatch, logs):
     # Found in review of the rework: each queued call waited out a budget of its own, one after another under the
     # lock (four calls, eight minutes at the real 120 s).
@@ -1502,12 +1513,21 @@ def test_calls_queued_behind_a_resume_refused_for_the_whole_budget_ask_once_each
     session = _Session()
     inst, _ = _used(monkeypatch, session)
     session.state, session.resume_refusals, session.barrier = 'PAUSED', 10**6, threading.Barrier(4)
-    started = time.monotonic()
+    budgets = []
+    resume = mod.CallerSession._resume
+
+    def recording_resume(self, session, budget):
+        budgets.append(budget)
+        return resume(self, session, budget)
+
+    monkeypatch.setattr(mod.CallerSession, '_resume', recording_resume)
     results = _parallel(*[lambda: inst.list_files({})] * 4)
     assert all('still being torn down' in result['error'] for result in results)
-    assert time.monotonic() - started < 3.0 and session.calls.count('resume') <= 1.0 / 0.01 + 4
+    assert sorted(budgets) == [0, 0, 0, 1.0]
+    assert session.calls.count('resume') <= 1.0 / 0.01 + 4
 
 
+@pytest.mark.full
 def test_calls_queued_behind_a_given_up_resume_that_tenki_carried_out_are_resumed(monkeypatch, logs):
     # Found in the second review: the last refused ask was carried out (the session went on to RESUMING), and the calls
     # queued behind it failed with the pause instead of waiting for the resume.
@@ -1527,6 +1547,7 @@ def test_calls_queued_behind_a_given_up_resume_that_tenki_carried_out_are_resume
     assert sorted(result.get('session', 'error') for result in results) == ['error', 'resumed', 'resumed']
 
 
+@pytest.mark.full
 def test_a_pause_after_one_whose_resume_was_given_up_gets_a_budget_of_its_own(monkeypatch, logs):
     # Found in the second review: the give-up mark outlived a session that came back without the node's resume.
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.1)
@@ -1781,6 +1802,7 @@ def test_a_call_that_failed_while_another_request_resumes_the_session_waits_for_
     assert 'resume' not in session.calls
 
 
+@pytest.mark.full
 def test_a_parallel_call_waits_while_its_request_recovers_the_session_it_reconnected_to(monkeypatch, logs):
     """A call that comes in while its request recovers the reconnected session waits until the session runs."""
     # Step 1: the caller's session, which another request of the caller is resuming as this request reconnects
@@ -2334,6 +2356,7 @@ def test_a_command_cut_off_by_an_ended_session_is_not_run_again_and_nothing_is_c
     assert len(client.created) == 1
 
 
+@pytest.mark.full
 def test_a_started_command_whose_recovery_fails_says_part_of_its_work_may_be_done(monkeypatch, logs):
     monkeypatch.setattr(mod, '_RESUME_RETRY_SECS', 0.05)
     session = _pause_on_first_run(_Session(), run_error=mod.SessionTerminatedError(_CUT))
@@ -2379,6 +2402,7 @@ def test_a_finite_command_just_past_the_limit_is_cut_not_reported_killed(monkeyp
     assert 'could not confirm that it stopped the command' in stderr and 'killed before it finished' not in stderr
 
 
+@pytest.mark.full
 def test_a_flood_out_of_the_kills_reach_is_cut_and_logged_not_reported_killed(monkeypatch, logs, small_limit):
     monkeypatch.setattr(inst_mod, '_KILL_SETTLE_SECS', 0.05)
     # About 0.5 s of flood after the cut, so a kill that a busy runner slows still lands well before it ends.
@@ -2870,7 +2894,8 @@ def test_the_session_field_lists_every_value_the_node_reports():
 
 def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_secret():
     source = (_NODES_SRC / 'nodes' / 'tool_tenki' / 'IGlobal.py').read_text()
-    fields = _SERVICES['propertyDefinitions']
+    # The node's own settings; the connection's fields (tenki_connection.*) are checked in test_tool_tenki_connection.py
+    fields = {name: field for name, field in _SERVICES['propertyDefinitions'].items() if name.startswith('tenki.')}
     unread = [
         name
         for name in fields
@@ -2878,7 +2903,8 @@ def test_every_field_the_editor_offers_is_read_by_the_node_and_only_the_key_is_s
     ]
     assert unread == []
     assert [name for name, field in fields.items() if field.get('secret')] == ['tenki.apikey']
-    assert fields['tenki.apikey']['required'] is True and fields['tenki.apikey']['env'] == 'ROCKETRIDE_TENKI_KEY'
+    # Optional, so a node can leave it empty and run on its connection; no environment name
+    assert 'required' not in fields['tenki.apikey'] and 'env' not in fields['tenki.apikey']
     arrays = {name for name, field in fields.items() if field['type'] == 'array'}
     assert arrays == {'tenki.secret_policies', 'tenki.allow_domains', 'tenki.toolGroups'}
     assert set(_SERVICES['properties']) == {'type', *fields}

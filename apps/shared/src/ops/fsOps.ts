@@ -26,8 +26,7 @@
 // Staged-change transitions (commit / rollback / discard) tick the same op.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
-import type { ChangeKind, CommitResult, LayerMeta, PendingState } from 'shell/src/workspace/workspaceFs';
+import type { ChangeKind, CommitResult, LayerMeta, PendingState, ShellOpMap, ShellOpSpec } from 'shell/core';
 
 /** The workspace-FS op map (strictly typed against the shell contract). */
 export interface HostFsOpMap extends ShellOpMap {

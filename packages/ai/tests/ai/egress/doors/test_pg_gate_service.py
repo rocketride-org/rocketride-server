@@ -479,7 +479,7 @@ def test_live_a_deferred_trigger_at_commit_is_cut_at_the_commits_bound_and_its_b
 
         pid = asyncio.run(run())
         # The trigger's backend ends: the cancel, then the sever. pg_stat_activity is read on the ADMIN DSN: a tenant
-        # role's catalogs are hardened (R417) and do not show it; without one that check is skipped, and said so
+        # role's catalogs are hardened and do not show it; without one that check is skipped, and said so
         admin_dsn = os.environ.get('RR_TEST_PG_ADMIN_DSN')
         if not admin_dsn:
             warnings.warn(

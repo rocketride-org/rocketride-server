@@ -20,6 +20,9 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+// The staging cases that measure how long a currency check took run under rocket-ui:test-full,
+// from workspace.full.test.ts.
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -29,7 +32,7 @@ import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, isWritable, lossAfterDismiss, mergeScopeSwitchLoss, peekScopeSwitchLoss, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, toScopedStorePath } from './workspace';
+import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, isWritable, lossAfterDismiss, mergeScopeSwitchLoss, peekScopeSwitchLoss, scopeSwitchLossMessage, stagingScopeKey, toScopedStorePath } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
@@ -427,48 +430,6 @@ for (const [server, versioned] of [['old server', false], ['versioned server', t
 		await assert.rejects(stale.persist([layer('stale', 'a.ts', 'four')]), (err: Error) => err instanceof StagingConflictError && /another tab or window/.test(err.message));
 		assert.equal(store.manifestWrites(), written, 'the stale layers are not brought back');
 		assert.equal(await new StagingStore('test.app', 'r450-absent-stale').load(), null);
-	});
-	
-	testOn('a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const A: WorkspaceScope = { kind: 'team', teamId: 'r450-a' };
-		const B: WorkspaceScope = { kind: 'team', teamId: 'r450-b' };
-		const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope });
-		const a = await switchTo(A);
-		await a.view.write('apps/demo/r450.ts', 'staged');
-		await switchTo(B);
-	
-		// step: the server stops answering the manifest read AND the directory listings: the switch back waits
-		// its check limit, then the re-walk up to the same limit, and reopens what it kept with its tree
-		store.set('hang-all');
-		const started = Date.now();
-		const back = await switchTo(A);
-		const took = Date.now() - started;
-		assert.ok(took >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the check limit');
-		assert.ok(took < 2 * STAGING_CHECK_TIMEOUT_MS + 2_000, 'and returned although the listings never answered');
-		assert.equal(back.view, a.view, 'the kept workspace, not a rebuild');
-		assert.equal(back.view.changedPaths().has('apps/demo/r450.ts'), true, 'with its staged change');
-	
-		// step: meanwhile another tab wrote team A's staging: the kept store, now unverified, does not write over it
-		store.set('ok');
-		const otherTab = new StagingStore('test.app', stagingScopeKey(A));
-		await otherTab.load();
-		await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
-		await assert.rejects(back.view.write('apps/demo/r450.ts', 'more'), StagingConflictError);
-		assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
-	});
-	
-	testOn("a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const staging = new StagingStore('test.app', 'r450-deadline');
-		await staging.load();
-		store.hangWrites(true);
-		void staging.persist([layer('stuck', 'a.ts', 'x')]).catch(() => undefined);
-		const started = Date.now();
-		assert.equal(await staging.checkCurrent(200), 'unknown');
-		assert.ok(Date.now() - started < 2_000, 'answered within its limit although the write ahead of it never finished');
 	});
 	
 	testOn('discard on an unverified store whose stored changes another tab replaced refuses, keeps every layer here and deletes nothing; a commit that spends every layer does not delete them either (R450)', async (t) => {

@@ -517,7 +517,7 @@ timeout instead).
 Each connection the door opens to PostgreSQL goes through a gate inside the
 RocketRide server, on a loopback port only that connection's one-time password
 opens. A flood of other connections to that port arriving within the door's
-own first round trip can make that one connect fail (R488); it fails as any
+own first round trip can make that one connect fail; it fails as any
 connect does, and the node's next call connects again.
 
 The rows a database operation reads take memory on the RocketRide server from

@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 """
-``rrext_doors_probe``, the doors' on-demand probe (``cmd_doors``; R7 B17).
+``rrext_doors_probe``, the doors' on-demand probe (``cmd_doors``).
 
 The command checks its arguments, probes as the connection's own user (the
 session's, never the request's) and answers the probe's dict unchanged. Tests
