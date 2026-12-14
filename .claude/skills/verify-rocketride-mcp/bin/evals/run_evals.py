@@ -100,7 +100,6 @@ def transcript(history) -> list[dict]:
             entry['tool_calls'] = [{'name': c['name'], 'args': c['args']} for c in message.tool_calls]
         if isinstance(message, ToolMessage):
             entry['tool'] = getattr(message, 'name', None)
-            entry['content'] = entry['content'][:4000]
         out.append(entry)
     return out
 
@@ -108,7 +107,7 @@ def transcript(history) -> list[dict]:
 async def judge(task: str, criteria: str, answer: str, steps: list[dict], usage: Usage) -> dict:
     llm = ChatAnthropic(model=JUDGE_MODEL, max_tokens=4000, callbacks=[usage])
     run = '\n'.join(
-        f'- call {c["name"]} {json.dumps(c["args"])[:600]}' if s['role'] == 'ai' else f'  result {s["content"][:600]}'
+        f'- call {c["name"]} {json.dumps(c["args"])}' if s['role'] == 'ai' else f'  result {s["content"]}'
         for s in steps
         for c in (s.get('tool_calls') or [{}])
         if s['role'] == 'tool' or s.get('tool_calls')
@@ -175,7 +174,7 @@ async def run_one(target: dict, caller: str, suite: dict, model_id: str) -> dict
         'agent_tokens': agent_usage.tokens(),
         'judge_tokens': judge_usage.tokens(),
         'dollars': round(agent_usage.dollars(model) + judge_usage.dollars(JUDGE_MODEL), 4),
-        'transcript': steps,
+        'transcript': [{**s, 'content': s['content'][:4000]} if s['role'] == 'tool' else s for s in steps],
     }
 
 
