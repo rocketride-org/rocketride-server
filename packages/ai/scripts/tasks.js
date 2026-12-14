@@ -53,6 +53,23 @@ const DIST_DIR = path.join(SERVER_DIR, 'ai');
 // Engine executable (built by build:server)
 const ENGINE = path.join(SERVER_DIR, 'engine');
 
+// The doors' tests. Measured on the hosted Linux runner they were half of this suite's main pass (33 of 66
+// minutes) and most of its slow phase, and the doors serve three nodes (rocketride_sql, rocketride_vector,
+// rocketride_graph): they run with nodes:test-full, not with ai:test
+const DOORS_TESTS_DIR = path.join(TESTS_DIR, 'ai', 'egress', 'doors');
+
+// What each pytest action of this module runs: the folder it collects, the folders it leaves out, the marker
+// expression of its main pass, whether that pass measures coverage, and whether the tests marked `slow` follow,
+// each in a process of its own
+const SUITES = {
+	// ai:test: the quick tests
+	quick: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'not slow and not full', coverage: true, slow: false },
+	// ai:test-full's own part: the tests marked `full`, and the ones marked `slow`
+	full: { dir: TESTS_DIR, ignore: [DOORS_TESTS_DIR], markers: 'full and not slow', coverage: false, slow: true },
+	// nodes:test-full's part: the doors' tests, their slow ones included
+	doors: { dir: DOORS_TESTS_DIR, ignore: [], markers: 'not slow', coverage: false, slow: true },
+};
+
 // ============================================================================
 // Action Factories
 // ============================================================================
@@ -86,13 +103,17 @@ function makeSyncAiAction() {
 }
 
 /**
- * Run the ai package's tests on the engine, with coverage of its sources.
+ * Run one suite of the ai package's tests on the engine (`SUITES`): the quick tests with coverage of its
+ * sources (ai:test), the long-running ones (ai:test-full), or the doors' (nodes:test-full).
  *
  * @param {object} [options]  Builder options: `pytest` (arguments, one per value)
  *                            and `pytestPattern` (a `-k` expression).
+ * @param {string} [suiteName]  The suite: 'quick', 'full' or 'doors'.
  * @returns {object} The action, its run step.
  */
-function makeRunPytestAction(options = {}) {
+function makeRunPytestAction(options = {}, suiteName = 'quick') {
+	const suite = SUITES[suiteName];
+	if (!suite) throw new Error(`ai: no test suite named ${suiteName}`);
 	return {
 		run: async (ctx, task) => {
 			const aiTestRequirements = path.join(TESTS_DIR, 'requirements.txt');
@@ -127,17 +148,20 @@ function makeRunPytestAction(options = {}) {
 			const given = options.pytest || [];
 			// A marker expression given through --pytest is the caller's own selection: it runs as given, in one pass
 			const ownMarkers = given.some((arg) => arg === '-m' || arg.startsWith('-m'));
+			// A path given through --pytest is the caller's own selection too: no folder is left out of it
+			const ignore = namesPath(given) ? [] : suite.ignore;
 			const extraArgs = [
 				'-v',
 				'--rootdir',
 				PACKAGE_DIR,
-				// Coverage flags
-				'--cov',
-				SRC_DIR,
-				'--cov-report=term-missing',
-				`--cov-report=html:${HTMLCOV_DIR}`,
-				// The slow tests run after this pass, each in a process of its own
-				...(ownMarkers ? [] : ['-m', 'not slow']),
+				// Coverage flags: the quick suite's only, so a long-running run never replaces its report
+				...(suite.coverage
+					? ['--cov', SRC_DIR, '--cov-report=term-missing', `--cov-report=html:${HTMLCOV_DIR}`]
+					: ['--no-cov']),
+				...ignore.flatMap((folder) => ['--ignore', folder]),
+				// The suite's own tests; the slow ones run after this pass where the suite has them, each in a
+				// process of its own
+				...(ownMarkers ? [] : ['-m', suite.markers]),
 			];
 			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
@@ -153,15 +177,15 @@ function makeRunPytestAction(options = {}) {
 			// engine that was downloaded cannot build it): a test needing it skips when none
 			// is staged, and fails only when the one staged predates its case
 			const execOpts = { task, cwd: SERVER_DIR, env: { ...process.env, RR_TEST_STRICT: '1' } };
-			if (ownMarkers) {
-				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
+			if (ownMarkers || !suite.slow) {
+				await runPytest({ engine: ENGINE, testsDir: suite.dir, extraArgs, execOpts });
 				return;
 			}
 			// Both passes run whatever the other did, so one run shows every red; the step then fails naming each
 			let mainFailure = null;
 			let mainEmpty = false;
 			try {
-				await runPytest({ engine: ENGINE, testsDir: TESTS_DIR, extraArgs, execOpts });
+				await runPytest({ engine: ENGINE, testsDir: suite.dir, extraArgs, execOpts });
 			} catch (error) {
 				// pytest's exit 5, "no tests collected": every case the selection names may be slow, and runs below
 				if (pytestRanNothing(error && error.message)) mainEmpty = true;
@@ -170,7 +194,7 @@ function makeRunPytestAction(options = {}) {
 			let slowFailure = null;
 			let slowRan = 0;
 			try {
-				slowRan = await runSlowTests(options, execOpts);
+				slowRan = await runSlowTests(options, execOpts, { dir: suite.dir, ignore });
 			} catch (error) {
 				slowFailure = error;
 			}
@@ -237,6 +261,25 @@ const VALUE_OPTIONS = new Set([
 	'--confcutdir',
 ]);
 
+/**
+ * Whether the caller's --pytest arguments name a file or folder to collect: an argument that is no option and
+ * no option's value.
+ *
+ * @param {string[]} given  The caller's --pytest arguments.
+ * @returns {boolean}
+ */
+function namesPath(given) {
+	for (let i = 0; i < given.length; i++) {
+		const token = given[i];
+		if (VALUE_OPTIONS.has(token) || token === '-n' || token === '--dist' || token === '--cov') {
+			i++;
+			continue;
+		}
+		if (!token.startsWith('-')) return true;
+	}
+	return false;
+}
+
 /** A verbosity option: it changes what pytest prints, so the listing never takes one. */
 function isVerbosity(token) {
 	return /^-(v+|q+)$/.test(token) || token === '--verbose' || token === '--quiet';
@@ -296,9 +339,10 @@ function slowProcessOptions(given) {
  *
  * @param {object} options   Builder options, as the main pass took them.
  * @param {object} execOpts  The main pass's execCommand options.
+ * @param {object} scope     What the main pass collected: `dir`, the folder, and `ignore`, the folders left out.
  * @returns {Promise<number>} How many slow tests ran (0 when the selection names none).
  */
-async function runSlowTests(options, execOpts) {
+async function runSlowTests(options, execOpts, scope) {
 	const given = options.pytest || [];
 	const own = slowProcessOptions(given);
 	// No coverage in this phase: it must not replace the main pass's coverage data or report with its own
@@ -316,7 +360,8 @@ async function runSlowTests(options, execOpts) {
 		...base,
 		'-o',
 		'addopts=',
-		TESTS_DIR,
+		scope.dir,
+		...scope.ignore.flatMap((folder) => ['--ignore', folder]),
 		'--collect-only',
 		'-q',
 		...slowListingSelection(given),
@@ -374,7 +419,10 @@ module.exports = {
 	actions: [
 		// Internal actions
 		{ name: 'ai:sync', action: makeSyncAiAction },
-		{ name: 'ai:run-pytest', action: makeRunPytestAction },
+		{ name: 'ai:run-pytest', action: (options) => makeRunPytestAction(options, 'quick') },
+		{ name: 'ai:run-pytest-full', action: (options) => makeRunPytestAction(options, 'full') },
+		// The doors' tests, run by nodes:test-full: the ai package holds them, the three door nodes use the doors
+		{ name: 'ai:run-pytest-doors', action: (options) => makeRunPytestAction(options, 'doors') },
 
 		// Public actions (have descriptions)
 		{
@@ -392,6 +440,15 @@ module.exports = {
 			action: () => ({
 				description: 'Testing ai',
 				steps: ['ai:build', 'nodes:build', 'ai:run-pytest'],
+			}),
+		},
+		{
+			// The long-running tests first (the ones marked `full`, then the ones marked `slow`, each in a
+			// process of its own), then everything ai:test runs. The doors' tests are nodes:test-full's.
+			name: 'ai:test-full',
+			action: () => ({
+				description: 'Testing ai, the long-running tests first',
+				steps: ['ai:build', 'nodes:build', 'ai:run-pytest-full', 'ai:test'],
 			}),
 		},
 		{
