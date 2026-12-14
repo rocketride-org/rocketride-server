@@ -380,8 +380,8 @@ def readme_refusal(path: str, data: Optional[bytes]) -> Optional[str]:
     return (
         f"A pipe can't go live without a README that says what it does: {problem}. "
         'Write README.md beside the .pipe, name it in the store block ("readme": "README.md"), '
-        "and deploy the folder again from the browser's Deploy card, "
-        'with `rocketride deploy add <file>.pipe --deploy-to <target>`, or with deploy.add_pipe in the SDK.'
+        "then add the folder as a new version and point the audience at it: the browser's Deploy card, "
+        '`rocketride deploy add <file>.pipe --deploy-to <target>`, or deploy.add_pipe in the SDK.'
     )
 
 

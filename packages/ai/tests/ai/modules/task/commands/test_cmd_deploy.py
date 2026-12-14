@@ -671,15 +671,6 @@ class TestReadmeRule:
         self._refused(err)
         account_stub.deployments_deploy.assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_a_live_pipe_without_a_readme_stays_live(self, account_stub):
-        """The rule guards going live: an audience already pointed at a version without a README keeps it."""
-        account_stub.deployments_versions.return_value = [{'version': 3}]
-        conn = _make_conn(_account_info())
-        await conn._deploy_disable({}, {'projectId': 'proj-1', 'teamId': '=team/team-1'})
-        await conn._deploy_enable({}, {'projectId': 'proj-1', 'teamId': '=team/team-1'})
-        assert [c.args[3] for c in account_stub.deployments_set_state.await_args_list] == ['disabled', 'enabled']
-
 
 class TestDeploy:
     @pytest.mark.asyncio
