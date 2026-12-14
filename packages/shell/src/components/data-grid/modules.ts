@@ -28,7 +28,6 @@ import {
 	PopupModule,
 	ResizeColumnsModule,
 	ResizeTableModule,
-	SelectRowModule,
 	SortModule,
 	TooltipModule,
 } from 'tabulator-tables';
@@ -92,8 +91,6 @@ declare module 'tabulator-tables' {
 //  - ResizeTable: re-layout when the container resizes (split panels)
 //  - Persistence: layout save/restore through IDataGridPersistence
 //  - Tooltip: truncated-cell hover tooltips
-//  - SelectRow: row selection state and the rowSelectionChanged event for
-//    `selectable` grids (selectableRows stays false on every other grid)
 //
 // Keybindings is NOT registered: in 6.5.2 its Page Up/Down and Home/End
 // bindings only scroll the viewport, and its arrow bindings dispatch nav
@@ -117,7 +114,6 @@ if (Tabulator) {
 		PopupModule,
 		ResizeColumnsModule,
 		ResizeTableModule,
-		SelectRowModule,
 		SortModule,
 		TooltipModule,
 	]);
