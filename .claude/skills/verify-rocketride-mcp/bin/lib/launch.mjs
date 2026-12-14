@@ -27,6 +27,7 @@ const SCRIPTS = path.dirname(path.dirname(new URL(import.meta.url).pathname));
 const PY = path.join(SCRIPTS, 'py');
 const CACHE = process.env.RRV_CACHE || path.join(os.homedir(), '.cache', 'verify-rocketride-mcp');
 export const OSS_KEY = 'MYAPIKEY';
+const NO_AUTH_SERVER = 'http://127.0.0.1:9';
 
 const log = (msg) => process.stderr.write(`rrv: ${msg}\n`);
 
@@ -203,7 +204,7 @@ function saasEnv(state) {
 	return cleanEnv({
 		RRV_SAAS_SRC: state.saas.src,
 		RR_DB_URL: pgUrls(state).platform,
-		RR_ZITADEL_URL: 'http://127.0.0.1:9',
+		RR_ZITADEL_URL: NO_AUTH_SERVER,
 		RR_ENCRYPTION_KEY: state.secrets.fernet,
 		RR_BOOTSTRAP_FILE: p.bootstrap,
 		RR_STORE_URL: `filesystem://${p.storeSaas}`,
@@ -233,7 +234,9 @@ export async function startEngine(state, { name, args, env, port, tasks }) {
 		marker: `--port=${port}`,
 		code: state.code,
 		cwd: path.join(state.worktree, 'dist', 'server'),
-		env,
+		// Unset, these default to production, and an OAuth client that reads the engine's
+		// metadata registers itself at auth.rocketride.ai. Nothing listens on the local issuer.
+		env: { ...env, MCP_RESOURCE_IDENTIFIER: `http://127.0.0.1:${port}/mcp`, MCP_AUTHORIZATION_SERVER: NO_AUTH_SERVER },
 		logFile: path.join(p.logs, `${name}.log`),
 		pidDir: p.pids,
 	});

@@ -33,7 +33,7 @@ Options: `--instance <name>` (default: the worktree folder name), `--suites none
 
 Ready means an MCP client lists tools on both engines, not just that a port answers.
 
-Isolation: an instance claims one of three slots (`~/.rocketlib/verify-rocketride-mcp/slots/`). Slot n owns ports `48000 + 350n` to `+306`: three 100-port task windows (SaaS, OSS, test engine), then SaaS, OSS and test-engine HTTP, pgvector, broker, host page and conformance proxy. It keeps its stores, temp dir, logs and keys in `~/.rocketlib/verify-rocketride-mcp/instances/<name>/`, its databases in its own container, and nothing in the local MySQL or Postgres. Engines start from a clean environment with every inherited `RR_*`, `ROCKETRIDE_*` and `MCP_*` variable removed. Two or three builders run at once. One instance runs one verify at a time (`locks/<name>.pid`); a second on the same instance is refused, because its end would stop the first one's test engine.
+Isolation: an instance claims one of three slots (`~/.rocketlib/verify-rocketride-mcp/slots/`). Slot n owns ports `48000 + 350n` to `+306`: three 100-port task windows (SaaS, OSS, test engine), then SaaS, OSS and test-engine HTTP, pgvector, broker, host page and conformance proxy. It keeps its stores, temp dir, logs and keys in `~/.rocketlib/verify-rocketride-mcp/instances/<name>/`, its databases in its own container, and nothing in the local MySQL or Postgres. Engines start from a clean environment with every inherited `RR_*`, `ROCKETRIDE_*` and `MCP_*` variable removed. Each engine advertises local OAuth metadata: `MCP_RESOURCE_IDENTIFIER` is its own `/mcp` and `MCP_AUTHORIZATION_SERVER` is `http://127.0.0.1:9`, where nothing listens. Left unset, both default to production, and an OAuth client pointed at a local engine registered itself at `auth.rocketride.ai`. Two or three builders run at once. One instance runs one verify at a time (`locks/<name>.pid`); a second on the same instance is refused, because its end would stop the first one's test engine.
 
 ## Doctor
 
@@ -41,7 +41,7 @@ Isolation: an instance claims one of three slots (`~/.rocketlib/verify-rocketrid
 .claude/skills/verify-rocketride-mcp/bin/rrv doctor
 ```
 
-Read-only. It checks the slot claim, that each process is alive and is ours (by pid and command line), that it owns its port, the container and pgvector, the broker, that `dist/server/ai/modules/mcp` matches the worktree's source (run `./builder ai:sync` if not), the built widget, no `dist/server/.env`, and `tools/list` on both engines, reporting the tool surface (`legacy` today, `redesign` once piece 2 lands). Run it first whenever anything looks off.
+Read-only. It checks the slot claim, that each process is alive and is ours (by pid and command line), that it owns its port, the container and pgvector, the broker, that `dist/server/ai/modules/mcp` matches the worktree's source (run `./builder ai:sync` if not), the built widget, no `dist/server/.env`, `tools/list` on both engines, reporting the tool surface (`legacy` today, `redesign` once piece 2 lands), and that each engine's OAuth protected-resource metadata, found through its 401 challenge as a client finds it, names only local hosts. Run it first whenever anything looks off.
 
 ## Drive
 

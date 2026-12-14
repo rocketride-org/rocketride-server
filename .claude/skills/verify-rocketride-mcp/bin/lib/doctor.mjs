@@ -24,6 +24,25 @@ function treeHash(dir) {
 	return hash.digest('hex').slice(0, 16);
 }
 
+const isLocal = (url) => {
+	try {
+		return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname);
+	} catch {
+		return false;
+	}
+};
+
+// Follows the discovery an OAuth client does (401 challenge, then the metadata it names), and
+// fetches the metadata only once its URL is local, so the check itself never reaches production.
+async function oauthMetadata(port) {
+	const res = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{}' });
+	const url = res.headers.get('www-authenticate')?.match(/resource_metadata="([^"]+)"/)?.[1];
+	if (!url || !isLocal(url)) return { ok: false, detail: `401 challenge names ${url ?? 'no resource_metadata'}` };
+	const doc = await (await fetch(url)).json();
+	const named = [doc.resource, ...(doc.authorization_servers ?? [])];
+	return { ok: named.length > 1 && named.every(isLocal), detail: `${url}: resource ${doc.resource}, authorization servers ${named.slice(1).join(', ') || 'none'}` };
+}
+
 export function surfaceOf(tools) {
 	if (REDESIGN_TOOLS.every((t) => tools.includes(t))) return 'redesign';
 	if (tools.includes('run_pipeline')) return 'legacy';
@@ -85,6 +104,12 @@ export async function doctor(name) {
 			add(`${label} /mcp tools/list`, tools.length > 0, `${tools.length} tools, ${surfaces[label]} surface`);
 		} catch (error) {
 			add(`${label} /mcp tools/list`, false, String(error.message).split('\n')[0]);
+		}
+		try {
+			const meta = await oauthMetadata(port);
+			add(`${label} OAuth metadata names only local hosts`, meta.ok, meta.detail);
+		} catch (error) {
+			add(`${label} OAuth metadata names only local hosts`, false, String(error.message).split('\n')[0]);
 		}
 	}
 	return { name, ok: checks.every((c) => c.ok), worktree: state.worktree, ports: state.ports, surfaces, checks };
