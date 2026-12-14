@@ -479,18 +479,15 @@ _VERSION_SEG = re.compile(r'^v(\d{1,9})$')
 _APP_ID_SEG = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.\-]*$')
 _BUNDLE_CACHE = 'private, max-age=3600, immutable'
 
-# A version's serving tree is THIRD-PARTY content served on the MAIN origin,
-# for apps and pipes alike. The shell loads only subresources from it (the
-# inline types below). A PAGE-TYPE file (HTML, SVG, XML, PDF) is one a browser
-# renders as a page when its URL is opened directly; an HTML, SVG or XML page
-# can run the developer's script with the shell's origin and the signed-in
-# user's storage. A page-type file, and any file whose extension the table
-# below does not list, is served as a download inside an opaque-origin
-# sandbox. The type keeps its real value, so an <img> (which ignores both
-# headers) still shows an SVG icon. The inline types get no sandbox policy: a
-# worker started from a served script takes its CSP from the script's
-# response, and a sandbox there would break it. nosniff comes from the
-# server's global middleware.
+# A version's serving tree is third-party content on the MAIN origin, for apps
+# and pipes alike. The shell loads only subresources from it (the inline types
+# below). A page-type file (HTML, SVG, XML, PDF) renders as a page when its URL
+# is opened, and an HTML, SVG or XML page can run the developer's script with
+# the shell's origin and the signed-in user's storage. A page-type file, and any
+# file whose extension the table below does not list, is served as a download
+# in an opaque-origin sandbox. It keeps its real type, so an <img> still shows
+# an SVG icon. The inline types get no sandbox: a worker takes its CSP from its
+# script's response. nosniff comes from the server's global middleware.
 _INLINE_BUNDLE_TYPES = frozenset(
     {
         'text/javascript',
@@ -503,12 +500,10 @@ _INLINE_BUNDLE_TYPES = frozenset(
 _INLINE_BUNDLE_PREFIXES = ('font/', 'audio/', 'video/', 'image/')
 _SANDBOXED_DOWNLOAD_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
 
-# The type of each file a serving tree may hold, fixed here rather than read
-# from the host's mimetypes table: on Windows that table comes from the
-# registry, which may not know .mjs or .woff2 and may register .js as
-# text/plain, so the same file would get different headers on different
-# hosts. Any other extension is served as application/octet-stream, which is a
-# sandboxed download.
+# Each file's type, fixed here rather than read from the host's mimetypes
+# table: on Windows that table comes from the registry, so the same file could
+# get different headers on different hosts. Any other extension is served as
+# application/octet-stream, a sandboxed download.
 _BUNDLE_TYPES_BY_EXTENSION = {
     '.js': 'text/javascript',
     '.mjs': 'text/javascript',
@@ -824,10 +819,9 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     resolvers return.
     """
     _safe_segments(rest)
-    # Never a service worker: the browser marks a registration fetch with
-    # `Service-Worker: script`. A served script registered as one would sit
-    # on the MAIN origin and intercept later requests even after the version
-    # is pulled or revoked. Same oracle-free 404 as a miss.
+    # Never a service worker (the browser marks a registration fetch with
+    # `Service-Worker: script`): one would sit on the MAIN origin and intercept
+    # requests after the version is revoked. Same oracle-free 404 as a miss.
     if 'service-worker' in request.headers:
         raise HTTPException(status_code=404, detail='Not found', headers={'Vary': 'Service-Worker'})
     dirs = await _version_dirs_for(

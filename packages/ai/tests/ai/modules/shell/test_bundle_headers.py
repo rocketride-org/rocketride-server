@@ -108,36 +108,28 @@ def _is_sandboxed_download(resp) -> bool:
 
 
 @pytest.mark.parametrize(
-    'name',
+    ('prefix', 'name'),
     [
-        'index.html',
-        'docs/help.htm',
-        'icon.svg',
-        'feed.xml',
-        'page.xhtml',
-        'manual.pdf',
-        'payload.unknownext',
-        'noextension',
+        ('apps', 'index.html'),
+        ('apps', 'docs/help.htm'),
+        ('apps', 'icon.svg'),
+        ('apps', 'feed.xml'),
+        ('apps', 'page.xhtml'),
+        ('apps', 'manual.pdf'),
+        ('apps', 'payload.unknownext'),
+        ('apps', 'noextension'),
+        ('pipelines', 'evil.svg'),
+        ('pipelines', 'README.md'),
+        ('pipelines', 'index.html'),
     ],
 )
-def test_page_type_and_unlisted_files_are_sandboxed_downloads(monkeypatch, name):
-    """A page-type file, or one whose extension the table does not list,
-    carries ``Content-Disposition: attachment`` (opening the URL downloads
-    it) and ``Content-Security-Policy: sandbox`` (if it is rendered anyway,
-    it gets an opaque origin and no script).
+def test_page_type_and_unlisted_files_are_sandboxed_downloads(monkeypatch, prefix, name):
+    """A page-type file, or one whose extension the table does not list, is a
+    download (``Content-Disposition: attachment``) in an opaque-origin sandbox
+    (``Content-Security-Policy: sandbox``), from an app's build and a pipe's
+    store alike.
     """
-    resp = _get(monkeypatch, name)
-
-    assert resp.status_code == 200
-    assert _is_sandboxed_download(resp), dict(resp.headers)
-
-
-@pytest.mark.parametrize('name', ['evil.svg', 'README.md', 'index.html'])
-def test_pipe_files_get_the_same_policy(monkeypatch, name):
-    """A pipe's store serves through the same function: a page-type or
-    unlisted file is a sandboxed download there too.
-    """
-    resp = _get(monkeypatch, name, b'<svg xmlns="http://www.w3.org/2000/svg"/>', prefix='pipelines')
+    resp = _get(monkeypatch, name, b'<svg xmlns="http://www.w3.org/2000/svg"/>', prefix=prefix)
 
     assert resp.status_code == 200
     assert _is_sandboxed_download(resp), dict(resp.headers)
@@ -215,16 +207,6 @@ def test_service_worker_script_fetch_is_refused(monkeypatch, prefix):
     assert resp.status_code == 404
     assert resp.content != b'payload'
     assert 'service-worker' in [v.strip().lower() for v in resp.headers.get('vary', '').split(',')]
-
-
-def test_ordinary_script_fetch_still_serves(monkeypatch):
-    """Control: the same file without the header loads as a normal script."""
-    client = _client(monkeypatch, {'sw.js': b'payload'})
-
-    resp = client.get(f'/apps/{_ID}/v3/sw.js')
-
-    assert resp.status_code == 200
-    assert resp.content == b'payload'
 
 
 @pytest.mark.parametrize('name', ['remoteEntry.js', 'index.html', 'static/image/logo.png', 'static/css/index.css'])
