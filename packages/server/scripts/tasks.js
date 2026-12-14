@@ -758,6 +758,11 @@ function makeFetchAction(options = {}) {
 			);
 
 			await registerBundle(match.manifest);
+			// The Python version the bundle's runtime has, which names its library
+			// folder off Windows (lib/python3.x). A tree that never set up vcpkg has
+			// no port to read it from, and rocketlib is staged into that folder next
+			const pythonVersion = match.manifest.vcpkg?.pythonVersion;
+			if (pythonVersion) await setState('vcpkg.pythonVersion', pythonVersion);
 			await setState('server.buildHash', signature);
 			await setState('server.downloadHash', signature);
 			// What the node libraries in the bundle were built from, which only
@@ -1430,12 +1435,19 @@ async function copyTestData(task) {
 		},
 	];
 
-	for (const test of testExes) {
-		for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
-			if (await exists(src)) {
-				await copyFile(src, path.join(DIST_DIR, test.name));
-				break;
-			}
+	for (const test of testExes) await stageTestBinary(test);
+}
+
+/**
+ * Copies one test binary from the build tree into dist, when the build tree has it.
+ *
+ * @param {{name: string, dir: string}} test - The binary's file name and its build folder.
+ */
+async function stageTestBinary(test) {
+	for (const src of [path.join(test.dir, 'Release', test.name), path.join(test.dir, test.name)]) {
+		if (await exists(src)) {
+			await copyFile(src, path.join(DIST_DIR, test.name));
+			return;
 		}
 	}
 }
@@ -1496,6 +1508,13 @@ function makeRunNodetestAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
 			await stageTestData(ctx, task);
+			// The one copy of this invocation may have run before nodetest was
+			// compiled: engine:test stages aptest and engtest first, and server:test
+			// compiles nodetest after it. Its own binary only, which nothing else runs
+			await stageTestBinary({
+				name: getExecName('nodetest'),
+				dir: path.join(BUILD_ROOT, 'engine-mod', 'test'),
+			});
 			const exe = path.join(DIST_DIR, getExecName('nodetest'));
 			const args = [...(options.catch || [])];
 			if (options.trace?.length) {
@@ -1772,7 +1791,6 @@ function makePackageAction(options = {}) {
 			const { manifestFilename, distFilename, distFile } = await getPackageInfo(options);
 
 			const sourceHash = await getState('server.buildHash');
-			const packageHash = await getState('server.packageHash');
 			if (!sourceHash) {
 				throw new Error('Content hash not found — build server first');
 			}
@@ -1784,11 +1802,9 @@ function makePackageAction(options = {}) {
 						'(build with --cmake-config=Release, add --force if needed)'
 				);
 			}
-			if (!options.force && sourceHash === packageHash && (await exists(distFile))) {
-				_task.output = `Server package ${distFilename} is up to date`;
-				return;
-			}
-
+			// Packed anew each time. The engine signature is all that is recorded of
+			// a build, and it says nothing of rocketlib, the ai modules or the nodes:
+			// an archive kept because the signature stood still would hold their old files
 			try {
 				_task.output = `Packaging ${distFilename}...`;
 				await mkdir(DIST_ARTIFACTS_DIR);
@@ -1805,8 +1821,6 @@ function makePackageAction(options = {}) {
 				// again under its source when a step here (the parse node's jars) stages it anew
 				await createArchive(distFile, DIST_DIR, [...new Set(packageEntries)]);
 				_task.output = `Packaged ${distFilename}`;
-
-				await setState('server.packageHash', sourceHash);
 
 				// Copy state.json without releases as build manifest for download validation
 				const state = await readJson(STATE_FILE);
@@ -1836,6 +1850,9 @@ function makeEnginePackageAction(options = {}) {
 			if (!signature) {
 				throw new Error('No engine built here — run engine:build first');
 			}
+			// Whatever an earlier run packed is gone before anything else is decided: a
+			// bundle left by a run that failed must never be the one a later run releases
+			await removeDirs([ENGINE_UNTESTED_DIR, ENGINE_BUNDLE_DIR]);
 			if ((await getState('server.downloadHash')) === signature) {
 				task.output = 'The engine came from the cache: nothing to pack';
 				return;
@@ -1854,7 +1871,6 @@ function makeEnginePackageAction(options = {}) {
 			}
 
 			const { manifestFilename, distFilename } = engineBundleInfo(signature, options);
-			await removeDirs([ENGINE_UNTESTED_DIR, ENGINE_BUNDLE_DIR]);
 			await mkdir(ENGINE_UNTESTED_DIR);
 
 			task.output = `Packaging ${distFilename} (${entries.length} files)...`;
@@ -1871,13 +1887,20 @@ function makeEnginePackageAction(options = {}) {
 }
 
 /** Records that aptest and engtest passed on this engine, and releases its bundle (engine:mark-tested). */
-function makeEngineMarkTestedAction() {
+function makeEngineMarkTestedAction(options = {}) {
 	return {
 		run: async (_ctx, task) => {
 			const signature = await getState('server.buildHash');
 			if (!signature) throw new Error('No engine built here — run engine:build first');
 
-			if (await exists(ENGINE_UNTESTED_DIR)) {
+			// Only the bundle of the engine that was tested: a Release engine of this
+			// signature, packed by engine:package. A Sanitize engine has the same
+			// signature and no bundle
+			const { manifestFilename } = engineBundleInfo(signature, options);
+			const packed =
+				(await distEngineType()) === 'Release' &&
+				(await exists(path.join(ENGINE_UNTESTED_DIR, manifestFilename)));
+			if (packed) {
 				await removeDirs([ENGINE_BUNDLE_DIR]);
 				await require('fs').promises.rename(ENGINE_UNTESTED_DIR, ENGINE_BUNDLE_DIR);
 				task.output = `Engine ${signature.slice(0, 16)} passed; its bundle is in ${ENGINE_BUNDLE_DIR}`;

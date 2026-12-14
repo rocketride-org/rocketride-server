@@ -639,10 +639,10 @@ steps: [
 ```javascript
 // Pattern 1: Fallback compilation
 steps: [
-    'engine:fetch',  // Sets ctx.downloaded = true/false
+    'engine:fetch',  // Sets ctx.serverReady = true/false
     whenNot({
-        name: 'downloaded',
-        condition: (ctx) => ctx.downloaded,
+        name: 'ready',
+        condition: (ctx) => ctx.serverReady,
         then: ['server:compile-from-source']
     })
 ]

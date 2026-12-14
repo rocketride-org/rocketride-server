@@ -5,7 +5,7 @@
  */
 const path = require('path');
 const { exists, stat, copyFileEnsure, unlink, filesEqual } = require('./fs');
-const { setState } = require('./state');
+const { getState, setState } = require('./state');
 const { DIST_ROOT } = require('./paths');
 const SERVER_DIR = path.join(DIST_ROOT, 'server');
 
@@ -120,7 +120,7 @@ async function syncDir(
 	}
 
 	// Update list of dest files from this source for packaging
-	if (options.package && changed && !dryRun) {
+	if (options.package && !dryRun && (changed || !(await isListed(src, options)))) {
 		const relPaths = Array.from(srcFiles, (name) => {
 			const destPath = path.join(dest, name);
 			const relPath = path.relative(SERVER_DIR, destPath);
@@ -135,6 +135,23 @@ async function syncDir(
 	}
 
 	return stats;
+}
+
+/**
+ * Whether a source is on the packaging lists it belongs to.
+ *
+ * A sync that copies nothing still has to list its files when they are not
+ * listed: the lists can be dropped while the files stay in dist (a compile
+ * after a downloaded engine drops the bundle's), and files a sync finds
+ * identical would otherwise be left out of the next archive.
+ *
+ * @param {string} src - Source path the files are listed under
+ * @param {Object} options - The sync's options (engine)
+ * @returns {Promise<boolean>}
+ */
+async function isListed(src, options) {
+	if ((await getState(['package', src])) === undefined) return false;
+	return !options.engine || (await getState(['enginePackage', src])) !== undefined;
 }
 
 /**
@@ -199,7 +216,7 @@ async function syncFile(
 	}
 
 	// Update list of dest files from this source for packaging
-	if (options.package && changed && !dryRun) {
+	if (options.package && !dryRun && (changed || !(await isListed(src, options)))) {
 		const relPath = path.relative(SERVER_DIR, dest);
 		if (relPath.startsWith('..')) {
 			throw new Error(`Destination path ${dest} is not a subdirectory of ${SERVER_DIR}`);
