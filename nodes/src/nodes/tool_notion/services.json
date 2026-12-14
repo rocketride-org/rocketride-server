@@ -1,5 +1,6 @@
 {
 	"title": "Notion",
+	"version": "1.0.0",
 	"protocol": "tool_notion://",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],

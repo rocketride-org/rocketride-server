@@ -280,7 +280,7 @@ def test_the_service_declares_a_twelvelabs_credential_and_no_key():
 
     assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'twelvelabs',
-        'properties': ['twelvelabs.apikey', 'twelvelabs.customEndpoint'],
+        'properties': ['twelvelabs.apikey', 'twelvelabs.customEndpoint', 'twelvelabs.caCertificate'],
     }
     # The node's config holds no key: the key is the connection's form field, a secret
     assert 'apikey' not in json.dumps(service['properties'])
@@ -327,6 +327,39 @@ def test_a_connection_without_a_custom_endpoint_uses_the_sdks_own_api(node, monk
     iglobal.endGlobal()
 
     assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] is None
+
+
+def test_a_custom_endpoints_ca_is_trusted_beside_the_usual_roots_and_the_sdks_own_api_uses_none(node, monkeypatch):
+    """The client trusts a custom endpoint's CA beside certifi's roots; on the SDK's own API, or with no CA, as before."""
+    import httpx
+
+    from test._operator_ca import common_names, no_operator_ca, private_ca
+
+    # No operator CA, so a client with no connection CA is built with httpx's own roots, as before
+    no_operator_ca(monkeypatch)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    ca = private_ca('TwelveLabs connection test CA')
+    for fields in (
+        {'apikey': _KEY, 'customEndpoint': 'https://twelvelabs.corp.example', 'caCertificate': ca},
+        {'apikey': _KEY, 'caCertificate': ca},
+        {'apikey': _KEY, 'customEndpoint': 'https://twelvelabs.corp.example'},
+    ):
+        iglobal = _iglobal(node, monkeypatch, fields)
+        iglobal.beginGlobal()
+        iglobal.endGlobal()
+
+    custom, public, no_ca = built
+    trusted = common_names(custom['verify'])
+    assert 'TwelveLabs connection test CA' in trusted and len(trusted) > 1
+    assert 'verify' not in public and 'verify' not in no_ca
 
 
 def test_twelvelabs_base_url_changes_nothing_the_node_sends(node, monkeypatch, tmp_path):

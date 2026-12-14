@@ -78,7 +78,7 @@ test('isDeveloperRequiredRefusal: the code and what the account requires decide,
 	// The same words under another code, or the same code about another argument, are other refusals
 	assert.equal(isDeveloperRequiredRefusal(new Error(REFUSAL.message)), false);
 	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_INVALID_ARGUMENT', field: 'source' }), false);
-	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_ENV_CHANGED', requires: 'developerId' }), false);
+	assert.equal(isDeveloperRequiredRefusal({ code: 'TASK_STOPPED', requires: 'developerId' }), false);
 	assert.equal(isDeveloperRequiredRefusal('developerId'), false);
 	assert.equal(isDeveloperRequiredRefusal(null), false);
 });

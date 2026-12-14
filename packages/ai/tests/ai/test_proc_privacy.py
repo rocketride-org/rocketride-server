@@ -33,7 +33,7 @@ def _can_bypass_dumpable() -> bool:
 _IMPORT_SRC = f'import sys; sys.path.insert(0, {_SRC!r})\n'
 
 
-# The engine binary clears its own dumpable flag at native start (R348); a
+# The engine binary clears its own dumpable flag at native start; a
 # child that must start dumpable keeps it with the developer's opt-out
 _DUMPABLE_ENV = dict(os.environ, RR_DUMPABLE='1')
 

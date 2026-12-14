@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-One fixed sentence for a failed Google call (R418: the first use names the problem).
+One fixed sentence for a failed Google call (the first use names the problem).
 
 Saving the node no longer contacts Google, so the first real use (the start, or
 a tool call) is where a refused key, missing credentials, an unreachable

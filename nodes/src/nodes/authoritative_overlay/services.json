@@ -1,6 +1,7 @@
 {
 	"title": "Authoritative Overlay",
-	"protocol": "authoritative-overlay://",
+	"version": "1.0.0",
+	"protocol": "authoritative_overlay://",
 	"classType": [
 		"guard"
 	],

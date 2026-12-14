@@ -98,7 +98,7 @@ inline bool ensurePrivateDir(const std::filesystem::path &dir) noexcept {
 inline std::filesystem::path computeCrashDbDir() noexcept {
     std::filesystem::path dir;
 
-    if (auto env = plat::env("ROCKETRIDE_CRASHDB_DIR")) {
+    if (auto env = plat::env("RR_CRASHDB_DIR")) {
         dir = std::filesystem::path{_ts(_cast<file::Path>(env)).c_str()};
     } else {
         std::error_code ec;
@@ -386,7 +386,7 @@ inline bool onCrashDumped(int, siginfo_t *, ucontext_t *) noexcept {
 }
 
 // A fatality handler, registered before the monitor's, so it runs before the
-// crash frame is written (R348). A fatality no signal raised (an assertion,
+// crash frame is written. A fatality no signal raised (an assertion,
 // _fatality) has had no dump yet: Crashpad takes it now and it is reported,
 // so the dump comes before the frame, as on Windows and as for a signal.
 // Before, the abort() that ends every fatality had Crashpad dump it after the
@@ -476,7 +476,7 @@ public:
         // Handler ships next to the engine binary in dist/server; an env var
         // overrides for relocated installs / CI.
         file::Path handlerPath;
-        if (auto env = plat::env("ROCKETRIDE_CRASHPAD_HANDLER"))
+        if (auto env = plat::env("RR_CRASHPAD_HANDLER"))
             handlerPath = _cast<file::Path>(env);
         else
             handlerPath = application::execDir() / "crashpad_handler";

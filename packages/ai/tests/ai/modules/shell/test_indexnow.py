@@ -460,6 +460,7 @@ async def test_an_accepted_submission_is_no_warning(sent, warnings):
     assert len(sent) == 1 and warnings == []
 
 
+@pytest.mark.full
 async def test_the_swap_never_waits_and_builds_arriving_meanwhile_coalesce(sent, monkeypatch):
     await _build(*_version(1))
     gate = asyncio.Event()

@@ -1,5 +1,6 @@
 {
 	"title": "Hybrid Rerank",
+	"version": "1.0.0",
 	"protocol": "search_hybrid://",
 	"classType": ["rerank"],
 	"capabilities": ["experimental"],
