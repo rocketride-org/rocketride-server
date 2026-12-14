@@ -6,6 +6,7 @@ Every call goes through the real server with the official MCP Python client, in 
 caller's SDK client is a fake, so nothing real runs.
 """
 
+import asyncio
 import json
 import logging
 
@@ -216,6 +217,32 @@ async def test_a_change_that_reaches_org_or_public_asks_first(team_id, asks):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('path', 'asks'), [('@org/policies/x.txt', True), ('notes/x.txt', False)])
+async def test_writing_a_store_file_shared_with_the_org_asks_first(path, asks):
+    sdk = FakeSDK()
+    answer = _Answer('decline')
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=answer) as client:
+        result = await client.call_tool('execute_write', _function('fs_mkdir', {'path': path}))
+
+    assert bool(answer.asked) is asks and result.is_error is asks
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_engine_never_answers_returns_a_timeout_with_a_hint(monkeypatch):
+    from ai.modules.mcp.tools import execute
+
+    class Stuck(FakeSDK):
+        async def fs_stat(self, path):
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr(execute, 'CALL_SECONDS', 0.05)
+    async with Client(_server(Stuck())) as client:
+        result = _payload(await client.call_tool('execute_read', _function('fs_stat', {'path': 'a.txt'})))
+
+    assert result['error_type'] == 'Timeout' and 'fs_stat' in result['message'] and result['hint']
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(('audience', 'asks'), [('@public', True), ('=team/t1', False)])
 async def test_stopping_a_run_asks_first_when_the_run_serves_org_or_public(audience, asks):
     sdk = FakeSDK(runs=[{'token': 'c1', 'address': 'dev.pipe.src', 'audience': audience}])
@@ -277,7 +304,7 @@ async def test_a_long_result_is_cut_with_how_to_get_the_rest_and_file_content_is
 
     cut = big.structured_content
     assert cut['ok'] is True and cut['truncated'] is True
-    assert len(cut['text']) == RESULT_CHARS and cut['total_chars'] > RESULT_CHARS
+    assert len(big.content[0].text) <= RESULT_CHARS and cut['total_chars'] > RESULT_CHARS
     assert 'offset' in cut['hint'] and 'length' in cut['hint']
     assert [block.text for block in small.content[1:]] == [UNTRUSTED_NOTICE]
     assert _payload(small)['result']['content'] == 'hi'

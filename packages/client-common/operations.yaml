@@ -1,8 +1,9 @@
 # One entry per RocketRide action, keyed by its Python SDK method path on the client.
 # kind: read, write or delete. The MCP server runs read through execute_read, write through
 # execute_write and delete through execute_destructive (always asks first).
-# target: the argument that says whose the change is (a target such as @org, a run token, or a
-# connection choice's levels). The MCP server asks first when it reaches @org or @public.
+# target: the argument, or list of arguments, that says whose the change is (a target such as
+# @org, a store path, a run token, or a connection choice's levels). The MCP server asks first
+# when it reaches @org or @public.
 # untrusted: the result carries text someone else may have written (files, logs, pipe outputs,
 # other publishers' text), which the MCP server marks as data, not instructions.
 
@@ -90,6 +91,7 @@ restart:
   description: Restart a running pipeline with a new definition, keeping its token.
   group: running
   kind: write
+  target: [token, team_id]
 get_task_pipeline:
   description: Read the pipeline definition a running task was started with.
   group: running
@@ -354,18 +356,22 @@ fs_write:
   description: Write a whole file of up to 1 MB to your store, as text or base64, replacing any file there.
   group: files
   kind: write
+  target: path
 fs_write_json_versioned:
   description: Write a JSON file to your store, optionally only if it is still at the version you read.
   group: files
   kind: write
+  target: path
 fs_mkdir:
   description: Create a folder in your store.
   group: files
   kind: write
+  target: path
 fs_rename:
   description: Rename or move a file or folder in your store; refused if the target exists.
   group: files
   kind: write
+  target: [old_path, new_path]
 fs_delete:
   description: Delete a file from your store.
   group: files

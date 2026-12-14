@@ -242,7 +242,8 @@ def build_mcp_server(
         on_read_resource=_on_read_resource,
     )
     # The asks' round trip: the question's state is sealed under a key only this process holds,
-    # so a client can echo it back but never forge or alter it. A restart mid-question asks again.
+    # so a client can echo it back but never forge or alter it. After a restart, or on another
+    # process, the answer is refused as invalid (-32602), and calling again asks again.
     server.middleware.append(RequestStateBoundary(RequestStateSecurity.ephemeral(), default_audience=SERVER_NAME))
 
     if apps_mod.available_apps(apps_dir):
@@ -256,15 +257,20 @@ def _result(outcome: Outcome) -> types.CallToolResult:
     payload = outcome.payload
     text = json.dumps(payload, default=str)
     if len(text) > RESULT_CHARS:
-        payload = {
-            'ok': payload.get('ok', False),
-            'truncated': True,
-            'total_chars': len(text),
-            'text': text[:RESULT_CHARS],
-            'hint': f'This result was cut at {RESULT_CHARS} of {len(text)} characters. '
-            + (outcome.more or 'Narrow the call to get the rest.'),
-        }
-        text = json.dumps(payload)
+        whole, keep = text, RESULT_CHARS
+        while len(text) > RESULT_CHARS and keep > 0:
+            # Escaping grows the cut text when it is sent, so shrink it until the answer fits.
+            payload = {
+                'ok': payload.get('ok', False),
+                **({'error_type': outcome.payload['error_type']} if 'error_type' in outcome.payload else {}),
+                'truncated': True,
+                'total_chars': len(whole),
+                'text': whole[:keep],
+                'hint': f'This result was cut at {keep} of {len(whole)} characters. '
+                + (outcome.more or 'Narrow the call to get the rest.'),
+            }
+            text = json.dumps(payload)
+            keep -= len(text) - RESULT_CHARS
     content = [types.TextContent(type='text', text=text)]
     if outcome.untrusted:
         content.append(types.TextContent(type='text', text=UNTRUSTED_NOTICE))

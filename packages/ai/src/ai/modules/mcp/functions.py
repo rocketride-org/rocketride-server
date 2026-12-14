@@ -86,7 +86,7 @@ class Function:
         kind: ``read``, ``write`` or ``delete``: which execute tool runs it.
         schema: The JSON Schema of its arguments.
         local_engine_only: Offered only on a self-hosted engine.
-        target: The argument that says whose a change is, for the ask before ``@org`` and ``@public``.
+        targets: The arguments that say whose a change is, for the ask before ``@org`` and ``@public``.
         untrusted: Its result carries text someone else may have written.
         check: ``check(args)`` returns the call's keyword arguments, or raises ``ValidationError``.
         run: ``await run(engine, tasks, kwargs)`` calls the function with checked arguments as the
@@ -99,7 +99,7 @@ class Function:
     kind: Kind
     schema: Dict[str, Any]
     local_engine_only: bool
-    target: Optional[str]
+    targets: Tuple[str, ...]
     untrusted: bool
     check: Callable[[Dict[str, Any]], Dict[str, Any]]
     run: Callable[[Any, Any, Dict[str, Any]], Awaitable[Any]]
@@ -115,7 +115,7 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
     """Load the function table, one :class:`Function` per entry, in file order.
 
     Raises:
-        ValueError: An entry with an unknown group or kind, a ``target`` that is not one of its
+        ValueError: An entry with an unknown group or kind, a ``target`` that is not among its
             arguments, or a name that is neither an SDK method nor one of ``HELPERS``.
     """
     entries = yaml.safe_load((path or table_path()).read_text(encoding='utf-8'))
@@ -126,9 +126,11 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
         if entry.get('kind') not in KINDS:
             raise ValueError(f'{name}: unknown kind {entry.get("kind")!r}')
         schema, check, run = _sdk_or_helper(name)
-        target = entry.get('target')
-        if target is not None and target not in (schema.get('properties') or {}):
-            raise ValueError(f'{name}: target {target!r} is not one of its arguments')
+        target = entry.get('target') or []
+        targets = tuple(target if isinstance(target, list) else [target])
+        unknown = [arg for arg in targets if arg not in (schema.get('properties') or {})]
+        if unknown:
+            raise ValueError(f'{name}: target {unknown!r} is not one of its arguments')
         table[name] = Function(
             name=name,
             description=str(entry.get('description') or ''),
@@ -136,7 +138,7 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
             kind=entry['kind'],
             schema=schema,
             local_engine_only=name in LOCAL_ENGINE_ONLY,
-            target=target,
+            targets=targets,
             untrusted=entry.get('untrusted') is True,
             check=check,
             run=run,

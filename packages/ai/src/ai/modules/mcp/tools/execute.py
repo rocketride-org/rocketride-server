@@ -11,9 +11,12 @@ change it makes reaches ``@org`` or ``@public`` (its row's ``target``). Declinin
 A client that cannot show the question runs the call if the account allows it (Dylan, 12-07):
 the destructive tool's marks still make apps ask on their own.
 
+A call that gets no answer from the engine within ``CALL_SECONDS`` returns a ``Timeout`` error.
+
 ``kind: "pipe"`` is accepted by the schema and refused until running pipes by address is built.
 """
 
+import asyncio
 import hashlib
 import json
 from typing import Any, Dict, List, Literal, Optional
@@ -28,6 +31,9 @@ from ..functions import Function, encode
 from ..tooling import Outcome, ToolCall, ToolHints, ToolRegistry
 
 TOOL_FOR_KIND = {'read': 'execute_read', 'write': 'execute_write', 'delete': 'execute_destructive'}
+
+# The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
+CALL_SECONDS = 120
 
 _CONFIRM = 'confirm'
 _PROMPT_ARGS_CHARS = 600
@@ -140,7 +146,19 @@ def _executor(tool: str, table: Dict[str, Function]):
                 return _ask(call, tool, fn, kwargs, question)
             if answer is False:
                 raise declined(fn.name)
-        result = await fn.run(call.engine, call.tasks, kwargs)
+        deadline = asyncio.timeout(CALL_SECONDS)
+        try:
+            async with deadline:
+                result = await fn.run(call.engine, call.tasks, kwargs)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            raise ToolError(
+                'Timeout',
+                f'{fn.name} got no answer from the engine within {CALL_SECONDS} seconds. It may still finish.',
+                'Check whether it took effect (get_task_status, deploy.list or fs_stat) before calling it again: '
+                'a change sent twice can apply twice.',
+            ) from None
         return Outcome({'ok': True, 'result': encode(result)}, untrusted=fn.untrusted, more=_more(fn))
 
     return execute
@@ -156,7 +174,7 @@ async def _question(fn: Function, kwargs: Dict[str, Any], engine: Any) -> str:
         shown = shown[:_PROMPT_ARGS_CHARS] + '...'
     if fn.kind == 'delete':
         return f'Allow RocketRide to run {fn.name}? {fn.description} This cannot be undone. Arguments: {shown}'
-    wide = await _wide_targets(fn, kwargs, engine) if fn.target else []
+    wide = await _wide_targets(fn, kwargs, engine) if fn.targets else []
     if wide:
         return (
             f'Allow RocketRide to run {fn.name} for {", ".join(sorted(set(wide)))}? {fn.description} '
@@ -166,18 +184,20 @@ async def _question(fn: Function, kwargs: Dict[str, Any], engine: Any) -> str:
 
 
 async def _wide_targets(fn: Function, kwargs: Dict[str, Any], engine: Any) -> List[str]:
-    """The ``@org`` and ``@public`` audiences the change reaches, from the argument its row names."""
-    value = kwargs.get(fn.target)
-    if value is None:
-        return []
-    if fn.target == 'token':
-        # A run's audience is where it is served from; only the engine knows it.
-        rows = await engine.with_sdk(lambda sdk: sdk.get_tasks())
-        audiences = [row.get('audience') for row in rows or [] if value in (row.get('token'), row.get('address'))]
-    elif fn.target == 'changes':
-        audiences = ['@org' for change in value or [] if ((change or {}).get('level') or {}).get('kind') == 'org']
-    else:
-        audiences = [value]
+    """The ``@org`` and ``@public`` audiences the change reaches, from the arguments its row names."""
+    audiences: List[Any] = []
+    for name in fn.targets:
+        value = kwargs.get(name)
+        if value is None:
+            continue
+        if name == 'token':
+            # A run's audience is where it is served from; only the engine knows it.
+            rows = await engine.with_sdk(lambda sdk: sdk.get_tasks())
+            audiences += [row.get('audience') for row in rows or [] if value in (row.get('token'), row.get('address'))]
+        elif name == 'changes':
+            audiences += ['@org' for change in value or [] if ((change or {}).get('level') or {}).get('kind') == 'org']
+        else:
+            audiences.append(value)
     return [audience for audience in audiences if _is_wide(audience)]
 
 

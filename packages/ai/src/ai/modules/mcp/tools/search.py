@@ -76,7 +76,7 @@ def asks_first(fn: Function) -> str:
     """When the server asks the user before running ``fn``."""
     if fn.kind == 'delete':
         return 'always'
-    return 'when it reaches @org or @public' if fn.target else 'never'
+    return 'when it reaches @org or @public' if fn.targets else 'never'
 
 
 def _group_map(functions: List[Function]) -> Dict[str, Any]:

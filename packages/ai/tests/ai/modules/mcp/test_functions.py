@@ -30,6 +30,11 @@ ASKS_ON_TARGET = {
     'disable_app_publish',
     'credentials.choose',
     'terminate',
+    'restart',
+    'fs_write',
+    'fs_write_json_versioned',
+    'fs_mkdir',
+    'fs_rename',
 }
 
 ALWAYS_ASK = {
@@ -192,8 +197,8 @@ def test_every_entry_loads_with_a_schema():
         assert function.schema['type'] == 'object', function.name
     assert {name for name, f in table.items() if f.kind == 'delete'} == ALWAYS_ASK
     assert {name for name, f in table.items() if f.local_engine_only} == {'send_files'}
-    assert {name for name, f in table.items() if f.target} == ASKS_ON_TARGET
-    assert all(f.target in f.schema['properties'] for f in table.values() if f.target)
+    assert {name for name, f in table.items() if f.targets} == ASKS_ON_TARGET
+    assert all(set(f.targets) <= set(f.schema['properties']) for f in table.values())
 
 
 def test_a_target_that_is_not_an_argument_is_refused(tmp_path):
