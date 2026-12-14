@@ -23,8 +23,8 @@ Options: `--instance <name>` (default: the worktree folder name), `--suites none
 
 `rrv launch` brings the instance up and is safe to rerun; `verify` calls it. From nothing it:
 
-1. Clones the integration worktree's engine (`cp -cR <W>/dist`, copy-on-write, about 17 MB) if the worktree has no `dist/`. A worktree that configured its own engine (`build/CMakeCache.txt`, piece 3) runs `./builder server:build` instead. Any `./builder` call leaves state in `build/`, so `build/` alone does not count.
-2. Runs `./builder mcp-widgets:build` and `./builder ai:sync`, so the engine runs this worktree's Python and the dropper widget exists.
+1. Clones the integration worktree's engine (`cp -cR <W>/dist/.`, copy-on-write, about 17 MB) if the worktree has no engine in `dist/`. A worktree that configured its own engine (`build/CMakeCache.txt`, piece 3) runs `./builder server:build` instead. Any `./builder` call leaves state in `build/`, so `build/` alone does not count.
+2. Runs `./builder mcp-widgets:build`, `./builder ai:sync` and `./builder client-python:sync-source`, so the engine and the Python SDK run this worktree's code and the dropper widget exists.
 3. Takes the SaaS extension from `git archive` of `origin/feat/named-pipes` (cached by commit in `~/.cache/verify-rocketride-mcp/`), or from `RRV_SAAS_DIR` when you build a SaaS piece.
 4. Starts Docker Desktop if needed, then a `pgvector/pgvector:0.8.0-pg16` container on the instance's own port.
 5. Starts the DB broker stand-in (`bin/py/broker.py`), so `rocketride_vector` gets one database per tenant in that container.

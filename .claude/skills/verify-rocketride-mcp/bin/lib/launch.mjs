@@ -66,12 +66,15 @@ async function prepareEngine(state) {
 	if (ownsEngine(wt) && wt !== ENGINE_SOURCE) {
 		await step(state, 'engine-build', [builder, 'server:build'], wt);
 	} else if (!fs.existsSync(engineOf(wt))) {
-		await step(state, 'engine-clone', ['cp', '-cR', path.join(ENGINE_SOURCE, 'dist'), path.join(wt, 'dist')], wt);
+		// dist/. merges into a dist/ that a builder action already made; plain dist would nest.
+		await step(state, 'engine-clone', ['cp', '-cR', `${path.join(ENGINE_SOURCE, 'dist')}/.`, path.join(wt, 'dist')], wt);
 	}
+	if (!fs.existsSync(engineOf(wt))) throw new Error(`no engine at ${engineOf(wt)} after preparing it`);
 	if (fs.existsSync(path.join(wt, 'dist', 'server', '.env')))
 		throw new Error(`${wt}/dist/server/.env exists; the engine would load it. Move it out of the way first.`);
 	await step(state, 'widgets-build', [builder, 'mcp-widgets:build'], wt);
 	await step(state, 'ai-sync', [builder, 'ai:sync'], wt);
+	await step(state, 'client-python-sync', [builder, 'client-python:sync-source'], wt);
 	state.engineSource = wt === ENGINE_SOURCE || ownsEngine(wt) ? 'own build' : `clone of ${ENGINE_SOURCE}/dist`;
 }
 
