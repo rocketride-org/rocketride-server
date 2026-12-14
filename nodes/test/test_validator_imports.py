@@ -45,7 +45,7 @@ The engine's OWN runtime requirements are subtracted from that list, and the sub
 ``packages/ai/src/ai/requirements.txt`` declares ``requests``, so the engine ships it and CONFIG
 mode has it even though several nodes name it too. The files subtracted are the ones
 ``packages/server/scripts/tasks.js`` installs with the server, the engine's baseline
-``packages/server/engine-lib/rocketlib-python/requirements.txt`` among them. Refusing too much
+``packages/rocketlib/requirements.txt`` among them. Refusing too much
 accuses working code as surely as refusing too little passes broken code.
 
 Platforms: nothing here depends on where a requirement is installed, which is the point of asking
@@ -126,7 +126,7 @@ _REPO_ROOT = NODES_ROOT.parents[2]
 #: engine's Python baseline, which ships at the engine root and belongs to no node.
 _ENGINE_REQUIREMENT_FILES = (
     Path('packages') / 'server' / 'build-requirements.txt',
-    Path('packages') / 'server' / 'engine-lib' / 'rocketlib-python' / 'requirements.txt',
+    Path('packages') / 'rocketlib' / 'requirements.txt',
     Path('packages') / 'ai' / 'src' / 'ai' / 'requirements.txt',
     Path('packages') / 'ai' / 'src' / 'ai' / 'web' / 'requirements.txt',
 )

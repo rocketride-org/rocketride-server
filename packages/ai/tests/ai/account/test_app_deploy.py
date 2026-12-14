@@ -979,6 +979,7 @@ def test_npmrc_holds_token_answers_the_shared_table(case):
     [(lambda size: b';' * size, False), (lambda size: b'x;' * (size // 2) + b'_authToken=npm_old', True)],
     ids=['markers only', 'a credential behind them'],
 )
+@pytest.mark.full
 def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time(make, holds):
     """Text behind any number of comment markers is read in one pass (linear_time.py); a 4 MB line gets its answer."""
     from ai.account.file_store import npmrc_holds_token

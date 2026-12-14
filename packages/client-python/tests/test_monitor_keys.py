@@ -503,6 +503,7 @@ async def _held_retry(answers):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_retry_overtaken_in_flight_by_clear_all_monitors_is_discarded_reported_once_and_not_asked_again():
     shell, retry = await _held_retry([])
     lines = len(shell.debug)
@@ -532,6 +533,7 @@ async def _held_restore(keys):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_out_of_order_answers_a_retry_answered_after_a_newer_subscribe_is_resynced_once_with_the_current_types():
     shell, retry = await _held_retry([True, True])
     # The subscribe goes out at once, beside the unanswered retry, and lands
@@ -552,6 +554,7 @@ async def test_out_of_order_answers_a_retry_answered_after_a_newer_subscribe_is_
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_refused_after_explicit_a_restore_refused_after_a_subscribe_for_its_key_is_discarded_and_never_retried():
     """T2/T3: the subscribe owns the key."""
     shell, restore = await _held_restore([_KEY])
@@ -567,6 +570,7 @@ async def test_refused_after_explicit_a_restore_refused_after_a_subscribe_for_it
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_restore_superseded_by_clear_all_monitors_subscribes_no_further_key():
     """T1: once the registry is cleared, the restore that was under way sends no further key."""
     key_b = {'token': 'tk-b'}
@@ -654,6 +658,7 @@ async def test_the_real_wait_ends_early_when_the_retry_is_cancelled_during_it():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_1_5_an_explicit_subscribe_goes_out_at_once_before_a_logout_and_nothing_goes_out_after_it():
     shell, restore = await _held_restore([_KEY])
     # The subscribe goes out at once, while the restore is unanswered
@@ -670,6 +675,7 @@ async def test_1_5_an_explicit_subscribe_goes_out_at_once_before_a_logout_and_no
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_1b_a_later_adds_types_stay_out_of_an_earlier_adds_request():
     shell, restore = await _held_restore([_KEY])
     shell.refuse_types = {'OPS'}
@@ -689,6 +695,7 @@ async def test_1b_a_later_adds_types_stay_out_of_an_earlier_adds_request():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_2_a_disconnect_callback_that_awaits_monitor_calls_does_not_hang(monkeypatch):
     shell, restore = await _held_restore([_KEY])
     shell._connect_subscribers = []
@@ -735,6 +742,7 @@ async def test_4_an_earlier_adds_refusal_does_not_empty_a_later_adds_request():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_b_clear_then_a_stale_retry_answered_sends_empty_once_more_exactly_once_and_not_after_a_session_change():
     for session_changes in (False, True):
         shell, retry = await _held_retry([])
@@ -750,6 +758,7 @@ async def test_b_clear_then_a_stale_retry_answered_sends_empty_once_more_exactly
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_the_resync_ends_at_most_one_in_flight_per_key_and_one_more_per_overlapping_explicit_send():
     """Three explicit sends overlap; three reconciles go out, then nothing (bound: 1 in flight, +1 per overlapping send)."""
     shell, retry = await _held_retry([True, 'hold', True, 'hold', True, 'hold'])
@@ -771,6 +780,7 @@ async def test_the_resync_ends_at_most_one_in_flight_per_key_and_one_more_per_ov
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_refused_resync_is_reported_once_and_never_asked_again():
     shell, retry = await _held_retry([True, False])
     await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
@@ -783,6 +793,7 @@ async def test_a_refused_resync_is_reported_once_and_never_asked_again():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_the_session_guard_a_resync_in_flight_at_logout_sends_nothing_after_it():
     shell, retry = await _held_retry([True, 'hold'])
     await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
@@ -807,6 +818,7 @@ def _last_sent_per_key(shell):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_round_3_1_a_clear_during_a_restore_or_a_retry_leaves_the_last_request_for_every_key_empty():
     # Two keys; the restore of the first and the clear's first [] are both held, and the restore answers first
     key_b = {'token': 'tk-b'}
@@ -842,6 +854,7 @@ async def test_round_3_1_a_clear_during_a_restore_or_a_retry_leaves_the_last_req
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_round_3_2_a_restore_refused_after_an_explicit_add_that_was_refused_too_is_followed_by_the_registrys_set():
     shell, restore = await _held_restore([_KEY])
     shell.answers = [False]
@@ -858,6 +871,7 @@ async def test_round_3_2_a_restore_refused_after_an_explicit_add_that_was_refuse
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_round_3_3_a_resync_left_unanswered_across_a_session_change_does_not_swallow_the_next_sessions():
     shell, retry = await _held_retry([True, 'hold'])
     await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
@@ -911,6 +925,7 @@ async def test_round_3_4_an_add_answered_after_a_session_change_does_not_cancel_
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_key_re_added_while_the_clear_is_still_sending_keeps_the_adds_set():
     key_b = {'token': 'tk-b'}
     shell = _RetryShell(['hold'])
@@ -929,6 +944,7 @@ async def test_a_key_re_added_while_the_clear_is_still_sending_keeps_the_adds_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_clear_stops_at_a_logout_and_sends_nothing_after_it():
     shell = _RetryShell(['hold'])
     shell._monitor_keys = {'t:tk-refused': {'output': 1}, 't:tk-b': {'output': 1}}
@@ -972,6 +988,7 @@ async def test_an_address_key_refused_for_want_of_permission_is_asked_for_again_
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_f77_a_refused_add_takes_back_only_its_own_reference():
     key = {'token': 'tk-other'}
     # add A (unanswered), add A again (lands), then the first is refused: A stays, once
@@ -1002,6 +1019,7 @@ async def test_f77_a_refused_add_takes_back_only_its_own_reference():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_n2_a_remove_gives_up_a_landed_reference_so_a_refused_add_takes_back_its_own():
     key = {'token': 'tk-other'}
     # A's add (unanswered), B's add of the same type (lands), B's remove (lands), then A's add is refused
@@ -1024,6 +1042,7 @@ async def test_n2_a_remove_gives_up_a_landed_reference_so_a_refused_add_takes_ba
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_resync_after_a_refused_add_that_a_newer_add_overtook_is_followed_by_the_keys_current_set():
     key = {'token': 'tk-other'}
     # A's add (unanswered), B's add of the same type (lands), B's remove (lands), then A's add is refused:
@@ -1337,6 +1356,7 @@ async def test_a_clear_that_skipped_a_key_an_unanswered_add_put_back_sends_it_em
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_clear_that_skipped_a_key_whose_emptying_remove_was_unanswered_sends_it_empty_once_the_remove_is_refused():
     shell, clear = await _two_keys_clearing([True, 'hold'])
     # The second key is added (and lands) and removed again while the clear's [] for the first is unanswered
@@ -1355,6 +1375,7 @@ async def test_a_clear_that_skipped_a_key_whose_emptying_remove_was_unanswered_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_n3_a_refused_remove_that_empties_a_key_drops_its_entry():
     key = {'token': 'tk-other'}
     shell = _RetryShell([True, False])
@@ -1402,6 +1423,7 @@ async def _n2_refused_with(gap, keep=None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_f1a_a_logout_before_the_resend_runs_means_no_send_after_it():
     calls = []
 
@@ -1416,6 +1438,7 @@ async def test_f1a_a_logout_before_the_resend_runs_means_no_send_after_it():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_f1b_a_clear_before_the_resend_runs_leaves_the_key_empty_on_the_server():
     async def clear(shell):
         await shell.clear_all_monitors()
@@ -1427,6 +1450,7 @@ async def test_f1b_a_clear_before_the_resend_runs_leaves_the_key_empty_on_the_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_f1c_an_add_before_the_resend_runs_is_not_overwritten_by_an_older_set():
     async def add(shell):
         await shell.add_monitor({'token': 'tk-other'}, ['flow'])

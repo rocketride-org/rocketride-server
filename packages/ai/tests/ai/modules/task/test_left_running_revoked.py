@@ -129,6 +129,7 @@ async def test_an_edit_signals_no_engine_left_running(catalog, unkillable):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_revocation_reaches_an_engine_whose_stop_is_still_waiting(catalog, unkillable, monkeypatch):
     """Failing first: mid-stop the engine was out of the pool and not yet left running, so a revocation passed it by.
 

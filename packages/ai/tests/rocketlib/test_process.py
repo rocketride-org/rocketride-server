@@ -301,6 +301,7 @@ class TestRun:
             process.ProcessApi().run([sys.executable, '-c', 'raise SystemExit(3)'], check=True)
         assert raised.value.returncode == 3
 
+    @pytest.mark.full
     def test_a_timeout_kills_the_child(self, meter):
         with pytest.raises(subprocess.TimeoutExpired):
             process.ProcessApi().run([sys.executable, '-c', 'import time; time.sleep(30)'], timeout=3)
@@ -315,6 +316,7 @@ class TestRun:
         started.assert_not_called()
 
     @pytest.mark.skipif(os.name == 'nt', reason='Windows collects the output after the kill, as subprocess.run does')
+    @pytest.mark.full
     def test_a_timeout_is_kept_when_a_descendant_holds_the_output_open(self, meter):
         # The child's own child inherits its stdout and outlives the kill
         script = (
@@ -438,6 +440,7 @@ class TestLoops:
         runner.join()
         loop.close()
 
+    @pytest.mark.full
     def test_a_coroutine_handed_to_a_loop_thread_is_charged_to_its_submitter_once(self, meter):
         api = process.ProcessApi()
         meter.request.set(31)  # the loop's thread starts inside request 31: its own meter charges 31
@@ -564,6 +567,7 @@ class TestLoops:
             loop.close()
         assert meter.total(37, 'cpu_thread') >= 30.0
 
+    @pytest.mark.full
     def test_the_engines_own_meter_counts_each_ms_once(self, meter, monkeypatch):
         """_metered, a loop's step meter and engine work through ai.web.metrics' meter, on metrics of the test's own."""
         import ai.web.metrics as web_metrics
@@ -598,6 +602,7 @@ class TestLoops:
         # bound sits between them with room on both sides, so a failure says which one it was
         assert 500.0 <= fresh._trace_timer(42, 'cpu_thread') < 800.0
 
+    @pytest.mark.full
     def test_engine_work_left_on_a_pooled_thread_is_not_taken_off_the_next_item(self, monkeypatch):
         """N1: an exclusion recorded on a pool thread before an item runs is dropped, not subtracted from that item."""
         import ai.web.metrics as web_metrics
@@ -618,6 +623,7 @@ class TestLoops:
         # Subtracted, the leftover would leave the item nothing booked
         assert 80.0 <= fresh._trace_timer(43, 'cpu_thread') < 200.0
 
+    @pytest.mark.full
     def test_engine_work_in_a_loop_step_on_a_metered_thread_counts_once(self, monkeypatch):
         """N1: a step's engine work comes off the step, and the step off the thread's own meter: each ms counted once."""
         import ai.web.metrics as web_metrics
@@ -649,6 +655,7 @@ class TestLoops:
         # 100 for the step and 50 on the thread; the engine work counted would add 200, the step twice 100
         assert 120.0 <= fresh._trace_timer(44, 'cpu_thread') < 240.0
 
+    @pytest.mark.full
     def test_engine_work_inside_a_step_is_not_the_requests(self, meter):
         meter.request.set(36)
         loop = process.ProcessApi().new_event_loop()
@@ -1111,6 +1118,7 @@ class TestPools:
         finally:
             scope.close()
 
+    @pytest.mark.full
     def test_a_pool_items_process_is_charged_to_the_request_holding_it(self, meter, startup_billed):
         scope = process.PoolScope(shared=False)
         scope.define_pool(
@@ -1193,6 +1201,7 @@ class TestPoolRules:
             node_global.endGlobal()
         assert defined == ['begin', 'end refused']
 
+    @pytest.mark.full
     def test_a_create_past_the_cap_is_named_and_waited_for_never_failed(self, meter, monkeypatch):
         """A slow legitimate create() (a cold model download) gets its item: the overrun is logged once and counted."""
         monkeypatch.setattr(process, 'CONST_POOL_CREATE_SECONDS', 0.2)
@@ -1507,6 +1516,7 @@ class TestNodeApi:
         ((request, excluded_ms),) = meter.excluded  # one engine-work block, the teardown in it
         assert request == 6 and excluded_ms >= 40
 
+    @pytest.mark.full
     def test_a_node_global_built_on_a_metered_worker_is_not_the_requests_cpu(self, meter):
         class Global(IGlobalBase):
             def beginGlobal(self):
@@ -1836,6 +1846,7 @@ class TestChildIdentity:
         assert meter.total(10, 'cpu_child') == pytest.approx(400.0)
         assert meter.holds == {9: 0, 10: 0}
 
+    @pytest.mark.full
     def test_a_live_reads_charge_is_on_the_request_before_a_reap_can_release_it(self, meter, monkeypatch):
         table = process._ChildTable()
         monkeypatch.setattr(process, '_process_state', lambda pid: (100.0, True))

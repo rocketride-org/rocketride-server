@@ -4135,6 +4135,7 @@ async def test_a_crash_after_running_leaves_the_holders_dormant():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypatch):
     """A signal to a local child arrives: the stop needs no kill, waits for a slow teardown, and gives up on nothing."""
     said = []
@@ -4203,6 +4204,7 @@ async def test_a_stop_that_lets_go_while_the_launch_starts_leaves_the_engine_run
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_spawn_stop_that_lets_go_after_its_child_ended_holds_no_key(monkeypatch):
     """The child ends on its TERM, but its teardown never starts (no output reader here): the stop lets go.
 
@@ -4981,6 +4983,7 @@ class _SilentTransport:
         (None, 'Task data connection closed'),
     ],
 )
+@pytest.mark.full
 async def test_data_channel_disconnect_fails_pending_requests(reason, expected):
     """A request waiting on the data channel fails when the channel closes, instead of waiting forever."""
     parent = _task()
@@ -5221,6 +5224,7 @@ async def test_data_request_before_the_launch_fails_at_once(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_wait_terminated_returns_once_teardown_finishes():
     """wait_terminated() releases after the teardown, and only once it ran."""
     t = _task()
@@ -5238,6 +5242,7 @@ async def test_wait_terminated_returns_once_teardown_finishes():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_wait_terminated_releases_when_teardown_raises():
     """A failing teardown step still releases the waiters."""
     t = _task()
@@ -5492,6 +5497,7 @@ async def test_a_reader_whose_connect_fails_marks_the_failed_start_before_it_end
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_reader_whose_child_exits_0_ends_a_run_that_did_not_fail_to_start():
     """A child that exits 0 at once ends its run cleanly through the reader: nothing marks its start failed."""
     parent, marks, ended = _reader_parent()

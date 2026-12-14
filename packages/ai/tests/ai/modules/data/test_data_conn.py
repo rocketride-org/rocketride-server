@@ -2054,6 +2054,7 @@ def fresh_metrics(monkeypatch):
     return manager
 
 
+@pytest.mark.full
 def test_exec_request_books_the_steps_cpu_and_not_its_waiting(fresh_metrics):
     """A step that waits books (almost) nothing; a step that computes books its CPU; the binding is restored."""
     import time
@@ -2081,6 +2082,7 @@ def test_exec_request_books_even_when_the_step_raises(fresh_metrics):
     assert fresh_metrics._take_snapshot()['traces']['8']['timers']['cpu_thread'] >= 50.0
 
 
+@pytest.mark.full
 def test_exec_request_leaves_out_the_engine_work_it_ran(fresh_metrics, monkeypatch):
     """A node global built inside the step (engine work) is not the step's CPU; leftovers of an earlier step neither."""
     from rocketlib import process

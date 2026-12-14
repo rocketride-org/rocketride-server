@@ -411,6 +411,7 @@ def test_abort_ends_a_slow_tls_handshake(default_ca_bundle):
     assert isinstance(outcome, requests.ConnectionError)
 
 
+@pytest.mark.full
 def test_the_slow_handshake_server_stops_with_a_client_that_never_spoke():
     """Its teardown ends a worker still waiting for a ClientHello, so no thread outlives the test."""
     server = tls_test_server.serve_slow_handshake()
@@ -470,6 +471,7 @@ def test_an_abort_while_the_socket_connects_ends_the_request(monkeypatch):
     assert received == []  # no request bytes went out after abort() returned
 
 
+@pytest.mark.full
 def test_an_abort_while_tls_takes_over_the_socket_is_not_lost(monkeypatch, default_ca_bundle):
     """abort() picks its target while the raw socket is live; TLS detaches it before the shutdown lands."""
     with tls_test_server.serve_slow_handshake() as server:
