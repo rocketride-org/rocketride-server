@@ -75,8 +75,7 @@
         "type": "tool_butterbase",
         "transport": "streamable-http",
         "endpoint": "https://api.butterbase.ai/mcp",
-        "serverName": "butterbase",
-        "bearer": "${ROCKETRIDE_BUTTERBASE_API_KEY}"
+        "serverName": "butterbase"
       },
       "ui": {
         "position": {

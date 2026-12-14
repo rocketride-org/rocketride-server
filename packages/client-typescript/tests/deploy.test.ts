@@ -23,14 +23,17 @@
  */
 
 import { RocketRideClient, registryIdOf } from '../src/client';
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { withTimeoutGuard } from './timeoutGuard';
 
 const TEST_CONFIG = {
 	uri: process.env.ROCKETRIDE_URI || 'http://localhost:5565',
 	auth: process.env.ROCKETRIDE_APIKEY || 'MYAPIKEY',
-	timeout: 120000,
+	// A hang guard, not a speed bound: on a shared CI runner a pipeline's engine has taken about 110 s to come up
+	timeout: 300000,
 };
+// Every case of this file, the ones that name no limit of their own included
+jest.setTimeout(TEST_CONFIG.timeout);
 
 /** The one team on the OSS test server, by its audience (a bare team id is no deploy target, plan 2.5). */
 const TEAM = '=team/local';

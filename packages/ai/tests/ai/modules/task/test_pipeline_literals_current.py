@@ -32,7 +32,7 @@ the old node-config format (a ``profile`` with its branch blocks, ``parameters``
 longer takes) is the shape it catches.
 
 Only keys the schema does not take are reported (an unknown key, or a dotted key written flat where the setting is nested): a test may leave a required value out on purpose, and a value the code computes
-is read as a ``${ROCKETRIDE_...}`` placeholder, which the resolver does not check. A provider may be written as a
+is read as a stand-in string, whose other complaints (its type, its range) this check does not report. A provider may be written as a
 module-level string constant. A literal written in an old shape on purpose (a test of the refusal itself, or a
 config a unit test only carries and never starts) says so, with its reason, in a comment holding ``old shape on purpose`` on
 the line above it or on one of its own lines. The marked literals are pinned by file (:data:`MARKED`): a new one
@@ -71,8 +71,8 @@ PYTHON_GLOBS = (
 #: Documents whose ```python blocks can build a pipeline
 DOC_GLOBS = ('docs/**/*.md', 'nodes/src/nodes/**/*.md', 'packages/client-python/**/*.md')
 
-#: What a value the code computes reads as: a placeholder the resolver does not check
-COMPUTED = '${ROCKETRIDE_COMPUTED}'
+#: What a value the code computes reads as: a stand-in string, whose complaints other than an unknown key are not reported
+COMPUTED = '<computed by the code>'
 
 #: The comment that marks a literal written in an old shape on purpose
 ON_PURPOSE = 'old shape on purpose'
@@ -81,12 +81,10 @@ ON_PURPOSE = 'old shape on purpose'
 MARKED = {
     'packages/ai/tests/ai/account/test_deployment_backend.py': 1,
     'packages/ai/tests/ai/modules/task/test_bundled_pipe_scopes.py': 1,
-    'packages/ai/tests/ai/modules/task/commands/test_cmd_misc.py': 3,
     'packages/ai/tests/ai/modules/task/test_component_checks.py': 3,
-    'packages/ai/tests/ai/modules/task/test_launch_line.py': 1,
     'packages/ai/tests/ai/modules/task/test_node_store.py': 1,
     'packages/ai/tests/ai/modules/task/test_stack_index.py': 2,
-    'packages/ai/tests/ai/modules/task/test_task_engine.py': 2,
+    'packages/ai/tests/ai/modules/task/test_task_engine.py': 1,
     'packages/client-python/tests/test_diff_cli.py': 1,
 }
 

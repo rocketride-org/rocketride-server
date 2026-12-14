@@ -1,5 +1,6 @@
 {
 	"title": "Hotdata",
+	"version": "1.0.0",
 	"protocol": "db_hotdata://",
 	"classType": ["database", "tool"],
 	"capabilities": ["noremote", "invoke"],
@@ -58,8 +59,7 @@
 			"type": "string",
 			"title": "Existing database ID",
 			"description": "Leave empty to give each caller a scratch database of their own (the default). Set an existing database ID so every caller and run shares one database. An attached database is never deleted by this node, and indexes cannot be built on one.",
-			"default": "",
-			"env": "ROCKETRIDE_DB_HOTDATA_DATABASE_ID"
+			"default": ""
 		},
 		"hotdata.ttl": {
 			"type": "string",

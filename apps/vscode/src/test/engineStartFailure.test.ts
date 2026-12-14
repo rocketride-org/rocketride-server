@@ -5,7 +5,7 @@
 
 /**
  * An engine start that ends without a connection settles the connection
- * status (R567, connection/engineStartFailure.ts): a FIRST start that fails
+ * status (connection/engineStartFailure.ts): a FIRST start that fails
  * publishes "disconnected" with the error instead of leaving the start's
  * `connecting` for good, so the first-connect window ends and a webview's
  * developer-id gate decides (it no longer shows "Loading your account…" for

@@ -1,5 +1,6 @@
 {
 	"title": "Normalize Facts",
+	"version": "1.0.0",
 	"protocol": "normalize_facts://",
 	"classType": ["text"],
 	"capabilities": ["experimental"],
