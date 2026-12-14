@@ -12,7 +12,7 @@ export async function cleanup(name) {
 	const container = readState(name)?.container ?? containerName(name);
 	try {
 		const ids = execFileSync('docker', ['ps', '-aq', '--filter', `name=^${container}$`, '--filter', `label=${LABEL}=${name}`], { encoding: 'utf8' }).trim();
-		if (ids) execFileSync('docker', ['rm', '-f', ...ids.split('\n')], { stdio: 'ignore' });
+		if (ids) execFileSync('docker', ['rm', '-f', '-v', ...ids.split('\n')], { stdio: 'ignore' });
 		report.container = ids ? `removed ${container}` : 'none';
 	} catch (error) {
 		report.container = `docker unavailable: ${String(error.message).split('\n')[0]}`;

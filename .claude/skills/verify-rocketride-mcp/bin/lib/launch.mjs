@@ -53,11 +53,17 @@ async function step(state, id, args, cwd, env = cleanEnv({})) {
 }
 
 // A light worktree runs on a copy-on-write clone of the integration worktree's engine and
-// syncs its own Python into it. A worktree with its own build/ (a C++ piece) builds itself.
+// syncs its own Python into it. Only a worktree that configured its own engine (a C++ piece,
+// build/CMakeCache.txt) builds itself: every ./builder call leaves state in build/, so build/
+// alone says nothing.
+export function ownsEngine(wt) {
+	return fs.existsSync(path.join(wt, 'build', 'CMakeCache.txt'));
+}
+
 async function prepareEngine(state) {
 	const wt = state.worktree;
 	const builder = path.join(wt, 'builder');
-	if (fs.existsSync(path.join(wt, 'build')) && wt !== ENGINE_SOURCE) {
+	if (ownsEngine(wt) && wt !== ENGINE_SOURCE) {
 		await step(state, 'engine-build', [builder, 'server:build'], wt);
 	} else if (!fs.existsSync(engineOf(wt))) {
 		await step(state, 'engine-clone', ['cp', '-cR', path.join(ENGINE_SOURCE, 'dist'), path.join(wt, 'dist')], wt);
@@ -66,7 +72,7 @@ async function prepareEngine(state) {
 		throw new Error(`${wt}/dist/server/.env exists; the engine would load it. Move it out of the way first.`);
 	await step(state, 'widgets-build', [builder, 'mcp-widgets:build'], wt);
 	await step(state, 'ai-sync', [builder, 'ai:sync'], wt);
-	state.engineSource = wt === ENGINE_SOURCE || fs.existsSync(path.join(wt, 'build')) ? 'own build' : `clone of ${ENGINE_SOURCE}/dist`;
+	state.engineSource = wt === ENGINE_SOURCE || ownsEngine(wt) ? 'own build' : `clone of ${ENGINE_SOURCE}/dist`;
 }
 
 // The SaaS extension comes from a saas worktree (RRV_SAAS_DIR) or from git archive of
@@ -124,7 +130,7 @@ async function ensurePostgres(state) {
 	const name = containerName(state.name);
 	const running = docker(['ps', '-q', '--filter', `name=^${name}$`, '--filter', `label=${LABEL}=${state.name}`]);
 	if (!running) {
-		docker(['rm', '-f', name]);
+		docker(['rm', '-f', '-v', name]);
 		docker([
 			'run', '-d', '--name', name, '--label', `${LABEL}=${state.name}`,
 			'-p', `127.0.0.1:${state.ports.pg}:5432`,
