@@ -39,19 +39,21 @@ export async function dropperHost(ctx) {
 	const toolInput = tool.name === 'run_dropper_pipe' ? { pipeline: echoPipe('rrv dropper') } : { path: 'rrv/dropped.txt' };
 	const toolResult = await s.call(tool.name, toolInput);
 	ctx.check(`${tool.name} succeeds`, !toolResult.isError, JSON.stringify(payload(toolResult)).slice(0, 200));
+	const address = tool.name === 'run_dropper_pipe' ? payload(toolResult)?.address : null;
 
-	const built = await esbuild.build({ entryPoints: [path.join(HOST, 'host.mjs')], bundle: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent' });
-	const port = ctx.state.ports.host;
-	const widgetUrl = `http://${WIDGET_HOST}:${port}/widget.html`;
-	const page = fs.readFileSync(path.join(HOST, 'host.html'), 'utf8').replace('__RRV__', JSON.stringify({ tool: tool.name, widgetUrl, toolInput, toolResult }));
-	const server = await serve(port, {
-		'/': { type: 'text/html', data: page },
-		'/host.js': { type: 'text/javascript', data: built.outputFiles[0].text },
-		'/widget.html': { type: 'text/html', data: html },
-	});
 	const events = [];
-	const browser = await chromium.launch({ headless: true, args: [`--host-resolver-rules=MAP ${WIDGET_HOST} 127.0.0.1`] });
+	let server, browser;
 	try {
+		const built = await esbuild.build({ entryPoints: [path.join(HOST, 'host.mjs')], bundle: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent' });
+		const port = ctx.state.ports.host;
+		const widgetUrl = `http://${WIDGET_HOST}:${port}/widget.html`;
+		const page = fs.readFileSync(path.join(HOST, 'host.html'), 'utf8').replace('__RRV__', JSON.stringify({ tool: tool.name, widgetUrl, toolInput, toolResult }));
+		server = await serve(port, {
+			'/': { type: 'text/html', data: page },
+			'/host.js': { type: 'text/javascript', data: built.outputFiles[0].text },
+			'/widget.html': { type: 'text/html', data: html },
+		});
+		browser = await chromium.launch({ headless: true, args: [`--host-resolver-rules=MAP ${WIDGET_HOST} 127.0.0.1`] });
 		const tab = await browser.newPage({ viewport: { width: 820, height: 420 } });
 		tab.on('console', (m) => events.push({ ms: Date.now(), console: m.type(), text: m.text() }));
 		tab.on('request', (r) => events.push({ ms: Date.now(), request: r.method(), url: r.url(), frame: r.frame().url() }));
@@ -86,8 +88,12 @@ export async function dropperHost(ctx) {
 		}
 	} finally {
 		ctx.write('host-events.json', events);
-		await browser.close();
-		await server.stop();
+		await browser?.close();
+		await server?.stop();
+		if (address) {
+			const end = await opsFor(ctx, s, ctx.surfaces.saas)('terminate', { address });
+			ctx.check('terminate ends the dropper run this check started', !end.error, JSON.stringify(end.body).slice(0, 200));
+		}
 	}
 }
 
