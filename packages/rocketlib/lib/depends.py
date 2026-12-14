@@ -151,6 +151,21 @@ class RequirementsConflict(RuntimeError):
     """A node in ``nodes/`` cannot be installed with the engine, or two of them cannot be installed together."""
 
 
+class InputsUnsettled(RuntimeError):
+    """
+    The requirement files changed under the compile: one found was gone when read, or ai's are not there yet.
+
+    A build that syncs ai or a node beside a running install replaces those
+    files. It says nothing about whether the set resolves: the caller starts
+    again (``_constraints_when_settled``).
+    """
+
+
+#: How often, and how far apart, a compile whose input files changed under it is started again
+_SETTLE_TRIES = 6
+_SETTLE_SECONDS = 2.0
+
+
 # ---------------------------------------------------------------------------
 # File Locking
 # ---------------------------------------------------------------------------
@@ -1597,7 +1612,7 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
         except FileNotFoundError as e:
             # Another run replaces a node's folder under its own lock, not install.lock: a file found
             # above can be gone when it is read. Raised as a failed compile, the error callers refuse on
-            raise RuntimeError(
+            raise InputsUnsettled(
                 f'{_COMPILE_FAILED}{e.filename} went away while the constraints were compiled; start again'
             ) from e
         finally:
@@ -1673,7 +1688,32 @@ def _refuse_partial_set(req_files: list[str], found: set) -> None:
             'Sync the ai package beside the engine, or import ai from a tree that has its requirements.'
         )
         error(message)
-        raise RuntimeError(message)
+        raise InputsUnsettled(message)
+
+
+def _constraints_when_settled(requirements: Optional[str]) -> str:
+    """
+    ``ensure_constraints``, started again while the requirement files change under it.
+
+    Args:
+        requirements: Absolute path of the file being installed, or None.
+
+    Returns:
+        The path to the constraints file.
+
+    Raises:
+        InputsUnsettled: The files were still changing after ``_SETTLE_TRIES`` tries.
+        RuntimeError: Whatever else ``ensure_constraints`` raises, at once.
+    """
+    for attempt in range(1, _SETTLE_TRIES + 1):
+        try:
+            return ensure_constraints(requirements)
+        except InputsUnsettled as e:
+            if attempt == _SETTLE_TRIES:
+                raise
+            debug(f'  The requirement files changed under the compile ({e}); try {attempt + 1} of {_SETTLE_TRIES}')
+            time.sleep(_SETTLE_SECONDS)
+    raise AssertionError('unreachable')
 
 
 # ---------------------------------------------------------------------------
@@ -2701,7 +2741,10 @@ def depends(requirements: Optional[str] = None, shared: bool = False):
             own = True
         else:
             try:
-                constraints_path = ensure_constraints(requirements)
+                constraints_path = _constraints_when_settled(requirements)
+            except InputsUnsettled:
+                # Not a file that does not resolve: the files it was compiled from never held still
+                raise
             except RuntimeError as e:
                 if not requirements:
                     raise
