@@ -37,9 +37,6 @@ Download a release build, no build toolchain required.
    On Linux or macOS, this finds the latest server release and downloads the
    right archive for you (set `PLATFORM` to `darwin-arm64` on a Mac):
 
-   This downloads the engine archive only. It does not download the nodes zip
-   described below; download that separately from the same release.
-
    ```bash
    PLATFORM=linux-x64
    TAG=$(curl -fsSL "https://api.github.com/repos/rocketride-org/rocketride-server/releases?per_page=100" \
@@ -51,20 +48,15 @@ Download a release build, no build toolchain required.
 3. Extract it. The folder is your **runtime directory**: it contains the `engine`
    binary and its `ai/` runtime.
 
-The archive carries the engine and the nodes it needs itself. The other nodes
-are in `rocketride-nodes-<version>.zip` on the same release. Download it too and
-put it in a `nodes/` folder beside the runtime directory
-(`rocketride-engine/../nodes/`): a run gets the nodes its pipeline names from
-there, so no node code is downloaded at run time. A node's Python packages and
-models still install on first use; provision them in advance for an offline host.
-Only 4.0 and later releases publish this zip. A release before 4.0, such as
-`server-v3.6.0`, has no `rocketride-nodes-<version>.zip` (its URL returns 404)
-and needs no `nodes/` folder: skip this step, because its archive carries the
-nodes itself.
-To upgrade, extract the new release into a new, empty runtime directory, and put
-its node archive in the `nodes/` folder beside it. Do not copy the old runtime
-directory's `nodes/`: a `nodes/<name>/` folder an older release left there is
-loaded instead of the node in the archive, and nothing replaces it. Copy only the
+The archive is the whole install: it carries the engine and every node. The
+server publishes its nodes when it starts, and a run gets the nodes its pipeline
+names from the server, so no node code is downloaded from the internet at run
+time. A node's Python packages and models still install on first use; provision
+them in advance for an offline host.
+To upgrade, extract the new release into a new, empty runtime directory. Do not
+copy the old runtime directory's `nodes/`: a `nodes/<name>/` folder an older
+release left there is loaded instead of this release's node, and nothing
+replaces it. Copy only the
 nodes you wrote yourself into the new runtime directory's `nodes/`, from the old
 runtime directory's `nodes/` and from the `local_nodes/` folder inside the folder
 you passed with `--node_path`, which the engine no longer reads. A node from
@@ -207,8 +199,10 @@ For a clustered deployment, see the Helm chart under `deploy/helm/rocketride/`.
 ## Provider credentials
 
 Pipelines that call external models or stores need those providers' API keys.
-Supply them as environment variables in the engine's environment (never committed);
-a node's `config` references the variable rather than the literal secret. See
+A key is the node's connection, chosen in Settings > Agent Connections; the
+pipeline never holds it. A node with no connection takes its key in its own
+setting. Nothing fills a `${...}` placeholder in a pipeline: the server and
+the engine fill nothing from an environment. See
 [Nodes](/nodes) for each provider's required keys.
 
 ## Related

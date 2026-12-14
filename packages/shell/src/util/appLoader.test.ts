@@ -271,7 +271,7 @@ test('the registered entry is the canonical URL that was vetted, not the raw inp
 });
 
 // =============================================================================
-// THE VERSION A LOADED DESCRIPTOR CAME FROM (R252)
+// THE VERSION A LOADED DESCRIPTOR CAME FROM
 // =============================================================================
 
 test("the loaded version is the entry the load ran against, not the manifest entry's registryVersion", async () => {

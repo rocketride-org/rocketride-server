@@ -111,6 +111,9 @@ export const PERM_DISPLAY: Record<string, string> = {
 	'task.debug': 'Task: Debug',
 	'task.data': 'Task: Data',
 	'task.store': 'Task: Storage',
+	'app.publish': 'App: Publish',
+	'pipeline.publish': 'Pipeline: Publish',
+	'node.publish': 'Node: Publish',
 };
 
 /**
@@ -122,6 +125,9 @@ export const PERMS = [
 	{ key: 'task.data', desc: 'Submit data to tasks' },
 	{ key: 'task.monitor', desc: 'View status & events' },
 	{ key: 'task.store', desc: 'Access file storage' },
+	{ key: 'app.publish', desc: 'Publish apps' },
+	{ key: 'pipeline.publish', desc: 'Publish pipelines' },
+	{ key: 'node.publish', desc: 'Publish nodes' },
 	{ key: 'team.admin', desc: 'Manage team members' },
 ];
 

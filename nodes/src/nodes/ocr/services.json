@@ -1,5 +1,6 @@
 {
 	"title": "OCR",
+	"version": "1.0.0",
 	"protocol": "ocr://",
 	"classType": ["image"],
 	"capabilities": ["gpu"],

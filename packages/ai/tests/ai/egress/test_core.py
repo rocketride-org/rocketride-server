@@ -86,6 +86,7 @@ def test_a_tcp_listener_serves_plain_streams(core):
         assert conn.recv(16) == b'HELLO\n'
 
 
+@pytest.mark.full
 def test_stop_cancels_the_connections_still_served_and_awaits_their_cleanup():
     # A handler waiting on a silent client: stop cancels it on the loop, its
     # cleanup runs before the loop stops, and the client sees the close

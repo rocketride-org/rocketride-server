@@ -1,6 +1,6 @@
 /**
  * Compiler toolchain setup stub. Dispatches to platform-specific implementation.
- * Used by server:setup-tools when the engine must be compiled from source.
+ * Used by engine:setup-tools when the engine must be compiled from source.
  *
  * @param {Object} options
  * @param {boolean} [options.autoinstall] - If true, allow installing missing tools.

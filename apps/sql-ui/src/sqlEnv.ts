@@ -26,7 +26,7 @@
 //
 // Every view and dialog reaches the engine through this one seam. Each realm
 // holds a real RocketRideClient, so statement traffic, schema reads, service
-// definitions, validation, env keys and keyring calls run locally in both
+// definitions, validation and keyring calls run locally in both
 // implementations. Only endpoint lifecycle differs:
 //
 //   LOCAL  (createLocalSqlEnv)  — the realm that owns the saved-connection

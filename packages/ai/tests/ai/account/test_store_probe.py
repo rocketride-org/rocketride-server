@@ -180,6 +180,7 @@ def test_s3_probe_starts_with_one_warning_when_the_identity_may_not_list_the_buc
     assert 'may not list it' in warnings[0].getMessage()
 
 
+@pytest.mark.full
 def test_s3_probe_that_gets_no_answer_in_time_is_unreachable_and_names_the_limit(boto, monkeypatch):
     monkeypatch.setattr(s3_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
     boto.client_obj.list_objects_v2.side_effect = lambda **_: time.sleep(1.0)
@@ -189,6 +190,7 @@ def test_s3_probe_that_gets_no_answer_in_time_is_unreachable_and_names_the_limit
     assert exc.value.reason == "no answer within 0.2 s, the start-up check's limit"
 
 
+@pytest.mark.full
 def test_s3_probe_refusal_does_not_wait_for_a_call_still_blocked(boto, monkeypatch):
     """The refusal is handed back at the limit, not when a stuck SDK call (a DNS lookup, a socket) gives up."""
     monkeypatch.setattr(s3_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
@@ -333,6 +335,7 @@ def test_azure_probe_is_one_property_read_with_short_timeouts_and_no_retry():
     assert not service.create_container.called
 
 
+@pytest.mark.full
 def test_azure_probe_that_gets_no_answer_in_time_is_unreachable_and_names_the_limit(monkeypatch):
     monkeypatch.setattr(azure_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
     store, _container, _service = _azure_store(lambda **_: time.sleep(1.0))
@@ -341,6 +344,7 @@ def test_azure_probe_that_gets_no_answer_in_time_is_unreachable_and_names_the_li
     assert exc.value.reason == "no answer within 0.2 s, the start-up check's limit"
 
 
+@pytest.mark.full
 def test_azure_probe_refusal_does_not_wait_for_a_call_still_blocked(monkeypatch):
     """The refusal is handed back at the limit, not when a stuck SDK call gives up."""
     monkeypatch.setattr(azure_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
@@ -447,6 +451,7 @@ def test_filesystem_probe_reads_a_refused_metadata_read_as_unreachable_with_the_
     assert exc.value.what == 'The store folder /mnt/locked/store'
 
 
+@pytest.mark.full
 def test_filesystem_probe_that_gets_no_answer_in_time_is_unreachable_and_does_not_hold_the_start(tmp_path, monkeypatch):
     """A network filesystem that does not answer: refused at the limit, the event loop never blocked on its stat."""
     monkeypatch.setattr(filesystem_module, 'PROBE_TIMEOUT_SECONDS', 0.2)

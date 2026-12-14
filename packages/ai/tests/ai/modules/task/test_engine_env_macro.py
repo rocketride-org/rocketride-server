@@ -90,6 +90,7 @@ def test_the_pipelines_own_fields_are_read_too():
 @pytest.mark.parametrize(
     'config',
     [
+        # Not the macro: text this check passes, and nothing fills (test_placeholders_as_text.py)
         {'apikey': '${ROCKETRIDE_OPENAI_KEY}'},
         {'apikey': 'sk-literal', 'path': '%execPath%/models', 'note': 'costs $5 per run'},
         {'headers': [{'name': 'X', 'value': 'ENV[not a macro]'}]},
@@ -131,6 +132,7 @@ def test_text_that_cannot_spell_the_macro_passes(text):
     assert _holds_engine_env_macro(text) is False
 
 
+@pytest.mark.full
 def test_a_long_run_of_macros_is_read_in_linear_time():
     """A tenant's text is read at validate and at every start: 20,000 macros, with and without the macro after them,
     are read at once (as written, the spellings backtracked cubically: 2,000 macros took 20 s).

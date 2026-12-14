@@ -140,7 +140,6 @@ struct AWSConfig {
             // the node's saved buckets, never this list, so adding the store
             // path's bucket here could not widen the grant: the first write
             // would be refused. Named here instead, before anything is sent
-            // (R333)
             if (serviceConfig.storePath.empty())
                 return APERR(Ec::InvalidParam, "Missing required store path");
             Text bucket = Path{serviceConfig.storePath[0]}.gen();
@@ -180,7 +179,7 @@ struct AWSConfig {
 
 //-------------------------------------------------------------------------
 ///  @details
-///    The client's executor (R396): each task the SDK hands its own
+///    The client's executor: each task the SDK hands its own
 ///    threads (an async call) runs with the binding that was current where
 ///    it was submitted, read at submit, so the proxy signer names that
 ///    request's binding on those threads too. The SDK's executor (the one
