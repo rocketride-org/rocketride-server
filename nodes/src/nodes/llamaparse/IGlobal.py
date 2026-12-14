@@ -74,11 +74,13 @@ class IGlobal(IGlobalBase):
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
         depends(requirements)
 
-        from .parser import api_base
+        from .parser import api_base, api_ca
 
         creds = self.server.credentials('llamaparse')
         self._apikey = creds.fields['apikey']
         self._base_url = api_base(creds.fields)
+        # The CA of a custom endpoint's server, which each request's client trusts beside the usual roots
+        self._ca_pem = api_ca(creds.fields)
 
         # Parsing is serialised on the parse lock; the cache has its own
         self._parserLock = threading.Lock()
@@ -142,7 +144,7 @@ class IGlobal(IGlobalBase):
             # recently used going past the bound. Nothing is shared through the
             # endpoint bag, which every IGlobal of the engine sees, and no request
             # changes the cached client (a request's own values go on a copy)
-            parser = Parser(settings.node.provider, settings, llama_parse, self.process)
+            parser = Parser(settings.node.provider, settings, llama_parse, self.process, self._ca_pem)
             self._parsers[key] = parser
             while len(self._parsers) > MAX_PARSERS:
                 # An evicted parser stops any parse it already gave up on; none other is touched
@@ -156,4 +158,4 @@ class IGlobal(IGlobalBase):
         for parser in (getattr(self, '_parsers', None) or {}).values():
             parser.close()
         self._parsers = None
-        self._apikey = self._base_url = None
+        self._apikey = self._base_url = self._ca_pem = None

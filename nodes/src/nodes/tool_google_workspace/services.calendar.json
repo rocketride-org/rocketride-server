@@ -1,5 +1,6 @@
 {
 	"title": "Google Calendar",
+	"version": "1.0.0",
 	"protocol": "tool_calendar://",
 	"classType": [
 		"tool"

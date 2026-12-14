@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-``ROCKETRIDE_*`` is the clients' namespace: no task subprocess gets a name of it, and its values still fill placeholders.
+``ROCKETRIDE_*`` is the clients' namespace: no task subprocess gets a name of it, and no pipeline reads one.
 
-A request's ``ROCKETRIDE_*`` values fill the ``${ROCKETRIDE_*}`` placeholders of the caller's own run, which the
-server resolves before the engine reads its config. None of them reaches the task's process environment: not from
-the server's own environment (where the account's set_env writes them on a self-hosted server), not by any
-operator opt-in, on any engine. The server's ``RR_*`` settings reach a task as they did, and so do the engine's two
-crash-reporting overrides, which the engine still reads under ``ROCKETRIDE_*`` names, by their exact names only.
+Nothing fills a ``${...}`` in a pipeline, so a ``ROCKETRIDE_*`` value has no road into a run: an engine takes no
+values to fill one with, and the text reaches the node as written. None of them reaches the task's process environment either: not from the server's own environment (where the account's
+set_env writes them on a self-hosted server), not by any operator opt-in, on any engine. The account's stored
+variables and the commands that read and write them stay. The server's ``RR_*`` settings reach a task as they did,
+the engine's crash-reporting overrides among them.
 """
 
 from __future__ import annotations
@@ -38,17 +38,17 @@ from unittest.mock import MagicMock
 import pytest
 
 import ai.modules.task.task_engine as engine
-from ai.account.base import AccountBase
-from ai.modules.task.pipeline import resolve_pipeline_env
+from ai.account.base import ENV_MASK, AccountBase
+from ai.account.oss import Account as OssAccount
 from ai.modules.task.task_engine import TaskEngine, filter_subprocess_env
 
-#: A request's value, as the server's environment holds it once a client has written it
+#: A client's value, as the server's environment holds it once a client has written it
 REQUEST_NAME = 'ROCKETRIDE_TONE'
 REQUEST_VALUE = 'dry-from-the-request'
 
 
-def _engine(env=None) -> TaskEngine:
-    """An engine for one run, given the request's values as the server hands them over."""
+def _engine() -> TaskEngine:
+    """An engine for one run: it is given no values for placeholders."""
     return TaskEngine(
         server=MagicMock(),
         id='t-ns',
@@ -57,7 +57,6 @@ def _engine(env=None) -> TaskEngine:
         engine_key='enginehash:u-1',
         address='acme.p-ns.s-ns',
         pipeline={},
-        env=env,
     )
 
 
@@ -81,20 +80,20 @@ def _only(monkeypatch, **values: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('hosted', [False, True])
-async def test_a_requests_value_fills_its_placeholder_and_never_reaches_the_child(monkeypatch, hosted):
+async def test_no_client_value_reaches_the_child(monkeypatch, hosted):
+    """The engine has no values to fill a placeholder with, and the child gets none."""
     # Only this test's inputs: a runner's own variables (a credentialed index URL, a crash-reporting override)
     # would decide the result instead
     _only(monkeypatch, **{REQUEST_NAME: REQUEST_VALUE, 'ROCKETRIDE_URI': 'http://client.example', 'PATH': '/usr/bin'})
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: hosted)
-    task = _engine(env={REQUEST_NAME: REQUEST_VALUE})
+    task = _engine()
     monkeypatch.setattr(task, '_remove_task_home', _nothing)
     monkeypatch.setattr(engine, 'make_task_home', lambda task_id: '/tmp/task-home')
 
-    # The placeholder is filled from the request's values
-    resolved = await task._resolve_pipeline({'config': {'tone': '${' + REQUEST_NAME + '}'}})
-    assert resolved['config']['tone'] == REQUEST_VALUE
+    # The engine takes no values and keeps nothing to fill a placeholder with
+    assert not hasattr(task, '_env_source') and not hasattr(task, '_resolve_pipeline')
 
-    # The child's environment holds no name of the namespace, and no request value under any name
+    # The child's environment holds no name of the namespace, and no client value under any name
     env = await task._build_subprocess_env()
     assert not [name for name in env if name.upper().startswith('ROCKETRIDE_')]
     assert REQUEST_VALUE not in env.values()
@@ -105,23 +104,43 @@ async def _nothing() -> None:
     """A launch home removal with nothing to remove."""
 
 
-@pytest.mark.asyncio
-async def test_a_placeholder_still_resolves_from_the_servers_own_environment_through_the_chain(monkeypatch):
-    """
-    A run that takes no request values (a deployment's) fills its placeholders from its environment chain.
+class _Conn:
+    """A connection that hands back what the account command answers."""
 
-    On a self-hosted install that chain is the server's own ROCKETRIDE_* environment, read in the server
-    (``AccountBase.get_merged_env``, the OSS default), never in the task: so no task needs the namespace in its
-    own environment for a placeholder to resolve.
+    def build_response(self, request, body=None):
+        """The answer's body."""
+        return {'ok': True, 'body': body or {}}
+
+    def build_error(self, request, message):
+        """The refusal's text."""
+        return {'ok': False, 'message': message}
+
+
+@pytest.mark.asyncio
+async def test_the_oss_account_merges_no_environment_and_its_env_commands_remain(monkeypatch):
+    """
+    The OSS account has no ``get_merged_env``: nothing builds an environment for a pipeline. ``get_env`` and ``set_env`` stay.
+
+    ``get_env`` lists the stored names, every value masked; ``set_env`` is still answered (here refusing a value
+    holding ``${``, so nothing is written). ``test_oss_env_write_only.py`` covers both in full.
     """
     monkeypatch.setenv(REQUEST_NAME, REQUEST_VALUE)
     monkeypatch.setenv('NOT_THE_NAMESPACE', 'ignored')
 
-    merged = await AccountBase.get_merged_env(None, user_id='user-a', org_id='org-1', team_id='team-1')
+    assert not hasattr(AccountBase, 'get_merged_env')
+    assert not hasattr(OssAccount, 'get_merged_env')
 
-    assert merged.get(REQUEST_NAME) == REQUEST_VALUE and 'NOT_THE_NAMESPACE' not in merged
-    resolved = resolve_pipeline_env({'config': {'tone': '${' + REQUEST_NAME + '}'}}, merged)
-    assert resolved['config']['tone'] == REQUEST_VALUE
+    account = OssAccount.__new__(OssAccount)  # the constructor needs a server; the commands do not
+
+    def request(sub, **args):
+        return {'command': 'rrext_account_me', 'arguments': {'subcommand': sub, **args}}
+
+    listed = await account.handle_account(_Conn(), request('get_env'))
+    assert listed['ok'] and listed['body']['env'].get(REQUEST_NAME) == ENV_MASK
+    assert 'NOT_THE_NAMESPACE' not in listed['body']['env'] and REQUEST_VALUE not in repr(listed)
+
+    refused = await account.handle_account(_Conn(), request('set_env', env={REQUEST_NAME: '${HOME}'}))
+    assert refused['ok'] is False and 'nothing was saved' in refused['message']
 
 
 @pytest.mark.parametrize('hosted', [False, True])
@@ -146,9 +165,6 @@ def test_the_servers_rr_settings_reach_a_task_as_before(hosted):
         'RR_PROC_PRIVATE': '1',
         'RR_MOCK': '/mocks',
         'RR_CORS_ORIGINS': 'https://app.example',
-        # The engine's stream-descriptor switch, under its own name now (no longer a ROCKETRIDE_ one)
-        'RR_STREAM_DESCRIPTOR': 'off',
-        'ROCKETRIDE_STREAM_DESCRIPTOR': '0',
         # Opted in by the operator, by name
         'RR_TASK_SETTING': 'on',
         'RR_SUBPROCESS_ENV': 'RR_TASK_SETTING',
@@ -163,32 +179,26 @@ def test_the_servers_rr_settings_reach_a_task_as_before(hosted):
         'RR_PROC_PRIVATE': '1',
         'RR_MOCK': '/mocks',
         'RR_CORS_ORIGINS': 'https://app.example',
-        'RR_STREAM_DESCRIPTOR': 'off',
         'RR_TASK_SETTING': 'on',
     }
-    assert 'ROCKETRIDE_STREAM_DESCRIPTOR' not in env
 
 
-#: The engine's crash-reporting overrides, which the engine still reads under these names
-CRASH_NAMES = {'ROCKETRIDE_CRASHPAD_HANDLER': '/opt/rr/crashpad_handler', 'ROCKETRIDE_CRASHDB_DIR': '/var/rr/crashdb'}
+#: The engine's crash-reporting overrides, under the names the engine reads
+CRASH_NAMES = {'RR_CRASHPAD_HANDLER': '/opt/rr/crashpad_handler', 'RR_CRASHDB_DIR': '/var/rr/crashdb'}
 
 
 @pytest.mark.parametrize('hosted', [False, True])
-def test_the_engines_crash_reporting_overrides_reach_a_task_by_their_exact_names_only(hosted):
-    """A task's engine reads its crash handler's path and crash database folder itself: they pass, nothing beside."""
+def test_the_engines_crash_reporting_overrides_reach_a_task_under_their_rr_names_and_the_old_names_do_not(hosted):
+    """A task's engine reads its crash handler's path and crash database folder itself: RR_* names, by name."""
     environ = {
         'PATH': '/usr/bin',
         **CRASH_NAMES,
-        # Names that only begin like them, and a request's value, stay behind
-        'ROCKETRIDE_CRASHDB_DIR_OLD': '/var/rr/old',
-        'ROCKETRIDE_CRASH': 'x',
-        REQUEST_NAME: REQUEST_VALUE,
-        'RR_SUBPROCESS_ENV': 'ROCKETRIDE_CRASH*',
+        # The names they had: the clients' namespace, which no task gets
+        'ROCKETRIDE_CRASHPAD_HANDLER': '/opt/old/crashpad_handler',
+        'ROCKETRIDE_CRASHDB_DIR': '/var/old/crashdb',
     }
-    if hosted:
-        # A hosted engine refuses an opt-in prefix that spans a name it never passes; without it, the two still pass
-        environ.pop('RR_SUBPROCESS_ENV')
     env = filter_subprocess_env(environ, hosted_or_shared_host=hosted)
-    assert {name: env[name] for name in env if name.upper().startswith('ROCKETRIDE_')} == CRASH_NAMES
-    # They are the only names of the namespace the list holds
-    assert {name for name in engine.CONST_SUBPROCESS_ENV_NAMES if name.startswith('ROCKETRIDE_')} == set(CRASH_NAMES)
+    assert {name: env[name] for name in CRASH_NAMES} == CRASH_NAMES
+    assert not [name for name in env if name.upper().startswith('ROCKETRIDE_')]
+    # The list names no name of the clients' namespace
+    assert not [name for name in engine.CONST_SUBPROCESS_ENV_NAMES if name.startswith('ROCKETRIDE_')]

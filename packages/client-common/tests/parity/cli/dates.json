@@ -1,0 +1,26 @@
+[
+	{
+		"name": "deploy-history-dates-utc",
+		"why": "deploy history prints each time in ISO 8601 UTC to the second, not in the machine's zone or locale; a time that is not a date (text, or milliseconds) prints Invalid Date and the command carries on.",
+		"argv": ["deploy", "history", "p1", "--uri", "{URI}", "--apikey", "k"],
+		"env": { "TZ": "America/Los_Angeles", "LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8" },
+		"server": {
+			"rrext_deploy:history": {
+				"rows": [
+					{ "at": 1764806400, "action": "publish", "version": 2, "actor": { "name": "Ann" } },
+					{ "at": "abc", "action": "publish", "version": 3 },
+					{ "at": 1764806400000, "action": "publish", "version": 4 }
+				],
+				"total": 3
+			}
+		},
+		"expect": { "exit": 0, "stdout": "2025-12-04T00:00:00Z  publish v2  by Ann\nInvalid Date  publish v3\nInvalid Date  publish v4\n" }
+	},
+	{
+		"name": "store-stat-late-fraction-keeps-its-second",
+		"why": "store stat prints the modified time in the same form, and a fraction just under the next second keeps the second it falls in.",
+		"argv": ["store", "stat", "a.txt", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "rrext_store": { "exists": true, "type": "file", "size": 1234567, "modified": 1764806400.9999995 } },
+		"expect": { "exit": 0, "stdout": "a.txt: file (size: 1,234,567, modified: 2025-12-04T00:00:00Z)\n" }
+	}
+]

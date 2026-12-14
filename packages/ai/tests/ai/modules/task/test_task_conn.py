@@ -197,7 +197,7 @@ async def test_on_receive_handles_none_message():
 
 @pytest.mark.asyncio
 async def test_on_receive_refuses_launch_as_an_unsupported_command():
-    """The DAP ``launch`` command is gone (R7): it is answered as any unknown command, and nothing starts."""
+    """The DAP ``launch`` command is gone: it is answered as any unknown command, and nothing starts."""
     server = MagicMock()
     server.start_task = AsyncMock()
     conn = _make_conn(account_info=_make_account_info(), server=server)
@@ -285,7 +285,9 @@ async def test_on_auth_success_sets_account_and_releases_unauthed_slot():
     server.release_unauthed_slot.assert_called_once_with(conn._client_ip)
     assert conn._client_info == {'name': 'rocketride-py', 'version': '1.2.3'}
     server.broadcast_server_event.assert_awaited_once()
-    assert response == {'type': 'response', 'body': {'session': 'abc'}}
+    # The answer names what this server does beyond the protocol's base: an SDK sends a one-frame request, and
+    # drops its per-pipe SSE subscription, only to a server that says so
+    assert response == {'type': 'response', 'body': {'session': 'abc', 'serverFeatures': ['process']}}
 
 
 # ---------------------------------------------------------------------------

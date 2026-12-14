@@ -55,6 +55,9 @@ class AccountPipelineValidation:
     def _get_pipeline_required_plans(self, pipeline: Dict[str, Any]) -> set:
         """
         Get all required plans for pipeline.
+
+        A node the engine does not have is read from the nodes the request being served resolved
+        (``node_store.use``): the caller resolves the pipeline's nodes first.
         """
         from ai.modules.task import node_store
 

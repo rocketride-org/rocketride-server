@@ -1,5 +1,6 @@
 {
 	"title": "Media Toolkit: Inspect",
+	"version": "1.0.0",
 	"protocol": "media_inspect://",
 	"classType": ["video"],
 	"capabilities": [],

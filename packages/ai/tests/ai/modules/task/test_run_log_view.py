@@ -47,9 +47,12 @@ import ai.modules.task.run_log_view as view_mod
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.modules.task.run_log_view import (
     SHARED_COUNT_FIELDS,
+    VIEW_FULL,
+    VIEW_OWN_LINES,
     reader_view,
     reader_view_body,
     reader_view_segment,
+    visible_line,
 )
 from rocketride._log_codec import DELTA_KEY, SegmentDecoder, shallow_delta
 
@@ -212,7 +215,9 @@ async def write_case(istore, spool_root, monkeypatch, seed: int):
     return reader, seg_ids, rng
 
 
-async def walk(reader, seg_id: int, reader_user: str, max_bytes: int, copy: ClientCopy, offset: int = 0):
+async def walk(
+    reader, seg_id: int, reader_user: str, max_bytes: int, copy: ClientCopy, offset: int = 0, view: str = VIEW_FULL
+):
     """Fetch a segment from ``offset`` as both clients do (offset = nextOffset until final); returns the offsets."""
     offsets = []
     while True:
@@ -220,7 +225,7 @@ async def walk(reader, seg_id: int, reader_user: str, max_bytes: int, copy: Clie
             seg_id,
             offset=offset,
             max_bytes=max_bytes,
-            view=lambda raw, start, end: reader_view_segment(raw, start, end, reader_user),
+            view=lambda raw, start, end: reader_view_segment(raw, start, end, reader_user, view=view),
         )
         offsets.append((chunk['offset'], chunk['nextOffset']))
         if chunk['data']:
@@ -281,10 +286,13 @@ class TestReaderViewBody:
 
     def test_only_a_status_event_is_viewed(self):
         other = {'event': 'output', 'body': {'userId': 'alice', 'advisoryUsage': {'m': 1}}}
-        assert reader_view(other, 'bob') is other
+        assert reader_view(other, 'bob', view=VIEW_FULL) is other
         status = {'event': 'apaevt_status_update', 'body': {'userId': 'alice', 'advisoryUsage': {'m': 1}}}
-        assert reader_view(status, 'bob') == {'event': 'apaevt_status_update', 'body': {'userId': 'alice'}}
-        assert reader_view(status, 'alice') is status
+        assert reader_view(status, 'bob', view=VIEW_FULL) == {
+            'event': 'apaevt_status_update',
+            'body': {'userId': 'alice'},
+        }
+        assert reader_view(status, 'alice', view=VIEW_FULL) is status
 
 
 # =============================================================================
@@ -308,7 +316,7 @@ class TestSegmentDifferential:
 
                 # Record for record: what the client decodes from the served chunks is the viewed stored record
                 assert len(served.events) == len(stored.events)
-                assert served.events == [reader_view(event, reader_user) for event in stored.events]
+                assert served.events == [reader_view(event, reader_user, view=VIEW_FULL) for event in stored.events]
                 assert (served.keyframe or {}).get('status') == reader_view_body(
                     (stored.keyframe or {}).get('status'), reader_user
                 )
@@ -337,7 +345,7 @@ class TestSegmentDifferential:
             assert size == cut
             reader._segment_bytes = real
             await walk(reader, seg_id, reader_user, 200, served, offset=size)
-            assert served.events == [reader_view(event, reader_user) for event in stored.events]
+            assert served.events == [reader_view(event, reader_user, view=VIEW_FULL) for event in stored.events]
 
     @pytest.mark.asyncio
     async def test_a_multi_chunk_segment_walks_to_the_same_record_count(self, istore, spool_root, monkeypatch):
@@ -407,7 +415,10 @@ class TestSegmentAsStored:
             served = b''
             while True:
                 chunk = await reader.segment_raw(
-                    seg_id, offset=offset, max_bytes=180, view=lambda r, s, e: reader_view_segment(r, s, e, 'alice')
+                    seg_id,
+                    offset=offset,
+                    max_bytes=180,
+                    view=lambda r, s, e: reader_view_segment(r, s, e, 'alice', view=VIEW_FULL),
                 )
                 assert chunk['data'].encode('utf-8') == raw[offset : chunk['nextOffset'] or len(raw)]
                 served += chunk['data'].encode('utf-8')
@@ -425,7 +436,169 @@ class TestSegmentAsStored:
         reader = await self._stream(istore, spool_root, monkeypatch, 'alice')
         raw = await reader._segment_bytes(0)
         monkeypatch.setattr(view_mod, '_stamped_users', lambda data: {'someone-else'})
-        assert reader_view_segment(raw, 0, len(raw), 'alice') == raw.decode('utf-8')
+        assert reader_view_segment(raw, 0, len(raw), 'alice', view=VIEW_FULL) == raw.decode('utf-8')
+
+
+# =============================================================================
+# WHICH LINES ARE SERVED: THE READER'S VIEW (visibility first)
+# =============================================================================
+
+
+def own_lines(events, reader_user):
+    """The stored records an own-lines reader is served: those stamped with their user id, as reader_view serves them."""
+    served = (reader_view(event, reader_user, view=VIEW_OWN_LINES) for event in events)
+    return [event for event in served if event is not None]
+
+
+async def write_mixed_case(istore, spool_root, monkeypatch, seed: int):
+    """A team stream several callers write: status, trace frames and console lines, some with no user stamped.
+
+    Trace slots are drawn from a small set, so two callers' frames share a slot and a leave's stored delta can
+    be against another caller's enter (what an own-lines reader never holds).
+    """
+    rng = random.Random(seed)
+    monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', rng.choice([500, 1200, 4000]))
+    monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0)
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    status: dict = {}
+    open_frames = []
+    for _ in range(rng.randint(20, 70)):
+        roll = rng.random()
+        user = rng.choice([*USERS, None])
+        if roll < 0.4:
+            status = next_status(rng, status, 'mixed')
+            writer.append(stamp(status_event(**status)))
+        elif roll < 0.8:
+            if open_frames and rng.random() < 0.5:
+                pid, owner = open_frames.pop(rng.randrange(len(open_frames)))
+                event = flow_op('leave', pid=pid, data={'k': rng.randint(0, 9), 'v': 'x' * rng.randint(0, 20)})
+            else:
+                pid, owner = rng.randint(1, 3), user
+                open_frames.append((pid, owner))
+                event = flow_op('enter', pid=pid, data={'k': rng.randint(0, 9), 'v': 'y' * rng.randint(0, 20)})
+            if owner is not None:
+                event['body']['userId'] = owner
+            writer.append(stamp(event))
+        else:
+            event = output_event('line-' + 'z' * rng.randint(0, 40))
+            if user is not None:
+                event['body']['userId'] = user
+            writer.append(stamp(event))
+    await writer._drain_uploads()
+    await writer.end_run('ok')
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    seg_ids = [seg['id'] for seg in (await reader.chapters())['segments']]
+    return reader, seg_ids, rng
+
+
+class TestVisibleLine:
+    def test_the_full_view_sees_every_line(self):
+        for record in ({'event': 'output', 'body': {'userId': 'alice'}}, {'type': 'keyframe'}, None, {}):
+            assert visible_line(record, 'bob', VIEW_FULL)
+
+    def test_an_own_lines_reader_sees_only_lines_stamped_with_their_user(self):
+        assert visible_line({'event': 'output', 'body': {'userId': 'bob'}}, 'bob', VIEW_OWN_LINES)
+        assert not visible_line({'event': 'output', 'body': {'userId': 'alice'}}, 'bob', VIEW_OWN_LINES)
+
+    def test_a_line_without_a_user_is_never_served_to_an_own_lines_reader(self):
+        for record in ({'event': 'output', 'body': {}}, {'event': 'output', 'body': {'userId': ''}}, None):
+            assert not visible_line(record, 'bob', VIEW_OWN_LINES)
+        # A keyframe carries no user of its own: the other callers' console and frames ride it
+        assert not visible_line({'type': 'keyframe', 'status': {'userId': 'bob'}}, 'bob', VIEW_OWN_LINES)
+        # A request with no user is no one's own
+        assert not visible_line({'event': 'output', 'body': {'userId': ''}}, '', VIEW_OWN_LINES)
+
+    def test_the_read_path_drops_what_the_reader_may_not_see_before_anything_else(self):
+        mine = {'event': 'apaevt_status_update', 'body': {'userId': 'bob', 'advisoryUsage': {'m': 1}}}
+        theirs = {'event': 'apaevt_status_update', 'body': {'userId': 'alice', 'advisoryUsage': {'m': 2}}}
+        unstamped = {'event': 'output', 'body': {'output': 'old line'}}
+        assert reader_view(mine, 'bob', view=VIEW_OWN_LINES) is mine
+        assert reader_view(theirs, 'bob', view=VIEW_OWN_LINES) is None
+        assert reader_view(unstamped, 'bob', view=VIEW_OWN_LINES) is None
+        # The full view keeps every record, another user's figures removed as before
+        assert reader_view(theirs, 'bob', view=VIEW_FULL) == {
+            'event': 'apaevt_status_update',
+            'body': {'userId': 'alice'},
+        }
+        assert reader_view(unstamped, 'bob', view=VIEW_FULL) is unstamped
+
+
+class TestSegmentOwnLines:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('seed', range(120))
+    async def test_served_chunks_decode_to_the_readers_own_records(self, istore, spool_root, monkeypatch, seed):
+        """Differential: an own-lines reader's chunks decode, with the clients' rule, to exactly their records."""
+        reader, seg_ids, rng = await write_mixed_case(istore, spool_root, monkeypatch, seed)
+        for seg_id in seg_ids:
+            raw = await reader._segment_bytes(seg_id)
+            stored = decode_stored(raw)
+            for reader_user in USERS:
+                max_bytes = rng.choice([64, 150, 400, 1200, 0])
+                served = ClientCopy()
+                offsets, _ = await walk(reader, seg_id, reader_user, max_bytes, served, view=VIEW_OWN_LINES)
+
+                assert served.events == own_lines(stored.events, reader_user)
+                assert all(event['body'].get('userId') == reader_user for event in served.events)
+                # No keyframe (the other callers' console and frames ride it) and the stored offsets followed
+                assert served.keyframe is None
+                assert offsets == await stored_offsets(reader, seg_id, max_bytes)
+
+    @pytest.mark.asyncio
+    async def test_a_leave_whose_delta_base_was_left_out_is_served_whole(self, istore, spool_root, monkeypatch):
+        """Two callers' frames on one slot: bob's leave is stored as a delta against alice's enter, bob gets it whole."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        # Bob's enter holds a field his leave drops; the leave's stored delta is against alice's enter, which
+        # never held it, so bob's client would keep it from his own enter
+        frames = (
+            ('bob', 'enter', {'v': 'b', 'gone': 1}),
+            ('alice', 'enter', {'v': 'a'}),
+            ('bob', 'leave', {'v': 'b2'}),
+        )
+        for user, op, data in frames:
+            event = flow_op(op, pid=1, data=data)
+            event['body']['userId'] = user
+            writer.append(stamp(event))
+        await writer._drain_uploads()
+        await writer.end_run('ok')
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        raw = await reader._segment_bytes(0)
+        stored = decode_stored(raw)
+        lines = [json.loads(line) for line in raw.decode('utf-8').splitlines()]
+        (leave,) = [line for line in lines if (line.get('body') or {}).get('op') == 'leave']
+        assert DELTA_KEY in leave['body']['trace']['data']
+
+        served = ClientCopy()
+        await walk(reader, 0, 'bob', 0, served, view=VIEW_OWN_LINES)
+
+        assert served.events == own_lines(stored.events, 'bob')
+        assert [event['body']['trace']['data'] for event in served.events] == [{'v': 'b', 'gone': 1}, {'v': 'b2'}]
+
+    @pytest.mark.asyncio
+    async def test_the_stored_bytes_path_never_serves_an_unstamped_line_to_an_own_lines_reader(
+        self, istore, spool_root, monkeypatch
+    ):
+        """Every stamp is the reader's, but the console lines carry none: they and the keyframe are left out."""
+        reader = await TestSegmentAsStored()._stream(istore, spool_root, monkeypatch, 'alice')
+        for seg in (await reader.chapters())['segments']:
+            raw = await reader._segment_bytes(seg['id'])
+            stored = decode_stored(raw)
+            served = ClientCopy()
+            await walk(reader, seg['id'], 'alice', 180, served, view=VIEW_OWN_LINES)
+
+            assert served.keyframe is None
+            assert served.events == [event for event in stored.events if event.get('event') == 'apaevt_status_update']
+            assert all(event['body'].get('userId') == 'alice' for event in served.events)
+            # The full view of the same reader is still the stored bytes
+            assert reader_view_segment(raw, 0, len(raw), 'alice', view=VIEW_FULL) == raw.decode('utf-8')
+
+    @pytest.mark.asyncio
+    async def test_a_reader_with_no_line_in_the_segment_is_served_nothing(self, istore, spool_root, monkeypatch):
+        reader = await TestSegmentAsStored()._stream(istore, spool_root, monkeypatch, 'alice')
+        raw = await reader._segment_bytes(0)
+        assert reader_view_segment(raw, 0, len(raw), 'bob', view=VIEW_OWN_LINES) == ''
 
 
 # =============================================================================
@@ -453,7 +626,7 @@ class TestSegmentCost:
                 return super().decode(msg)
 
         monkeypatch.setattr(view_mod, 'SegmentDecoder', Counting)
-        reader_view_segment(raw, sum(len(line) for line in lines[:10]), end, 'bob')
+        reader_view_segment(raw, sum(len(line) for line in lines[:10]), end, 'bob', view=VIEW_FULL)
         # One pass over the segment from its start to the chunk's end: each line decoded once, nothing after
         assert len(decoded) == 20
 
@@ -512,7 +685,7 @@ async def build_client_fixture() -> dict:
                     0,
                     offset=offset,
                     max_bytes=160,
-                    view=lambda r, s, e, u=reader_user: reader_view_segment(r, s, e, u),
+                    view=lambda r, s, e, u=reader_user: reader_view_segment(r, s, e, u, view=VIEW_FULL),
                 )
                 served.append(chunk['data'])
                 if chunk['final']:
@@ -521,7 +694,7 @@ async def build_client_fixture() -> dict:
             readers[reader_user or '(none)'] = {
                 'served': served,
                 'keyframeStatus': reader_view_body((stored.keyframe or {}).get('status'), reader_user),
-                'events': [reader_view(event, reader_user) for event in stored.events],
+                'events': [reader_view(event, reader_user, view=VIEW_FULL) for event in stored.events],
             }
         cases.append({'stored': raw.decode('utf-8'), 'readers': readers})
     return {'cases': cases}

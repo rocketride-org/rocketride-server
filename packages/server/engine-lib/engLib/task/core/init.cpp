@@ -41,7 +41,7 @@ Error init() noexcept {
         task::generateKey::Task::Factory, task::monitorTest::Task::Factory,
         task::scan::catalog::Task::Factory, task::scan::console::Task::Factory,
         task::commitScan::Task::Factory, task::searchBatch::Task::Factory,
-        task::services::Task::Factory, task::sysinfo::Task::Factory,
+        task::sysinfo::Task::Factory,
         task::tokenize::Task::Factory, task::validateRegex::Task::Factory);
 
     if (ccode) {
@@ -68,7 +68,7 @@ void deinit() noexcept {
         task::generateKey::Task::Factory, task::monitorTest::Task::Factory,
         task::scan::catalog::Task::Factory, task::scan::console::Task::Factory,
         task::commitScan::Task::Factory, task::searchBatch::Task::Factory,
-        task::services::Task::Factory, task::sysinfo::Task::Factory,
+        task::sysinfo::Task::Factory,
         task::tokenize::Task::Factory, task::validateRegex::Task::Factory);
 }
 

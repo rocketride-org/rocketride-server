@@ -224,6 +224,7 @@ def test_close_does_not_wait_for_a_write_in_progress(run_memory):
     assert store.data == {}
 
 
+@pytest.mark.full
 def test_close_waits_for_a_store_that_is_busy(run_memory):
     """The store takes one call at a time and a write is slow. close() waits for it.
 

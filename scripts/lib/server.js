@@ -22,8 +22,9 @@ const crypto = require('crypto');
 const os = require('os');
 const net = require('net');
 const { spawn } = require('child_process');
+const { StringDecoder } = require('string_decoder');
 const { exists } = require('./fs');
-const { BUILD_ROOT, DIST_ROOT } = require('./paths');
+const { BUILD_ROOT, DIST_ROOT, NODE_SOURCES_DIR } = require('./paths');
 
 const SERVER_DIR = path.join(DIST_ROOT, 'server');
 const READY_MESSAGE = 'Application startup complete.';
@@ -656,6 +657,32 @@ function openServerLog(logName, diagnostics) {
 }
 
 /**
+ * One output stream of the server, written to its log file a whole line at a time, each line headed by the time
+ * it completed. A line split across chunks is joined before it is written, and a character split across chunks is
+ * decoded whole; what is left unterminated is written when the stream ends.
+ *
+ * @param {fs.WriteStream} logStream - The server's log file.
+ * @returns {{ push: (data: Buffer) => void, end: () => void }} Takes the stream's chunks; end() writes the rest.
+ */
+function stampedLines(logStream) {
+	const decoder = new StringDecoder('utf8');
+	let partial = '';
+	const write = (text, final) => {
+		partial += text;
+		const end = final ? partial.length : partial.lastIndexOf('\n') + 1;
+		if (end <= 0) return;
+		const lines = partial.slice(0, end);
+		partial = partial.slice(end);
+		const stamp = new Date().toISOString();
+		logStream.write(lines.replace(/^(?=.)/gm, () => `${stamp} `) + (final && !lines.endsWith('\n') ? '\n' : ''));
+	};
+	return {
+		push: (data) => write(decoder.write(data), false),
+		end: () => write(decoder.end(), true),
+	};
+}
+
+/**
  * Start a Python server using the engine executable
  *
  * Waits indefinitely for the server to emit "Application startup complete."
@@ -733,7 +760,12 @@ async function startServer(options) {
 	// client will send, unless the caller named the server's key itself. The
 	// server never reads ROCKETRIDE_APIKEY: this is the harness pairing its two
 	// ends, as CI pairs them with one literal.
-	const serverEnv = { ...process.env, ...env };
+	// A server started here is one a test suite runs against, and the suites
+	// use the nodes of the source tree (the test_* nodes exist nowhere else):
+	// the engine looks there first when RR_NODES names the folder, and gives
+	// its runs the same folder. A caller, or the builder's own environment,
+	// may name another one, or '' for the installed nodes alone
+	const serverEnv = { RR_NODES: NODE_SOURCES_DIR, ...process.env, ...env };
 	if (!serverEnv.RR_APIKEY && serverEnv.ROCKETRIDE_APIKEY) {
 		serverEnv.RR_APIKEY = serverEnv.ROCKETRIDE_APIKEY;
 	}
@@ -808,8 +840,6 @@ async function startServer(options) {
 			const text = data.toString();
 			outputBuffer += text;
 
-			if (logStream) logStream.write(data);
-
 			// Retain the tail unconditionally. Callers typically stop consuming
 			// onOutput once the server is ready, so this is the only thing that
 			// preserves the server's final output when it dies mid-run.
@@ -877,14 +907,32 @@ async function startServer(options) {
 			}
 		};
 
-		serverProcess.stdout.on('data', checkReady);
-		serverProcess.stderr.on('data', checkReady);
+		// Each line of the log file carries the time it arrived, so a client's timeout can be set against it
+		const stdoutLog = logStream ? stampedLines(logStream) : null;
+		const stderrLog = logStream ? stampedLines(logStream) : null;
+		let logEnded = false;
+		const endLog = () => {
+			// 'error' and then 'close' can both come: the file is ended once
+			if (logEnded) return;
+			logEnded = true;
+			stdoutLog?.end();
+			stderrLog?.end();
+			logStream?.end();
+		};
+		serverProcess.stdout.on('data', (data) => {
+			stdoutLog?.push(data);
+			checkReady(data);
+		});
+		serverProcess.stderr.on('data', (data) => {
+			stderrLog?.push(data);
+			checkReady(data);
+		});
 
 		// 'close' follows the last byte of both streams; 'exit' can come before it.
-		serverProcess.on('close', () => logStream?.end());
+		serverProcess.on('close', endLog);
 
 		serverProcess.on('error', (err) => {
-			logStream?.end();
+			endLog();
 			if (!resolved) {
 				resolved = true;
 				releasePortWindow(portWindow);

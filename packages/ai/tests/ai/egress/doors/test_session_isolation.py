@@ -32,7 +32,7 @@ its own (READ COMMITTED, NOT DEFERRABLE, read-write or READ ONLY as it is), the
 three defaults are bound and pinned, and a read's message commits its reset
 before the read's own transaction begins, so the read's rollback cannot undo it.
 
-The live tests (``RR_TEST_PG_DSN`` direct, ``RR_AUDIT_PG_DSN_POOLED`` through
+The live tests (``RR_TEST_PG_TENANT_DSN`` direct, ``RR_AUDIT_PG_DSN_POOLED`` through
 PgBouncer) leave serializable, deferrable and read-only defaults on a session
 and show the next unit and read run READ COMMITTED, read-write where they
 write, and that the defaults are gone from the server connection after a read.
@@ -160,9 +160,11 @@ def test_values_with_no_object_pass_as_before():
 
 
 def _dsn(pooled):
-    dsn = os.environ.get('RR_AUDIT_PG_DSN_POOLED' if pooled else 'RR_TEST_PG_DSN')
+    """The tenant's DSN: a tenant role on its own database, direct or through PgBouncer; never a superuser's."""
+    name = 'RR_AUDIT_PG_DSN_POOLED' if pooled else 'RR_TEST_PG_TENANT_DSN'
+    dsn = os.environ.get(name)
     if not dsn:
-        pytest.skip('Set RR_AUDIT_PG_DSN_POOLED' if pooled else 'Set RR_TEST_PG_DSN')
+        pytest.skip(f'Set {name}')
     return dsn
 
 
@@ -665,7 +667,7 @@ def _wire_judged(sql, read_path):
     'sql, words',
     [
         # A function's or procedure's own SET clause of a bound setting; on PostgreSQL the routine's
-        # creation itself is refused first (R528)
+        # creation itself is refused first
         (
             "CREATE FUNCTION big() RETURNS bigint LANGUAGE sql SET work_mem = '1GB' AS "
             "'SELECT count(*) FROM (SELECT g FROM generate_series(1,50000000) g GROUP BY g) s'",

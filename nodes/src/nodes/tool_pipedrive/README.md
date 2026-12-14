@@ -433,7 +433,11 @@ List functions generally use `start` (offset) and `limit`; return values include
 
 ## Authentication
 
-Set `apiToken` to a Pipedrive API token or OAuth access token. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter. A missing token prevents startup.
+Set `apiToken` to a Pipedrive API token or OAuth access token. The client sends JWT-style, long, or values formatted as `Bearer <token>` using the Authorization header; it sends other values as the `api_token` query parameter. Leave it empty to use a Pipedrive connection instead (below).
+
+### Agent Connections
+
+With `apiToken` empty, the node holds no token of its own: it uses the one a **Pipedrive** connection holds (Settings → Agent Connections → Add connection → Pipedrive, then choose it for the node, for yourself, your team or the workspace). The connection names its API token (sent the same way as the node's own) and, optionally, the company domain. The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline ends; the token goes only to Pipedrive's API for the connection's company, or to `api.pipedrive.com` when it names none. On a connection the company is the connection's: a Company Domain set on the node must be the same one, or the pipeline fails to start saying so. A pipeline whose node has neither a token nor a connection fails to start with a sentence naming what to do. Every pipeline saved with a token runs exactly as before and asks for no connection.
 
 ## Notes
 

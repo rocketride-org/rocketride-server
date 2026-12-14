@@ -1,5 +1,6 @@
 {
 	"title": "Depth Estimation",
+	"version": "1.0.0",
 	"protocol": "depth_estimate://",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],
