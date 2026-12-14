@@ -97,7 +97,9 @@ export async function rightsUnchanged(ctx) {
 
 	const list = async (who) => {
 		const r = await op[who]('deployList', {});
-		return (r.body?.deployments ?? []).map((d) => d.projectId);
+		const read = !r.error && Array.isArray(r.body?.deployments);
+		ctx.check(`${who} reads deploy_list`, read, r.error ? r.message : `${r.body?.deployments?.length} listed`);
+		return read ? r.body.deployments.map((d) => d.projectId) : [];
 	};
 	const lists = { alice: await list('alice'), bob: await list('bob'), carol: await list('carol'), alice_alpha: await list('alice_alpha') };
 	ctx.write('deploy-lists.json', { deployed, lists });
