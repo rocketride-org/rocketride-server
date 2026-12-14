@@ -299,9 +299,11 @@ export async function launch({ name, worktree }) {
 	await prepareEngine(state);
 	state.saas = await saasSource(state);
 	// The code the engines load: this clean commit and the SaaS extension's commit. A dirty
-	// tree has no name for its code, so its engines are never reused.
-	const git = (...args) => execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8' }).trim();
-	state.code = git('status', '--porcelain') ? null : `${git('rev-parse', 'HEAD')} saas ${state.saas.commit}`;
+	// tree (or dirty SaaS code under RRV_SAAS_DIR) has no name for its code, so its engines are
+	// never reused.
+	const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+	const saasDirty = process.env.RRV_SAAS_DIR && git(process.env.RRV_SAAS_DIR, 'status', '--porcelain', '--', 'extension', 'apps/mcp-search');
+	state.code = git(worktree, 'status', '--porcelain') || saasDirty ? null : `${git(worktree, 'rev-parse', 'HEAD')} saas ${state.saas.commit}`;
 	writeState(name, state);
 	await ensurePostgres(state);
 	await startBroker(state);
