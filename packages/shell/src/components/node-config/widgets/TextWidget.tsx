@@ -26,7 +26,7 @@
  * as the placeholder while nothing is stored (the ghost), typing stores the
  * value, clearing the field deletes the key. `format: textarea` renders a
  * textarea; `secret` leaves mask a stored value until the user chooses to
- * replace it; string leaves get the `${ROCKETRIDE_*}` autocomplete.
+ * replace it.
  *
  * A secret is masked while it is typed, too: a single-line one is a password
  * input; a multi-line one (`format: textarea` with `secret`, such as a PEM
@@ -35,14 +35,12 @@
  * so a pasted value can be checked before it is saved.
  */
 
-import { CSSProperties, ReactElement, useCallback, useRef, useState } from 'react';
+import { CSSProperties, ReactElement, useCallback, useState } from 'react';
 import { Button } from '../../button/Button';
 import { InputField } from '../../input-field/InputField';
 import { commonStyles } from '../../../themes/styles';
 
-import EnvVarSuggestions from './EnvVarSuggestions';
 import { fieldStyles } from './PropertyField';
-import { useEnvVarAutocomplete } from './useEnvVarAutocomplete';
 
 // =============================================================================
 // Constants
@@ -145,8 +143,6 @@ export interface ITextWidgetProps {
 	storedSecurely?: boolean;
 	/** Placeholder override (falls back to the default). */
 	placeholder?: string;
-	/** Env keys for the `${}` autocomplete. */
-	envKeys?: string[];
 	/** Minimum / maximum for numeric inputs. */
 	minimum?: number;
 	maximum?: number;
@@ -180,13 +176,7 @@ export interface ITextWidgetProps {
  * @param props - {@link ITextWidgetProps}.
  * @returns The control.
  */
-export default function TextWidget({ id, type, stored, defaultValue, onChange, multiline, secret, storedSecurely, placeholder, envKeys = [], minimum, maximum, disabled, invalid, autoFocus, describedBy, required, label, onRemove }: ITextWidgetProps): ReactElement {
-	// The shell InputField forwards no ref, so the wrapper anchors the
-	// suggestion list and the control is found inside it when needed.
-	const wrapperRef = useRef<HTMLDivElement | null>(null);
-	const controlOf = (): HTMLInputElement | HTMLTextAreaElement | null => wrapperRef.current?.querySelector('input, textarea') ?? null;
-	const autocomplete = useEnvVarAutocomplete(type === 'string' ? envKeys : []);
-
+export default function TextWidget({ id, type, stored, defaultValue, onChange, multiline, secret, storedSecurely, placeholder, minimum, maximum, disabled, invalid, autoFocus, describedBy, required, label, onRemove }: ITextWidgetProps): ReactElement {
 	// A SAVED secret stays masked until the user chooses to replace it, so an
 	// existing key is never edited by accident. A value the user is typing in
 	// this session is an edit, not a saved secret: it stays editable.
@@ -198,7 +188,6 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 
 	const text = stored === undefined || stored === null ? '' : String(stored);
 	const ghostText = defaultValue === undefined || defaultValue === null ? '' : String(defaultValue);
-	const listId = `${id}-env-list`;
 
 	const commit = useCallback(
 		(raw: string) => {
@@ -207,13 +196,6 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 			else onChange(parseNumber(raw));
 		},
 		[type, onChange]
-	);
-
-	const pick = useCallback(
-		(key: string) => {
-			commit(autocomplete.handleSelect(key, text, controlOf()));
-		},
-		[autocomplete, commit, text]
 	);
 
 	// --- Masked stored secret ------------------------------------------------
@@ -238,17 +220,6 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 	}
 
 	const style: CSSProperties = { ...fieldStyles.input, ...(invalid ? fieldStyles.inputError : {}) };
-	// Combobox semantics while the env-key list can open: the control owns the
-	// list and names the highlighted option for assistive technology.
-	const combobox = envKeys.length > 0 && type === 'string'
-		? {
-			role: 'combobox' as const,
-			'aria-autocomplete': 'list' as const,
-			'aria-expanded': autocomplete.isOpen,
-			'aria-controls': autocomplete.isOpen ? listId : undefined,
-			'aria-activedescendant': autocomplete.isOpen ? `${listId}-${autocomplete.highlightedIndex}` : undefined,
-		}
-		: {};
 	const shared = {
 		id,
 		value: text,
@@ -259,7 +230,6 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 		'aria-describedby': describedBy,
 		'aria-required': required || undefined,
 		'aria-label': label,
-		...combobox,
 	};
 
 	// --- Textarea ------------------------------------------------------------
@@ -276,16 +246,12 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 		// Step 3: the textarea (the shell has no multi-line input), and a
 		// secret's Show / Hide toggle under it while it can be edited
 		return (
-			<div ref={wrapperRef}>
+			<div>
 				<textarea
 					{...shared}
 					{...secretOptOuts}
 					style={{ ...styles.textarea, ...(maskTyped ? styles.textMasked : {}), ...(invalid ? fieldStyles.inputError : {}) }}
-					onChange={(event) => {
-						commit(event.target.value);
-						autocomplete.handleInputChange(event.target.value, event.target.selectionStart ?? event.target.value.length);
-					}}
-					onKeyDown={(event) => autocomplete.handleKeyDown(event, pick)}
+					onChange={(event) => commit(event.target.value)}
 				/>
 				{secret && !disabled && (
 					<div style={styles.secretActions}>
@@ -294,14 +260,13 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 						</Button>
 					</div>
 				)}
-				<EnvVarSuggestions open={autocomplete.isOpen} listId={listId} anchorRef={wrapperRef} suggestions={autocomplete.suggestions} highlightedIndex={autocomplete.highlightedIndex} onSelect={pick} onDismiss={autocomplete.handleDismiss} />
 			</div>
 		);
 	}
 
 	// --- Single line ---------------------------------------------------------
 	return (
-		<div ref={wrapperRef}>
+		<div>
 			<InputField
 				{...shared}
 				type={type === 'string' ? (secret ? 'password' : 'text') : 'number'}
@@ -310,13 +275,8 @@ export default function TextWidget({ id, type, stored, defaultValue, onChange, m
 				max={maximum}
 				style={style}
 				autoComplete={secret ? 'new-password' : undefined}
-				onChange={(event) => {
-					commit(event.target.value);
-					autocomplete.handleInputChange(event.target.value, event.target.selectionStart ?? event.target.value.length);
-				}}
-				onKeyDown={(event) => autocomplete.handleKeyDown(event, pick)}
+				onChange={(event) => commit(event.target.value)}
 			/>
-			<EnvVarSuggestions open={autocomplete.isOpen} listId={listId} anchorRef={wrapperRef} suggestions={autocomplete.suggestions} highlightedIndex={autocomplete.highlightedIndex} onSelect={pick} onDismiss={autocomplete.handleDismiss} />
 		</div>
 	);
 }

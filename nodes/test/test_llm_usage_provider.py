@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Every LLM and vision node names itself on the usage counters of its calls (R520).
+Every LLM and vision node names itself on the usage counters of its calls.
 
 A call's ``llm.<kind>:<provider>:<model>`` counters name the NODE that made
 it: ``ChatBase`` keeps the provider name the node's IGlobal builds it with

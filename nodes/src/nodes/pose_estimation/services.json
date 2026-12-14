@@ -1,5 +1,6 @@
 {
 	"title": "Pose Estimation",
+	"version": "1.0.0",
 	"protocol": "pose_estimation://",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],

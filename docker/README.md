@@ -125,12 +125,17 @@ The engine and node images are built FROM the engine-base of the same version
 builds engine-base and the node image from the local `dist/server`. Elsewhere
 `dist/server` is not a Linux engine, and the builder refuses the task before
 it stages anything; on Windows, `container:build-on-wsl` (below) builds it in a
-WSL checkout. `./builder container:test` builds them and checks the node
-image as a run gets it: with capabilities dropped the engine is non-dumpable,
-the shipped constraints lock covers every requirement file, every one the
-cache was warmed from
-installs from it with no network, and a uid other than 1000 in the image's
-group can write what a run writes and install (`docker/test-node-image.sh`).
+WSL checkout. The node image holds no node a run downloads: its wheel cache is
+warmed for each node the server seeds, from that node's requirement files in
+`dist/server/seed/nodes`, which the build reads through a build context of its
+own (`--build-context seed-nodes=dist/server/seed/nodes`) and leaves out of the
+image. Each node is resolved alone with the engine's own requirement files, as
+a run that uses that node resolves it. `./builder container:test` builds them
+and checks the node image as a run gets it: with capabilities dropped the
+engine is non-dumpable, every requirement file the cache was warmed from
+installs from it with no network (a node's file with that node's folder mounted
+where a run puts it), and a uid other than 1000 in the image's group can write
+what a run writes and install (`docker/test-node-image.sh`).
 That last one matters because a task runs as the engine's own uid and gid with
 `--group-add 1000`, so the image keeps everything a run writes — site-packages,
 `cache/`, the uv cache, `/opt/data`, `HOME` — writable by its group. Files whose
@@ -159,8 +164,8 @@ The node image has five builder tasks of its own:
 | Task | Where | What it does |
 | ---- | ----- | ------------ |
 | `container:build` | Linux, WSL included | Builds engine-base and the node image from `dist/server`; tags `rocketride/node:<version>` and `rocketride/node:<version>-clean` and labels them with the SHA-256 of `libengine.so`. |
-| `container:test` | Linux | The image probe (`test-node-image.sh`), then `nodes:test --runtime=docker`. |
-| `container:sync` | Windows and Linux; macOS on a pulled image, untested | Copies the Python trees of `dist/server` (`ai/`, `nodes/`, `rocketride/`, `rocketride_common/`) over `<version>-clean` and recompiles `constraints.txt` once (`Dockerfile.node-overlay`). Seconds; the binaries are never touched. |
+| `container:test` | Linux | The image probe (`test-node-image.sh <image> dist/server/seed/nodes`), then `nodes:test --runtime=docker`. |
+| `container:sync` | Windows and Linux; macOS on a pulled image, untested | Copies the Python trees of `dist/server` (`ai/`, `nodes/`, `rocketride/`, `rocketride_common/`) and the engine's Python baseline (`requirements.txt`) over `<version>-clean` and recompiles `constraints.txt` once (`Dockerfile.node-overlay`). Seconds; the binaries are never touched. |
 | `container:build-on-wsl` | Windows | Runs `container:build` in a WSL checkout: `--checkout=` or `RR_WSL_CHECKOUT`, and `--distro=` or `RR_WSL_DISTRO` (default `Ubuntu-22.04`, which must be 22.04 like the image base). |
 | `container:sync-from-wsl` | Windows | When WSL runs a daemon of its own, copies `<version>` and `<version>-clean` from it with `docker save \| docker load`. With Docker Desktop's WSL integration both sides see one daemon and there is nothing to copy. |
 
@@ -176,8 +181,9 @@ clear both trees with `./builder ai:clean nodes:clean` and then run
 full build (pulled, or built before the task existed), it is tagged `-clean`
 first.
 
-The binaries — the engine, `libengine.so`, libc++, `lib/` and the C++ nodes —
-come only from `container:build`. On Linux `container:sync` warns when
+The binaries — the engine, `libengine.so`, libc++ and `lib/` — come only from
+`container:build`. A C++ node's library is in no image: a run downloads the
+node from the rail, as it downloads a Python node. On Linux `container:sync` warns when
 `dist/server/libengine.so` no longer matches the image's label; elsewhere it
 reminds you that the image keeps the engine it was built with.
 

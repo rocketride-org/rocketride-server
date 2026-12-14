@@ -52,6 +52,7 @@ from rocketride.core.dap_client import DAPClient
 from rocketride.core.transport_websocket import TransportWebSocket
 
 
+@pytest.mark.full
 async def test_drain_cycle_does_not_recurse():
     """A handler awaiting transport.disconnect() must not deadlock or recurse.
 

@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-One owner's SQLite file and nothing else: the guard every door SQLite connection gets (R7, OSS).
+One owner's SQLite file and nothing else: the guard every door SQLite connection gets (OSS).
 
 On OSS each owner's database, vector collections and nothing more live in
 one file under ``<store root>/.node-db/<org>/`` (plan Appendix K §7.3). A

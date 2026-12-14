@@ -43,7 +43,7 @@
  *   the pane writes the files beside the pipe and the block's icon/readme
  *   paths.
  * - Requirements (2.10) is the only checklist, read-only: what deploying
- *   needs, what callers need, the public parameters, the store ladder — the
+ *   needs, the public parameters, the store ladder — the
  *   pure derivation lives in `requirements.ts`, the rows in the shared
  *   {@link RequirementsChecklist} the app page draws too. No engine-sharing
  *   line (decided 2026-11-16).
@@ -84,7 +84,7 @@ import { ParamsPanel } from '../params';
 import type { IParamsProject } from '../params';
 import { overlayAssetsHost } from './packageDraft';
 import type { PendingFiles } from './packageDraft';
-import { callerNeedsOf, deployRequirements, isShortId, publicParametersOf, requirementsLead, SHORT_ID_PATTERN, storeLadder } from './requirements';
+import { deployRequirements, isShortId, publicParametersOf, requirementsLead, SHORT_ID_PATTERN, storeLadder } from './requirements';
 import type { IRequirementsVersion } from './requirements';
 
 // =============================================================================
@@ -692,8 +692,8 @@ function AssetsSection(props: IPackagePanelProps): React.ReactElement {
 // =============================================================================
 
 /**
- * The Requirements pane (mockup 2.10): the only checklist, read-only. Four
- * groups — To deploy, Public parameters, Callers need, To list publicly —
+ * The Requirements pane (mockup 2.10): the only checklist, read-only. Three
+ * groups — To deploy, Public parameters, To list publicly —
  * derived from the document by `requirements.ts`; the ladder group reads the
  * review states off the rail the review adapter serves (the same rail DEPLOY
  * draws). Every fix lives on the side tab that owns the field, so the rows
@@ -744,7 +744,6 @@ function RequirementsSection({ project, developerId, review, onOpenSection }: IP
 
 	const deploy = useMemo(() => deployRequirements(project, developerId), [project, developerId]);
 	const parameters = useMemo(() => publicParametersOf(project), [project]);
-	const callerNeeds = useMemo(() => callerNeedsOf(project), [project]);
 	const ladder = useMemo(() => storeLadder(project, versions ?? []), [project, versions]);
 
 	return (
@@ -767,18 +766,6 @@ function RequirementsSection({ project, developerId, review, onOpenSection }: IP
 						<span style={styles.reqListNote}>
 							writes <span style={styles.mono}>{target}</span>
 						</span>
-					</div>
-				))
-			)}
-
-			<div style={styles.reqGroup}>Callers need</div>
-			{callerNeeds.length === 0 ? (
-				<div style={styles.help}>Nothing beyond an API key: the pipeline references no environment variables.</div>
-			) : (
-				callerNeeds.map((key) => (
-					<div key={key} style={styles.reqListRow}>
-						<span>callers must have</span>
-						<span style={styles.mono}>{key}</span>
 					</div>
 				))
 			)}

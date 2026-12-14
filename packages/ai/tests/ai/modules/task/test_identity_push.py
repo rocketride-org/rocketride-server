@@ -263,6 +263,7 @@ async def test_two_pushes_for_one_user_at_once_end_on_the_last_read_of_the_store
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_client_that_stopped_reading_does_not_hold_back_the_next_refresh(monkeypatch):
     """The send is bounded: the identity is installed at once, and the next refresh runs after the limit."""
     import asyncio

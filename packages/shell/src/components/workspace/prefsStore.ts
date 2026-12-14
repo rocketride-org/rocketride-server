@@ -48,8 +48,6 @@
 // merges.
 // =============================================================================
 
-import { useSyncExternalStore } from 'react';
-
 /**
  * The raw, string-keyed preference store a HOST implements. Tool and shell
  * code should not consume this directly — use {@link typedPrefs} for
@@ -312,18 +310,4 @@ export function createPrefsHub(bus: IPrefsBus): IPrefsHub {
 			stores.clear();
 		},
 	};
-}
-
-/**
- * The live value of one preference key (re-renders on store changes).
- *
- * @param store - The owner's typed store view.
- * @param key - The key to follow.
- * @returns The current value, or undefined before hydration / when unset.
- */
-export function usePref<M, K extends keyof M & string>(store: TypedPrefsStore<M>, key: K): M[K] | undefined {
-	return useSyncExternalStore(
-		(cb) => store.subscribe(cb),
-		() => store.get(key),
-	);
 }
