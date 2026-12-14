@@ -78,7 +78,8 @@ interface WhereClause {
 /**
  * Build the WHERE clause for a page request: the title-bar search term ORed
  * across the table's text columns, ANDed with the committed per-column
- * filters (string = contains, array = IN, __gte/__lte = range bounds).
+ * filters (string = contains, array = IN, __gte/__lte = range bounds,
+ * __eq = IN held by {@link holdToFilters}).
  *
  * Every value the user typed is bound as `$n`, never rendered into the
  * statement. The search term binds ONCE and its placeholder repeats across
@@ -123,9 +124,11 @@ function buildWhere(dialect: SqlDialect, table: SqlSchemaTable, req: IDataGridPa
 			clauses.push(`${quoteIdent(dialect, field)} ${op} ${bind(String(value))}`);
 			continue;
 		}
+		// Held key filters ride as `${field}__eq` (a real column of that name wins).
+		const field = key.endsWith('__eq') && !table.columns.some((c) => c.column === key) ? key.slice(0, -4) : key;
 		if (Array.isArray(value)) {
 			if (value.length > 0) {
-				clauses.push(`${quoteIdent(dialect, key)} IN (${value.map((v) => bind(v)).join(', ')})`);
+				clauses.push(`${quoteIdent(dialect, field)} IN (${value.map((v) => bind(v)).join(', ')})`);
 			}
 			continue;
 		}
@@ -135,6 +138,20 @@ function buildWhere(dialect: SqlDialect, table: SqlSchemaTable, req: IDataGridPa
 	}
 
 	return { clause: clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '', params };
+}
+
+/**
+ * Hold a page request to exact-match filters (the referencing rows of one
+ * row). Each rides as a `${column}__eq` entry, so it is ANDed with any filter
+ * the user sets on the same column instead of replacing it.
+ *
+ * @param req - The grid's page request.
+ * @param fixed - Exact-match filters, column to values.
+ * @returns The request with the fixed filters added.
+ */
+export function holdToFilters(req: IDataGridPageRequest, fixed: Record<string, string[]>): IDataGridPageRequest {
+	const held = Object.fromEntries(Object.entries(fixed).map(([column, values]) => [`${column}__eq`, values]));
+	return { ...req, filters: { ...req.filters, ...held } };
 }
 
 // =============================================================================
@@ -201,4 +218,24 @@ export function buildPageStatements(
 		count: `SELECT COUNT(*) AS total FROM ${target}${where}`,
 		params,
 	};
+}
+
+/**
+ * Build the SELECT that reads one row by key: the page statement for the
+ * filters, two rows long so a key that matches more than one row shows.
+ *
+ * @param dialect - The engine dialect.
+ * @param tableName - The table to read.
+ * @param table - The table's reflected schema.
+ * @param filters - Exact-match filters on the key columns.
+ * @returns The statement and its bind values.
+ */
+export function buildRowLookup(
+	dialect: SqlDialect,
+	tableName: string,
+	table: SqlSchemaTable,
+	filters: Record<string, string[]>,
+): { sql: string; params: unknown[] } {
+	const { select, params } = buildPageStatements(dialect, tableName, table, { page: 1, size: 2, sort: [], filters });
+	return { sql: select, params };
 }
