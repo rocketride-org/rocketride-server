@@ -503,18 +503,14 @@ export function applyRowLimit(sql: string, limit: string, dialect: SqlDialect = 
 	// A statement ending in a locking clause takes the limit inserted before
 	// it: MySQL rejects a LIMIT after the lock, and PostgreSQL accepts either.
 	const lockingAt = trailingLockingClauseAt(sql, dialect);
-	if (lockingAt >= 0) {
+	// A LIMIT after ClickHouse's SETTINGS or FORMAT does not parse either.
+	const clauseAt = lockingAt >= 0 ? lockingAt : trailingClickHouseClauseAt(sql, dialect);
+	if (clauseAt >= 0) {
 		// Unless the clause sits behind an unmasked `#`, where it may be text
 		// the user commented out on a dialect that does not mask `#`: breaking
 		// the line would revive it. Such a statement goes out untouched.
-		if (hashCommentPrecedesClause(sql, lockingAt, dialect)) return { sql, limit: null, state: 'none' };
-		return { sql: `${sql.slice(0, lockingAt).trimEnd()}\nLIMIT ${value}\n${sql.slice(lockingAt)}`, limit: value, state: 'applied' };
-	}
-	// A LIMIT after ClickHouse's SETTINGS or FORMAT does not parse.
-	const trailingAt = trailingClickHouseClauseAt(sql, dialect);
-	if (trailingAt >= 0) {
-		if (hashCommentPrecedesClause(sql, trailingAt, dialect)) return { sql, limit: null, state: 'none' };
-		return { sql: `${sql.slice(0, trailingAt).trimEnd()}\nLIMIT ${value}\n${sql.slice(trailingAt)}`, limit: value, state: 'applied' };
+		if (hashCommentPrecedesClause(sql, clauseAt, dialect)) return { sql, limit: null, state: 'none' };
+		return { sql: `${sql.slice(0, clauseAt).trimEnd()}\nLIMIT ${value}\n${sql.slice(clauseAt)}`, limit: value, state: 'applied' };
 	}
 	// The clause is joined with a NEWLINE, not a space: the checks above run on
 	// comment-stripped text but the statement is sent RAW, so appending after a
