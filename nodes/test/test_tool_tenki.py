@@ -2175,8 +2175,18 @@ def test_every_file_call_is_sent_with_the_deadline(monkeypatch, logs):
     # A change made under its file's lock ends before the lock's lease does, which is shorter than the deadline
     locked = [timeout for name, timeout in session.deadlines if name in ('write_file', 'remove')]
     assert {timeout for name, timeout in session.deadlines if name not in ('write_file', 'remove')} == {90}
-    # A coarse clock (Windows) leaves ``asked + lease - margin - now`` a float rounding above the bound
-    assert locked and all(0 < timeout <= mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS + 1e-9 for timeout in locked)
+    assert locked and all(0 < timeout <= mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS for timeout in locked)
+
+
+def test_a_locked_call_on_a_clock_that_has_not_moved_gets_the_lease_bound_and_no_more(monkeypatch, logs):
+    # A coarse clock (Windows) reads the same value at the lock and at the call; at this reading
+    # ``now + lease - margin - now`` rounds above the bound, so the time left is counted from the start
+    monkeypatch.setattr(time, 'monotonic', lambda: 131068.679244633)
+    session = _Session()
+    inst, _ = _instance(monkeypatch, session, cfg={'exec_timeout_secs': 90})
+    inst.write_file({'path': 'b', 'content': 'y'})
+    locked = [timeout for name, timeout in session.deadlines if name == 'write_file']
+    assert locked == [mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS]
 
 
 def test_a_session_whose_file_calls_cannot_be_bounded_is_closed_instead_of_used(monkeypatch, logs):
