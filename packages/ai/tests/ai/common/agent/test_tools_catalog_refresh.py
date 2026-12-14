@@ -223,3 +223,38 @@ class TestMiss:
 
         assert instance.queries == ['n1', 'n2', 'n2']
         assert {d['name'] for d in tools.list} == {'n1.srv.a', 'n2.other.z', 'n2.other.late'}
+
+
+class TestConsoleOnly:
+    """A descriptor marked ``console_only`` is hidden from agents and refused by name."""
+
+    @pytest.fixture
+    def instance(self) -> _FakeInstance:
+        return _FakeInstance({'n1': [_descriptor('srv.a'), {**_descriptor('srv.browse'), 'console_only': True}]})
+
+    def test_agent_tool_list_lacks_the_console_only_tool(self, tools):
+        assert [d['name'] for d in tools.list] == ['n1.srv.a']
+        assert tools.query() == tools.list
+
+    def test_naming_it_is_refused_without_a_call(self, instance, tools):
+        with pytest.raises(ToolNotFoundError, match='console-only'):
+            tools.invoke('n1.srv.browse', {})
+        with pytest.raises(ToolNotFoundError, match='console-only'):
+            tools.get('n1.srv.browse')
+        with pytest.raises(ToolNotFoundError, match='console-only'):
+            tools.validate('n1.srv.browse', {})
+
+        assert instance.invocations == [] and instance.validations == []
+
+    def test_one_that_appears_after_discovery_is_refused(self, instance, tools):
+        instance.tools_by_node['n1'].append({**_descriptor('srv.later'), 'console_only': True})
+
+        with pytest.raises(ToolNotFoundError, match='console-only'):
+            tools.invoke('n1.srv.later', {})
+
+        assert 'n1.srv.later' not in {d['name'] for d in tools.list}
+
+    def test_console_only_false_is_an_ordinary_tool(self):
+        instance = _FakeInstance({'n1': [{**_descriptor('srv.a'), 'console_only': False}]})
+
+        assert Tools(_FakeInvoker(instance)).invoke('n1.srv.a', {}) == {'called': 'srv.a'}

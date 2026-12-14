@@ -77,6 +77,11 @@ class AgentHostServices:
             (the node may have grown the tool since discovery — see
             ``_lookup``), so a stale catalog does not silently become a
             "not found" the model narrates around.
+
+            A ``console_only`` tool stays in the catalog so ``_lookup`` can
+            refuse it by name, but is left out of ``self.list`` and ``query()``.
+            The node's own ``tool.query`` still lists it and DAP clients can
+            still invoke it by name.
             """
             self._invoker = invoker
             self._tool_list: Dict[str, Any] = {}
@@ -88,7 +93,12 @@ class AgentHostServices:
 
             # Prepared flat descriptor list, ready for direct reference
             # via `context.tools.list` from any driver.
-            self.list: List[ToolDescriptor] = [entry['tool'] for entry in self._tool_list.values()]
+            self.list: List[ToolDescriptor] = self._agent_tools(self._tool_list)
+
+        @staticmethod
+        def _agent_tools(catalog: Dict[str, Any]) -> List[ToolDescriptor]:
+            """Return the descriptors an agent may see (everything not console-only)."""
+            return [entry['tool'] for entry in catalog.values() if not entry['console_only']]
 
         def _discover(self, tool_node: str) -> Dict[str, Any]:
             """Query one tool node and return its catalog entries, namespaced by node id."""
@@ -120,6 +130,7 @@ class AgentHostServices:
                     'node_id': tool_node,
                     'tool_id': tool_id,
                     'tool': descriptor,
+                    'console_only': bool(tool.get('console_only')),
                 }
             return entries
 
@@ -131,18 +142,19 @@ class AgentHostServices:
             # Plain attribute assignment so a concurrent reader iterating the
             # previous dict/list never sees a half-updated catalog.
             self._tool_list = merged
-            self.list = [entry['tool'] for entry in merged.values()]
+            self.list = self._agent_tools(merged)
 
         def _lookup(self, tool_name: str) -> Dict[str, Any]:
             """Resolve a namespaced tool name to its catalog entry.
 
             On a miss, the owning node (the ``<node_id>.`` prefix) is
             re-queried once; if the tool is still unknown, raise
-            ``ToolNotFoundError`` rather than a bare ``ValueError``.
+            ``ToolNotFoundError`` rather than a bare ``ValueError``.  A
+            console-only tool is refused with ``ToolNotFoundError`` too.
             """
             entry = self._tool_list.get(tool_name)
             if entry is not None:
-                return entry
+                return self._agent_entry(tool_name, entry)
             # Node ids may themselves contain dots, so the owning node is the
             # longest known id the name is prefixed by — not the first segment.
             node_id = max(
@@ -154,8 +166,14 @@ class AgentHostServices:
                 self._refresh_node(node_id)
                 entry = self._tool_list.get(tool_name)
                 if entry is not None:
-                    return entry
+                    return self._agent_entry(tool_name, entry)
             raise ToolNotFoundError(f'Tool {tool_name} not found in tool catalog (owning node re-queried)')
+
+        @staticmethod
+        def _agent_entry(tool_name: str, entry: Dict[str, Any]) -> Dict[str, Any]:
+            if entry['console_only']:
+                raise ToolNotFoundError(f'Tool {tool_name} is console-only and not available to agents')
+            return entry
 
         def get(self, tool_name: str) -> Any:
             """
@@ -179,13 +197,8 @@ class AgentHostServices:
             Returns:
                 The engine-native tool catalog response.
             """
-            # Build up the array of tools
-            tool_list: List[Any] = []
-            for tool in self._tool_list.values():
-                tool_list.append(tool['tool'])
-
-            # And return the bare list of tool descriptors (not the full node response)
-            return tool_list
+            # The bare list of agent-visible descriptors (not the full node response)
+            return self._agent_tools(self._tool_list)
 
         def validate(self, tool_name: str, input: Any) -> None:
             """
