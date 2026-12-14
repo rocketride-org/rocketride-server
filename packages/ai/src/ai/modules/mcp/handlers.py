@@ -270,7 +270,7 @@ def _result(outcome: Outcome) -> types.CallToolResult:
                 + (outcome.more or 'Narrow the call to get the rest.'),
             }
             text = json.dumps(payload)
-            keep -= len(text) - RESULT_CHARS
+            keep = keep * RESULT_CHARS // len(text) - 1
     content = [types.TextContent(type='text', text=text)]
     if outcome.untrusted:
         content.append(types.TextContent(type='text', text=UNTRUSTED_NOTICE))

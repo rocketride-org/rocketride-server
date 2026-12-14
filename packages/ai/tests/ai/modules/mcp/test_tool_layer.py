@@ -19,7 +19,8 @@ from mcp.shared.exceptions import MCPError
 
 from ai.modules.mcp import _transport_security, identity
 from ai.modules.mcp.functions import GROUPS, load_functions
-from ai.modules.mcp.handlers import RESULT_CHARS, UNTRUSTED_NOTICE, build_mcp_server
+from ai.modules.mcp.handlers import RESULT_CHARS, UNTRUSTED_NOTICE, _result, build_mcp_server
+from ai.modules.mcp.tooling import Outcome
 
 from .conftest import EXPECTED_TOOL_NAMES
 
@@ -217,12 +218,19 @@ async def test_a_change_that_reaches_org_or_public_asks_first(team_id, asks):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('path', 'asks'), [('@org/policies/x.txt', True), ('notes/x.txt', False)])
-async def test_writing_a_store_file_shared_with_the_org_asks_first(path, asks):
+@pytest.mark.parametrize(
+    ('name', 'args', 'asks'),
+    [
+        ('fs_mkdir', {'path': '@org/policies'}, True),
+        ('fs_mkdir', {'path': 'notes'}, False),
+        ('fs_rename', {'old_path': 'notes/x.txt', 'new_path': '@public/x.txt'}, True),
+    ],
+)
+async def test_writing_a_store_file_shared_with_the_org_asks_first(name, args, asks):
     sdk = FakeSDK()
     answer = _Answer('decline')
     async with Client(_server(sdk), mode=MODERN, elicitation_callback=answer) as client:
-        result = await client.call_tool('execute_write', _function('fs_mkdir', {'path': path}))
+        result = await client.call_tool('execute_write', _function(name, args))
 
     assert bool(answer.asked) is asks and result.is_error is asks
 
@@ -305,6 +313,7 @@ async def test_a_long_result_is_cut_with_how_to_get_the_rest_and_file_content_is
     cut = big.structured_content
     assert cut['ok'] is True and cut['truncated'] is True
     assert len(big.content[0].text) <= RESULT_CHARS and cut['total_chars'] > RESULT_CHARS
+    assert len(_result(Outcome({'ok': True, 'result': '"' * 100_000})).content[0].text) <= RESULT_CHARS
     assert 'offset' in cut['hint'] and 'length' in cut['hint']
     assert [block.text for block in small.content[1:]] == [UNTRUSTED_NOTICE]
     assert _payload(small)['result']['content'] == 'hi'

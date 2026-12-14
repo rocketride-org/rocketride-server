@@ -139,16 +139,16 @@ def _executor(tool: str, table: Dict[str, Function]):
             kwargs = fn.check(args.args)
         except ValidationError as exc:
             raise invalid_arguments(exc, fn.schema, 'args') from None
-        question = await _question(fn, kwargs, call.engine)
-        if question:
-            answer = _answer(call, tool, fn, kwargs)
-            if answer is None and _can_ask(call.request):
-                return _ask(call, tool, fn, kwargs, question)
-            if answer is False:
-                raise declined(fn.name)
         deadline = asyncio.timeout(CALL_SECONDS)
         try:
             async with deadline:
+                question = await _question(fn, kwargs, call.engine)
+                if question:
+                    answer = _answer(call, tool, fn, kwargs)
+                    if answer is None and _can_ask(call.request):
+                        return _ask(call, tool, fn, kwargs, question)
+                    if answer is False:
+                        raise declined(fn.name)
                 result = await fn.run(call.engine, call.tasks, kwargs)
         except TimeoutError:
             if not deadline.expired():

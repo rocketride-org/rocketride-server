@@ -128,7 +128,7 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
         schema, check, run = _sdk_or_helper(name)
         target = entry.get('target') or []
         targets = tuple(target if isinstance(target, list) else [target])
-        unknown = [arg for arg in targets if arg not in (schema.get('properties') or {})]
+        unknown = [arg for arg in targets if not isinstance(arg, str) or arg not in (schema.get('properties') or {})]
         if unknown:
             raise ValueError(f'{name}: target {unknown!r} is not one of its arguments')
         table[name] = Function(
