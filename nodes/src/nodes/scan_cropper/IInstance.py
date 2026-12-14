@@ -29,10 +29,13 @@ from rocketlib import AVI_ACTION, Entry, IInstanceBase, error
 
 
 from ai.common.avi.descriptor import (
+    current_object_path,
     derived_name,
-    descriptor_from_payload,
+    description_from_payload,
     forward_enriched_image,
-    image_begin_payload,
+    description_to_payload,
+    nested_source,
+    next_stream_index,
 )
 
 from .IGlobal import IGlobal
@@ -108,7 +111,7 @@ class IInstance(IInstanceBase):
         """
         if action == AVI_ACTION.BEGIN:
             # BEGIN carries the source stream descriptor, not image bytes.
-            self._source_descriptor = descriptor_from_payload(buffer)
+            self._source_descriptor = description_from_payload(buffer)
             self.image_data = bytearray()
 
         elif action == AVI_ACTION.WRITE:
@@ -169,10 +172,26 @@ class IInstance(IInstanceBase):
             crop: One entry from ``split_scan``'s crops list.
             regions: The regions list, mutated in place to record the name.
         """
-        name = derived_name(self._source_descriptor, index=self._crop_index, marker='crop', ext='jpg')
-        payload = image_begin_payload(
+        # The stem comes from the scan's own name when it has one, else from the object
+        # this node is reading, which is where `parent` came from before the engine
+        # stopped describing streams
+        name = derived_name(
             self._source_descriptor,
+            index=self._crop_index,
+            marker='crop',
+            ext='jpg',
+            fallback_path=current_object_path(self),
+        )
+        payload = description_to_payload(
             size=len(crop['data']),
+            source_mime=_OUTPUT_MIME,
+            origin='extracted',
+            # The scan this crop came from, nested: the chain goes as deep as the pipeline
+            source=nested_source(self._source_descriptor) or None,
+            # The LANE's count, not the crop's: this node also forwards the untouched
+            # scan on this same lane (_emit_original), so a crop ordinal would number
+            # two different streams the same
+            stream_index=next_stream_index(self, 'image'),
             width=crop['width'],
             height=crop['height'],
             name=name,
@@ -197,7 +216,13 @@ class IInstance(IInstanceBase):
         """
         if not wants_image or not source:
             return
-        forward_enriched_image(self.instance, self._source_descriptor, mimeType, source)
+        forward_enriched_image(
+            self.instance,
+            self._source_descriptor,
+            mimeType,
+            source,
+            stream_index=next_stream_index(self, 'image'),
+        )
 
     def _emit_report(self, decoded: bool, regions: list, wants_text: bool) -> None:
         """

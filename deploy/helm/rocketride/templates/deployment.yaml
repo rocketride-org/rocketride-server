@@ -100,6 +100,9 @@ spec:
               mountPath: /tmp
             - name: nodes
               mountPath: /opt/rocketride/nodes
+            # Each run of the spawn runtime makes its own folder here, for its nodes and their packages
+            - name: envs
+              mountPath: /opt/rocketride/envs
             {{- with .Values.engine.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -107,6 +110,8 @@ spec:
         - name: tmp
           emptyDir: {}
         - name: nodes
+          emptyDir: {}
+        - name: envs
           emptyDir: {}
         {{- with .Values.engine.volumes }}
         {{- toYaml . | nindent 8 }}

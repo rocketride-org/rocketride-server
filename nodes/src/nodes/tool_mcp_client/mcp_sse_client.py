@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import json
 import queue
+import socket
+import sys
 import threading
 import time
 import urllib.parse
@@ -78,6 +80,18 @@ class McpToolDef:
     description: str
     inputSchema: Dict[str, Any]
     has_synthesized_noop_arg: bool = False
+
+
+def _shutdown(resp: 'httpx.Response') -> None:
+    """Shut down the socket of a streamed response that is still open; errors are ignored, as the close that follows ends the stream."""
+    try:
+        # A stream the server ended cleanly may be back in the pool: only an open one's socket is this stream's alone
+        stream = None if resp.is_closed else resp.extensions.get('network_stream')
+        sock = stream.get_extra_info('socket') if stream is not None else None
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass  # the reader closed it already, or the response has no socket to reach
 
 
 class McpSseClient:
@@ -157,6 +171,11 @@ class McpSseClient:
             self._resp = None
             try:
                 if resp is not None:
+                    # A blocked read wakes on shutdown on Linux and macOS, on close only on Windows
+                    _shutdown(resp)
+                    if self._reader_thread is not None and sys.platform != 'win32':
+                        # On macOS a close right after the shutdown can take the read's wakeup away: let it leave first
+                        self._reader_thread.join(timeout=1.0)
                     resp.close()
             except Exception:
                 pass
@@ -282,7 +301,7 @@ class McpSseClient:
 
     def _reader_loop(self) -> None:
         try:
-            # The stream, its timeout per read as for every request; stop() closes it to end the loop
+            # The stream, its timeout per read as for every request; stop() shuts it down and closes it to end the loop
             request = self._http.build_request(
                 'GET', self._sse_endpoint, headers=dict(self._headers), timeout=self._timeout_s
             )

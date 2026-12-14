@@ -178,7 +178,8 @@ export interface RocketRideClientConfig {
 	uri?: string;
 
 	/**
-	 * Environment variables dictionary for configuration and variable substitution.
+	 * Environment variables dictionary for the client's own connection
+	 * (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
 	 * If provided, it is copied and used instead of process.env. If omitted in
 	 * Node.js, string values are copied from process.env. The SDK does not load .env files.
 	 */
@@ -447,6 +448,14 @@ export interface ConnectResult {
 	 * unscoped key. Enforced server-side where a task address is resolved.
 	 */
 	endpoints?: string[] | null;
+
+	/**
+	 * What this server does beyond the wire protocol's base, by name; absent
+	 * from a server that names none. `'process'`: a whole small request runs
+	 * in one frame, and a request's SSE events reach the connection that
+	 * opened it with no subscription.
+	 */
+	serverFeatures?: string[];
 
 	/** Credit wallet balance snapshot — resource→balance pairs. */
 	credits?: Record<string, unknown>;

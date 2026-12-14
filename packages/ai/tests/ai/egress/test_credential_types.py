@@ -26,6 +26,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from ai.egress import credential_types as module
@@ -348,10 +350,60 @@ def test_the_engine_is_asked_once_it_declares_types_and_its_answer_is_kept_besid
     assert len(asked) == 2
 
 
-def test_the_engine_is_asked_with_the_served_nodes_and_its_answer_is_kept_only_once_they_are_known(monkeypatch):
-    # A production install's own Python nodes reach the engine only as the node store's custom services:
-    # the types they declare exist only when it is asked with them, and an answer asked before the node
-    # store has read its index (the C++ nodes' types alone) must never stand for the process
+def test_the_served_declarations_are_the_node_stores_as_last_read(monkeypatch):
+    from ai.modules.task import node_store
+
+    declaration = {'protocol': 'llm_acme://', 'properties': [], 'credentials': {'type': 'acme', 'label': 'Acme'}}
+    monkeypatch.setattr(node_store, '_declarations', None)
+    assert module._served() == (False, [])
+
+    monkeypatch.setattr(node_store, '_declarations', [declaration])
+    assert module._served() == (True, [declaration])
+
+
+def test_a_declaration_the_engine_refuses_beside_the_others_is_left_out_named_and_the_rest_settle(monkeypatch):
+    # Two declarations of one type whose forms differ refuse the call: they are asked again one at a time
+    import rocketlib
+
+    good = {'protocol': 'good://', 'credentials': {'type': 'good', 'label': 'Good'}}
+    clash = {'protocol': 'clash://', 'credentials': {'type': 'good', 'label': 'Other'}}
+    other = {'protocol': 'other://', 'credentials': {'type': 'other', 'label': 'Other'}}
+    asked, warned = [], []
+
+    def settle(custom):
+        asked.append([d['protocol'] for d in custom])
+        labels = {}
+        for declaration in custom:
+            block = declaration['credentials']
+            if labels.setdefault(block['type'], block['label']) != block['label']:
+                raise RuntimeError(f'The credential type {block["type"]} is declared two ways')
+        return {name: {'type': name, 'label': label} for name, label in labels.items()}
+
+    monkeypatch.setattr(rocketlib, 'getCredentialTypes', settle)
+    monkeypatch.setattr(rocketlib, 'IJson', SimpleNamespace(toDict=lambda value: value))
+    monkeypatch.setattr(rocketlib, 'warning', warned.append)
+
+    answer = module._ask_engine([good, clash, other])
+
+    assert answer == {'good': {'type': 'good', 'label': 'Good'}, 'other': {'type': 'other', 'label': 'Other'}}
+    assert warned == [
+        'NODE_CREDENTIALS_REFUSED: clash:// declares no type here: The credential type good is declared two ways'
+    ]
+    assert asked == [
+        ['good://', 'clash://', 'other://'],
+        ['good://'],
+        ['good://', 'clash://'],
+        ['good://', 'other://'],
+        ['good://', 'other://'],
+    ]
+
+
+def test_the_engine_is_asked_with_the_served_declarations_and_its_answer_is_kept_only_once_they_are_known(
+    monkeypatch,
+):
+    # An engine with no node settles the types the platform's nodes declare only when it is asked with their
+    # declarations (the node store's, read from the rail): an answer asked before the node store has read
+    # them must never stand for the process
     monkeypatch.setattr(module, '_answer', None)
     monkeypatch.setattr(module, '_built', None)
     served = [{'protocol': 'llm_acme://', 'credentials': {'type': 'acme'}}]
@@ -418,4 +470,4 @@ def test_every_ca_field_the_engine_resolves_is_marked_and_nothing_else_is():
             if prop.get('name') in ('caCertificate', 'sslrootcert'):
                 named.add((name, prop['name']))
         assert ca_field_paths(schema) == [path for kind, path in sorted(marked) if kind == name]
-    assert marked == named and len(marked) == 11
+    assert marked == named and len(marked) == 23

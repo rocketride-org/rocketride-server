@@ -1,5 +1,6 @@
 {
 	"title": "Caption",
+	"version": "1.0.0",
 	"protocol": "caption://",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental", "debug"],

@@ -334,7 +334,6 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 	// The form never holds a login field: an old record's stay out of it, and
 	// the save writes the config without them.
 	const [config, setConfig] = useState<IFormData>(editing?.mode === 'direct' ? withoutLogin(editing.config) : {});
-	const [envKeys, setEnvKeys] = useState<string[]>([]);
 	const formRef = useRef<INodeConfigFormHandle | null>(null);
 	// Whether a pipeline save is waiting on its write (runOneSave)
 	const saveInFlight = useRef(false);
@@ -391,12 +390,6 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 		})();
 		return () => { alive = false; };
 	}, [provider, env, providerTitle]);
-
-	// Env-var names feed the form's `${}` autocomplete (server-encrypted values).
-	useEffect(() => {
-		if (!env.ready) { setEnvKeys([]); return; }
-		void env.getEnvironmentKeys().then((keys) => setEnvKeys(keys));
-	}, [env]);
 
 	// The person's own connections of the node's credential type, read once
 	// the type is known. A failure still lets a new connection be created.
@@ -716,7 +709,6 @@ const NewConnectionModal: React.FC<NewConnectionModalProps> = ({ editing, onClos
 								config={config}
 								onChange={setConfig}
 								onSubmit={(formData) => { void saveDirect(formData); }}
-								envKeys={envKeys}
 								disabled={saving}
 							/>
 						</div>
