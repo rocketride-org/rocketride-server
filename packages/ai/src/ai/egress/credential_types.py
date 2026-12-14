@@ -461,7 +461,9 @@ class CredentialTypes:
 # The engine reads its services, the shared types' file and each node's own,
 # as it starts (``IServices::init``, in ``engine::init``, before any Python
 # script runs) and never again, so its answer and the table built from it
-# stand for the process. An empty answer is never kept: it is what a process
+# stand until the node store reads the rail's declarations again (a node
+# version published or withdrawn on the public rung), which drops them. An
+# empty answer is never kept: it is what a process
 # with no engine gets, or one whose registry is not filled, and it is asked
 # again at the next lookup, so a table taken too early can never stand for
 # the process. Reentrant: building the table reads the answer under the same lock
@@ -472,33 +474,41 @@ _built: Optional[CredentialTypes] = None
 
 def _served() -> Tuple[bool, List[Dict[str, Any]]]:
     """
-    Whether this process knows the nodes the server serves, and their definitions.
+    Whether this process knows the credential declarations of the nodes the server serves, and the declarations.
 
-    A production install walks only the nodes it carries on disk (the C++
-    ones); every node of its own build's index reaches the engine as a
-    custom service (``ai.modules.task.node_store``), so the types those
-    nodes declare exist only when the engine is asked with them.
+    An engine starts with no node: the types the platform's nodes declare
+    exist only when the engine is asked with their declarations, the least
+    of each definition the engine settles a type from, read from the rail's
+    rows (``ai.modules.task.node_store.declarations``). A node the engine has
+    itself (a server started ``--nodes=<folder>``) declares its type in the
+    engine, and its declaration is not among them.
 
     Returns:
-        ``(known, definitions)``: ``known`` is False until the node store
-        has read the index in this process; ``(True, [])`` where there is no
-        node store (the egress package run on its own).
+        ``(known, declarations)``: ``known`` is False until the declarations
+        have been read in this process; ``(True, [])`` where there is no node
+        store (the egress package run on its own).
     """
     try:
         from ai.modules.task import node_store
     except ImportError:
         return True, []
-    return node_store.started(), node_store.custom()
+    return node_store.declarations()
 
 
 def _ask_engine(custom: List[Dict[str, Any]]) -> Mapping[str, Any]:
     """
     Ask the engine for its credential types: the one place that does.
 
+    The declarations are asked together. Only when the engine refuses that
+    call (two declarations of one type whose forms differ) are they asked
+    again a declaration at a time, each one added to the set accepted so
+    far; a declaration the engine refuses with that set is left out, named
+    in a warning with the engine's sentence, and the types are the set's.
+
     Args:
-        custom: The served nodes' definitions, the engine's custom services
-            for the call: the types they declare settle with the registered
-            ones as a walk of every node would settle them.
+        custom: The declarations, the engine's custom services for the call:
+            the types they declare settle with the registered ones as a walk
+            of every node would settle them.
 
     Returns:
         ``rocketlib.getCredentialTypes(custom)`` as plain dicts; ``{}`` in a
@@ -507,23 +517,38 @@ def _ask_engine(custom: List[Dict[str, Any]]) -> Mapping[str, Any]:
     # Imported here: the egress package stands alone, and rocketlib's binding
     # exists only inside the engine's process
     try:
-        from rocketlib import IJson, getCredentialTypes
+        from rocketlib import IJson, getCredentialTypes, warning
     except ImportError:
         return {}
-    return IJson.toDict(getCredentialTypes(custom))
+    try:
+        return IJson.toDict(getCredentialTypes(custom))
+    except Exception:  # noqa: BLE001 - asked again a declaration at a time, each refusal named
+        if not custom:
+            raise
+    accepted: List[Dict[str, Any]] = []
+    for declaration in custom:
+        try:
+            getCredentialTypes(accepted + [declaration])
+        except Exception as e:  # noqa: BLE001 - the engine's sentence goes to the warning
+            warning(f'NODE_CREDENTIALS_REFUSED: {declaration.get("protocol")} declares no type here: {e}')
+            continue
+        accepted.append(declaration)
+    return IJson.toDict(getCredentialTypes(accepted))
 
 
 def load_credential_types() -> Mapping[str, Any]:
     """
     The credential types the engine declares, ``{type: resolved type}``, asked for once per process.
 
-    Asked with the nodes the server serves (the node store's definitions),
-    so a production install, whose own Python nodes reach the engine only
-    so, sees every type they declare. Kept beside the table, so a caller
+    Asked with the credential declarations of the nodes the server serves
+    (the node store's, read from the rail), so a server whose engine has no
+    node sees every type they declare. Kept beside the table, so a caller
     that reads a type as the engine resolved it costs a lookup, not an
-    engine call; kept only once the node store has read its index in this
-    process (an answer asked before then is used and not kept), and an
-    empty answer is never kept: the engine is asked again next time.
+    engine call; kept only once the node store has read the declarations in
+    this process (an answer asked before then is used and not kept), and an
+    empty answer is never kept: the engine is asked again next time. The
+    node store drops it (:func:`forget_credential_types`) each time it reads
+    the declarations again.
 
     Returns:
         The resolved types by name, shared by every caller: a read-only

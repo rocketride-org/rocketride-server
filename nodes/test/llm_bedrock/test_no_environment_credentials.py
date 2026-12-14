@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Bedrock signs with the node's two keys and nothing the environment holds (R424).
+"""Bedrock signs with the node's two keys and nothing the environment holds.
 
 A blank key used to leave the credentials to boto3's default chain (the
 environment, ~/.aws, the instance role), so the node is refused before any

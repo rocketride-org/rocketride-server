@@ -86,21 +86,17 @@ You can override `.env` settings by passing parameters directly to the construct
 client = RocketRideClient(uri='https://api.rocketride.ai', auth='your-api-key')
 ```
 
-### Environment Variable Substitution in Pipelines
+The `.env` file is parsed separately and does not modify your system environment variables. The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from it (and from the process environment) only for its own connection: nothing from them is sent with a run.
 
-Pipeline configurations may contain `${ROCKETRIDE_*}` template variables. Any string containing `${ROCKETRIDE_*}` is replaced with the corresponding value when the pipeline starts: the client sends the `ROCKETRIDE_*` values from your `.env` (plus any `env=` override passed to `use()`) alongside the pipeline, and the server resolves the placeholders at execution time.
+### Pipeline Settings and Secrets
 
-**Example `.env` file:**
+Nothing fills a `${...}` placeholder: it is text like any other in its setting (a setting that takes a number refuses it). A value reaches a node one of three ways:
 
-```env
-ROCKETRIDE_APIKEY=your-api-key
-ROCKETRIDE_URI=https://api.rocketride.ai
-ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
-```
+- **A secret is the node's connection.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections; their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare.
+- **Any other value is written in the node's setting.** That includes a node that still declares its own key field (`llm_bedrock`'s AWS `accessKey` and `secretKey`, `tool_masky`), and a field a credential scope reads, such as Azure Blob Storage's `containers`. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list.
+- **A per-request value is a pipeline parameter**, passed in `params` on `submit()` or `send()`.
 
-**A provider key is a connection, not a variable.** The LLM and embedding nodes, Qdrant and the other converted nodes reach their service through a connection, chosen in Settings > Agent Connections (all but `llm_bedrock`, whose AWS `accessKey` and `secretKey` are still fields of its own config); their config has no key field, and a pipeline that writes an `apikey` there is refused at validate, start and publish, naming it as a setting the node does not declare. Only a node that still declares its own key field (its schema names one, e.g. `tool_masky`) takes it as `${ROCKETRIDE_*}`.
-
-**A field a credential scope reads is never a variable.** A node that reaches a service through a connection is scoped by fields its `services.json` names, such as Azure Blob Storage's `containers`. Write the value in: the server refuses `${...}` there with `TASK_INVALID_ARGUMENT` ("a scope field must be a literal"), at start, restart and validate. A scope chosen per call is the exception: Qdrant's `collection` is granted from the connection's whole list, so it may be a per-call parameter, and the node checks each call's collection against that list. The service's server and key are the connection's, chosen in Settings > Agent Connections:
+A Qdrant node with its collection written in; the service's server and key are the connection's, chosen in Settings > Agent Connections:
 
 ```json
 {
@@ -110,27 +106,6 @@ ROCKETRIDE_SUPPORT_PROMPT=You answer questions about our product.
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
 ```
-
-**Using the pipeline:**
-
-```python
-# Variables are resolved when the pipeline starts
-result = await client.use(filepath='pipeline.pipe')
-```
-
-**Key features:**
-
-- Only variables starting with `ROCKETRIDE_` are substituted (for security)
-- Unknown variables are left unchanged (e.g., `${ROCKETRIDE_UNKNOWN}` stays as-is)
-- Works with nested objects and arrays
-- Preserves the original pipeline configuration object
-- Supports quoted and unquoted values in `.env` file
-- Ignores comments and empty lines in `.env` file
-- Per-call overrides: `use(..., env={'ROCKETRIDE_SUPPORT_PROMPT': 'Answer in French.'})` merges over the `.env` values
-- Never in a field a credential scope reads (a collection): there the value is written in
-- The stored pipeline keeps its placeholders: `get_task_pipeline()` returns the UNRESOLVED pipeline, so secrets never come back over the wire
-
-**Security Note:** The `.env` file is parsed separately and does not modify your system environment variables.
 
 ## 2. Connection & Auth
 
@@ -174,12 +149,12 @@ RocketRideClient(uri: str = '', auth: str = '', **kwargs)
 
 - `uri` (str): Server URI (default: `ROCKETRIDE_URI` from env/`.env`, else `https://api.rocketride.ai`). Accepts bare `host:port`, `http(s)://`, or `ws(s)://` forms; non-cloud hosts without a port default to port 5565.
 - `auth` (str): API key or access token (default: `ROCKETRIDE_APIKEY` from env/`.env`)
-- `on_event` (callable, optional): Async handler for server events (see [Events & Monitoring](#8-events--monitoring))
-- `on_connected` / `on_disconnected` (callable, optional): Async callbacks `on_connected(info: str)` / `on_disconnected(reason: str, has_error: bool)`
-- `on_connect_error` (callable, optional): Async callback `on_connect_error(message: str)` on each failed connection attempt in persist mode
+- `on_event` (callable, optional): Handler (plain or async) for server events (see [Events & Monitoring](#8-events--monitoring))
+- `on_connected` / `on_disconnected` (callable, optional): Callbacks (plain or async) `on_connected(info: str)` / `on_disconnected(reason: str, has_error: bool)`
+- `on_connect_error` (callable, optional): Callback (plain or async) `on_connect_error(message: str)` on each failed connection attempt in persist mode
 - `persist` (bool, optional): Enable automatic reconnection (default: False)
 - `max_retry_time` (float, optional): **Deprecated** — accepted but ignored. Reconnection uses linear backoff and never gives up (see below).
-- `env` (dict, optional): Environment dict to use instead of process env + `.env`
+- `env` (dict, optional): Environment dict to use instead of process env + `.env`, read only for the client's own connection; nothing from it is sent to a run
 - `module` (str, optional): Module name for client identification in logs
 - `request_timeout` (float, optional): Default timeout in ms for individual requests (default: no timeout)
 - `client_name` / `client_version` (str, optional): Display name/version reported to the server at auth time
@@ -193,7 +168,7 @@ Establish a connection to the RocketRide server. Optionally pass a `credential` 
 **The identity payload is the discovery call** — org, teams, and developer id all arrive on connect; nothing needs a follow-up request. The fields that drive deploy/publish decisions (attribute access, same names on the wire):
 
 - `userId` / `displayName` / `email` — who authenticated
-- `devTeam` — the HOME team: the first of `teamOrder`; dev-mode runs bill to it and its environment layer applies
+- `devTeam` — the HOME team: the first of `teamOrder`; dev-mode runs bill to it
 - `teamOrder` — the team ids `@team` resolution walks, first to last (`account.set_team_order()` reorders it)
 - `organization` — `None` without an org membership, else: `id`, `name`, `permissions` (ORG-level grants, e.g. `'org.admin'`), `developerId` (the org's publisher slug — first segment of every app id; `None` until the org registers as a developer, always absent on OSS), and `teams` — the user's team MEMBERSHIPS as `{id, name, permissions}` with team-scoped permissions (`'team.admin'`, `'task.control'`, `'task.data'`, `'task.monitor'`, `'task.store'`). There is **no top-level teams list** — memberships live here, under the org.
 - `capabilities` — `['oss']` or `['saas']`; `apps` — the user's desktop app entries
@@ -250,7 +225,7 @@ Return `{'connected': bool, 'transport': 'WebSocket', 'uri': str}` for the curre
 
 #### `def set_env(env: Dict[str, str]) -> None`
 
-Replace the client's environment dictionary used for `${ROCKETRIDE_*}` pipeline substitution. (Note: this is distinct from `client.account.set_env()`, which stores server-side environment layers — see [Account & Billing](#11-account--billing).)
+Replace the client's environment dictionary. From then on its `ROCKETRIDE_APIKEY` is the credential the next `login()` / `connect()` sends when given none, ahead of the client's own `auth`; the server address is not changed (it is read once, when the client is created); nothing from it is sent to a run. A map without the key, such as `set_env({})`, leaves the credential the client holds: its `auth` until a login replaces it, then the credential of its last login or the `userToken` the server answered with, else the process environment's `ROCKETRIDE_APIKEY`. (Note: this is distinct from `client.account.set_env()`, which stores server-side environment layers — see [Account & Billing](#11-account--billing).)
 
 **Example: attach once, log in, run, log out:**
 
@@ -325,7 +300,7 @@ Start a RocketRide pipeline for processing data.
   - `'full'` adds payloads such as model requests, tool input and output, and answers.
   - A `use()` that reuses a running control (`reused` is true, as with `use_existing=True`) keeps that control's trace level and ignores this one; terminate the run and start it again to change the level.
 - `name` (str, optional): Display name for the task. If omitted and `filepath` is given, the file's base name (minus `.pipe`) is used.
-- `env` (Dict[str, str], optional): Extra `ROCKETRIDE_*` values for placeholder substitution, merged over the client's `.env` values for this run.
+- `env` (Dict[str, str], optional): Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection.
 - `app_id` (str, optional): The app this pipeline is run for: its registry name `developerId.slug` (sent as `appId`; see "Running a pipeline for an app" below). Omit it outside an app.
 - `app` (AppPipeRef, optional): An app's OWN pipe, by reference, in place of `pipeline`/`filepath`: `{'appId', 'pipe', 'version'}` (see "Running an app's own pipe by reference" below). No `token` or `app_id` with it.
 
@@ -344,7 +319,7 @@ answer = await client.submit(app=app, data='Summarize this')
 - Only deployed versions run by reference: the server holds no dev state, so an app's unpublished workspace has no version to name. A dev preview (App Builder) that runs by reference names a deployed version itself, and runs that version's pipe; a `local.<slug>` preview has no registry name and runs its pipes by body only. A call without `appId` or `version` is refused before any request with a `ValueError` that says what to pass.
 - The server runs the pipe only when it is one the version recorded at deploy and its bytes are unchanged; otherwise the call is refused (`TASK_INVALID_ARGUMENT`, `field: 'app'`, for a pipe the version did not ship). A version deployed before apps recorded their pipes is refused by reference until it is redeployed; a run that sends its pipeline (`use(pipeline=..., app_id=...)`) keeps working.
 - The run is a spec run for the app (`address` in the app's namespace, `appId` in the result), with its own control: `use_existing` attaches only to a by-reference control of that app, never to a body-sent one. `restart()` refuses it (its pipeline is the app's version's): terminate it and `use(app=...)` again.
-- `source`, `use_existing`, `ttl`, `threads`, `args`, `env` and `pipelineTraceLevel` apply as on any spec call; `token` and `app_id` are refused beside `app`.
+- `source`, `use_existing`, `ttl`, `threads`, `args` and `pipelineTraceLevel` apply as on any spec call; `token` and `app_id` are refused beside `app`.
 - On an OSS server every deployed, built version of the app is servable to every caller (open serving on a single-organization server), so the version check there passes for any built version.
 
 #### Running a pipeline for an app (`app_id`)
@@ -360,7 +335,7 @@ started = await client.use(pipeline=pipeline, use_existing=True, app_id='acme.br
 - A control started for an app is that app's alone. The same spec without `app_id`, or with another app's, is another control on another engine, and `use_existing` attaches only inside the same app. Keep the control id (`token`) `use()` returned: `get_task_token()` and a bare address do not find a control started for an app, so recover it with the same `use(..., use_existing=True, app_id=...)`.
 - `app_id` is for spec calls. A named pipeline's usage is attributed to its own publication whoever calls it, so `submit(name=..., app_id=...)` ignores the argument and lists `appId` in `ignored`.
 
-A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. The same spec resolving other `ROCKETRIDE_*` values than your live control runs with (a different `env`, or a changed saved setting) is never served with the old ones in silence: `use()` is refused with `TASK_ENV_CHANGED`, naming the variables that differ (never their values) in its message and, as a list, in the exception's `names` (`('ROCKETRIDE_TONE',)`); `restart()` the task to apply them, or pass `use_existing=True` to attach as it runs (the result's `ignored` then lists `env`, and `pipeline` when the running spec differs). `submit()` applies them in place on the same control.
+A spec call addresses your own `@spec` rung: the server reuses your live control with the same `project_id` and the same resolved configuration (the same `token` comes back) or creates one. A spec whose configuration differs under the same `project_id` is a NEW control on the same engine; the earlier one lives until it is stopped or its idle ttl ends. There is no change policy to pass: Play in the IDEs is this same spec call, so a changed configuration starts a new control beside the earlier one; putting a new configuration on a running control is the IDEs' Restart action, `restart()`. With `use_existing=True` the result's `ignored` lists `pipeline` when the running spec differs. No environment values go with a start: nothing fills a `${...}` placeholder in a pipeline, and a start that still carries a non-empty `env` (this client sends none) gets `env` listed in `ignored`.
 
 **Returns:** Dictionary containing `token` (the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send`/`pipe`/`terminate`/`get_task_status` and the monitor verbs take; never persist it, it dies with the control; a restart keeps the control and its id), `address` (the task address `developerId.pipelineId[.source]`, the stable identity beside the id) and other startup metadata.
 
@@ -405,18 +380,18 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 - Use them for engine runtime flags such as `'--trace=debugOut'`.
 - They are **not** a data channel into the pipeline: components never
   receive them as input. Send data with `send()`/`chat()`, configure
-  components in the pipeline config itself, and pass substitution values
-  through `env` (`${ROCKETRIDE_*}` placeholders).
+  components in the pipeline config itself, and pass per-request values
+  as pipeline parameters (`params`).
 - They apply at task start only — attaching to an already-running task
   (`use_existing=True`) leaves the running process's arguments unchanged.
 
-### `async submit(*, name=None, pipeline=None, filepath=None, source=None, params=None, data=None, objinfo=None, mimetype=None, on_sse=None, threads=None, args=None, ttl=None, env=None, pipeline_trace_level=None) -> SUBMIT_RESULT`
+### `async submit(*, name=None, pipeline=None, filepath=None, source=None, params=None, data=None, objinfo=None, mimetype=None, on_sse=None, threads=None, args=None, ttl=None, pipeline_trace_level=None) -> SUBMIT_RESULT`
 
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline`, `filepath` or `app` (an app's own pipe by reference, as on `use()`). `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`env`/`ttl` are ignored on a name call and listed in `ignored`.
-- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone. When the reused control runs with other `ROCKETRIDE_*` values than this call resolves (its `env`, or a changed saved setting), they are put on it in place, as a restart would, and the request runs with them under the same `token`.
-- Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data, and every call with `on_sse`, streams through a pipe on the control the server answered with. Same result either way.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone.
+- Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data streams through a pipe on the control the server answered with (a call with `on_sse` goes inline to a server whose login answer names `process` in `serverFeatures`; to any other it streams). Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
 - **Paid pipes (SaaS).** On the hosted deployment, a published pipe whose store listing is `subscription` or `paywall` serves another org only while that org holds an active (or trialing) subscription to it; an OSS server has no store billing and serves every publication to every org. Without one, `submit` and a pipe's `open()` (from `send` or `pipe`) raise with a `PipeException` whose `code` is `SUBSCRIPTION_REQUIRED`, and a standalone `tool` call raise with an error whose message names the subscription, before anything runs; the HTTP door (`/webhook`, `/task/data`) answers per object instead, with the code at `data.objects.<name>.error.code`; the message names the plan and the catalog URL to subscribe at. The publisher's own org and your own `@spec`/`@me` rungs are never asked; a `free` pipe never is. A key scoped to endpoints is refused on every pipe that is not free (`permission_denied`, the message names the account key it needs): call a paid pipe with your own account key.
 
@@ -434,11 +409,11 @@ result = await client.submit(filepath='docBrain.pipe', data=b'...')
 
 Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is immediate and final. When no other control holds the pipeline's engine, the server stops the engine at once: it signals the engine process to stop and kills it if it has not exited within 5 seconds. Nothing waits for items in flight, and an object still open on the control (an upload, for example) can no longer be written or closed. When other controls hold the same engine, only this control goes and the engine keeps serving them. Start a new pipeline for further processing.
 
-### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '', env: Dict[str, str] = None) -> None`
+### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '') -> None`
 
 Restart a running pipeline with a new configuration: the server puts it on the control `token` names IN PLACE, in one round-trip. **A restart keeps the control and its id**: keep sending to the id you hold and keep your monitors. Nothing is started by the restart: when the new configuration needs another engine, the control's next request starts it, or joins it when another holder already runs it (until then the control reads stopped), and requests already open finish on what they opened on. A control the restart moves off its engine says so twice: its status reads stopped with `awaitingRequestAfterRestart: True` (see `get_task_status()`), and listeners of the `task` event class get an `apaevt_task` `end` with `reason: 'restart'`; its next request sends `begin`: the engine's own when it starts the engine, and one the server sends for the control, once, when it joins an engine already running (that one carries no `beginSeq`). A restart that is refused leaves the control as it was. The IDEs' Restart action is this call (Play is `use()`). All arguments are keyword-only. `token` (the existing control id) is optional in the signature, as it was in SDK 1.x, and required to run: a call without one raises `ValueError` before anything is sent, so resolve it with `get_task_token()` first when you hold only project/source. Pass `team_id` to address the team's DEPLOYED run (omit for your own dev run). Raises `RuntimeError` on failure (a foreign `token` is `permission_denied`).
 
-Your own dev run restarts with the environment `use()` sends: the client's `ROCKETRIDE_*` values with `env` laid over them, the top layer of its environment chain. Only this call's `env` is laid over them: a one-off value passed to an earlier `use()` or `submit()` is not kept, so pass it in the restart's `env` again (where it keeps its precedence over the client's values); otherwise the restarted run takes that variable from the rest of its chain (the client's own value, else the account's layers), or has none. A team's deployed run takes no caller environment: the client's values are not sent for it, and an `env` passed is forwarded as given and not applied. Returns `None`: the control keeps its id.
+No environment values go with a restart, as none go with `use()`. Returns `None`: the control keeps its id.
 
 ```python
 token = await client.get_task_token(project_id='my-project', source='webhook_1')  # a control another session started
@@ -460,7 +435,7 @@ The scope IS the kind: pass `team_id` to resolve the team's DEPLOYED run; omit i
 
 ### `async get_task_pipeline(token: str) -> dict | None`
 
-Retrieve the unresolved pipeline for a running task. The pipeline is returned exactly as stored on the task — `${ROCKETRIDE_*}` placeholders are NOT substituted, so no secrets are included in the response. **Raises** when there is no such task, and when there is one you may not see, for the reason above. `None` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (the server's `PermissionError`), and the `rrext_get_tasks` row of that run carries `pipeline: None`.
+Retrieve the pipeline for a running task, exactly as stored on the task. **Raises** when there is no such task, and when there is one you may not see, for the reason above. `None` means something else: the control carries no pipeline, which is a control's state rather than a lookup failure. A run that serves through a publication runs its publisher's pipeline, and only the publisher's organization reads it: for your run of another organization's published agent the call is refused (the server's `PermissionError`), and the `rrext_get_tasks` row of that run carries `pipeline: None`.
 
 ### `async interfaces(address: str) -> dict`
 
@@ -501,9 +476,9 @@ result = await client.validate(pipeline, source='webhook_1')
 
 A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
-### `async get_services(*, definitions: bool = False) -> SERVICES_RESPONSE`
+### `async get_services() -> SERVICES_RESPONSE`
 
-Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`. With `definitions=True` every entry is the FULL definition (configuration schema included) and there is no `icons` table: the bulk form of `get_service()`.
+Retrieve all service (component/connector) summaries from the server. Returns a dict with `services` (logical type -> summary), `icons` (icon id -> raw SVG, deduplicated; each summary's `icon` field indexes into it), and `version`. A summary carries no configuration schema; it carries what a node needs to run, where that applies: `credentials` (`{type, label?, scopes?}`: the node runs on a connection of that credential type) or, for a node with no `credentials` block, `secrets` (`[{path, title, required}]`: the settings of its own config that hold a secret). So the list alone answers which nodes need a credential, and of which type. A node's full definition is requested singly with `get_service()`.
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
@@ -534,9 +509,9 @@ Send data directly to a pipeline. `token` is the control id, or an address (`[<r
 
 **Important:** Use this method with pipelines that have `webhook` or `dropper` as the source component. For chat/Q&A systems, use `chat()` instead with a `chat` source component.
 
-### `async send_files(files: List, token: str) -> List[Dict[str, Any]]`
+### `async send_files(files: List, token: str, max_concurrent: int = 5) -> List[Dict[str, Any]]`
 
-Upload multiple files in parallel (all files concurrently; the server handles queuing). Each entry can be a file path `'report.pdf'`, a tuple `(filepath, objinfo)`, or `(filepath, objinfo, mimetype)`. MIME types are auto-detected from the extension when not given; `objinfo` defaults to `{'name': <basename>}`.
+Upload multiple files in parallel, at most `max_concurrent` at once (default 5; a positive integer, or `ValueError`). Each entry can be a file path `'report.pdf'`, a tuple `(filepath, objinfo)`, or `(filepath, objinfo, mimetype)`. MIME types are auto-detected from the extension when not given; `objinfo` defaults to `{'name': <basename>}`.
 
 Returns a list of upload result dictionaries (one per file, in input order) — see [Upload Result](#upload-result). Raises `ValueError` (empty list, missing file, bad entry shape, missing token) or `RuntimeError` (no API key configured). Per-file failures do NOT raise — they come back as result entries with `action: 'error'`.
 
@@ -580,9 +555,9 @@ async with await client.pipe(token, mime_type='application/json') as pipe:
 
 ### Streaming Callback (`on_sse`)
 
-`send()`, `pipe()`, and `chat()` each accept an optional `on_sse` keyword argument: an async callback invoked for every Server-Sent Event emitted by the pipeline node for that specific call. Use it to stream incremental output (e.g. token-by-token LLM responses) before the final result resolves.
+`send()`, `pipe()`, and `chat()` each accept an optional `on_sse` keyword argument: a callback (plain or async) invoked for every Server-Sent Event emitted by the pipeline node for that specific call. Use it to stream incremental output (e.g. token-by-token LLM responses) before the final result resolves.
 
-**Callback signature:** `async def on_sse(type: str, data: dict) -> None` — `type` is the SSE event type, `data` the event payload.
+**Callback signature:** `[async] def on_sse(type: str, data: dict) -> None` — `type` is the SSE event type, `data` the event payload.
 
 ```python
 async def handle_sse(type: str, data: dict) -> None:
@@ -849,7 +824,7 @@ await session.show('live', 0, on_item)  # or an epoch-seconds float
 
 ### Receiving Events
 
-Provide an `on_event` async callback at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
+Provide an `on_event` callback (plain or async) at construction. Every server event arrives as a dict: `{'event': <type>, 'body': <event data>, 'seq': <int>, 'type': 'event'}`. Common event types include `apaevt_status_upload` (file upload progress), `apaevt_status_update` (task status), `apaevt_task` (task lifecycle), `output` (console output), `apaevt_flow` (trace/flow begin-end), and `apaevt_sse` (per-pipe SSE, dispatched automatically to `on_sse` callbacks). Errors raised inside your handler are logged and do not break the connection.
 
 `apaevt_task` (the `task` event class; `TASK_EVENT` in `rocketride.types`) carries a `running` snapshot when you subscribe, then a `begin` when a control's run begins and an `end` when it ends, each with `name`, `projectId`, `source` and `controlId`, the control it is about (`controlId` is optional in `TASK_EVENT`: a server that predates it sends none). A `restart` says a restart put a new spec on a control that runs on, on the engine it was running on: its run goes on, so a list of running pipelines keeps its entry; a restart that moves the control to another engine sends an `end` instead, and a restart of a control whose run already ended sends nothing. An `end` carries `reason` when the run ended for one: `'restart'` when a restart moved the control off its engine (no run of it is live until its next request, which sends `begin`) or let an engine go, otherwise the stop's reason, such as `'user'` or `'ttl'` (a control terminated, expired or unpublished while its engine goes on serving other controls gets its own `end` with that reason). Key a list of running pipelines by `controlId`, since several controls of one `projectId` + `source` can run at once: add the entry on `begin` and drop the one whose `controlId` an `end` names, whatever its reason. The `running` snapshot lists each active task by `id` (the control's address) with `projectId`, `source` and `controlId`, so a list seeded from it keeps up with later events; a server that predates the row's `controlId` sends none, and then the way to bring the list up to date is to remove the `task` monitor and add it again, which sends a new snapshot.
 
@@ -1102,8 +1077,9 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 - `async get_profile() -> AccountProfile` — fetch the current user's profile.
 - `async update_profile(**fields: str) -> None` — persist profile fields (`displayName`, `givenName`, etc.; all values strings, empty string = no change).
-- `async set_team_order(order: list[str]) -> None` — set the user's team order in the active org: the first team publishing a name answers `@team` calls; the first team overall is the HOME team (dev-mode runs bill to it, its environment layer applies) and must carry `task.control`. Teams left out follow in membership order.
+- `async set_team_order(order: list[str]) -> None` — set the user's team order in the active org: the first team publishing a name answers `@team` calls; the first team overall is the HOME team (dev-mode runs bill to it) and must carry `task.control`. Teams left out follow in membership order.
 - `async set_dev_team(team_id: str) -> None` — make a team the HOME team: move it to the front of the team order.
+- `async set_default_org(org_id: str) -> None` — switch the active org; the server tells all your connections (`apaext_org_changed`), and each keeps its current org until it reconnects.
 - `async delete_account() -> None` — permanently delete the current user's account.
 
 **Organization:**
@@ -1123,6 +1099,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 - `async invite(org_id: str, *, email: str, given_name: str, family_name: str, role: str, team_assignments: list[TeamAssignment] | None = None, dev_team_id: str | None = None) -> InvitedMember`: returns `{userId, displayName, email, role, status, devTeamId, teamOrder}` (`devTeamId` is the invitee's HOME team, the first of their team order). `dev_team_id` must be one of the `team_assignments` teams that grants `task.control`; when the invitee's `role` is `'admin'` any org team qualifies, a `'member'` invitee still needs that grant on the chosen team. `invite_member` takes the same arguments, returns `None`, and is deprecated.
 - `async update_member_role(org_id: str, user_id: str, role: str) -> None`
 - `async remove_member(org_id: str, user_id: str) -> None`
+- `async resend_invite(org_id: str, user_id: str) -> None` — resend the invite email to a pending member.
 
 **Teams:**
 
@@ -1133,7 +1110,7 @@ Account management: profile, API keys, organization, members, teams, and server-
 - `async update_team_member_perms(org_id: str, *, team_id: str, user_id: str, permissions: list[str]) -> None`
 - `async remove_team_member(org_id: str, *, team_id: str, user_id: str) -> None`
 
-**Server-side environment layers** (`ROCKETRIDE_*` secrets stored per scope and merged org -> team -> user for pipeline resolution):
+**Server-side environment layers** (`ROCKETRIDE_*` values stored per scope and merged org -> team -> user; the server fills nothing in a pipeline from them):
 
 - `async get_environment_keys() -> list[str]` — merged list of key NAMES across all scopes (no values).
 - `async get_env(scope: str, scope_id: str | None = None) -> dict[str, str]` — the names stored at one scope, each mapped to the mask `CONST_ENV_MASK` (exported by `rocketride`); values are never returned. `scope` is `'org'`, `'team'`, or `'user'`; `scope_id` is the orgId/teamId (omit for user).
@@ -1141,16 +1118,16 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-# a node that still takes its own key
-await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)
 ```
+
+No pipeline reads a value from these layers: nothing fills a `${...}` placeholder in a pipeline. A node's key is its connection, chosen in Settings > Agent Connections.
 
 #### What members can do vs admins
 
 Every operation above is role-checked server-side; an unauthorized call is refused with an explicit error (`'Admin role required ...'`) — nothing fails silently. The split for the documented operations:
 
 - **Any org member**: their own profile (`get_profile`, `update_profile`, `set_team_order`, `set_dev_team`, `set_default_org`); their OWN API keys (`list_keys`, `create_key`, revoking their own); reading the org (`get_org`); listing members and teams and reading a team's detail; USER-scope environment (`get_env('user')` / `set_env('user')`) and the merged key names (`get_environment_keys`); billing reads (`get_details`, `get_credit_balance`, `get_product_prices`) and promo codes (`validate_promo_code`, `redeem_promo_code`).
-- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); ORG-scope environment — both `get_env('org', ...)` and `set_env('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`/`get_usage_by_publication`, `get_transactions`, `get_transaction_distinct`.
+- **Org admin only**: renaming the org (`update_org_name`); member management (`invite`, `invite_member`, `update_member_role`, `remove_member`, `resend_invite`); revoking ANOTHER member's key (own-org keys only); creating teams (`create_team`); ORG-scope environment — both `get_env('org', ...)` and `set_env('org', ...)` (reads too: the org layer holds shared secrets); and every billing operation that moves money or reads the org's ledger — checkout/subscribe, portal, cancel, upgrade, credit purchases and top-ups, `get_usage_by_user`/`get_usage_by_team`/`get_usage_by_publication`, `get_transactions`, `get_transaction_distinct`.
 - **Team admin** (the `team.admin` permission on that team; org admins pass implicitly): `delete_team`, `add_team_member`, `update_team_member_perms`, `remove_team_member`, and TEAM-scope `get_env`/`set_env` — both read and write.
 
 ### `client.billing`
@@ -1178,7 +1155,7 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 **Transactions and usage:**
 
-- `async get_transactions(org_id, scope='org', scope_id=None, page=1, page_size=50, since=None, sort=None, filters=None, search=None) -> TransactionsResult` — paginated credit-ledger detail. `scope` is `'org'`, `'team'`, or `'user'` (with `scope_id` for the latter two); `since` is an ISO datetime; `sort`/`filters`/`search` follow the platform list convention (`field__gte`/`field__lte` for ranges).
+- `async get_transactions(org_id, scope=None, scope_id=None, page=None, page_size=None, since=None, sort=None, filters=None, search=None) -> TransactionsResult` — paginated credit-ledger detail. `scope` is `'org'`, `'team'`, or `'user'` (with `scope_id` for the latter two); an option left as None is not sent and the server's default applies (scope `'org'`, page 1, 50 rows); `since` is an ISO datetime; `sort`/`filters`/`search` follow the platform list convention (`field__gte`/`field__lte` for ranges).
 - `async get_transaction_distinct(org_id: str, field: str) -> list` — distinct values of one ledger column (e.g. `'type'`) for checklist filters.
 - `async get_usage_by_user(org_id: str)` / `async get_usage_by_team(org_id: str) -> list[UsageRollup]` — per-user / per-team consumption rollups, descending.
 - `async get_lots(org_id: str, resource: str | None = None) -> list[TokenLot]` — the org's token lots (any member): the open ones in the order they are used (`order` 1 is used next), then the ones used up or expired in the last 180 days; each `{id, grantedAt, source, resource, units, remaining, paidCents, expiresAt, order}` (a lot holds ONE resource: `units` and `remaining` are amounts of `resource`, tokens only when it is `"tokens"`; `paidCents` is `None` for a free lot).
@@ -1406,8 +1383,9 @@ tree = await client.cprofile_report_tree(target=token)  # call tree
 - `cprofile_status(target=None)` — active/inactive, owner, runtime.
 - `cprofile_report(target=None)` — the full pstats text report of the last
   completed session.
-- `cprofile_report_tree(target=None, max_depth=50, min_pct=0.1,
-  include_system=True, thread=None)` — the call tree with `total_time`,
+- `cprofile_report_tree(target=None, max_depth=None, min_pct=None,
+  include_system=None, thread=None)` — the call tree (an option left as
+  None is not sent; the server's defaults are 50, 0.1 and True) with `total_time`,
   `total_calls` and `functions` (exact per-function totals, as the text
   report prints them; a function under several callers splits its numbers
   between its copies in the tree); raise `min_pct` or lower `max_depth` to
@@ -1444,9 +1422,8 @@ DAPException                      (base; wraps DAP error responses)
 
 Every `DAPException` also exposes the packet's structured fields, so a caller classifies a failure without matching the message (written for people, and reworded at will):
 
-- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...), or `None`.
+- `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_AUTH_REQUIRED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...), or `None`.
 - `hint`: troubleshooting text the SDK attached for a developer, or `None`.
-- `names`: a tuple of strings the error names, empty when the packet carries none. `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
 - `missing`: a tuple of `MissingCredential` dicts, the nodes a `TASK_AUTH_REQUIRED` refusal names (empty for any other failure), beside `pipelineKey` (the agent) and `authUrl`. Each has `node`, `type`, `reason`, `scopes`, and, for a chosen connection that does not allow what the node needs, `credentialId` (that connection's id), with `scopes` then what it is missing. `credentialId` is absent when the connection chosen for the node is not one the person can view (their credentials `list` does not show it, or the run is another person's); `scopes` is then everything the node needs, read from the pipeline. `text` is the node's sentence, as the refusal's message words it (absent from an older server). A per-call node's `scopes` can hold `/per-call`: a marker for any target its connection lists, never a name to allow (the credentials `allow` command refuses it). For a connection the person can view that lists no target, it is the whole of `scopes`: the connection must list a target, or another be chosen. `authUrl` is `None` on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead; `pipelineKey` is `None` when the refusal names no agent, and `authUrl` then opens the Agents page.
 
 ```python
@@ -1455,8 +1432,10 @@ from rocketride.core.exceptions import CommandException
 try:
     await client.use(pipeline=pipeline)
 except CommandException as e:
-    if e.code == 'TASK_ENV_CHANGED':
-        print('Changed:', ', '.join(e.names) or str(e))  # an older server sends no names
+    if e.code == 'TASK_AUTH_REQUIRED':
+        for node in e.missing:
+            print(node.get('text') or node['node'])  # an older server sends no text
+        print('Choose connections at:', e.authUrl or 'Settings > Agent Connections')
 ```
 
 ### What Actually Raises What
@@ -1493,4 +1472,4 @@ except RuntimeError as e:
 8. **Stream large datasets with pipes** instead of one giant `send()` to bound memory usage.
 9. **Enable `persist=True`** for long-running applications so the client reconnects without your intervention.
 10. **Validate before you deploy**: `client.validate()` for pipeline configs, `client.deploy.preview()` for cron — both use the server's own evaluators, so they can never disagree with execution.
-11. **Keep secrets in the environment layers** (`.env` locally, `client.account.set_env` server-side) and reference them as `${ROCKETRIDE_*}` in pipeline configs — deployed artifacts are immutable and auditable, so never hard-code keys.
+11. **Keep secrets in connections** (Settings > Agent Connections): only a node with no connection takes its key in its own setting. Nothing fills a `${...}` placeholder in a pipeline, and deployed artifacts are immutable and auditable, so never hard-code keys. Any other value is written in the node's setting; a per-request value is a pipeline parameter.

@@ -36,11 +36,11 @@ import time
 import uuid
 from typing import Any, Dict, List
 
-from rocketlib import IInstanceBase, tool_function
+from rocketlib import IInstanceBase, tool_function, warning
 
 from ai.common.utils import int_arg, normalize_tool_input, optional_str, require_str
 
-from .IGlobal import MAX_RECALL_LIMIT, IGlobal
+from .IGlobal import MAX_RECALL_LIMIT, IGlobal, LaserdataError, _safe_error
 
 # ==== Constants ==================================================================
 
@@ -418,19 +418,19 @@ class IInstance(IInstanceBase):
         """Fetch the shared connection by this call's deadline, mapping connect failures to RuntimeError."""
         try:
             return self.IGlobal.get_laser(timeout=deadline - time.monotonic())
-        except RuntimeError:
+        except LaserdataError:
             raise
         except Exception as exc:
-            raise RuntimeError(f'laserdata.{tool_name}: connect failed: {_safe_error(self.IGlobal, exc)}') from None
+            raise _sdk_failure(self.IGlobal, f'laserdata.{tool_name}: connect failed', exc) from None
 
     def _run(self, tool_name: str, coro, deadline: float) -> Any:
         """Run one SDK coroutine on the bridge loop by this call's deadline, mapping failures to RuntimeError."""
         try:
             return self.IGlobal.run(coro, timeout=deadline - time.monotonic())
-        except (ValueError, RuntimeError):
+        except LaserdataError:
             raise
         except Exception as exc:
-            raise RuntimeError(f'laserdata.{tool_name}: {_safe_error(self.IGlobal, exc)}') from None
+            raise _sdk_failure(self.IGlobal, f'laserdata.{tool_name}: the LaserData call failed', exc) from None
 
 
 # ---------------------------------------------------------------------------
@@ -438,24 +438,24 @@ class IInstance(IInstanceBase):
 # ---------------------------------------------------------------------------
 
 
-def _safe_error(cfg: IGlobal, exc: BaseException) -> str:
-    """Render an SDK exception without leaking connection-string credentials.
-
-    The connection string is a secure field of the form ``user:password@host``;
-    a native client error could echo the DSN it was given, so both the full
-    string and the bare password are scrubbed before the text reaches tool
-    results or logs.
+def _sdk_failure(cfg: IGlobal, what: str, exc: BaseException) -> RuntimeError:
     """
-    msg = str(exc) or type(exc).__name__
-    cs = getattr(cfg, 'connection_string', '') or ''
-    if cs:
-        msg = msg.replace(cs, '<connection-string>')
-        userinfo = cs.split('@', 1)[0]
-        if '@' in cs and ':' in userinfo:
-            password = userinfo.split(':', 1)[1]
-            if password:
-                msg = msg.replace(password, '****')
-    return msg
+    The error a caller gets for an exception out of the LaserData SDK: what failed and the exception's type, never
+    its text.
+
+    An SDK error may quote the connection string it was given, and a password in it, so its text, scrubbed of both,
+    goes to the node's warning log only.
+
+    Args:
+        cfg: The node, whose connection string is scrubbed from the logged text.
+        what: What failed, as the caller reads it (``laserdata.<tool>: connect failed``).
+        exc: The SDK exception.
+
+    Returns:
+        The RuntimeError to raise.
+    """
+    warning(f'{what}: {_safe_error(cfg, exc)}')
+    return RuntimeError(f"{what} ({type(exc).__name__}); the node's log has the reason")
 
 
 def _opt_str(args: Dict[str, Any], tool_name: str, key: str) -> str:

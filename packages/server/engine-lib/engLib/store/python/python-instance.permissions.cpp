@@ -36,7 +36,7 @@ Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
     LOGPIPE();
 
     // The engine drives this node's pipe from here, outside callMethods: the
-    // thread is inside its chain while the node runs (R392)
+    // thread is inside its chain while the node runs
     InChain inChain{pipe, InChain::Kind::Driver};
 
     // An entry that came in after a put claimed the binding runs no node
@@ -75,7 +75,7 @@ Error IPythonInstanceBase::getPermissions(Entry &entry) noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<size_t> IPythonInstanceBase::getPermissions(
     std::vector<Entry> &entries) noexcept {
-    // Inside the pipe's chain while the node runs (R392), as getPermissions
+    // Inside the pipe's chain while the node runs, as getPermissions
     InChain inChain{pipe, InChain::Kind::Driver};
 
     // An entry that came in after a put claimed the binding runs no node

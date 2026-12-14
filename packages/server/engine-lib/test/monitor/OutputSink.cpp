@@ -40,10 +40,10 @@
 #include <unistd.h>
 #endif
 
-// The output sink's line splitter (R299 part C): what node output becomes
+// The output sink's line splitter: what node output becomes
 // before it reaches the server's reader; a reader of its own held in its
-// write (R572); and on Windows the move that keeps the handles fd 1 and fd 2
-// held (R351). The sink itself, on a real engine, is tested from Python
+// write; and on Windows the move that keeps the handles fd 1 and fd 2
+// held. The sink itself, on a real engine, is tested from Python
 // (tests/rocketlib/test_frame_injection.py)
 
 namespace {
@@ -279,9 +279,14 @@ struct ScratchFile {
     }
 };
 
-bool isOpen(HANDLE handle) {
-    DWORD flags = 0;
-    return ::GetHandleInformation(handle, &flags) != 0;
+/// Whether the handle is open on this file, the same volume and index
+bool isOpenOn(HANDLE handle, const BY_HANDLE_FILE_INFORMATION &file) {
+    BY_HANDLE_FILE_INFORMATION info = {};
+    if (!::GetFileInformationByHandle(handle, &info))
+        return false;
+    return info.dwVolumeSerialNumber == file.dwVolumeSerialNumber &&
+           info.nFileIndexHigh == file.nFileIndexHigh &&
+           info.nFileIndexLow == file.nFileIndexLow;
 }
 
 bool writeHandle(HANDLE handle, std::string_view text) {
@@ -307,8 +312,12 @@ TEST_CASE("monitor::sink::moveKeeping") {
     SECTION("_dup2 alone closes the handle the target held") {
         ScratchFile target{"plain-target"}, src{"plain-src"};
         const HANDLE cached = target.handle();
+        BY_HANDLE_FILE_INFORMATION targetFile = {};
+        REQUIRE(::GetFileInformationByHandle(cached, &targetFile));
         REQUIRE(::_dup2(src.fd, target.fd) == 0);
-        REQUIRE_FALSE(isOpen(cached));
+
+        // The freed value may already name the duplicate (#4232)
+        REQUIRE_FALSE(isOpenOn(cached, targetFile));
     }
 
     SECTION("the handle the target held stays open, on its own object") {
