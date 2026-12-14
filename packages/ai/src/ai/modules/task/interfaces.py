@@ -102,6 +102,9 @@ PERMISSIONS = ('read', 'write', 'destructive')
 #: The permission of a node that declares none, is unknown, or was published by a user.
 CONST_UNDECLARED_PERMISSION = 'destructive'
 
+#: The provider of a canvas note: the canvas saves a note as a component, and it runs nothing.
+CONST_NOTE_PROVIDER = 'annotation'
+
 
 # ==== The derivation ===========================================================
 
@@ -418,11 +421,15 @@ async def pipe_permission(pipeline: Mapping[str, Any], lookup: CatalogLookup) ->
         lookup: One async catalog lookup, provider -> entry.
 
     Returns:
-        ``read``, ``write`` or ``destructive`` (:func:`node_permission` per component). A component
-        without a provider counts as an unknown node, and a spec with no components as ``destructive``.
+        ``read``, ``write`` or ``destructive`` (:func:`node_permission` per component). A canvas note
+        the catalog does not know is left out; a component without a provider counts as an unknown node,
+        and a spec with no other components as ``destructive``.
     """
     permissions: List[str] = []
     for component in pipeline.get('components') or []:
         provider = str(component.get('provider') or '') if isinstance(component, Mapping) else ''
-        permissions.append(node_permission(provider, await lookup(provider) if provider else None))
+        entry = await lookup(provider) if provider else None
+        if entry is None and provider == CONST_NOTE_PROVIDER:
+            continue
+        permissions.append(node_permission(provider, entry))
     return max(permissions, key=PERMISSIONS.index, default=CONST_UNDECLARED_PERMISSION)

@@ -307,6 +307,8 @@ def _spec(*providers: str) -> Dict[str, Any]:
         (('chat', 'store_qdrant', 'llm_openai'), 'write'),
         (('chat', 'store_qdrant', 'tool_python'), 'destructive'),
         (('rocketride.chat', 'rocketride.llm_openai'), 'read'),
+        # A canvas note is saved as a component and runs nothing
+        (('chat', 'annotation'), 'read'),
     ],
 )
 async def test_a_pipe_takes_the_most_permissive_of_its_nodes(providers, expected):
