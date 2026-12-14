@@ -8,7 +8,7 @@ The Qdrant node's collection is chosen per call again, and a pipe that fixed it 
 
 Before the node reached Qdrant through a connection, ``vector.collection``
 was a per-call parameter (``"param": true, "tool": false``). The connection
-made it the credential's scope, which a parameter could not be (D3), so a
+made it the credential's scope, which a parameter could not be, so a
 pipe's ``parameters`` map naming it, and a call setting it, were refused.
 Per-call scopes (``{"field": "collection", "perCall": true}``) lift that:
 the node is granted every collection its connection lists, and the proxy

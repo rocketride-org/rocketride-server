@@ -54,6 +54,13 @@ the cluster's URL and API key are the connection's, and the node holds
 neither. A self-managed cluster is reached at the node's own host and port.
 """
 
+OPENSEARCH_CONNECTION_TYPE = 'opensearch'
+"""The credential type an OpenSearch node whose authentication is "connection" asks the server for.
+
+The ``credentials`` block of services.opensearch.json declares it, with ``when``
+``{"auth": ["connection"]}``: basic and none ask for no connection.
+"""
+
 # -----------------------------------------------------------------------------
 # Validation
 # -----------------------------------------------------------------------------

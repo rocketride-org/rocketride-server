@@ -371,7 +371,7 @@ class TestStartRun:
 def kinds(monkeypatch, account_stub):
     """The catalog's declared source kinds; the pause the scheduler persists answers the paused row."""
 
-    async def get_service(name):
+    async def get_service(name, account_info=None):
         """The entry of ``name``: its declared kind, or nothing for a provider the catalog does not know."""
         # The three kinds by provider; anything else is unknown
         kind = {'webhook': 'request', 'telegram': 'listener', 'filesys': 'scan'}.get(name)

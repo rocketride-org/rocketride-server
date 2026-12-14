@@ -96,7 +96,7 @@ struct StandInRequest {
     bool tunnelled = false;
 
     /// The target exactly as sent: an absolute-form one before the stand-in
-    /// rewrote it to origin form in target, path and query (R310)
+    /// rewrote it to origin form in target, path and query
     Text sent;
 
     /// How many Host headers it carried (headers keeps the last)

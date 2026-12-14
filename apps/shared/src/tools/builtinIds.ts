@@ -34,7 +34,7 @@
 // same split as toolSettings.ts.
 // =============================================================================
 
-import { BUILTIN_PIN_PREFIX } from 'shell/src/workspace/devToolPins';
+import { BUILTIN_PIN_PREFIX } from 'shell/core';
 
 /** The builtin tools' ids, in registration order (the strip's default order). */
 export const BUILTIN_TOOL_IDS = {

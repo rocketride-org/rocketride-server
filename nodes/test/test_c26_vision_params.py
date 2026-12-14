@@ -47,7 +47,7 @@ from types import SimpleNamespace
 
 import pytest
 import rocketlib
-from ai.common.avi.descriptor import build_stream_descriptor, descriptor_to_payload
+from ai.common.avi.descriptor import description_to_payload
 from ai.common.chat import ChatBase
 from ai.common.schema import Question
 from rocketlib import AVI_ACTION
@@ -158,8 +158,8 @@ def _drive(instance, image: bytes) -> None:
     """Send one image stream (BEGIN descriptor, WRITE bytes, END) through an instance."""
     instance.instance = _Lanes()
     instance.preventDefault = lambda: None
-    descriptor = build_stream_descriptor(None, 'image', objectId='o1', parent='/in/a.png', permissionId=0, name='a.png')
-    instance.writeImage(AVI_ACTION.BEGIN, 'image/png', descriptor_to_payload(descriptor))
+    descriptor = description_to_payload(name='a.png')
+    instance.writeImage(AVI_ACTION.BEGIN, 'image/png', descriptor)
     instance.writeImage(AVI_ACTION.WRITE, 'image/png', image)
     try:
         instance.writeImage(AVI_ACTION.END, 'image/png', b'')

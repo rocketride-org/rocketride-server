@@ -106,7 +106,7 @@ connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the n
 connection chosen"). The connection reaches `https://<endpoint host>.gmi-serving.com/v1`.
 GMI's documentation does not show a dedicated endpoint's URL (the console does); if yours
 has a path other than /v1, a port, or more than three labels before gmi-serving.com, the
-connection cannot reach it yet (R465). The node reaches only GMI Cloud's API (a host under
+connection cannot reach it yet. The node reaches only GMI Cloud's API (a host under
 gmi-serving.com); for your own server use the OpenAI-compatible node (`llm_openai_api`)
 with an OpenAI-compatible connection.
 
