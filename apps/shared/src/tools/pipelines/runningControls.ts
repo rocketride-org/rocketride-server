@@ -5,7 +5,7 @@
 
 /**
  * Which of a project's dev runs are running, by source: the lifecycle
- * channel beside the stamped live feed (R222).
+ * channel beside the stamped live feed.
  *
  * The stamped feed a source panel replays carries the engine's own begin and
  * end, but not the server's: the end it sends when a restart moves a control

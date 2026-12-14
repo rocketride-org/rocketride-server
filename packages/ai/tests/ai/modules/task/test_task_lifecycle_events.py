@@ -562,7 +562,7 @@ async def test_an_unlogged_holders_begin_names_no_other_holders_chapter(catalog,
 
 
 # =============================================================================
-# A SUBSCRIBER THAT NEVER ANSWERS (R220)
+# A SUBSCRIBER THAT NEVER ANSWERS
 # =============================================================================
 
 
@@ -572,6 +572,7 @@ async def _never(*args, **kwargs) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next_event(catalog, engines, monkeypatch):
     """The ttl pass's stop and the next control's event go through within the deadline; the others still hear them."""
     # Two controls of one engine; a hung subscriber of the task channel and the dashboard, and a healthy one
@@ -598,6 +599,7 @@ async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monkeypatch):
     """The broadcast drops the event for the hung connection, logs it, and reaches the next one."""
     monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
@@ -683,7 +685,7 @@ async def test_an_end_sent_while_a_snapshot_goes_out_reaches_the_connection_afte
 
 
 # =============================================================================
-# A RUN ENDS WHERE IT BEGAN (R222 c)
+# A RUN ENDS WHERE IT BEGAN
 # =============================================================================
 
 
@@ -884,7 +886,7 @@ async def test_an_event_numbered_above_its_continuum_keeps_its_number(catalog, e
 
 @pytest.mark.asyncio
 async def test_an_event_is_numbered_above_what_its_continuum_was_offered_not_only_recorded(catalog, engines):
-    """A status the writer sampled away was still delivered under its seq: the next event is numbered above it (R419)."""
+    """A status the writer sampled away was still delivered under its seq: the next event is numbered above it."""
     ts = _server()
     control = await _start(ts, _pipeline())
     engine = control.task
@@ -971,7 +973,7 @@ async def test_a_numbered_step_that_raises_never_costs_the_event(catalog, engine
 
 @pytest.mark.asyncio
 async def test_a_pinned_controls_copies_carry_its_version_and_pinned_and_an_unpinned_ones_do_not(catalog, engines):
-    """What keeps a pinned DVR stream from going quiet (R402): every copy of its run's events names the version, pinned."""
+    """What keeps a pinned DVR stream from going quiet: every copy of its run's events names the version, pinned."""
     ts = _server()
     pinned = await _start(ts, _pipeline())
     unpinned = await _start(ts, _copy())

@@ -128,7 +128,7 @@ def test_a_released_parent_is_refused(endpoint):
     pipe = endpoint.getPipe('full')
     endpoint.putPipe(pipe)
 
-    # The pipe handle itself acts for no caller once put back (R351, item 4a)
+    # The pipe handle itself acts for no caller once put back
     with pytest.raises(Exception, match='Trace is not live|belongs to a call that has finished'):
         endpoint.getPipe('none', parent=pipe)
 
@@ -139,10 +139,54 @@ def test_a_tree_is_never_named_by_its_id(endpoint):
     try:
         with pytest.raises(TypeError):
             endpoint.getPipe('none', pipe.traceId)
-        with pytest.raises(TypeError):
+        # traceId= starts a NEW tree and is the server's to set with a caller: it joins nothing
+        with pytest.raises(Exception, match="traceId is the server's to set"):
             endpoint.getPipe('none', traceId=pipe.traceId)
     finally:
         endpoint.putPipe(pipe)
+
+
+#: Where the engine's own trace ids start (IServiceEndpoint::CONST_ENGINE_TRACE_BASE); the server's are below it
+ENGINE_TRACE_BASE = 1 << 40
+
+
+def test_a_tree_the_engine_starts_is_numbered_from_its_own_base(endpoint):
+    """A pipe taken with no id named gets one of the engine's own: at or above 2^40, never one the server numbers."""
+    pipe = endpoint.getPipe('none')
+    try:
+        assert pipe.traceId >= ENGINE_TRACE_BASE
+    finally:
+        endpoint.putPipe(pipe)
+
+
+def test_a_tree_starts_under_the_number_its_caller_names(endpoint):
+    """The server numbers its requests: the tree runs under that number and a sub-pipe joins it."""
+    pipe = endpoint.getPipe('summary', caller={'userId': 'u-1', 'params': {}}, traceId=7)
+    try:
+        assert pipe.traceId == 7
+        assert pipe.traceLevel == 'summary'
+    finally:
+        endpoint.putPipe(pipe)
+
+
+def test_a_number_a_live_tree_holds_is_refused(endpoint):
+    """Two requests never share a number: the second is refused while the first holds its pipe."""
+    first = endpoint.getPipe('none', caller={'userId': 'u-1', 'params': {}}, traceId=8)
+    try:
+        with pytest.raises(Exception, match='in use by a live request'):
+            endpoint.getPipe('none', caller={'userId': 'u-1', 'params': {}}, traceId=8)
+    finally:
+        endpoint.putPipe(first)
+    # Free again once its request has ended
+    again = endpoint.getPipe('none', caller={'userId': 'u-1', 'params': {}}, traceId=8)
+    endpoint.putPipe(again)
+
+
+@pytest.mark.parametrize('number', [0, ENGINE_TRACE_BASE, ENGINE_TRACE_BASE + 5])
+def test_a_number_outside_the_servers_range_is_refused(endpoint, number):
+    """0 is no number, and the ids from 2^40 are the engine's own."""
+    with pytest.raises(Exception, match="trace id is 1 or above and below the engine's own ids"):
+        endpoint.getPipe('none', caller={'userId': 'u-1', 'params': {}}, traceId=number)
 
 
 def test_every_instance_of_a_binding_reports_the_same_ids(endpoint):
@@ -208,7 +252,7 @@ def test_instance_getpipe_sets_the_caller_on_the_sub_pipe(endpoint):
             node.putPipe(sub)
 
         # The caller died with the binding: the slot's next binding has none,
-        # and the kept handle reads nothing at all (R351, item 4a)
+        # and the kept handle reads nothing at all
         with pytest.raises(RuntimeError):
             sub.caller
         again = endpoint.getPipe('none')
@@ -587,6 +631,7 @@ def _probe_per_construction(cls, probes=1):
     return original, probing, len(names)
 
 
+@pytest.mark.full
 def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     """Constructing a node's instance costs a small fraction of what a per-construction method probe would."""
     # What this test is for. A pipe slot is pooled and a node's instance is
@@ -646,6 +691,7 @@ def test_binding_construction_stays_cheap(endpoint, monkeypatch):
     )
 
 
+@pytest.mark.full
 def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeypatch):
     """The guard above is not vacuous: with the probe moved into every construction, its ratio no longer holds."""
     # A ratio test can pass because the thing it compares is cheap, or

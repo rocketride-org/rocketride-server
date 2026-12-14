@@ -108,7 +108,6 @@
       "name": "Luxor Sandbox",
       "config": {
         "type": "tool_tenki",
-        "apikey": "${ROCKETRIDE_TENKI_APIKEY}",
         "max_duration_minutes": 30
       },
       "control": [

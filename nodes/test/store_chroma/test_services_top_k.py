@@ -110,6 +110,7 @@ def test_top_k_bounds_match_the_runtime_bounds():
         _resolve({'top_k': _runtime_max_top_k() + 1})
 
 
-def test_an_env_placeholder_passes_the_schema_check():
-    """A ${ROCKETRIDE_*} reference is typed only once expanded, so it resolves as written."""
-    assert _resolve({'top_k': '${ROCKETRIDE_TOP_K}'})['top_k'] == '${ROCKETRIDE_TOP_K}'
+def test_a_placeholder_fails_the_schema_check():
+    """Nothing fills a ${...} value, so it is typed as written: text where an integer belongs is refused."""
+    with pytest.raises(ConfigError, match='"top_k" expects integer, got str'):
+        _resolve({'top_k': '${ROCKETRIDE_TOP_K}'})

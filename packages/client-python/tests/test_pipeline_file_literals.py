@@ -60,6 +60,8 @@ import json5
 import pytest
 
 from rocketride._json_numbers import parse_finite_float, refuse_underflowing_literals
+from linear_time import assert_linear_time
+
 
 #: A backslash, a double quote and a single quote, spelled rather than escaped. An escape written
 #: directly in a case below is one more thing that can be eaten between here and the file on disk,
@@ -625,10 +627,10 @@ def _plain_pass(text: str) -> int:
     return count
 
 
-def _best_of(call, *args, rounds: int = 3) -> float:
+def _best_of(call, *args) -> float:
     """The lowest of several timings: one timing on a shared machine is mostly scheduler noise."""
     best = None
-    for _ in range(rounds):
+    for _ in range(3):
         started = time.perf_counter()
         call(*args)
         took = time.perf_counter() - started
@@ -636,6 +638,7 @@ def _best_of(call, *args, rounds: int = 3) -> float:
     return best
 
 
+@pytest.mark.full
 def test_the_scan_costs_a_small_multiple_of_a_plain_pass_over_the_same_text():
     """A megabyte of ordinary pipeline text, bounded as a RATIO rather than in seconds.
 
@@ -673,11 +676,13 @@ COSTLY_SHAPES = [
 
 
 @pytest.mark.parametrize(('label', 'build'), COSTLY_SHAPES, ids=[s[0][:30] for s in COSTLY_SHAPES])
+@pytest.mark.full
 def test_no_shape_makes_the_scan_superlinear(label, build):
     """Four times the input, not twice: one doubling cannot tell 2.5 from noise.
 
-    Linear costs about 4x and quadratic about 16x, so the two are far apart and a bound of 8x sits
-    between them with room for a loaded machine. Measured worst case over these shapes: 4.3x.
+    Linear costs about 4x and quadratic about 16x; the shared check holds the factor under 8x. It
+    counts CPU time: the wall clock also counts the time a busy machine keeps the scan waiting, which
+    took a linear shape to 8.3x in CI (#3531).
     """
 
     def scan(document):
@@ -686,8 +691,4 @@ def test_no_shape_makes_the_scan_superlinear(label, build):
         except ValueError:
             pass  # a refusal is the right answer for some of these; the cost is what is measured
 
-    small = _best_of(scan, build(100_000), rounds=5)
-    large = _best_of(scan, build(400_000), rounds=5)
-
-    assert small > 0, 'the small run took no measurable time, so the factor would be meaningless'
-    assert large / small < 8, f'{label}: 4x the input cost {large / small:.1f}x the time'
+    assert_linear_time(scan, build(100_000), build(400_000))
