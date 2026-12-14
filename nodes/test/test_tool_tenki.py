@@ -2175,7 +2175,8 @@ def test_every_file_call_is_sent_with_the_deadline(monkeypatch, logs):
     # A change made under its file's lock ends before the lock's lease does, which is shorter than the deadline
     locked = [timeout for name, timeout in session.deadlines if name in ('write_file', 'remove')]
     assert {timeout for name, timeout in session.deadlines if name not in ('write_file', 'remove')} == {90}
-    assert locked and all(0 < timeout <= mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS for timeout in locked)
+    # A coarse clock (Windows) leaves ``asked + lease - margin - now`` a float rounding above the bound
+    assert locked and all(0 < timeout <= mod.STATE_LOCK_LEASE - mod._LEASE_MARGIN_SECS + 1e-9 for timeout in locked)
 
 
 def test_a_session_whose_file_calls_cannot_be_bounded_is_closed_instead_of_used(monkeypatch, logs):
