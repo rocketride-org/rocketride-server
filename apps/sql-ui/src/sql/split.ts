@@ -481,13 +481,14 @@ function lineAt(starts: number[], offset: number): number {
  *
  * @param sql - The buffer.
  * @param traits - The dialect's lexical traits.
+ * @param stringFill - The character a string literal is filled with (a space by default).
  * @returns A string of the same length holding only the code characters.
  */
-function maskNonCode(sql: string, traits: ScanTraits): string {
+function maskNonCode(sql: string, traits: ScanTraits, stringFill = ' '): string {
 	const regions = scanRegions(sql, traits);
 	let out = '';
 	for (const region of regions) {
-		out += region.kind === 'code' ? sql.slice(region.start, region.end) : ' '.repeat(region.end - region.start);
+		out += region.kind === 'code' ? sql.slice(region.start, region.end) : (region.kind === 'string' ? stringFill : ' ').repeat(region.end - region.start);
 	}
 	return out;
 }
@@ -503,13 +504,7 @@ function maskNonCode(sql: string, traits: ScanTraits): string {
  * @returns The masked text.
  */
 export function codeWithOperands(sql: string, dialect: SqlDialect = 'unknown'): string {
-	let out = '';
-	for (const region of scanRegions(sql, traitsFor(dialect))) {
-		const length = region.end - region.start;
-		if (region.kind === 'code') out += sql.slice(region.start, region.end);
-		else out += (region.kind === 'string' ? '0' : ' ').repeat(length);
-	}
-	return out;
+	return maskNonCode(sql, traitsFor(dialect), '0');
 }
 
 /**

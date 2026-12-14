@@ -26,17 +26,8 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import create_engine
 
-from ._sqlite_node import compiled_insert_columns, make_instance, pause_one_column_walk, reflected_map
-
-
-@pytest.fixture
-def instance():
-    """Single-threaded instance on an in-memory SQLite database."""
-    inst = make_instance(create_engine('sqlite:///:memory:'))
-    yield inst
-    inst.IGlobal.engine.dispose()
+from ._sqlite_node import compiled_insert_columns, pause_one_column_walk, reflected_map
 
 
 def test_a_supplied_id_is_dropped_before_a_refresh_and_bound_after(instance):
