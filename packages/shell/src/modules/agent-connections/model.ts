@@ -1137,7 +1137,7 @@ export function buildConnectionUpdate(connection: IConnection, name: string, fie
 		const input = buildCreateInput({ type: connection.type, level: connection.level, name, properties: fields, config });
 		if (!sameFields(input.fields, connection.fields)) {
 			changes.fields = input.fields;
-			// What it allowed as loaded rides beside what is saved: the server applies only this save's scope changes (R254)
+			// What it allowed as loaded rides beside what is saved: the server applies only this save's scope changes
 			if (Array.isArray(input.fields.scopes)) changes.scopesLoaded = [...(connection.grants ?? [])];
 		}
 		// Only a secret typed this time is in the config as text: the kept ones are not

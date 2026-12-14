@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "LlamaIndex",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The endpoint protocol

@@ -13,8 +13,8 @@
 // =============================================================================
 
 import type * as vscode from 'vscode';
-// Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
-import { registerClientOps } from 'shell/src/ops/clientOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { registerClientOps } from 'shell/core';
 import type { BusHost } from '../providers/toolhost/busHost';
 import { registerVscodeClientOverrides } from './clientOverrides';
 import { registerVscodeHostOps } from './hostOps';

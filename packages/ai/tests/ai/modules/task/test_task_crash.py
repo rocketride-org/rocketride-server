@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _pipeline(provider: str) -> dict:
-    """A pipeline of its own: a run under the same identity would reuse the last test's dormant control (R240).
+    """A pipeline of its own: a run under the same identity would reuse the last test's dormant control.
 
     A crash after RUNNING leaves its control dormant, and the next ``use()``
     of the same spec restarts that crashed engine under its key instead of
@@ -108,7 +108,7 @@ def server(request, tmp_path_factory):
     env = dict(
         os.environ,
         RR_APIKEY=_APIKEY,
-        ROCKETRIDE_CRASHDB_DIR=str(workspace / 'crashdb'),
+        RR_CRASHDB_DIR=str(workspace / 'crashdb'),
         RR_STORE_URL=f'filesystem://{store}',
     )
     # Checked as the server will open it: the URL after its own expansion (%VAR%, ${VAR},
@@ -119,7 +119,7 @@ def server(request, tmp_path_factory):
     assert Path(opened.split('://', 1)[1]).resolve().is_relative_to(workspace.resolve()), (
         f"the server's store is not inside the test's workspace {workspace}: {opened}"
     )
-    # A developer's opt-out would keep the engine dumpable (R348); the tests read the flag
+    # A developer's opt-out would keep the engine dumpable; the tests read the flag
     env.pop('RR_DUMPABLE', None)
     with open(workspace / 'server.log', 'wb') as log:
         proc = subprocess.Popen(
@@ -187,7 +187,7 @@ async def _run(server, text: Optional[str], restart: bool = False):
     Send the text to the crash node (none: stop the running task); return the final status and the console lines.
 
     A run that does not start or end in time fails with the server's log tail
-    and the run's console in the message (R319): the timeouts seen on a loaded
+    and the run's console in the message: the timeouts seen on a loaded
     machine left nothing to read once the temporary directory was reused.
     """
     started_at = time.monotonic()
@@ -218,7 +218,7 @@ async def _run_once(server, text: Optional[str], restart: bool, lines: _Lines):
     try:
         # Its own run on its own engine, never an earlier test's control. use()
         # answers once the run confirmed running, so the text below always
-        # reaches a running task (R240)
+        # reaches a running task
         pipeline = _pipeline(server['provider'])
         started = await client.use(pipeline=pipeline)
         assert started['converged'] == 'started', started
@@ -311,7 +311,7 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
         expected = windows if os.name == 'nt' else elsewhere
         assert _crash_lines(lines) in [[f'Unexpected termination: {e}'] for e in expected], lines
         if text == 'segv-1536m':
-            # The engine is not dumpable (R348, apLib/plat/lin/init.cpp closeDumpable): the flag as the engine
+            # The engine is not dumpable (apLib/plat/lin/init.cpp closeDumpable): the flag as the engine
             # itself reads it. The outcome below cannot show it: the server's RLIMIT_CORE of 1 (_no_core_file)
             # already stops a dump through a piped core_pattern, so it passed with the fix removed
             assert [line.strip() for line in lines if line.startswith('DUMPABLE ')] == ['DUMPABLE 0'], lines
@@ -349,6 +349,19 @@ async def test_a_crash_past_the_handlers_stops_its_task_unexpectedly(server):
     assert _crash_lines(lines) == [f'Unexpected termination: {crash}']
     assert _dump_lines(lines) == []
     assert _dumps_of(lines) == []
+
+
+@pytest.mark.asyncio
+async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
+    """A log file that cannot be opened ends the engine before its monitor starts: the start fails, but no crash."""
+    client = await _connect(server['uri'], None)
+    try:
+        # A folder the engine's own folder lacks; no space, which the server would split on
+        with pytest.raises(RuntimeError) as stopped:
+            await client.use(pipeline=_pipeline(server['provider']), args=['--log.file=missing/task.log'])
+        assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
+    finally:
+        await client.disconnect()
 
 
 @pytest.mark.asyncio

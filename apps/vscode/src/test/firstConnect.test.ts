@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * The host's first-connect window (R526, connection/firstConnect.ts): while
+ * The host's first-connect window (connection/firstConnect.ts): while
  * the first connect is still to come, the root's initial "disconnected" is
  * published as `connecting`, so a webview's developer-id gate waits instead
  * of passing; the window ends for good at the first real status or when the

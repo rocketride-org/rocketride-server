@@ -39,7 +39,7 @@ class IGlobal(IGlobalBase):
     _reranker = None
 
     def _ensure_dependencies(self):
-        """Install the SDK this node's requirements name (the node reads no environment variable, R427)."""
+        """Install the SDK this node's requirements name (the node reads no environment variable)."""
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'

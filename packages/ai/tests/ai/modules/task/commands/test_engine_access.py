@@ -71,7 +71,7 @@ async def test_a_dormant_control_with_team_access_restarts_its_engine():
     assert await engine_for(conn, control, 'task.control') == 'engine'
 
     conn.verify_team_permission.assert_called_once_with('team-1', 'task.control')
-    # No credential goes along: a start asks nothing about databases (R7 §7.5); only the check of the engine
+    # No credential goes along: a start asks nothing about databases; only the check of the engine
     # that will actually start rides with it
     conn._server.ensure_engine.assert_awaited_once()
     args, kwargs = conn._server.ensure_engine.await_args

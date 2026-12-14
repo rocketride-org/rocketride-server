@@ -1,5 +1,6 @@
 {
 	"title": "Crustdata",
+	"version": "1.0.0",
 	"protocol": "tool_crustdata://",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],

@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""A session's standing: who it is and what it may do, as one value (R324).
+"""A session's standing: who it is and what it may do, as one value.
 
 A handler that must not hand one principal's answer to another, yet keeps
 working across a token refresh, compares ``session_standing`` from before

@@ -140,9 +140,10 @@ def test_a_type_comes_back_resolved():
     assert (apikey['name'], apikey['path'], apikey['type'], apikey['secret']) == ('apikey', 'apikey', 'string', True)
     assert apikey['required'] is True
 
-    # An OpenAI-compatible server may take no key: its own apikey, not required
-    url, key = types['openai_compatible']['properties']
+    # An OpenAI-compatible server may take no key: its own apikey, not required; and its own CA, optional
+    url, ca, key = types['openai_compatible']['properties']
     assert (url['path'], url['required']) == ('url', True)
+    assert (ca['path'], ca['format']) == ('caCertificate', 'textarea') and 'required' not in ca
     assert (key['name'], key['path'], key['secret'], key['title']) == ('apikey', 'apikey', True, 'API key')
     assert 'required' not in key
 

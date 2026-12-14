@@ -289,7 +289,7 @@ def on_engine_base(monkeypatch):
 
 def _declared(size: int) -> bytes:
     """An image BEGIN payload declaring the stream's byte count, as the engine's descriptor does."""
-    return json.dumps({'type': 'ImageStream', 'metadata': {'size': size}}).encode()
+    return json.dumps({'size': size}).encode()
 
 
 def test_a_complete_stream_without_its_end_is_committed_at_close_not_deleted(on_engine_base):

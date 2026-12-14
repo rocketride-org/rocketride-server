@@ -351,17 +351,31 @@ public:
                                          uint64_t traceId = 0) noexcept;
     virtual ErrorOr<ServicePipe> getPipe() noexcept;
 
+    // Hands out a pipe that starts a request tree under an id its CALLER
+    // chose: the server numbers its requests itself (1, 2, 3 ... per
+    // engine), so it knows a request's id before the request runs. The id
+    // is below CONST_ENGINE_TRACE_BASE and no busy pipe holds it.
+    ErrorOr<ServicePipe> getPipeAs(PIPELINE_TRACE_LEVEL traceLevel,
+                                   uint64_t newTraceId) noexcept;
+
+    // The one implementation the forms above run: join the live tree
+    // traceId, or start a tree as newTraceId, or (both 0) start one under
+    // the engine's own next id
+    ErrorOr<ServicePipe> bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
+                                  uint64_t traceId,
+                                  uint64_t newTraceId) noexcept;
+
     // Runs before getPipe() hands out a pipe; an error refuses it
     static inline std::function<Error()> pipeGate;
     virtual Error putPipe(ServicePipe &pipe) noexcept;
 
     // A test's hook (none in the engine): runs in putPipe() between its
     // first wait for the calls in flight and its ending mark, the moment
-    // a call counted in after the wait reads no mark (R351 item 5)
+    // a call counted in after the wait reads no mark
     static inline std::function<void(const ServicePipe &)> putPipeBeforeMark;
 
     // Mark a pipe free for the next getPipe(): the end of putPipe(), or of
-    // the last late call into a pipe putPipe() quarantined (R351)
+    // the last late call into a pipe putPipe() quarantined
     void releasePipe(const ServicePipe &pipe) noexcept;
 
     // The last call out of a pipe (BoundCall's count-out): gives the pipe
@@ -375,7 +389,7 @@ public:
     bool endPipeCalls() noexcept;
 
     // Count a getPipe() (put false) or putPipe() (put true) in on
-    // m_pipeOps, or refuse it once the endpoint is ending (R351 item 2)
+    // m_pipeOps, or refuse it once the endpoint is ending
     Error admitPipeOp(bool put) noexcept;
 
     // endEndpoint(), as a task's owner ends an endpoint: an end left whole
@@ -463,11 +477,22 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Source of trace ids - one counter for the whole process,
-    ///		so a trace id is unique across every endpoint the engine
-    ///		holds and is never reused while the process lives
+    ///		Where the engine's own trace ids start. The ids below it are
+    ///		the server's: it numbers the requests it sends from 1
+    ///		(getPipeAs), and the trees the engine starts itself (a
+    ///		source's scan, a pipe taken with no id named) are numbered from
+    ///		here, so the two never meet. 2^40: far above any count of
+    ///		requests, and exact as a JSON number
     //-----------------------------------------------------------------
-    static inline std::atomic<uint64_t> s_nextTraceId{1};
+    static constexpr uint64_t CONST_ENGINE_TRACE_BASE = 1ull << 40;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Source of the engine's own trace ids - one counter for the
+    ///		whole process, so a trace id is unique across every endpoint
+    ///		the engine holds and is never reused while the process lives
+    //-----------------------------------------------------------------
+    static inline std::atomic<uint64_t> s_nextTraceId{CONST_ENGINE_TRACE_BASE};
 
     //-----------------------------------------------------------------
     // These are valid to be called during beginFilterGlobal and
@@ -652,7 +677,7 @@ protected:
 
     //=================================================================
     // Members added after the v3 layout, appended so every member
-    // before them keeps its offset (R394). A module built against an
+    // before them keeps its offset. A module built against an
     // older layout is still refused at load (abi.hpp): appending does
     // not keep a derived class's own members where they were
     //=================================================================
@@ -662,7 +687,7 @@ protected:
     ///		The endpoint's teardown has begun: set by endPipeCalls()
     ///		under m_stackLock, with the thread that set it, and cleared
     ///		only by the next beginEndpoint(). From then on getPipe() is
-    ///		refused, and putPipe() too but on that thread (R351 item 2)
+    ///		refused, and putPipe() too but on that thread
     //-----------------------------------------------------------------
     std::atomic<bool> m_ending{false};
     std::atomic<std::thread::id> m_endingThread{};
@@ -671,7 +696,7 @@ protected:
     /// @details
     ///		getPipe() and putPipe() calls in progress, counted in by
     ///		admitPipeOp() and out when they return; endPipeCalls() waits
-    ///		for them (R351 item 2)
+    ///		for them
     //-----------------------------------------------------------------
     std::atomic<int> m_pipeOps{0};
 };
