@@ -19,9 +19,10 @@
 
 import React, { CSSProperties, KeyboardEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cardHeaderChrome } from '../card/Card';
-import { BxChevronDown } from '../BoxIcon';
-import { ViewMenu } from '../../types/viewMenu';
+import { BxChevronDown, BxPlus, BxX } from '../BoxIcon';
+import { ViewMenu, ViewMenuEntry } from '../../types/viewMenu';
 import { ViewMenuBadge } from './ViewMenuBadge';
+import { measureKey, TAB_GAP, useTabFocus, visibleTabs } from './tabFit';
 
 // =============================================================================
 // TYPES
@@ -50,6 +51,16 @@ export interface ITabControlProps {
 	 * neither drag sources nor drop targets. Optional.
 	 */
 	onReorder?: (dragId: string, targetId: string, position: 'before' | 'after') => void;
+	/**
+	 * Fired with an entry id when the user asks to close that tab. Shows a
+	 * close button beside each tab and lets Delete close the focused tab.
+	 * The host removes the entry and picks the next active one. Optional.
+	 */
+	onClose?: (id: string) => void;
+	/** Fired when the user presses the add button shown after the tabs. Optional. */
+	onAdd?: () => void;
+	/** Accessible name and tooltip of the add button. Optional; default 'Add tab'. */
+	addLabel?: string;
 }
 
 // =============================================================================
@@ -78,6 +89,14 @@ const styles = {
 		position: 'relative' as const,
 		overflow: 'hidden' as const,
 		minWidth: 0,
+	} as CSSProperties,
+
+	// The tablist inside the strip: the tabs (with their close buttons) only,
+	// so the add button, chevron and trailing slot sit beside it, not in it.
+	tabs: {
+		display: 'flex',
+		alignItems: 'stretch',
+		gap: TAB_GAP,
 	} as CSSProperties,
 
 	// The right-edge overflow chevron — appears only when tabs are hidden.
@@ -147,6 +166,33 @@ const styles = {
 		cursor: 'pointer',
 	}),
 
+	// The add button after the last tab (only with onAdd): the chevron's look,
+	// without its push to the right edge.
+	addBtn: {
+		display: 'flex',
+		alignItems: 'center',
+		padding: '2px 4px',
+		border: 'none',
+		borderRadius: 4,
+		background: 'transparent',
+		color: 'var(--rr-text-secondary)',
+		cursor: 'pointer',
+		flexShrink: 0,
+	} as CSSProperties,
+
+	// A tab's close button (only with onClose). It sits beside the tab, not
+	// inside it, and carries the tab's underline so the pair reads as one.
+	closeBtn: (active: boolean): CSSProperties => ({
+		display: 'flex',
+		alignItems: 'center',
+		padding: '0 6px 0 0',
+		border: 'none',
+		borderBottom: `2px solid ${active ? 'var(--rr-brand)' : 'transparent'}`,
+		background: 'transparent',
+		color: 'var(--rr-text-secondary)',
+		cursor: 'pointer',
+	}),
+
 	// Right-aligned trailing slot (e.g. expand icon).
 	trailing: {
 		marginLeft: 'auto',
@@ -161,12 +207,35 @@ const styles = {
 // =============================================================================
 
 /**
+ * Wraps a tab with its close button. The button is the tab's sibling, since
+ * a tab's children are presentational, and every close button is in the page
+ * tab order (the tabs themselves keep one roving tab stop).
+ *
+ * @param tab - The rendered tab.
+ * @param entry - The tab's entry.
+ * @param active - Whether the tab is active (the button shares its underline).
+ * @param hidden - Whether the tab is in the overflow (the pair hides together).
+ * @param close - Closes the entry with the given id.
+ * @returns The tab and its close button in a presentational wrapper.
+ */
+function withCloseButton(tab: React.ReactElement, entry: ViewMenuEntry, active: boolean, hidden: boolean, close: (id: string) => void): React.ReactElement {
+	return (
+		<div key={entry.id} role="presentation" style={{ display: hidden ? 'none' : 'flex' }}>
+			{tab}
+			<button type="button" title={`Close ${entry.label}`} aria-label={`Close ${entry.label}`} style={styles.closeBtn(active)} onClick={() => close(entry.id)}>
+				<BxX size={14} />
+			</button>
+		</div>
+	);
+}
+
+/**
  * Renders a ViewMenu as the top page strip.
  *
  * @param props - {@link ITabControlProps}.
  * @returns The strip element.
  */
-export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder }: ITabControlProps): React.ReactElement {
+export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder, onClose, onAdd, addLabel = 'Add tab' }: ITabControlProps): React.ReactElement {
 	// Refs to the rendered tab elements, for roving-focus keyboard navigation.
 	const tabRefs = useRef<(HTMLDivElement | null)[]>([]);
 	// Drag-reorder state: the entry being dragged, and the current drop
@@ -181,53 +250,34 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 	// every container resize.
 	const stripRef = useRef<HTMLDivElement | null>(null);
 	const trailingRef = useRef<HTMLDivElement | null>(null);
+	const addRef = useRef<HTMLButtonElement | null>(null);
 	const tabWidthsRef = useRef<number[]>([]);
-	const [visibleCount, setVisibleCount] = useState(menu.entries.length);
+	// Width the tabs may use; null on the render-all pass that measures them.
+	const [avail, setAvail] = useState<number | null>(null);
 	const [overflowOpen, setOverflowOpen] = useState(false);
 	const overflowMenuRef = useRef<HTMLDivElement | null>(null);
-	const entriesKey = menu.entries.map((e) => e.id).join('\0');
+	const entriesKey = menu.entries.map((e) => e.id).join('\u0000');
 
-	/** Fits as many tabs as the strip's width allows (chevron space reserved). */
+	/** Measures the width the tabs may use; the render picks the tabs that fit (see fitTabs). */
 	const recomputeFit = useCallback(() => {
 		const strip = stripRef.current;
-		const widths = tabWidthsRef.current;
-		if (!strip || widths.length !== menu.entries.length) return;
-		const GAP = 2;
+		if (!strip || tabWidthsRef.current.length !== menu.entries.length) return;
 		const PADDING = 20; // strip's own 10px left + right
-		const CHEVRON = 24;
-		const avail = strip.clientWidth - PADDING - (trailingRef.current?.offsetWidth ?? 0);
-		let total = 0;
-		let fitAll = 0;
-		for (let i = 0; i < widths.length; i++) {
-			total += widths[i] + (i > 0 ? GAP : 0);
-			if (total <= avail) fitAll = i + 1; else break;
-		}
-		if (fitAll >= widths.length) {
-			setVisibleCount(widths.length);
-			return;
-		}
-		// Not everything fits — refit leaving room for the chevron, keeping
-		// at least one tab visible.
-		let total2 = 0;
-		let fit = 0;
-		for (let i = 0; i < widths.length; i++) {
-			total2 += widths[i] + (i > 0 ? GAP : 0);
-			if (total2 <= avail - CHEVRON) fit = i + 1; else break;
-		}
-		setVisibleCount(Math.max(fit, 1));
+		setAvail(strip.clientWidth - PADDING - (trailingRef.current?.offsetWidth ?? 0) - (addRef.current ? addRef.current.offsetWidth + TAB_GAP : 0));
 	}, [menu.entries.length]);
 
-	// Entries changed: render everything once so widths can be measured.
+	// Entries, close or add buttons changed: render everything once so widths can be measured.
 	useLayoutEffect(() => {
 		tabWidthsRef.current = [];
-		setVisibleCount(menu.entries.length);
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the entry SET
-	}, [entriesKey]);
+		setAvail(null);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the entry SET and the buttons
+	}, [measureKey(entriesKey, Boolean(onClose), Boolean(onAdd))]);
 
 	// Measure on the render-all pass (before paint), then fit.
 	useLayoutEffect(() => {
-		if (visibleCount !== menu.entries.length || tabWidthsRef.current.length === menu.entries.length) return;
-		tabWidthsRef.current = tabRefs.current.slice(0, menu.entries.length).map((el) => (el ? el.offsetWidth : 0));
+		if (avail !== null || tabWidthsRef.current.length === menu.entries.length) return;
+		// With close buttons, a tab's cell is the wrapper holding tab + button.
+		tabWidthsRef.current = tabRefs.current.slice(0, menu.entries.length).map((el) => (el ? (onClose && el.parentElement ? el.parentElement : el).offsetWidth : 0));
 		recomputeFit();
 	});
 
@@ -254,10 +304,20 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 		return () => document.removeEventListener('mousedown', handler);
 	}, [overflowOpen]);
 
-	const hiddenEntries = menu.entries.slice(visibleCount);
 	// Index of the active entry; -1 when activeId matches nothing (then the
 	// first tab stays tabbable so the strip never falls out of the tab order).
 	const activeIndex = menu.entries.findIndex((entry) => entry.id === activeId);
+	// The tabs that fit; the active tab always among them. All on the measure pass.
+	const shown = visibleTabs(menu.entries, activeId, tabWidthsRef.current, avail);
+	const isHidden = (index: number): boolean => shown !== null && !shown.has(index);
+	const hiddenEntries = menu.entries.filter((_, index) => isHidden(index));
+
+	// A close unmounts the focused tab or button; useTabFocus puts focus back.
+	const { focusTab, markClosing } = useTabFocus(menu.entries.map((e) => e.id), entriesKey, activeIndex, tabRefs, addRef);
+	const closeTab = (id: string): void => {
+		markClosing(id);
+		onClose?.(id);
+	};
 
 	/**
 	 * Selects and focuses the entry at `index` (wrapping both ends) — the ARIA
@@ -270,12 +330,13 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 		if (count === 0) return;
 		const next = ((index % count) + count) % count;
 		onSelect(menu.entries[next].id);
-		tabRefs.current[next]?.focus();
+		focusTab(next);
 	};
 
 	/**
 	 * Keyboard handling per the ARIA tabs pattern: Enter / Space activate,
-	 * Arrow keys move to the neighbour, Home / End jump to the edges.
+	 * Arrow keys move to the neighbour, Home / End jump to the edges, and
+	 * Delete closes the tab when the host passed onClose.
 	 *
 	 * @param e - The keydown event.
 	 * @param index - Index of the tab that received the key.
@@ -304,12 +365,20 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 				e.preventDefault();
 				moveTo(menu.entries.length - 1);
 				break;
+			case 'Delete':
+				if (!onClose) break;
+				e.preventDefault();
+				closeTab(id);
+				break;
 		}
 	};
 
 	return (
 		<div style={{ position: 'relative' }}>
-		<div style={styles.strip} role="tablist" ref={stripRef}>
+		{/* data-rr-tab-strip marks the band for host stylesheets (the VS Code
+		    sidebar flattens it), since role="tablist" sits on the inner tabs. */}
+		<div style={styles.strip} ref={stripRef} data-rr-tab-strip="">
+			<div style={styles.tabs} role="tablist">
 			{menu.entries.map((entry, index) => {
 				// The active tab carries the brand underline + primary text colour.
 				const isActive = entry.id === activeId;
@@ -320,7 +389,10 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 				// when the host passed onReorder.
 				const reorderable = Boolean(onReorder && entry.draggable);
 				const hint = dropHint?.id === entry.id ? dropHint.side : null;
-				return (
+				// Roving tabIndex: only the active tab sits in the page tab
+				// order; Arrow / Home / End move within the strip.
+				const tabStop = isActive || (activeIndex === -1 && index === 0);
+				const tab = (
 					<div
 						key={entry.id}
 						ref={(el) => {
@@ -330,14 +402,13 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 						aria-selected={isActive}
 						aria-label={asIcon ? entry.label : undefined}
 						title={asIcon ? entry.label : undefined}
-						// Roving tabIndex: only the active tab sits in the page tab
-						// order; Arrow / Home / End move within the strip.
-						tabIndex={isActive || (activeIndex === -1 && index === 0) ? 0 : -1}
+						aria-keyshortcuts={onClose ? 'Delete' : undefined}
+						tabIndex={tabStop ? 0 : -1}
 						style={{
 							...styles.tab(isActive, asIcon),
 							// Measured overflow: tabs past the fit collapse into
 							// the chevron menu.
-							...(index >= visibleCount ? { display: 'none' } : {}),
+							...(isHidden(index) ? { display: 'none' } : {}),
 							// Insertion indicator: a brand edge on the side the
 							// drop would land.
 							...(hint === 'before' ? { boxShadow: 'inset 2px 0 0 var(--rr-brand)' } : {}),
@@ -382,7 +453,14 @@ export function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onRe
 						{entry.count != null && <ViewMenuBadge count={entry.count} severity={entry.severity} />}
 					</div>
 				);
+				return onClose ? withCloseButton(tab, entry, isActive, isHidden(index), closeTab) : tab;
 			})}
+			</div>
+			{onAdd && (
+				<button type="button" title={addLabel} aria-label={addLabel} ref={addRef} style={styles.addBtn} onClick={() => onAdd()}>
+					<BxPlus size={16} />
+				</button>
+			)}
 			{/* Overflow chevron — only when tabs are hidden. */}
 			{hiddenEntries.length > 0 && (
 				<button

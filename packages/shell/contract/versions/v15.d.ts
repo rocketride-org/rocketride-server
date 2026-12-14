@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-14T20:57:23.993Z
-// Source commit: 959f191c152a0956c8580a86aad1d6335b65b75b
+// Generated:     2026-12-14T20:58:07.725Z
+// Source commit: 50f57bf41223c9ca3b3afd4efd40911b60d26ae6
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -16690,6 +16690,16 @@ export interface ITabControlProps {
      * neither drag sources nor drop targets. Optional.
      */
     onReorder?: (dragId: string, targetId: string, position: "before" | "after") => void;
+    /**
+     * Fired with an entry id when the user asks to close that tab. Shows a
+     * close button beside each tab and lets Delete close the focused tab.
+     * The host removes the entry and picks the next active one. Optional.
+     */
+    onClose?: (id: string) => void;
+    /** Fired when the user presses the add button shown after the tabs. Optional. */
+    onAdd?: () => void;
+    /** Accessible name and tooltip of the add button. Optional; default 'Add tab'. */
+    addLabel?: string;
 }
 /**
  * Renders a ViewMenu as the top page strip.
@@ -16697,7 +16707,7 @@ export interface ITabControlProps {
  * @param props - {@link ITabControlProps}.
  * @returns The strip element.
  */
-export declare function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder }: ITabControlProps): React$1.ReactElement;
+export declare function TabControl({ menu, activeId, onSelect, trailing, iconsOnly, onReorder, onClose, onAdd, addLabel }: ITabControlProps): React$1.ReactElement;
 /** One page body in the stack, keyed by its entry id in the panels map. */
 export interface ITabPanelPanel {
     /** The panel's rendered content. */
