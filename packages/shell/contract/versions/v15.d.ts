@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-13T03:39:04.699Z
-// Source commit: 1a418ffebdb76c3f20c8b01ea124badec816993e
+// Generated:     2026-12-14T20:01:47.040Z
+// Source commit: 9c4db234c3b5f33951d4683cfc3450cd317dccc2
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -6620,7 +6620,7 @@ declare class DeployApi {
      *   that deploys the pipe attaches its developer id.
      * @param options.workspaceRoot - The workspace folder (default
      *   `process.cwd()`).
-     * @param options.name - Display name (default: the id).
+     * @param options.name - Display name (default, and when empty: the id).
      * @param options.dir - The pipelines directory, workspace-relative
      *   (default `pipelines`).
      * @returns The created folder, pipe path and files, workspace-relative.
@@ -7474,9 +7474,9 @@ export declare class RocketRideClient extends DAPClient {
      * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
      * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
      * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
-     * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
-     * `login()` receives no credential and the configured environment has no
-     * `ROCKETRIDE_APIKEY`.
+     * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+     * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+     * `auth` falls through to it), as in the Python client.
      *
      * The client does not load `.env` files; load them into `process.env` before construction
      * (for example, start Node with `--env-file=.env`).
@@ -7591,8 +7591,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - Optional URI override and/or timeout.
      * @returns ConnectResult with user identity on success.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment. The transport stays attached.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7622,8 +7622,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
      * @param options - Optional overrides: uri and/or timeout.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication).
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment.
      */
     connect(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7647,10 +7647,11 @@ export declare class RocketRideClient extends DAPClient {
      * Update the environment variables the client reads for its own connection.
      *
      * Replaces the client's env dictionary (seeded from `config.env` or, in
-     * Node, from `process.env`) with a copy of the given map. `login()`
-     * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
-     * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
-     * `set_env`.
+     * Node, from `process.env`) with a copy of the given map. From this call
+     * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+     * credential the next `login()` sends when it is given none, ahead of the
+     * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+     * SDK's `set_env`.
      *
      * @param env - The new environment map; copied, so later caller-side
      *   mutations have no effect.
@@ -8349,7 +8350,11 @@ export declare class RocketRideClient extends DAPClient {
      *   that replaces the file between the two can have its file deleted. The
      *   version is an OPAQUE string: compare it for equality only, never parse
      *   it. A server that predates versions ignores it and deletes
-     *   unconditionally.
+     *   unconditionally. An empty string or `null` is refused before anything
+     *   is sent: `null` means "only while no file is there" for a write, which
+     *   a delete cannot mean.
+     * @throws Error if `ifVersion` is given but is not a non-empty string
+     *   (nothing is sent)
      * @throws CommandException if the file does not exist or the delete fails;
      *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
      *   or gone (the refused attempt deleted nothing)
@@ -16073,6 +16078,14 @@ export interface IButtonProps {
     mini?: boolean;
     /** Disable the button — dimmed and non-interactive. */
     disabled?: boolean;
+    /**
+     * Why the button is disabled. Only read while `disabled` is set: the
+     * button then stays focusable (`aria-disabled` instead of the native
+     * `disabled` attribute), ignores clicks, Enter and Space, and announces
+     * the reason as its description. It is also the tooltip unless `title`
+     * is given.
+     */
+    disabledReason?: string;
     /** Click handler. */
     onClick?: () => void;
     /** Button label / content. */
@@ -16102,7 +16115,7 @@ export interface IButtonProps {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export declare function Button({ variant, small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React$1.ReactElement;
+export declare function Button({ variant, small, mini, disabled, disabledReason, onClick, children, title, pressed, ariaExpanded, ariaLabel }: IButtonProps): React$1.ReactElement;
 /** Semantic state variant shared by {@link StatusBadge} and {@link StatusDot}. */
 export type StatusVariant = "success" | "info" | "warning" | "error" | "muted";
 /** Props for the {@link StatusBadge} component. */
@@ -16296,14 +16309,39 @@ export declare function Chip({ label, onRemove }: IChipProps): React$1.ReactElem
  * @returns The add-chip element.
  */
 export declare function ChipAdd({ label, onClick }: IChipAddProps): React$1.ReactElement;
+/**
+ * Folder traversal for {@link DropZone}: turns what a drop carries (loose
+ * files and whole folders) into one flat list of files, each with its path
+ * relative to the drop.
+ *
+ * Browsers expose dropped folders only through the non-standard entries API
+ * (`DataTransferItem.webkitGetAsEntry`). The entry types below are structural
+ * so the walk runs against fakes in tests and against the DOM's
+ * `FileSystemEntry` objects in the browser.
+ */
+/** A file delivered by a {@link DropZone}, with where it sat in the drop. */
+export interface IDroppedFile {
+    /** The file itself. */
+    file: File;
+    /** Its path relative to the drop, `/`-separated: `report.pdf` for a loose file, `docs/img/logo.png` inside a dropped folder. */
+    path: string;
+}
 /** Props for the {@link DropZone} component. */
 export interface IDropZoneProps {
     /** Primary prompt, e.g. "Drop documents here to ingest". */
     title: string;
     /** Optional secondary hint, e.g. "Supports PDF, TXT, MD, HTML, CSV". */
     hint?: string;
-    /** Fired with the dropped files. */
+    /** Fired with the dropped files. A dropped folder arrives as the browser gives it, not walked; use `onDroppedFiles` for its contents. */
     onFiles: (files: FileList) => void;
+    /**
+     * Fired with every dropped or picked file, dropped folders walked into
+     * their files, each with its path relative to the drop. When set it
+     * replaces `onFiles`, which is then never called. The picker selects
+     * files only, so a folder arrives by drop alone. A drop that yields no
+     * file (an empty folder, or nothing the browser would read) fires nothing.
+     */
+    onDroppedFiles?: (files: IDroppedFile[]) => void;
     /**
      * The slim one-row variant: an upload mark, the title and the hint on one
      * line, for a drop bar pinned under a thread.
@@ -16323,7 +16361,7 @@ export interface IDropZoneProps {
  * @param props - {@link IDropZoneProps}.
  * @returns The drop-zone element.
  */
-export declare function DropZone({ title, hint, onFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
+export declare function DropZone({ title, hint, onFiles, onDroppedFiles, compact, highlighted, autoFocus }: IDropZoneProps): React$1.ReactElement;
 /** Props for the {@link Card} component. */
 export interface ICardProps {
     /** Header content — a plain string title or a custom node. */
