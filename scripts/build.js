@@ -426,7 +426,7 @@ async function main() {
 	process.on('SIGTERM', () => void handleTermination('SIGTERM'));
 
 	// C++/VS setup (Windows) and C++ toolchain (Linux/Mac) run only when compiling the engine
-	// (server:setup-tools in the server build path). Not needed if using a prebuilt engine.
+	// (engine:setup-tools in the server build path). Not needed if using a prebuilt engine.
 
 	// Discover modules silently (they're listed in help screen)
 	await registry.discover(ROOT);

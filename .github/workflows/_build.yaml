@@ -358,6 +358,33 @@ jobs:
           dist/server/engine.exe -c "import _wmi, sys; sys.exit(0 if getattr(_wmi.exec_query, '_rr_ci_skip_wmi', False) else 'the WMI hook is not active in a new engine process')"
           dist/server/engine.exe -m pytest scripts/ci/test_rr_ci_skip_wmi.py -q -p no:cacheprovider
 
+      # The engine just compiled, packed as its bundle (the engine, the C++ node
+      # libraries and the runtime the engine starts with), then tested with
+      # aptest and engtest. A bundle that passes is uploaded for the engine-cache
+      # job of ci.yml, which publishes it: the next build of the same C++ sources
+      # downloads it instead of compiling. Skipped when this engine was itself
+      # downloaded (no CMake cache): it passed before it was published.
+      - name: Test the engine and pack its bundle
+        if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'server:test')) && hashFiles('build/CMakeCache.txt') != ''
+        env:
+          # As the Test step below sets them
+          RR_APIKEY: MYAPIKEY
+          ROCKETRIDE_APIKEY: MYAPIKEY
+          UV_LINK_MODE: copy
+        run: ${{ matrix.builder_cmd }} engine:test --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
+
+      # Only a bundle that passed is in dist/artifacts/engine
+      - name: Upload the engine bundle
+        if: inputs.codeql == false && inputs.test && hashFiles('dist/artifacts/engine/*') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-bundle-${{ matrix.platform }}
+          path: dist/artifacts/engine/*
+          if-no-files-found: ignore
+          retention-days: 1
+          # The archive is compressed already
+          compression-level: 0
+
       - name: Compile the C++ tests
         if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'server:test')) && hashFiles('build/CMakeCache.txt') != ''
         run: ${{ matrix.builder_cmd }} server:compile-tests --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}

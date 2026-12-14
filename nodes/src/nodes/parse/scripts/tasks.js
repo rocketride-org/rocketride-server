@@ -127,14 +127,14 @@ function makeCopyOutputsAction(options = {}) {
 
 			// Copy tika-config.xml
 			const tikaConfig = path.join(SRC_DIR, 'tika-config.xml');
-			await syncFile(tikaConfig, path.join(DIST_DIR, 'tika-config.xml'), { package: true });
+			await syncFile(tikaConfig, path.join(DIST_DIR, 'tika-config.xml'), { package: true, engine: true });
 
 			// Copy the parse jar, named by the pom's finalName
 			const tikaJar = path.join(BUILD_DIR, 'rocketride-parse.jar');
-			await syncFile(tikaJar, distParseJar, { package: true });
+			await syncFile(tikaJar, distParseJar, { package: true, engine: true });
 
 			// Copy tika dependencies
-			await syncDir(path.join(BUILD_DIR, 'dependency'), libDir, { mirror: false, package: true });
+			await syncDir(path.join(BUILD_DIR, 'dependency'), libDir, { mirror: false, package: true, engine: true });
 
 			// Stored once the jar is in the dist, so a failed build is retried
 			await saveSourceHash('parse.srcHash', ctx.parseSourceHash ?? (await parseFingerprint()));

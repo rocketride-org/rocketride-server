@@ -144,9 +144,13 @@ const CPP_NODES = [...SRC_NODE_DIRS]
 	)
 	.map(([name, srcDir]) => ({ name, srcDir }));
 
-const CPP_NODE_BUILDS = [...SRC_NODE_DIRS]
+// Every node with a CMakeLists.txt, one with a module of its own (parse) included: found, never listed
+const CPP_NODE_DIRS = [...SRC_NODE_DIRS]
 	.filter(([name, srcDir]) => fs.existsSync(path.join(srcDir, name, 'CMakeLists.txt')))
-	.map(([name]) => `${name}:build`);
+	.map(([name, srcDir]) => ({ name, dir: path.join(srcDir, name) }))
+	.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+const CPP_NODE_BUILDS = CPP_NODE_DIRS.map(({ name }) => `${name}:build`);
 
 // ============================================================================
 // Action Factories
@@ -1525,10 +1529,18 @@ const nodesModule = {
 		{ name: 'nodes:run-contracts', action: makeRunContractTestsAction },
 		{ name: 'nodes:docs-generate', action: makeDocsGenerateAction },
 		{
+			// The C++ node libraries, each built by its own module: the part of the
+			// nodes that engine:build compiles, or takes from the engine bundle
+			name: 'nodes:compile-cpp',
+			action: () => ({
+				steps: [parallel(CPP_NODE_BUILDS, 'Build c++ nodes')],
+			}),
+		},
+		{
 			name: 'nodes:submodule-build',
 			action: () => ({
 				// Each node builds itself; the sync stages every node's sources
-				steps: [parallel(CPP_NODE_BUILDS, 'Build c++ nodes'), 'nodes:sync'],
+				steps: ['nodes:compile-cpp', 'nodes:sync'],
 			}),
 		},
 
@@ -1652,5 +1664,7 @@ module.exports.DIST_DIR = DIST_DIR;
 module.exports.TEST_DIR = TEST_DIR;
 module.exports.readNode = readNode;
 module.exports.isTestNode = isTestNode;
+// The folders the engine signature covers beside the engine's own (packages/server/scripts/tasks.js)
+module.exports.CPP_NODE_DIRS = CPP_NODE_DIRS;
 module.exports.syncNodes = syncNodes;
 module.exports.capture = capture;

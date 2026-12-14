@@ -119,15 +119,11 @@ Visit the [Releases page](https://github.com/rocketride-org/rocketride-server/re
 
 ### Engine cache
 
-`builder server:download` skips compiling the engine (a CI build of ~31 minutes instead of ~54) when it finds one built from the same `packages/server` source. It looks in three places, in order:
+`builder engine:build` skips compiling the C++ side when the same C++ sources were built before. It computes one signature over what the engine and the C++ node libraries are compiled from (the engine's sources and CMake files without their test trees, the vcpkg manifest, ports, triplets and version, `packages/java`, and the whole folder of every node that has a `CMakeLists.txt`) and looks in the `engine-cache` release for `rocketride-engine-<hash>-<platform>.manifest.json` and its `.tar.gz` / `.zip`, where `<hash>` is the first 16 hex characters of the signature. Python is no part of the signature: a change to `packages/rocketlib`, `packages/ai` or a Python node downloads the same engine.
 
-1. The `engine-cache` release: `rocketride-engine-<hash>-<platform>.manifest.json` and `.tar.gz` / `.zip`, where `<hash>` is the first 16 hex characters of the server source hash.
-2. The stable release, `server-v{version}`.
-3. The prerelease, `server-v{version}-prerelease`.
+A bundle holds the compiled engine, the C++ node libraries and the runtime the engine starts with (the Python runtime of the vcpkg tree, the JRE and jars, the compiler's runtime libraries), and nothing else. `server:build` stages rocketlib, pip, the ai modules and the nodes around it from the checkout, whether the engine was compiled or downloaded. `--nodownload` skips the cache, and so does a `--cmake-config` other than `Release`: the cached engines are all `Release`.
 
-The first manifest whose full `server.buildHash` and `vcpkg.version` match the local ones wins. Anything missing falls through to the next, then to compiling. `--suffix=NAME` tries only `server-v{version}-NAME`. `--nodownload` tries nothing, and neither does a `--cmake-config` other than `Release`: the published engines are all `Release`.
-
-The `engine-cache` job in `prerelease.yaml` publishes the engines each develop and stage run just compiled (`scripts/release/engine-cache-publish.mjs`) and keeps the 16 most recently used hashes: a hash's last upload or the last download a run saw, recorded in each asset's label. The release is an internal CI cache: a prerelease, never "latest", and not something to install from. Only pushes to this repository's `develop` and `stage`, or a manual dispatch, publish to it. Pull request CI never does.
+`builder engine:test` packs the bundle of an engine it compiled, then runs `aptest` and `engtest` on it; an engine that came from the cache is not tested again. In CI the build job uploads each bundle that passed, and the `engine-cache` job of `ci.yml` publishes them (`scripts/release/engine-cache-publish.mjs`), keeping the 50 most recently used signatures: a signature's last upload or the last download a run saw, recorded in each asset's label. The release is an internal CI cache: a prerelease, never "latest", and not something to install from. A run of this repository's own branches publishes to it; a pull request from a fork has a read-only token and only downloads.
 
 ## Stable Releases
 

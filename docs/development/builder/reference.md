@@ -54,6 +54,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `client-python` | Python SDK | build, clean, test |
 | `client-typescript` | TypeScript/JavaScript SDK | build, check, clean, freeze, regen, test |
 | `docs` | Documentation site | build, check, clean, dev, export, serve, test |
+| `engine` | C++ engine and C++ nodes: compiled, or downloaded when the same C++ sources were built before | build, test, publish, signature |
 | `events-ui` | Event monitor application | build, clean, dev |
 | `explorer-ui` | File explorer application | build, clean |
 | `hash` | C++ filter fingerprinting document content, for deduplication | build |
@@ -68,7 +69,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `playground-ui` | Playground: one front end for every agent (app + dev tool) | build, clean, dev, test |
 | `profiler-ui` | cProfile process profiler | build, clean |
 | `rocket-ui` | Data toolchain interface application | build, clean, dev |
-| `server` | C++ engine (downloads pre-built first, or compile from source) | build, compile, clean, test, build-all, clean-all, configure-cmake, dev, package, run, setup-test-deps |
+| `server` | Server distribution, built around the engine: rocketlib, pip, the ai modules, the nodes, the shell and the clients | build, compile, clean, test, build-all, clean-all, configure-cmake, dev, package, run, setup-test-deps |
 | `shared` | RocketRide shared source library | check-gallery-tokens, gen-gallery-tokens, test |
 | `shell` | Shell platform (host + frozen API surface) | build, check, clean, dev, freeze, regen, regen-derived, test |
 | `sql-ui` | SQL Explorer application | build, clean, dev |
@@ -100,8 +101,9 @@ build action, for a change-build-test cycle on one node:
 ./builder hash:build
 ```
 
-It takes the engine the same way `server:build` does — a prebuilt download when
-the local `packages/server` sources match a release, a source compile otherwise —
+It takes the engine the same way `server:build` does — a download when the
+engine cache holds one built from the same C++ sources, a source compile
+otherwise (see [The engine: compiled or downloaded](#the-engine-compiled-or-downloaded)) —
 and links the node against the engine in `dist/server`, never a build tree.
 
 A node also links the native packages the engine was built with. It has no
@@ -135,6 +137,55 @@ fails with the same text instead of a bare factory-not-found:
 The node module <dist>/nodes/my_node/libmy_node.so for 'my_node' was built against another engine's class layout (its stamp <module stamp>, this engine's <engine stamp>); it is refused. Rebuild it against this engine
 The node module <dist>/nodes/my_node/libmy_node.so for 'my_node' exports no rocketrideNodeAbi: it was built before the engine checked node layouts, against an unknown one; it is refused. Rebuild it against this engine
 ```
+
+### The engine: compiled or downloaded
+
+`engine:*` is the C++ side alone: the engine, the C++ node libraries, and the
+runtime the engine starts with (the Python runtime of the vcpkg tree, the JRE
+and jars, the compiler's runtime libraries). `server:build` calls it first and
+then builds the distribution around it — rocketlib (`packages/rocketlib`), pip,
+the ai modules, the Python nodes, the shell and the clients — from the checkout,
+whether the engine was compiled or downloaded.
+
+```bash
+./builder engine:signature   # the signature of this checkout's C++ sources
+./builder engine:build       # the engine and the C++ nodes: downloaded, or compiled
+./builder engine:test        # build, pack the bundle, run aptest and engtest
+```
+
+`engine:build` decides by one **signature**, a hash over what the C++ build is
+made from and nothing else:
+
+- `packages/server/engine`, `engine-core`, `engine-lib`, `engine-mod` and
+  `cmake`, without their `test` trees; `CMakeLists.txt` and `vcpkg.json`
+- the vcpkg version, and `packages/java`
+- the whole folder of every node under the node sources that has a
+  `CMakeLists.txt` (found by that file, not listed anywhere)
+
+Python is no part of it, so a change to rocketlib, `packages/ai` or a Python
+node keeps the signature. With the signature in hand:
+
+1. `dist/server` already holds an engine of this signature: nothing to do.
+2. The `engine-cache` release holds a bundle named for it
+   (`rocketride-engine-<first 16 hex>-<platform>`): downloaded and unpacked.
+3. Otherwise the engine and the C++ nodes are compiled.
+
+`--force` compiles whatever is there, `--nodownload` skips step 2, and a
+`--cmake-config` other than `Release` always compiles (the cache holds Release
+engines only).
+
+`engine:test` packs the bundle first, from the list of files the compile steps
+registered, so nothing a build adds to `dist/server` afterwards is in it. It
+then stages what the two test binaries need around the engine (`engtest` builds
+pipelines, which import rocketlib, the ai modules and the nodes: the
+`server:build` steps) and runs `aptest` and `engtest`. A bundle that passes is
+moved to `dist/artifacts/engine`. An engine that came from the cache is not
+tested again: only bundles that passed are published. Neither is one that
+already passed here at this signature.
+
+In CI the build job uploads each bundle that passed, and the `engine-cache` job
+of `ci.yml` publishes them. `engine:publish` does the same from a machine with
+`gh` signed in and write access to the releases.
 
 ### Build output layout
 
@@ -255,7 +306,7 @@ and on manual runs. The job is not part of `CI OK` yet.
 ## Compiler toolchain (C++ engine)
 
 The engine builds with **clang 16–18 + libc++** (it doesn't compile with clang ≥ 19).
-`server:setup-tools` (run by `scripts/compiler-unix.sh`) provisions it on **Fedora,
+`engine:setup-tools` (run by `scripts/compiler-unix.sh`) provisions it on **Fedora,
 Ubuntu, and macOS**:
 
 - **macOS** — uses the system **Apple Clang** (Xcode Command Line Tools) as-is.

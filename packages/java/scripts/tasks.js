@@ -322,21 +322,28 @@ function makeSyncOutputsAction(options = {}) {
 			const jreDist = path.join(DIST_DIR, 'jre');
 			if (await exists(JRE_DIR)) {
 				task.output = 'Syncing JRE...';
-				const jreStats = await syncDir(JRE_DIR, jreDist, { package: true });
+				const jreStats = await syncDir(JRE_DIR, jreDist, { package: true, engine: true });
 				task.output = `JRE: ${formatSyncStats(jreStats)}`;
 			}
 
 			// Copy rocketride-core.jar and its log4j dependencies
-			await syncFile(path.join(buildCoreDir, 'rocketride-core-1.0.jar'), distCoreJar, { package: true });
-			await syncDir(path.join(buildCoreDir, 'dependency'), libDir, { mirror: false, package: true });
+			await syncFile(path.join(buildCoreDir, 'rocketride-core-1.0.jar'), distCoreJar, {
+				package: true,
+				engine: true,
+			});
+			await syncDir(path.join(buildCoreDir, 'dependency'), libDir, {
+				mirror: false,
+				package: true,
+				engine: true,
+			});
 
 			// Copy rocketride-dbgconn.jar
 			const dbgconnJarWithDeps = path.join(buildDbgconnDir, 'rocketride-dbgconn-2.0-jar-with-dependencies.jar');
 			const dbgconnJar = path.join(buildDbgconnDir, 'rocketride-dbgconn-2.0.jar');
 			if (await exists(dbgconnJarWithDeps)) {
-				await syncFile(dbgconnJarWithDeps, distDbgconnJar, { package: true });
+				await syncFile(dbgconnJarWithDeps, distDbgconnJar, { package: true, engine: true });
 			} else if (await exists(dbgconnJar)) {
-				await syncFile(dbgconnJar, distDbgconnJar, { package: true });
+				await syncFile(dbgconnJar, distDbgconnJar, { package: true, engine: true });
 			} else {
 				throw new Error(`no dbgconn jar in ${buildDbgconnDir}`);
 			}

@@ -99,10 +99,10 @@ function makeNodeModule({ name, srcDir, description, extraSteps = [] }) {
 				action: () => ({
 					description: `Build node ${name}`,
 					steps: [
-						'server:setup-tools',
+						'engine:setup-tools',
 						'vcpkg:submodule-build',
 						'java:setup-jdk',
-						'server:build-core',
+						'engine:build-core',
 						`${name}:compile`,
 						`${name}:stage`,
 						...extraSteps,
@@ -205,7 +205,7 @@ async function stageNodeLibrary(name, nodeDir, stats = {}) {
 		const built = path.join(BUILD_NODES_DIR, name, file);
 		if (!(await exists(built))) continue;
 
-		await syncFile(built, path.join(SEED_NODES_DIR, name, file), { package: true }, stats);
+		await syncFile(built, path.join(SEED_NODES_DIR, name, file), { package: true, engine: true }, stats);
 	}
 
 	return formatSyncStats(stats);
@@ -265,7 +265,7 @@ async function nodeLibrary(name, srcDir) {
  * it, the engine whose ABI it imports, and the target it is built for.
  *
  * Content, not timestamps, so the value means the same on every machine - a
- * distribution publishes it (see server:download) and a node can tell whether
+ * distribution publishes it (see engine:fetch) and a node can tell whether
  * the library that came with one was built from the sources it has.
  */
 async function nodeSourceHash(name, nodeDir, triplet) {

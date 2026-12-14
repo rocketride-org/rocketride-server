@@ -198,7 +198,7 @@ a `symbols/` store next to the engine, keyed by debug-ID:
 symbols/<module>/<debug-id>/<module>.sym
 ```
 
-The build setup (`server:setup-tools`) fetches a prebuilt `dump_syms` and puts it on
+The build setup (`engine:setup-tools`) fetches a prebuilt `dump_syms` and puts it on
 the build `PATH` automatically, so symbols are generated out of the box. If it's
 still missing the build prints `WARNING: dump_syms not found` and the step is
 skipped (you can also install it manually with `cargo install dump_syms`, or
@@ -214,7 +214,7 @@ store or the separated `.debug` next to it (via `.gnu_debuglink`).
 
 ### Installing the readers (one time)
 
-`dump_syms` (symbol generation) is installed by `server:setup-tools`; the dump
+`dump_syms` (symbol generation) is installed by `engine:setup-tools`; the dump
 readers are not. Build/fetch them and put them on your `PATH` (`/usr/local/bin`
 below; anywhere on `PATH` works). `lldb` and `gdb` come from your distro or LLVM.
 

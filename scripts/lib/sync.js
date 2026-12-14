@@ -24,6 +24,8 @@ const SERVER_DIR = path.join(DIST_ROOT, 'server');
  * @param {string[]} options.ignore - Glob patterns to ignore (default: '\*\*\/\_\_pycache\_\_\/\*\*')
  * @param {boolean} options.mirror - Remove files in dest that don't exist in source (default)
  * @param {boolean} options.package - Package the files for the server artifact
+ * @param {boolean} options.engine - With `package`: the files are compiled output of the engine, and go into the
+ *   engine bundle as well (the C++ build's own cache, see engine:package)
  * @param {boolean} options.dryRun - If true, compute stats only; do not copy, delete, or update package state
  * @param {Object} stats - Shared stats object with number of changed (added, updated, deleted) and unchanged files
  * @returns {Promise<{ added: number, updated: number, deleted: number, changed: number, unchanged: number }>}
@@ -128,6 +130,8 @@ async function syncDir(
 			return relPath;
 		});
 		await setState(['package', src], relPaths);
+		// A compiled output of the engine is listed for its bundle too (engine:package)
+		if (options.engine) await setState(['enginePackage', src], relPaths);
 	}
 
 	return stats;
@@ -201,6 +205,8 @@ async function syncFile(
 			throw new Error(`Destination path ${dest} is not a subdirectory of ${SERVER_DIR}`);
 		}
 		await setState(['package', src], [relPath]);
+		// A compiled output of the engine is listed for its bundle too (engine:package)
+		if (options.engine) await setState(['enginePackage', src], [relPath]);
 	}
 
 	return stats;

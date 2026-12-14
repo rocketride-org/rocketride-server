@@ -51,9 +51,11 @@ lib.execCommand = async (command, args = [], opts = {}) => {
 async function firstRunArgs(tasksFile, name, options, bracket) {
 	// Only this action's runs are read
 	runs.length = 0;
-	// The action, found in its module's table as the builder's registry finds it
-	const mod = require(path.join(__dirname, '..', '..', tasksFile));
-	const def = mod.actions.find((action) => action.name === name);
+	// The action, found in its module's table as the builder's registry finds it: a tasks file
+	// exports one module, or several (the server's exports the engine's beside its own)
+	const exported = require(path.join(__dirname, '..', '..', tasksFile));
+	const mods = Array.isArray(exported) ? exported : [exported];
+	const def = mods.flatMap((mod) => mod.actions).find((action) => action.name === name);
 	// Run it beside the server its test bracket would have started
 	const ctx = { options, brackets: bracket ? { [bracket]: { serverUri: 'http://localhost:1' } } : {} };
 	await def.action(options).run(ctx, { output: '' });
