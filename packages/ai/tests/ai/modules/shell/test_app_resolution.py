@@ -377,7 +377,7 @@ def test_apps_session_is_gone(monkeypatch):
 # R303 — an app's pipes folder, beside its bundle on disk, is never served
 # =============================================================================
 
-#: A platform app's pipe: on disk in static/apps/<id>.source/, and in a seeded version's source/ tree
+#: A platform app's pipe: on disk in seed/apps/<id>.source/, and in a seeded version's source/ tree
 SOURCE_PIPE = b'{"pipeline": {"schema": 2, "project_id": "home-pipe", "components": []}}'
 
 #: What the fake shell build's SPA document holds
@@ -385,19 +385,22 @@ SHELL_INDEX = b'<html>shell</html>'
 
 
 def _source_folder_client(tmp_path, monkeypatch):
-    """The artifact routes plus the shell route over an engine whose static tree holds the app's .source folder.
+    """The artifact routes plus the shell route over an engine whose seed tree holds the app's .source folder.
 
-    The store holds the seeded version's dist/ and, beside it, the source/
-    tree the seed writes the pipe into; only ``rocketride.home`` has a
-    registry version, as on a real engine (no row is named ``*.source``).
+    On disk the engine has ``static/shell`` (served) and, beside ``static``,
+    ``seed/apps`` (read by the seed only). The store holds the seeded
+    version's dist/ and, beside it, the source/ tree the seed writes the pipe
+    into; only ``rocketride.home`` has a registry version, as on a real
+    engine (no row is named ``*.source``).
     """
     static = tmp_path / 'static'
+    seed = tmp_path / 'seed'
     (static / 'shell').mkdir(parents=True)
     (static / 'shell' / 'index.html').write_bytes(SHELL_INDEX)
-    (static / 'apps' / 'rocketride.home').mkdir(parents=True)
-    (static / 'apps' / 'rocketride.home' / 'remoteEntry.js').write_bytes(b'export {}')
-    (static / 'apps' / 'rocketride.home.source').mkdir(parents=True)
-    (static / 'apps' / 'rocketride.home.source' / 'SQL.pipe').write_bytes(SOURCE_PIPE)
+    (seed / 'apps' / 'rocketride.home').mkdir(parents=True)
+    (seed / 'apps' / 'rocketride.home' / 'remoteEntry.js').write_bytes(b'export {}')
+    (seed / 'apps' / 'rocketride.home.source').mkdir(parents=True)
+    (seed / 'apps' / 'rocketride.home.source' / 'SQL.pipe').write_bytes(SOURCE_PIPE)
     monkeypatch.setattr(shell_mod, '_root_dir', str(tmp_path))
     monkeypatch.setattr(shell_mod, '_shell_root', str(static / 'shell'))
 
@@ -444,10 +447,17 @@ def test_the_apps_route_never_serves_an_apps_pipes(tmp_path, monkeypatch, url):
 
 @pytest.mark.parametrize(
     'url',
-    ['/shell/%2e%2e/apps/rocketride.home.source/SQL.pipe', '/shell/..%2Fapps%2Frocketride.home.source%2FSQL.pipe'],
+    [
+        '/shell/%2e%2e/apps/rocketride.home.source/SQL.pipe',
+        '/shell/..%2Fapps%2Frocketride.home.source%2FSQL.pipe',
+        # Out of static/ altogether, into the seed tree beside it
+        '/shell/%2e%2e/%2e%2e/seed/apps/rocketride.home.source/SQL.pipe',
+        '/shell/..%2F..%2Fseed%2Fapps%2Frocketride.home.source%2FSQL.pipe',
+        '/shell/%2e%2e/%2e%2e/seed/apps/rocketride.home/remoteEntry.js',
+    ],
 )
 def test_the_shell_route_never_walks_out_to_an_apps_pipes(tmp_path, monkeypatch, url):
-    """The one route that reads the static tree on disk keeps a walk out of shell/ to the SPA document."""
+    """The one route that reads the static tree on disk keeps a walk out of shell/, to the seed tree too, to the SPA document."""
     client = _source_folder_client(tmp_path, monkeypatch)
 
     resp = client.get(url, follow_redirects=False)

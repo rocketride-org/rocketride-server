@@ -1,5 +1,6 @@
 {
 	"title": "Exa Search",
+	"version": "1.0.0",
 	"protocol": "tool_exa_search://",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],

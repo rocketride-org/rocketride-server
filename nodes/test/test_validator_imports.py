@@ -44,9 +44,9 @@ toothless again, that case fails and the forty beside it stop meaning anything i
 The engine's OWN runtime requirements are subtracted from that list, and the subtraction matters:
 ``packages/ai/src/ai/requirements.txt`` declares ``requests``, so the engine ships it and CONFIG
 mode has it even though several nodes name it too. The files subtracted are the ones
-``packages/server/scripts/tasks.js`` installs with the server, the shared
-``nodes/src/nodes/requirements.txt`` among them. Refusing too much accuses working code as surely
-as refusing too little passes broken code.
+``packages/server/scripts/tasks.js`` installs with the server, the engine's baseline
+``packages/rocketlib/requirements.txt`` among them. Refusing too much
+accuses working code as surely as refusing too little passes broken code.
 
 Platforms: nothing here depends on where a requirement is installed, which is the point of asking
 the declarations instead. The installed metadata is read only to map a distribution to its import
@@ -123,10 +123,10 @@ _REPO_ROOT = NODES_ROOT.parents[2]
 
 #: The requirement files that install WITH THE SERVER, so CONFIG mode has them. Named by
 #: ``packages/server/scripts/tasks.js``, which is what actually installs them -- including the
-#: SHARED ``nodes/src/nodes/requirements.txt``, which belongs to the engine and not to any node.
+#: engine's Python baseline, which ships at the engine root and belongs to no node.
 _ENGINE_REQUIREMENT_FILES = (
     Path('packages') / 'server' / 'build-requirements.txt',
-    Path('nodes') / 'src' / 'nodes' / 'requirements.txt',
+    Path('packages') / 'rocketlib' / 'requirements.txt',
     Path('packages') / 'ai' / 'src' / 'ai' / 'requirements.txt',
     Path('packages') / 'ai' / 'src' / 'ai' / 'web' / 'requirements.txt',
 )

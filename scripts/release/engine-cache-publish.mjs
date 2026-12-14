@@ -6,25 +6,25 @@
 // =============================================================================
 
 /**
- * Publish the engines a CI build packaged to the `engine-cache` release, named
- * by the server source hash they were built from, and prune it to the most
- * recently used hashes.
+ * Publish the engine bundles a CI build packed and tested to the `engine-cache`
+ * release, named by the engine signature they were built from, and prune it to
+ * the most recently used signatures.
  *
- * `builder server:download` (packages/server/scripts/tasks.js) looks there
- * before the stable release and the prerelease. Those two slots only hold the
- * latest build, so a pull request whose packages/server matched an older
- * develop commit, or stage, compiled the engine (a ~54 min build, not ~31).
+ * `builder engine:fetch` (packages/server/scripts/tasks.js) looks there, and
+ * nowhere else: a build whose C++ sources were built before downloads the
+ * engine and the C++ node libraries instead of compiling them.
  *
- * Input is the directory the build's `server-artifacts-*` were downloaded to:
- * `rocketride-server-v<version>-<platform>.manifest.json` beside its
- * `.tar.gz` / `.zip`. Each pair is uploaded as
- * `rocketride-engine-<first 16 hex of server.buildHash>-<platform>.*`, archive
- * first, so a manifest that can be read always has its archive. A second run
- * for the same hash replaces the assets (--clobber); a race between two runs
- * is retried, and an asset another run already pruned is not an error.
+ * Input is a directory of bundles as `builder engine:test` leaves them in
+ * dist/artifacts/engine (CI: the build's `engine-bundle-*` artifacts):
+ * `rocketride-engine-<first 16 hex of the signature>-<platform>.manifest.json`
+ * beside its `.tar.gz` / `.zip`. Each pair is uploaded under its own name,
+ * archive first, so a manifest that can be read always has its archive. A
+ * second run for the same signature replaces the assets (--clobber); a race
+ * between two runs is retried, and an asset another run already pruned is not
+ * an error.
  *
  * Usage:
- *   node scripts/release/engine-cache-publish.mjs <artifacts-dir> [--keep=16] [--dry-run]
+ *   node scripts/release/engine-cache-publish.mjs <bundles-dir> [--keep=50] [--dry-run]
  *
  * Needs `gh`, GH_TOKEN with contents: write, and GH_REPO (owner/name).
  * --dry-run prints the uploads and deletions without making them.
@@ -36,22 +36,22 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const ENGINE_CACHE_TAG = 'engine-cache';
-export const DEFAULT_KEEP = 16;
+export const DEFAULT_KEEP = 50;
 
 const TITLE = 'Engine cache (CI only)';
 const NOTES = [
 	'Internal CI cache, not a release. Do not download from here: use the `server-v*` releases.',
 	'',
-	'Holds the engines CI compiled for develop and stage, named `rocketride-engine-<hash>-<platform>`,',
-	'where `<hash>` is the first 16 hex characters of the server source hash.',
-	'`builder server:download` checks here before the stable release and the prerelease.',
+	'Holds the engine bundles CI compiled and tested (the C++ engine, the C++ node libraries and the runtime',
+	'the engine starts with), named `rocketride-engine-<hash>-<platform>`, where `<hash>` is the first 16 hex',
+	'characters of the engine signature. `builder engine:fetch` downloads from here.',
 	'',
-	'Published by `.github/workflows/prerelease.yaml` (`scripts/release/engine-cache-publish.mjs`),',
-	`which keeps the ${DEFAULT_KEEP} most recently used hashes.`,
+	'Published by `.github/workflows/ci.yml` (`scripts/release/engine-cache-publish.mjs`),',
+	`which keeps the ${DEFAULT_KEEP} most recently used signatures.`,
 ].join('\n');
 
 const PLATFORMS = ['linux-x64', 'win64', 'darwin-arm64', 'darwin-x64'];
-const MANIFEST_RE = new RegExp(`^rocketride-server-v.+-(${PLATFORMS.join('|')})\\.manifest\\.json$`);
+const MANIFEST_RE = new RegExp(`^rocketride-engine-([0-9a-f]{16})-(${PLATFORMS.join('|')})\\.manifest\\.json$`);
 const ASSET_RE = /^rocketride-engine-([0-9a-f]{16})-(.+?)\.(manifest\.json|tar\.gz|zip)$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 
@@ -67,7 +67,7 @@ export function parseEngineAssetName(name) {
 }
 
 /**
- * The packaged engines in a directory, one per platform manifest.
+ * The engine bundles in a directory, one per platform manifest.
  *
  * @returns {Promise<Array<Object>>} Each {platform, hash, vcpkg, manifest,
  *   archive, ext}: the two paths, and the archive's extension
@@ -79,13 +79,17 @@ export async function collectArtifacts(dir) {
 	for (const name of names.sort()) {
 		const match = name.match(MANIFEST_RE);
 		if (!match) continue;
-		const platform = match[1];
+		const [, hash16, platform] = match;
 		const manifest = path.join(dir, name);
 
 		const state = JSON.parse(await fs.readFile(manifest, 'utf8'));
 		const hash = state?.server?.buildHash;
 		if (typeof hash !== 'string' || !HASH_RE.test(hash)) {
 			throw new Error(`${name}: server.buildHash is not a SHA-256 hex digest (${JSON.stringify(hash)})`);
+		}
+		// The name is what a download asks for, so it must be this signature's
+		if (!hash.startsWith(hash16)) {
+			throw new Error(`${name}: named for ${hash16}, but its server.buildHash is ${hash}`);
 		}
 		const vcpkg = state?.vcpkg?.version ?? null;
 
@@ -96,7 +100,7 @@ export async function collectArtifacts(dir) {
 		artifacts.push({ platform, hash, vcpkg, manifest, archive: path.join(dir, `${base}.${ext}`), ext });
 	}
 
-	if (!artifacts.length) throw new Error(`No rocketride-server-v*-<platform>.manifest.json in ${dir}`);
+	if (!artifacts.length) throw new Error(`No rocketride-engine-<hash>-<platform>.manifest.json in ${dir}`);
 	return artifacts;
 }
 
@@ -257,7 +261,7 @@ async function listAssets(gh, repo) {
  * Publish every engine in `dir` and prune the release.
  *
  * @param {Object} opts
- * @param {string} opts.dir - Directory holding the build's server artifacts
+ * @param {string} opts.dir - Directory holding the build's engine bundles
  * @param {string} opts.repo - owner/name
  * @param {number} [opts.keep] - Hashes to keep after pruning
  * @param {boolean} [opts.dryRun] - Print the writes instead of making them

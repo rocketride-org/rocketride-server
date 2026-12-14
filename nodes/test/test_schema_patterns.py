@@ -345,6 +345,7 @@ def test_every_pattern_reads_the_same_in_the_panel_engine(tmp_path):
 
 
 @pytest.mark.parametrize('logical_type', _node_schemas())
+@pytest.mark.full
 def test_every_pattern_answers_quickly_for_the_longest_value_it_will_be_given(logical_type):
     """A pattern is given whatever was saved, so its cost is part of its correctness.
 

@@ -40,6 +40,10 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         if isinstance(pipeline.get('pipeline'), dict):
             pipeline = pipeline['pipeline']
 
+        # The route authenticates no caller: the nodes it names are the ones the rail serves with no caller (the
+        # platform's public nodes); a published node is left out, and the engine names it unknown
+        node_store.use(await node_store.resolve(None, pipeline, strict=False))
+
         # Single-component form (node config panel / IComponentValidatePayload).
         # The engine dispatches on a root-level 'component'; wrapping it hides
         # that key and the engine answers "'pipeline.components' must be an array".

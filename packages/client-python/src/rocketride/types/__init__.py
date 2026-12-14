@@ -74,7 +74,6 @@ from .client import (
     ConnectResult,
     ServerInfoResult,
     AppManifestEntry,
-    DevEntry,
 )
 
 # Pipeline types: the structures that describe a pipeline's topology — its
@@ -264,6 +263,9 @@ from .service import (
     SERVICE_SECTION,
     SERVICE_INVOKE_SLOT,
     SERVICE_INPUT_LANE,
+    SERVICE_CREDENTIALS,
+    SERVICE_SECRET_FIELD,
+    SERVICE_SUMMARY,
     SERVICE_DEFINITION,
     SERVICES_RESPONSE,
     VALIDATION_ERROR,
@@ -294,7 +296,6 @@ __all__ = [
     'ConnectResult',
     'ServerInfoResult',
     'AppManifestEntry',
-    'DevEntry',
     # Pipeline types
     'AppPipeRef',
     'BillingPlan',
@@ -349,6 +350,9 @@ __all__ = [
     'SERVICE_SECTION',
     'SERVICE_INVOKE_SLOT',
     'SERVICE_INPUT_LANE',
+    'SERVICE_CREDENTIALS',
+    'SERVICE_SECRET_FIELD',
+    'SERVICE_SUMMARY',
     'SERVICE_DEFINITION',
     'SERVICES_RESPONSE',
     'VALIDATION_ERROR',

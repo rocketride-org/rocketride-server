@@ -36,6 +36,7 @@ const {
 	DIST_ROOT,
 	exists,
 	syncFile,
+	isListed,
 	setState,
 	getState,
 	saveSourceHash,
@@ -117,8 +118,18 @@ function makeCopyOutputsAction(options = {}) {
 	return {
 		locks: ['parse'],
 		run: async (ctx, task) => {
-			// Skip if already copied
-			if (!options.force && !ctx.parseSourceChanged && (await exists(distParseJar))) {
+			// Skip if already copied, and still listed for the engine bundle: a compile that
+			// follows a downloaded engine drops the bundle's lists and leaves the jars in dist,
+			// and jars that are there but unlisted would be left out of the next bundle.
+			// The dependency folder is the last thing this step lists, after the config
+			// and the jar: listed, every sync before it ran to its end
+			if (
+				!options.force &&
+				!ctx.parseSourceChanged &&
+				(await exists(distParseJar)) &&
+				(await isListed(path.join(BUILD_DIR, 'rocketride-parse.jar'), { engine: true })) &&
+				(await isListed(path.join(BUILD_DIR, 'dependency'), { engine: true }))
+			) {
 				task.output = 'Already copied';
 				return;
 			}
@@ -127,14 +138,14 @@ function makeCopyOutputsAction(options = {}) {
 
 			// Copy tika-config.xml
 			const tikaConfig = path.join(SRC_DIR, 'tika-config.xml');
-			await syncFile(tikaConfig, path.join(DIST_DIR, 'tika-config.xml'), { package: true });
+			await syncFile(tikaConfig, path.join(DIST_DIR, 'tika-config.xml'), { package: true, engine: true });
 
 			// Copy the parse jar, named by the pom's finalName
 			const tikaJar = path.join(BUILD_DIR, 'rocketride-parse.jar');
-			await syncFile(tikaJar, distParseJar, { package: true });
+			await syncFile(tikaJar, distParseJar, { package: true, engine: true });
 
 			// Copy tika dependencies
-			await syncDir(path.join(BUILD_DIR, 'dependency'), libDir, { mirror: false, package: true });
+			await syncDir(path.join(BUILD_DIR, 'dependency'), libDir, { mirror: false, package: true, engine: true });
 
 			// Stored once the jar is in the dist, so a failed build is retried
 			await saveSourceHash('parse.srcHash', ctx.parseSourceHash ?? (await parseFingerprint()));
