@@ -1,5 +1,6 @@
 {
 	"title": "Accessibility Describe",
+	"version": "1.0.0",
 	"protocol": "accessibility_describe://",
 	"classType": ["image"],
 	"capabilities": ["invoke"],

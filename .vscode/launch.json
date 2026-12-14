@@ -12,6 +12,10 @@
 		// If subProcess is true, executing a task will automatically connect that task
 		// as a subprocess to the existing debugger. You cannot debug with the vscode extension
 		// if this is true.
+		//
+		// --nodes names the folder of node sources: a node found there is loaded from it,
+		// so a breakpoint in a node's source binds; any other node comes from the rail.
+		// Without it every node comes from the rail, as in production.
 		//--------------------------------------------------------------------------------------
 		{
 			"name": "Python - EaaS",
@@ -31,7 +35,7 @@
 			"subProcess": true,
 			"cwd": "${workspaceFolder}/dist/server",
 			"program": "${workspaceFolder}/dist/server/ai/eaas.py",
-			"args": ["--trace=debugOut"]
+			"args": ["--trace=debugOut", "--nodes=${workspaceFolder}/nodes/src/nodes"]
 		},
 		{
 			//--------------------------------------------------------------------------------------
@@ -87,7 +91,8 @@
 			"cwd": "${workspaceRoot}/dist/server",
 			"args": [
 				//-- Options
-				"ai/eaas.py"
+				"ai/eaas.py",
+				"--nodes=${workspaceFolder}/nodes/src/nodes"
 			]
 		},
 		//--------------------------------------------------------------------------------------

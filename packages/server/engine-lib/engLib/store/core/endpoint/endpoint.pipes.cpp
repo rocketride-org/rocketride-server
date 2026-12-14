@@ -464,8 +464,52 @@ int IServiceEndpoint::getPipeCount() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
                                                uint64_t traceId) noexcept {
+    return bindPipe(traceLevel, traceId, 0);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Gets a pipe that starts a request tree under the id its caller
+///		chose. The server numbers the requests it sends (1, 2, 3 ... per
+///		engine process), so the owner of a request is known before the
+///		request runs and every event the pipe emits carries a number the
+///		server already holds.
+///	@param[in]	traceLevel
+///		The trace level of this binding
+///	@param[in]	newTraceId
+///		The new tree's id: not 0, below CONST_ENGINE_TRACE_BASE (the
+///		engine's own ids start there), and held by no busy pipe
+///	@returns
+///		ErrorOr<ServicePipe>
+//-------------------------------------------------------------------------
+ErrorOr<ServicePipe> IServiceEndpoint::getPipeAs(
+    PIPELINE_TRACE_LEVEL traceLevel, uint64_t newTraceId) noexcept {
+    if (!newTraceId || newTraceId >= CONST_ENGINE_TRACE_BASE)
+        return APERR(Ec::InvalidParam,
+                     "A request's trace id is 1 or above and below the "
+                     "engine's own ids",
+                     newTraceId);
+    return bindPipe(traceLevel, 0, newTraceId);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The one implementation of getPipe and getPipeAs.
+///	@param[in]	traceLevel
+///		The trace level of this binding (ignored when joining a tree)
+///	@param[in]	traceId
+///		The live tree to join, or 0 to start a new one
+///	@param[in]	newTraceId
+///		With traceId 0: the id the new tree starts under, or 0 for the
+///		engine's own next id
+///	@returns
+///		ErrorOr<ServicePipe>
+//-------------------------------------------------------------------------
+ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
+                                                uint64_t traceId,
+                                                uint64_t newTraceId) noexcept {
     // Counted in until it returns, or refused once the endpoint's teardown
-    // has begun (R351 item 2): the teardown waits for every getPipe() in
+    // has begun: the teardown waits for every getPipe() in
     // progress before it ends a stack or a global, so a pipe is never built
     // from globals being freed, pushed while the stacks are taken down, or
     // stamped (closing cleared) after the teardown marked it closing
@@ -495,12 +539,15 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // Stamps the binding onto a pipe that is busy for us. Runs UNDER
     // m_stackLock: the tree lookup below reads these fields of every busy
     // pipe under the same lock, so a pipe is never visible as busy with the
-    // previous holder's id. A new tree's id is minted from the process-wide
-    // counter and never comes back; the slot (pipeId) does
+    // previous holder's id. A new tree's id is the one its caller named
+    // (getPipeAs), else minted from the process-wide counter; neither comes
+    // back, the slot (pipeId) does
     auto stamp = [&](ServicePipe &bound) noexcept {
         bound->traceId =
-            traceId ? traceId
-                    : s_nextTraceId.fetch_add(1, std::memory_order_relaxed);
+            traceId      ? traceId
+            : newTraceId ? newTraceId
+                         : s_nextTraceId.fetch_add(1,
+                                                   std::memory_order_relaxed);
         bound->traceLevel = traceLevel;
         bound->bindDepth = bindDepth;
 
@@ -510,7 +557,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
 
         // A new binding: every instance of the chain is constructed again
         // on its first touch under this generation (plan 4.1 rule 2); a
-        // node's handle of it may call in again (R325)
+        // node's handle of it may call in again
         ++bound->generation;
         bound->closing = false;
         bound->endingGeneration = 0;
@@ -523,7 +570,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
                                [&] { m_stackLock.unlock(); }};
 
         // Looked at again under the lock the teardown sets it under: a free
-        // pipe is never handed out once the teardown has begun (R351 item 2)
+        // pipe is never handed out once the teardown has begun
         if (m_ending.load())
             return APERR(Ec::InvalidCommand,
                          "The endpoint is ending; no pipe is handed out");
@@ -551,6 +598,18 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
                              "Pipeline binding depth exceeded",
                              filter::pipe::CONST_MAX_BIND_DEPTH,
                              "joining trace", traceId);
+        }
+
+        // A tree started under a named id: no busy pipe holds that id, so
+        // two requests never share one (the caller numbers each once)
+        if (newTraceId) {
+            for (auto &stack : m_instanceStacks) {
+                ServicePipe &holder = (ServicePipe &)stack[0];
+                if (holder->busy && holder->traceId == newTraceId)
+                    return APERR(Ec::InvalidParam,
+                                 "The trace id is in use by a live request",
+                                 newTraceId);
+            }
         }
 
         // Loop through them
@@ -584,7 +643,7 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
 
     // Bind it under the same lock the tree lookup takes. A teardown that
     // began since the push has marked it closing and ends it: it is not
-    // stamped (which would clear that mark) nor handed out (R351 item 2)
+    // stamped (which would clear that mark) nor handed out
     _block() {
         util::Guard stackGuard{[&] { m_stackLock.lock(); },
                                [&] { m_stackLock.unlock(); }};
@@ -628,7 +687,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
                      "The endpoint is not open during call to putPipe");
 
     // Counted in until it returns, or refused once the endpoint's teardown
-    // has begun, but on the thread ending it (R351 item 2): the teardown
+    // has begun, but on the thread ending it: the teardown
     // waits for every put in progress before it ends a stack or a global, so
     // a put's endInstance pass never runs on filters, or releases a slot of
     // a global (releaseBinding -> endBinding -> releaseSlot), the teardown
@@ -660,12 +719,12 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // Calls a node's handle started on another thread during this binding
     // (a worker, a library's callback) are waited for, a bounded time,
     // twice: here (and again once the binding is marked ending, below), so
-    // no node's endInstance runs while such a call is inside the chain
-    // (R351), and after the endInstance pass, for the calls admitted
-    // meanwhile (R325). All share one 5 s budget, so
+    // no node's endInstance runs while such a call is inside the chain,
+    // and after the endInstance pass, for the calls admitted
+    // meanwhile. All share one 5 s budget, so
     // putPipe() stays bounded as it was. A call that cannot finish meanwhile
     // (one waiting on this thread) is let be, and reported; after the pass
-    // it keeps the pipe out of the pool until it ends (R351)
+    // it keeps the pipe out of the pool until it ends
     const auto until =
         std::chrono::steady_clock::now() + std::chrono::seconds(5);
     const auto waitForCalls = [&](const char *when) noexcept {
@@ -685,7 +744,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         waitForCalls("before the endInstance pass; the pass runs with it");
     if (putPipeBeforeMark) putPipeBeforeMark(pipe);
 
-    // From here only this thread binds a node into the binding (R351): a
+    // From here only this thread binds a node into the binding: a
     // node's endInstance may write on into the next node, which binds it
     // then; another thread's call is refused before it constructs a node
     // the pass has already passed
@@ -695,7 +754,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
 
     // A call counted in after the wait's last look, before the mark, may
     // have read no mark yet, and bind a node once the pass has passed it,
-    // leaving it bound into the next caller's binding (R351 item 5). The
+    // leaving it bound into the next caller's binding. The
     // mark comes after the call's count in that case, so the call is seen
     // in flight here and waited for: it binds, and ends, before the pass.
     // A call that looks after the mark is refused. Skipped once the budget
@@ -717,7 +776,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         if (pipe->pipeId < m_instanceStacks.size())
             instances = m_instanceStacks[pipe->pipeId];
     }
-    // The pass is the request's own work (R396): a node's endInstance may
+    // The pass is the request's own work: a node's endInstance may
     // still reach its provider (a last upload, a flush), and the C++ egress
     // clients name the binding current on this thread, so the pass runs
     // inside the request's binding, as its calls did (Binder::callMethods),
@@ -731,7 +790,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
             // Still being built on another thread (releaseBinding gave it
             // its ReleaseWait): not ended under the build, and not left
             // bound for the next request either. Recorded on the pipe, with
-            // the request's binding its end runs in (R396), and the pipe is
+            // the request's binding its end runs in, and the pipe is
             // kept back until the pipe's last call has ended and ended it
             // (third round, item 2)
             if (rc && rc.code() == Ec::Timeout && instance->isBound()) {
@@ -752,24 +811,24 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         pipe->clearCaller();
     }
 
-    // And its binding (R396): a call a node's handle still makes from
+    // And its binding: a call a node's handle still makes from
     // another thread names no binding, so the proxy reads it as
     // engine-level work, never as this request's
     pipe->setBinding({});
 
     // A call a node's handle started on another thread during this binding
-    // finishes before the pipe can serve another binding (R325): new calls
+    // finishes before the pipe can serve another binding: new calls
     // are refused from here, and those in flight are waited for
     pipe->closing = true;
     const bool settled = waitForCalls(
         "after the endInstance pass; the pipe is quarantined until it ends");
     if (!settled || pipe->hasUnended()) {
-        // A call still inside the chain keeps the pipe (R351): it stays
+        // A call still inside the chain keeps the pipe: it stays
         // busy, so the next getPipe() takes another or builds one, and the
         // last call to end gives it back (BoundCall). One that ended since
         // the wait gave up found no mark yet: looked at again, it is given
         // back here, once, whoever takes the mark. The mark is this
-        // binding's generation (R351 item 8). A binding the pass could not
+        // binding's generation. A binding the pass could not
         // end keeps it back the same way (third round, item 2)
         pipe->quarantinedGeneration = ending;
         if (!pipe->takeQuarantine()) return ccode;
@@ -805,7 +864,7 @@ void IServiceEndpoint::releasePipe(const ServicePipe &pipe) noexcept {
 //-------------------------------------------------------------------------
 /// @details
 ///		The last call out of a pipe (BoundCall's count-out) gives it back
-///		if putPipe() quarantined it (R351): the mark is taken (once,
+///		if putPipe() quarantined it: the mark is taken (once,
 ///		whoever takes it: takeQuarantine), what the pass could not end is
 ///		ended (third round, item 2), and the pipe is marked free. Counted
 ///		on m_pipeOps from before the mark is taken until the pipe is free:
@@ -827,7 +886,7 @@ void IServiceEndpoint::givePipeBack(const ServicePipe &pipe) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Before the endpoint's teardown (R351 item 6): refuse every new
+///		Before the endpoint's teardown: refuse every new
 ///		call a node's handle makes into a pipe's instances, and wait for
 ///		those in flight, and for the quarantine the last of them gives
 ///		back, a bounded time (5 s, as putPipe()). The closing mark comes
@@ -839,7 +898,7 @@ void IServiceEndpoint::givePipeBack(const ServicePipe &pipe) noexcept {
 ///		pipe), counted on m_pipeOps across the taking of the mark
 ///
 ///		The getPipe() and putPipe() calls in progress are waited for first,
-///		in the same budget (R351 item 2): a Python holder's runs with the
+///		in the same budget: a Python holder's runs with the
 ///		GIL released on its own thread (data_conn's request threads, a
 ///		node's worker), so one can be in progress when the task ends. The
 ///		ending mark, set under the stack lock with the closing marks,
@@ -924,7 +983,7 @@ bool IServiceEndpoint::endPipeCalls() noexcept {
 ///		Count a getPipe() or putPipe() in (m_pipeOps), under the stack lock
 ///		the ending mark is set under, so either it is counted before the
 ///		mark and endPipeCalls() waits for it, or it sees the mark and is
-///		refused (R351 item 2). A put on the thread ending the endpoint is
+///		refused. A put on the thread ending the endpoint is
 ///		counted in even then: it is a node's endInstance in the teardown
 ///		putting back a sub-pipe it held, and nothing waits for it
 ///	@param[in]	put

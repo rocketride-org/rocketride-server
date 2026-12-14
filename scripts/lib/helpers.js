@@ -108,8 +108,8 @@ function bracket({ name, setup, teardown, steps }) {
  *   name: 'from-source',
  *   condition: (ctx) => !ctx.serverReady,
  *   then: [
- *     { name: 'server:configure', action: makeConfigureAction() },
- *     { name: 'server:compile-engine', action: makeCompileEngineAction() }
+ *     { name: 'engine:configure', action: makeConfigureAction() },
+ *     { name: 'engine:compile', action: makeCompileEngineAction() }
  *   ],
  *   else: [
  *     { name: 'server:use-prebuilt', action: makeUsePrebuiltAction() }
