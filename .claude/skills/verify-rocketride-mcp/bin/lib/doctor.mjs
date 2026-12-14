@@ -81,6 +81,8 @@ export async function doctor(name) {
 		add('postgres container', out.startsWith('Up'), out || 'not running');
 		const ext = execFileSync('docker', ['exec', state.container, 'psql', '-U', 'rruser', '-d', 'rrtenant', '-tAc', "SELECT extversion FROM pg_extension WHERE extname='vector'"], { encoding: 'utf8' }).trim();
 		add('pgvector', ext !== '', `vector ${ext || 'missing'}`);
+		const ssl = execFileSync('docker', ['exec', state.container, 'psql', '-U', 'rruser', '-d', 'rrtenant', '-tAc', 'SHOW ssl'], { encoding: 'utf8' }).trim();
+		add('postgres offers TLS (broker DSNs get sslmode=require)', ssl === 'on', `ssl ${ssl}`);
 	} catch (error) {
 		add('postgres container', false, String(error.message).split('\n')[0]);
 	}

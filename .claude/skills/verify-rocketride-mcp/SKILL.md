@@ -26,7 +26,7 @@ Options: `--instance <name>` (default: the worktree folder name), `--suites none
 1. Clones the integration worktree's engine (`cp -cR <W>/dist/.`, copy-on-write, about 17 MB) if the worktree has no engine in `dist/`. A worktree that configured its own engine (`build/CMakeCache.txt`, piece 3) runs `./builder server:build` instead. Any `./builder` call leaves state in `build/`, so `build/` alone does not count.
 2. Runs `./builder mcp-widgets:build`, `./builder ai:sync` and `./builder client-python:sync-source`, so the engine and the Python SDK run this worktree's code and the dropper widget exists.
 3. Takes the SaaS extension from `git archive` of `origin/feat/named-pipes` (cached by commit in `~/.cache/verify-rocketride-mcp/`), or from `RRV_SAAS_DIR` when you build a SaaS piece.
-4. Starts Docker Desktop if needed, then a `pgvector/pgvector:0.8.0-pg16` container on the instance's own port.
+4. Starts Docker Desktop if needed, then a `pgvector/pgvector:0.8.0-pg16` container on the instance's own port, with TLS on from the image's snakeoil certificate. The SaaS account adds `sslmode=require` to every broker DSN (`AccountBase._pin_dsn_tls`), so without TLS the vector door cannot log in.
 5. Starts the DB broker stand-in (`bin/py/broker.py`), so `rocketride_vector` gets one database per tenant in that container.
 6. Migrates a fresh platform database `rrv_platform` in the container, starts the SaaS engine (`bin/py/boot_saas.py`), and creates the rights fixture (`bin/lib/fixture.mjs`): orgs A and B, teams Alpha, Beta and Gamma, users alice (org A admin), bob (org A member, Beta only), carol (org B admin), root (sys.app), and a key scoped to Alpha.
 7. Starts the OSS engine (`ai/eaas.py`, key `MYAPIKEY`).
@@ -41,7 +41,7 @@ Isolation: an instance claims one of three slots (`~/.rocketlib/verify-rocketrid
 .claude/skills/verify-rocketride-mcp/bin/rrv doctor
 ```
 
-Read-only. It checks the slot claim, that each process is alive and is ours (by pid and command line), that it owns its port, the container and pgvector, the broker, that `dist/server/ai/modules/mcp` matches the worktree's source (run `./builder ai:sync` if not), the built widget, no `dist/server/.env`, `tools/list` on both engines, reporting the tool surface (`legacy` today, `redesign` once piece 2 lands), and that each engine's OAuth protected-resource metadata, found through its 401 challenge as a client finds it, names only local hosts. Run it first whenever anything looks off.
+Read-only. It checks the slot claim, that each process is alive and is ours (by pid and command line), that it owns its port, the container, pgvector and that it offers TLS, the broker, that `dist/server/ai/modules/mcp` matches the worktree's source (run `./builder ai:sync` if not), the built widget, no `dist/server/.env`, `tools/list` on both engines, reporting the tool surface (`legacy` today, `redesign` once piece 2 lands), and that each engine's OAuth protected-resource metadata, found through its 401 challenge as a client finds it, names only local hosts. Run it first whenever anything looks off.
 
 ## Drive
 

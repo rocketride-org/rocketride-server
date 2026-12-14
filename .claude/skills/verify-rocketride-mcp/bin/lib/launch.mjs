@@ -146,6 +146,9 @@ async function ensurePostgres(state) {
 			'-p', `127.0.0.1:${state.ports.pg}:5432`,
 			'-e', 'POSTGRES_USER=rruser', '-e', `POSTGRES_PASSWORD=${state.secrets.pg}`, '-e', 'POSTGRES_DB=rrtenant',
 			PG_IMAGE,
+			// The SaaS account adds sslmode=require to every broker DSN (AccountBase._pin_dsn_tls), so
+			// the vector door refuses a database without TLS. The image's own snakeoil pair serves.
+			'-c', 'ssl=on', '-c', 'ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem', '-c', 'ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key',
 		]);
 	}
 	await waitFor('postgres', async () => {
