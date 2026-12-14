@@ -2688,6 +2688,54 @@ class TestRunEnvironment:
 
         assert run.installs == [] and str(tool) not in depends._processed
 
+    def test_files_that_change_under_the_compile_start_it_again_and_never_cost_a_private_folder(
+        self, run, exe_dir, monkeypatch
+    ):
+        """A build syncing ai beside the install: the compile is started again, and the file installs as usual."""
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        ensure = depends.ensure_constraints
+        tries = []
+
+        def unsettled_twice(requirements=None):
+            tries.append(requirements)
+            if len(tries) <= 2:
+                raise depends.InputsUnsettled('Refusing to compile constraints: ai requirements not found')
+            return ensure(requirements)
+
+        installs = []
+        monkeypatch.setattr(depends, 'ensure_constraints', unsettled_twice)
+        monkeypatch.setattr(depends, '_SETTLE_SECONDS', 0)
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: installs.append(a))
+        monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        depends.depends(str(tool))
+
+        assert len(tries) == 3
+        assert installs == [(str(tool), str(run.cache / 'constraints.txt'))]
+        assert depends._env_dir is None
+
+    def test_files_that_never_hold_still_fail_the_install_and_cost_no_private_folder(self, run, exe_dir, monkeypatch):
+        """Every try finds the files changed: the caller's error, as it stands, and no folder is adopted."""
+        tool = _write(exe_dir / 'tool' / 'requirements.txt', 'beta\n')
+        tries = []
+
+        def never_settled(requirements=None):
+            tries.append(requirements)
+            raise depends.InputsUnsettled('Failed to compile constraints: x went away; start again')
+
+        monkeypatch.setattr(depends, 'ensure_constraints', never_settled)
+        monkeypatch.setattr(depends, '_SETTLE_SECONDS', 0)
+        monkeypatch.setattr(depends, '_install_requirements', lambda *a: pytest.fail('nothing may be installed'))
+        monkeypatch.setattr(depends, '_adopt_private_environment', lambda: pytest.fail('no folder may be adopted'))
+        monkeypatch.setattr(depends, '_apply_pywin32_hack', lambda: None)
+
+        with pytest.raises(depends.InputsUnsettled, match='went away'):
+            depends.depends(str(tool))
+
+        assert len(tries) == depends._SETTLE_TRIES
+        assert depends._env_dir is None and str(tool) not in depends._processed
+
     def test_a_folder_taken_for_this_process_alone_is_said_on_stderr(self, run, exe_dir, monkeypatch, capsys):
         """Without ``shared`` the folder is taken, and stderr names the file and carries the resolver's message."""
         import shutil
