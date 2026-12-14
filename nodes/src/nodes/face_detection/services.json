@@ -1,5 +1,6 @@
 {
 	"title": "Face Detection",
+	"version": "1.0.0",
 	"protocol": "face_detection://",
 	"classType": ["image"],
 	"capabilities": ["experimental", "debug"],

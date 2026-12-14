@@ -82,7 +82,7 @@ function versionMismatch(err: unknown): boolean {
 
 /**
  * A persist refused because the stored pending changes moved on since this
- * store last read or wrote them (another tab or window wrote them, R450), or
+ * store last read or wrote them (another tab or window wrote them), or
  * because they could not be checked. Nothing was written; the layers stay in
  * memory. The message says what to do.
  */
@@ -171,7 +171,7 @@ export class StagingStore implements IStagingStore {
 	 */
 	private attemptedRev: string | undefined = undefined;
 	/**
-	 * False while this store cannot vouch for `seenRev` (R450): its load()
+	 * False while this store cannot vouch for `seenRev`: its load()
 	 * failed short of proving the manifest absent, or a currency check got no
 	 * answer (markUnverified). A persist then re-reads the stored rev first
 	 * and writes only over the manifest this store last saw.
@@ -230,7 +230,7 @@ export class StagingStore implements IStagingStore {
 	 * Restores the persisted layers. A manifest PROVEN absent (provenAbsent)
 	 * means nothing staged. Any other failure to read it throws, and the store
 	 * stays unverified, so no later persist writes an empty or partial set over
-	 * pending changes it could not read (R450). Runs the authoritative orphan
+	 * pending changes it could not read. Runs the authoritative orphan
 	 * sweep afterwards (the GC backstop).
 	 *
 	 * @returns The layers, or null when nothing is staged.
@@ -345,7 +345,7 @@ export class StagingStore implements IStagingStore {
 	/** The chained body of persist(). */
 	private async persistSnapshot(layers: Layer[]): Promise<void> {
 		const client = this.client();
-		// step: an unverified store writes only over the manifest it last saw (R450): the write below is conditioned
+		// step: an unverified store writes only over the manifest it last saw: the write below is conditioned
 		// on that manifest's version when the store holds one; without one, it re-reads the stored rev first
 		if (this.needsCheck()) await this.verifyBeforeWrite(client);
 
@@ -466,7 +466,7 @@ export class StagingStore implements IStagingStore {
 	}
 
 	/**
-	 * Before an unverified store writes (R450): re-reads the stored manifest's
+	 * Before an unverified store writes: re-reads the stored manifest's
 	 * rev, and agrees with checkCurrent about what changed:
 	 * - present at the rev this store last saw: writable;
 	 * - present at another rev (or without one): changed in another tab, refused;
@@ -521,7 +521,7 @@ export class StagingStore implements IStagingStore {
 	}
 
 	/**
-	 * Marks the store unverified (R450): its view of the stored manifest could
+	 * Marks the store unverified: its view of the stored manifest could
 	 * not be checked, so its next persist re-reads the stored rev first.
 	 */
 	markUnverified(): void {
@@ -529,7 +529,7 @@ export class StagingStore implements IStagingStore {
 	}
 
 	/**
-	 * Whether this store can vouch for the manifest it last saw (R450).
+	 * Whether this store can vouch for the manifest it last saw.
 	 *
 	 * @returns False after a failed load or a currency check with no answer, until a write or check verifies it again.
 	 */
@@ -555,8 +555,8 @@ export class StagingStore implements IStagingStore {
 
 	/**
 	 * Whether the stored manifest is still the one this store last loaded or
-	 * wrote, once its own pending writes are done, answered within a time limit
-	 * (R450): 'current'; 'changed' when another writer changed or deleted it
+	 * wrote, once its own pending writes are done, answered within a time limit:
+	 * 'current'; 'changed' when another writer changed or deleted it
 	 * (proven); 'unknown' when it could not be told (no answer in time, or a
 	 * read error that does not prove the manifest absent). The time limit runs
 	 * from the call, so a write still in the queue cannot delay the answer.
@@ -643,7 +643,7 @@ export class StagingStore implements IStagingStore {
 			// step: nothing of this store's is stored; whatever is there belongs to another tab
 			if (this.seenRev === null && this.attemptedRev === undefined) return;
 			const client = this.client();
-			// step: an unverified store deletes only the manifest it last saw (R450): a delete
+			// step: an unverified store deletes only the manifest it last saw: a delete
 			// would otherwise take another tab's newer changes with it. Holding that manifest's
 			// version, the delete itself is conditioned on it; holding none, it re-reads first
 			if (this.needsCheck()) {

@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Landing.ai Parse and Extract validate without leaving the process (R418).
+"""Landing.ai Parse and Extract validate without leaving the process.
 
 ``validateConfig`` runs on the server's event loop, so it keeps the schema check
 and the checks that need no provider (Extract's uploaded schema must decode) and

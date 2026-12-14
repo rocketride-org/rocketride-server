@@ -32,12 +32,43 @@ This module is the behavioral twin of the TypeScript CLI's
 ``src/cli/common.ts`` — changes here must be mirrored there.
 """
 
+import argparse
 import getpass
 import re
+import ssl
 import sys
 from typing import Any, Awaitable, Callable, List, Optional
 
 from .output import Output
+
+
+# Option grammar, identical in both CLIs
+_COUNT = re.compile(r'[0-9]+')
+
+# Number.MAX_SAFE_INTEGER: the largest count the TypeScript CLI holds exactly
+_MAX_EXACT_COUNT = 2**53 - 1
+
+
+def parse_count(text: Optional[str]) -> Optional[int]:
+    """
+    Parse a non-negative integer exactly as typed, or None when it is not an exact one.
+
+    Python counts as high as you like, but past 2^53 a JavaScript number no
+    longer holds the digits it was given; the same range is refused here so
+    both CLIs answer a given count alike.
+    """
+    if text is None or not _COUNT.fullmatch(text):
+        return None
+    value = int(text)
+    return value if value <= _MAX_EXACT_COUNT else None
+
+
+def positive_count(text: str) -> int:
+    """An argparse ``type`` for a count option such as ``--threads``: :func:`parse_count`, and at least 1."""
+    value = parse_count(text)
+    if value is None or value < 1:
+        raise argparse.ArgumentTypeError('not a positive whole number')
+    return value
 
 
 # Clients opened by the running command, disconnected on exit/signal
@@ -102,7 +133,15 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
         re.IGNORECASE,
     ):
         return f"credentials for {uri or 'the server'} were rejected — run 'rocketride login' to re-authenticate"
-    if re.search(
+    # The SDK re-raises a failed connect as ConnectionError(str(e)) inside its except block, so the OS
+    # error underneath is its __context__: a refused or unreachable address, asyncio's "Multiple
+    # exceptions" for a host with several addresses (localhost), or a failed name lookup. A TLS error
+    # is an OSError too, but it does not mean the server is down.
+    cause = err.__cause__ or err.__context__
+    socket_failed = (
+        isinstance(err, ConnectionError) and isinstance(cause, OSError) and not isinstance(cause, ssl.SSLError)
+    )
+    if socket_failed or re.search(
         r'refused|unreachable|timed? ?out|cannot reach|connection (failed|refused|closed)|getaddrinfo',
         message,
         re.IGNORECASE,

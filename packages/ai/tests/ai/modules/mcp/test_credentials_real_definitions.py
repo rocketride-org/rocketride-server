@@ -2,10 +2,13 @@
 """The MCP credentials catalog against the REAL node definitions (R276).
 
 Every node whose definition carries a `credentials` block runs on a keyring
-connection and declares no `env` property, so a catalog built from `env`
-properties alone drops it: MCP then reports "no setup" for it and its start
-is refused AUTH_REQUIRED. These tests read the shipped definitions, not
-fixtures, so a node converted later is covered the day it lands.
+connection, so a catalog that missed the block would report "no setup" for
+it and its start would be refused AUTH_REQUIRED. Every other node with a
+setting flagged secret is listed 'set on the node', and nothing the catalog
+answers holds a ``${NAME}`` placeholder. The ``env`` members some services
+files may still carry are not read: every assertion here holds with or
+without them. These tests read the shipped definitions, not fixtures, so a
+node converted later is covered the day it lands.
 
 A block's `when` (D10) is checked here too: every shipped one names root
 settings of its node and values their enums list, as the server's loader
@@ -17,6 +20,7 @@ when the engine is importable. The engine's nodes are its own install, which
 may predate this tree, so each source is checked against itself.
 """
 
+import dataclasses
 import importlib.util
 import json
 from pathlib import Path
@@ -98,16 +102,16 @@ def test_every_source_node_with_a_credentials_block_is_in_the_catalog():
 
 
 def test_source_connection_nodes_are_never_configured_and_have_no_wiring():
-    # With no connections read, every one is unconfirmed: never configured,
-    # whatever variables the caller has
+    # With no connections read, every one is unconfirmed: never configured
     catalog = creds.catalog_from_definitions(_source_definitions())
     connection_specs = [spec for spec in catalog.values() if spec.connection is not None]
 
     assert connection_specs
     for spec in connection_specs:
-        described = creds.describe_state(spec, creds.evaluate(spec, ['ROCKETRIDE_OPENAI_KEY']))
+        described = creds.describe_state(spec, creds.evaluate(spec))
         assert described['status'] == creds.UNCONFIRMED, spec.name
         assert 'wiring' not in described, spec.name
+        assert spec.fields == (), spec.name
 
 
 def _when_problems(definitions: Dict[str, Any], schema_of) -> list:
@@ -268,3 +272,82 @@ def test_every_engine_resolved_node_with_a_credentials_block_is_in_the_catalog()
     for name, definition in credentialed.items():
         # The engine resolves the block into its type, label included
         assert catalog[name].connection_label == definition['credentials'].get('label', catalog[name].connection)
+
+
+def _resolved_source_definitions() -> Dict[str, Dict[str, Any]]:
+    """Each source definition with its properties resolved from its file alone, as `_file_schema` builds them.
+
+    An authored file lists its settings by name; the engine hands each one
+    over as an object with its ``path``, which is what the catalog walks.
+    """
+    definitions = _source_definitions()
+    global_definitions = _global_definitions()
+    return {
+        name: {**definition, 'properties': _file_schema(definition, global_definitions)['properties']}
+        for name, definition in definitions.items()
+    }
+
+
+def _catalog_reply(spec) -> str:
+    """Everything the catalog answers about ``spec`` with no connections read, as one JSON text."""
+    state = creds.evaluate(spec)
+    return json.dumps(
+        {
+            'entry': dataclasses.asdict(spec),
+            'state': state,
+            'described': creds.describe_state(spec, state),
+            'setup': creds.setup_block(spec, state),
+        }
+    )
+
+
+def test_every_source_node_with_a_secret_and_no_block_is_set_on_the_node():
+    definitions = _resolved_source_definitions()
+    catalog = creds.catalog_from_definitions(definitions)
+    # Read independently of the catalog's walk: a resolved setting flagged secret anywhere in the node
+    with_block = _with_credentials_block(definitions)
+    with_secret = {
+        name
+        for name, definition in definitions.items()
+        if name not in with_block and '"secret": true' in json.dumps(definition['properties'])
+    }
+    secret_only = {name for name, spec in catalog.items() if spec.connection is None}
+
+    # Guard against a vacuous pass: some shipped node takes its secret in its own setting
+    assert secret_only, 'the walk found no node that takes its secret in its own setting'
+    assert secret_only == with_secret
+    for name in sorted(secret_only):
+        spec = catalog[name]
+        described = creds.describe_state(spec, creds.evaluate(spec))
+        assert described['status'] == creds.SET_ON_NODE, name
+        settings = described['setup']['settings']
+        assert settings, name
+        assert all(set(row) == {'title', 'path', 'required'} for row in settings), name
+        assert all(isinstance(row['path'], str) and row['path'] for row in settings), name
+
+
+@pytest.mark.parametrize('resolved', [False, True], ids=['as_authored', 'resolved'])
+def test_no_source_node_reply_holds_a_placeholder(resolved):
+    definitions = _resolved_source_definitions() if resolved else _source_definitions()
+    catalog = creds.catalog_from_definitions(definitions)
+
+    assert catalog
+    for name, spec in sorted(catalog.items()):
+        reply = _catalog_reply(spec)
+        assert '${' not in reply, name
+        for gone in ('"wiring"', '"suggests"', '"variables"', '"candidates"'):
+            assert gone not in reply, (name, gone)
+
+
+def test_no_engine_resolved_node_reply_holds_a_placeholder():
+    pytest.importorskip('engLib', reason='the resolved definitions come from the engine')
+    import rocketlib
+    from rocketlib import IJson
+
+    catalog = creds.catalog_from_definitions(IJson.toDict(rocketlib.getServiceDefinitions())['services'])
+
+    assert catalog, 'the engine resolved no node with a credential'
+    for name, spec in sorted(catalog.items()):
+        assert '${' not in _catalog_reply(spec), name
+        if spec.connection is None:
+            assert creds.evaluate(spec)['status'] == creds.SET_ON_NODE, name
