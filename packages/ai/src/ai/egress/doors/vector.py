@@ -218,6 +218,17 @@ KIND_DOCUMENT_CHANGED = 'document_changed'
 #: The most chunks one ``upsert`` takes.
 MAX_UPSERT_CHUNKS = MAX_ROWS
 
+#: Reciprocal rank fusion's constant: each list of a hybrid search adds 1 / (RRF_K + rank) to a row's merged score
+#: (Cormack, Clarke and Buettcher, 2009), so a row high on both lists passes a row first on only one.
+RRF_K = 60
+
+#: How deep each list of a hybrid search reads: this many times the rows asked for, so a row just under the limit
+#: on both lists still reaches the merge.
+HYBRID_DEPTH = 4
+
+#: The generated column a collection made with ``keywords`` has (its content's words, under a GIN index).
+KEYWORDS_COLUMN = 'keywords'
+
 #: The operations' default page sizes (interface §1.5), used when neither the
 #: argument nor the filter names one.
 DEFAULT_SEARCH_LIMIT = 10
@@ -297,6 +308,21 @@ SQLITE_PROGRESS_STEPS = 1000
 #: host, its address, the port, the role and the database.
 PG_CONNECT_FAILED = 'could not connect to the vector database'
 SQLITE_OPEN_FAILED = 'could not open the vector database'
+
+#: The refusal of a keyword index where the store keeps its vectors in SQLite.
+KEYWORDS_NEED_POSTGRES = (
+    'a keyword index needs the PostgreSQL vector store (RocketRide cloud, or a self-hosted server with a database '
+    'broker); this server keeps vectors in SQLite'
+)
+
+
+def _no_keywords(collection: str) -> str:
+    """The refusal of a keyword index's use on a collection made without one: the table is never rebuilt."""
+    return (
+        f'the collection {collection} was made without a keyword index, and one is never added to an existing '
+        'collection: hybrid search needs a new collection made with keywords'
+    )
+
 
 #: The largest whole number either database holds (a 64-bit signed integer); a larger argument is refused.
 _MAX_INT = 2**63 - 1
@@ -447,6 +473,37 @@ PG_SQL = {
         'SELECT attname FROM pg_catalog.pg_attribute '
         'WHERE (attrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass(%s)) '
         'AND (attnum OPERATOR(pg_catalog.>) 0) AND NOT attisdropped'
+    ),
+    # A collection made with keywords: its content's words, kept by Postgres as the content changes, and their GIN
+    # index (named by Postgres, so no table's name can take it). English stemming and stop words.
+    'add_keywords': (
+        'ALTER TABLE {collection} ADD COLUMN keywords pg_catalog.tsvector GENERATED ALWAYS AS '
+        "(pg_catalog.to_tsvector('pg_catalog.english'::pg_catalog.regconfig, COALESCE(content, ''))) STORED"
+    ),
+    'create_keywords_index': 'CREATE INDEX ON {collection} USING gin (keywords)',
+    # Ranked hybrid search. The keyword list: rows holding any of the text's words (plainto_tsquery's own output
+    # with its ANDs made ORs), best ts_rank_cd first. The meaning list: the nearest rows, as a bounded search reads
+    # them, that {keep} keeps. Each list's first %s rows, ranked 1, 2, ...; a row's merged score adds
+    # 1 / ({k} + rank) for each list that holds it; the first %s rows by merged score, each whole.
+    'hybrid_search': (
+        "WITH q AS (SELECT pg_catalog.replace(pg_catalog.plainto_tsquery('pg_catalog.english'::pg_catalog.regconfig, "
+        "%s)::pg_catalog.text, ' & ', ' | ')::pg_catalog.tsquery AS query), "
+        'keyword AS (SELECT id, pg_catalog.row_number() OVER '
+        '(ORDER BY pg_catalog.ts_rank_cd(keywords, q.query) DESC, id) AS rank '
+        'FROM {collection}, q WHERE (keywords OPERATOR(pg_catalog.@@) q.query) {and_filter} ORDER BY rank LIMIT %s), '
+        'meaning AS (SELECT id, pg_catalog.row_number() OVER (ORDER BY distance, id) AS rank '
+        'FROM (SELECT id, embedding {similarity_operator} %s AS distance FROM {collection} {where_clause} '
+        'ORDER BY distance LIMIT %s) AS nearest WHERE {keep}), '
+        'fused AS (SELECT COALESCE(keyword.id, meaning.id) AS hit, keyword.rank AS keyword_rank, '
+        'meaning.rank AS meaning_rank, '
+        'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
+        '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) keyword.rank), 0) OPERATOR(pg_catalog.+) '
+        'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
+        '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) meaning.rank), 0) AS fused '
+        'FROM keyword FULL JOIN meaning ON (keyword.id OPERATOR(pg_catalog.=) meaning.id)) '
+        'SELECT found.*, fused.fused, fused.keyword_rank, fused.meaning_rank '
+        'FROM fused JOIN {collection} AS found ON (found.id OPERATOR(pg_catalog.=) fused.hit) '
+        'ORDER BY fused.fused DESC, found.id LIMIT %s'
     ),
 }
 
@@ -1423,17 +1480,19 @@ def _guard_suffix() -> str:
     return secrets.token_hex(4)
 
 
-def _search_keep(metric: str) -> str:
+def _search_keep(metric: str, floor: float = MIN_SIMILARITY_SCORE) -> str:
     """
-    The rows a search keeps, in SQL (``_convertToDocs``): a finite distance whose score is at least the minimum.
+    The rows a search keeps, in SQL (``_convertToDocs``): a finite distance whose score is at least ``floor``.
 
     The search's ``hit`` checks the same again; on the server it keeps the
-    rows it leaves out from being sent or counted against the cap.
+    rows it leaves out from being sent or counted against the cap. A hybrid
+    search cuts its meaning list here, at its own floor (a finite float, so
+    its ``repr`` is a number's text).
     """
     # pg_catalog's operators, each comparison parenthesised: the OPERATOR() form has generic precedence
     return (
         f"(distance {_op('<')} 'Infinity'::pg_catalog.float8) AND (({_PG_SCORE[metric]}) {_op('>=')} "
-        f"'{MIN_SIMILARITY_SCORE!r}'::pg_catalog.float8)"
+        f"'{float(floor)!r}'::pg_catalog.float8)"
     )
 
 
@@ -1748,6 +1807,9 @@ class _Store:
         if doc_filter.parent is not None:
             clauses.append(f'parent = {ph}')
             params.append(doc_filter.parent)
+        if doc_filter.parents is not None:
+            clauses.append(self.any_of('parent'))
+            params.append(self.array(doc_filter.parents))
         if doc_filter.permissions is not None:
             clauses.append(self.any_of('permissionId'))
             params.append(self.array(doc_filter.permissions))
@@ -1857,6 +1919,11 @@ class _Store:
                 f'column{"s" if len(missing) > 1 else ""}), so the vector door will not {doing} it; '
                 'a table of your own is reached through the database door'
             )
+
+    def has_keywords(self, cur: Any, collection: str) -> bool:
+        """Whether the collection has the keyword column a collection made with ``keywords`` has."""
+        cur.execute(self.sql['collection_columns'], (self.relation(collection),))
+        return any(str(row[0]).lower() == KEYWORDS_COLUMN for row in cur.fetchall())
 
     def insert(self, cur: Any, collection: str, rows: Sequence[Dict[str, Any]]) -> None:
         """Insert rows of :data:`CHUNK_COLUMNS`, one statement each (``addChunks``)."""
@@ -2056,8 +2123,10 @@ class _Store:
     def lock(self, cur: Any, collection: str) -> None:
         """Keep two ensures of one collection apart (a subclass's)."""
 
-    def create(self, cur: Any, collection: str, dims: int, metric: str, m: int, ef_construction: int) -> None:
-        """Create the collection's table and what scores it (a subclass's)."""
+    def create(
+        self, cur: Any, collection: str, dims: int, metric: str, m: int, ef_construction: int, keywords: bool
+    ) -> None:
+        """Create the collection's table and what scores it, with its keyword index when asked (a subclass's)."""
         raise NotImplementedError
 
     def recorded_metric(self, cur: Any, collection: str) -> Optional[str]:
@@ -2082,6 +2151,22 @@ class _Store:
         Each is ``out``'s wire row plus its ``distance`` and ``score``.
         """
         raise NotImplementedError
+
+    def hybrid(
+        self,
+        cur: Any,
+        collection: str,
+        text: str,
+        query: np.ndarray,
+        metric: str,
+        doc_filter: DocFilter,
+        limit: int,
+        floor: float,
+        ef_search: Optional[int],
+        out: _RowOut,
+    ) -> List[Dict[str, Any]]:
+        """Ranked hybrid search (:meth:`_PgStore.hybrid`): only PostgreSQL keeps a keyword index."""
+        raise DoorRefusal(KEYWORDS_NEED_POSTGRES)
 
 
 def _pg_vector(vector: np.ndarray) -> str:
@@ -2588,14 +2673,21 @@ class _PgStore(_Store):
         """A transaction-scoped advisory lock on the collection's name."""
         cur.execute(PG_SQL['lock_collection'], (f'rocketride.vector:{collection.lower()}',))
 
-    def create(self, cur: Any, collection: str, dims: int, metric: str, m: int, ef_construction: int) -> None:
+    def create(
+        self, cur: Any, collection: str, dims: int, metric: str, m: int, ef_construction: int, keywords: bool
+    ) -> None:
         """
         ``_createCollection``: the table, and its HNSW index unless the vectors are too wide.
 
         The index's operator class follows the metric; the collection name is
-        validated and every other part is a fixed word or an int.
+        validated and every other part is a fixed word or an int. With
+        ``keywords`` the table also gets its keyword column and that
+        column's GIN index (``add_keywords``), for :meth:`hybrid`.
         """
         cur.execute(self.format('create_collection', collection, vector_size=int(dims)))
+        if keywords:
+            cur.execute(self.format('add_keywords', collection))
+            cur.execute(self.format('create_keywords_index', collection))
         if dims <= HNSW_MAX_DIMS:
             cur.execute(
                 self.format(
@@ -2692,6 +2784,54 @@ class _PgStore(_Store):
         if not cur.fetchone()[0]:
             return hits
         return run('semantic_search_exact')
+
+    def hybrid(
+        self,
+        cur: Any,
+        collection: str,
+        text: str,
+        query: np.ndarray,
+        metric: str,
+        doc_filter: DocFilter,
+        limit: int,
+        floor: float,
+        ef_search: Optional[int],
+        out: _RowOut,
+    ) -> List[Dict[str, Any]]:
+        """
+        Ranked hybrid search: keyword matches and nearest rows, each list ranked, merged by rank (``hybrid_search``).
+
+        Each list reads its first :data:`HYBRID_DEPTH` x ``limit`` rows, the
+        filter applied in both. The meaning list is read as a bounded
+        ``search`` reads it (an HNSW scan that continues past filtered rows on
+        pgvector 0.8+) and keeps the rows scoring at least ``floor``. Each hit
+        is ``out``'s row with its merged ``score`` and its ``keywordRank`` and
+        ``meaningRank`` (None for a list that does not hold it), best first.
+        """
+        where_sql, params = self.where(doc_filter)
+        and_filter = ('AND ' + where_sql.split('WHERE ', 1)[1]) if where_sql else ''
+        depth = min(MAX_ROWS, limit * HYBRID_DEPTH)
+        if self._iterative(cur):
+            cur.execute(PG_SQL['set_iterative_scan'])
+        if ef_search is not None:
+            cur.execute(PG_SQL['set_ef_search'], (int(ef_search),))
+        statement = self.format(
+            'hybrid_search',
+            collection,
+            similarity_operator=METRICS[metric],
+            where_clause=where_sql,
+            and_filter=and_filter,
+            keep=_search_keep(metric, floor),
+            k=RRF_K,
+        )
+
+        def hit(record: Dict[str, Any]) -> Dict[str, Any]:
+            ranks = {'keywordRank': record['keyword_rank'], 'meaningRank': record['meaning_rank']}
+            return dict(out(record), score=float(record['fused']), **ranks)
+
+        shape = _Shape(out.columns + ('fused', 'keyword_rank', 'meaning_rank'))
+        values = (text, *params, depth, _pg_vector(query), *params, depth, limit)
+        return self.rows(cur, statement, values, hit, shape)
 
 
 class _SqliteStore(_Store):
@@ -2940,8 +3080,17 @@ class _SqliteStore(_Store):
         where_sql, params = super().paths_where(parent)
         return where_sql.replace('isDeleted = FALSE', 'isDeleted = 0', 1), params
 
-    def create(self, cur: Any, collection: str, dims: int, metric: str, m: int, ef_construction: int) -> None:
-        """The table, and the collection's metric in the metadata table (SQLite has no index to hold it)."""
+    def create(
+        self, cur: Any, collection: str, dims: int, metric: str, m: int, ef_construction: int, keywords: bool
+    ) -> None:
+        """
+        The table, and the collection's metric in the metadata table (SQLite has no index to hold it).
+
+        Raises:
+            DoorRefusal: ``keywords`` was asked: SQLite keeps no keyword index.
+        """
+        if keywords:
+            raise DoorRefusal(KEYWORDS_NEED_POSTGRES)
         cur.execute(self.format('create_collection', collection))
         cur.execute(SQLITE_SQL['create_meta'])
         cur.execute(SQLITE_SQL['set_metric'], (collection.lower(), metric))
@@ -3142,13 +3291,15 @@ class VectorBackend:
     Op           Arguments                                             Reply body
     ===========  ====================================================  =============================================
     ensure       collection, dims, metric='cosine', model='',          {created, dims, metric, model}
-                 index={m, efConstruction}
+                 index={m, efConstruction}, keywords=False
     info         collection, count=False                               {exists, dims, model, metric, setupRows,
                                                                        count (only when asked)}
     upsert       collection, chunks, model?                            {written}
     search       collection, embedding, limit=10, filter, minScore,    {rows: [row + distance + score]}
                  exactRetryBelow, efSearch, metric,
                  withEmbeddings=False
+    hybrid       collection, text, embedding, limit=10, filter,        {rows: [row + score + keywordRank +
+                 minScore, efSearch, metric, withEmbeddings=False       meaningRank]}
     keyword      collection, text, limit=10, offset=0, filter,         {rows: [row]}
                  withEmbeddings=False
     get          collection, filter, limit=100, offset=0,              {rows: [row]}
@@ -3219,6 +3370,7 @@ class VectorBackend:
             'info': self._info,
             'upsert': self._upsert,
             'search': self._search,
+            'hybrid': self._hybrid,
             'keyword': self._keyword,
             'get': self._get,
             'delete': self._delete,
@@ -3459,6 +3611,9 @@ class VectorBackend:
         A new collection whose name the SQLite guard will not read is refused,
         on both dialects (:func:`_refuse_pragma_name`); an existing one (a
         Postgres collection a node made before the door) is ensured as before.
+        ``keywords`` makes a new collection with a keyword index (for
+        ``hybrid``; PostgreSQL only), and refuses an existing one without it,
+        as other dims are refused: the table is never rebuilt.
         """
         collection = _collection(args)
         dims = _int(args, 'dims', None, 1, MAX_DIMS)
@@ -3466,6 +3621,7 @@ class VectorBackend:
             raise ValueError('dims is required')
         metric = _metric(args.get('metric') or 'cosine')
         model = _optional_str(args, 'model') or ''
+        keywords = _bool(args, 'keywords', False)
         index = args.get('index') or {}
         if not isinstance(index, dict):
             raise ValueError('index must be an object {m, efConstruction}')
@@ -3489,13 +3645,15 @@ class VectorBackend:
                         raise DoorRefusal(
                             f'the collection {collection} was embedded with {have_model!r}, not {model!r}'
                         )
+                    if keywords and not store.has_keywords(cur, collection):
+                        raise DoorRefusal(_no_keywords(collection))
                     have_metric = store.recorded_metric(cur, collection) or self._ensured_metric.get(
                         collection.lower(), metric
                     )
                     self._ensured_metric[collection.lower()] = have_metric
                     return {'created': False, 'dims': have_dims, 'metric': have_metric, 'model': have_model}
                 _refuse_pragma_name(collection)
-                store.create(cur, collection, dims, metric, m, ef_construction)
+                store.create(cur, collection, dims, metric, m, ef_construction, keywords)
                 store.insert(cur, collection, [_control_row(dims, model)])
         finally:
             self._forget_setup(collection)
@@ -3584,6 +3742,38 @@ class VectorBackend:
             hits = store.search(cur, collection, query, metric, doc_filter, limit, retry_below, ef_search, out)
         rows = [row for row in hits if min_score is None or row['score'] >= min_score]
         return {'rows': _capped(rows)}
+
+    def _hybrid(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Ranked hybrid search: the rows holding ``text``'s words and the rows nearest ``embedding``, merged by rank.
+
+        Each row is a ``search`` row whose ``score`` is its merged score
+        (:data:`RRF_K`), with its rank in each list. ``minScore`` is the
+        meaning list's lowest similarity score, never under the 0.20 floor; a
+        keyword match needs no score. The filter applies to both lists. A
+        collection made without ``keywords`` is refused.
+        """
+        collection = _collection(args)
+        text = args.get('text')
+        if not isinstance(text, str):
+            raise ValueError('text must be a string')
+        query = decode_embedding(args.get('embedding'))
+        limit = _limit(args, DEFAULT_SEARCH_LIMIT, unbounded=False)
+        doc_filter = _filter(args)
+        min_score = _number(args, 'minScore')
+        floor = MIN_SIMILARITY_SCORE if min_score is None else max(MIN_SIMILARITY_SCORE, min_score)
+        ef_search = _int(args, 'efSearch', None, *EF_SEARCH_RANGE)
+        requested = None if args.get('metric') is None else _metric(args['metric'])
+        out = _out(args)
+        store = self._store
+        with store.transaction(write=False) as cur:
+            if not store.exists(cur, collection):
+                return {'rows': []}
+            if not store.has_keywords(cur, collection):
+                raise DoorRefusal(_no_keywords(collection))
+            metric = self._metric_for(cur, collection, requested)
+            rows = store.hybrid(cur, collection, text, query, metric, doc_filter, limit, floor, ef_search, out)
+        return {'rows': rows}
 
     def _keyword(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """
