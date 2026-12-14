@@ -241,7 +241,8 @@ def _mask_mysql(sql: str) -> str | None:
     """Blank literals, quoted identifiers and comments as MySQL reads them.
 
     ``'...'`` and ``"..."`` (backslash and doubled-quote escapes), backtick identifiers, ``#`` and ``--``
-    followed by a space or a control character up to the next LF, and ``/* */`` (not nested).
+    followed by an ASCII space or control character up to the next LF, and ``/* */`` (not nested). A
+    non-ASCII space after ``--`` starts no comment: MySQL reads it as part of a name.
 
     Args:
         sql: The statement text.
@@ -256,7 +257,7 @@ def _mask_mysql(sql: str) -> str | None:
         ch = sql[i]
         if ch in ("'", '"', '`'):
             i = _mask_quoted(sql, i, ch, ch != '`', out)
-        elif ch == '#' or (sql.startswith('--', i) and (i + 2 == n or sql[i + 2].isspace() or sql[i + 2] < ' ')):
+        elif ch == '#' or (sql.startswith('--', i) and (i + 2 == n or sql[i + 2] <= ' ' or sql[i + 2] == '\x7f')):
             i = _mask_to(sql, i, _line_end(sql, i, '\n'), out)
         elif sql.startswith(_MYSQL_EXECUTED_COMMENTS, i):
             return None

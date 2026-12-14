@@ -15,11 +15,11 @@
 // single-connection browser root has no env slots), but every op is
 // declared here so realms address one vocabulary.
 //
-// Imports only the ext-host-safe busOps and externalUrl leaves: this file is compiled into
+// Takes the shell's DOM-free entry only: this file is compiled into
 // webview bundles, the cloud realm, AND the extension host.
 // =============================================================================
 
-import type { ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 
 // =============================================================================
 // PAYLOAD SHAPES
@@ -178,4 +178,4 @@ export interface HostOpMap extends ShellOpMap {
 
 /** The scheme guard lives in the shell, which serves a default
  *  `host.openExternal` itself and cannot import from here. */
-export { EXTERNAL_URL_SCHEMES, assertExternalUrl } from 'shell/src/ops/externalUrl';
+export { EXTERNAL_URL_SCHEMES, assertExternalUrl } from 'shell/core';

@@ -26,7 +26,7 @@ The ENGINE KEY is the spec's shape (``engine_key``: providers, wiring, the
 source, ``avoidMocks``); controls with one engine key run on one engine. The
 GLOBAL KEY is the hash of the control's resolved configuration (``global_key_of``
 over ``TaskControl.resolved_caller_config()``: each node's resolved config by
-stack index, defaults applied, the control's env values filled in and typed);
+stack index, defaults applied, every value as written);
 controls with one global key share one IGlobal per node on that engine.
 
 Every key here is what a real start computes: each spec is started on a fresh
@@ -85,44 +85,6 @@ async def _keys(pipeline: Dict[str, Any]) -> Tuple[str, str]:
     # The engine the control holds names the engine key; the control carries its global key
     control = await _control(pipeline)
     return control.task.engine_key, control.global_key
-
-
-@pytest.fixture
-def merged_env(deployments, monkeypatch) -> Dict[str, str]:
-    """
-    The environment chain every start reads: one map the test sets before each start.
-
-    Returns:
-        The map; ``get_merged_env`` answers a copy of what it holds when asked.
-    """
-    # The map the test fills, and the account's chain answering from it
-    values: Dict[str, str] = {}
-
-    async def merged(user_id, org_id, team_id):
-        """The chain's merged values: whatever the test put in the map."""
-        # A copy: the start must not see a later edit of the map
-        return dict(values)
-
-    monkeypatch.setattr(deployments, 'get_merged_env', merged)
-    return values
-
-
-async def _control_with_env(merged_env: Dict[str, str], pipeline: Dict[str, Any], env: Dict[str, str]):
-    """
-    The control a fresh server starts from ``pipeline`` with ``env`` as its environment chain.
-
-    Args:
-        merged_env: The ``merged_env`` fixture's map.
-        pipeline: The spec.
-        env: The values the chain answers for this start.
-
-    Returns:
-        The started control.
-    """
-    # The chain answers exactly ``env`` for this one start
-    merged_env.clear()
-    merged_env.update(env)
-    return await _control(pipeline)
 
 
 # =============================================================================
@@ -214,32 +176,23 @@ async def test_a_spelled_out_default_keeps_both_keys(catalog, engines):
 
 
 # =============================================================================
-# d. ENVIRONMENT VALUES
+# d. AN ENV THE REQUEST SENDS
 # =============================================================================
 
 
 @pytest.mark.asyncio
-async def test_an_env_value_the_spec_names_moves_only_the_global_key(catalog, engines, merged_env):
-    """A placeholder's value is the caller's: another value is another IGlobal on the same engine."""
-    # One spec naming one variable, started under two values of it
-    spec = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    dry = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'dry'})
-    warm = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'warm'})
+async def test_an_env_the_request_sends_changes_neither_key(catalog, engines):
+    """An ``env`` a request still sends fills nothing: every start of one spec has the same two keys."""
+    # One spec, started with no env and under two values of one variable
+    spec = _pipeline(instructions=['Be brief.'])
+    plain = await _control(spec)
+    dry = await _start(_server(), spec, env={'ROCKETRIDE_TONE': 'dry'})
+    warm = await _start(_server(), spec, env={'ROCKETRIDE_TONE': 'warm'})
 
-    assert warm.task.engine_key == dry.task.engine_key
-    assert warm.global_key != dry.global_key
-
-
-@pytest.mark.asyncio
-async def test_an_env_value_the_spec_does_not_name_changes_neither_key(catalog, engines, merged_env):
-    """The control keeps only the variables its spec names, so another variable's value never reaches its opens."""
-    # The named variable fixed, a variable the spec never names set two ways
-    spec = _pipeline(instructions=['${ROCKETRIDE_TONE}'])
-    one = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'dry', 'ROCKETRIDE_OTHER': 'one'})
-    two = await _control_with_env(merged_env, spec, {'ROCKETRIDE_TONE': 'dry', 'ROCKETRIDE_OTHER': 'two'})
-
-    assert (two.task.engine_key, two.global_key) == (one.task.engine_key, one.global_key)
-    assert one.env == two.env == {'ROCKETRIDE_TONE': 'dry'}
+    assert {control.task.engine_key for control in (plain, dry, warm)} == {plain.task.engine_key}
+    assert {control.global_key for control in (plain, dry, warm)} == {plain.global_key}
+    # The control keeps no env and its open carries the config as written
+    assert not hasattr(dry, 'env') and dry.caller_config() == plain.caller_config()
 
 
 # =============================================================================
@@ -326,40 +279,3 @@ async def test_key_order_in_a_config_changes_neither_key_and_list_order_moves_th
     flipped = await _keys(spec(reversed_list))
     assert flipped[0] == base[0]
     assert flipped[1] != base[1]
-
-
-# =============================================================================
-# i. A TYPED ENV VALUE
-# =============================================================================
-
-
-@pytest.mark.asyncio
-async def test_a_placeholder_on_an_integer_leaf_carries_its_typed_value(catalog, engines, merged_env):
-    """
-    ``"5"`` from the env on an integer leaf is carried as ``5``: equal typed values are one global key.
-
-    The written-out ``5`` is another configuration identity (the resolved
-    config keeps the placeholder), so it is another control; its resolved
-    config with the env filled in and typed holds the same value, so it is
-    the same global key and shares the IGlobal.
-    """
-    # The integer leaf as a placeholder under three spellings of five, then
-    # written as a literal five, then a placeholder under six
-    placeholder = _pipeline()
-    placeholder['components'][1]['config'] = {'maxTokens': '${ROCKETRIDE_MAX}'}
-    literal = _pipeline()
-    literal['components'][1]['config'] = {'maxTokens': 5}
-
-    fives = [await _control_with_env(merged_env, placeholder, {'ROCKETRIDE_MAX': text}) for text in ('5', '05', ' 5')]
-    written = await _control_with_env(merged_env, literal, {})
-    six = await _control_with_env(merged_env, placeholder, {'ROCKETRIDE_MAX': '6'})
-
-    # The open carries an integer, whatever text the env held
-    carried = fives[0].caller_config()[fives[0].index_map.to_index('prompt_1')]['maxTokens']
-    assert carried == 5 and type(carried) is int
-
-    # Equal typed values: one global key, one engine; another value: another key
-    assert {control.global_key for control in fives} == {written.global_key}
-    assert {control.task.engine_key for control in (*fives, written, six)} == {written.task.engine_key}
-    assert six.global_key != written.global_key
-    assert written.config_hash != fives[0].config_hash

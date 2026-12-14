@@ -23,7 +23,7 @@
  */
 
 /**
- * Monitor restore, retry and the drain rule under random interleavings (R403), offline.
+ * Monitor restore, retry and the drain rule under random interleavings, offline.
  *
  * A seeded generator drives a real RocketRideClient, over the fake browser
  * socket and fake timers, through random interleavings of the login replay,

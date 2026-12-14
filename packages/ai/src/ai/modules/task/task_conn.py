@@ -64,8 +64,13 @@ import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
 from ai.common.dap import DAPConn, TransportBase
-from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
-from . import legacy_wire
+from ai.constants import (
+    CONST_ACCEPT_PROTOCOL_1,
+    CONST_AUTH_MAX_ATTEMPTS_PER_CONN,
+    CONST_SERVER_FEATURES,
+    CONST_WIRE_PROTOCOL,
+)
+from . import legacy_wire, run_log_seal
 from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
 from .commands.cmd_data import DataCommands
@@ -103,6 +108,9 @@ task.monitor        Allow turning on/off monitoring for a specific task
 task.data           Allow submitting data to a specific task
 task.control        Allow execute/terminate
 task.debug          Kept for a new use; nothing checks it since the launch command went
+app.publish         Allow publishing an app (ai.account.models.PUBLISH_PERMISSIONS)
+pipeline.publish    Allow publishing a pipeline
+node.publish        Allow publishing a node
 """
 
 
@@ -377,9 +385,8 @@ class TaskConn(
 
         The base packet carries ``message`` and, for an exception that has
         one, ``code``. A ``TaskError`` adds the fields its code declares for
-        the wire (``TaskError.wire_fields``): ``TASK_ENV_CHANGED`` carries
-        ``names``, the variables whose values differ, so a client names them
-        without reading the prose; ``TASK_AUTH_REQUIRED`` carries ``missing``,
+        the wire (``TaskError.wire_fields``), so a client reads them without
+        reading the prose: ``TASK_AUTH_REQUIRED`` carries ``missing``,
         ``pipelineKey`` and, on a host with a public origin, ``authUrl``.
 
         Args:
@@ -503,6 +510,9 @@ class TaskConn(
         self._messages_out += 1
         # Update last activity timestamp so idle-time tracking stays accurate
         self._last_activity = time.time()
+        # No client ever receives a sealed span's token (run_log_seal): every reader serves one as ``***``, and this
+        # is the last check, for a path that does not; the message is the same object when it holds none
+        message = run_log_seal.backstop(message)
         # A 1.x client reads the old field spellings: add them at the edge
         if self._protocol == 1:
             message = legacy_wire.encode(message)
@@ -694,7 +704,12 @@ class TaskConn(
 
             # Apps are already populated in AccountInfo by the account service
             # (desktop apps with full manifest + subscription status).
-            return self.build_response(request, body=result.to_connect_result())
+            # The answer names what this server does beyond the protocol's base:
+            # an SDK sends a one-frame request, and drops its per-pipe SSE
+            # subscription, only to a server that says it runs them
+            body = result.to_connect_result()
+            body['serverFeatures'] = list(CONST_SERVER_FEATURES)
+            return self.build_response(request, body=body)
 
     @staticmethod
     def _negotiate_protocol(args: Dict[str, Any]) -> int:
@@ -893,7 +908,7 @@ class TaskConn(
         the sys.admin/internal superusers pass outright (they may hold no
         membership rows at all). The session's devTeam carries NO
         authorization meaning: it exists for dev-run billing and
-        environment layering only. Commands that target a SPECIFIC object
+        the run's team layer only. Commands that target a SPECIFIC object
         use verify_team_permission against the addressed team instead.
 
         The deploy dispatch's synthetic identities are unchanged by the union:

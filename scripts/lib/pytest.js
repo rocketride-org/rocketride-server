@@ -26,6 +26,7 @@ const path = require('path');
 const { glob } = require('glob');
 const { execCommand } = require('./exec');
 const { exists } = require('./fs');
+const { NODE_SOURCES_DIR } = require('./paths');
 
 /**
  * Run pytest with empty-directory skip.
@@ -78,7 +79,11 @@ async function runPytest({ engine, testsDir, extraArgs = [], execOpts = {} }) {
 	}
 
 	const args = ['-m', 'pytest', testsDir, ...extraArgs];
-	await execCommand(engine, args, execOpts);
+	// The suites use the nodes of the source tree (the test_* nodes exist
+	// nowhere else): the engine looks there first when RR_NODES names the
+	// folder. The caller's environment, or the builder's own, may name another
+	const env = { RR_NODES: NODE_SOURCES_DIR, ...(execOpts.env ?? process.env) };
+	await execCommand(engine, args, { ...execOpts, env });
 	return { skipped: false };
 }
 
@@ -92,6 +97,19 @@ function splitPytestOpts(opts) {
 	if (!opts) return [];
 	const values = Array.isArray(opts) ? opts : [opts];
 	return values.flatMap((value) => String(value).split(/\s+/).filter(Boolean));
+}
+
+/**
+ * Whether the caller's `--pytest` values select tests by marker (`-m`).
+ *
+ * A target that leaves marked tests out by default (`-m "not full"`) adds no
+ * marker expression of its own to such a run: the selection is the caller's.
+ *
+ * @param {string|string[]|undefined} opts  The `--pytest` values.
+ * @returns {boolean}
+ */
+function namesMarkers(opts) {
+	return splitPytestOpts(opts).some((token) => token === '-m' || (token.startsWith('-m') && !token.startsWith('--')));
 }
 
 /**
@@ -191,10 +209,72 @@ async function collectPytestReport(ctx, run) {
 	}
 }
 
+/**
+ * Whether pytest's output says it ran no test (its exit 5; the engine exits 1 for any Python error, so the code
+ * itself is not the witness): decided by its own final summary line alone (the last
+ * "[=== ]... in N.NNs[ (...)][ ===]" line), never by text a test may print. It ran nothing when that line is
+ * "no tests ran", "no tests collected ...", or only counts of deselected cases and warnings. Any count of passed,
+ * failed, errors, skipped, xfailed or xpassed, or no summary line at all (a crash before it), is a run.
+ *
+ * @param {string} output  The command's output, as its failure carries it.
+ * @returns {boolean}
+ */
+function pytestRanNothing(output) {
+	// eslint-disable-next-line no-control-regex -- colour codes, as a terminal run prints them
+	const lines = String(output || '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/);
+	const summary = /^(?:[>›]\s*)?=*\s*(.+?) in \d+(?:\.\d+)?s(?: \([^)]*\))?\s*=*$/;
+	let body = null;
+	for (const line of lines) {
+		const match = summary.exec(line.trim());
+		if (match) body = match[1].trim();
+	}
+	if (body === null) return false;
+	if (/\b\d+ (passed|failed|errors?|skipped|xfailed|xpassed)\b/.test(body)) return false;
+	if (/^no tests (ran|collected)\b/.test(body)) return true;
+	return body.split(/,\s*/).every((part) => /^\d+ (deselected|warnings?)$/.test(part));
+}
+
+/**
+ * Run one pass of a task that runs one selection of tests in several passes (the long-running ones, then the
+ * rest), and say whether it ran any test.
+ *
+ * With a selection of the caller's own (--pytest, --pytest-pattern, --markers) a pass may hold none of the tests
+ * the caller asked for: the test asked for by name is in one pass only. Such a pass is let through, where an
+ * unselected run that collects nothing still fails. The last pass fails when no pass before it ran a test either,
+ * as pytest's own exit 5 does for a selection that matches nothing.
+ *
+ * @param {object} p
+ * @param {object} p.ctx       The invocation's shared context: it carries, under p.key, whether a pass ran a test.
+ * @param {string} p.key       The context key the passes of one suite share.
+ * @param {boolean} p.selects  Whether the caller selected tests.
+ * @param {boolean} p.last     Whether this is the suite's last pass (the run of its test task).
+ * @param {Function} p.run     Runs the pass; rejects as execCommand does when pytest fails.
+ * @returns {Promise<boolean>} Whether the pass ran a test.
+ */
+async function runPartition({ ctx, key, selects, last, run }) {
+	try {
+		await run();
+	} catch (error) {
+		const output = String((error && error.message) || '');
+		// A run pytest stopped itself (pytest.exit, an interrupt, a collection it gave up on) also ends
+		// on "no tests ran": it says so on a line of its own between runs of "!", and is never an empty
+		// pass, whatever the summary line reads
+		const stopped = /!{5,}[^!\r\n]+!{5,}/.test(output);
+		const empty = selects && !stopped && pytestRanNothing(output);
+		if (!empty || (last && !ctx[key])) throw error;
+		return false;
+	}
+	ctx[key] = true;
+	return true;
+}
+
 module.exports = {
 	runPytest,
 	splitPytestOpts,
+	namesMarkers,
 	pytestPatternArgs,
+	pytestRanNothing,
+	runPartition,
 	withoutXdistArgs,
 	requestsXdistWorkers,
 	hasDistMode,

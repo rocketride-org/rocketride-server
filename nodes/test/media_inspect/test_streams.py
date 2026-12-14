@@ -71,7 +71,10 @@ class Output:
     def media(self, lane, action, mime, data):
         """Collect one typed media stream and verify its final byte count."""
         if action == AVI_ACTION.BEGIN:
-            descriptor = json.loads(bytes(data))
+            # The BEGIN carries {type, metadata}: the producer builds the whole
+            # descriptor, where the engine used to wrap the node's fields in one
+            sent = json.loads(bytes(data))
+            descriptor = sent
             self.active[lane] = descriptor
             self.files[descriptor['name']] = bytearray()
         elif action == AVI_ACTION.WRITE:

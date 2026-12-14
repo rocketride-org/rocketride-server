@@ -92,9 +92,6 @@ export const EDITOR_OWNED_KEYS: ReadonlySet<string> = new Set(['name']);
  */
 export const RETIRED_ROOT_KEYS: ReadonlySet<string> = new Set(['secureParameters']);
 
-/** Matches a `${ROCKETRIDE_*}` environment placeholder anywhere in a string. */
-export const ENV_PLACEHOLDER = /\$\{(ROCKETRIDE_[A-Za-z0-9_]*)\}/;
-
 /** Property types whose stored value is never validated (rocketlib UNCHECKED_TYPES). */
 export const UNCHECKED_TYPES: ReadonlySet<string> = new Set(['constant', 'oauth2', 'upload', 'secret', 'env', 'null', 'auto', 'semantic']);
 
@@ -487,18 +484,6 @@ export function paramDescriptor(schema: Partial<INodeSchema> | undefined, path: 
 	return schema?.params?.find((descriptor) => descriptor.field === path);
 }
 
-/**
- * Whether a string value is (or contains) a `${ROCKETRIDE_*}` placeholder.
- *
- * @param value - Any value.
- * @returns True when a placeholder is present anywhere inside it.
- */
-export function hasPlaceholder(value: unknown): boolean {
-	if (typeof value === 'string') return ENV_PLACEHOLDER.test(value);
-	if (Array.isArray(value)) return value.some(hasPlaceholder);
-	if (value !== null && typeof value === 'object') return Object.values(value as object).some(hasPlaceholder);
-	return false;
-}
 
 /**
  * The config without the root keys an old pipe may still carry
