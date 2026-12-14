@@ -219,7 +219,7 @@ def test_verify_full_refuses_a_certificate_for_another_name(scripts, tmp_path):
     assert good.sessions[0].tls
 
 
-# ==== The hosted rule (R75) ======================================================
+# ==== The hosted rule ======================================================
 
 #: A public address and a private one a DSN names (hostaddr); the gate's connection to either reaches loopback.
 PUBLIC, PRIVATE = '8.8.8.8', '10.1.2.3'

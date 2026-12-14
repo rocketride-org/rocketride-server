@@ -81,13 +81,14 @@ def _failure_kind(e: BaseException) -> str:
     return ' from '.join(_one_kind(one) for one in _chain(e))
 
 
-def _start_error(e: BaseException, database: str) -> ValueError:
+def _start_error(e: BaseException, database: str, endpoint_field: str = "the node's Endpoint") -> ValueError:
     """
     The one sentence a failed start raises: what went wrong, and which setting fixes it.
 
     Args:
         e: The driver's error: a connection failure, or an ArangoDB answer.
         database: The node's database name (the node's own setting).
+        endpoint_field: Where the endpoint is set, as the person sees it: the node's own, or its connection's.
 
     Returns:
         The error to raise, naming no host, key or server text.
@@ -108,7 +109,7 @@ def _start_error(e: BaseException, database: str) -> ValueError:
     status = next((one.http_code for one in chain if getattr(one, 'http_code', None)), None)
     if not status:
         return ValueError(
-            "ArangoDB: the server could not be reached: check the node's Endpoint and that the server is running"
+            f'ArangoDB: the server could not be reached: check {endpoint_field} and that the server is running'
         )
     if status in (401, 403):
         return ValueError(
@@ -118,10 +119,16 @@ def _start_error(e: BaseException, database: str) -> ValueError:
         return ValueError(
             f"ArangoDB: the database {database!r} does not exist or this login cannot use it: check the node's Database"
         )
-    return ValueError(f"ArangoDB: the start failed with HTTP {status}: check the node's Endpoint and Database")
+    return ValueError(f"ArangoDB: the start failed with HTTP {status}: check {endpoint_field} and the node's Database")
 
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
+
+#: The credential type the connection mode asks the server for (services.json "credentials")
+CONNECTION_TYPE = 'arangodb'
+
+#: The authentication method whose login is the node's ArangoDB connection (services.json "when")
+CONNECTION_MODE = 'connection'
 
 # Map ArangoDB's numeric collection type codes to readable names.
 _COLLECTION_TYPE_EDGE = 3
@@ -161,6 +168,19 @@ class _NoEnvironmentHTTPClient(DefaultHTTPClient):
         return session
 
 
+def _without_login(url: str) -> str:
+    """*url* with any user name and password before its host left out: the node's own credential signs each request.
+
+    requests turns a login in a URL into a Basic header, which would take the place of the token the node sends
+    itself. Split by hand, so an address urlsplit could not read is passed on as it is, never raised on here.
+    """
+    scheme, sep, rest = url.partition('://')
+    if not sep:
+        return url
+    end = min((i for i in (rest.find(c) for c in '/?#') if i >= 0), default=len(rest))
+    return f'{scheme}{sep}{rest[:end].rpartition("@")[2]}{rest[end:]}'
+
+
 class IGlobal(IGlobalBase):
     """ArangoDB-specific global connection state."""
 
@@ -186,6 +206,10 @@ class IGlobal(IGlobalBase):
     #: Whether the execute tool may run raw AQL: the node's setting, which a call cannot turn on
     allow_execute: bool = False
 
+    #: The connection mode's login (database, method, and the user and password or the token), held on the
+    #: instance from the start to endGlobal; None on the node's own login
+    connection: Optional[Dict[str, str]] = None
+
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
@@ -197,11 +221,20 @@ class IGlobal(IGlobalBase):
         authentication branch (user/password or token). What opens the verified
         handle is read here, and the execute gate, which is the node's setting:
         everything else a call decides is a parameter.
+
+        On the connection method (``auth_method`` "connection") the endpoint and
+        the login are the node's ArangoDB connection's, fetched once here and
+        held on this instance; the node's Endpoint is not used.
+
+        Raises:
+            ValueError: The server could not be reached, refused the login, or
+                has no such database (one sentence naming the setting to fix);
+                or, on the connection method, no connection could be had (the
+                server's words) or it holds no usable login.
         """
         self.graph_schema = {'collections': {}, 'graphs': [], 'views': []}
         config = self.config
 
-        self.endpoint = config.endpoint.strip()
         self.database = config.database.strip()
 
         # The execute gate is the node's setting, not a param: a call cannot turn it on. Fail safe:
@@ -209,11 +242,28 @@ class IGlobal(IGlobalBase):
         # did not fill) keeps raw AQL off
         self.allow_execute = config.get('allow_execute') is True
 
+        # The login: the node's own (its Endpoint and the selected branch, as before), or on the connection
+        # method the connection's endpoint and login, the node's Database kept
+        on_connection = config.get('auth_method') == CONNECTION_MODE
+        if on_connection:
+            endpoint, login = self._fetch_connection()
+            endpoint_field = "the ArangoDB connection's endpoint"
+        else:
+            endpoint, login = config.endpoint.strip(), config
+            endpoint_field = "the node's Endpoint"
+
+        # Held from here; endGlobal (and a failed start, below) lets it go
+        self.endpoint = endpoint
+        self.connection = login if on_connection else None
+
         try:
-            self.client = ArangoClient(hosts=self.endpoint, http_client=_NoEnvironmentHTTPClient())
+            # A login written into a host is not the node's: requests would make it a Basic header in place of
+            # the token, so each host reaches the client without one
+            hosts = ','.join(_without_login(host.strip()) for host in self.endpoint.split(','))
+            self.client = ArangoClient(hosts=hosts, http_client=_NoEnvironmentHTTPClient())
             try:
                 # verify=True pings the server and authenticates, raising on failure.
-                self.db = open_database(self.client, config, verify=True)
+                self.db = open_database(self.client, login, verify=True)
                 # Probe the configured database explicitly so a wrong name or missing
                 # permissions fail fast rather than mid-pipeline.
                 self.db.aql.execute('RETURN 1')
@@ -223,7 +273,7 @@ class IGlobal(IGlobalBase):
                 # port: the log names the kind, status and error code, the start fails with one sentence
                 # saying where to fix it
                 error(f'ArangoDB connection failed: {_failure_kind(e)}')
-                raise _start_error(e, self.database) from None
+                raise _start_error(e, self.database, endpoint_field) from None
 
             self.graph_schema = self._reflect_schema()
         except BaseException:
@@ -231,10 +281,52 @@ class IGlobal(IGlobalBase):
             self.endGlobal()
             raise
 
-        debug(f'ArangoDB connected: {self.endpoint}, database={self.database}')
+        # The endpoint is not named: one may carry a login (https://user:pass@host)
+        debug(f'ArangoDB connected: database={self.database}')
+
+    def _fetch_connection(self) -> Tuple[str, Dict[str, str]]:
+        """
+        The node's ArangoDB connection, fetched from the server for this control: its endpoint and its login.
+
+        The connection holds exactly one of a password and a token (its type's "oneOf"); the login is read the way
+        ``open_database`` reads the node's own, with the node's Database.
+
+        Returns:
+            ``(endpoint, login)``: the endpoint stripped, and the login as ``open_database`` takes it
+            (``database``, ``auth_method`` and ``token``, or ``user`` and ``password``).
+
+        Raises:
+            ValueError: No connection could be had (the server's words, and what to do), or it holds no endpoint,
+                or neither or both of a password and a token. Never quotes a password or a token.
+        """
+        try:
+            fields = self.server.credentials(CONNECTION_TYPE).fields
+        except Exception as e:
+            raise ValueError(
+                f'ArangoDB signs in with an ArangoDB connection, but none could be had ({e}); choose a connection '
+                'for this node in its settings, or add one under Settings > Agent Connections'
+            ) from None
+        endpoint = str(fields.get('endpoint') or '').strip()
+        if not endpoint:
+            raise ValueError("ArangoDB: the ArangoDB connection's endpoint is empty")
+        # A password is kept exactly as given (its whitespace is its own), as the node's own is
+        password = str(fields.get('password') or '')
+        token = str(fields.get('token') or '').strip()
+        if bool(password) == bool(token):
+            raise ValueError(
+                'ArangoDB: the ArangoDB connection holds '
+                + ('both a password and a token' if token else 'neither a password nor a token')
+                + ': it holds exactly one of them'
+            )
+        if token:
+            return endpoint, {'database': self.database, 'auth_method': 'token', 'token': token}
+        user = str(fields.get('user') or '').strip() or 'root'
+        return endpoint, {'database': self.database, 'auth_method': 'userpass', 'user': user, 'password': password}
 
     def endGlobal(self) -> None:
         """Close the ArangoDB client and release the connection."""
+        # The connection's login is let go even when no client was built
+        self.connection = None
         if self.client is not None:
             try:
                 self.client.close()

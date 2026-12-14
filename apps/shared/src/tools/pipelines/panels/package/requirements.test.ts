@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { callerNeedsOf, deployRequirements, isShortId, publicParametersOf, requirementsLead, storeLadder } from './requirements';
+import { deployRequirements, isShortId, publicParametersOf, requirementsLead, storeLadder } from './requirements';
 import type { IRequirementsProject, IRequirementsVersion } from './requirements';
 
 /** A complete, listable document: every deploy row passes. */
@@ -53,23 +53,6 @@ describe('isShortId', () => {
 		assert.equal(isShortId('draft.docBrain'), false);
 		assert.equal(isShortId(''), false);
 		assert.equal(isShortId('doc brain'), false);
-	});
-});
-
-describe('callerNeedsOf', () => {
-	it('lists every ${ROCKETRIDE_*} placeholder once, wherever it sits in the document', () => {
-		const project = {
-			...COMPLETE,
-			components: [
-				{ id: 'llm_1', config: { apiKey: '${ROCKETRIDE_ANTHROPIC_KEY}', nested: { again: '${ROCKETRIDE_ANTHROPIC_KEY}' } } },
-				{ id: 'db_1', config: { url: 'postgres://${ROCKETRIDE_DB_USER}:${ROCKETRIDE_DB_PASS}@host' } },
-			],
-		} as IRequirementsProject;
-		assert.deepEqual(callerNeedsOf(project), ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_DB_USER', 'ROCKETRIDE_DB_PASS']);
-	});
-
-	it('is empty when nothing references the env', () => {
-		assert.deepEqual(callerNeedsOf(COMPLETE), []);
 	});
 });
 

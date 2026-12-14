@@ -85,13 +85,19 @@ from ai.account.app_rows import (
 )
 from pydantic import ValidationError
 
-from ai.account.models import APP_ENTRY_ADAPTER, resolve_org_permissions, team_id_of_name
+from ai.account.models import (
+    APP_ENTRY_ADAPTER,
+    PUBLISH_PERMISSIONS,
+    resolve_org_permissions,
+    resolve_task_permissions,
+    team_id_of_name,
+)
 from ai.account.pipe_deploy import pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
-#: The artifact kinds that walk the store review ladder (plan S8): apps, and
-#: pipes since C.17; nodes join when the node rail publishes to the store.
-REVIEWED_KINDS = ('app', 'pipe')
+#: The artifact kinds that walk the store review ladder (plan S8): apps,
+#: pipes since C.17, and the nodes the node rail publishes to the store.
+REVIEWED_KINDS = ('app', 'pipe', 'node')
 
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).
@@ -211,21 +217,21 @@ def _actor_of(conn: Any) -> Dict[str, str]:
     }
 
 
-#: An app verb refused because another principal holds the connection before it changed anything (R324)
+#: An app verb refused because another principal holds the connection before it changed anything
 _APP_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
 
-#: An app verb refused after its change was made: sending it again would make the change twice (R324)
+#: An app verb refused after its change was made: sending it again would make the change twice
 _APP_DONE_SESSION_CHANGED = (
     "The session changed after the change was made, so its answer was not sent: read the app's versions to see it"
 )
 
-#: An app verb's answer withheld: it was read for the session that asked, which is gone (R324)
+#: An app verb's answer withheld: it was read for the session that asked, which is gone
 _APP_READ_SESSION_CHANGED = 'The session changed while the request ran, so its answer was not sent: send it again'
 
 
 class _Session:
     """
-    The one session an app verb acts for, taken before its first await (R324).
+    The one session an app verb acts for, taken before its first await.
 
     A second ``auth`` on a connection replaces ``_account_info`` while a
     verb may be suspended at an await. The helpers here read the caller's
@@ -420,6 +426,11 @@ def _resolve_target(conn: Any, target: str) -> Dict[str, str]:
         team_id = team_id_of_name(info, decoded.ref)
     if not team_id:
         raise ValueError(f'Unknown team: {target!r} (you are not a member, or it does not exist)')
+    # A team's rung is published, disabled and removed by the members who hold the app publish permission
+    # on that team (an org admin holds it on every team). The caller's own space needs none
+    permission = PUBLISH_PERMISSIONS['app']
+    if permission not in resolve_task_permissions(info, team_id):
+        raise ValueError(f"Publishing an app to a team needs the '{permission}' permission on that team")
     return _enrich_audience(conn, {'type': 'team', 'id': team_id})
 
 
@@ -650,7 +661,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     (→ 'private', history 'withdrawn') — the review queue only ever holds
     current work.
 
-    One session (R324): its org, developer id and actor are read before
+    One session: its org, developer id and actor are read before
     the first await, and every write names them, never a session that
     replaced it on the connection meanwhile. What the deploy began finishes
     (the version, its content, its build), since a stored version with no
@@ -750,7 +761,7 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
     guard_error = _zip_guard(archive)
     if guard_error:
         return conn.build_error(request, guard_error)
-    # The version's pipes, listed from the zip itself (R252): a by-reference
+    # The version's pipes, listed from the zip itself: a by-reference
     # run loads one only when it is listed here and its bytes still match
     pipes = pipes_of_zip(archive)
     # One without its format marker would be refused at its first run: it is refused here, naming the file
@@ -972,13 +983,13 @@ _ZIP_MAX_MANIFEST = 1 * 1024 * 1024  # 1 MB — package.json read before the gua
 
 def env_file_refusal(entry: str) -> str:
     """
-    The one refusal for an upload (an app or a pipe bundle) that carries a ``.env`` file (R456).
+    The one refusal for an upload (an app or a pipe bundle) that carries a ``.env`` file.
 
     Shared by the deploy door (``_zip_guard``) and the build worker, worded
     as the SDK packers word theirs, so the developer reads the same sentence
     whichever door refused. The SDK packers honour ``.gitignore``, so an
     ignored file is a fix as good as a removed one. A credentials file
-    (``.dev.vars``, ``.netrc``; R469) is not a ``.env`` file and is named as
+    (``.dev.vars``, ``.netrc``) is not a ``.env`` file and is named as
     what it is.
 
     Args:
@@ -1032,7 +1043,7 @@ def _zip_guard(archive: Any) -> str:
     downstream is then bounded by having passed this gate.
 
     An upload carrying a developer ``.env`` file (``file_store.is_env_file``)
-    is refused whole, before anything is stored (R456): every file of a
+    is refused whole, before anything is stored: every file of a
     version's ``source/`` tree is readable by store reviewers, and app
     credentials live in Agent Connections. Every entry is checked by name
     before any is decompressed, so the refusal names the file whatever else
@@ -1096,7 +1107,7 @@ PIPE_SUFFIX = '.pipe'
 
 def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
     """
-    One ``.pipe`` file's ``metadata.pipes`` record, or None when it could never run as a spec (R252, R303).
+    One ``.pipe`` file's ``metadata.pipes`` record, or None when it could never run as a spec.
 
     The ONE rule for what a version records about a pipe, whoever lists it:
     a deploy for each pipe of its source zip (``pipes_of_zip``) and the
@@ -1134,7 +1145,7 @@ def pipe_record(path: str, raw: bytes) -> Optional[Dict[str, Any]]:
 
 def pipes_of_zip(archive: Any) -> List[Dict[str, Any]]:
     """
-    The ``.pipe`` files an app's source zip carries, as a version's ``metadata.pipes`` records them (R252).
+    The ``.pipe`` files an app's source zip carries, as a version's ``metadata.pipes`` records them.
 
     Every ``*.pipe`` entry at its zip-relative path, the path its bytes are
     unpacked under in the version's ``source/`` tree, so ``appManifest.include``
@@ -1264,7 +1275,7 @@ async def handle_deploy_app(conn: Any, request: Dict[str, Any]) -> Dict[str, Any
     another org's rail stays impossible (the generic add verb is always
     caller-org).
 
-    ONE SESSION (R324): the verb acts for the session that sent it. Its
+    ONE SESSION: the verb acts for the session that sent it. Its
     identity is snapshotted before the first await (``_Session``) and every
     helper reads that snapshot, never the connection. When another
     principal holds the connection meanwhile (``session_standing``: a
@@ -2410,7 +2421,7 @@ async def open_version_dirs(artifact_id: str, kind: str = 'app') -> Dict[int, st
     """Registry version -> serving dir, EVERY servable version (OSS), for either kind.
 
     OSS serving is OPEN (a localhost single-tenant server gains nothing
-    from the gate — Rod's call), so the resolver is just "what exists and
+    from the gate), so the resolver is just "what exists and
     serves" on the single implicit 'local' org.
     """
     from ai.account import account

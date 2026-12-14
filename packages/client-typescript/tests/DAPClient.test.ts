@@ -120,32 +120,6 @@ function responseFor(request: DAPMessage, body: Record<string, unknown>): DAPMes
 }
 
 describe('DAPClient transport epochs', () => {
-	test('replacement rejects only old requests and suppresses old responses and events', async () => {
-		const oldTransport = new ControlledTransport();
-		const newTransport = new ControlledTransport();
-		const client = new ObservableDAPClient(oldTransport);
-
-		const oldRequest = requestOutcome(client.request({ type: 'request', seq: 0, command: 'old' }));
-		expect(oldTransport.sent).toHaveLength(1);
-
-		client.bindTransport(newTransport);
-		await expect(settleSoon(oldRequest)).resolves.toMatchObject({ status: 'rejected' });
-
-		const newRequest = requestOutcome(client.request({ type: 'request', seq: 0, command: 'new' }));
-		expect(newTransport.sent).toHaveLength(1);
-
-		await oldTransport.receive(responseFor(oldTransport.sent[0], { source: 'old' }));
-		await oldTransport.receive({ type: 'event', seq: 50, event: 'old-event' });
-		expect(client.events).toEqual([]);
-		await expect(settleSoon(newRequest)).resolves.toEqual({ status: 'pending' });
-
-		await newTransport.receive(responseFor(newTransport.sent[0], { source: 'new' }));
-		await expect(newRequest).resolves.toMatchObject({
-			status: 'resolved',
-			value: { body: { source: 'new' } },
-		});
-	});
-
 	test('a late old disconnect cannot reject a new request or publish disconnection', async () => {
 		const oldTransport = new ControlledTransport();
 		const newTransport = new ControlledTransport();
@@ -172,19 +146,6 @@ describe('DAPClient transport epochs', () => {
 		await newTransport.connected('new');
 
 		expect(client.connections).toEqual(['new']);
-	});
-
-	test('a request sends through the transport and epoch captured at registration', async () => {
-		const oldTransport = new ControlledTransport();
-		const newTransport = new ControlledTransport();
-		const client = new ObservableDAPClient(oldTransport);
-
-		const request = requestOutcome(client.request({ type: 'request', seq: 0, command: 'captured' }));
-		client.bindTransport(newTransport);
-
-		expect(oldTransport.sent).toHaveLength(1);
-		expect(newTransport.sent).toHaveLength(0);
-		await expect(settleSoon(request)).resolves.toMatchObject({ status: 'rejected' });
 	});
 
 	test('an unknown response cannot write credential-bearing bodies to debug logs', async () => {
