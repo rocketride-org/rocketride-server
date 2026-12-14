@@ -953,8 +953,9 @@ class NodeVector:
         metric: str = 'cosine',
         model: str = '',
         index: Optional[Dict[str, Any]] = None,
+        keywords: bool = False,
     ) -> Dict[str, Any]:
-        """{created, dims, metric, model}; refuses an existing collection whose dims or model differ."""
+        """{created, dims, metric, model}; refuses an existing collection whose dims or model differ, or that lacks the keyword index keywords=True asks for."""
         ...
     def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
         """{exists, dims, model, setupRows}, and count (COUNT(*)) when count=True."""
@@ -976,6 +977,21 @@ class NodeVector:
         with_embeddings: bool = False,
     ) -> List[Dict[str, Any]]:
         """The nearest chunks, each with its score; embeddings only with with_embeddings=True."""
+        ...
+    def hybrid(
+        self,
+        collection: str,
+        text: str,
+        embedding: Iterable[float],
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        min_score: Optional[float] = None,
+        ef_search: Optional[int] = None,
+        metric: Optional[str] = None,
+        with_embeddings: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Keyword matches and nearest chunks merged by rank, each with score, keywordRank and meaningRank; needs a collection made with keywords=True."""
         ...
     def keyword(
         self,

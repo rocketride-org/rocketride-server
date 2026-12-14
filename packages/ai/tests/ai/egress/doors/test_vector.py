@@ -4936,3 +4936,79 @@ def test_live_pgvector_a_buffer_the_pool_cannot_count_ends_the_transaction_with_
         _call(backend, 'commit')
     assert told.value.kind == KIND_NO_TRANSACTION
     release_reply(_call(backend, 'list', collection=collection))
+
+
+# ==== Live: ranked hybrid search and the parents filter =============================
+
+#: A question near [1, 0, 0] that names one word, 'invoice'. The four rows: one holds the word and lies near, one
+#: holds it and lies opposite, one lies near without it, one does neither
+_HYBRID_ROWS = [
+    ('both', [1.0, 0.1, 0.0], 'Extract the totals from an invoice', '@org'),
+    ('exact', [-1.0, 0.0, 0.2], 'invoice.parse reads one invoice', '@public'),
+    ('close', [1.0, 0.2, 0.0], 'Pull the amounts out of billing paperwork', '@org'),
+    ('neither', [-1.0, 0.0, 0.0], 'Resize a photo', '@org'),
+]
+
+
+def _hybrid_seed(backend, collection, rows=_HYBRID_ROWS):
+    _call(backend, 'ensure', collection=collection, dims=3, keywords=True)
+    chunks = [_chunk(name, 0, embedding, content=content, parent=parent) for name, embedding, content, parent in rows]
+    _call(backend, 'upsert', collection=collection, chunks=chunks)
+
+
+def _hybrid(backend, collection, **args):
+    return _call(
+        backend, 'hybrid', collection=collection, text='invoice totals', embedding=encode_embedding([1, 0, 0]), **args
+    )['rows']
+
+
+def test_live_pgvector_hybrid_merges_an_exact_keyword_hit_and_a_close_meaning_hit(live_pgvector):
+    backend, _, collection = live_pgvector
+    _hybrid_seed(backend, collection)
+
+    rows = _hybrid(backend, collection)
+
+    by_id = {row['objectId']: row for row in rows}
+    # The row on both lists leads; the keyword-only and meaning-only hits both make the list; a row on neither does not
+    assert rows[0]['objectId'] == 'both' and set(by_id) == {'both', 'exact', 'close'}
+    assert by_id['exact']['keywordRank'] is not None and by_id['exact']['meaningRank'] is None
+    assert by_id['close']['keywordRank'] is None and by_id['close']['meaningRank'] is not None
+    assert by_id['both']['keywordRank'] is not None and by_id['both']['meaningRank'] is not None
+    assert [row['score'] for row in rows] == sorted((row['score'] for row in rows), reverse=True)
+    # Each hit is the whole stored row, the keyword column never among its fields
+    assert set(rows[0]) == ROW_FIELDS | {'score', 'keywordRank', 'meaningRank'}
+
+
+def test_live_pgvector_a_parents_filter_reads_only_rows_under_those_parents(live_pgvector):
+    backend, _, collection = live_pgvector
+    # The nearest row, holding the word, under a parent outside the list
+    _hybrid_seed(backend, collection, _HYBRID_ROWS + [('private', [1.0, 0.0, 0.0], 'invoice totals', '=user/u1')])
+    shown = _filter(parents=['@org', '@public'])
+
+    assert 'private' in {row['objectId'] for row in _hybrid(backend, collection)}
+    assert {row['objectId'] for row in _hybrid(backend, collection, filter=shown)} == {'both', 'exact', 'close'}
+    near = _call(backend, 'search', collection=collection, embedding=encode_embedding([1, 0, 0]), filter=shown)
+    assert {row['objectId'] for row in near['rows']} == {'both', 'close'}
+    assert {row['objectId'] for row in _call(backend, 'get', collection=collection, filter=shown)['rows']} == {
+        'both',
+        'exact',
+        'close',
+        'neither',
+    }
+    # No parents: nothing
+    assert _hybrid(backend, collection, filter=_filter(parents=[])) == []
+
+
+def test_live_pgvector_a_collection_made_without_keywords_is_unchanged_and_refuses_hybrid(live_pgvector):
+    backend, admin, collection = live_pgvector
+    _live_seed(backend, collection, count=2)
+
+    with admin.cursor() as cur:
+        cur.execute(vector.PG_SQL['collection_columns'], (pg_relation(collection),))
+        assert sorted(row[0] for row in cur.fetchall()) == sorted(name.lower() for name in vector.COLLECTION_COLUMNS)
+    with pytest.raises(DoorRefusal, match='made without a keyword index'):
+        _call(backend, 'hybrid', collection=collection, text='c1', embedding=encode_embedding([1, 0]))
+    # Asking for keywords never rebuilds it
+    with pytest.raises(DoorRefusal, match='made without a keyword index'):
+        _call(backend, 'ensure', collection=collection, dims=2, keywords=True)
+    assert [row['objectId'] for row in _call(backend, 'keyword', collection=collection, text='c1')['rows']] == ['o01']

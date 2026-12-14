@@ -83,9 +83,10 @@
 	//     Local property definitions. The node reaches its database through
 	//     the vector door, which names only a scope, so every property is
 	//     stored flat: no host, user, password or connection string. The
-	//     scope, the table and the two tool switches are the node's own
-	//     settings, never a call's: a call cannot reach another table, open
-	//     the table to tools or turn writes on.
+	//     scope, the table, hybrid search and the two tool switches are the
+	//     node's own settings, never a call's: a call cannot reach another
+	//     table, change how the table is made, open the table to tools or
+	//     turn writes on.
 	//
 	"propertyDefinitions": {
 		"rrvector.collection": {
@@ -114,6 +115,12 @@
 				["inner_product", "Inner product"]
 			],
 			"param": true
+		},
+		"rrvector.hybrid": {
+			"type": "boolean",
+			"title": "Hybrid search",
+			"default": false,
+			"description": "Rank keyword matches and meaning matches together on the questions lane, merged into one list. The table is made with a keyword index on its first write, so turn this on before then: a table made without it is refused, never rebuilt. Needs the PostgreSQL store (RocketRide cloud, or a self-hosted server with a database broker)."
 		},
 		"rrvector.hnsw_m": {
 			"title": "HNSW m",
@@ -173,6 +180,7 @@
 		"rrvector.collection",
 		"rrvector.score",
 		"rrvector.similarity",
+		"rrvector.hybrid",
 		"rrvector.hnsw_m",
 		"rrvector.hnsw_ef_construction",
 		"rrvector.scope",

@@ -81,10 +81,10 @@ row and is refused by every function that takes object IDs.
 The node provides a table, cosine similarity, a score threshold, and HNSW
 index defaults. Score threshold, Similarity Metric, HNSW m and HNSW
 ef_construction are per-call parameters: the configured value is the default,
-and a call that sets one uses its own. Database, Table, Expose as tools and
-Allow writes through tools are configuration only, so a call or an agent
-cannot switch databases, reach another table, open the table to tools, or turn
-writes on. To use several tables, give each its own node. A Table that is not a
+and a call that sets one uses its own. Database, Table, Hybrid search, Expose
+as tools and Allow writes through tools are configuration only, so a call or an
+agent cannot switch databases, reach another table, change how the table is
+made, open the table to tools, or turn writes on. To use several tables, give each its own node. A Table that is not a
 valid table name fails the pipeline's start.
 
 The node never connects to a database itself and holds no connection string,
@@ -127,6 +127,26 @@ used for the index when the table is created. Each search ranks by the call's
 metric; a metric other than the one the table was created with still works,
 but its searches cannot use the index. An unsupported value is refused before
 anything is sent.
+
+### Hybrid search
+
+Hybrid search is off by default. When it is on, each search on the questions
+lane runs two searches and merges them into one list. One finds the chunks
+that hold any of the question's words, ranked by PostgreSQL full-text search
+(English stemming). The other finds the nearest chunks by embedding. Each
+list is ranked, and the two are merged by rank (reciprocal rank fusion), so a
+chunk found by both comes first. An exact name the embedding misses is still
+found by its words, and a paraphrase is still found by its meaning. The score
+threshold cuts the nearest chunks, never below the 0.20 floor, before the
+merge. A match's score is then its merged score, a small number that only
+orders the list.
+
+The table needs a keyword index for this, which the server adds when the table
+is first written. Turn Hybrid search on before that first write. A table made
+without it is refused, not rebuilt, so use a new table. A filter's `parents`
+list keeps only chunks whose parent is in the list, in every search.
+Hybrid search needs the PostgreSQL store (RocketRide Cloud, or a self-hosted
+server with a database broker).
 
 ### HNSW m and ef_construction
 
@@ -239,7 +259,8 @@ provisioned or reached fails on that run, and a Test after it checks it.
 The server creates the table on the first write and creates a metric-compatible
 HNSW index then, with the call's HNSW settings. pgvector cannot create that
 index for embeddings wider than 2,000 dimensions, so the node warns and searches
-run without the index in that case. Keyword search uses a content LIKE match; semantic search needs an
+run without the index in that case. Keyword search uses a content LIKE match (with Hybrid search on, a
+semantic search ranks keywords too, as above); semantic search needs an
 embedding bound to the question and raises if none is available. Missing tables
 produce empty search results rather than an error.
 

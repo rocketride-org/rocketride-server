@@ -43,7 +43,7 @@
 # the node's existence check returned, and ``info`` reads the setup record,
 # which costs a scan of the table. Only a write, the stats tool's model read
 # and the row count need what ``info`` says.
-#   searchSemantic                            -> search
+#   searchSemantic                            -> search (hybrid with Hybrid search on)
 #   searchKeyword                             -> keyword
 #   get                                       -> get
 #   remove                                    -> delete
@@ -318,6 +318,14 @@ class Store(DocumentStoreBase):
         self.hnsw_m = int(config['hnsw_m'])
         self.hnsw_ef_construction = max(int(config['hnsw_ef_construction']), 2 * self.hnsw_m)
 
+        # Hybrid search, the node's setting: the table is made with a keyword index, and a semantic search ranks
+        # keyword matches and nearest rows as one list (the door's hybrid). The score threshold then cuts the
+        # nearest rows on the server, before the merge; a merged hit's score is a rank, so the base's cut is off
+        self.hybrid = config.get('hybrid') is True
+        if self.hybrid:
+            self.meaning_floor = self._retry_threshold()
+            self.threshold_search = 0.0
+
         # A collection with more than one setup record is named once per Store,
         # not on every read that finds it
         self._warnedSetupRows = False
@@ -430,6 +438,8 @@ class Store(DocumentStoreBase):
             metric=self.metric,
             model=modelName,
             index={'m': self.hnsw_m, 'ef_construction': self.hnsw_ef_construction},
+            # Named only for a hybrid table: any other ensure stays the call an older rocketlib takes
+            **({'keywords': True} if self.hybrid else {}),
         )
         if result.get('created') and vectorSize > HNSW_MAX_DIMS:
             warning(
@@ -506,7 +516,7 @@ class Store(DocumentStoreBase):
     # Reads
     # ------------------------------------------------------------------
 
-    def _to_docs(self, chunks: List[Dict[str, Any]], scored: bool) -> List[Doc]:
+    def _to_docs(self, chunks: List[Dict[str, Any]], floor: Optional[float] = None) -> List[Doc]:
         """
         Turn the door's chunks into Docs, with the metadata the psycopg2 driver gave.
 
@@ -516,8 +526,9 @@ class Store(DocumentStoreBase):
 
         Args:
             chunks: The rows the door returned.
-            scored: True for a semantic search: its rows carry ``score``, and
-                one below the fixed floor is dropped, as before.
+            floor: A semantic search's fixed floor: a row scoring below it is
+                dropped, as before. None keeps every row, its ``score`` as
+                given (a hybrid search's merged score), 0 when it has none.
 
         Returns:
             The documents, in the door's order.
@@ -533,9 +544,9 @@ class Store(DocumentStoreBase):
 
             # Step 2: the score; a search below the floor is not a match
             score = 0.0
-            if scored and chunk.get('score') is not None:
+            if chunk.get('score') is not None:
                 score = float(chunk['score'])
-                if score < MIN_SIMILARITY_SCORE:
+                if floor is not None and score < floor:
                     continue
 
             docs.append(Doc(score=score, page_content=chunk.get('content'), metadata=metadata))
@@ -552,12 +563,17 @@ class Store(DocumentStoreBase):
         scores at or above max(0.20, threshold), the backend retries without
         the index, as the driver's searchSemantic did.
 
+        With Hybrid search on, the door's hybrid ranks the rows holding the
+        question's words and the nearest rows as one list instead; the
+        threshold, at least 0.20, cuts the nearest rows before the merge,
+        and each match's score is its merged score.
+
         Args:
             query: The question; its ``embedding`` (a list or a numpy array) is sent as is.
-            docFilter: The filter; its ``limit`` is the search limit (None: unbounded, exact).
+            docFilter: The filter; its ``limit`` is the search limit (None: unbounded, exact; hybrid: 10).
 
         Returns:
-            The matches with their scores, at or above the 0.20 floor.
+            The matches with their scores, at or above the 0.20 floor; hybrid: best first.
 
         Raises:
             Exception: The question has no embedding.
@@ -569,6 +585,18 @@ class Store(DocumentStoreBase):
                 return []
             raise Exception('To use semantic search, you must bind to an embedding module')
 
+        if self.hybrid:
+            chunks = self.door.hybrid(
+                self.collection,
+                query.text,
+                query.embedding,
+                limit=docFilter.limit,
+                filter=_filter_json(docFilter),
+                min_score=self.meaning_floor,
+                metric=self.metric,
+            )
+            return self._to_docs(chunks)
+
         chunks = self.door.search(
             self.collection,
             query.embedding,
@@ -579,7 +607,7 @@ class Store(DocumentStoreBase):
             metric=self.metric,
             exact_retry_below=self._retry_threshold(),
         )
-        return self._to_docs(chunks, scored=True)
+        return self._to_docs(chunks, floor=MIN_SIMILARITY_SCORE)
 
     def _retry_threshold(self) -> float:
         """
@@ -610,7 +638,7 @@ class Store(DocumentStoreBase):
         # The question's text, not the object: the psycopg2 driver formatted the
         # QuestionText itself into its LIKE pattern, which no content contained
         chunks = self.door.keyword(self.collection, query.text, limit=docFilter.limit, filter=_filter_json(docFilter))
-        return self._to_docs(chunks, scored=False)
+        return self._to_docs(chunks)
 
     def get(self, docFilter: DocFilter, checkCollection: bool = True) -> List[Doc]:
         """
@@ -627,7 +655,7 @@ class Store(DocumentStoreBase):
         chunks = self.door.get(
             self.collection, filter=_filter_json(docFilter), limit=docFilter.limit, offset=docFilter.offset
         )
-        return self._to_docs(chunks, scored=False)
+        return self._to_docs(chunks)
 
     def listDocuments(
         self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
