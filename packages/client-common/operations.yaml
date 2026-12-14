@@ -1,0 +1,511 @@
+# One entry per RocketRide action, keyed by its Python SDK method path on the client.
+# kind: read, write or delete. The MCP server runs read through execute_read, write through
+# execute_write and delete through execute_destructive (always asks first).
+
+# building: components, configuration, validation and templates
+
+list_components:
+  description: List the components (nodes) ready to use now, with your connections.
+  group: building
+  kind: read
+get_services:
+  description: List every component on the engine, whether or not its connection is set up.
+  group: building
+  kind: read
+describe_component:
+  description: Describe one component's settings, lanes and whether its connection is ready.
+  group: building
+  kind: read
+resolve_config:
+  description: Resolve a component's configuration the way the node will receive it.
+  group: building
+  kind: read
+validate:
+  description: Validate a pipeline definition with the engine's validator.
+  group: building
+  kind: read
+save_template:
+  description: Save a pipeline as a template in your store.
+  group: building
+  kind: write
+get_template:
+  description: Read one saved pipeline template.
+  group: building
+  kind: read
+get_all_templates:
+  description: List your saved pipeline templates with summaries.
+  group: building
+  kind: read
+delete_template:
+  description: Delete a saved pipeline template.
+  group: building
+  kind: delete
+scaffold_node:
+  description: Render the files for a new custom node; nothing is written.
+  group: building
+  kind: read
+
+# running: starting, feeding and stopping pipelines
+
+submit:
+  description: Run one request through a pipeline, by address or inline, and return its result.
+  group: running
+  kind: write
+use:
+  description: Start a pipeline and return its run token, without sending input.
+  group: running
+  kind: write
+send:
+  description: Send input to a running pipeline and return its result.
+  group: running
+  kind: write
+terminate:
+  description: Stop a running pipeline.
+  group: running
+  kind: write
+chat:
+  description: Ask a running chat pipeline a question.
+  group: running
+  kind: write
+tool:
+  description: Call one tool on one node of a running pipeline directly, such as a database node's execute.
+  group: running
+  kind: delete
+interfaces:
+  description: Show what a published pipe takes and offers, without starting it.
+  group: running
+  kind: read
+restart:
+  description: Restart a running pipeline with a new definition, keeping its token.
+  group: running
+  kind: write
+get_task_pipeline:
+  description: Read the pipeline definition a running task was started with.
+  group: running
+  kind: read
+get_task_token:
+  description: Find a running task's token from its project ID and source.
+  group: running
+  kind: read
+run_dropper_pipe:
+  description: Start a pipeline that takes files over HTTP and return its upload link.
+  group: running
+  kind: write
+send_files:
+  description: Send files from the engine machine's own disk into a running pipeline (self-hosted engines only).
+  group: running
+  kind: write
+
+# watching: runs, logs and traces
+
+get_task_status:
+  description: Read a running pipeline's current status.
+  group: watching
+  kind: read
+monitor:
+  description: Wait until a run finishes or nothing is in progress, up to a time limit, and return its status.
+  group: watching
+  kind: read
+get_tasks:
+  description: List your running tasks, each with its full pipeline.
+  group: watching
+  kind: read
+list_tasks:
+  description: List one page of your tasks, with search and filters.
+  group: watching
+  kind: read
+log.streams:
+  description: List a source's log streams in each scope you may read, with their chapters.
+  group: watching
+  kind: read
+log.chapters:
+  description: List a log stream's chapters and activity.
+  group: watching
+  kind: read
+log.read:
+  description: Read a range of a run log's events, paged.
+  group: watching
+  kind: read
+log.delete:
+  description: Delete a stream's run log data.
+  group: watching
+  kind: delete
+log_traces:
+  description: List summaries of a run's recent traces.
+  group: watching
+  kind: read
+log_trace:
+  description: Read one trace's events from a run log.
+  group: watching
+  kind: read
+save_log:
+  description: Save a log file for a project and source in your store.
+  group: watching
+  kind: write
+get_log:
+  description: Read a saved log file.
+  group: watching
+  kind: read
+list_logs:
+  description: List a project's saved log files.
+  group: watching
+  kind: read
+delete_log:
+  description: Delete a saved log file.
+  group: watching
+  kind: delete
+
+# deploying: deployments, schedules, apps and publishing
+
+deploy.add:
+  description: Deploy a pipeline definition as its next version, and optionally to a target.
+  group: deploying
+  kind: write
+deploy.deploy:
+  description: Point a team's deployment at a published version.
+  group: deploying
+  kind: write
+deploy.list:
+  description: List the deployments you can see.
+  group: deploying
+  kind: read
+deploy.get:
+  description: Read one team's deployment of a project.
+  group: deploying
+  kind: read
+deploy.versions:
+  description: List a project's published versions, newest first.
+  group: deploying
+  kind: read
+deploy.artifact:
+  description: Read the pipeline definition of one published version.
+  group: deploying
+  kind: read
+deploy.history:
+  description: Read a project's deploy history, newest first.
+  group: deploying
+  kind: read
+deploy.run:
+  description: Start one deployed source now.
+  group: deploying
+  kind: write
+deploy.enable:
+  description: Turn a team's disabled deployment back on.
+  group: deploying
+  kind: write
+deploy.disable:
+  description: Turn off a team's deployment so nothing of it runs.
+  group: deploying
+  kind: write
+deploy.remove:
+  description: Remove a team's deployment from listings; deploying any version brings it back.
+  group: deploying
+  kind: write
+deploy.delete:
+  description: Delete one published version and its storage from the server.
+  group: deploying
+  kind: delete
+deploy.set_schedule:
+  description: Set or clear one source's schedule on a deployment.
+  group: deploying
+  kind: write
+deploy.pause_schedule:
+  description: Pause one source's schedule, keeping its settings.
+  group: deploying
+  kind: write
+deploy.resume_schedule:
+  description: Resume a paused source schedule.
+  group: deploying
+  kind: write
+deploy.preview:
+  description: Check a schedule and list its next run times.
+  group: deploying
+  kind: read
+deploy.set_source_config:
+  description: Set one deployed source's trace level and debug output.
+  group: deploying
+  kind: write
+deploy.add_pipe:
+  description: Pack a pipeline folder from your store, with its README, and deploy it as its next version.
+  group: deploying
+  kind: write
+deploy.add_app:
+  description: Pack an app folder from your store and deploy its source as its next version.
+  group: deploying
+  kind: write
+deploy.create_pipe:
+  description: Create a new pipeline folder in your store with a starter pipeline and README.
+  group: deploying
+  kind: write
+deploy.create_app:
+  description: Create a new app folder in your store from a template.
+  group: deploying
+  kind: write
+deploy.verify_app:
+  description: Check an app folder in your store for everything deploying it needs, without deploying.
+  group: deploying
+  kind: read
+list_deployments:
+  description: List an app's deployed versions, newest first.
+  group: deploying
+  kind: read
+build_log:
+  description: Read the server build log of one app version.
+  group: deploying
+  kind: read
+where_app:
+  description: Show which audiences serve which version of an app.
+  group: deploying
+  kind: read
+publish_app:
+  description: Publish an app version to an audience, or move an audience to another version.
+  group: deploying
+  kind: write
+remove_app_publish:
+  description: Stop an app serving an audience and remove that binding.
+  group: deploying
+  kind: write
+disable_app_publish:
+  description: Stop an app serving an audience, keeping the binding.
+  group: deploying
+  kind: write
+submit_app:
+  description: Submit an app version for store review.
+  group: deploying
+  kind: write
+withdraw_app:
+  description: Withdraw an app version from store review.
+  group: deploying
+  kind: write
+reply_app:
+  description: Send a message to the store reviewer in an app's review thread, in your name.
+  group: deploying
+  kind: delete
+developer_status:
+  description: Show your org's developer ID, the first part of every address it publishes.
+  group: deploying
+  kind: read
+wait_for_app_build:
+  description: Wait, up to a time limit, for one app version's server build to finish.
+  group: deploying
+  kind: read
+
+# files: your store
+
+fs_list_dir:
+  description: List a folder in your store.
+  group: files
+  kind: read
+fs_stat:
+  description: Read a file's or folder's size and dates.
+  group: files
+  kind: read
+fs_get_url:
+  description: Get a download link for a file in your store.
+  group: files
+  kind: read
+fs_read:
+  description: Read part of a file in your store, as text or base64, from an offset.
+  group: files
+  kind: read
+fs_read_many:
+  description: Read up to 256 small files in your store in one call.
+  group: files
+  kind: read
+fs_read_json_versioned:
+  description: Read a JSON file in your store with its version, for a later only-if-unchanged write.
+  group: files
+  kind: read
+fs_write:
+  description: Write a whole file of up to 1 MB to your store, as text or base64, replacing any file there.
+  group: files
+  kind: write
+fs_write_json_versioned:
+  description: Write a JSON file to your store, optionally only if it is still at the version you read.
+  group: files
+  kind: write
+fs_mkdir:
+  description: Create a folder in your store.
+  group: files
+  kind: write
+fs_rename:
+  description: Rename or move a file or folder in your store; refused if the target exists.
+  group: files
+  kind: write
+fs_delete:
+  description: Delete a file from your store.
+  group: files
+  kind: delete
+fs_rmdir:
+  description: Delete a folder from your store, and its contents when asked.
+  group: files
+  kind: delete
+
+# database: database nodes and doors
+
+database.query:
+  description: Run one raw SQL or Cypher statement on a database node of a running pipeline.
+  group: database
+  kind: delete
+database.dialect:
+  description: Find which database engine a pipeline's database node uses.
+  group: database
+  kind: read
+database.transaction:
+  description: Run a list of statements on a database node as one transaction, all or none.
+  group: database
+  kind: delete
+doors.probe:
+  description: Check that a cloud database, vector store or graph is reachable for you, a team or your org.
+  group: database
+  kind: read
+
+# connections: connections and environment keys (names only)
+
+credentials.list:
+  description: List the connections you can see, with whether you may change each.
+  group: connections
+  kind: read
+credentials.types:
+  description: List the kinds of connection there are.
+  group: connections
+  kind: read
+credentials.agents:
+  description: List the pipelines with a node that needs a connection.
+  group: connections
+  kind: read
+credentials.context:
+  description: Read who you are to the Connections screens.
+  group: connections
+  kind: read
+credentials.choose:
+  description: Set or clear which connection one node of one pipeline uses.
+  group: connections
+  kind: write
+credentials.delete:
+  description: Delete a connection and every choice of it.
+  group: connections
+  kind: delete
+account.get_environment_keys:
+  description: List the ROCKETRIDE_ environment key names you have, without values.
+  group: connections
+  kind: read
+account.get_env:
+  description: List the environment names stored for your org, a team or you, without values.
+  group: connections
+  kind: read
+
+# account: your account, teams, usage and billing (reads, plus your own settings)
+
+get_account_info:
+  description: Show who you are signed in as, your org and your teams.
+  group: account
+  kind: read
+account.get_profile:
+  description: Read your profile.
+  group: account
+  kind: read
+account.get_org:
+  description: Read an organization's details.
+  group: account
+  kind: read
+account.list_teams:
+  description: List an organization's teams.
+  group: account
+  kind: read
+account.get_team_detail:
+  description: Read one team's details and members.
+  group: account
+  kind: read
+account.list_members:
+  description: List an organization's members.
+  group: account
+  kind: read
+account.list_keys:
+  description: List your API keys' names and dates.
+  group: account
+  kind: read
+account.update_profile:
+  description: Change fields of your own profile.
+  group: account
+  kind: write
+account.set_team_order:
+  description: Set your team order, which decides which team's pipe a bare address runs.
+  group: account
+  kind: write
+account.set_dev_team:
+  description: Make a team your home team, first in your team order.
+  group: account
+  kind: write
+billing.get_credit_balance:
+  description: Read your org's credit balance.
+  group: account
+  kind: read
+billing.get_lots:
+  description: Read your org's credit lots.
+  group: account
+  kind: read
+billing.get_details:
+  description: Read your org's subscription details per app.
+  group: account
+  kind: read
+billing.get_product_prices:
+  description: Read an app's subscription plans and prices.
+  group: account
+  kind: read
+billing.list_credit_packs:
+  description: List the credit packs you can buy.
+  group: account
+  kind: read
+billing.get_transactions:
+  description: Read one page of your org's credit transactions.
+  group: account
+  kind: read
+billing.get_history:
+  description: Read one page of your org's billing history, newest first.
+  group: account
+  kind: read
+billing.get_usage_by_user:
+  description: Read your org's usage per user.
+  group: account
+  kind: read
+billing.get_usage_by_team:
+  description: Read your org's usage per team.
+  group: account
+  kind: read
+billing.get_usage_by_publication:
+  description: Read your org's usage of named pipes, per publication that served it.
+  group: account
+  kind: read
+billing.get_usage_day:
+  description: Read one day of your org's usage, grouped.
+  group: account
+  kind: read
+billing.get_usage_days:
+  description: Read your org's daily usage totals over a range of days.
+  group: account
+  kind: read
+billing.get_usage_month:
+  description: Read your org's usage per month over a range of months.
+  group: account
+  kind: read
+billing.get_earnings:
+  description: Read what your org earned as a publisher over a range of months.
+  group: account
+  kind: read
+billing.get_payouts:
+  description: Read your org's publisher payouts (org admins only).
+  group: account
+  kind: read
+billing.get_shares:
+  description: Read the revenue shares in force for a name your org publishes.
+  group: account
+  kind: read
+billing.validate_promo_code:
+  description: Check a promo code without redeeming it.
+  group: account
+  kind: read
+billing.redeem_promo_code:
+  description: Redeem a credit-grant promo code for your org.
+  group: account
+  kind: write
