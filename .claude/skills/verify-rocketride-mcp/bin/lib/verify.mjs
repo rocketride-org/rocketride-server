@@ -104,7 +104,7 @@ export async function runJourneys(state, proofDir, suites, only) {
 				await journey.run(ctx);
 				const failed = ctx.checks.filter((c) => !c.ok);
 				verdict = ctx.checks.length > 0 && failed.length === 0 ? 'pass' : 'fail';
-				reason = ctx.checks.length === 0 ? 'no checks ran' : failed.map((c) => c.name).join('; ');
+				reason = ctx.checks.length === 0 ? 'no checks ran' : failed.map((c) => (c.detail ? `${c.name} (${c.detail})` : c.name)).join('; ');
 			}
 		} catch (error) {
 			verdict = 'fail';
