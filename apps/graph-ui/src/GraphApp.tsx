@@ -46,6 +46,7 @@ import ConnectionEditor from './components/ConnectionEditor';
 import QueryView from './views/QueryView';
 import GraphSidebar from './GraphSidebar';
 import { GraphIcon } from './icons';
+import { HistoryPrefsBridge } from './userData/history';
 
 const styles = {
 	container: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, height: '100%', overflow: 'hidden' } as CSSProperties,
@@ -122,6 +123,7 @@ const GraphAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
 	return (
 		<div style={styles.container}>
 			<LiveRegion />
+			<HistoryPrefsBridge />
 			<DocSplitLayout
 				docs={docs}
 				renderPane={(groupId: string) => {
@@ -277,6 +279,7 @@ export const GraphDevTool: React.FC<DevToolProps> = ({ channel, docKey, document
 		<GraphEnvProvider value={env}>
 			<div style={styles.document}>
 				<LiveRegion />
+				<HistoryPrefsBridge />
 				{body}
 			</div>
 		</GraphEnvProvider>

@@ -24,7 +24,7 @@
 // CONNECT — PUBLIC SURFACE (the rest of the app imports only this barrel)
 // =============================================================================
 
-export type { CypherDialect, GraphEndpoint, GraphProbe, GraphSession, ReadQueryResult } from './types';
+export type { CypherDialect, GetQueryResult, GraphEndpoint, GraphProbe, GraphSession, ReadQueryResult } from './types';
 export { endpointFromChoice } from 'shared/explorer';
 export { GRAPH_CLASS_TYPE, createGraphSession, endpointForConnection, endpointForOpenTool, probeGraphEndpoint } from './session';
 export {
