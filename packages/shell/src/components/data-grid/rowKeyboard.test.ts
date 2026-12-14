@@ -7,26 +7,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyRowKey, keyboardGridAttributes, nextRowIndex, pageStep, resolveFocusIndex, resolveRefocus } from './rowKeyboard';
 
-const both = { activatable: true, selectable: true };
+const on = { activatable: true };
 
-test('keyboardGridAttributes: none for a plain grid, a label when activatable, multiselectable when selectable, never a role', () => {
-	assert.deepEqual(keyboardGridAttributes({ activatable: false, selectable: false, label: 'People' }), {});
-	assert.deepEqual(keyboardGridAttributes({ activatable: true, selectable: false, label: 'People' }), { 'aria-label': 'People' });
-	assert.deepEqual(keyboardGridAttributes({ activatable: false, selectable: true }), { 'aria-multiselectable': true });
-	assert.deepEqual(keyboardGridAttributes({ activatable: true, selectable: true, label: 'People' }), { 'aria-label': 'People', 'aria-multiselectable': true });
+test('keyboardGridAttributes: none for a plain grid, a label when activatable, never a role', () => {
+	assert.deepEqual(keyboardGridAttributes({ activatable: false, label: 'People' }), {});
+	assert.deepEqual(keyboardGridAttributes({ activatable: true, label: 'People' }), { 'aria-label': 'People' });
+	assert.deepEqual(keyboardGridAttributes({ activatable: true }), {});
 });
 
-test('classifyRowKey: move keys, Ctrl only with Home/End, Enter and Space gated by the grid, other keys and modifiers ignored', () => {
+test('classifyRowKey: move keys, Ctrl only with Home/End, Enter gated by the grid, other keys and modifiers ignored', () => {
 	for (const key of ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'] as const) {
-		assert.deepEqual(classifyRowKey({ key }, both), { kind: 'move', key });
+		assert.deepEqual(classifyRowKey({ key }, on), { kind: 'move', key });
 	}
-	assert.deepEqual(classifyRowKey({ key: 'End', ctrlKey: true }, both), { kind: 'move', key: 'End' });
-	assert.deepEqual(classifyRowKey({ key: 'Enter' }, both), { kind: 'activate' });
-	assert.deepEqual(classifyRowKey({ key: ' ' }, both), { kind: 'toggle' });
-	assert.equal(classifyRowKey({ key: 'Enter' }, { activatable: false, selectable: true }), null);
-	assert.equal(classifyRowKey({ key: ' ' }, { activatable: true, selectable: false }), null);
-	const ignored = [{ key: 'ArrowDown', altKey: true }, { key: 'ArrowDown', metaKey: true }, { key: 'ArrowDown', shiftKey: true }, { key: 'ArrowDown', ctrlKey: true }, { key: 'Enter', ctrlKey: true }, { key: 'Tab' }, { key: 'ArrowLeft' }];
-	for (const event of ignored) assert.equal(classifyRowKey(event, both), null, JSON.stringify(event));
+	assert.deepEqual(classifyRowKey({ key: 'End', ctrlKey: true }, on), { kind: 'move', key: 'End' });
+	assert.deepEqual(classifyRowKey({ key: 'Enter' }, on), { kind: 'activate' });
+	assert.equal(classifyRowKey({ key: 'Enter' }, { activatable: false }), null);
+	const ignored = [{ key: 'ArrowDown', altKey: true }, { key: 'ArrowDown', metaKey: true }, { key: 'ArrowDown', shiftKey: true }, { key: 'ArrowDown', ctrlKey: true }, { key: 'Enter', ctrlKey: true }, { key: 'Tab' }, { key: 'ArrowLeft' }, { key: ' ' }];
+	for (const event of ignored) assert.equal(classifyRowKey(event, on), null, JSON.stringify(event));
 });
 
 test('nextRowIndex: moves clamp at both ends, pages by the step (at least one), and handles no focus, stale and empty', () => {
