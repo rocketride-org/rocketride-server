@@ -68,6 +68,10 @@ from rocketlib import IGlobalBase, debug, warning
 from ai.common.utils import config_int, parse_bool
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
+
+#: ``_run_query``'s ``session`` when the calling instance supplies none (a node
+#: whose hooks take no ``session``): nothing is passed on to ``_read_rows``.
+_NO_SESSION: Any = object()
 DEFAULT_MAX_VALIDATION_ATTEMPTS = 5
 # The highest schema maximum of a graph node's max_attempts (rocketride_graph and graph_neo4j: 20, as on develop;
 # graph_falkordb: 10). The resolver holds each node to its own maximum; this clamp never lowers a value it accepted.
@@ -260,37 +264,73 @@ class GraphGlobalBase(IGlobalBase, ABC):
         gateway, whose reflection stays best-effort.
         """
 
-    @abstractmethod
+    def _read_rows(
+        self,
+        query: str,
+        params: Optional[Dict],
+        cap: int,
+        *,
+        session: Any,
+        settings: Mapping,
+        graph: bool = False,
+    ) -> List[Dict]:
+        """Run a read-only query and return at most ``cap`` rows: the node's one read path.
+
+        ``_run_query`` and the ``read_query`` tool both read through it, unless
+        a node overrides ``_run_query`` (``rocketride_graph``, whose door
+        reports a cut itself). ``session`` is what the query runs on, supplied
+        by the calling instance; a node that supplies none takes no
+        ``session``. ``settings`` is the calling instance's ``self.settings``:
+        the driver reads its per-call values (timeout, graph) from it.
+
+        Implementations MUST refuse writes. The base runs ``check_read_cypher``
+        on every query it generates and on every ``read_query``; also use the
+        engine's own read-only execution path where it has one (FalkorDB's
+        ``GRAPH.RO_QUERY``). On Neo4j the check is the defence: it is not
+        proven that a READ access-mode session refuses an APOC write.
+
+        ``params`` carries bound values for ``$name`` placeholders — user data
+        must never be interpolated into the query string.
+
+        Without ``graph``, cells are plain JSON-safe values. With it, nodes,
+        relationships and paths come back as ``GraphNode``,
+        ``GraphRelationship`` and ``GraphPath`` (``graph_result``).
+
+        Not abstract: a node that implements ``_run_query`` itself and not
+        this has no ``read_query``, and the tool answers ``valid: false``.
+
+        Raises:
+            NotImplementedError: This node has no read path of its own here.
+        """
+        raise NotImplementedError(f'{type(self).__name__} does not implement _read_rows: it has no read_query')
+
     def _run_query(
         self,
         query: str,
         params: Optional[Dict] = None,
         limit: Optional[int] = None,
         *,
-        session: Any,
+        session: Any = _NO_SESSION,
         settings: Mapping,
     ) -> List[Dict]:
         """Execute a read-only query and return rows as plain JSON-safe dicts.
 
         ``session`` is what the query runs on, supplied by the calling
-        instance. ``settings`` is the calling instance's ``self.settings``:
-        the driver reads its per-call values (row cap, timeout, graph) from it.
-
-        Implementations MUST refuse writes. The base runs ``check_read_cypher``
-        on every query it generates; also use the engine's own read-only
-        execution path where it has one (FalkorDB's ``GRAPH.RO_QUERY``). On
-        Neo4j the check is the defence: it is not proven that a READ
-        access-mode session refuses an APOC write.
-
-        ``params`` carries bound values for ``$name`` placeholders — user data
-        must never be interpolated into the query string.
+        instance and passed on to ``_read_rows``; a node that supplies none
+        calls this without one, and its ``_read_rows`` gets none.
+        ``settings`` is the calling instance's ``self.settings``.
+        ``_read_rows`` holds the read-only contract.
 
         ``limit`` is the effective row limit the caller will slice against.
-        When it is set, the implementation MUST return at most ``limit + 1``
-        rows, so the caller can tell a full page apart from a truncated one
-        (``len(rows) > limit``). When it is None (the pipeline-lane path), the
-        driver applies its own default cap (``read_row_cap(settings)``).
+        When it is set, at most ``limit + 1`` rows come back, so the caller can
+        tell a full page apart from a truncated one (``len(rows) > limit``).
+        When it is None (the pipeline-lane path), ``read_row_cap(settings)``
+        bounds the rows.
         """
+        row_cap = self.read_row_cap(settings)
+        cap = row_cap if limit is None else min(int(limit), row_cap) + 1
+        session_args = {} if session is _NO_SESSION else {'session': session}
+        return self._read_rows(query, params, cap, settings=settings, **session_args)
 
     @abstractmethod
     def _run_query_raw(self, query: str, *, session: Any, settings: Mapping) -> Dict[str, Any]:
@@ -335,11 +375,19 @@ class GraphGlobalBase(IGlobalBase, ABC):
     # Driver-tunable defaults
     # ------------------------------------------------------------------
 
+    def read_reply_cap(self) -> Optional[int]:
+        """Row count the server cuts every read reply to without saying so, or None.
+
+        FalkorDB overrides this with its ``RESULTSET_SIZE``, so ``read_query``
+        can flag a reply the server cut below the caller's limit.
+        """
+        return None
+
     def read_row_cap(self, settings: Mapping) -> int:
-        """Hard ceiling on rows a natural-language read query of this call may return.
+        """Hard ceiling on rows a read query of this call (``get_data``, ``read_query``) may return.
 
         Drivers with their own row-cap key (FalkorDB's ``max_rows``) override
-        this to expose that cap, so ``get_data`` can clamp the caller's ``limit``
+        this to expose that cap, so the tools can clamp the caller's ``limit``
         to it and report ``truncated`` honestly. The default lets any limit the
         base already clamped through unchanged.
 
