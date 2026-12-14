@@ -64,9 +64,6 @@ export interface SqlEnv {
 	getService(provider: string): Promise<unknown>;
 	/** Server-side single-component pipeline validation. */
 	validate(pipeline: Record<string, unknown>): Promise<unknown>;
-	/** Environment-variable names for the config form's autocomplete.
-	 *  Never rejects — failures come back as an empty list. */
-	getEnvironmentKeys(): Promise<string[]>;
 	/** The keyring calls over the realm's client (the connection a direct
 	 *  record logs in with). Throws while disconnected. */
 	keyring(): SqlKeyring;
@@ -114,19 +111,12 @@ export function getLocalSession(client: RocketRideClient, endpoint: SqlEndpoint)
 }
 
 /** The env members every realm runs on its own client (both factories). */
-function clientBackedEnv(need: () => RocketRideClient): Pick<SqlEnv, 'getSession' | 'getService' | 'validate' | 'getEnvironmentKeys' | 'keyring'> {
+function clientBackedEnv(need: () => RocketRideClient): Pick<SqlEnv, 'getSession' | 'getService' | 'validate' | 'keyring'> {
 	return {
 		keyring: () => keyringFromClient(need()),
 		getSession: (endpoint) => getLocalSession(need(), endpoint),
 		getService: (provider) => need().getService(provider),
 		validate: (pipeline) => need().validate({ pipeline }),
-		getEnvironmentKeys: async () => {
-			try {
-				return await need().account.getEnvironmentKeys();
-			} catch {
-				return [];
-			}
-		},
 	};
 }
 
