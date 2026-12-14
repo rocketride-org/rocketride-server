@@ -31,7 +31,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import * as common from '../src/cli/common';
-import { executeDeployDelete } from '../src/cli/commands/deploy';
+import { InvalidArgumentError } from 'commander';
+import { executeDeployDelete, versionArgument } from '../src/cli/commands/deploy';
 import { Output } from '../src/cli/output';
 import { DeployApi } from '../src/client/deploy';
 import type { RocketRideClient } from '../src/client/client';
@@ -92,36 +93,24 @@ describe('rocketride deploy delete', () => {
 	it('deletes with --yes and prints what went', async () => {
 		const client = stubClient();
 		const out = new Output(undefined);
-		expect(await executeDeployDelete('docBrain', '3', { ...target, yes: true }, out)).toBe(0);
+		expect(await executeDeployDelete('docBrain', 3, { ...target, yes: true }, out)).toBe(0);
 		out.finish();
 		expect(client.deploy.delete).toHaveBeenCalledWith('docBrain', 3);
 		expect(logs.join('\n')).toContain('Deleted docBrain v3 from the server.');
 	});
 
-	it('accepts a v-prefixed version and refuses a non-version', async () => {
-		const client = stubClient();
-		expect(await executeDeployDelete('docBrain', 'v3', { ...target, yes: true }, new Output(undefined))).toBe(0);
-		expect(client.deploy.delete).toHaveBeenCalledWith('docBrain', 3);
-		expect(await executeDeployDelete('docBrain', 'latest', { ...target, yes: true }, new Output(undefined))).toBe(1);
-		expect(errors.join('\n')).toContain("Invalid version 'latest'");
-		expect(client.deploy.delete).toHaveBeenCalledTimes(1);
-	});
-
-	it('refuses anything that is not a whole registry number, so a typo never deletes a neighbour', async () => {
-		const client = stubClient();
-		// parseInt would have read every one of these as 3.
-		for (const typed of ['3.5', '3abc', '3e1', '0', '-3', 'v', '', ' 3 4 ', '1e400']) {
-			expect(await executeDeployDelete('docBrain', typed, { ...target, yes: true }, new Output(undefined))).toBe(1);
+	it('reads 3, v3 and V3 as version 3 and refuses anything else, so a typo never deletes a neighbour', () => {
+		for (const typed of ['3', 'v3', ' V3 ']) expect(versionArgument(typed)).toBe(3);
+		// parseInt would have read most of these as 3
+		for (const typed of ['latest', '3.5', '3abc', '3e1', '0', '-3', 'v', '', ' 3 4 ', '1e400']) {
+			expect(() => versionArgument(typed)).toThrow(InvalidArgumentError);
 		}
-		expect(client.deploy.delete).not.toHaveBeenCalled();
-		expect(await executeDeployDelete('docBrain', ' V3 ', { ...target, yes: true }, new Output(undefined))).toBe(0);
-		expect(client.deploy.delete).toHaveBeenCalledWith('docBrain', 3);
 	});
 
 	it('needs --yes off a terminal and never reaches the server without it', async () => {
 		const client = stubClient();
 		terminal(false);
-		expect(await executeDeployDelete('docBrain', '3', target, new Output(undefined))).toBe(1);
+		expect(await executeDeployDelete('docBrain', 3, target, new Output(undefined))).toBe(1);
 		expect(errors.join('\n')).toContain('needs confirmation');
 		expect(errors.join('\n')).toContain('--yes');
 		expect(client.deploy.delete).not.toHaveBeenCalled();
@@ -131,16 +120,16 @@ describe('rocketride deploy delete', () => {
 		const client = stubClient();
 		terminal(true);
 		const prompt = jest.spyOn(common, 'promptLine').mockResolvedValueOnce('n').mockResolvedValueOnce('y');
-		expect(await executeDeployDelete('docBrain', '3', target, new Output(undefined))).toBe(1);
+		expect(await executeDeployDelete('docBrain', 3, target, new Output(undefined))).toBe(1);
 		expect(client.deploy.delete).not.toHaveBeenCalled();
 		expect(logs.join('\n')).toContain('Cancelled.');
-		expect(await executeDeployDelete('docBrain', '3', target, new Output(undefined))).toBe(0);
+		expect(await executeDeployDelete('docBrain', 3, target, new Output(undefined))).toBe(0);
 		expect(client.deploy.delete).toHaveBeenCalledWith('docBrain', 3);
 		expect(prompt.mock.calls[0][0]).toContain('Delete docBrain v3 from the server?');
 	});
 
 	it('passes the server refusal through by name', async () => {
 		stubClient(jest.fn(async () => Promise.reject(new Error('acme.docBrain v3 is published to @team/Production; unpublish it first'))));
-		await expect(executeDeployDelete('docBrain', '3', { ...target, yes: true }, new Output(undefined))).rejects.toThrow('published to @team/Production; unpublish it first');
+		await expect(executeDeployDelete('docBrain', 3, { ...target, yes: true }, new Output(undefined))).rejects.toThrow('published to @team/Production; unpublish it first');
 	});
 });

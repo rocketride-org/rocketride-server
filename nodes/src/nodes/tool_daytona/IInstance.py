@@ -37,6 +37,7 @@ idle for the auto-stop interval, or ``end_sandbox`` deletes it at once.
 
 from __future__ import annotations
 
+import re
 import threading
 
 from rocketlib import IInstanceBase, tool_function, warning
@@ -52,6 +53,18 @@ _SESSION_NOTE = (
     'requests, until it has been idle past the auto-stop interval, when Daytona deletes it and the next '
     'call starts a fresh empty one (re-upload/reinstall if that happens). end_sandbox deletes it at once.'
 )
+
+
+#: A user name and password written after a URL's scheme, up to its @: the API URL may carry one, and an SDK
+#: error can quote that URL whole (a parse failure)
+#: To the LAST @ before the path, as the clients read the host (rpartition('@'), as Mem0's and ArangoDB's
+#: _without_login do): a password may hold a raw @, and cutting at the first one would show its tail
+_URL_LOGIN = re.compile(r'(?<=://)[^\s/?#]*@')
+
+
+def _said(error: BaseException) -> str:
+    """An error's text as a result or a warning shows it: any login written into a URL in it left out."""
+    return _URL_LOGIN.sub('', str(error))
 
 
 def _truncate(text: str, cap: int) -> tuple[str, bool]:
@@ -162,7 +175,7 @@ class IInstance(IInstanceBase):
         try:
             created.delete()
         except DaytonaError as e:
-            warning(f'tool_daytona: could not delete sandbox {created.id}, created alongside {other.id}: {e}')
+            warning(f'tool_daytona: could not delete sandbox {created.id}, created alongside {other.id}: {_said(e)}')
         return other
 
     def _drop_unclaimed(self, created: Sandbox) -> None:
@@ -180,7 +193,7 @@ class IInstance(IInstanceBase):
         except Exception as e:
             warning(
                 f'tool_daytona: sandbox {created.id} was created but could not be saved for the caller, and '
-                f'whether it was cannot be read ({e}); it ends at its auto-stop'
+                f'whether it was cannot be read ({_said(e)}); it ends at its auto-stop'
             )
             return
 
@@ -192,7 +205,7 @@ class IInstance(IInstanceBase):
         try:
             created.delete()
         except DaytonaError as e:
-            warning(f'tool_daytona: could not delete sandbox {created.id}, which was never saved: {e}')
+            warning(f'tool_daytona: could not delete sandbox {created.id}, which was never saved: {_said(e)}')
 
     def _remember(self, sandbox: Sandbox) -> None:
         """Restart the expiry of the saved id while it still names ``sandbox``: a use restarts its idle timer too.
@@ -212,7 +225,7 @@ class IInstance(IInstanceBase):
                 if self.state.get(key) == sandbox.id:
                     self.state.put(key, sandbox.id, ttl=self._ttl())
         except Exception as e:
-            warning(f'tool_daytona: could not keep the sandbox id in node state: {e}')
+            warning(f'tool_daytona: could not keep the sandbox id in node state: {_said(e)}')
 
     def _drop(self, sandbox: Sandbox) -> None:
         """Forget a handle the server reports gone, so the next lookup creates a fresh sandbox."""
@@ -285,7 +298,7 @@ class IInstance(IInstanceBase):
                 lambda sandbox: sandbox.process.exec(command, timeout=self.settings.exec_timeout_secs)
             )
         except DaytonaError as e:
-            return {'error': str(e), 'exit_code': -1, 'output': '', 'truncated': False}
+            return {'error': _said(e), 'exit_code': -1, 'output': '', 'truncated': False}
         return _exec_result(response, self.settings.max_output_chars)
 
     @tool_function(
@@ -335,7 +348,7 @@ class IInstance(IInstanceBase):
         try:
             response = self._with_sandbox(lambda sandbox: sandbox.process.exec(command, **exec_kwargs))
         except DaytonaError as e:
-            return {'error': str(e), 'exit_code': -1, 'output': '', 'truncated': False}
+            return {'error': _said(e), 'exit_code': -1, 'output': '', 'truncated': False}
         return _exec_result(response, self.settings.max_output_chars)
 
     @tool_function(
@@ -379,7 +392,7 @@ class IInstance(IInstanceBase):
         try:
             self._with_sandbox(lambda sandbox: sandbox.fs.upload_file(content.encode('utf-8'), path))
         except DaytonaError as e:
-            return {'error': str(e), 'success': False, 'path': path}
+            return {'error': _said(e), 'success': False, 'path': path}
         return {'success': True, 'path': path}
 
     @tool_function(
@@ -426,7 +439,7 @@ class IInstance(IInstanceBase):
                 'truncated': False,
             }
         except DaytonaError as e:
-            return {'error': str(e), 'content': '', 'truncated': False}
+            return {'error': _said(e), 'content': '', 'truncated': False}
         self._remember(sandbox)
 
         # Step 3: decode it as text, cut at the call's output cap
@@ -489,7 +502,7 @@ class IInstance(IInstanceBase):
             with self._sandbox_lock:
                 if self._sandbox is None:
                     self._sandbox = sandbox
-            return {'ended': False, 'sandbox_id': sandbox.id, 'error': str(e)}
+            return {'ended': False, 'sandbox_id': sandbox.id, 'error': _said(e)}
 
         # Step 3b: a call of this request that ran during the delete may have reconnected to it by
         # the saved id, which still named it then: that handle names a deleted sandbox, so it goes,
@@ -506,6 +519,6 @@ class IInstance(IInstanceBase):
                     self.state.delete(key)
         except Exception as e:
             warning(
-                f'tool_daytona: sandbox {sandbox.id} was deleted, but its id could not be removed from node state: {e}'
+                f'tool_daytona: sandbox {sandbox.id} was deleted, but its id could not be removed from node state: {_said(e)}'
             )
         return {'ended': True, 'sandbox_id': sandbox.id}

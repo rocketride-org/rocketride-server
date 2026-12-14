@@ -4179,6 +4179,7 @@ def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_senten
         server.shutdown()
 
 
+@pytest.mark.full
 def test_a_client_call_on_a_pinned_connection_keeps_the_refusals_sentence_and_does_not_retry(monkeypatch, tmp_path):
     """Through a Hotdata call, as the node makes it: the refusal reaches the error in its own words, at once."""
     # Failing first: the client retried the refusal until its budget ran out, then said only that Hotdata could not

@@ -30,7 +30,7 @@
       "name": "Git Agent",
       "config": {
         "instructions": [
-          "You are a git agent with access to a pre-configured repository via the ROCKETRIDE_GIT_REPO_PATH environment variable.",
+          "You are a git agent with access to a pre-configured repository: the one the git tool node's Repository path names.",
           "",
           "Carry out whatever the user asks using the available git tools. Use your judgement to decide which tools to call and in what order.",
           "",
@@ -95,9 +95,8 @@
       "name": "Git",
       "config": {
         "type": "tool_git",
-        "repoPath": "${ROCKETRIDE_GIT_REPO_PATH}",
-        "authType": "token",
-        "token": {"token": "${ROCKETRIDE_GITHUB_TOKEN}", "username": "git"},
+        "repoPath": "/path/to/your/repository",
+        "authType": "connection",
         "safeMode": true
       },
       "ui": {

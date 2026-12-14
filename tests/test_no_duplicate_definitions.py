@@ -51,7 +51,7 @@ ROOT = Path(__file__).parents[1]
 ROOTS = (
     'packages/ai/src/',
     'packages/ai/tests/',
-    'packages/server/engine-lib/rocketlib-python/lib/',
+    'packages/rocketlib/lib/',
     'nodes/src/',
     'nodes/test/',
     'tests/',

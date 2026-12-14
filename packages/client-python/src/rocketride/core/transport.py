@@ -54,6 +54,11 @@ from typing import Dict, Any, Callable, Awaitable, Optional
 from .redaction import traced
 
 
+def _always() -> bool:
+    """The protocol trace level of a binder that names none: always on."""
+    return True
+
+
 class TransportBase(ABC):
     """
     Abstract base class for DAP transport implementations.
@@ -81,6 +86,9 @@ class TransportBase(ABC):
         """
         self._on_caller_debug_message = None
         self._on_caller_debug_protocol = None
+        #: Whether a protocol trace line would be written now: the binder's logging level. Default on, so a binder
+        #: that names none traces every frame its callback is given, as before
+        self._on_caller_debug_protocol_enabled: Callable[[], bool] = _always
         self._on_caller_receive = None
         self._on_caller_connected = None
         self._on_caller_disconnected = None
@@ -113,6 +121,16 @@ class TransportBase(ABC):
         if self._on_caller_debug_protocol:
             self._on_caller_debug_protocol(message)
 
+    def _debug_protocol_on(self) -> bool:
+        """
+        Whether a protocol trace line would be written now: a callback is bound and its level is on.
+
+        A frame's trace line is a redacted copy of the frame, formatted whole (a data frame's bytes included), so it
+        is built only when this is true, not merely when a callback is bound: the callback of a DAP connection is
+        always bound and drops the line unless protocol logging is on.
+        """
+        return bool(self._on_caller_debug_protocol) and self._on_caller_debug_protocol_enabled()
+
     async def _transport_receive(self, message: Dict[str, Any]) -> None:
         """
         Forward received message to callback if available.
@@ -121,7 +139,7 @@ class TransportBase(ABC):
             message: Message received from transport
         """
         # The frame is copied for the trace only while the trace is on
-        if self._on_caller_debug_protocol:
+        if self._debug_protocol_on():
             self._debug_protocol(traced('RECV', message))
         if self._on_caller_receive:
             await self._on_caller_receive(message)
@@ -161,6 +179,7 @@ class TransportBase(ABC):
         *,
         on_debug_message: Optional[Callable[[str], None]] = None,
         on_debug_protocol: Optional[Callable[[str], None]] = None,
+        on_debug_protocol_enabled: Optional[Callable[[], bool]] = None,
         on_receive: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
         on_connected: Optional[Callable[[Optional[str]], Awaitable[None]]] = None,
         on_disconnected: Optional[Callable[[Optional[str], bool], Awaitable[None]]] = None,
@@ -175,6 +194,8 @@ class TransportBase(ABC):
         Args:
             on_debug_message: Callback for general debug messages and status
             on_debug_protocol: Callback for detailed protocol message tracing
+            on_debug_protocol_enabled: Whether ``on_debug_protocol`` would write a line now (its logging level);
+                asked per frame, before the frame's trace line is built. Default: always
             on_receive: Async callback for received and parsed messages
             on_connected: Async callback for connection established events
             on_disconnected: Async callback for connection closed events
@@ -202,6 +223,8 @@ class TransportBase(ABC):
             self._on_caller_debug_message = on_debug_message
         if on_debug_protocol is not None:
             self._on_caller_debug_protocol = on_debug_protocol
+        if on_debug_protocol_enabled is not None:
+            self._on_caller_debug_protocol_enabled = on_debug_protocol_enabled
         if on_receive is not None:
             self._on_caller_receive = on_receive
         if on_connected is not None:
