@@ -19,7 +19,7 @@ import {
 	readState,
 	writeState,
 } from './instance.mjs';
-import { run, startDetached, waitFor, readRecords, isOurs, sleep, portOpen, listenerPid } from './proc.mjs';
+import { run, startDetached, waitFor, readRecords, isOurs, portOpen, listenerPid } from './proc.mjs';
 import { bootstrapManifest, userSpec } from './fixture.mjs';
 import { probe } from './mcp.mjs';
 
@@ -289,5 +289,3 @@ export async function launch({ name, worktree }) {
 	log(`instance ${name} ready: saas http://127.0.0.1:${state.ports.saas}/mcp, oss http://127.0.0.1:${state.ports.oss}/mcp`);
 	return state;
 }
-
-export { sleep };

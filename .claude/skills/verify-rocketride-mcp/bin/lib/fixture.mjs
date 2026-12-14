@@ -51,11 +51,3 @@ export function userSpec() {
 		scopedKeys: SCOPED_KEYS,
 	};
 }
-
-// Callers a journey can act as: each user's own key, and each scoped key.
-export function callers(fixtures) {
-	const out = {};
-	for (const [id, u] of Object.entries(fixtures.users)) out[id] = { id, token: u.key, user: id };
-	for (const [id, k] of Object.entries(fixtures.scopedKeys)) out[id] = { id, token: k.key, user: k.user, team: k.team };
-	return out;
-}
