@@ -15,6 +15,28 @@ import { JourneyContext } from '../journeys/context.mjs';
 
 const git = (wt, ...args) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8' }).trim();
 
+// A lock dir holding its owner's pid; one whose owner died (a killed run) is taken over.
+function takeLock(lock) {
+	try {
+		fs.mkdirSync(lock);
+	} catch {
+		let owner = 0;
+		try {
+			owner = Number(fs.readFileSync(path.join(lock, 'pid'), 'utf8').trim());
+		} catch {
+			if (Date.now() - fs.statSync(lock).mtimeMs < 60000) return false;
+		}
+		try {
+			if (owner) process.kill(owner, 0);
+			if (owner) return false;
+		} catch (error) {
+			if (error.code !== 'ESRCH') return false;
+		}
+	}
+	fs.writeFileSync(path.join(lock, 'pid'), String(process.pid));
+	return true;
+}
+
 // <piece>/<sha>/, or <piece>/<sha>-<instance>/ while another instance is verifying the same
 // commit (a builder and a reviewer can).
 function proofDirFor(piece, worktree, instance) {
@@ -22,14 +44,7 @@ function proofDirFor(piece, worktree, instance) {
 	const dirty = git(worktree, 'status', '--porcelain').length > 0;
 	const base = path.join(PROOF_ROOT, String(piece), `${sha}${dirty ? '-dirty' : ''}`);
 	fs.mkdirSync(path.dirname(base), { recursive: true });
-	const dir = [base, `${base}-${instance}`].find((d) => {
-		try {
-			fs.mkdirSync(`${d}.lock`);
-			return true;
-		} catch {
-			return false;
-		}
-	});
+	const dir = [base, `${base}-${instance}`].find((d) => takeLock(`${d}.lock`));
 	if (!dir) throw new Error(`another verify is writing ${base}-${instance} (remove its .lock if no run is going)`);
 	const lock = `${dir}.lock`;
 	if (fs.existsSync(dir)) fs.renameSync(dir, `${dir}.prev-${new Date().toISOString().replace(/[:.]/g, '-')}`);
