@@ -56,6 +56,7 @@ from rocketlib.types import IInvokeLLM
 from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
 from ai.common.utils import json_number, normalize_tool_input, parse_bool, require_str
+from ai.common.utils.open_tool import announce_open_tool
 
 from .cypher_safety import CYPHER_SYNTAX_REFUSALS, check_read_cypher
 from .graph_global_base import (
@@ -119,32 +120,8 @@ class GraphInstanceBase(IInstanceBase, ABC):
         self._announceOpenTool()
 
     def _announceOpenTool(self) -> None:
-        """Publish the ``open-tool`` status note that is this node's Explore button.
-
-        The note names the Graph Explorer app (``rocketride.graph``) and this
-        node's component id; the server fills ``{address}``. A failure is
-        logged and swallowed, and the control is marked announced only once
-        the note went out, so a binding that could not publish leaves the next
-        one to try.
-        """
-        glb = self.IGlobal
-        if glb is None or getattr(glb, 'open_tool_announced', False):
-            return
-        try:
-            node_id = glb.config.node.id
-            if not node_id:
-                return
-            note = {
-                'button-text': 'Explore',
-                'open-tool': 'rocketride.graph',
-                'nodeId': node_id,
-                'address': '{address}',
-            }
-            monitorUser([note])
-        except Exception as e:
-            debug(f'Could not publish the open-tool note: {e}')
-            return
-        glb.open_tool_announced = True
+        """Publish the Graph Explorer ``open-tool`` note (``announce_open_tool``)."""
+        announce_open_tool(self.IGlobal, 'rocketride.graph', monitorUser, debug)
 
     # ------------------------------------------------------------------
     # The session the IGlobal's hooks run on, and the refusals of a door
