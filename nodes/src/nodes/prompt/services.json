@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Prompt",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -132,17 +133,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"instructions": [
-					"Please provide a detailed and helpful response to the following question:"
-				]
-			}
-		},
-		"dropped": []
 	}
 }

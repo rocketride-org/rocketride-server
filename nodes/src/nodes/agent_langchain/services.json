@@ -1,5 +1,6 @@
 {
 	"title": "LangChain",
+	"version": "1.0.0",
 	"protocol": "agent_langchain://",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],
@@ -58,17 +59,5 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["type", "agent_description", "instructions", "require_tool_call"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"agent_description": "",
-				"instructions": [],
-				"require_tool_call": false
-			}
-		},
-		"dropped": []
-	}
+	"properties": ["type", "agent_description", "instructions", "require_tool_call"]
 }

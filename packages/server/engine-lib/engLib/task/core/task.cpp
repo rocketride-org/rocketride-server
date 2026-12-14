@@ -57,7 +57,14 @@ Error ITask::execute() noexcept {
 
     // Ouput to the log
     LOGT("Job {} starting", type());
-    LOGT("Config:", m_args.cmd);
+
+    // MASKED, because this is every task's config and not only a configure's.
+    // The line carried sealed values while the engine sealed them; with the
+    // sealing gone it would put a credential in every trace-level log, which
+    // is the broadest of these paths. The job config's own line has gone
+    // through the same helper all along (execute.cpp), so this is that
+    // treatment reaching the one place that was missing it
+    LOGT("Config:", egress::redacted(m_args.cmd));
 
     // Get the crash and skip flags
     if (auto ccode = taskConfig().lookupAssign("crash", m_crash) ||

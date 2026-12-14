@@ -21,27 +21,29 @@ connection for the node. The pipeline itself names no key:
 {
   "provider": "llm_openai",
   "config": {
-    "profile": "openai-4o",
-    "openai-4o": {}
+    "model": "gpt-4o"
   }
 }
 ```
 
 A pipeline saved with an `apikey` in the config of a node that now takes its key
-from a connection (such as `llm_openai` or `llm_anthropic`) still opens: the key
-is dropped when the pipeline is converted, with a warning, and the node uses its
-connection.
+from a connection (such as `llm_openai` or `llm_anthropic`) is refused when it is
+validated, started or published, naming `apikey` as a setting the node does not
+declare: remove it from the file and choose a connection for the node.
 
-A few nodes still declare their own key field (for example `tool_n8n`'s
-`apiKey`, `telegram`'s `botToken` and `llm_baidu_qianfan`'s `apikey`). Set that
-field with a `${ROCKETRIDE_...}` reference, never the key itself, and put the
-value in the environment the run is started from.
+A few nodes can sign in either with their own key field or with a connection
+(for example `tool_n8n`'s `apiKey` and `telegram`'s `botToken`, chosen by the
+node's `authMode`). In a pipeline you share, set `authMode` to `"connection"`,
+leave the node's own key empty and choose an n8n or Telegram connection for the
+node, never the key itself.
 
-`${...}` references are otherwise for non-secret configuration. They are expanded
-server-side when the run is submitted: the SDK sends `ROCKETRIDE_`-prefixed
-variables from the client environment, and only `ROCKETRIDE_`-prefixed
-references are substituted. References to any other variable (such as
-`${OPENAI_API_KEY}`) are replaced with `<REDACTED>`, not passed through.
+Nothing fills a `${ROCKETRIDE_...}` placeholder. A `${...}` in a pipeline is
+ordinary text: nothing fills it, and its setting takes it as it takes any other
+text (a setting that must be a number refuses it). Write every other value (model name, URL, collection,
+prompt) in the node's settings. A value that should vary per request is a pipeline parameter,
+passed with each call, and only for a field the node marks as one; never a
+secret. The variables on your organization, team and user settings pages are
+still stored and shown there, but no pipeline reads them.
 
 Connections are chosen **per node**: a node gets only the connection chosen for
 it, and nodes do not share credential state.
@@ -65,11 +67,11 @@ retrieve more precisely but increase the number of embeddings to store and query
 
 ## Selecting a memory node
 
-Memory nodes give an agent conversational context across turns. Choose based on
-whether that context needs to survive pipeline restarts — the full strategy
-table lives in [Advanced Agents](/guides/advanced-agents#memory-strategies).
-If you don't need cross-session memory, `memory_internal` is the right
-default — it has no external dependencies and no latency overhead.
+`agent_rocketride` requires one memory node; use `memory_internal`. It holds
+tool results while the agent answers one question and has no external
+dependencies. It does not carry a conversation between messages: send the
+earlier messages as history with each question. The options are compared in
+[Advanced Agents](/guides/advanced-agents#memory-strategies).
 
 ## Agents vs. direct LLM calls
 
@@ -111,3 +113,4 @@ run the pipeline.
 - [Concepts: Execution Model](/concepts/execution-model): how lanes carry data.
 - [Concepts: Agents & Tools](/concepts/agents-tools-skills): when agents are the right abstraction.
 - [Concepts: Error Handling](/guides/error-handling): what happens when things go wrong.
+- [Test your pipelines](/guides/testing-pipelines): structure, diff and behavior tests.

@@ -56,7 +56,7 @@ class _ClientShell(EventMixin):
         self._monitor_add_id = 0
         self._monitor_adds_landed = set()
         self._monitor_resyncs = set()
-        # The restore-retry registry __init__ would make (R403)
+        # The restore-retry registry __init__ would make
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
         self._monitor_session = 0
@@ -297,7 +297,7 @@ async def test_a_pinned_keys_subscription_sends_its_version():
 
 
 # ---------------------------------------------------------------------------
-# A refused monitor restore is reported and asked for again (R403)
+# A refused monitor restore is reported and asked for again
 # ---------------------------------------------------------------------------
 
 

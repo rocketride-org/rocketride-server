@@ -33,13 +33,21 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from pipediff_git_helpers import commit_all, init_repo, isolate_git_environment, make_symlink, run_git
+from pipediff_git_helpers import (
+    commit_all,
+    init_repo,
+    isolate_git_environment,
+    make_directory_link,
+    make_symlink,
+    run_git,
+)
 
 from rocketride.pipediff import PipeDiffError, resolve_git_ref
 
 needs_git = pytest.mark.skipif(shutil.which('git') is None, reason='git not installed')
 
 SAMPLE_PIPE = {
+    'schema': 2,
     'components': [{'id': 'a', 'provider': 'src', 'config': {}}],
     'version': 1,
 }
@@ -167,7 +175,7 @@ def test_a_tree_git_cannot_list_is_an_error_not_an_absent_file(tmp_path):
 
 @needs_git
 def test_a_file_at_the_ref_that_is_not_utf8_is_an_error(tmp_path):
-    path = _commit_text(tmp_path, bytes([0xFF, 0xFE]) + b'{"components": []}')
+    path = _commit_text(tmp_path, bytes([0xFF, 0xFE]) + b'{"schema": 2, "components": []}')
     with pytest.raises(PipeDiffError, match='not valid UTF-8'):
         resolve_git_ref('HEAD', path)
 
@@ -183,7 +191,7 @@ def test_invalid_json_at_the_ref_is_an_error_naming_the_ref_and_path(tmp_path):
 @needs_git
 @pytest.mark.parametrize('literal', ['NaN', '-Infinity', '1e309', '-1e-400'])
 def test_a_number_json_cannot_carry_at_the_ref_is_an_error_naming_the_ref(tmp_path, literal):
-    path = _commit_text(tmp_path, '{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}')
+    path = _commit_text(tmp_path, '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}')
     with pytest.raises(PipeDiffError, match='Invalid JSON') as error:
         resolve_git_ref('HEAD', path)
     assert 'HEAD:pipeline.pipe' in str(error.value)
@@ -192,7 +200,7 @@ def test_a_number_json_cannot_carry_at_the_ref_is_an_error_naming_the_ref(tmp_pa
 
 @needs_git
 def test_a_number_outside_the_components_is_refused_at_the_ref_too(tmp_path):
-    path = _commit_text(tmp_path, '{"components": [], "project_id": 1e309}')
+    path = _commit_text(tmp_path, '{"schema": 2, "components": [], "project_id": 1e309}')
     with pytest.raises(PipeDiffError, match='HEAD:pipeline.pipe'):
         resolve_git_ref('HEAD', path)
 
@@ -200,7 +208,7 @@ def test_a_number_outside_the_components_is_refused_at_the_ref_too(tmp_path):
 @needs_git
 @pytest.mark.parametrize('literal', ['0e9999', '-0e-9999', '5e-324', '1.7976931348623157e308'])
 def test_supported_numbers_at_the_ref_are_read_back(tmp_path, literal):
-    path = _commit_text(tmp_path, '{"components": [{"id": "a", "config": {"value": ' + literal + '}}]}')
+    path = _commit_text(tmp_path, '{"schema": 2, "components": [{"id": "a", "config": {"value": ' + literal + '}}]}')
     pipe = resolve_git_ref('HEAD', path)
     assert pipe['components'][0]['config']['value'] == float(literal)
     json.dumps(pipe, allow_nan=False)
@@ -278,7 +286,7 @@ def test_repository_reached_through_a_symlinked_directory(tmp_path):
     real.mkdir()
     (real / 'pipeline.pipe').write_text(json.dumps(SAMPLE_PIPE), encoding='utf-8')
     init_repo(real, 'pipeline.pipe')
-    make_symlink(tmp_path / 'alias', real, directory=True)
+    make_directory_link(tmp_path / 'alias', real)
     assert resolve_git_ref('HEAD', str(tmp_path / 'alias' / 'pipeline.pipe')) == SAMPLE_PIPE
 
 
@@ -317,7 +325,7 @@ def test_differently_cased_new_file_is_new_on_a_case_sensitive_filesystem(tmp_pa
 
 
 def _pipe_with(value):
-    return {'components': [{'id': 'a', 'provider': 'src', 'config': {'value': value}}], 'version': 1}
+    return {'schema': 2, 'components': [{'id': 'a', 'provider': 'src', 'config': {'value': value}}], 'version': 1}
 
 
 @needs_git
@@ -443,7 +451,7 @@ def test_directory_that_is_now_a_symlink_is_still_read_as_a_directory_at_the_ref
     _write_pipe(tmp_path / 'elsewhere' / 'rag.pipe', 2)
     init_repo(tmp_path, 'flows', 'elsewhere')
     shutil.rmtree(tmp_path / 'flows')
-    make_symlink(tmp_path / 'flows', 'elsewhere', directory=True)
+    make_directory_link(tmp_path / 'flows', tmp_path / 'elsewhere')
 
     assert resolve_git_ref('HEAD', str(tmp_path / 'flows' / 'rag.pipe')) == _pipe_with(1)
 

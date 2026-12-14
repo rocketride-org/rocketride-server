@@ -30,9 +30,7 @@ classifiers = [
 keywords = [
     "rocketride",
     "pipeline",
-    "dap", 
     "debug-adapter-protocol",
-    "data-processing",
     "client-sdk",
     "async",
     "websocket",
@@ -40,6 +38,9 @@ keywords = [
     "llm",
     "agents",
     "ai-agents",
+    "multi-agent",
+    "agent-harness",
+    "coding-agents",
     "meta-harness",
     "mcp",
     "rag",
@@ -84,6 +85,11 @@ test = [
     # rules are also asserted without it (see tests/test_pipediff_reporters.py)
     # for an interpreter that has neither.
     "cmarkgfm>=2024.1.14",
+    # The optional JSON5 reader both pipeline-file readers prefer, so a developer's
+    # environment runs the cases about that path rather than skipping them. Floor
+    # matches tests/requirements.txt, which is what CI installs from. Test-only: it
+    # is not in `dependencies`, so it is not a requirement of installing the package.
+    "json5>=0.9.0",
 ]
 
 otel = [
@@ -96,7 +102,7 @@ otel = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/rocketride-org/rocketride-server"
+Homepage = "https://rocketride.ai"
 Documentation = "https://docs.rocketride.ai/"
 Repository = "https://github.com/rocketride-org/rocketride-server"
 "Bug Reports" = "https://github.com/rocketride-org/rocketride-server/issues"

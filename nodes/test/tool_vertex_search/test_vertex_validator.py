@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The Vertex AI Vector Search validator reports a bad service-account key at save time, offline (R418).
+"""The Vertex AI Vector Search validator reports a bad service-account key at save time, offline.
 
 The engine imports IValidator alone in CONFIG mode, on the server's event loop.
 A key that is missing or does not parse must come back as a warning while the

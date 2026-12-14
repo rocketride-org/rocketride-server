@@ -37,6 +37,7 @@ reference is generated from the schema source and published at
 
 ```json
 {
+  "schema": 2,
   "project_id": "minimal-example",
   "components": [
     { "id": "in", "provider": "webhook", "config": { "mode": "Source" } },

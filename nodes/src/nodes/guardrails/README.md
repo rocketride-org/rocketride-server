@@ -77,7 +77,7 @@ When any enabled check fails, `policy_mode` decides the outcome:
 | `warn`  | Each violation is logged as a warning; the item is forwarded anyway.               |
 | `log`   | The item is forwarded with no warnings emitted.                                    |
 
-Blocking happens silently from the pipeline's point of view: downstream nodes simply never receive the item. Check the engine logs (`Guardrails input blocked: ...` / `Guardrails output blocked: ...`) to see what was rejected and why.
+Blocking happens silently from the pipeline's point of view: downstream nodes simply never receive the item. Check the engine logs (`Guardrails input blocked: ...` / `Guardrails output blocked: ...`) to see which rule rejected it. Each line names the rule, its severity, the length of the text checked and any counts the rule found (PII occurrences by type, for example); it never quotes the text itself.
 
 ---
 

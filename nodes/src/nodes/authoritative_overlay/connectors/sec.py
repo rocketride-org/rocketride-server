@@ -21,8 +21,10 @@
 # SOFTWARE.
 # =============================================================================
 
+import re
 from collections.abc import Callable
 from typing import cast
+from urllib.parse import quote
 
 import requests
 from rocketlib import debug, warning
@@ -34,6 +36,20 @@ _SUBMISSIONS_URL = 'https://data.sec.gov/submissions'
 PERIOD_SCOPE_KEYS = ('form', 'fy', 'fp', 'start', 'end', 'frame')
 PERIOD_FILTER_KEYS = (*PERIOD_SCOPE_KEYS, 'unit')
 _MAX_HISTORICAL_FILES = 4
+
+#: The shape of a us-gaap concept name (``AccountsPayableCurrent``): the only concept the SEC URL or a log line takes.
+CONCEPT_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,199}')
+
+
+def concept_label(concept: str) -> str:
+    """Name the concept for a log line: a us-gaap concept name as it is, anything else by its length only.
+
+    The concept arrives in the answer, so text that is not a concept name is
+    the answer's own content and never reaches the engine log.
+    """
+    if CONCEPT_NAME.fullmatch(concept):
+        return f'concept {concept}'
+    return f'a concept of {len(concept)} characters that is not a us-gaap concept name'
 
 
 def has_period_scope(filters: dict) -> bool:
@@ -95,6 +111,7 @@ def _report_dates(payload: dict) -> dict[str, str]:
 
 
 def _load_submission_index(
+    session: requests.Session,
     cik: str,
     cache: dict[tuple[str, str], object] | None = None,
 ) -> tuple[dict[str, str], tuple[dict[str, str], ...]]:
@@ -103,7 +120,7 @@ def _load_submission_index(
     if cache is not None and cache_key in cache:
         return cast(tuple[dict[str, str], tuple[dict[str, str], ...]], cache[cache_key])
 
-    response = requests.get(
+    response = session.get(
         f'{_SUBMISSIONS_URL}/CIK{cik}.json',
         headers={'User-Agent': _SEC_USER_AGENT},
         timeout=10,
@@ -122,7 +139,9 @@ def _load_submission_index(
     return result
 
 
-def _load_submission_file(name: str, cache: dict[tuple[str, str], object] | None = None) -> dict[str, str]:
+def _load_submission_file(
+    session: requests.Session, name: str, cache: dict[tuple[str, str], object] | None = None
+) -> dict[str, str]:
     """Load current report dates from one SEC historical-submissions shard.
 
     The SEC can update a same-named shard as filings roll out of the recent
@@ -134,7 +153,7 @@ def _load_submission_file(name: str, cache: dict[tuple[str, str], object] | None
     if cache is not None and cache_key in cache:
         return cast(dict[str, str], cache[cache_key])
 
-    response = requests.get(
+    response = session.get(
         f'{_SUBMISSIONS_URL}/{name}',
         headers={'User-Agent': _SEC_USER_AGENT},
         timeout=10,
@@ -175,18 +194,19 @@ def _candidate_submission_files(files: tuple[dict[str, str], ...], accessions: s
 
 
 def _resolve_report_dates(
+    session: requests.Session,
     cik: str,
     accessions: set[str],
     cache: dict[tuple[str, str], object] | None = None,
 ) -> dict[str, str]:
     """Resolve only the filing accessions needed to scope the selected facts."""
-    recent, files = _load_submission_index(cik, cache)
+    recent, files = _load_submission_index(session, cik, cache)
     resolved = {accession: recent[accession] for accession in accessions if accession in recent}
     missing = accessions - resolved.keys()
     for name in _candidate_submission_files(files, set(missing)):
         if not missing:
             break
-        older = _load_submission_file(name, cache)
+        older = _load_submission_file(session, name, cache)
         for accession in tuple(missing):
             if accession in older:
                 resolved[accession] = older[accession]
@@ -265,8 +285,13 @@ def query_sec(
     cik: str,
     filters: dict | None = None,
     submission_cache: dict[tuple[str, str], object] | None = None,
+    *,
+    session: requests.Session,
 ):
     """Query the US SEC EDGAR company-concept API for a us-gaap concept.
+
+    Every request goes through ``session``, the HTTP session the node's IGlobal
+    opened at start.
 
     Returns the list of values that match `filters`, or None if the query fails.
     An empty list means the query succeeded but nothing matched the period scope.
@@ -275,18 +300,30 @@ def query_sec(
         warning('SEC EDGAR requires a CIK.')
         return None
 
+    # The concept is one segment of the URL's path, and it comes from the answer:
+    # anything but a us-gaap concept name ('/', '..', '?') could reach another
+    # path or a query string, so it is refused before any request is made.
+    if not CONCEPT_NAME.fullmatch(concept):
+        warning(
+            f'SEC EDGAR was not queried: the answer gives {concept_label(concept)}. '
+            'Give the us-gaap concept name alone, such as AccountsPayableCurrent.'
+        )
+        return None
+
     active = {k: v for k, v in (filters or {}).items() if v not in (None, '')}
     if not has_period_scope(active):
         return []
 
-    url = f'https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{concept}.json'
+    # Encoded as one segment as well: a name of this shape is unchanged by it
+    segment = quote(concept, safe='')
+    url = f'https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{segment}.json'
     headers = {'User-Agent': _SEC_USER_AGENT}
 
     try:
-        response = requests.get(url, headers=headers, timeout=10)
+        response = session.get(url, headers=headers, timeout=10)
 
         if response.status_code == 404:
-            debug(f'US SEC concept {concept} not found for CIK {cik}')
+            debug(f'US SEC {concept_label(concept)} not found for CIK {cik}')
             return None
 
         response.raise_for_status()
@@ -299,8 +336,11 @@ def query_sec(
         return select_official_values(
             units,
             active,
-            report_date_resolver=lambda accessions: _resolve_report_dates(cik, accessions, submission_cache),
+            report_date_resolver=lambda accessions: _resolve_report_dates(session, cik, accessions, submission_cache),
         )
     except requests.exceptions.RequestException as e:
-        warning(f'US SEC API query failed: {str(e)}')
+        # Not the exception's text: it carries the URL it requested, the concept inside it
+        status = getattr(getattr(e, 'response', None), 'status_code', None)
+        said = f'HTTP {status}' if status else type(e).__name__
+        warning(f'US SEC API query for {concept_label(concept)} failed ({said})')
         return None

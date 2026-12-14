@@ -1,5 +1,6 @@
 {
 	"title": "Normalize Facts",
+	"version": "1.0.0",
 	"protocol": "normalize_facts://",
 	"classType": ["text"],
 	"capabilities": ["experimental"],
@@ -86,20 +87,5 @@
 		"normalize_facts.default_currency",
 		"normalize_facts.decimal_format",
 		"normalize_facts.label_to_metric"
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Deterministic financial fact normalization",
-				"label_field": "label",
-				"value_field": "value",
-				"default_currency": "",
-				"decimal_format": "auto",
-				"label_to_metric": {}
-			}
-		},
-		"dropped": []
-	}
+	]
 }

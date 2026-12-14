@@ -92,7 +92,7 @@ globals()['monitorDependencyDownload'] = engLib.monitorDependencyDownload  # noq
 
 def monitorMetrics() -> None:
     """
-    Send the engine's metrics snapshot now: the engine builds it, writes it, and only then marks it written (R389).
+    Send the engine's metrics snapshot now: the engine builds it, writes it, and only then marks it written.
 
     It builds through the entry points ``ai.web.metrics`` bound once, as it
     was first imported, never through a name looked up now. It takes no
@@ -349,16 +349,6 @@ def validatePipeline(config: dict, custom: list = []) -> dict:
 globals()['validatePipeline'] = engLib.validatePipeline  # noqa
 
 
-def resolveSecureParameters(pipeline: dict) -> dict:
-    """
-    Replace the secure parameter tokens in a pipeline with the values they hold.
-    """
-    pass
-
-
-globals()['resolveSecureParameters'] = engLib.resolveSecureParameters  # noqa
-
-
 def getServiceDefinition(logicalType: str) -> Dict:
     """
     Return a service definition given a logical name.
@@ -379,6 +369,74 @@ def getServiceSchema(logicalType: str) -> Dict:
 
 
 getServiceSchema = engLib.getServiceSchema  # noqa
+
+
+def loadInstalledNodes(folders: Optional[List[str]] = None) -> None:
+    """
+    Load nodes into this engine.
+
+    An engine starts with no node. This scans the folder of node sources
+    (once, in an engine started ``--nodes=<folder>``) and then installed
+    nodes, and registers every node type that is not registered yet. It may
+    be called again after more nodes are installed.
+
+    Args:
+        folders: The names of the node folders under the installed nodes
+            folder to load, with the shared core; no other installed folder
+            is read. A run passes the nodes its pipeline names, once they
+            are installed and before the pipeline is loaded, so a folder
+            another run installed beside them is never read; the server
+            passes an empty list. None loads every installed node, which is
+            also what a process that never calls this gets on its first
+            read of the registry.
+
+    Raises:
+        Exception: A definition the scan found is refused.
+    """
+    ...
+
+
+loadInstalledNodes = engLib.loadInstalledNodes  # noqa
+
+
+def nodesSourceDir() -> str:
+    """
+    Return the folder of node sources this engine was started with
+    (``--nodes=<folder>``, resolved to a full path), or '' when it was given
+    none. A node found there is used before one in the installed nodes
+    folder. The server gives its runs the same folder.
+    """
+    ...
+
+
+nodesSourceDir = engLib.nodesSourceDir  # noqa
+
+
+def requiredNodes(task: Dict) -> list:
+    """
+    Return the nodes a task's pipeline needs: every node type its components
+    name, in lower case and sorted, each once.
+
+    A run asks this of the task file it was started with before it loads its
+    nodes: these are the nodes to install. No node inserts another, so the
+    components' providers are the whole list. A built-in is named by its type
+    (``llm_openai``), a published node by ``<developerId>.<name>``.
+
+    Args:
+        task: The task JSON, as the engine's task file holds it
+            (``{config: {pipeline: {components: [...]}}}``).
+
+    Returns:
+        The names; empty for a task with no pipeline.
+    """
+    config = task.get('config') if isinstance(task, dict) else None
+    pipeline = config.get('pipeline') if isinstance(config, dict) else None
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    names = {
+        str(component.get('provider') or '').lower() for component in components or [] if isinstance(component, dict)
+    }
+    names.discard('')
+    return sorted(names)
 
 
 def getServiceDefinitions(custom: list = [], internal: bool = False) -> Dict:
@@ -407,20 +465,14 @@ def getCredentialTypes(custom: list = []) -> Dict[str, Dict]:
     """
     Return every credential type, resolved, by name.
 
-    The shared types (``services.credentials.json``), the ones registered
-    nodes declare for themselves, and the ones the ``custom`` service
-    definitions declare (seen by this call only). Each is a dict:
-    ``type``, ``label``, ``description``, ``properties`` (the connection's
-    fields, expanded as in a resolved schema: ``name``, ``path``, ``type``,
-    ``title``, ``secret`` ...), ``origin`` (a fixed URL or ``$field``; a
-    login type's ``{"host": ..., "port": ...}``), ``auth`` (where the
-    credential goes), and ``allow``, ``deny``, ``bodyTargets``, ``usage``,
-    ``includeUsage``, ``clientBase``, ``authorize``, ``token``, ``refresh``,
-    ``protocol`` and ``tiers`` when the type has them. A login type (one
-    with a ``protocol``, the database wire protocol the egress proxy's login
-    lane speaks) has ``protocol`` and, optionally, ``tiers`` (its read-only
-    user), and none of the HTTP lane's members. The engine is the one parser
-    of the types; a custom service that does not parse raises.
+    Every registered node's form of a type, merged, and the forms the
+    ``custom`` service definitions declare (seen by this call only). Each is
+    a dict: ``type``, ``label``, ``description`` and ``properties`` (the
+    connection's fields, top-level fields expanded as in a resolved schema:
+    ``name``, ``path``, ``type``, ``title``, ``secret`` ...), and ``oneOf``
+    when the type has groups only one of which a connection holds. The
+    engine is the one parser of the forms; a custom service that does not
+    parse raises.
     """
     ...
 
@@ -450,11 +502,21 @@ processArguments = engLib.processArguments  # noqa
 
 def getTask() -> 'Optional[dict]':
     """
-    Return the complete task-file JSON of the task currently executing in
-    this process, or None when no task is running. Published by the engine
-    around the task's begin/end window, never sourced from the environment.
-    It carries no identity: whose state and files a node reaches is decided
-    by the server per binding (``self.state`` / ``self.files``).
+    Return the task JSON of the task currently executing in this process,
+    or None when no task is running. Published by the engine around the
+    task's begin/end window, never sourced from the environment. It carries
+    no identity: whose state and files a node reaches is decided by the
+    server per binding (``self.state`` / ``self.files``).
+
+    It is the task AS THE ENGINE RUNS IT, which is not always the file
+    byte for byte. One difference is worth naming: a single-job ``.task``
+    manifest carrying a top-level ``egress`` object used to publish that
+    object here; the engine's conversion of such a manifest no longer
+    copies it, so the snapshot omits ``egress``. Nothing in the engine
+    reads that section any more, and the one thing that does - the data
+    server's doors gateway - takes it from the launch line the engine
+    holds, or reads the task file itself. The section carries the gateway's
+    token, so it does not belong in a snapshot node code can read.
     """
     ...
 
@@ -471,22 +533,34 @@ def isCancelled() -> bool:
     return engLib.isCancelled()
 
 
-def releaseGlobals(globalKey: str) -> None:
-    """Release the IGlobals of one global key on every node of this engine.
+def releaseGlobals(controlId: str, globalKey: str = '') -> None:
+    """Release a control's IGlobals on every node of this engine: every caller's.
 
-    A slot no binding holds is ended (``endGlobal``) now; a held one ends at
-    its last binding's release, and the next open under the key builds a
-    fresh one. The server sends this, over the data channel, when the last
-    control using the key on this engine ends. An unknown key does nothing,
-    and the empty key (the default slot) is never released. Blocking: call
-    it off the event loop.
+    An IGlobal belongs to ONE CALLER, so this ends every caller's slot of the
+    control named, and the configuration the control last sent goes with
+    them. A slot no binding holds is ended (``endGlobal``) now; a held one
+    ends at its last binding's release, and the next frame of that control
+    builds fresh ones.
+
+    The server sends this, over the data channel, when the control ends and
+    whenever its resolved configuration or env changes - otherwise a caller
+    would keep a client, or a credential, built from a configuration that is
+    gone. An unknown control does nothing, and the empty control (the default
+    slot) is never released. Blocking: call it off the event loop.
 
     Args:
-        globalKey: The key whose IGlobals are released.
+        controlId: The control whose IGlobals are released, for every caller.
+        globalKey: ONE configuration's slots, by the fingerprint the server
+            stamps on every frame as ``_caller.globalKey``; it names the key
+            it is RETIRING on a release that follows a configuration change.
+            Empty (the default) releases every slot of the control, which is
+            what a control leaving the registry, a dropped hold, and an older
+            server all mean. Naming it leaves a caller whose configuration did
+            not change holding its IGlobal, instead of rebuilding it.
     """
     # Bound at call time, as isCancelled is: an engine without the function
     # fails the call, never the import of rocketlib
-    engLib.releaseGlobals(globalKey)
+    engLib.releaseGlobals(controlId, globalKey)
 
 
 # -----------------------------------------------------------------------------

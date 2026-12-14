@@ -126,8 +126,8 @@ def normalize_groups(raw) -> frozenset:
     them write-capable, which widens exposure past what the operator asked for.
     ``beginGlobal`` already refuses to start on a missing token or location id, so a
     config that selects nothing fails the same way, loudly and at startup. A partially
-    unknown value narrows to the names that matched; ``IGlobal`` reports the dropped
-    names as a runtime warning, and ``validateConfig`` warns about them in the editor.
+    unknown value narrows to the names that matched here; ``IGlobal`` refuses to start
+    on any unknown name (``unknown_groups``), so the node's setting never narrows silently.
 
     Raises:
         ValueError: If ``raw`` names at least one group but none of the names is a

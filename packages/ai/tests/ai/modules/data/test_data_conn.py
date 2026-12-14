@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -42,7 +43,8 @@ def _make_conn():
     conn._server = MagicMock()
     conn._server._target = MagicMock()
     conn.debug_message = MagicMock()
-    # The tables __init__ makes: the request-id index of open pipes, and the bindings whose close is in flight
+    # The tables __init__ makes: the request-id index of open pipes, the bindings whose close is in flight, and
+    # what runs once a request's reply has been sent
     conn._open_by_correlation = {}
     conn._closing = {}
     return conn
@@ -303,42 +305,94 @@ def test_warn_on_unconsumed_lane_is_symmetric_for_text_on_a_json_pipeline(monkey
 # ---------------------------------------------------------------------------
 
 
-def _make_pipe_conn(lane, mime_type='text/plain'):
-    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use."""
+def _make_pipe_conn(lane, mime_type='text/plain', size=None):
+    """Build a DataConnPipe stand-in with the bare attributes _begin/_end use.
+
+    ``size`` is the byte count the caller declared for this upload, which the lane's
+    BEGIN now carries: the engine fills it from the object today, and when that
+    injection goes, a stream with no declared size is one whose delivery the media lane
+    cannot check.
+    """
     pipe = MagicMock()
     return SimpleNamespace(
-        pipe=pipe, lane=lane, mime_type=mime_type, text_decoder=None, text_parts=None, has_failed=False, cancelled=False
+        pipe=pipe,
+        lane=lane,
+        mime_type=mime_type,
+        size=size,
+        text_decoder=None,
+        text_parts=None,
+        has_failed=False,
+        cancelled=False,
     )
 
 
+def _begin_payload(call):
+    """The description a lane's BEGIN carried: the payload itself, parsed.
+
+    The payload IS the description - one flat JSON object this producer chose - because
+    the producer builds it and the engine is a pipe. There is no envelope to open and no
+    marker to check: the lane the stream went out on is the lane, and each case below
+    reads the keys it cares about.
+    """
+    action, mime, payload = call.args
+    return action, mime, json.loads(bytes(payload).decode('utf-8'))
+
+
 def test_begin_audio_calls_writeAudio_with_begin_action():
-    """The audio lane writes an AVI_ACTION.BEGIN to the pipe."""
+    """The audio lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('audio', 'audio/wav')
+    pipe_conn = _make_pipe_conn('audio', 'audio/wav', size=9)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeAudio.assert_called_once_with(AVI_ACTION.BEGIN, 'audio/wav')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeAudio.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'audio/wav')
+    # One upload as one stream: number 0, the size the caller declared, and no identity -
+    # the object's name and id are the receiver's to read off its current object
+    assert payload == {'origin': 'ingested', 'size': 9, 'source_mime': 'audio/wav', 'stream_index': 0}
 
 
 def test_begin_video_calls_writeVideo_with_begin_action():
-    """The video lane writes an AVI_ACTION.BEGIN."""
+    """The video lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('video', 'video/mp4')
+    pipe_conn = _make_pipe_conn('video', 'video/mp4', size=11)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeVideo.assert_called_once_with(AVI_ACTION.BEGIN, 'video/mp4')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeVideo.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'video/mp4')
+    assert payload == {'origin': 'ingested', 'size': 11, 'source_mime': 'video/mp4', 'stream_index': 0}
 
 
 def test_begin_image_calls_writeImage_with_begin_action():
-    """The image lane writes an AVI_ACTION.BEGIN."""
+    """The image lane writes an AVI_ACTION.BEGIN carrying the stream's own metadata."""
     from rocketlib import AVI_ACTION
 
     conn = _make_conn()
-    pipe_conn = _make_pipe_conn('image', 'image/png')
+    pipe_conn = _make_pipe_conn('image', 'image/png', size=7)
     conn._begin(pipe_conn)
-    pipe_conn.pipe.writeImage.assert_called_once_with(AVI_ACTION.BEGIN, 'image/png')
+
+    action, mime, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
+    assert (action, mime) == (AVI_ACTION.BEGIN, 'image/png')
+    assert payload == {'origin': 'ingested', 'size': 7, 'source_mime': 'image/png', 'stream_index': 0}
+
+
+def test_begin_omits_a_size_the_caller_never_declared():
+    """
+    An upload that declared no size sends none, rather than a guess.
+
+    A zero would be worse than silence: the media lane compares what arrives against the
+    declared size, so "0" would mark a stream that delivered its bytes as over-long,
+    where an absent key simply means nothing can be checked.
+    """
+    conn = _make_conn()
+    pipe_conn = _make_pipe_conn('image', 'image/png', size=None)
+    conn._begin(pipe_conn)
+
+    _, _, payload = _begin_payload(pipe_conn.pipe.writeImage.call_args)
+    assert payload == {'origin': 'ingested', 'source_mime': 'image/png', 'stream_index': 0}
 
 
 def test_begin_raw_writes_tag_object_and_stream():
@@ -2526,37 +2580,86 @@ async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_reading_it_
 
 @pytest.mark.asyncio
 async def test_release_ends_the_keys_iglobals_off_the_event_loop(monkeypatch):
-    """The engine call gets the key alone, on a worker thread; no pipe, no slot, no target is touched."""
+    """The engine call gets the control and an empty key, on a worker thread; no pipe, no slot, no target is touched."""
     import threading
 
     calls = []
-    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append((key, threading.get_ident())))
+    monkeypatch.setattr(
+        data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key, threading.get_ident()))
+    )
     conn = _make_conn()
     conn._pipe_map = {}
     conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
 
     body = await conn.on_rrext_process(
-        {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'globalKey': 'k' * 64}}
+        {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'controlId': '=control/' + 'c' * 32}}
     )
 
-    assert body == {'globalKey': 'k' * 64, 'released': True}
-    assert [key for key, _ in calls] == ['k' * 64]
-    assert calls[0][1] != threading.get_ident(), 'the engine call runs off the event loop'
+    assert body == {'controlId': '=control/' + 'c' * 32, 'released': True}
+    # Two positional arguments, not one: the stub takes exactly what the
+    # engine binding takes, so a change to the call's shape fails here
+    assert [(key, global_key) for key, global_key, _ in calls] == [('=control/' + 'c' * 32, '')]
+    assert calls[0][2] != threading.get_ident(), 'the engine call runs off the event loop'
     assert conn._pipe_map == {}
     conn._server._target.getPipe.assert_not_called()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('arguments', [{}, {'globalKey': ''}, {'globalKey': None}, {'globalKey': ['k']}])
-async def test_release_without_a_key_is_refused_and_ends_nothing(monkeypatch, arguments):
-    """No key, an empty one or one that is not a string: refused before the engine is called."""
+@pytest.mark.parametrize(
+    ('sent', 'forwarded'),
+    [
+        ('=config/' + 'a' * 32, '=config/' + 'a' * 32),  # the server named the retired configuration
+        (None, ''),  # a release that names none means every slot of the control
+        ('', ''),  # and so does an empty one
+        (['=config/x'], ''),  # anything that is not a string is absent, never a refusal
+    ],
+)
+async def test_release_forwards_the_global_key_the_server_sent(monkeypatch, sent, forwarded):
+    """The key the server retires rides through to the engine; a release must not fail over a key it did not need."""
     calls = []
-    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key: calls.append(key))
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key)))
+    conn = _make_conn()
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+
+    arguments = {'subcommand': 'release', 'controlId': '=control/' + 'c' * 32}
+    if sent is not None:
+        arguments['globalKey'] = sent
+
+    body = await conn.on_rrext_process({'command': 'rrext_process', 'arguments': arguments})
+
+    # The body is the same either way: the key belongs in the log line, not
+    # in an answer no caller reads
+    assert body == {'controlId': '=control/' + 'c' * 32, 'released': True}
+    assert calls == [('=control/' + 'c' * 32, forwarded)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('arguments', [{}, {'controlId': ''}, {'controlId': None}, {'controlId': ['c']}])
+async def test_release_without_a_control_is_refused_and_ends_nothing(monkeypatch, arguments):
+    """No control, an empty one or one that is not a string: refused before the engine is called."""
+    calls = []
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: calls.append((key, global_key)))
     conn = _make_conn()
 
-    with pytest.raises(ValueError, match='No globalKey'):
+    with pytest.raises(ValueError, match='No controlId'):
         await conn._release({}, arguments)
     assert calls == []
+
+
+def test_a_closed_pipe_books_its_hold_after_its_put_back(monkeypatch):
+    """The close's cleanup: putPipe, which ends the binding's slot, first, and the billing booking after it."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    events = []
+    conn = _make_conn()
+    conn._target.putPipe.side_effect = lambda pipe: events.append('put')
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append('hold')
+
+    conn._cleanup_pipe(
+        DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, caller={'controlId': 'c'})
+    )
+
+    assert events == ['put', 'hold']
 
 
 def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_the_payload():
@@ -2572,3 +2675,240 @@ def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_th
         ('BEGIN', 'db_1.two_words_caf__()', {'name': 'db_1.two words café*()'}),
         ('ENTER', 'db_1', {'lane': 'tool'}),
     ]
+
+
+# =============================================================================
+# ONE-FRAME REQUESTS (process): OPEN, WRITE AND CLOSE IN ONE WORKER JOB
+# =============================================================================
+
+
+def _make_process_conn(monkeypatch, pipe):
+    """
+    Build a DataConn whose target hands out ``pipe``, with the steps after the open recorded, not run.
+
+    The open is the real one (``_open_sync``); ``_write_sync``, ``_flush_text``, ``_close_sync``,
+    ``_fail_unfinished`` and ``_cleanup_pipe`` append their names to ``conn.steps``.
+
+    Args:
+        monkeypatch: pytest fixture.
+        pipe: The engine pipe ``getPipe`` returns.
+
+    Returns:
+        The DataConn and its target.
+    """
+    conn = _make_conn()
+    target = MagicMock()
+    target.getPipe.return_value = pipe
+    conn._server._target = target
+    conn._require_target = lambda: target
+    conn._pipe_sem = asyncio.Semaphore(2)
+    conn._thread_count = 2
+    conn._pipe_map = {}
+    conn._processing = set()
+    conn._pipe_timeout = 60
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._determine_lane = lambda mime, p: 'text' if mime == 'text/plain' else 'raw'
+    conn._warn_on_unconsumed_lane = lambda *a: None
+    conn._begin = lambda conn_pipe: None
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: MagicMock(hasSize=False))
+    # The real open counts the pipe out, binds its tree and holds a step binding; the put-back that undoes them is
+    # stood in for here,
+    # so the three tables are this test's own and nothing is left in the module's
+    monkeypatch.setattr(data_conn, '_REQUEST_PIPES', MagicMock())
+    monkeypatch.setattr(data_conn, '_TRACE_BINDINGS', {})
+    monkeypatch.setattr(data_conn, '_STEP_BINDINGS', {})
+    conn.steps = []
+    conn._write_sync = lambda conn_pipe, data: conn.steps.append(('write', data))
+    conn._flush_text = lambda conn_pipe: conn.steps.append(('flush',))
+    conn._close_sync = lambda conn_pipe: conn.steps.append(('close',)) or {'objectId': 'obj-1'}
+    conn._fail_unfinished = lambda conn_pipe, error: conn.steps.append(('fail', str(error)))
+    conn._cleanup_pipe = lambda conn_pipe: conn.steps.append(('cleanup', conn_pipe.has_failed))
+    return conn, target
+
+
+def _process_arguments(**extra):
+    """The arguments of a process frame as the server forwards it."""
+    return {'object': {'name': 'x'}, 'mimeType': 'application/octet-stream', 'data': b'hello', **extra}
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_opens_writes_and_closes_on_a_pipe_no_later_frame_can_name(monkeypatch):
+    """The tree runs under the server's number; the pipe is in no map; the answer is the close's, with the tree."""
+    pipe = MagicMock(pipeId=7, traceId=31)
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    binding = 'd' * 32
+    caller = {'userId': 'u1', 'traceLevel': 'full', 'traceId': 31, 'correlationId': binding}
+    try:
+        body = await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(correlationId=binding, _caller=dict(caller)),
+        )
+    finally:
+        data_conn._TRACE_BINDINGS.pop(31, None)
+
+    target.getPipe.assert_called_once_with('full', caller=caller, traceId=31)
+    pipe.open.assert_called_once()
+    assert conn.steps == [('write', b'hello'), ('close',), ('cleanup', False)]
+    assert body == {'objectId': 'obj-1', 'traceId': 31}
+    assert conn._pipe_map == {} and conn._open_by_correlation == {} and conn._processing == set()
+    assert conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_text_body_is_written_as_one_text_before_the_close(monkeypatch):
+    conn, _target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=32))
+    try:
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments(mimeType='text/plain')
+        )
+    finally:
+        data_conn._TRACE_BINDINGS.pop(32, None)
+
+    assert conn.steps == [('write', b'hello'), ('flush',), ('close',), ('cleanup', False)]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_with_no_number_leaves_the_tree_to_the_engine(monkeypatch):
+    """A frame from a server that numbers nothing: getPipe is asked as an open always asked it."""
+    conn, target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=33))
+    caller = {'userId': 'u1'}
+    try:
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments(_caller=dict(caller))
+        )
+    finally:
+        data_conn._TRACE_BINDINGS.pop(33, None)
+
+    target.getPipe.assert_called_once_with(None, caller=caller)
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_that_fails_before_its_close_fails_the_object_and_returns_its_pipe(monkeypatch):
+    """No node's close hook commits a half-written object: it is failed, then the pipe goes back, then the error."""
+    conn, _target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=34))
+
+    def write(conn_pipe, data):
+        conn.steps.append(('write', data))
+        raise RuntimeError('the parser refused it')
+
+    conn._write_sync = write
+    try:
+        with pytest.raises(RuntimeError, match='the parser refused it'):
+            await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+    finally:
+        data_conn._TRACE_BINDINGS.pop(34, None)
+
+    assert conn.steps == [('write', b'hello'), ('fail', 'the parser refused it'), ('cleanup', True)]
+    assert conn._processing == set() and conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_whose_close_fails_is_not_failed_twice(monkeypatch):
+    """Once the engine's close has the object, it has decided it: only the pipe goes back."""
+    conn, _target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=35))
+
+    def close(conn_pipe):
+        conn.steps.append(('close',))
+        raise RuntimeError('the store is gone')
+
+    conn._close_sync = close
+    try:
+        with pytest.raises(RuntimeError, match='the store is gone'):
+            await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+    finally:
+        data_conn._TRACE_BINDINGS.pop(35, None)
+
+    assert conn.steps == [('write', b'hello'), ('close',), ('cleanup', True)]
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_whose_open_fails_takes_no_step_and_frees_its_slot(monkeypatch):
+    conn, target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=36))
+    target.getPipe.side_effect = RuntimeError('no credits')
+
+    with pytest.raises(RuntimeError, match='no credits'):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+
+    assert conn.steps == [] and conn._processing == set() and conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+async def test_a_second_frame_for_a_request_still_running_is_refused_and_never_run(monkeypatch):
+    """A resent frame carries its request's id: the request runs once."""
+    conn, target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=37))
+    binding = 'e' * 32
+    running = threading.Event()
+    release = threading.Event()
+
+    def write(conn_pipe, data):
+        conn.steps.append(('write', data))
+        running.set()
+        release.wait(10)
+
+    conn._write_sync = write
+    request = {'command': 'rrext_process', 'seq': 1, 'arguments': {}}
+    try:
+        first = asyncio.ensure_future(conn._process(request, _process_arguments(correlationId=binding)))
+        await asyncio.to_thread(running.wait, 10)
+
+        with pytest.raises(ValueError, match='already running'):
+            await conn._process(request, _process_arguments(correlationId=binding))
+
+        release.set()
+        await first
+    finally:
+        release.set()
+        data_conn._TRACE_BINDINGS.pop(37, None)
+
+    assert target.getPipe.call_count == 1
+    assert conn.steps == [('write', b'hello'), ('close',), ('cleanup', False)]
+    # The same id is free again once its request has ended
+    assert conn._processing == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('missing, message', [('object', 'object info'), ('mimeType', 'mimeType'), ('data', 'data')])
+async def test_a_one_frame_request_missing_a_part_is_refused_before_any_pipe_is_taken(monkeypatch, missing, message):
+    conn, target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=38))
+    arguments = _process_arguments()
+    del arguments[missing]
+
+    with pytest.raises(ValueError, match=message):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, arguments)
+
+    target.getPipe.assert_not_called()
+    assert conn._pipe_sem._value == 2
+
+
+# =============================================================================
+# THE DATA PATH'S WORKER POOL
+# =============================================================================
+
+
+class _PoolLoop:
+    """A loop that records each default executor it is given, and shuts it down at once."""
+
+    def __init__(self):
+        self.sizes = []
+
+    def set_default_executor(self, executor):
+        self.sizes.append(executor._max_workers)
+        executor.shutdown(wait=False)
+
+
+def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncios_own(monkeypatch):
+    """64 engine threads get 128 workers; a task of 4 keeps the workers asyncio would have given it."""
+    monkeypatch.setattr(data_conn, '_worker_pool_size', 0)
+    monkeypatch.setattr(data_conn.os, 'cpu_count', lambda: 24)
+    loop = _PoolLoop()
+
+    data_conn._size_worker_pool(loop, 4)
+    data_conn._size_worker_pool(loop, 64)
+    # The same or a smaller count changes nothing, and neither does a count that is not one
+    data_conn._size_worker_pool(loop, 64)
+    data_conn._size_worker_pool(loop, 8)
+    for not_a_count in (0, -1, True, None, '64'):
+        data_conn._size_worker_pool(loop, not_a_count)
+
+    assert loop.sizes == [28, 128]

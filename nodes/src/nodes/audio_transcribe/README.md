@@ -151,9 +151,7 @@ Two fixed bugs explain the current design. Before #1809 the profiles set
 `base`, whichever one you picked. Before #2067 the profile selector was
 hidden and listed only `default`, so five of the six profiles were
 unreachable from the UI. The sixth, `default`, was an alias for `base` and
-no longer exists: the selector now lists the five models themselves, and a
-pipeline saved with the old `default` profile is converted when it is
-validated, started or published, to `base` unless it had set another model.
+no longer exists: the selector now lists the five models themselves.
 
 ## Upstream docs
 

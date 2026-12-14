@@ -46,6 +46,7 @@ engine:
   existingSecret: ''
 
   secrets:
+    RR_APIKEY: 'apikey-test-placeholder'
     POSTGRES_PASSWORD: 'postgres-test-placeholder'
     RR_STORE_SECRET_KEY: '{"access_key_id": "test-key-id", "secret_access_key": "test-secret"}'
 

@@ -425,7 +425,12 @@ class IJson(Impl_IJson):
             The converted object, where all IJson instances are replaced with standard Python dictionaries.
         """
         if isinstance(obj, Impl_IJson):  # Use the correctly imported class name
-            return IJson.toDict(obj.toDict())  # Convert IJson to dict and recurse
+            # The ENGINE's toDict, named explicitly: this static method
+            # shadows it on this class, so obj.toDict() would call this one
+            # again with no argument and raise - which it did for every
+            # rocketlib IJson handed to it, the one input the docstring
+            # above promises to take
+            return IJson.toDict(Impl_IJson.toDict(obj))  # Convert IJson to dict and recurse
 
         if isinstance(obj, dict):
             return {key: IJson.toDict(value) for key, value in obj.items()}  # Recursively process dictionary

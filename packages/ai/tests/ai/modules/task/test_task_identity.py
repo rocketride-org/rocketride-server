@@ -81,6 +81,7 @@ def _account(*, user_id='user-1', team_id='team-1', permissions=('task.monitor',
 def _server(*controls) -> TaskServer:
     """A TaskServer shell holding only the task-control registry."""
     server = TaskServer.__new__(TaskServer)
+    server._engines_stopping = set()
     server._task_control = ControlRegistry({c.key: c for c in controls})
     server._engines = EngineRegistry()
     server._engine_unavailable = {}
@@ -88,7 +89,6 @@ def _server(*controls) -> TaskServer:
     server._deployment_revoked = {}
     server._engine_ids = itertools.count(1)
     server._node_id = 1
-    server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
     server._release_tasks = set()

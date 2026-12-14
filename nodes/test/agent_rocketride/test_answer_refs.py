@@ -67,3 +67,20 @@ def test_data_that_cannot_be_json_is_still_returned_as_text(resolve):
 
     assert resolve('{{memory.ref:wave-0.r0}}', {'wave-0.r0': {(1, 2): 'value'}}) == "{(1, 2): 'value'}"
     assert resolve('{{memory.ref:wave-0.r0}}', {'wave-0.r0': looped}).startswith("{'a': 1, 'self': {...}")
+
+
+@pytest.mark.parametrize('fmt', ['markdown_table', 'html_table', 'csv', 'text'])
+def test_rows_with_a_null_among_them_still_give_an_answer(resolve, fmt):
+    """A list whose first item is a dict but a later one is null is not a table, and is not lost."""
+    out = resolve(f'{{{{memory.ref:wave-0.r0:{fmt}}}}}', {'wave-0.r0': [{'a': 1}, None, 'x']})
+
+    assert '"a": 1' in out and 'null' in out and '"x"' in out
+
+
+def test_a_mixed_list_beside_a_table_is_not_dropped(resolve):
+    """{"results": [row, null], "items": [row]} shows both lists, not only the table in items."""
+    out = resolve(
+        '{{memory.ref:wave-0.r0:markdown_table}}', {'wave-0.r0': {'results': [{'a': 1}, None], 'items': [{'b': 2}]}}
+    )
+
+    assert 'results' in out and 'items' in out

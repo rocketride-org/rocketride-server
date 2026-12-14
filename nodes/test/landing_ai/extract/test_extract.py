@@ -8,7 +8,7 @@
 Covers the schema-upload decode path and the extractor's response mapping with
 the landingai_ade SDK shadowed by the project mock. (Extract's end-to-end lane
 behavior is covered by the instance tests at the end of this file; the
-connection and the egress proxy by ../test_landing_ai_egress.py.)
+connection by ../test_landing_ai_client.py.)
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ load_schema_from_data_url = _base_mod.load_schema_from_data_url
 def _make_extractor(schema=None) -> Extractor:
     """Build an Extractor without running __init__ (which reads engine config)."""
     extractor = Extractor.__new__(Extractor)
-    # The node's connection at the proxy (only its URL is read) and no httpx client: the mock sends nothing
-    extractor._credential = types.SimpleNamespace(url='http://127.0.0.1:7480/h/landing_ai')
+    # The connection's key and region's API base, and no httpx client: the mock sends nothing
+    extractor._apikey, extractor._base_url = 'landing-ai-test-key', 'https://api.va.landing.ai'
     extractor._http_client = None
     extractor._schema = schema or {'type': 'object', 'properties': {'summary': {'type': 'string'}}}
     extractor._schema_error = None
@@ -213,7 +213,7 @@ def test_the_validator_prefixes_a_message_once(monkeypatch) -> None:
         connConfig={'schema_file': 'data:application/json;base64,!!not-base64!!'},
     )
     validator.validateConfig()
-    # The upload check is the only one left at save time (R418: no ADE call)
+    # The upload check is the only one left at save time (no ADE call)
     assert len(warned) == 1
     assert warned[0].startswith('Landing.ai Extract: could not decode the uploaded schema')
     assert 'Landing.ai Extract: Landing.ai Extract:' not in warned[0]

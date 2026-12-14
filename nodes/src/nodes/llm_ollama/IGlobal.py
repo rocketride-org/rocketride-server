@@ -48,4 +48,7 @@ class IGlobal(IGlobalBase):
         self._chat = Chat(self.config.node.provider, config, bag)
 
     def endGlobal(self):
-        self._chat = None
+        """Close the chat's clients and let it go."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

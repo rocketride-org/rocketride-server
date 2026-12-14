@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Frame Grabber",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -254,22 +255,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "interval",
-		"profiles": {
-			"interval": {
-				"title": "Extract video frames at intervals"
-			},
-			"transition": {
-				"title": "Extract video frames at scene transitions ",
-				"percent": 0.4
-			},
-			"key": {
-				"title": "Extract video frames at keyframes"
-			}
-		},
-		"dropped": []
 	}
 }

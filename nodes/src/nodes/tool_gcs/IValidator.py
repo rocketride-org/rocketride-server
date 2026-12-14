@@ -25,10 +25,9 @@
 Google Cloud Storage save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``). The node holds no key: its service account key is
-checked when its Google Cloud Storage connection is saved (the proxy's
-``google-service-account-storage-read`` flow), and a run whose connection is
-missing or lists no bucket is refused at start, naming the node.
+resolver (``self.config``). The node holds no key in its config: its service
+account key is its Google Cloud Storage connection's, which the node fetches
+when the pipeline starts.
 """
 
 from rocketlib import IValidatorBase

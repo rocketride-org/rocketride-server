@@ -34,6 +34,9 @@ from .engine import getCredentialTypes
 from .engine import getServiceDefinition
 from .engine import getServiceDefinitions
 from .engine import getServiceSchema
+from .engine import loadInstalledNodes
+from .engine import nodesSourceDir
+from .engine import requiredNodes
 from .engine import getTask
 from .engine import isCancelled
 from .engine import getVersion
@@ -55,7 +58,6 @@ from .engine import outputField
 from .engine import processArguments
 from .engine import readLine
 from .engine import releaseGlobals
-from .engine import resolveSecureParameters
 from .engine import validatePipeline
 from .engine import warning
 from .error import APERR
@@ -63,14 +65,26 @@ from .error import Ec
 from .config import ConfigError
 from .config import ConfigView
 from .config import NodeInfo
-from .config import resolveConfig
+from .config import reserved_problems, resolveConfig
 from .doors import DoorError
+from .doors import DoorMemoryError
+from .doors import DoorQueryError
+from .doors import DoorRefused
+from .doors import DatabaseCursor
+from .doors import NodeDatabase
 from .doors import NodeFiles
+from .doors import NodeGraph
 from .doors import NodeState
+from .doors import NodeVector
 from .doors import setNodeChannel
 from .gateway import GatewayError, NoConnectionError
 from .gateway import NodeServer
 from .gateway import setNodeGateway
+from .credentials import BindingServer
+from .credentials import CREDENTIAL_GET
+from .credentials import Credential
+from .credentials import CredentialRefused
+from .credentials import CredentialUnavailable
 from .filters import BindingLogger
 from .filters import Caller
 from .filters import freeze_caller
@@ -116,13 +130,21 @@ __all__ = [
     'APERR',
     'args',
     'AVI_ACTION',
+    'BindingServer',
     'Caller',
     'ConfigError',
     'ConfigView',
+    'CREDENTIAL_GET',
+    'Credential',
+    'CredentialRefused',
+    'CredentialUnavailable',
     'configureLogger',
     'debug',
     'DEFAULT_MAX_COMPONENT',
     'DoorError',
+    'DoorMemoryError',
+    'DoorQueryError',
+    'DoorRefused',
     'Ec',
     'error',
     'Entry',
@@ -139,6 +161,9 @@ __all__ = [
     'getServiceDefinition',
     'getServiceDefinitions',
     'getServiceSchema',
+    'loadInstalledNodes',
+    'nodesSourceDir',
+    'requiredNodes',
     'getTask',
     'isCancelled',
     'getVersion',
@@ -173,11 +198,15 @@ __all__ = [
     'monitorStatus',
     'monitorDependencyDownload',
     'NO_CALLER',
+    'DatabaseCursor',
+    'NodeDatabase',
     'NoConnectionError',
     'NodeFiles',
+    'NodeGraph',
     'NodeInfo',
     'NodeServer',
     'NodeState',
+    'NodeVector',
     'OPEN_MODE',
     'outputEndpointParameters',
     'outputEntry',
@@ -187,7 +216,7 @@ __all__ = [
     'readLine',
     'releaseGlobals',
     'resolveConfig',
-    'resolveSecureParameters',
+    'reserved_problems',
     'PROTOCOL_CAPS',
     'SERVICE_MODE',
     'setNodeChannel',

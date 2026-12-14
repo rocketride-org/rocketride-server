@@ -26,7 +26,7 @@ else's edit. On a conflict, re-read with `word_read_text` and retry.
 | Field | Notes |
 |-------|-------|
 | `microsoft.authType` | `service` (Entra app, client credentials) or `user` (OAuth). |
-| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, held at the egress proxy (Settings > Agent Connections); the node holds none. See the parent README's Connection section. |
+| Microsoft 365 users connection | For `service` auth: the Entra app's tenant, client ID and secret, and the users it may act as, fetched by the node when the pipeline starts (Settings > Agent Connections). See the parent README's Connection section. |
 | `microsoft.userPrincipalName` | Acting user's UPN for `service` auth (app-only calls target `/users/{upn}`); one of the users the connection lists, spelled as listed. |
 | `microsoft.oAuthButton` / `microsoft.userToken` | User OAuth: sign in to populate the access token. |
 | `word.access` | `readonly` or `write` (default). Resolved by the shared `WORD` spec in `core/microsoft_access.py`; scopes are never hand-entered. |

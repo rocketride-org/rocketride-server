@@ -37,9 +37,7 @@ Usage:
 """
 
 from enum import Flag
-from typing import Any, Dict, List, Literal, Optional, TypedDict
-
-from .pipeline import PipelineConfig
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
 
 # ============================================================================
@@ -69,14 +67,40 @@ class SERVICE_INPUT_LANE(TypedDict, total=False):
     output: List[Dict[str, str]]  # Output lanes this input can produce
 
 
+class SERVICE_CREDENTIALS(TypedDict, total=False):
+    """
+    The credential a node runs on: its resolved ``credentials`` block.
+
+    A node with one takes its key from a connection of that credential
+    type, chosen for the node per pipeline, never from its own config.
+    ``type`` is always present.
+    """
+
+    type: str  # The credential type a connection must be of (e.g. "postgres")
+    label: str  # The type's display name
+    # What a connection of the type must allow for this node, as the node authored it: fixed
+    # scope names and {"field": ...} entries naming the config setting whose value is the target
+    scopes: List[Union[str, Dict[str, Any]]]
+
+
+class SERVICE_SECRET_FIELD(TypedDict):
+    """One setting of a node's own config that holds a secret (a property flagged ``"secret": true``), never its value."""
+
+    path: str  # Where the setting sits in the node's config (the property's resolved path)
+    title: str  # The setting's title; its name when it has none
+    required: bool  # Whether the node needs it; False for a setting inside each row of a list
+
+
 class SERVICE_SUMMARY(TypedDict, total=False):
     """
-    A service SUMMARY as returned per-entry by the bulk ``rrext_services``
-    call: the display fields a client needs to render the canvas / node
-    palette. The node's icon is referenced by id into the response's
-    deduplicated ``icons`` table. Configuration schema is NOT included —
-    fetch the full SERVICE_DEFINITION via ``get_service()`` when
-    configuring a node.
+    A service SUMMARY as returned per-entry by the list form of
+    ``rrext_services`` (``get_services()``): the display fields a client
+    needs to render the canvas / node palette. The node's icon is
+    referenced by id into the response's deduplicated ``icons`` table.
+    Configuration schema is NOT included — fetch the full
+    SERVICE_DEFINITION via ``get_service()`` when configuring a node.
+    ``credentials`` and ``secrets`` say, for the whole catalog from the
+    list alone, which nodes need a credential and of which type.
 
     Usage:
         services = await client.get_services()
@@ -99,12 +123,15 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     tile: Dict[str, Any]  # Tile/card rendering hint for the pipeline editor
     icon: str  # Opaque id into the response's 'icons' table (absent = no icon)
     documentation: str  # External documentation URL
+    credentials: SERVICE_CREDENTIALS  # The credential the node runs on (only a node with a credentials block)
+    # The settings of the node's own config that hold a secret (only a node with no credentials
+    # block that has such settings)
+    secrets: List[SERVICE_SECRET_FIELD]
 
 
 class SERVICE_DEFINITION(SERVICE_SUMMARY, total=False):
     """
-    A FULL service definition, returned by ``get_service()`` or
-    ``get_services(definitions=True)``.
+    A FULL service definition, returned by ``get_service()``.
 
     Extends the summary with the resolved configuration: ``properties``
     (every leaf with its dotted ``path``) and ``params`` (the
@@ -147,8 +174,8 @@ class VALIDATION_ERROR(TypedDict, total=False):
 #: per call; with level and connection).
 #: Not looked up:
 #: ``no_project_id``, ``single_component``, ``signed_out``, ``keyring_silent``, ``session_changed``,
-#: ``scope_from_environment``, ``pipeline_key_too_long``, ``node_error`` (the node's own credential
-#: settings are refused in ``errors``).
+#: ``pipeline_key_too_long``, ``node_error`` (the node's own credential settings are refused in
+#: ``errors``).
 CREDENTIAL_BINDING_REASON = Literal[
     'none_chosen',
     'no_connection_of_type',
@@ -162,7 +189,6 @@ CREDENTIAL_BINDING_REASON = Literal[
     'signed_out',
     'keyring_silent',
     'session_changed',
-    'scope_from_environment',
     'pipeline_key_too_long',
     'node_error',
 ]
@@ -181,7 +207,9 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
 
     The lookup a start makes, stopped before any secret is opened. ``status``
     is ``bound`` (a connection is chosen and allows what the node asks for),
-    ``insufficient`` (one is chosen but lacks ``missing``), ``unbound`` (none
+    ``insufficient`` (one is chosen but does not allow all the node needs,
+    ``missing``; a connection the caller cannot view that lists no target for
+    a per-call node is reported so too), ``unbound`` (none
     is usable, ``reason``) or ``unchecked`` (not looked up, ``reason``).
     """
 
@@ -193,7 +221,9 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
         'user', 'team', 'org'
     ]  # Whose connection it is: bound, insufficient, connection_mismatch, lists_no_target
     connection: CREDENTIAL_CONNECTION  # The connection: as level, except at a team the caller's list does not reach (then level alone)
-    missing: List[str]  # The scopes needed beyond the connection's: when insufficient
+    # What the node still needs, when insufficient: what its connection lacks when
+    # the connection is named (connection present), otherwise everything the node needs
+    missing: List[str]
     reason: CREDENTIAL_BINDING_REASON  # Why: when unbound or unchecked
     message: str  # A sentence saying why: with reason
 
@@ -209,26 +239,9 @@ class VALIDATION_RESULT(TypedDict, total=False):
 
     errors: List[VALIDATION_ERROR]  # Validation errors — a run can start despite a wiring error
     warnings: List[VALIDATION_ERROR]  # Validation warnings — pipeline may still execute
-    converted: PipelineConfig  # The pipeline rewritten to the current config format, when it was in the old one
-    conversion: List[VALIDATION_ERROR]  # What the conversion changed or dropped, when it ran
     # Each node that needs a credential, bound or not for the caller, in the pipeline's order: when
     # any node needs one. The errors say the same of each unbound node, word for word
     credentials: List[CREDENTIAL_BINDING]
-
-
-class CONVERT_RESULT(TypedDict):
-    """
-    Result of ``convert()``: a pipeline rewritten from the old node-config format.
-
-    ``pipeline`` is the text to use (unchanged when ``touched`` is False);
-    ``errors`` names every component the converter would not guess at, which
-    keeps its original config.
-    """
-
-    pipeline: PipelineConfig  # The converted pipeline (the input when nothing changed)
-    warnings: List[VALIDATION_ERROR]  # What was changed, dropped or filled in, per component
-    errors: List[VALIDATION_ERROR]  # Components that could not be converted
-    touched: bool  # Whether anything changed
 
 
 # ============================================================================

@@ -60,3 +60,25 @@ class Anthropic:
     @property
     def messages(self):
         return _MockMessages()
+
+
+class DefaultHttpxClient:
+    """Mock of the SDK's default HTTP client: a chat builds its own and closes it when it ends."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.is_closed = False
+
+    def close(self):
+        self.is_closed = True
+
+
+class DefaultAsyncHttpxClient:
+    """Mock of the SDK's default async HTTP client: a chat builds its own and closes it when it ends."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.is_closed = False
+
+    async def aclose(self):
+        self.is_closed = True

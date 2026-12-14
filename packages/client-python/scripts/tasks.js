@@ -54,6 +54,7 @@ const {
 	saveSourceHash,
 	setState,
 	parseServerAddress,
+	capXdistArgs,
 } = require('../../../scripts/lib');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
@@ -279,10 +280,16 @@ function makeSetupTestDepsAction() {
 		description: 'Install client-python test deps via depends',
 		run: async (ctx, task) => {
 			task.output = `Installing client-python test deps (${TEST_REQUIREMENTS})...`;
-			// engine.exe uses an isolated environment - cwd must be dist/server
+			// engine.exe uses an isolated environment - cwd must be dist/server.
+			// shared: the packages are for the test run that follows, so they go
+			// into the engine's packages or this step fails
 			await execCommand(
 				ENGINE,
-				['-c', 'import sys; from depends import depends; depends(sys.argv[1])', TEST_REQUIREMENTS],
+				[
+					'-c',
+					'import sys; from depends import depends; depends(sys.argv[1], shared=True)',
+					TEST_REQUIREMENTS,
+				],
 				{ task, cwd: SERVER_DIR }
 			);
 		},
@@ -323,7 +330,8 @@ function makeRunPytestAction(options = {}) {
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
 			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
-				extraArgs.push(...options.pytest);
+				// A worker count given there is held to MAX_TEST_WORKERS (scripts/lib/test-workers.js)
+				extraArgs.push(...capXdistArgs(options.pytest));
 			}
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));

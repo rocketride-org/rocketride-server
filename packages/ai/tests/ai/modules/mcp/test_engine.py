@@ -197,7 +197,6 @@ class _FakeUnderlyingClient:
         self.disconnect_calls = 0
         self.request_calls = 0
         self.get_services_calls = 0
-        self.get_services_definitions = []
         self.get_service_calls = []
         self.validate_calls = []
         self.use_calls = []
@@ -248,9 +247,8 @@ class _FakeUnderlyingClient:
         )
         return {'ok': True}
 
-    async def get_services(self, *, definitions: bool = False) -> dict:
+    async def get_services(self) -> dict:
         self.get_services_calls += 1
-        self.get_services_definitions.append(definitions)
         return {'services': {'ocr': {}}, 'version': 'x'}
 
     async def get_service(self, service: str) -> dict:
@@ -376,16 +374,21 @@ async def test_get_services_calls_sdk():
     result = await client.get_services()
 
     assert fake.get_services_calls == 1
-    assert fake.get_services_definitions == [False]
     assert result == {'services': {'ocr': {}}, 'version': 'x'}
 
 
-async def test_get_services_forwards_definitions():
-    client, fake = _make_client_with_fake()
+def test_get_services_takes_no_argument_on_the_seam_the_fake_and_the_sdk():
+    """The services list is the only form ``get_services`` asks for: the bulk
+    ``definitions`` form is gone from the seam, its protocol, the tool tests'
+    fake and the SDK, so no caller can ask for it.
+    """
+    from ai.modules.mcp.engine import EngineClient, WsEngineClient
+    from rocketride import RocketRideClient
 
-    await client.get_services(definitions=True)
+    from .conftest import FakeEngineClient
 
-    assert fake.get_services_definitions == [True]
+    for owner in (EngineClient, WsEngineClient, FakeEngineClient, RocketRideClient):
+        assert _param_shape(owner.get_services) == [], owner.__name__
 
 
 async def test_get_environment_keys_calls_sdk():
@@ -437,7 +440,7 @@ async def test_get_service_calls_sdk_with_name():
 
 async def test_validate_calls_sdk_with_pipeline_and_source():
     client, fake = _make_client_with_fake()
-    pipeline = {'components': []}
+    pipeline = {'schema': 2, 'components': []}
 
     result = await client.validate(pipeline, source='file.pipe')
 
@@ -448,14 +451,14 @@ async def test_validate_calls_sdk_with_pipeline_and_source():
 async def test_validate_defaults_source_to_none():
     client, fake = _make_client_with_fake()
 
-    await client.validate({'components': []})
+    await client.validate({'schema': 2, 'components': []})
 
-    assert fake.validate_calls == [{'pipeline': {'components': []}, 'source': None}]
+    assert fake.validate_calls == [{'pipeline': {'schema': 2, 'components': []}, 'source': None}]
 
 
 async def test_use_passes_full_kwargs_and_returns_dict():
     client, fake = _make_client_with_fake()
-    pipeline = {'source': 'a', 'components': []}
+    pipeline = {'schema': 2, 'source': 'a', 'components': []}
 
     result = await client.use(pipeline=pipeline, ttl=30, env={'X': '1'}, name='n')
 
@@ -529,7 +532,7 @@ async def test_fs_list_dir_defaults_path_to_empty_string():
 
 async def test_save_template_calls_sdk_with_id_and_pipeline():
     client, fake = _make_client_with_fake()
-    pipeline = {'components': []}
+    pipeline = {'schema': 2, 'components': []}
 
     result = await client.save_template('tpl-1', pipeline)
 
@@ -583,7 +586,7 @@ async def test_fs_get_url_defaults_expires_in_and_download_name():
 
 # --- deployments: seam -> SDK ---------------------------------------------------
 
-_PIPE = {'name': 'demo', 'project_id': 'proj-1', 'components': []}
+_PIPE = {'schema': 2, 'name': 'demo', 'project_id': 'proj-1', 'components': []}
 
 
 @pytest.mark.parametrize(

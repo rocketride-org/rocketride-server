@@ -21,9 +21,11 @@
 # SOFTWARE.
 
 """
-The sys.modules guard of packages/ai/tests (F82): its rules, and a small pytest session run through it.
+The sys.modules guard (_sys_modules_guard.py, run by packages/ai/tests and nodes/test): its rules, and small pytest
+sessions run through it.
 """
 
+import importlib.machinery
 import json
 import os
 import subprocess
@@ -37,6 +39,14 @@ import pytest
 from . import _sys_modules_guard as guard
 
 GUARD_DIR = Path(guard.__file__).parent
+
+
+def _loaded(name: str, file: str) -> types.ModuleType:
+    """A module as the import system leaves one it loaded from ``file``: its ``__file__`` and its ``ModuleSpec``."""
+    module = types.ModuleType(name)
+    module.__file__ = file
+    module.__spec__ = importlib.machinery.ModuleSpec(name, None, origin=file)
+    return module
 
 
 class TestRules:
@@ -55,9 +65,36 @@ class TestRules:
         assert isinstance(specced, types.ModuleType) and specced.__file__
         assert guard.is_stand_in(specced)
 
+    def test_a_module_built_from_a_spec_without_a_loader_is_a_stand_in(self):
+        import importlib.util
+
+        # It carries a __spec__ but no __file__, and its spec has no loader: hand-built, as a stub is
+        built = importlib.util.module_from_spec(importlib.util.spec_from_loader('ai.fake_core', loader=None))
+        assert guard.is_stand_in(built)
+        # A hand-built module named for a built-in one is still a stand-in
+        assert guard.is_stand_in(types.ModuleType('sys'))
+
+    def test_a_hand_built_module_with_a_path_or_a_file_set_is_still_a_stand_in(self):
+        from unittest.mock import MagicMock
+
+        # A node package's stand-in: __path__ pointed at the node's folder, so its submodules import from disk
+        package = types.ModuleType('audio_player')
+        package.__path__ = ['/x/nodes/src/nodes/audio_player']
+        assert guard.is_stand_in(package)
+        # Left behind under a watched name, it is a leak
+        assert [name for name, _what in guard.changes({}, {'audio_player': package})] == ['audio_player']
+        filed = types.ModuleType('ai.stub')
+        filed.__file__ = '/x/ai/stub.py'
+        assert guard.is_stand_in(filed)
+        # A spec that is no ModuleSpec (a mock's) does not make it real either
+        package.__spec__ = MagicMock()
+        assert guard.is_stand_in(package)
+        # The same module with the ModuleSpec the import system sets is real, as json, a package, is
+        assert not guard.is_stand_in(_loaded('ai.stub', '/x/ai/stub.py'))
+        assert json.__path__ and not guard.is_stand_in(json)
+
     def test_a_drop_a_replacement_and_an_added_stand_in_are_leaks(self):
-        real, other = types.ModuleType('a'), json
-        real.__file__ = '/x/a.py'
+        real, other = _loaded('a', '/x/a.py'), json
         before = {'ai.x': real, 'ai.y': real}
         after = {'ai.y': other, 'ai.z': types.ModuleType('ai.z')}
         assert [name for name, _what in guard.changes(before, after)] == ['ai.x', 'ai.y', 'ai.z']
@@ -68,8 +105,7 @@ class TestRules:
     @staticmethod
     def _package():
         """A first-imported package as torch lays itself out: torch (a file), torch._C (a file), and what C built."""
-        torch, ext = types.ModuleType('torch'), types.ModuleType('torch._C')
-        torch.__file__, ext.__file__ = '/x/torch/__init__.py', '/x/torch/_C.pyd'
+        torch, ext = _loaded('torch', '/x/torch/__init__.py'), _loaded('torch._C', '/x/torch/_C.pyd')
         torch._C = ext
         return {'torch': torch, 'torch._C': ext}
 
@@ -84,6 +120,31 @@ class TestRules:
         filled = types.ModuleType('torch._C.autograd_compiler')
         filled.clear_cache = len
         assert guard.changes({}, {**modules, 'torch._C.autograd_compiler': filled}) == []
+
+    def test_a_cffi_lib_its_package_registered_is_no_leak_and_one_not_on_its_parent_is(self):
+        # pygit2's first import registers its cffi Lib object (not a module) at pygit2._libgit2.lib
+        Lib = type('Lib', (), {'__module__': '_cffi_backend'})
+        package, ext = _loaded('pygit2', '/x/pygit2/__init__.py'), _loaded('pygit2._libgit2', '/x/pygit2/_libgit2.pyd')
+        lib = Lib()
+        lib.__name__ = 'pygit2._libgit2.lib'
+        ext.lib = lib
+        modules = {'pygit2': package, 'pygit2._libgit2': ext}
+        assert guard.changes({}, {**modules, 'pygit2._libgit2.lib': lib}) == []
+        # Not its parent's attribute, though it holds builtin functions (as a real Lib does): the cffi rule, not the
+        # builtin-function one, decides, and it is a stand-in
+        other = Lib()
+        other.__name__ = 'pygit2._libgit2.other'
+        other.__dict__['fn'] = len
+        assert [n for n, _w in guard.changes({}, {**modules, 'pygit2._libgit2.other': other})] == [
+            'pygit2._libgit2.other'
+        ]
+        # Its parent's attribute, but named otherwise
+        renamed = Lib()
+        renamed.__name__ = 'pygit2._libgit2.something_else'
+        ext.renamed = renamed
+        assert [n for n, _w in guard.changes({}, {**modules, 'pygit2._libgit2.renamed': renamed})] == [
+            'pygit2._libgit2.renamed'
+        ]
 
     def test_a_hand_built_stand_in_under_a_first_imported_package_is_still_a_leak(self):
         modules = self._package()
@@ -116,30 +177,73 @@ class TestRules:
         assert sys.modules['ai._guard_probe_a'] is os
         assert 'ai._guard_probe_b' not in sys.modules
 
-    def test_an_expected_leak_matches_its_test_prefix_and_its_module_tree(self, monkeypatch):
-        monkeypatch.setattr(guard, 'EXPECTED', {('tests/x/test_a.py', 'azure'): 'left for its owner'})
-        assert guard.expected_reason('tests/x/test_a.py::test_one', 'azure.storage.blob') == 'left for its owner'
-        assert guard.expected_reason('tests/x/test_a.py::test_one', 'azurex') is None
-        assert guard.expected_reason('tests/x/test_b.py::test_one', 'azure') is None
+    def test_an_expected_leak_matches_its_test_prefix_and_exactly_its_module(self, tmp_path):
+        key = ('tests/x/test_a.py', 'azure.storage')
+        instance = guard.SysModulesGuard(
+            watched={'azure'}, expected={key: 'left for its owner'}, option='probe', source='-', root=tmp_path
+        )
+        assert instance.expected_key('tests/x/test_a.py::test_one', 'azure.storage') == key
+        # Exactly the module: neither its submodules nor its parent
+        assert instance.expected_key('tests/x/test_a.py::test_one', 'azure.storage.blob') is None
+        assert instance.expected_key('tests/x/test_a.py::test_one', 'azure') is None
+        assert instance.expected_key('tests/x/test_b.py::test_one', 'azure.storage') is None
 
 
-def _run(tmp_path, files, *args):
-    """A pytest session over `files` with the guard registered, in a child process; returns (exit code, output)."""
-    (tmp_path / 'conftest.py').write_text(
-        textwrap.dedent(
-            f"""
-            import sys
-            sys.path.insert(0, {str(GUARD_DIR)!r})
-            from _sys_modules_guard import (  # noqa: F401
-                pytest_addoption, pytest_collectreport, pytest_collectstart, pytest_configure,
-                pytest_fixture_post_finalizer, pytest_fixture_setup,
-                pytest_runtest_setup, pytest_runtest_teardown, pytest_sessionfinish,
-            )
-            """
-        ),
-        encoding='utf-8',
-    )
+class TestPinned:
+    def test_a_pinned_name_is_imported_once_watched_and_kept_only_when_real(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(sys.modules, 'ai._guard_probe_stand_in', types.ModuleType('ai._guard_probe_stand_in'))
+        instance = guard.SysModulesGuard(
+            watched={'azure'},
+            expected={},
+            option='probe',
+            source='-',
+            root=tmp_path,
+            pinned=('json', 'ai._guard_probe_stand_in', '_guard_probe_not_installed'),
+        )
+        # Imported here: json is real and pinned; a stand-in already in place, and a name not installed, are not
+        assert instance.pinned == {'json': json}
+        # Every pinned name is watched, installed or not
+        assert {'azure', 'json', 'ai._guard_probe_stand_in', '_guard_probe_not_installed'} <= instance.watched
+
+    def test_the_packages_ai_guard_pins_nothing_and_watches_its_own_set(self, request):
+        registered = request.config.pluginmanager.get_plugin('rocketride-sys-modules-guard')
+        if registered is None:
+            pytest.skip('the packages/ai guard is not registered in this session')
+        assert registered.pinned == {}
+        assert registered.watched == guard.WATCHED
+
+
+#: The child session's conftest: one guard over the whole session directory, its expected leaks in EXPECTED
+_CONFTEST = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(GUARD_DIR)!r})
+import _sys_modules_guard as rules
+
+EXPECTED = {{}}
+GUARD = rules.SysModulesGuard(
+    watched=rules.WATCHED, expected=EXPECTED, option='sys-modules-guard', source='the guard', root=Path(__file__).parent
+)
+
+
+def pytest_addoption(parser):
+    GUARD.add_options(parser)
+
+
+def pytest_configure(config):
+    GUARD.register(config)
+"""
+
+
+def _run(tmp_path, files, *args, conftest=_CONFTEST, workers=0):
+    """
+    A pytest session over `files` with the guard registered, in a child process; returns (exit code, output).
+
+    `conftest`: the session's conftest.py; `workers`: xdist workers (0: none).
+    """
+    (tmp_path / 'conftest.py').write_text(conftest, encoding='utf-8')
     for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(textwrap.dedent(text), encoding='utf-8')
     done = subprocess.run(
         [
@@ -148,8 +252,7 @@ def _run(tmp_path, files, *args):
             'pytest',
             str(tmp_path),
             '-q',
-            '-p',
-            'no:xdist',
+            *(['-n', str(workers)] if workers else ['-p', 'no:xdist']),
             '-p',
             'no:cacheprovider',
             '--rootdir',
@@ -641,6 +744,53 @@ def test_a_wider_fixtures_own_first_import_and_what_its_package_built_are_no_lea
     assert code == 0, out
 
 
+def test_a_parametrised_instance_that_stands_in_a_child_the_ended_instance_first_imported_and_restores_it_passes(
+    tmp_path,
+):
+    # The first instance first-imports a package with the submodule it builds; the next instance, set up as the first
+    # ends, stands in that submodule and puts the real one back. The real submodule stays cached
+    _package_dir(
+        tmp_path,
+        """
+        import sys, types
+        _ext = types.ModuleType('gliner._ext')
+        sys.modules['gliner._ext'] = _ext
+        """,
+    )
+    code, out = _run(
+        tmp_path,
+        {
+            'test_a_handover.py': """
+                import sys, types
+                import pytest
+
+                assert 'gliner' not in sys.modules
+
+                @pytest.fixture(scope='module', params=['imports', 'stands_in'])
+                def instance(request):
+                    if request.param == 'imports':
+                        import gliner  # noqa: F401  (its first import, with the submodule it builds)
+                        yield
+                    else:
+                        real = sys.modules['gliner._ext']
+                        sys.modules['gliner._ext'] = types.ModuleType('gliner._ext')
+                        yield
+                        sys.modules['gliner._ext'] = real
+
+                def test_uses_it(instance):
+                    pass
+            """,
+            'test_b_after.py': """
+                import sys
+
+                def test_the_real_child_is_still_cached():
+                    assert sys.modules['gliner._ext'] is sys.modules['gliner']._ext
+            """,
+        },
+    )
+    assert code == 0, out
+
+
 def test_a_wider_fixtures_hand_built_stand_in_under_its_own_first_import_is_a_leak(tmp_path):
     _package_dir(tmp_path)
     code, out = _run(
@@ -740,21 +890,80 @@ def test_report_mode_logs_every_leak_and_fails_nothing(tmp_path):
     assert [(r['nodeid'], r['module']) for r in records] == [('test_leak.py::test_leaks', 'ai.left_by_a_test')]
 
 
-def test_an_expected_leak_is_reported_and_not_failed(tmp_path):
-    code, out = _run(
-        tmp_path,
-        {
-            'test_owned.py': """
-                import sys, types
-                import _sys_modules_guard as guard
-                guard.EXPECTED[('test_owned.py', 'boto3')] = 'left for its owner'
+_OWNED = {
+    'test_owned.py': """
+        import sys, types
+        import requests  # loaded before the test runs
 
-                def test_leaks():
-                    sys.modules['boto3'] = types.ModuleType('boto3')
-            """,
-        },
-    )
+        def test_leaks():
+            sys.modules['requests'] = types.ModuleType('requests')
+
+        def test_sees_the_real_one():
+            import requests
+            assert getattr(requests, '__file__', None)
+    """,
+}
+
+
+_CLEAN = 'def test_clean():\n    pass\n'
+
+
+@pytest.mark.parametrize('workers', [0, 2])
+def test_an_expected_leak_is_put_back_listed_and_not_failed(tmp_path, workers):
+    conftest = _CONFTEST + "EXPECTED[('test_owned.py::test_leaks', 'requests')] = 'left for its owner'\n"
+    code, out = _run(tmp_path, _OWNED, conftest=conftest, workers=workers)
     assert code == 0, out
+    assert 'expected leaks (put back, not failed)' in out
+    assert 'test_owned.py::test_leaks requests: left for its owner' in out
+
+
+@pytest.mark.parametrize('workers', [0, 2])
+def test_an_expected_entry_whose_tests_ran_without_its_leak_fails_the_session(tmp_path, workers):
+    conftest = _CONFTEST + "EXPECTED[('test_clean.py', 'requests')] = 'fixed since'\n"
+    code, out = _run(tmp_path, {'test_clean.py': _CLEAN}, conftest=conftest, workers=workers)
+    assert code == 1, out
+    assert 'expected leaks no longer left' in out
+
+
+def test_an_expected_entry_whose_tests_did_not_run_is_not_judged(tmp_path):
+    conftest = _CONFTEST + "EXPECTED[('test_elsewhere.py', 'requests')] = 'left for its owner'\n"
+    code, out = _run(tmp_path, {'test_clean.py': _CLEAN}, conftest=conftest)
+    assert code == 0, out
+
+
+def test_each_guard_judges_only_the_tests_under_its_own_root(tmp_path):
+    # Two trees in one session, as when packages/ai/tests and nodes/test run together: each test is judged once
+    conftest = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(GUARD_DIR)!r})
+import _sys_modules_guard as rules
+
+HERE = Path(__file__).parent
+A = rules.SysModulesGuard(watched=rules.WATCHED, expected={{}}, option='guard-a', source='-', root=HERE / 'a')
+B = rules.SysModulesGuard(watched=rules.WATCHED, expected={{}}, option='guard-b', source='-', root=HERE / 'b')
+
+
+def pytest_addoption(parser):
+    A.add_options(parser)
+    B.add_options(parser)
+
+
+def pytest_configure(config):
+    A.register(config)
+    B.register(config)
+"""
+    leak = (
+        "import sys, types\n\ndef test_leaks():\n    sys.modules['ai.left_here'] = types.ModuleType('ai.left_here')\n"
+    )
+    files = {'a/test_a.py': leak, 'b/test_b.py': leak, 'c/test_c.py': leak}
+    log_a, log_b = tmp_path / 'a.jsonl', tmp_path / 'b.jsonl'
+    args = ('--guard-a=report', f'--guard-a-log={log_a}', '--guard-b=report', f'--guard-b-log={log_b}')
+    code, out = _run(tmp_path, files, *args, conftest=conftest)
+    assert code == 0, out
+    for log, nodeid in ((log_a, 'a/test_a.py::test_leaks'), (log_b, 'b/test_b.py::test_leaks')):
+        records = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+        assert [r['nodeid'] for r in records] == [nodeid], out
 
 
 @pytest.mark.parametrize('mode', ['off'])
@@ -767,3 +976,39 @@ def test_off_checks_nothing(tmp_path, mode):
         f'--sys-modules-guard={mode}',
     )
     assert code == 0, out
+
+
+def test_a_package_another_fixture_first_imported_does_not_vouch_for_a_child_this_one_added(tmp_path):
+    # One fixture first-imports a real package (file-backed, written here); another adds a stand-in under it shaped
+    # like a package-built child (named for its key, set as the parent's attribute). Both end in the same test: the
+    # stand-in is no first import of the fixture that added it
+    _package_dir(tmp_path)
+    code, out = _run(
+        tmp_path,
+        {
+            'test_two_owners.py': """
+                import sys, types
+                import pytest
+
+                assert 'gliner' not in sys.modules
+
+                @pytest.fixture(scope='module')
+                def real_package():
+                    import gliner
+
+                    yield gliner
+
+                @pytest.fixture(scope='module')
+                def child_stand_in(real_package):
+                    stub = types.ModuleType('gliner.probe')
+                    real_package.probe = stub
+                    sys.modules['gliner.probe'] = stub
+                    yield stub
+
+                def test_uses_them(child_stand_in):
+                    pass
+            """,
+        },
+    )
+    assert code == 1, out
+    assert 'gliner.probe: not put back by the wider fixture that stood it in' in out

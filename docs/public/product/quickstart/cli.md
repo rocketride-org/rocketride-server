@@ -7,7 +7,7 @@ description: The rocketride command-line tool runs pipelines from a terminal, th
 
 The `rocketride` command-line tool runs pipelines from a terminal — the same
 operations the SDKs expose, no code required. It ships with both
-[clients](/clients): `pip install rocketride` (in a virtual environment) puts
+[clients](/clients): `pip install rocketride` (in a virtual environment, Python 3.10 or newer) puts
 `rocketride` on your path, and for Node you run it with `npx rocketride`
 (`npm install rocketride` does not put it on your path). Node users run every
 `rocketride` command on this page as `npx rocketride`.

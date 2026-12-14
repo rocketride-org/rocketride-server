@@ -1,5 +1,6 @@
 {
 	"title": "Google Docs",
+	"version": "1.0.0",
 	"protocol": "tool_docs://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
@@ -33,23 +34,5 @@
 			]
 		}
 	},
-	"properties": ["type", "google.authType", "access"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Google Docs",
-				"authType": "service",
-				"serviceKey": "",
-				"adminEmail": "",
-				"userToken": "",
-				"access": "write"
-			}
-		},
-		"dropped": ["customerId", "service.customerId"],
-		"credential": {
-			"userToken": "user.userAuth"
-		}
-	}
+	"properties": ["type", "google.authType", "access"]
 }

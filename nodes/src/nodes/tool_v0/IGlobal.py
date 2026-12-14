@@ -36,35 +36,28 @@ import httpx
 
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
+#: The v0 Platform API
+V0_API_BASE = 'https://api.v0.dev/v1'
 
 
 class IGlobal(IGlobalBase):
-    """
-    Global state for tool_v0.
-
-    The node holds no key: its service declares a ``v0`` credential, so the
-    server resolves the connection its caller's levels chose, and the client
-    reaches the v0 Platform API through the egress proxy, which writes the
-    connection's key into each request.
-    """
+    """Global state for tool_v0: the HTTP client on the key of the node's ``v0`` connection."""
 
     client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        """
-        Build the control's HTTP client on the node's connection at the egress proxy.
+        """Fetch the node's v0 connection and build the HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The client's base URL is v0's API at the proxy (the type's clientBase
-        # makes it end in /v1), and its hook adds the label and the engine's
-        # token to each request
-        self.client = http_client(credential)
+        creds = self.server.credentials('v0')
+        self.client = httpx.Client(
+            **httpx_kwargs(),
+            cookies=no_cookies(),
+            base_url=V0_API_BASE,
+            headers={'Authorization': f'Bearer {creds.fields["apikey"]}'},
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

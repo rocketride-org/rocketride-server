@@ -94,14 +94,17 @@ class IInstance:
             try:
                 # Write only non-empty file
                 if self.target_object_text:
+                    # Every call names the configured user and this endpoint's own session cache
+                    session_args = self.IEndpoint.smb_session_args()
+
                     # Ensure, target directory exists with minor optimization - don't call SMB function if directory hasn't changed
                     target_dir_path = dirname(self.target_object_path)
                     if self.target_dir_path != target_dir_path:
-                        smbclient.makedirs(target_dir_path, True)
+                        smbclient.makedirs(target_dir_path, True, **session_args)
                         self.target_dir_path = target_dir_path
 
                     # Write target file in UTF-8
-                    with smbclient.open_file(self.target_object_path, 'w', encoding='utf8') as f:
+                    with smbclient.open_file(self.target_object_path, 'w', encoding='utf8', **session_args) as f:
                         f.write(self.target_object_text)
 
                     # Get updated transformation key
@@ -135,7 +138,7 @@ class IInstance:
 
         target_change_key = None
         try:
-            stat = smbclient.stat(self.target_object_path)
+            stat = smbclient.stat(self.target_object_path, **self.IEndpoint.smb_session_args())
             target_change_key = f'{int(stat.st_mtime):x};{stat.st_size:x}'
         except SMBOSError as e:
             if e.errno != errno.ENOENT:

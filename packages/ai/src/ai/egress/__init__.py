@@ -22,28 +22,21 @@
 # =============================================================================
 
 """
-The egress proxy: the only way a node reaches anything outside its engine.
+Credentials and the server-side services that use them.
 
-It runs inside the EaaS server process on a thread, an event loop and a worker
-pool of its own, and keeps every credential out of the engines: a node holds a
-label (:mod:`ai.egress.label`) naming its control, an account and the scopes it
-asks for, and the proxy puts the real key into the request on its way out. The
-design is the egress proxy plan (``egress-proxy-plan.md``, DRAFT 4).
-
-This package is built standalone first: nothing in it imports the task or
-database modules, so it can be tested on its own and wired to ``TaskControl``
-and the engine's task file once the shared-IGlobal work it depends on has
-merged.
+- The keyring (:mod:`.keyring`, :mod:`.credentials_file`, :mod:`.origins`):
+  the stored connections and their secrets.
+- The credential types (:mod:`.credential_types`): the fields each type's
+  connection holds and whether it holds scopes. What a connection's scopes
+  admit is :mod:`ai.common.scopes`.
+- A node's credential is read by the plain credential call
+  (``self.server.credentials(type)``), which the server answers from the
+  caller's keyring row.
+- The egress service (:mod:`.service`, :mod:`.core`, :mod:`.identity`),
+  with the login client's pieces they use (:mod:`.login`, :mod:`.trust`).
+  It issues the engines' per-launch tokens and keeps the core the database
+  doors' listener is to run on. The doors' code (:mod:`.doors`) is present,
+  but the service opens no doors listener by default, so an engine's task
+  file names no doors port and a door call is refused until the listener is
+  wired.
 """
-
-from .destination import DestinationRefused, check_address, resolve_destination
-from .label import Label, LabelError, parse_label
-
-__all__ = [
-    'DestinationRefused',
-    'Label',
-    'LabelError',
-    'check_address',
-    'parse_label',
-    'resolve_destination',
-]

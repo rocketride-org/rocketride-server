@@ -1,5 +1,6 @@
 {
 	"title": "Vertex AI Vector Search",
+	"version": "1.0.0",
 	"protocol": "tool_vertex_search://",
 	"classType": ["tool"],
 	"capabilities": ["noremote", "invoke"],
@@ -38,13 +39,5 @@
 			"required": true
 		}
 	},
-	"properties": ["type", "gcp.authType", "gcp.projectId", "vertex.location", "vertex.indexEndpointId", "vertex.deployedIndexId"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	"properties": ["type", "gcp.authType", "gcp.projectId", "vertex.location", "vertex.indexEndpointId", "vertex.deployedIndexId"]
 }

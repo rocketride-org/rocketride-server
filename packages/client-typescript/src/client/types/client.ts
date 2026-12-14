@@ -178,7 +178,8 @@ export interface RocketRideClientConfig {
 	uri?: string;
 
 	/**
-	 * Environment variables dictionary for configuration and variable substitution.
+	 * Environment variables dictionary for the client's own connection
+	 * (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
 	 * If provided, it is copied and used instead of process.env. If omitted in
 	 * Node.js, string values are copied from process.env. The SDK does not load .env files.
 	 */
@@ -448,6 +449,14 @@ export interface ConnectResult {
 	 */
 	endpoints?: string[] | null;
 
+	/**
+	 * What this server does beyond the wire protocol's base, by name; absent
+	 * from a server that names none. `'process'`: a whole small request runs
+	 * in one frame, and a request's SSE events reach the connection that
+	 * opened it with no subscription.
+	 */
+	serverFeatures?: string[];
+
 	/** Credit wallet balance snapshot — resource→balance pairs. */
 	credits?: Record<string, unknown>;
 
@@ -699,5 +708,26 @@ export interface ServerInfoResult {
 		api: string;
 		/** Absolute URL of the environment's web UI. */
 		ui: string;
+	};
+
+	/**
+	 * The engine's build, whole, as the server reports it.
+	 *
+	 * The probe's `version` on the wire is this object — `rocketlib.getVersion()`
+	 * returns the version string, the build's hash and its stamp — and
+	 * {@link ServerInfoResult.version} above is its `version` member, the string
+	 * every released SDK has declared. This carries the rest for callers who
+	 * want it.
+	 *
+	 * Absent when the server sends a plain version string instead of the
+	 * object, which is what an older server does.
+	 */
+	build?: {
+		/** The engine's version, the same string as {@link ServerInfoResult.version}. */
+		version: string;
+		/** The build's hash. */
+		hash: string;
+		/** The build's stamp. */
+		stamp: string;
 	};
 }

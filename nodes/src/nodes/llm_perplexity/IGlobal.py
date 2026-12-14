@@ -30,34 +30,27 @@ class IGlobal(IGlobalBase):
     """
     Global interface for Perplexity AI node.
 
-    The node holds no key: its service declares a ``perplexity`` credential, so
-    the server resolves the connection its caller's levels chose, and the chat
-    reaches Perplexity through the egress proxy, which writes the connection's
-    key into each request.
+    The node fetches the key of its ``perplexity`` connection when the
+    pipeline starts and builds the chat from it.
     """
 
     chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's Perplexity connection and build the chat from its key."""
         from .perplexity import Chat
 
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's Perplexity connection
+        creds = self.server.credentials('perplexity')
 
         # Get this nodes config
         config = self.config
 
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, config, bag, credential)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'])
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

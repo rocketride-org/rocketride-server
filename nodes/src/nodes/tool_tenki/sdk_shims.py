@@ -31,13 +31,20 @@ import functools
 import threading
 import time
 from contextlib import contextmanager
-from typing import Callable, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
+
+if TYPE_CHECKING:
+    from tenki_sandbox._transport import GrpcSandboxRPC
 
 # The file calls that return one answer. The streaming read and write are left alone: the node uses neither.
 UNARY_FILE_CALLS = frozenset({'stat', 'read_file', 'write_file', 'list', 'mkdir', 'remove'})
 
 #: The least time a file call is sent with inside a ``calls_until`` block; with less left it is not sent at all.
 MIN_CALL_SECS = 2.0
+
+#: The channel option that stops gRPC picking a proxy from the environment (grpc_proxy, https_proxy, http_proxy, and
+#: no_grpc_proxy or no_proxy for the exceptions).
+NO_ENVIRONMENT_PROXY = ('grpc.enable_http_proxy', 0)
 
 
 class DiscardStream:
@@ -60,6 +67,38 @@ class DiscardStream:
 
     def read_text(self, encoding: str = 'utf-8') -> str:
         return ''
+
+
+def control_plane_rpc(*, auth_token: str, base_url: str, timeout: float) -> GrpcSandboxRPC:
+    """The connection ``Client(rpc=...)`` sends control-plane calls through: the SDK's own, minus the environment proxy.
+
+    Given ``rpc``, ``Client`` builds no connection of its own and sends every
+    control-plane call, the API key with each, through this one (luxor-ai 1.5.2).
+
+    Args:
+        auth_token: The node's API key; the SDK refuses one without lx_ or tk_ here, as ``Client`` would.
+        base_url: The node's effective API URL.
+        timeout: The deadline of every unary control-plane call, in seconds.
+    """
+    # Step 1: imported here rather than at module scope, so the node's tests that fake the SDK can still load this
+    # module; GrpcSandboxRPC is the class Client itself builds the connection with
+    from tenki_sandbox._transport import CHANNEL_OPTIONS, GrpcConfig, GrpcSandboxRPC, auth_metadata
+
+    # The key is checked by the SDK's own rule before anything is opened: a refused key opens no channel
+    auth_metadata(auth_token)
+
+    # Step 2: the SDK's own options (keepalive, user agent, reply size) kept, with the environment's proxy turned
+    # off: gRPC otherwise sends this channel, and the key it carries, through whatever proxy the engine host's
+    # environment names. The data-plane channel is not covered: the SDK builds it from its CHANNEL_OPTIONS
+    # constant (tenki_sandbox/data_plane.py), which the node cannot reach, so it still follows such a proxy.
+    options = tuple(option for option in CHANNEL_OPTIONS if option[0] != NO_ENVIRONMENT_PROXY[0])
+    config = GrpcConfig(
+        base_url=base_url,
+        auth_token=auth_token,
+        timeout=timeout,
+        channel_options=options + (NO_ENVIRONMENT_PROXY,),
+    )
+    return GrpcSandboxRPC(config)
 
 
 def stop_keeping_output(process) -> None:

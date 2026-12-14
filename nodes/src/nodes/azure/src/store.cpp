@@ -63,9 +63,14 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
     LOGT("Exporting object: {}", pathName);
 
-    // get new blob client
-    m_client.m_blobBlockClient.reset(new Azure::Storage::Blobs::BlockBlobClient(
-        m_client.m_blobContainerClient->GetBlockBlobClient(pathName)));
+    // get new blob client, keeping the trust file alive for as long as it
+    // is used: it is built here and outlives this call
+    m_client.m_trust = endpoint.getTrust();
+    m_client.m_blobBlockClient =
+        ownTrust(new Azure::Storage::Blobs::BlockBlobClient(
+                     m_client.m_blobContainerClient->GetBlockBlobClient(
+                         pathName)),
+                 m_client.m_trust);
 
     // clean the block ids
     m_blockIds.clear();
@@ -150,12 +155,17 @@ Error IFilterInstance::close() noexcept {
             // Upload the block.
             Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer,
                                                        copySize);
-            try {
-                m_client.m_blobBlockClient->StageBlock(blockId, m_Stream);
-            } catch (std::exception &e) {
-                return MONERR(warning, Ec::Warning, "Could not upload",
-                              e.what());
-            }
+            // THROUGH THE ONE MAPPING, as every other call in this node
+            // is: this built its own Ec::Warning from the SDK's text, so
+            // a refusal or an untrusted CA on the last block said neither
+            // what it was nor what to do about it
+            if (auto ccode = callAndCatch(
+                    _location, "Uploading the Azure block",
+                    [&]() {
+                        m_client.m_blobBlockClient->StageBlock(blockId,
+                                                               m_Stream);
+                    }))
+                return MONERR(warning, ccode.code(), ccode.message());
             blockIds.push_back(blockId);
         }
 

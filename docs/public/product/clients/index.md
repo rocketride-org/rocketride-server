@@ -50,7 +50,7 @@ changed between two `.pipe` revisions.
 # TypeScript
 npm install rocketride
 
-# Python
+# Python (Python 3.10 or newer)
 pip install rocketride
 ```
 

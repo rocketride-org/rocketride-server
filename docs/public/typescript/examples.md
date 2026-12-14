@@ -31,7 +31,7 @@ await client.disconnect();
 ```typescript
 import { RocketRideClient } from 'rocketride';
 
-const myPipelineConfig = { components: [] }; // your pipeline object, e.g. JSON.parse of a .pipe file
+const myPipelineConfig = { components: [], schema: 2 }; // your pipeline object, e.g. JSON.parse of a .pipe file
 
 const status = await RocketRideClient.withConnection({ auth: 'my-key', uri: 'wss://api.rocketride.ai' }, async (client) => {
 	const { token } = await client.use({ pipeline: myPipelineConfig });
@@ -76,7 +76,7 @@ const uri = 'https://api.rocketride.ai';
 const client = new RocketRideClient({ auth, uri, onEvent: async (e) => console.log(e.event, e.body) });
 await client.connect();
 const { token } = await client.use({ filepath: './vectorize.pipe' });
-await client.setEvents(token, ['apaevt_status_upload', 'apaevt_status_processing']);
+await client.addMonitor({ token }, ['summary']);
 
 const files = [new File([content1], 'a.md'), new File([content2], 'b.md')];
 const uploadResults = await client.sendFiles(

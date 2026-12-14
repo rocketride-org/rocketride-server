@@ -66,7 +66,9 @@ import {
 	nodePanelSections,
 	nodeRowStatus,
 	pointsToWords,
+	removableSecretPaths,
 	rebaseDraft,
+	savedWithWarnings,
 	nodeTestTarget,
 	resolveChoices,
 	scopeChoiceOf,
@@ -235,10 +237,10 @@ test('what a connection allows is the server’s: one that lists nothing allows 
 test('a type with scopes: the connection opens with what it allows, and an update replaces it', () => {
 	const connection = { ...BY_ID.get('c3')!, fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] }, grants: ['docs'] };
 	const config = configOfConnection(connection, SCOPED_FIELDS);
-	assert.deepEqual(config, { url: 'https://qdrant.acme.io:6333', scopes: ['docs'], secureParameters: { secure: ['apikey'] } });
+	assert.deepEqual(config, { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] });
 	// Opened and saved untouched: nothing to send, whatever order the server answered the fields in
 	assert.equal(buildConnectionUpdate({ ...connection, fields: { scopes: ['docs'], url: 'https://qdrant.acme.io:6333' } }, 'prod-vectors', SCOPED_FIELDS, config), null);
-	// A collection added: the fields go whole, the scopes among them, beside what was loaded (R254); the kept key is not sent
+	// A collection added: the fields go whole, the scopes among them, beside what was loaded; the kept key is not sent
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: ['docs', 'invoices'] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs', 'invoices'] }, scopesLoaded: ['docs'] });
 	// Every collection removed: an empty list, and the server takes away only what was loaded
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', SCOPED_FIELDS, { ...config, scopes: [] }), { fields: { url: 'https://qdrant.acme.io:6333', scopes: [] }, scopesLoaded: ['docs'] });
@@ -371,8 +373,21 @@ test('the form is dirty on a name or field change, not on opening', () => {
 	assert.equal(connectionDraftDirty('prod-vectors', { ...config, url: 'https://other:6333' }, 'prod-vectors', config), true);
 });
 
+test('removing a held secret makes the form dirty, and restoring it makes it clean again', () => {
+	const connection = BY_ID.get('c3')!;
+	const config = configOfConnection(connection, QDRANT.fields);
+	const initial = connection.secretsSet;
+	// Nothing reported, or the list as it opened: clean
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, undefined, initial), false);
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [...initial], initial), false);
+	// The held secret removed: the config is the same, the form is dirty
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [], initial), true);
+	// Restored (in any order): clean again
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [...initial].reverse(), initial), false);
+});
+
 test('a test verdict shows only while the form is the one it ran against', () => {
-	const config = { url: 'https://qdrant.acme.io:6333', secureParameters: { secure: ['apikey'] } };
+	const config = { url: 'https://qdrant.acme.io:6333' };
 	const baseline = { name: 'prod-vectors', config, connection: BY_ID.get('c3') };
 	const run = { result: { ok: true, message: 'Connected. The test passed.' }, config, baseline };
 	assert.deepEqual(shownVerdict(run, config, baseline), run.result);
@@ -403,8 +418,8 @@ test('a saved connection is tested only while its form is unchanged, so a pass n
 	assert.equal(testVerb(true, connectionDraftDirty(connection.name, typed, baseline.name, baseline.config)).enabled, false);
 });
 
-test('an edited connection opens with its fields, and its secrets saved securely', () => {
-	assert.deepEqual(configOfConnection(BY_ID.get('c3'), QDRANT.fields), { url: 'https://qdrant.acme.io:6333', secureParameters: { secure: ['apikey'] } });
+test('an edited connection opens with its fields; its secrets stay out of the config (the form holds them by path)', () => {
+	assert.deepEqual(configOfConnection(BY_ID.get('c3'), QDRANT.fields), { url: 'https://qdrant.acme.io:6333' });
 	assert.deepEqual(configOfConnection(undefined, QDRANT.fields), {});
 });
 
@@ -478,7 +493,6 @@ const SENDING_CLASSES: ISendingClass[] = [
 	{ name: 'a login’s sslmode', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslmode: 'disable' }, moved: 'sslmode', secret: 'password' },
 	{ name: 'a login’s sslrootcert', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'sslrootcert', secret: 'password' },
 	{ name: 'tls.ca (S3’s caCertificate)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'caCertificate', path: 'caCertificate', title: 'CA certificate', type: 'string', format: 'textarea' } as ServiceProperty], sendingFields: ['caCertificate', 'endpoint'], held: { endpoint: 'https://s3.acme.io' }, edit: { caCertificate: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'caCertificate', secret: 'apikey' },
-	{ name: 'tls.verify (S3’s verifyCertificate off)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'verifyCertificate', path: 'verifyCertificate', title: 'Verify certificate', type: 'boolean', default: true } as ServiceProperty], sendingFields: ['endpoint', 'verifyCertificate'], held: { endpoint: 'https://s3.acme.io' }, edit: { verifyCertificate: false }, moved: 'verifyCertificate', secret: 'apikey' },
 ];
 
 /**
@@ -507,9 +521,8 @@ for (const sendingClass of SENDING_CLASSES) {
 		// Without the key typed, nothing is sent: the save is held with the note
 		assert.throws(() => buildConnectionUpdate(connection, 'held', fields, config, sendingFields), { message: note });
 
-		// With it typed (Replace clears the held marker, the key is typed): the fields and the key go together
-		const { secureParameters: _held, ...plain } = config as Record<string, unknown>;
-		const changes = buildConnectionUpdate(connection, 'held', fields, { ...plain, [secret]: 'new-key-0001' }, sendingFields);
+		// With it typed (Replace, then the key): the fields and the key go together
+		const changes = buildConnectionUpdate(connection, 'held', fields, { ...config, [secret]: 'new-key-0001' }, sendingFields);
 		assert.equal(JSON.stringify(changes?.fields?.[moved]), JSON.stringify(edit[moved]));
 		assert.deepEqual(changes?.secretFields, { [secret]: 'new-key-0001' });
 
@@ -528,8 +541,7 @@ test('a key sent on a type with sending fields states its destination: the edite
 	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, rotated, ['url']), { secretFields: { apikey: 'new-key-1234' }, destination: { url: 'https://qdrant.acme.io:6333' } });
 
 	// The key with a move: the edited fields are the destination
-	const { secureParameters: _held, ...plain } = rotated as Record<string, unknown>;
-	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, { ...plain, url: 'https://other.example:6333' }, ['url']), {
+	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, { ...rotated, url: 'https://other.example:6333' }, ['url']), {
 		fields: { url: 'https://other.example:6333' },
 		secretFields: { apikey: 'new-key-1234' },
 		destination: { url: 'https://other.example:6333' },
@@ -538,8 +550,7 @@ test('a key sent on a type with sending fields states its destination: the edite
 	// A login: defaults filled (port, sslmode), a blank left out (sslrootcert)
 	const login = heldConnection(LOGIN_HELD, 'password');
 	const loginKey = { ...configOfConnection(login, LOGIN_FIELDS), password: 'pw-0001' };
-	const { secureParameters: _login, ...loginPlain } = loginKey as Record<string, unknown>;
-	assert.deepEqual(buildConnectionUpdate(login, 'held', LOGIN_FIELDS, loginPlain, LOGIN_SENDING)?.destination, { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
+	assert.deepEqual(buildConnectionUpdate(login, 'held', LOGIN_FIELDS, loginKey, LOGIN_SENDING)?.destination, { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
 	assert.deepEqual(sendingDestination({ host: 'db.acme.io', sslrootcert: '  ' }, LOGIN_FIELDS, LOGIN_SENDING), { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
 
 	// A fixed-origin type (OpenAI: no sending fields): the key alone
@@ -567,6 +578,25 @@ test('the server’s refusal of a key’s destination is read by its requires ma
 	// Where a reloaded connection points, by field title
 	assert.equal(pointsToWords(BY_ID.get('c3')!, QDRANT.fields, ['url']), 'Where it sends its key now: Server https://qdrant.acme.io:6333');
 	assert.equal(pointsToWords(BY_ID.get('c6')!, TYPES.find((type) => type.type === 'openai')!.fields, []), '');
+});
+
+test('a sending field is compared as the save keeps it: trimmed, unless a textarea or trim false keeps it exactly', () => {
+	const connection = heldConnection({ ...LOGIN_HELD, sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, 'password');
+	const loaded = configOfConnection(connection, LOGIN_FIELDS);
+
+	// Spaces, tabs, CR or LF around a plain text field: the save keeps the same value, so nothing moves and no key is asked for
+	const padded = { ...loaded, host: ' \tdb.acme.io\r\n' };
+	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, padded, LOGIN_SENDING), []);
+	assert.deepEqual(keyAgainNotes(connection, LOGIN_FIELDS, padded, LOGIN_SENDING), {});
+	// Text inside the value still counts
+	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, { ...loaded, host: 'db.acme.io.evil' }, LOGIN_SENDING), ['host']);
+
+	// A textarea (a PEM certificate) is kept exactly as typed: a trailing newline is a change
+	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, { ...loaded, sslrootcert: `${String(loaded.sslrootcert)}\n` }, LOGIN_SENDING), ['sslrootcert']);
+
+	// So is a field declaring trim: false
+	const untrimmed = LOGIN_FIELDS.map((field) => (field.path === 'host' ? ({ ...field, trim: false } as unknown as ServiceProperty) : field));
+	assert.deepEqual(sendingChanges(connection, untrimmed, { ...configOfConnection(connection, untrimmed), host: 'db.acme.io ' }, LOGIN_SENDING), ['host']);
 });
 
 test('an edit that changes no sending field asks for no key and sends none', () => {
@@ -610,8 +640,7 @@ test('a key the type does not require: left blank, a move sends no secret fields
 	assert.equal(blank && 'secretFields' in blank, false);
 
 	// Typed: it goes with the fields
-	const { secureParameters: _held, ...plain } = config as Record<string, unknown>;
-	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...plain, password: 'pw-0001' }, ['host', 'port']), {
+	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...config, password: 'pw-0001' }, ['host', 'port']), {
 		fields: { host: 'db.attacker.example', port: 5432 },
 		secretFields: { password: 'pw-0001' },
 		destination: { host: 'db.attacker.example', port: 5432 },
@@ -662,10 +691,9 @@ test('a refused key is taken out of every branch of the form, the branch left as
 			},
 		},
 	] as unknown as ServiceProperty[];
-	const kept = { secure: ['a.key'] };
-	const config = { url: 'https://other.example', mode: 'b', a: { key: 'typed-on-a' }, b: { key: 'typed-on-b' }, secureParameters: kept };
-	// Both typed keys go; the url, the choice and the kept (masked) key stay
-	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example', mode: 'b', secureParameters: kept });
+	const config = { url: 'https://other.example', mode: 'b', a: { key: 'typed-on-a' }, b: { key: 'typed-on-b' } };
+	// Both typed keys go; the url and the choice stay (a kept key is not in the config: the form holds it by path)
+	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example', mode: 'b' });
 });
 
 test('a refused grant is taken out of the form as a refused key is: an oauth2 field is sealed and sent as a secret', () => {
@@ -794,4 +822,38 @@ test('on a type that takes patterns, "*" in what a connection allows admits ever
 	const named = connectionIndex([conn(['logs'])]);
 	assert.deepEqual(nodeRowStatus(node, CALLERS.admin, named, [...TYPES, BUCKETS]), { kind: 'needs_access', connection: named.get('c3'), missing: ['photos'] });
 	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, named, BUCKETS), { connection: named.get('c3'), missing: ['photos'] });
+});
+
+test('a save that stood with warnings says it was saved or added, then each warning in the server’s words', () => {
+	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
+	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
+	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
+});
+
+test('an update sends the held optional secrets removed by name, and one typed again as typed', () => {
+	const pg = TYPES.find((type) => type.type === 'postgres')!;
+	const { secrets: _secrets, ...seeded } = CONNECTIONS[0];
+	// As saved: the form fills the port's default, so the connection holds it too and no field changes
+	const connection: IConnection = { ...seeded, type: 'postgres', fields: { host: 'h', port: 5432 }, secretsSet: ['password'], canEdit: true };
+	const removed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }, [], ['password']);
+	assert.deepEqual(removed, { clearSecretFields: ['password'] });
+	// Typed again in the same save: sent as typed, not removed
+	const typed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h', password: 'pw-9999' }, [], ['password']);
+	assert.deepEqual(typed?.secretFields, { password: 'pw-9999' });
+	assert.equal(typed?.clearSecretFields, undefined);
+	// Nothing removed, nothing changed: no update
+	assert.equal(buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }), null);
+});
+
+test('only an optional secret the server says is held may be removed', () => {
+	const fields = [
+		{ name: 'url', path: 'url', title: 'URL', type: 'string' },
+		{ name: 'apikey', path: 'apikey', title: 'Key', type: 'string', secret: true, required: true },
+		{ name: 'signing', path: 'signing', title: 'Signing', type: 'string', secret: true },
+		{ name: 'extra', path: 'extra', title: 'Extra', type: 'string', secret: true },
+	] as unknown as ServiceProperty[];
+	assert.deepEqual(removableSecretPaths(fields, {}, ['apikey', 'signing']), ['signing']);
+	// Not known (heldUnknown, or no get): nothing removable
+	assert.deepEqual(removableSecretPaths(fields, {}, undefined), []);
+	assert.deepEqual(removableSecretPaths(null, {}, ['signing']), []);
 });

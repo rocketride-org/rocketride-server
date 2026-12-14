@@ -31,22 +31,14 @@ class IGlobal(IGlobalBase):
     """
     Global handler for the GLM (Z.ai / Zhipu AI) LLM node.
 
-    The node holds no key: its service declares a ``zai`` credential, so the
-    server resolves the connection its caller's levels chose (which names the
-    region, International or China mainland, general or GLM Coding Plan, whose
-    origin carries the API path), and the chat reaches the Z.ai API through
-    the egress proxy, which writes the connection's key into each request.
+    The node fetches its ``zai`` connection (the key and the region that
+    issued it) when the pipeline starts and builds the chat from it.
     """
 
     _chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's Z.ai connection and build the chat from its key and region."""
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -58,14 +50,15 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's Z.ai connection; one with no region (or a blank one) is International
+        creds = self.server.credentials('zai')
+        region = (creds.fields.get('region') or '').strip() or 'global'
 
         # Get this nodes config
         config = self.config
 
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, config, bag, credential)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'], region)
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

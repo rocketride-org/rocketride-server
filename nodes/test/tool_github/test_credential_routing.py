@@ -18,7 +18,7 @@ import threading
 import pytest
 import requests
 
-from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, real_node, response
+from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, install, real_node, response
 
 SENTINEL_PAT = 'ghp_sentinel_node_pat_2592pr3'
 SENTINEL_MAP_PAT = 'ghp_sentinel_map_pat_2592pr3'
@@ -34,7 +34,7 @@ NO_REQUEST_FAILURE = {
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 
@@ -953,7 +953,7 @@ def test_a_transport_failure_in_a_legacy_call_never_quotes_the_header(monkeypatc
     def prepare(method, url, headers=None, **kwargs):
         return requests.Request(method, url, headers=headers).prepare()
 
-    monkeypatch.setattr(requests, 'request', prepare)
+    install(monkeypatch, prepare)
     from ._stubs import scoped_stubs
 
     with scoped_stubs():
@@ -1064,8 +1064,110 @@ def test_many_secrets_over_many_strings_are_redacted_as_before():
         dumped = json.dumps(redacted)
         assert all(secret not in dumped for secret in secrets if secret)
         assert dumped.count('[REDACTED]') > 4000
-        # The pattern is compiled once per secret set, not once per call.
-        before = github_client._secret_pattern.cache_info()
-        github_client.redact_result({'again': text(1)}, tuple(reversed(secrets)))
-        assert github_client._secret_pattern.cache_info().hits == before.hits + 1
         assert github_client.redact_result(result, ()) is result
+
+
+def test_a_callers_patterns_are_its_own_and_are_compiled_once_per_secret_set(monkeypatch):
+    """What a cache is for, without a cache anyone else can reach.
+
+    A caller's secret set grows over a run, and an alternation of 150 secrets is worth
+    compiling once per set rather than once per call. The store that holds them belongs to
+    ONE control: another control's store shares nothing with it, and a control that ends
+    takes its own with it and leaves every other one alone.
+
+    Compiles are counted rather than compared: Python's ``re`` keeps a cache of its own by
+    pattern text, so two stores compiling the same set are handed the same object and
+    identity says nothing about who compiled it.
+    """
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        secrets = frozenset(f'ghs_{n:064x}' for n in range(150))
+        compiled = []
+        build_one = github_client._secret_pattern
+        monkeypatch.setattr(github_client, '_secret_pattern', lambda sets: compiled.append(sets) or build_one(sets))
+
+        mine = github_client.Redactor()
+        mine.pattern(secrets)
+        mine.pattern(frozenset(sorted(secrets, reverse=True)))
+
+        # One compile for one set, whatever order it was listed in, and one entry for it
+        assert len(compiled) == 1
+        assert len(mine) == 1
+
+        # Another caller's store compiles for itself and holds its own entry
+        theirs = github_client.Redactor()
+        theirs.pattern(secrets)
+        assert len(compiled) == 2
+        assert len(theirs) == 1 and len(mine) == 1
+
+        # Past its bound a store forgets the oldest set, not every set
+        for n in range(github_client.Redactor.BOUND + 2):
+            mine.pattern(frozenset({f'token-{n}'}))
+        assert len(mine) == github_client.Redactor.BOUND
+
+        # The end of one caller empties its own store and leaves every other one alone
+        mine.clear()
+        assert len(mine) == 0
+        assert len(theirs) == 1
+
+
+def test_a_redaction_without_a_store_holds_nothing_anywhere():
+    """A call that hands no store compiles for itself: nothing of the caller's is kept."""
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        assert github_client.redact_result({'m': 'ghs_secret'}, ('ghs_secret',)) == {'m': '[REDACTED]'}
+        assert not hasattr(github_client._secret_pattern, 'cache_info'), 'no cache in module scope'
+
+        # Nor in the regular expression library's own: re.compile keeps what it compiled, keyed by
+        # the pattern's text, which for an alternation of secrets IS the secrets. A call with no
+        # store compiles nothing, so there is nothing of the caller's for that cache to hold.
+        import re
+
+        re.purge()
+        github_client.redact_result({'m': 'ghs_another_secret'}, ('ghs_another_secret',))
+        held = ' '.join(str(key) for key in getattr(re, '_cache', {}))
+        assert 'ghs_another_secret' not in held
+
+
+def test_a_store_releases_its_own_patterns_and_not_the_librarys_copy():
+    """What a store's end does and does not reach, asserted as it is rather than as wanted.
+
+    The store is the caller's own and ``clear()`` empties it. The text of every pattern
+    compiled through it stays in the regular expression library's cache, which is the
+    process's and which no node can empty, and that text is the secrets. The docstrings on
+    ``Redactor`` and ``_secret_pattern`` say so; this holds them to it, and will fail -- to
+    be rewritten, not deleted -- the day a matcher that compiles no secret replaces this.
+    """
+    import re
+
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        if not isinstance(getattr(re, '_cache', None), dict):
+            pytest.skip('this build of the library keeps no readable cache to assert about')
+
+        re.purge()
+        store = github_client.Redactor()
+        assert github_client.redact_result({'m': 'ghs_through_a_store'}, ('ghs_through_a_store',), store) == {
+            'm': '[REDACTED]'
+        }
+        assert len(store) == 1
+
+        store.clear()
+        assert len(store) == 0, "the caller's own patterns are gone"
+
+        held = ' '.join(str(key) for key in re._cache)
+        assert 'ghs_through_a_store' in held, 'the library still holds the text, and clear() cannot reach it'
+
+        # Only re.purge() reaches it, which is why no node calls it: it would discard every
+        # compiled pattern in the engine, not just this node's.
+        re.purge()
+        assert 'ghs_through_a_store' not in ' '.join(str(key) for key in re._cache)

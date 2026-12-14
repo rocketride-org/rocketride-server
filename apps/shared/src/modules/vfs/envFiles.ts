@@ -32,7 +32,9 @@
  * files. Two credential files that hold the same kind of secret (`.dev.vars`,
  * `.netrc`) count as env files here, so they are refused alike. `.npmrc` is not:
  * one with no token is plain registry config, so it is protected only by hiding
- * its values (secretMarkers).
+ * its values (secretMarkers). This module sees names only; the SDK packers and
+ * the server's deploy door refuse an `.npmrc` holding a registry credential by
+ * its content.
  */
 
 /**
@@ -74,6 +76,15 @@ const ENV_PREFIX = /^\.env[.\-_~]/;
 /** The other names dotenv tools load: direnv's and Flask's. */
 const ENV_NAMES = new Set(['.env', '.envrc', '.flaskenv']);
 
+/**
+ * A `.env` file's name without its leading dot, followed by one or more known mode suffixes (`env.local`,
+ * `env.production`, `env.development.local`); `env.ts` and `env.example` are not.
+ */
+const BARE_ENV_NAME = /^env(?:\.(?:local|dev|development|prod|production|stage|staging|test|testing|ci|qa|uat|preview|preprod))+$/;
+
+/** The name suffix of a JSON env file (`x.env.json`, `prod.env.json`). */
+const ENV_JSON_SUFFIX = '.env.json';
+
 /** Credential files refused like a `.env` file, by exact name: Wrangler's local secrets and machine logins. */
 const CREDENTIAL_NAMES = new Set(['.dev.vars', '.netrc']);
 
@@ -93,14 +104,15 @@ const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
  * - any folder on the way is named `.env`, or has a short name only `.env`
  *   can have (`ENV~1`); or
  * - its name is `.env`, `.envrc` or `.flaskenv`, starts with `.env.`, `.env-`,
- *   `.env_` or `.env~` (`.env.local`, `.env-prod`), or ends with `.env`
- *   (`prod.env`), or is a short name whose stem only such a name gives
- *   (`ENV~1.LOC`, `FLASKE~1`); or
+ *   `.env_` or `.env~` (`.env.local`, `.env-prod`), ends with `.env`
+ *   (`prod.env`) or `.env.json` (`x.env.json`), is `env.` without the leading
+ *   dot followed by known mode suffixes (`env.local`, `env.production`), or is
+ *   a short name whose stem only such a name gives (`ENV~1.LOC`, `FLASKE~1`); or
  * - its name is one of the credential files `.dev.vars` or `.netrc` (exact
  *   names, so `.netrc.bak` and `x.netrc` are not), or their short names
  *   (`NETRC~1`, `DEV~1.VAR`);
  * except `.env.example`, `.env.sample` and `.env.template` (see ENV_TEMPLATES).
- * So `.environment` and `.envoy.yaml` are not env files. A short name is
+ * So `.environment`, `.envoy.yaml`, `env.ts` and `env.example` are not env files. A short name is
  * refused even when its long name may be harmless (`ENVIRO~1.TS` may be
  * `environment.ts`, `ENV~1.EXA` may be `.env.example`): the long name always
  * works. The cases are pinned in `testdata/contracts/env_file_cases.json`,
@@ -154,7 +166,7 @@ function readings(segment: string): string[] {
  */
 function isEnvName(name: string): boolean {
 	if (ENV_TEMPLATES.has(name)) return false;
-	return ENV_NAMES.has(name) || ENV_PREFIX.test(name) || name.endsWith('.env') || isEnvShortName(name);
+	return ENV_NAMES.has(name) || ENV_PREFIX.test(name) || name.endsWith('.env') || name.endsWith(ENV_JSON_SUFFIX) || BARE_ENV_NAME.test(name) || isEnvShortName(name);
 }
 
 /**

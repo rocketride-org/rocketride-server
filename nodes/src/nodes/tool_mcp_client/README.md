@@ -18,15 +18,16 @@ This node has no pipeline lanes: it is a control-plane tool node, connected to a
 ## As a tool
 
 The node registers exactly the tools returned by the connected server. Each
-tool is named `<serverName>.<toolName>`; `serverName` defaults to `mcp` (or to
-the node catalog name when present). The argument schema and returned value are
+tool is registered as `<serverName>.<toolName>`, and pipeline agents address it as
+`<node id>.<serverName>.<toolName>`, where the node id is this node's id in the
+pipeline; `serverName` defaults to `mcp` (or to the node catalog name when present). The argument schema and returned value are
 the discovered server contract. Malformed input, an unknown namespace, a
 disconnected client, or a server failure raises an error rather than looking
 like an empty result.
 
-Tools are namespaced as `serverName.toolName` (e.g. `mcp.search_docs`), where `serverName` is set in configuration. Tools are discovered at pipeline startup and cached, and the cache is re-read from the server whenever an agent discovers its tools or asks for a tool the cache does not know (at most once per second), so a server that adds or renames tools while the pipeline runs is picked up without a restart. A changed catalog is reported as a pipeline warning naming the added and removed tools. A tool that is still unknown after that refresh is refused with an explicit `ToolUnavailableError` and is never sent to the server, so an agent sees a clear failure rather than a plausible-looking answer.
+Tools are namespaced as `<node id>.<serverName>.<toolName>` (e.g. `mcp_client_1.mcp.search_docs` for a node with id `mcp_client_1`), where `serverName` is set in configuration. Tools are discovered at pipeline startup and cached, and the cache is re-read from the server whenever an agent discovers its tools or asks for a tool the cache does not know (at most once per second), so a server that adds or renames tools while the pipeline runs is picked up without a restart. A changed catalog is reported as a pipeline warning naming the added and removed tools. A tool that is still unknown after that refresh is refused with an explicit `ToolUnavailableError` and is never sent to the server, so an agent sees a clear failure rather than a plausible-looking answer.
 
-The implementation is pure Python standard library (`subprocess`, `urllib`, JSON-RPC 2.0), no MCP SDK dependency and no extra packages to install. Each request has a 20-second timeout.
+The implementation is plain JSON-RPC 2.0 over `subprocess` (stdio) or `httpx` (the two HTTP transports), with no MCP SDK dependency and no extra packages to install. The HTTP transports share one connection pool per pipeline, built when the pipeline starts and closed when it ends; it keeps no cookies between requests. The node's HTTP client ignores proxy settings and `.netrc` from the engine's environment, but trusts the system's certificate store (through which OpenSSL also honours `SSL_CERT_FILE` and `SSL_CERT_DIR`), so self-hosted servers behind a private CA keep working. A redirect to another host, port or scheme receives none of the node's configured headers, its bearer token or its MCP session id. Each request has a 20-second timeout.
 
 ---
 
@@ -53,21 +54,20 @@ MCP server unless the command line is changed.
 
 ### Server name
 
-The server name controls the agent-visible `<serverName>.<toolName>` prefix.
-Leave the default `mcp` when one MCP server is attached, and choose a distinct
-name when an agent has tools from multiple MCP Client nodes so their names do
-not collide.
+The server name is the middle part of the agent-visible
+`<node id>.<serverName>.<toolName>` name. Tools of several MCP Client nodes on one
+agent never collide, since each name starts with its node's id, so the default
+`mcp` serves for each of them.
 
 ### STDIO transport
 
-Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess does not inherit the engine's environment. It gets four things, with `PYTHONUNBUFFERED=1` set:
+Launches a local subprocess as the MCP server and speaks JSON-RPC over its stdin/stdout. The subprocess does not inherit the engine's environment. It gets three things, with `PYTHONUNBUFFERED=1` set:
 
 - What the operating system needs to start a process: the executable search path, the home and temp directories, the locale, the Windows system folders, TLS trust and proxy settings, and the `VIRTUAL_ENV`, `LC_*` and `XDG_*` variables.
 - The `PYTHON*`, `UV_*` and `PIP_*` variables whose names do not look like secrets. `UV_PUBLISH_TOKEN` or `UV_INDEX_<NAME>_PASSWORD`, for example, does not pass.
-- The pipelines' own `ROCKETRIDE_*` variables, which any pipe can already reference as `${ROCKETRIDE_*}`. These may include keys the pipelines are given, such as `ROCKETRIDE_OPENAI_KEY`. The default server, `python -m rocketride_mcp`, reads `ROCKETRIDE_URI` and its key there. The task's database credentials, `ROCKETRIDE_DB_DSNS`, are never inherited.
 - The variables set in **Environment variables**.
 
-A self-hosted server that needs anything else from its host (`AWS_PROFILE`, say) gets it only by setting it there. The engine's own `RR_*` settings, its cloud identity and provider keys outside `ROCKETRIDE_*` (such as `OPENAI_API_KEY`) never reach it. This applies to self-hosted engines only: RocketRide Cloud refuses the STDIO transport.
+A server that needs anything else gets it only by setting it there: `AWS_PROFILE`, say, or the `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` the RocketRide MCP server (`python -m rocketride_mcp`) reads. No `ROCKETRIDE_*` variable reaches it from the engine: that is the clients' namespace. A value there is written as the server needs it; nothing fills a `${...}` placeholder. A server that stops at start for a missing variable gets an error naming this setting. The engine's own `RR_*` settings, its cloud identity and provider keys (such as `OPENAI_API_KEY`) never reach it. This applies to self-hosted engines only: RocketRide Cloud refuses the STDIO transport.
 
 Most published MCP servers start from a package runner and read their credentials from the environment. For example, the GitHub server takes the command line `npx -y @modelcontextprotocol/server-github` and the environment variable `GITHUB_PERSONAL_ACCESS_TOKEN`. A variable set here overrides an operating-system variable of the same name. The STDIO transport is not available on RocketRide Cloud; use an HTTP transport there.
 
@@ -101,6 +101,14 @@ For the HTTP transports (`streamable-http` and `sse`), set `bearer` to send an `
 
 The STDIO transport has no authentication fields. Pass a server's API key as an environment variable under **Environment variables**. Unlike the bearer token, environment variables and headers are not masked in the configuration panel.
 
+### Agent Connections
+
+For the two HTTP transports, **Sign in with** chooses where the token comes from: the node's own settings (the default; every pipeline saved before connections existed runs this way and asks for no connection), or an **MCP server connection** from Settings → Agent Connections, chosen for the node for yourself, your team or the workspace. The connection names the server's URL, `http://` or `https://` (its host, and optionally the path every endpoint stays under, such as `https://mcp.example.com/v1`), and the bearer token the server issued.
+
+On a connection the node holds no token of its own: its own bearer token must be empty and its headers must not name `Authorization`, or the start is refused. Its endpoint must be on the connection's server and port, over the same scheme, and under its path: a token saved for an `https` server is never sent over `http`, and one saved for an `http` server goes over `http` only. A user name and password written before the host in the connection's URL are not used: they are no part of that comparison, and are never sent. The connection keeps its URL as written, and whoever may see the connection sees it, a login in it included: put the token in the connection's own field. The node's own endpoint may not carry a user name or password on a connection, or the start is refused: the connection's token signs every request. The node fetches the connection when the pipeline starts, keeps it for that caller until the pipeline ends, and holds every request to the connection's origin before it is sent: a redirect off the server, or under another path on it, and a legacy transport's message URL elsewhere, are refused, never followed with the token. A connection's server may be on a private network, as an endpoint in the node's settings may: the token goes to the connection's host name and nowhere else. A connection may give its server's own CA certificate (a private CA or a self-signed certificate): the node then trusts that CA and the operator's outbound CA only, not the public roots, and a server presenting a public certificate is refused saying so. Without one it trusts the system's store and the operator's CA. STDIO ignores the setting.
+
+The **Butterbase** preset runs on a Butterbase connection when its API key is empty: the connection's key, sent only to the production server (`https://api.butterbase.ai`) or to the connection's custom endpoint (an `http://` or `https://` URL), where the node's endpoint must then be, over the same scheme. A Butterbase node with its own key asks for no connection and runs as before.
+
 ---
 
 ## Notes
@@ -124,7 +132,7 @@ The tool catalog is not a caller's: it is read once when the pipeline starts, on
 ### Runtime behavior
 
 - Protocol versions advertised during `initialize`: `2024-11-05` for STDIO, `2025-11-25` for Streamable HTTP and SSE.
-- Tool calls must use the fully namespaced `server.tool` form; a call addressed to a different `serverName` than this node's is rejected.
+- Tool calls must use the fully namespaced `<node id>.<serverName>.<toolName>` form; a call whose server name differs from this node's `serverName` is rejected.
 - At pipeline start the node starts a session of its own, reads the catalog and ends it; a failed handshake or tool discovery fails pipeline startup with a warning. Callers' sessions are started by their requests (see [The caller's session](#the-callers-session)).
 - Tool discovery follows `tools/list` pagination: the client requests pages until the server returns no `nextCursor` (missing or `null`), forwarding each cursor unchanged, `""` included (the MCP spec makes it a valid cursor); a server that answers `""` with page one again has ended its list there. A catalog of more than 100 pages or 5000 entries, a listing still unfinished after 60 seconds, a repeated cursor, a tool name already listed on an earlier page, or a malformed page is refused with an error that names the page; a transport failure on any page (an HTTP timeout or error status, a JSON-RPC error, the stdio server exiting) is reported with the transport's own message. Either way, at startup the pipeline fails with a warning, and on a refresh the previous catalog is kept and a warning is raised. The 60-second check runs before each page request and doesn't cut short a request already in flight, which runs under the transport's own timeout.
 

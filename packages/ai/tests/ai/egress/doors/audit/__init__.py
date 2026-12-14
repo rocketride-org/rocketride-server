@@ -21,4 +21,4 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The doors audit (2026-12-05): attacks on the doors, each an executable test; a failing test is a finding."""
+"""The doors' isolation, memory and failure bounds, each pinned by an executable test against real backends."""

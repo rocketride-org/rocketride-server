@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Tools",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -101,13 +102,5 @@
 			"name": "parameters",
 			"properties": []
 		}
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	]
 }

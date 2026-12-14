@@ -36,7 +36,7 @@ import sys
 # Every task's paths.base: <engine dir>/../data, which is /opt/data in the image.
 CONST_TASK_DATA_PATH = os.path.abspath(os.path.join(os.path.dirname(sys.executable), '..', 'data'))
 
-# The launch line (R293, R294): one JSON line the server writes to the
+# The launch line: one JSON line the server writes to the
 # engine's stdin at spawn, carrying what the task file must not (the egress
 # token, a private engine's env values). Its JSON text, the newline not
 # counted, is at most this many bytes: a line over it refuses the start. An
@@ -58,11 +58,11 @@ CONST_LAUNCH_LINE_TIMEOUT_MS = 10_000
 CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
-# Usage the ledger could not write is retried with a backoff, never dropped (R308): the longest wait between two
+# Usage the ledger could not write is retried with a backoff, never dropped: the longest wait between two
 # retries during an outage (the waits double from one billing report interval up to this)
 CONST_USAGE_RETRY_MAX_SECONDS = 300.0
 # How long an engine's end waits for its last usage writes before it hands what is unwritten to the server
-# process's carrier, which keeps retrying it (R308)
+# process's carrier, which keeps retrying it
 CONST_USAGE_FINAL_FLUSH_SECONDS = 5.0
 
 # =============================================================================
@@ -79,22 +79,25 @@ CONST_BILLING_API_TIMEOUT = 10.0  # seconds timeout for HTTP requests to billing
 # =============================================================================
 CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
+CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates
 CONST_MAX_READY_TIME = 5 * 60  # seconds to wait for task to become ready
 CONST_READY_POLL_INTERVAL = 0.250  # seconds between readiness checks
 CONST_SUBPROCESS_BUFFER_LIMIT = 16 * 1024 * 1024  # bytes for subprocess stdin/stdout/stderr buffers (16MB)
 CONST_STATUS_UPDATE_CANCEL_TIMEOUT = 2.0  # seconds to wait for status update task cancellation
+CONST_FAILURE_RECORD_TIMEOUT = 10.0  # seconds a shared engine's teardown waits for its deployment failure record
 CONST_STATUS_HISTORY_LIMIT = 1000  # max error/warning messages retained per task in memory (was 50; see #1414)
 CONST_DEFAULT_TTL = 15 * 60  # default time-to-live for idle tasks in seconds (15 minutes)
 CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity before it stops (policy default, 15 minutes)
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
-CONST_SUBMIT_CLOSE_SECONDS = (
-    5.0  # bound on the CLEANUP close after a failed submit() write; the write's failure is what the caller sees
-)
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
+# What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
+# frame (cmd_data), and a request's SSE events reach the connection that opened it with no subscription,
+# stamped with the request's own number. The SDKs share the name (FEATURE_ONE_FRAME)
+CONST_SERVER_FEATURES = ('process',)
 CONST_ACCEPT_PROTOCOL_1 = (
     True  # a login with no `protocol` is protocol 1, translated at the connection (plan 11.3); False refuses it
 )
@@ -165,7 +168,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # Task Server Configuration
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
-CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds stop_task waits for a @spec run's teardown before leaving it to cleanup
+CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a @spec run's teardown; then cleanup has it
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================
@@ -205,7 +208,10 @@ CONST_DATA_OPEN_TARGET_WAIT = CONST_MAX_READY_TIME
 # =============================================================================
 CONST_CHANNEL_CHUNK = 1024 * 1024  # bytes per frame; a larger reply is pulled in chunks
 CONST_CHANNEL_MAX_INLINE = 64 * 1024 * 1024  # largest reply assembled in memory without a sink
-CONST_CHANNEL_CONNECT_TIMEOUT = 30.0  # seconds a task's request waits for the engine's connection
+# Seconds a task's request waits for the engine's connection: as long as the engine itself waits for a task to
+# become ready. At 30 seconds a task gave up on an engine that was only busy (a test server whose log pipe
+# was full answered 29 seconds late), and ended a start the engine was still waiting for
+CONST_CHANNEL_CONNECT_TIMEOUT = float(CONST_MAX_READY_TIME)
 CONST_CHANNEL_REQUEST_TIMEOUT = 30.0  # seconds for one exchange (a request, or one chunk read)
 CONST_CHANNEL_HANDLER_TIMEOUT = 60.0  # seconds a command handler may run on the engine
 CONST_CHANNEL_STREAM_IDLE = 60.0  # seconds an unread stream lives on the engine
@@ -230,7 +236,7 @@ CONST_STATE_MAX_LEASE_SECONDS = 300.0  # the longest a node may hold a state loc
 CONST_STATE_MAX_ENTRIES = 100_000  # values the in-process (OSS) state store keeps
 
 # =============================================================================
-# The server bus (R320): one server process's word to every other
+# The server bus: one server process's word to every other
 # =============================================================================
 CONST_SERVER_BUS_MAX_FIELD_LENGTH = 256  # characters of one payload field (a keyring row id) on the server bus
 CONST_SERVER_BUS_MAX_SENDER_LENGTH = 64  # characters of the sending process's id in a server bus envelope
@@ -292,5 +298,5 @@ CONST_SCALE_DOWN_DRAIN_TIME_S = 2  # scale down if drain time below this (second
 CONST_SCALE_DOWN_DELAY_S = 300  # ...sustained for this long (5 min)
 CONST_REPLICA_MANAGER_INTERVAL_S = 10  # seconds between auto-scaling checks
 
-# The node index format this engine reads (nodes/scripts/tasks.js NODES_CONTRACT)
-CONST_NODES_CONTRACT = 1
+# The format of an uploaded node package this server reads: the `contract` its .rrnode marker names
+CONST_NODES_CONTRACT = 2

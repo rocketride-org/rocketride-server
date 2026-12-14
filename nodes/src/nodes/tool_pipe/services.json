@@ -1,5 +1,6 @@
 {
 	"title": "Pipeline Tool",
+	"version": "1.0.0",
 	"protocol": "tool_pipe://",
 	"classType": ["tool"],
 	"sourceKind": "request",
@@ -43,17 +44,5 @@
 			]
 		}
 	},
-	"properties": ["type", "tool_pipe.tool_description", "tool_pipe.return_type"],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"title": "Pipeline Tool",
-				"tool_description": "",
-				"return_type": "text"
-			}
-		},
-		"dropped": []
-	}
+	"properties": ["type", "tool_pipe.tool_description", "tool_pipe.return_type"]
 }

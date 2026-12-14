@@ -26,18 +26,32 @@ from rocketlib.filters import _overrides
 IMAGE = 'image/png'
 
 
-def _descriptor(size, kind='ImageStream'):
-    """A media BEGIN payload declaring `size` bytes, shaped as the engine delivers it."""
-    return json.dumps({'type': kind, 'metadata': {'objectId': 'o1', 'size': size}}).encode('utf-8')
+def _descriptor(size):
+    """A description declaring `size` bytes, as a producer sends it: one flat JSON object.
 
+    Args:
+        size (int): The byte count the producer declares.
 
-def _enrichment(size):
-    """A producer's raw enrichment: carries a size, but no `type`.
-
-    What a consumer receives with ROCKETRIDE_STREAM_DESCRIPTOR=0, when the engine
-    forwards the producer's payload unwrapped.
+    Returns:
+        bytes: The payload for the BEGIN slot.
     """
     return json.dumps({'origin': 'extracted', 'size': size}).encode('utf-8')
+
+
+def _not_an_object(size):
+    """A BEGIN slot holding JSON that is not an object, so it declares nothing.
+
+    A producer may put anything in that slot. A list, a number or raw bytes are not a
+    description, and a size "found" inside such a thing is not a declaration this lane
+    may hold a stream to.
+
+    Args:
+        size (int): The number to put there, as the sole content.
+
+    Returns:
+        bytes: The payload for the BEGIN slot.
+    """
+    return json.dumps([{'size': size}]).encode('utf-8')
 
 
 class _Obj:
@@ -179,14 +193,15 @@ def test_undeclared_stream_gets_no_end_and_is_reported(warnings):
     assert 'declared=None' in warnings[0]
 
 
-def test_enrichment_without_a_type_marker_is_not_read_as_a_descriptor(warnings):
-    """The ROCKETRIDE_STREAM_DESCRIPTOR=0 shape: a real size, but no `type`.
+def test_a_payload_that_is_not_an_object_declares_nothing(warnings):
+    """A size inside something that is not a JSON object is not a declaration.
 
-    Reading it would make the kill switch change behaviour rather than disable the
-    feature, so the parser requires the marker the C++ builder adds.
+    A producer may put anything in the BEGIN slot, and only a JSON object is a
+    description. A list, a number or raw bytes leave the stream unchecked rather than
+    half-checked against a number this lane only thinks it found.
     """
     node = _Node()
-    _stream(node, 4, payload=_enrichment(4), data=b'AAAA')
+    _stream(node, 4, payload=_not_an_object(4), data=b'AAAA')
     _stream(node, 4, data=b'BBBB')
 
     assert AVI_ACTION.END not in node.actions()
@@ -235,7 +250,7 @@ def test_lanes_settle_independently(warnings):
     """A BEGIN on audio must not touch a stream open on image."""
     node = _Node()
     _stream(node, 4, data=b'ABCD')
-    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(2, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(2))
     node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
     node.writeAudio(AVI_ACTION.END, 'audio/wav', b'')
 
@@ -474,7 +489,7 @@ def test_a_media_node_with_no_hook_of_its_own_is_given_the_ones_the_engine_calls
     # The engine's flush pass ends the whole stream and leaves the short one to its close, which reports it
     node = _Node()
     _stream(node, 4, data=b'ABCD')
-    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8))
     node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
     getattr(node, _engine_hooks(_Node)[1])()
     assert node.actions('image') == [AVI_ACTION.BEGIN, AVI_ACTION.WRITE, AVI_ACTION.END]
@@ -716,7 +731,7 @@ def test_flush_ends_each_complete_lane_and_leaves_the_short_one(warnings):
     # A whole image stream, and an audio stream short of its declared size
     node = _FlushNode()
     _stream(node, 4, data=b'ABCD')
-    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8, kind='AudioStream'))
+    node.writeAudio(AVI_ACTION.BEGIN, 'audio/wav', _descriptor(8))
     node.writeAudio(AVI_ACTION.WRITE, 'audio/wav', b'ZZ')
     node.flush()
 
@@ -809,3 +824,29 @@ def test_bytes_are_counted_once_through_two_live_wrappers(warnings):
     _stream(node, 4, data=b'BBBB')
 
     assert node.actions().count(AVI_ACTION.END) == 1
+
+
+def test_the_stream_numbering_starts_again_at_every_open_even_for_the_same_object(warnings):
+    """``stream_index`` counts per OBJECT, and the open is the boundary - not the object's id.
+
+    A held pipe can finish an object, close it, and reopen THE SAME objectId on this same
+    Python instance. Keying the reset on the id changing would see no change and keep
+    counting, so the next object's first stream would arrive as 1. The engine reset its own
+    counters on every open; ``_avi_reset_lanes`` does the same for the producer's count.
+    """
+    from ai.common.avi.descriptor import next_stream_index
+
+    node = _Node()
+
+    # Two streams of the first object
+    assert [next_stream_index(node, 'image') for _ in range(2)] == [0, 1]
+
+    # The object closes and the SAME id is opened again - which is the case the id cannot
+    # see, and the one that mattered: the count has to start over anyway
+    node.close()
+    node.open(_Obj(objectId='obj-1'))
+    assert next_stream_index(node, 'image') == 0, 'the numbering carried across an open'
+
+    # And the lanes still count apart after the reset
+    assert next_stream_index(node, 'audio') == 0
+    assert next_stream_index(node, 'image') == 1

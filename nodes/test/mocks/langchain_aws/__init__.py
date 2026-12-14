@@ -21,6 +21,8 @@ class ChatBedrock:
         self.region_name = region_name
         self.client = kwargs.get('client')
         self.bedrock_client = kwargs.get('bedrock_client')
+        # The real class chooses the Converse API for a Nova unless told (chat_models/bedrock.py:914-925)
+        self.beta_use_converse_api = kwargs.get('beta_use_converse_api', 'amazon.nova' in str(self.model_id or ''))
 
     def bind(self, **kwargs):
         """Bind a call's request values (model, max_tokens, ...); the stub answers the same for every call."""

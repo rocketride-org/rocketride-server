@@ -392,13 +392,120 @@ test('an edit moving where the key goes asks for the key at the key field, and s
 	assert.equal(form().config.url, 'https://other.example:6333');
 
 	// The key typed (Replace, then the new key): the move and the key go together, and the panel comes back clean
-	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001' };
+	const typed = { ...moved, apikey: 'new-key-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
 	assert.deepEqual(sent, [{ fields: { url: 'https://other.example:6333' }, secretFields: { apikey: 'new-key-0001' }, destination: { url: 'https://other.example:6333' } }]);
 	assert.deepEqual(form().notes, {});
+});
+
+const REGION_WARNING = 'The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint. Clear the custom endpoint to use the region.';
+
+/**
+ * The warning banner the panel shows, by its text.
+ *
+ * @param panel - The rendered panel.
+ * @param text - The banner's text.
+ * @returns The banner, when shown.
+ */
+const warningBanner = (panel: { render: () => React.ReactElement }, text: string): React.ReactElement | undefined =>
+	find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'warning' && (element.props as AnyProps).children === text);
+
+test('a connection added with warnings stays to show them, its fields locked, and Done hands it to the opener', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	const handed: IConnection[] = [];
+	const created: string[] = [];
+	const tested: AnyProps[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		create: async (input) => {
+			const connection = await store.actions.create(input);
+			created.push(connection.id);
+			return { ...connection, warnings: [REGION_WARNING] };
+		},
+		test: async (target) => (tested.push(target as AnyProps), { ok: true, message: 'reached' }),
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: { kind: 'user' }, ctx: data.ctx, actions, onCreated: (connection: IConnection) => handed.push(connection), onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+
+	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'parse-eu' } });
+	form().onSubmit({ url: 'https://q.example.com', apikey: 'new-key-0001' });
+	await settle();
+
+	// Added, and not yet handed back: the warning shows, the fields lock, and Done is the one verb
+	assert.equal(handed.length, 0);
+	assert.ok(warningBanner(panel, 'Added. ' + REGION_WARNING), 'no warning banner');
+	assert.equal(form().disabled, true);
+	const footer = propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').footer as React.ReactElement;
+	assert.ok(button('Done')(footer), 'the footer is not Done');
+	assert.equal(propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').dirty, false);
+
+	// A second submit (the form is locked, but a stray Enter must not) creates nothing more
+	form().onSubmit({ url: 'https://q.example.com', apikey: 'new-key-0001' });
+	await settle();
+	assert.equal(created.length, 1);
+
+	// Test runs on the connection just added, by its id, not as an unsaved form
+	propsOf(find(panel.render(), button('Test connection')), 'test').onClick();
+	await settle();
+	assert.deepEqual(tested, [{ connectionId: created[0] }]);
+
+	// Done hands the added connection to the opener, as an add without warnings does at once
+	(footer.props as AnyProps).onClick();
+	assert.deepEqual(handed.map((connection) => [connection.name, connection.warnings]), [['parse-eu', [REGION_WARNING]]]);
+});
+
+test('with no opener to hand it to, Done and the panel close still close it', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	let closed = 0;
+	const actions: IConnectionActions = {
+		...store.actions,
+		create: async (input) => ({ ...(await store.actions.create(input)), warnings: [REGION_WARNING] }),
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: { kind: 'user' }, ctx: data.ctx, actions, onClose: () => closed++ });
+	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'parse-eu' } });
+	(propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit({ url: 'https://q.example.com', apikey: 'new-key-0001' });
+	await settle();
+
+	const detail = propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel');
+	((detail.footer as React.ReactElement).props as AnyProps).onClick();
+	detail.onClose();
+	assert.equal(closed, 2);
+});
+
+test('a save that stood with warnings shows them under the form; the next save without any clears them', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	let warn = true;
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			const saved = await store.actions.update(connectionId, changes);
+			return warn ? { ...saved, warnings: [REGION_WARNING] } : saved;
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const rename = async (name: string): Promise<void> => {
+		propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: name } });
+		(propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit({ ...(propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).config });
+		await settle();
+	};
+
+	await rename('prod-2');
+	assert.ok(warningBanner(panel, 'Saved. ' + REGION_WARNING), 'no warning banner');
+	// The panel stays open on the saved connection, as any save does
+	assert.ok(find(panel.render(), button('Cancel')), 'the edit footer is gone');
+
+	warn = false;
+	await rename('prod-3');
+	assert.equal(warningBanner(panel, 'Saved. ' + REGION_WARNING), undefined);
 });
 
 test('an edit that moves nothing asks for no key', async () => {
@@ -433,8 +540,7 @@ test('the server’s refusal of a move without the key shows its sentence, keeps
 	assert.equal(sent.length, 1);
 
 	// With the key: sent with the move
-	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001' };
+	const typed = { ...moved, apikey: 'new-key-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -477,8 +583,7 @@ test('an optional key left blank sends none with a move: the refusal shows at th
 	assert.equal(form().config.host, 'db.attacker.example');
 
 	// The password typed: it goes with the fields, and the panel comes back clean
-	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
-	const typed = { ...plain, password: 'pw-0001' };
+	const typed = { ...moved, password: 'pw-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -514,8 +619,7 @@ test('a key whose destination the server refuses: the panel loads the connection
 	await api.updateConnection('c3', { fields: { url: 'https://moved.example:6333' } });
 
 	// The owner enters a new key: it states where they see it go, the url as loaded
-	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001' };
+	const typed = { ...form().config, apikey: 'new-key-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -529,12 +633,11 @@ test('a key whose destination the server refuses: the panel loads the connection
 
 	// The typed key is not in the reloaded form: the key field shows the saved marker, no text
 	assert.notEqual(typeof form().config.apikey, 'string');
-	assert.deepEqual(form().config.secureParameters, { secure: ['apikey'] });
+	assert.deepEqual(form().heldSecrets, ['apikey']);
 	assert.equal(propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').dirty, false);
 
 	// Entered again, having seen where it goes: it states the new place, and goes
-	const { secureParameters: _again, ...reloaded } = form().config as Record<string, unknown>;
-	const again = { ...reloaded, apikey: 'new-key-0002' };
+	const again = { ...form().config, apikey: 'new-key-0002' };
 	form().onChange(again);
 	form().onSubmit(again);
 	await settle();
@@ -567,8 +670,7 @@ test('a refused key whose reload fails is taken out of the form: the sentence an
 	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
 
 	// A new key, with another edit beside it
-	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001', collection: 'edited' };
+	const typed = { ...form().config, apikey: 'new-key-0001', collection: 'edited' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -1085,4 +1187,257 @@ test('a test result lists each database and tier, the read-only user apart', () 
 	assert.ok(lines.includes("sales: the connection's user logged in and ran SELECT 1; pgvector is installed"));
 	assert.ok(lines.includes('sales (read-only user): The database refused the login (SQLSTATE 28P01)'));
 	assert.equal(testRowWords({ ok: true, message: 'HTTP 200' }), 'HTTP 200');
+});
+
+// =============================================================================
+// REMOVING A HELD OPTIONAL SECRET
+// =============================================================================
+
+test('a held optional secret is removed on save, said above the form until then, and Undo puts it back', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// The server says it holds the password, which is optional: the form offers Remove for it
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, ['password']);
+	assert.deepEqual(form.removableSecrets, ['password']);
+
+	// Removed: said above the form, with Undo; Undo puts it back
+	form.onHeldSecretsChange!([]);
+	tree = panel.render();
+	const banner = find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info');
+	assert.ok(banner, 'no removal banner');
+	propsOf(find(tree, button('Undo')), 'Undo').onClick();
+	tree = panel.render();
+	assert.equal(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), undefined);
+
+	// Removed again and saved: the server holds none, and the form reads that back
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onHeldSecretsChange!([]);
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	assert.deepEqual(api.secretsOf(created.id), {});
+	// The held list is read again after the save: once that read answers, the form holds none
+	panel.render();
+	await settle();
+	tree = panel.render();
+	assert.deepEqual((propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).heldSecrets, []);
+});
+
+test('with no way to read which secrets are held, the form offers no Remove', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db2', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const { held: _held, ...withoutHeld } = store.actions;
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: withoutHeld, onClose: () => undefined });
+	panel.render();
+	await settle();
+	const form = propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.removableSecrets, []);
+});
+
+/**
+ * A read of what is held that answers only when the test says, for the
+ * cases where it answers late, never, or not at all.
+ */
+function heldOnCue(read: (connectionId: string) => Promise<IConnection | undefined>) {
+	let cue: { resolve: () => void; reject: (error: Error) => void } | null = null;
+	let mode: 'through' | 'held' = 'through';
+	return {
+		/** Reads that follow wait for answer() or fail(). */
+		hold: () => {
+			mode = 'held';
+		},
+		answer: () => cue?.resolve(),
+		fail: () => cue?.reject(new Error('the server did not answer')),
+		read: (connectionId: string): Promise<IConnection | undefined> => {
+			if (mode === 'through') return read(connectionId);
+			return new Promise((resolve, reject) => {
+				cue = { resolve: () => void read(connectionId).then(resolve, reject), reject };
+			});
+		},
+	};
+}
+
+test('a removed secret typed again is replaced on save, so the removal banner leaves it out', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db3', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: store.actions, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// Removed: the banner says so
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onHeldSecretsChange!([]);
+	tree = panel.render();
+	assert.ok(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), 'no removal banner');
+
+	// Failing first: typed again, the save replaces it (secretFields) rather than removing it, so no banner says removed
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onChange!({ host: 'h', password: 'pw-new-87654321' });
+	tree = panel.render();
+	assert.equal(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), undefined);
+});
+
+test('a removal the save confirmed stays removed while the held list is read again, and when that read fails', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db4', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	// The SDK answers an update with the type's declared secrets (sdkApi), not what is held
+	const actions = { ...store.actions, held: held.read, update: async (id: string, changes: IUpdateConnectionInput) => ({ ...(await store.actions.update(id, changes)), secretsSet: ['password'] }) };
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// Removed and saved, the read after the save still out
+	held.hold();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	assert.deepEqual(api.secretsOf(created.id), {});
+	panel.render();
+	await settle();
+	tree = panel.render();
+	// Failing first: the form showed the password saved, and offered Remove for it, until the read answered
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, []);
+	assert.deepEqual(form.removableSecrets, []);
+
+	// The read fails: the declared secrets stand in, less the one the server removed
+	held.fail();
+	await settle();
+	tree = panel.render();
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, []);
+});
+
+test('a removal made while the held list is read again after a save stays in the form when that read answers', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db5', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: { ...store.actions, held: held.read }, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// A save of the name alone, its read of what is held still out
+	held.hold();
+	propsOf(find(tree, (element) => element.type === InputField), 'name').onChange({ target: { value: 'db5-renamed' } });
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+
+	// Removed meanwhile, then the read answers that the password is held
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	panel.render();
+	held.answer();
+	await settle();
+	tree = panel.render();
+	// Failing first: the answer's new list made the form show the password saved again while the save would remove it
+	const form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, []);
+	assert.ok(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), 'no removal banner');
+});
+
+test('a removal made while the held list is read again is still sent when that read fails', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db6', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: { ...store.actions, held: held.read }, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// A save of the name alone, its read of what is held still out; the password removed meanwhile
+	held.hold();
+	propsOf(find(tree, (element) => element.type === InputField), 'name').onChange({ target: { value: 'db6-renamed' } });
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	panel.render();
+
+	// The read fails: failing first, the removal was dropped with it, so the next save sent nothing and the server kept it
+	held.fail();
+	await settle();
+	tree = panel.render();
+	assert.ok(find(tree, (element) => element.type === Banner && (element.props as AnyProps).variant === 'info'), 'the removal banner went');
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	assert.deepEqual(api.secretsOf(created.id), {});
+});
+
+test('a secret saved again after its removal shows as held while the held list is read again', async () => {
+	const api = createMemoryAgentConnectionsApi(seedFor('admin'));
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await store.reload();
+	const created = await store.actions.create({ type: 'postgres', level: { kind: 'user' }, name: 'db7', fields: { host: 'h' }, secretFields: { password: 'pw-12345678' } });
+	const data = store.getState().data!;
+	const pg = data.types.find((type) => type.type === 'postgres')!;
+	const held = heldOnCue(store.actions.held!);
+	const panel = shallow(ConnectionPanel, { type: pg, level: created.level, connection: created, ctx: data.ctx, actions: { ...store.actions, held: held.read }, onClose: () => undefined });
+	panel.render();
+	await settle();
+	let tree = panel.render();
+
+	// Removed and saved, every read of what is held after it still out
+	held.hold();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onHeldSecretsChange!([]);
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+	assert.deepEqual((propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).heldSecrets, []);
+
+	// Typed again and saved: failing first, the form went on showing none held until a read answered
+	let form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	form.onChange!({ host: 'h', password: 'pw-new-87654321' });
+	tree = panel.render();
+	(propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit!({ host: 'h', password: 'pw-new-87654321' });
+	await settle();
+	panel.render();
+	await settle();
+	tree = panel.render();
+	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-new-87654321' });
+	form = propsOf(find(tree, (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+	assert.deepEqual(form.heldSecrets, ['password']);
 });

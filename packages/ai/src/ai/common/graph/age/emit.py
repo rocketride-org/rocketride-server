@@ -38,8 +38,11 @@ Facts verified against the live AGE 1.5.0 pin (see the layer README):
   even when EXECUTE fails (``TranslatedQuery.prepared_name``) — in the same
   transaction, since a transaction pooler may run the next one on another
   backend.
-- The Cypher body is embedded via dollar-quoting; the tag is chosen to not
-  collide with the body so user text can never escape the envelope.
+- The Cypher body is embedded via dollar-quoting; the tag is chosen so it
+  occurs neither in the body nor across the body's end (``RETURN $rr_cypher``
+  followed by ``$rr_cypher$``), so user text can never escape the envelope.
+  The body is the analysed text with every comment dropped
+  (:func:`~.analysis.canonical_cypher`).
 
 The emitter is DB-driver-agnostic: it produces SQL strings with psycopg2
 (``%s``) placeholders plus the bind values; the node owns the connection.
@@ -84,11 +87,21 @@ class TranslatedQuery:
     prepared_name: Optional[str] = None
 
 
+def _closes_only_at_the_end(body: str, tag: str) -> bool:
+    """True when Postgres, reading ``<tag>body<tag>``, finds the closing tag only at the end.
+
+    Testing ``tag in body`` alone is not enough: a body ending in ``$rr_cypher``
+    (a parameter named ``$rr_cypher``) and the closing ``$rr_cypher$`` read as
+    ``$rr_cypher$`` one character early, and the quote closes inside the body.
+    """
+    return (body + tag).find(tag) == len(body)
+
+
 def _dollar_quote(body: str) -> str:
-    """Wrap ``body`` in a dollar-quote tag guaranteed absent from it."""
+    """Wrap ``body`` in a dollar-quote tag that closes nowhere but after it (a tag inside it, or across its end)."""
     tag = '$rr_cypher$'
     counter = 0
-    while tag in body:
+    while not _closes_only_at_the_end(body, tag):
         counter += 1
         tag = f'$rr_cypher{counter}$'
     return f'{tag}{body}{tag}'

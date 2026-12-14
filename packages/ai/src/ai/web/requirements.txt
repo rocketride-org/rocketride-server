@@ -10,13 +10,8 @@ uvicorn
 python-multipart
 aiofiles
 websockets
-# The egress proxy's WebSocket lane (ai/egress): its upstream sockets and the
-# engine-side client, both on httpx so they share its TLS context and hooks.
-httpx-ws
-# The egress proxy's allow and deny rules (ai/egress/rules.py): RE2 matches in
-# time linear in the path whatever the pattern, so neither a credential type's
-# rule nor a request's path can make the proxy's loop spin on a match, and it
-# refuses back-references and look-around outright. Python's re backtracks.
+# A connection's scope patterns (ai/common/scopes.py): RE2 matches in time
+# linear in the text whatever the pattern. Python's re backtracks.
 google-re2
 python_dotenv
 

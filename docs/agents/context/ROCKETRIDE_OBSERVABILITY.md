@@ -379,13 +379,21 @@ request sends `begin`.
   metrics: {
     cpu_percent: number, cpu_memory_mb: number, gpu_memory_mb: number,
     peak_cpu_percent: number, peak_cpu_memory_mb: number, peak_gpu_memory_mb: number,
-    avg_cpu_percent:  number, avg_cpu_memory_mb:  number, avg_gpu_memory_mb:  number
+    avg_cpu_percent:  number, avg_cpu_memory_mb:  number, avg_gpu_memory_mb:  number   // the avg_* fields read 0
   },
 
   // Cumulative billing tokens (100 tokens = $1)
   tokens: {
-    cpu_utilization: number, cpu_memory: number, gpu_memory: number, total: number
+    cpu_utilization: number,               // CPU time
+    gpu_inference: number,                 // GPU inference time
+    gpu_memory: number,                    // GPU memory held during inference
+    custom: { [name: string]: number },    // tokens posted under any other metered name, by name
+    cpu_memory: number,                    // always 0: CPU memory is shown in `metrics`, never charged
+    total: number                          // the sum of the fields above
   },
+
+  // Counts measured for this control and not charged (counts, never tokens)
+  advisoryUsage: { [name: string]: number },   // LLM tokens, `llm.<kind>:<provider>:<model>`
 
   // Only on a control a restart moved off its engine (absent otherwise)
   awaitingRequestAfterRestart?: true
@@ -402,10 +410,18 @@ with `reason: "restart"` on `TASK` (§5.1); neither carries `logSeq`, as no
 run's stream holds them. `rrext_get_task_status` answers the same body until
 the next request.
 
+`advisoryUsage` holds the LLM token counts the model calls of this control's
+requests reported, by `llm.<kind>:<provider>:<model>` (kind: `input`,
+`output`, `cache_read`, `cache_write`; provider: the node that made the call).
+A request adds its counts when it ends. A holder of a shared engine gets
+`llm.<kind>:<provider>`, the model folded away. These counts are recorded and
+never priced; they are not part of `tokens`.
+
 `metrics` and `tokens` are the ENGINE's totals. A holder of a shared engine
-(one serving several controls, plan 7.5) receives them zeroed, with its own
-object counts: what each request cost its caller is accounted per request
-instead. Every request tree's pipe hold (admission to `putPipe`, less the GPU
+(one serving several controls) receives `metrics` zeroed and, in `tokens`,
+only what it was charged there (its requests' usage and its share of the
+engine's CPU), with its own object counts: what each request cost its caller
+is accounted per request instead. Every request tree's pipe hold (admission to `putPipe`, less the GPU
 queue wait it sat through), bytes and model timings are booked to the tree
 and, when it closes, added to the caller's usage row in the ledger: one row per
 paying unit (org, user, billing team), pipe, publication (rung, team, version) and resource, with a

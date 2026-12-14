@@ -98,6 +98,11 @@ for _name, _stub in _build_import_stubs().items():
 
 mod = importlib.import_module('nodes.tool_tavily.IInstance')
 
+# The module took validate_public_url from whichever ai.common.utils was loaded first: the
+# stub above, or the real one when another test in this process imported it earlier. Its
+# own name is bound here, so these tests never depend on that order (or on DNS)
+mod.validate_public_url = lambda url: url
+
 # Drop the stubs we injected so they never leak into the shared pytest session.
 for _name in _added_stubs:
     sys.modules.pop(_name, None)
