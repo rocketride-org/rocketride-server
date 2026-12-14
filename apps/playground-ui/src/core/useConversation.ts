@@ -19,12 +19,12 @@ import type { ChatMessage, RocketRideClient } from 'shell';
 import { clockTime, titleFromFiles, titleFromQuestion } from './friendly';
 import { openConversation } from './history';
 import type { AgentSession, AgentSessionMeta } from './history';
-import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from './model';
-import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyData, ResultBody, UploadBodyData, UploadFile } from './model';
-import { plainTextOf } from './results';
-import { FILE_CONCURRENCY, failureOf, runLimited, sendFile, sendTyped } from './send';
-import type { HistoryTurn } from './send';
-import { mediaNoun, mediaWords, takesFile } from './sources';
+import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from 'shared/explorer/pipe/model';
+import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyData, ResultBody, UploadBodyData, UploadFile } from 'shared/explorer/pipe/model';
+import { plainTextOf } from 'shared/explorer/pipe/results';
+import { FILE_CONCURRENCY, failureOf, runLimited, sendFile, sendTyped } from 'shared/explorer/pipe/send';
+import type { HistoryTurn } from 'shared/explorer/pipe/send';
+import { mediaNoun, mediaWords, takesFile } from 'shared/explorer/pipe/sources';
 
 // =============================================================================
 // TYPES

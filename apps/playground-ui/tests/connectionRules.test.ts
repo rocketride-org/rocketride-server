@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { movedKey, placeholderRemovable, rowWanted } from '../src/core/connectionRules';
 import type { AgentSessionMeta } from '../src/core/history';
-import { describeSources, pickSource } from '../src/core/sources';
+import { describeSources, pickSource } from 'shared/explorer/pipe/sources';
 
 /** One agent with a chat source, as the contract read describes it. */
 const sources = describeSources({ 'acme.desk.chat_1': { nodeId: 'chat_1', name: 'chat_1', title: 'Chat', kind: 'request', entry: 'data', lanes: ['questions'] } });

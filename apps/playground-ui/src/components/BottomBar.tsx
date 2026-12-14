@@ -18,8 +18,8 @@
 
 import React, { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { BxPlus, Button, Chip, ChatInputField, DropZone } from 'shell';
-import type { AgentSource } from '../core/model';
-import { takesFiles, takesHint } from '../core/sources';
+import type { AgentSource } from 'shared/explorer/pipe/model';
+import { takesFiles, takesHint } from 'shared/explorer/pipe/sources';
 
 // =============================================================================
 // STYLES

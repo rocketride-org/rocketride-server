@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * The Playground's data shapes: what an agent is (its listing and its
+ * An agent's data shapes: what an agent is (its listing and its
  * sources), what each source takes, and the plain-JSON bodies its chat
  * messages carry. Type-only — no runtime imports, so node:test reads every
  * module that uses these without a shell.
@@ -27,7 +27,7 @@ export type SourceEntry = 'data' | 'tool';
 /** The lane typed input is sent on, and the MIME type that selects it. */
 export type TypedLane = 'questions' | 'text' | 'json';
 
-/** One source of an agent, as the Playground reads it. */
+/** One source of an agent, as an app reads it. */
 export interface AgentSource {
 	/** The source's full address (`developerId.pipelineId.source`). */
 	address: string;
@@ -77,7 +77,7 @@ export interface AgentParameter {
 	maximum?: number;
 }
 
-/** Everything the Playground knows about one agent. */
+/** Everything an app knows about one agent. */
 export interface AgentInfo {
 	/** The pipe address (`developerId.pipelineId`). */
 	pipe: string;
@@ -101,7 +101,7 @@ export interface AgentInfo {
 // MESSAGE BODIES
 // =============================================================================
 
-/** The body kinds the Playground draws inside a chat bubble. */
+/** The body kinds an app draws inside a chat bubble. */
 export const BODY_UPLOAD = 'upload';
 export const BODY_ANSWER = 'answer';
 export const BODY_REFUSAL = 'refusal';

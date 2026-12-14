@@ -13,8 +13,8 @@
 import React, { type CSSProperties } from 'react';
 import { Button, LabelValue, Section, commonStyles } from 'shell';
 import { AgentTile } from './AgentTile';
-import type { AgentInfo, AgentSource } from '../core/model';
-import { otherWaysIn } from '../core/sources';
+import type { AgentInfo, AgentSource } from 'shared/explorer/pipe/model';
+import { otherWaysIn } from 'shared/explorer/pipe/sources';
 
 // =============================================================================
 // STYLES

@@ -20,8 +20,8 @@ import { playgroundBodies } from './Bodies';
 import { OnItsOwnPage } from './OnItsOwnPage';
 import { loadAgent } from '../core/agentInfo';
 import type { AgentSessionMeta } from '../core/history';
-import type { AgentInfo, AgentSource } from '../core/model';
-import { failureOf } from '../core/send';
+import type { AgentInfo, AgentSource } from 'shared/explorer/pipe/model';
+import { failureOf } from 'shared/explorer/pipe/send';
 import { useConversation } from '../core/useConversation';
 
 // =============================================================================

@@ -15,8 +15,8 @@ import React, { useState, type CSSProperties } from 'react';
 import { Button, LabelValue, MarkdownRenderer, commonStyles } from 'shell';
 import { JsonTree } from 'shared/components/json-tree/JsonTree';
 import { friendlyName } from '../../core/friendly';
-import { cellText, isRecord, mediaSource, readAnswer, readDocument } from '../../core/results';
-import type { ResultLane } from '../../core/results';
+import { cellText, isRecord, mediaSource, readAnswer, readDocument } from 'shared/explorer/pipe/results';
+import type { ResultLane } from 'shared/explorer/pipe/results';
 
 // =============================================================================
 // STYLES
