@@ -32,9 +32,7 @@ def test_one_client_serves_every_store_and_closes_at_the_end(monkeypatch):
     mongo_client = MagicMock(name='MongoClient', return_value=client)
     monkeypatch.setattr(driver, 'MongoClient', mongo_client)
     glb = IGlobal.__new__(IGlobal)
-    glb.glb = SimpleNamespace(
-        logicalType='mongodb+srv', connConfig={'host': ' mongodb://u:p@cluster/ ', 'database': 'db'}
-    )
+    glb.glb = SimpleNamespace(logicalType='mongodb', connConfig={'host': ' mongodb://u:p@cluster/ ', 'database': 'db'})
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
 
     glb.beginGlobal()

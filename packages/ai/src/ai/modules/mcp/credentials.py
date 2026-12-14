@@ -1,11 +1,13 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
 """Credential catalog + per-caller readiness for the integrations surface.
 
-The catalog is derived from the service definitions the engine already hands
-us. There is no second source of truth to keep in sync: the node's own
-services.json is the only place a credential is described. A node is listed
-when it declares a credential in one of two ways; a node that declares
-neither needs no setup and is not listed.
+The catalog is derived from what the engine already hands us about its nodes:
+the services list, whose summary of each node carries its `credentials` block
+and its secret settings (`catalog_from_summaries`), or one node's full
+definition (`catalog_from_definitions`). There is no second source of truth to
+keep in sync: the node's own services.json is the only place a credential is
+described. A node is listed when it declares a credential in one of two ways;
+a node that declares neither needs no setup and is not listed.
 
 The catalog deals in no account variable. It reads none of the caller's
 variable names, proposes no ``${NAME}`` placeholder for a node's config (there
@@ -51,6 +53,8 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional
+
+from ai.common.node_summary import secret_fields
 
 logger = logging.getLogger(__name__)
 
@@ -121,54 +125,17 @@ def _walk_properties(properties: Any, out: List[CredField], in_item: bool = Fals
 
     A secret is not always a plain top-level property: it can sit inside
     an enum branch (one auth mode needs a token, another does not), inside a
-    group, or be the item of an array. Walking every shape means a node's
-    secrets are found wherever the author put them, instead of only in
-    the places a flat scan would look. A property's ``env`` member is not
-    read.
+    group, or be the item of an array. The walk is the one the server makes
+    for a node's summary (``ai.common.node_summary.secret_fields``), so the
+    list a summary carries and the list read from a full definition are the
+    same. A property's ``env`` member is not read.
 
-    ``in_item`` is set while walking an array's item: the node reads such a
-    secret inside each row, never at the top level, so it is described but
-    never required by setup.
+    ``in_item`` is set when ``properties`` is an array's item: the node reads
+    such a secret inside each row, never at the top level, so it is described
+    but never required by setup.
     """
-    if not isinstance(properties, list):
-        return
-    for prop in properties:
-        if not isinstance(prop, dict):
-            continue
-
-        name = prop.get('name')
-        path = prop.get('path')
-        title = prop.get('title')
-        # The engine stamps every leaf with a string name and path; a leaf
-        # that does not is left out rather than described by a value that
-        # is not a path. Groups and branches are still walked below.
-        well_typed = isinstance(name, str) and bool(name) and (path is None or isinstance(path, str))
-        if prop.get('secret') is True and well_typed:
-            # The schema stamps every leaf with its resolved `path`
-            # (`cloud.apikey` for a leaf inside the `cloud` branch); that is
-            # where the node's config holds the value, so that is what the
-            # setup names. The bare name is only right for a top-level leaf,
-            # so it is the fallback, not the rule.
-            out.append(
-                CredField(
-                    path=path or name,
-                    title=title if isinstance(title, str) and title else name,
-                    required=bool(prop.get('required', True)) and not in_item,
-                )
-            )
-
-        # An object-form enum keys its branches by value; each branch may
-        # expose its own properties.
-        branches = prop.get('enum')
-        if isinstance(branches, dict):
-            for branch in branches.values():
-                if isinstance(branch, dict):
-                    _walk_properties(branch.get('properties'), out, in_item)
-
-        _walk_properties(prop.get('properties'), out, in_item)
-        item = prop.get('item')
-        if isinstance(item, dict):
-            _walk_properties([item], out, True)
+    for field in secret_fields(properties):
+        out.append(CredField(path=field['path'], title=field['title'], required=field['required'] and not in_item))
 
 
 def _connection_of(definition: Mapping[str, Any]) -> tuple:
@@ -196,8 +163,78 @@ def _connection_of(definition: Mapping[str, Any]) -> tuple:
     )
 
 
+def _secrets_of(summary: Mapping[str, Any]) -> List[CredField]:
+    """Read a summary's ``secrets``: one `CredField` per ``{path, title, required}`` entry.
+
+    The server lists them for a node with no `credentials` block, from the
+    same walk `_walk_properties` makes of a full definition. An entry that is
+    not an object or has no string ``path`` is left out, as the walk leaves
+    out a leaf it cannot name a path for; a member that is not a list holds
+    none.
+    """
+    secrets = summary.get('secrets')
+    if not isinstance(secrets, list):
+        return []
+    fields: List[CredField] = []
+    for entry in secrets:
+        if not isinstance(entry, Mapping):
+            continue
+        path = entry.get('path')
+        if not isinstance(path, str) or not path:
+            continue
+        title = entry.get('title')
+        fields.append(
+            CredField(
+                path=path,
+                title=title if isinstance(title, str) and title else path,
+                required=bool(entry.get('required', True)),
+            )
+        )
+    return fields
+
+
+def catalog_from_summaries(services: Any) -> Dict[str, Integration]:
+    """Build the credential catalog from the services list (`get_services()`), one summary per node.
+
+    The same catalog `catalog_from_definitions` builds from full
+    definitions, read from the members the list carries for it: a summary's
+    `credentials` block (a node that runs on a keyring connection), or else
+    its ``secrets`` (the settings of its own config flagged ``"secret":
+    true``). A node with neither is not listed, and neither is a summary
+    that is not an object.
+
+    Args:
+        services: The list's ``services`` map: node name to its summary.
+
+    Returns:
+        The catalog entries by node name.
+    """
+    out: Dict[str, Integration] = {}
+    if not isinstance(services, dict):
+        return out
+    for name, summary in services.items():
+        if not isinstance(summary, dict):
+            continue
+        connection, label, scopes = _connection_of(summary)
+        fields: List[CredField] = []
+        if connection is None:
+            fields = _secrets_of(summary)
+            if not fields:
+                continue
+        out[name] = Integration(
+            name=name,
+            title=summary.get('title') or name,
+            docs=summary.get('documentation') or '',
+            fields=tuple(fields),
+            connection=connection,
+            scopes=scopes,
+            connection_label=label,
+        )
+    return out
+
+
 def catalog_from_definitions(definitions: Any) -> Dict[str, Integration]:
-    """Build the credential catalog from `getServices` definitions.
+    """Build the credential catalog from full service definitions (`get_service()` each).
 
     Only nodes that actually declare a credential appear: a `credentials`
     block (a node that runs on a keyring connection), or else a setting

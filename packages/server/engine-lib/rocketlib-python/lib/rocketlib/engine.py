@@ -371,6 +371,74 @@ def getServiceSchema(logicalType: str) -> Dict:
 getServiceSchema = engLib.getServiceSchema  # noqa
 
 
+def loadInstalledNodes(folders: Optional[List[str]] = None) -> None:
+    """
+    Load nodes into this engine.
+
+    An engine starts with no node. This scans the folder of node sources
+    (once, in an engine started ``--nodes=<folder>``) and then installed
+    nodes, and registers every node type that is not registered yet. It may
+    be called again after more nodes are installed.
+
+    Args:
+        folders: The names of the node folders under the installed nodes
+            folder to load, with the shared core; no other installed folder
+            is read. A run passes the nodes its pipeline names, once they
+            are installed and before the pipeline is loaded, so a folder
+            another run installed beside them is never read; the server
+            passes an empty list. None loads every installed node, which is
+            also what a process that never calls this gets on its first
+            read of the registry.
+
+    Raises:
+        Exception: A definition the scan found is refused.
+    """
+    ...
+
+
+loadInstalledNodes = engLib.loadInstalledNodes  # noqa
+
+
+def nodesSourceDir() -> str:
+    """
+    Return the folder of node sources this engine was started with
+    (``--nodes=<folder>``, resolved to a full path), or '' when it was given
+    none. A node found there is used before one in the installed nodes
+    folder. The server gives its runs the same folder.
+    """
+    ...
+
+
+nodesSourceDir = engLib.nodesSourceDir  # noqa
+
+
+def requiredNodes(task: Dict) -> list:
+    """
+    Return the nodes a task's pipeline needs: every node type its components
+    name, in lower case and sorted, each once.
+
+    A run asks this of the task file it was started with before it loads its
+    nodes: these are the nodes to install. No node inserts another, so the
+    components' providers are the whole list. A built-in is named by its type
+    (``llm_openai``), a published node by ``<developerId>.<name>``.
+
+    Args:
+        task: The task JSON, as the engine's task file holds it
+            (``{config: {pipeline: {components: [...]}}}``).
+
+    Returns:
+        The names; empty for a task with no pipeline.
+    """
+    config = task.get('config') if isinstance(task, dict) else None
+    pipeline = config.get('pipeline') if isinstance(config, dict) else None
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    names = {
+        str(component.get('provider') or '').lower() for component in components or [] if isinstance(component, dict)
+    }
+    names.discard('')
+    return sorted(names)
+
+
 def getServiceDefinitions(custom: list = [], internal: bool = False) -> Dict:
     """
     Return every service schema, plus the caller's custom service definitions if any.

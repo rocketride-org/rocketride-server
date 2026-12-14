@@ -4,7 +4,8 @@
 	// The shipped definitions were removed from OSS in 3cf3cf32.
 	//
 	"title": "SharePoint",
-	"protocol": "ms-sharepointcpp://",
+	"version": "1.0.0",
+	"protocol": "ms_sharepointcpp://",
 	"node": "cpp",
 	//
 	// Required (for "node": "cpp"):

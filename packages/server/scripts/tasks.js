@@ -75,6 +75,7 @@ const {
 	STATE_FILE,
 	getBuildBaseEnv,
 	invokingHome,
+	SEED_DIR,
 } = require('../../../scripts/lib');
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
@@ -86,6 +87,9 @@ const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
 const SERVER_DIR = path.join(PACKAGES_DIR, 'server');
 const DIST_DIR = path.join(DIST_ROOT, 'server');
 const DIST_ARTIFACTS_DIR = path.join(DIST_ROOT, 'artifacts');
+
+// The nodes this build seeds, each in its own folder: a C++ node's library is beside its definition
+const SEED_NODES_DIR = path.join(SEED_DIR, 'nodes');
 
 // Version files generated at configuration time
 const SOURCE_EXCLUDE = ['version.h', 'version.rc'];
@@ -350,6 +354,11 @@ async function copyPythonEnv(options = {}) {
 		await syncFile(pipSh, path.join(DIST_DIR, 'pip'), { package: true }, stats);
 	}
 
+	// The engine's Python baseline, common to every Python module (nodes, ai, ...). At the engine
+	// root, where depends() finds it among the engine's own requirement files
+	const baseline = path.join(rocketridePython, 'requirements.txt');
+	await syncFile(baseline, path.join(DIST_DIR, 'requirements.txt'), { package: true }, stats);
+
 	if (isWindows()) {
 		const libDir = path.join(vcpkgInstalled, 'lib');
 		const libsDest = path.join(DIST_DIR, 'libs');
@@ -363,90 +372,6 @@ async function copyPythonEnv(options = {}) {
 	}
 
 	return { copied: true, stats };
-}
-
-// The constraints lock every engine installs node, ai and rocketlib requirements against.
-// Committed beside depends.py, which reads it there, so it ships with rocketlib's lib.
-const CONSTRAINTS_LOCK = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'lib', 'constraints.lock');
-
-/**
- * The staged engine's Python library folder, where its depends.py and lock live,
- * found in dist/server itself: a downloaded engine has no vcpkg checkout to ask
- * for its Python version (getPythonLibDest would throw "Python port not found").
- *
- * @returns {Promise<string>} The folder holding the staged depends.py.
- */
-async function stagedPythonLibDir() {
-	if (isWindows()) return path.join(DIST_DIR, 'lib');
-	const found = await glob('lib/python3.*/depends.py', { cwd: DIST_DIR, absolute: true, nodir: true });
-	if (found.length !== 1) {
-		throw new Error(
-			`Expected one staged depends.py under ${path.join(DIST_DIR, 'lib', 'python3.*')}, found ${found.length}`
-		);
-	}
-	return path.dirname(found[0]);
-}
-
-/**
- * Check, resolving nothing, that the committed constraints lock records every
- * requirement and override line the dist's files ask for (the set depends()
- * reads), and was resolved for the engine's Python. Fails naming each missing
- * line and its file; a requirements change fails here until its change also
- * refreshes the lock.
- *
- * @returns {object} The action, its run step.
- */
-function makeCheckLockAction() {
-	return {
-		description: 'Check the constraints lock covers every requirement',
-		run: async (_ctx, task) => {
-			const depends = path.join(await stagedPythonLibDir(), 'depends.py');
-			await execCommand(path.join(DIST_DIR, 'engine'), [depends, '--check-lock', CONSTRAINTS_LOCK], {
-				task,
-				cwd: DIST_DIR,
-			});
-		},
-	};
-}
-
-/**
- * Resolve the constraints lock from the set depends() reads and write the
- * committed copy: the only step that moves it, run on purpose by a person or
- * in a change to the requirements, never by a build. Needs the package index.
- * The requirement files are read from dist/server, so ai, the nodes and
- * rocketlib's lib are synced from this checkout first: a refresh then sees
- * an edit made since the last build.
- *
- * @returns {object} The action, its steps.
- */
-function makeRefreshLockAction() {
-	return {
-		description: 'Resolve the constraints lock (needs the package index)',
-		steps: ['ai:sync', 'nodes:sync', 'server:resolve-lock'],
-	};
-}
-
-/**
- * The refresh itself, after the syncs: rocketlib's lib from this checkout
- * into the staged engine, the resolve, then the new lock beside the staged
- * depends.py, which reads it there.
- *
- * @returns {object} The action, its run step.
- */
-function makeResolveLockAction() {
-	return {
-		run: async (_ctx, task) => {
-			const libDir = await stagedPythonLibDir();
-			const rocketlibLib = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'lib');
-			await syncDir(rocketlibLib, libDir, { mirror: false, package: true });
-			await execCommand(
-				path.join(DIST_DIR, 'engine'),
-				[path.join(libDir, 'depends.py'), '--refresh-lock', CONSTRAINTS_LOCK],
-				{ task, cwd: DIST_DIR }
-			);
-			await syncFile(CONSTRAINTS_LOCK, path.join(libDir, 'constraints.lock'), { package: true });
-		},
-	};
 }
 
 async function syncRocketlibPythonLib(options = {}) {
@@ -1316,21 +1241,21 @@ function makeInstallPipAction() {
 
 // Install the build/test harness deps (pytest, huggingface_hub, ...) through depends()
 // rather than a direct pip install, so they resolve under the same merged constraints
-// as everything else — the pydantic/cryptography pins in the node/ai requirements apply
-// here too, so nothing floats to 'latest' that a later install would downgrade. Runs
-// after nodes:sync/ai:sync so those requirement files are in the dist for the constraint
-// compile; depends() is idempotent (dry-run skips already-satisfied installs).
+// as everything else — the pydantic/cryptography pins in the engine's baseline and ai's
+// requirements apply here too, so nothing floats to 'latest' that a later install would
+// downgrade. Runs after ai:sync and after the baseline is staged at the engine root, so
+// those requirement files are in the dist for the constraint compile; depends() is
+// idempotent (dry-run skips already-satisfied installs).
 function makeSetupTestDepsAction() {
 	return {
 		description: 'Install build/test deps via depends',
 		run: async (ctx, task) => {
 			const enginePath = path.join(DIST_DIR, 'engine');
 			const buildReq = path.join(SERVER_DIR, 'build-requirements.txt');
-			// The node packages' shared baseline too: the root `nodes` package no
-			// longer installs it at import (a validator import resolves no pip), the
-			// engine installs it on its run path, and the test harness imports nodes
-			// without that path
-			const nodesReq = path.join(PACKAGES_DIR, '..', 'nodes', 'src', 'nodes', 'requirements.txt');
+			// The engine's Python baseline too (staged as requirements.txt at the engine
+			// root): a validator import resolves no pip, and the test harness imports
+			// nodes without a run
+			const baselineReq = path.join(SERVER_DIR, 'engine-lib', 'rocketlib-python', 'requirements.txt');
 			// The SERVER's own runtime requirements as well. These install when a server
 			// first starts, through the same depends() the engine runs on its own path -- so a
 			// dist where a server has started once passes, and a FRESH dist fails six tests with
@@ -1347,7 +1272,7 @@ function makeSetupTestDepsAction() {
 			// rather than letting a later install downgrade an earlier one.
 			const installAll =
 				'from depends import depends; ' +
-				[buildReq, nodesReq, aiReq, aiWebReq].map((req) => `depends(${JSON.stringify(req)})`).join('; ');
+				[buildReq, baselineReq, aiReq, aiWebReq].map((req) => `depends(${JSON.stringify(req)})`).join('; ');
 			await execCommand(enginePath, ['-c', installAll], {
 				task,
 				cwd: DIST_DIR,
@@ -1456,6 +1381,8 @@ function makeRunAptestAction(options = {}) {
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
+			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
+			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
 		},
 	};
@@ -1474,6 +1401,8 @@ function makeRunEngtestAction(options = {}) {
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
+			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
+			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
 		},
 	};
@@ -1488,6 +1417,8 @@ function makeRunNodetestAction(options = {}) {
 			if (options.trace?.length) {
 				args.push(`--trace=${options.trace.join(',')}`);
 			}
+			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
+			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
 		},
 	};
@@ -1533,11 +1464,8 @@ function makeBuildAction() {
 			// the staged libc++, or the build fails here rather than a node dying
 			// at its first use in a run
 			'server:check-runtime-libs',
-			// The committed constraints lock must record every line those files ask for:
-			// checked, never resolved, so a build does not depend on the day's package index
-			'server:check-lock',
-			// After sync, the node/ai requirement files are in the dist, so depends()
-			// has the full constraint set — install the test/runtime deps through it.
+			// After sync, the engine's own requirement files are in the dist, so depends()
+			// has the engine's constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
 			// The shell platform ships WITH the server (static/shell bundle,
 			// /client/shell tgz, the materialized .rocketride/shell package),
@@ -1678,9 +1606,6 @@ function makeTestAction() {
 					),
 					'server:compile-tests',
 					'server:copy-test-data',
-					// The engine's own tests build pipelines over Python nodes (parse to
-					// response): unpacked from the node archive, as EaaS does for a run
-					'nodes:place',
 					parallel(
 						[
 							'java:submodule-test',
@@ -1827,9 +1752,6 @@ module.exports = {
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },
-		{ name: 'server:check-lock', action: makeCheckLockAction },
-		{ name: 'server:refresh-lock', action: makeRefreshLockAction },
-		{ name: 'server:resolve-lock', action: makeResolveLockAction },
 		{ name: 'server:copy-test-data', action: makeCopyTestDataAction },
 		{ name: 'server:run-aptest', action: makeRunAptestAction },
 		{ name: 'server:run-engtest', action: makeRunEngtestAction },

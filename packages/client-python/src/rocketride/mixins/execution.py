@@ -65,7 +65,7 @@ from .._json_numbers import (
     reject_json_constant,
 )
 from ..core import CommandException, DAPClient
-from ..core.constants import SUBMIT_INLINE_MAX
+from ..core.constants import FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX
 from ..core.exceptions import PipeException
 from ..types.pipeline import SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel
 from ..types.task import TASK_STATUS
@@ -231,8 +231,11 @@ class ExecutionMixin(DAPClient):
         from the app's version.
 
         Data up to ``SUBMIT_INLINE_MAX`` bytes travels inline in the one
-        request; larger data, and every call with ``on_sse``, streams through
-        a pipe on the control the server answered with (same result).
+        request; larger data streams through a pipe on the control the
+        server answered with (same result). A call with ``on_sse`` goes
+        inline to a server that names one-frame requests among its login
+        answer's ``serverFeatures`` (it stamps the request's events with the
+        request's number); to any other it streams.
 
         Args:
             name: The pipeline's address (XOR with pipeline/filepath).
@@ -327,14 +330,29 @@ class ExecutionMixin(DAPClient):
 
         # Step 3: inline in one request, unless the SDK must stream. No
         # deadline on either side: the request runs until the pipeline
-        # answers or fails.
-        inline = data is not None and on_sse is None and len(data) <= SUBMIT_INLINE_MAX
+        # answers or fails. A call with an SSE callback goes inline only to a
+        # server that stamps a one-frame request's events with the request's
+        # number (it names the feature in its login answer); to any other it
+        # streams, as it always did
+        connected = getattr(self, '_connect_result', None) or {}
+        sse_inline = on_sse is None or FEATURE_ONE_FRAME in (connected.get('serverFeatures') or ())
+        inline = data is not None and sse_inline and len(data) <= SUBMIT_INLINE_MAX
         if inline:
             arguments['data'] = data
         message = self.build_request(command='rrext_submit', arguments=arguments)
         if self._on_trace:
             self._on_trace(self.TRACE_REQUEST, message)
-        response = await self.request(message)
+        # The inline request's SSE events reach on_sse by the request's own
+        # number, registered before the request goes out
+        seq = message.get('seq')
+        listening = inline and on_sse is not None and isinstance(seq, int)
+        if listening:
+            self._register_sse_request(seq, on_sse)
+        try:
+            response = await self.request(message)
+        finally:
+            if listening:
+                self._unregister_sse_request(seq)
         if self.did_fail(response):
             if self._on_trace:
                 self._on_trace(self.TRACE_ERROR, response)

@@ -11,10 +11,10 @@ folder; only the connection is a stand-in (the shape test_cmd_deploy builds).
 """
 
 import io
-import os
 import json
 import stat
 import zipfile
+from collections import OrderedDict
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -32,7 +32,7 @@ PI_BREAKOUT = '<svg xmlns="http://www.w3.org/2000/svg"><?x ><img/src/onerror=ale
 
 
 def _conn(teams=None, developer_id='acme'):
-    """A DeployCommands connection with an account: org org-1, user u1, team t1 with task.control."""
+    """A DeployCommands connection with an account: org org-1, user u1, team t1 with node.publish."""
     conn = DeployCommands.__new__(DeployCommands)
     DeployCommands.__init__(conn, 1, MagicMock(), MagicMock())
     conn._account_info = SimpleNamespace(
@@ -46,7 +46,7 @@ def _conn(teams=None, developer_id='acme'):
             'permissions': [],
             'teams': teams
             if teams is not None
-            else [{'id': 't1', 'name': 'research', 'permissions': ['task.control']}],
+            else [{'id': 't1', 'name': 'research', 'permissions': ['node.publish']}],
         },
         sysPermissions=[],
     )
@@ -68,7 +68,13 @@ def _conn(teams=None, developer_id='acme'):
 def _package(module='acme__echo', services=None, files=None, marker=None, symlink=None):
     """A .rrnode: one folder named after the module, with its marker and a services.json."""
     node_id = module.replace('__', '.', 1)
-    definition = {'protocol': f'{node_id}://', 'node': 'python', 'path': f'nodes.{module}', 'icon': 'echo.svg'}
+    definition = {
+        'protocol': f'{node_id}://',
+        'node': 'python',
+        'path': f'nodes.{module}',
+        'icon': 'echo.svg',
+        'properties': [],
+    }
     contents = {
         '.rrnode': json.dumps(marker if marker is not None else {'name': module, 'contract': CONST_NODES_CONTRACT}),
         'services.json': json.dumps({**definition, **(services or {})}),
@@ -90,9 +96,8 @@ def _package(module='acme__echo', services=None, files=None, marker=None, symlin
 
 @pytest.fixture
 def rail(monkeypatch, tmp_path):
-    """The account's real deployments backend and file store over a temp folder, the rail switched on."""
+    """The account's real deployments backend and file store over a temp folder."""
     monkeypatch.setenv('RR_STORE_URL', f'filesystem://{tmp_path}')
-    monkeypatch.setenv(node_deploy.RAIL_ENV, '1')
     Store.reset()
     monkeypatch.setattr(account, '_deployments_backend', None)
     monkeypatch.setattr(account, 'review_ladder', True)
@@ -223,6 +228,94 @@ async def test_a_published_node_resolves_on_its_rung_and_for_nobody_else(rail, t
 
 
 @pytest.mark.asyncio
+async def test_resolving_a_node_reads_its_rows_once_and_a_request_reads_them_once_however_often_it_asks(
+    rail, monkeypatch
+):
+    await _add(_conn(), _package(), deployTo='@me')
+    caller = _caller('u1', [])
+
+    reads = []
+    real_rows, real_versions, real_get = account.publish_of_app, account.deployments_versions, account.publish_get
+
+    async def rows(org_id, kind, node_id):
+        reads.append(('rows', node_id))
+        return await real_rows(org_id, kind, node_id)
+
+    async def versions(org_id, node_id):
+        reads.append(('versions', node_id))
+        return await real_versions(org_id, node_id)
+
+    async def binding(*args):
+        reads.append(('binding', args[2]))
+        return await real_get(*args)
+
+    monkeypatch.setattr(account, 'publish_of_app', rows)
+    monkeypatch.setattr(account, 'deployments_versions', versions)
+    monkeypatch.setattr(account, 'publish_get', binding)
+
+    # One resolve: the node's rows, once; the version and its record are on the row
+    node = (await node_deploy.resolve_nodes(caller, ['acme.echo']))['acme.echo']
+    assert (node['version'], node['module'], node['orgId']) == (1, 'acme__echo', 'org-1')
+    assert node['artifactPath'] and node['sha256']
+    assert reads == [('rows', 'acme.echo')]
+
+    # Outside a request each resolve asks the rail again
+    await node_deploy.resolve_nodes(caller, ['acme.echo'])
+    assert reads == [('rows', 'acme.echo')] * 2
+
+    # Inside one request the first answer stands, for that caller alone
+    reads.clear()
+    token = node_deploy.begin_rail_reads()
+    try:
+        for _ in range(3):
+            assert (await node_deploy.resolve_nodes(caller, ['acme.echo']))['acme.echo']['version'] == 1
+        assert reads == [('rows', 'acme.echo')]
+        with pytest.raises(PermissionError, match='not published to you'):
+            await node_deploy.resolve_nodes(_caller('u2', []), ['acme.echo'])
+        assert reads == [('rows', 'acme.echo')] * 2
+    finally:
+        node_deploy.end_rail_reads(token)
+
+    # And the next request reads the rail anew
+    await node_deploy.resolve_nodes(caller, ['acme.echo'])
+    assert reads == [('rows', 'acme.echo')] * 3
+
+
+@pytest.mark.asyncio
+async def test_requests_that_resolve_one_node_at_the_same_moment_share_one_read_of_its_rows(rail, monkeypatch):
+    import asyncio
+
+    await _add(_conn(), _package(), deployTo='@me')
+    reads = []
+    real = account.publish_of_app
+
+    async def rows(org_id, kind, node_id):
+        reads.append(node_id)
+        # Every request is asking before the first read answers
+        await asyncio.sleep(0.05)
+        return await real(org_id, kind, node_id)
+
+    monkeypatch.setattr(account, 'publish_of_app', rows)
+
+    # Sixteen runs started together, each its own request: one read, and each caller its own answer
+    owner, other = _caller('u1', []), _caller('u2', [])
+    answers = await asyncio.gather(
+        *(node_deploy.resolve_nodes(owner, ['acme.echo']) for _ in range(15)),
+        node_deploy.resolve_nodes(other, ['acme.echo']),
+        return_exceptions=True,
+    )
+
+    assert reads == ['acme.echo']
+    assert [answer['acme.echo']['version'] for answer in answers[:15]] == [1] * 15
+    assert isinstance(answers[15], PermissionError)
+    assert node_deploy._row_reads == {}
+
+    # Nothing is kept once the read has answered: the next request reads the rail anew
+    await node_deploy.resolve_nodes(owner, ['acme.echo'])
+    assert reads == ['acme.echo'] * 2
+
+
+@pytest.mark.asyncio
 async def test_a_draft_node_is_not_published_to_the_store(rail):
     with pytest.raises(ValueError, match='not approved for the store'):
         await _add(_conn(), _package(), deployTo='@public')
@@ -231,24 +324,125 @@ async def test_a_draft_node_is_not_published_to_the_store(rail):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('switch', ['unset', '0'])
-async def test_a_server_whose_rail_is_off_takes_no_node(rail, monkeypatch, switch):
-    if switch == 'unset':
-        monkeypatch.delenv(node_deploy.RAIL_ENV)
-    else:
-        monkeypatch.setenv(node_deploy.RAIL_ENV, switch)
+async def test_an_upload_may_not_take_the_name_of_a_node_the_platform_seeds(rail):
+    """A seeded node keeps its name: an upload under it is refused, and no version is added beside the seed's."""
+    from ai.account.seed_apps import SEED_COMMENT, SYSTEM_ACTOR
 
-    with pytest.raises(ValueError, match='Uploading nodes is off'):
+    seed = {'kind': 'node', 'nodeId': 'acme.echo', 'module': 'acme__echo', 'sha256': '0' * 64}
+    await account.deployments_publish('org-1', 'acme.echo', seed, SYSTEM_ACTOR, comment=SEED_COMMENT, state='ready')
+
+    with pytest.raises(ValueError, match='acme.echo is a node the platform provides'):
         await _add(_conn(), _package())
 
-    assert await _versions() == []
+    assert [entry['version'] for entry in await _versions()] == [1]
 
 
 @pytest.mark.asyncio
-async def test_a_caller_without_task_control_cannot_upload(rail):
-    conn = _conn(teams=[{'id': 't1', 'name': 'research', 'permissions': ['task.monitor']}])
+async def test_an_upload_may_not_carry_the_comment_the_platform_marks_its_seeds_with(rail):
+    """The seed mark is the platform's: an upload that carried it would close its own name to every later upload."""
+    from ai.account.seed_apps import SEED_COMMENT
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(ValueError, match='comment may not be'):
+        await _add(_conn(), _package(), comment=SEED_COMMENT)
+
+    assert not await _versions()
+
+    # Any other comment is the caller's own, and is stored
+    await _add(_conn(), _package(), comment='first cut')
+    (entry,) = await _versions()
+    assert entry['comment'] == 'first cut'
+
+
+def _replace_with_a_member_who_may_not_publish(conn):
+    """A second `auth` on the connection: another member of the same org, on the same team, without node.publish."""
+    conn._account_info = SimpleNamespace(
+        userId='u2',
+        displayName='u2',
+        email='u2@example.com',
+        devTeam='t1',
+        organization={
+            'id': 'org-1',
+            'developerId': 'acme',
+            'permissions': [],
+            'teams': [{'id': 't1', 'name': 'research', 'permissions': []}],
+        },
+        sysPermissions=[],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('read', ['summary_record', 'deployments_versions'])
+async def test_an_upload_is_refused_when_the_session_changes_while_the_node_is_checked(rail, monkeypatch, read):
+    """The permission is checked on one session: a session that replaces it during a read stores nothing under its name."""
+    from ai.modules.task.types import SessionChanged
+
+    conn = _conn()
+    if read == 'summary_record':
+        real_summary = node_deploy.summary_record
+
+        def replaced_summary(node):
+            _replace_with_a_member_who_may_not_publish(conn)
+            return real_summary(node)
+
+        monkeypatch.setattr(node_deploy, 'summary_record', replaced_summary)
+    else:
+        real_versions = account.deployments_versions
+
+        async def replaced_versions(*args, **kwargs):
+            rows = await real_versions(*args, **kwargs)
+            _replace_with_a_member_who_may_not_publish(conn)
+            return rows
+
+        monkeypatch.setattr(account, 'deployments_versions', replaced_versions)
+
+    with pytest.raises(SessionChanged, match='nothing was added'):
+        await _add(conn, _package())
+
+    assert not await _versions()
+
+
+@pytest.mark.parametrize(
+    ('given', 'named'),
+    [
+        ('llm_openai', 'llm_openai'),
+        ('rocketride.llm_openai', 'llm_openai'),
+        ('RocketRide.llm_openai', 'llm_openai'),
+        # A published node keeps its id, and so does a name that is no node's
+        ('acme.echo', 'acme.echo'),
+        ('rocketride.a.b', 'rocketride.a.b'),
+        ('rocketride.', 'rocketride.'),
+        (None, None),
+    ],
+)
+def test_a_platform_node_has_one_name_in_a_pipeline(given, named):
+    """`rocketride.<type>` and `<type>` are the same node: the pipeline names it by its type."""
+    assert node_deploy.pipeline_node_name(given) == named
+
+
+def test_a_pipeline_is_copied_only_when_a_component_is_renamed():
+    plain = {'schema': 2, 'components': [{'id': 'a', 'provider': 'webhook'}, {'id': 'b', 'provider': 'acme.echo'}]}
+    assert node_deploy.with_node_names(plain) is plain
+
+    spelled = {
+        'schema': 2,
+        'components': [{'id': 'a', 'provider': 'rocketride.webhook', 'input': [{'lane': 'text', 'from': 'b'}]}],
+    }
+    renamed = node_deploy.with_node_names(spelled)
+    assert renamed == {
+        'schema': 2,
+        'components': [{'id': 'a', 'provider': 'webhook', 'input': [{'lane': 'text', 'from': 'b'}]}],
+    }
+    # The caller's own pipeline is left as it was given
+    assert spelled['components'][0]['provider'] == 'rocketride.webhook'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('held', [['task.monitor'], ['task.control'], ['pipeline.publish', 'app.publish']])
+async def test_a_caller_without_node_publish_cannot_upload(rail, held):
+    """Uploading a node needs node.publish on a team: running tasks, or publishing another kind, is not enough."""
+    conn = _conn(teams=[{'id': 't1', 'name': 'research', 'permissions': held}])
+
+    with pytest.raises(PermissionError, match="Permission 'node.publish' denied"):
         await _add(conn, _package())
 
     assert await _versions() == []
@@ -479,17 +673,15 @@ PIPELINE = {'schema': 2, 'components': [{'id': 'w', 'provider': 'webhook'}, {'id
 
 
 @pytest.fixture
-def engine(rail, monkeypatch, tmp_path):
-    """What the engine answers for a published node's definitions, and the nodes/ folder runs unpack into."""
+def engine(rail, monkeypatch):
+    """What the engine answers for one published node's definition, over a node store that kept no expansion."""
     from ai.modules.task import node_store
 
-    nodes_dir = tmp_path / 'nodes'
-    nodes_dir.mkdir()
-    listed = {'services': {'acme.echo': {'title': 'Echo', 'properties': {'p': 1}}}}
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: listed)
-    monkeypatch.setattr(node_store.node_release, 'nodes_dir', lambda: str(nodes_dir))
-    monkeypatch.setattr(node_store, '_definitions', {})
-    monkeypatch.setattr(node_store, '_schemas', {})
+    def entry(definition):
+        return {'title': 'Echo', 'protocol': definition['protocol'], 'properties': {'p': 1}}
+
+    monkeypatch.setattr(node_store, 'engine_entry', entry)
+    monkeypatch.setattr(node_store, '_expanded', OrderedDict())
     return node_store
 
 
@@ -527,20 +719,6 @@ async def test_a_key_scoped_to_its_pipelines_still_resolves_their_nodes(engine):
 
 
 @pytest.mark.asyncio
-async def test_with_the_rail_off_a_run_naming_a_published_node_is_refused(engine, monkeypatch):
-    await _add(_conn(), _package(), deployTo='@me')
-    monkeypatch.delenv(node_deploy.RAIL_ENV)
-
-    # The copy an earlier run unpacked is still in nodes/, so the name is refused, not left to the engine
-    with pytest.raises(PermissionError, match='acme.echo is not served: this server runs without'):
-        await engine.resolve(_caller('u1', []), PIPELINE)
-    assert (
-        await engine.resolve(_caller('u1', []), {'schema': 2, 'components': [{'id': 'w', 'provider': 'webhook'}]}) == {}
-    )
-    assert await engine.resolve(_caller('u1', [])) == {}
-
-
-@pytest.mark.asyncio
 async def test_a_resolved_node_serves_the_lookups_of_its_request_alone(engine):
     import contextvars
 
@@ -560,23 +738,6 @@ async def test_a_resolved_node_serves_the_lookups_of_its_request_alone(engine):
 
 
 @pytest.mark.asyncio
-async def test_a_run_unpacks_the_version_it_resolved_and_only_once(engine, monkeypatch):
-    await _add(_conn(), _package(), deployTo='@me')
-    nodes = await engine.resolve(_caller('u1', []), PIPELINE)
-
-    await engine.place_published(nodes)
-
-    folder = os.path.join(engine.node_release.nodes_dir(), 'acme__echo')
-    assert engine.node_packages.digest_of(folder) == nodes['acme.echo']['sha256']
-
-    async def unread(node):
-        pytest.fail('an unpacked version is not read again')
-
-    monkeypatch.setattr(node_deploy, 'read_package', unread)
-    await engine.place_published(nodes)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'target, reached, not_reached',
     [
@@ -585,14 +746,191 @@ async def test_a_run_unpacks_the_version_it_resolved_and_only_once(engine, monke
     ],
     ids=['me', 'team'],
 )
-async def test_the_catalogue_resolves_every_node_published_to_the_caller(engine, target, reached, not_reached):
+async def test_the_list_holds_every_node_published_to_the_caller_from_its_row(rail, target, reached, not_reached):
     await _add(_conn(), _package(), deployTo=target)
 
-    nodes = await engine.resolve(_caller(*reached))
+    nodes = await node_deploy.list_nodes(_caller(*reached))
 
     assert list(nodes) == ['acme.echo']
-    assert nodes['acme.echo']['definition'] == {'title': 'Echo', 'properties': {'p': 1}}
-    assert await engine.resolve(_caller(*not_reached)) == {}
+    listed = nodes['acme.echo']
+    assert (listed['version'], listed['orgId'], listed['module']) == (1, 'org-1', 'acme__echo')
+    assert listed['rung'] == ('me' if target == '@me' else 'team')
+    # The summary the upload recorded, as the engine expanded the node's definition
+    assert listed['summary']['protocol'] == 'acme.echo://' and listed['summary']['iconSvg'] == '<svg/>'
+    assert listed['declaration'] is None and 'definition' in listed
+    assert await node_deploy.list_nodes(_caller(*not_reached)) == {}
+
+
+# ==== The list: every node the rail serves a caller, from the rows alone =================
+
+ADMIN = {'userId': 'admin', 'display': 'admin', 'email': ''}
+
+
+async def _version(org_id, node_id, *, state='ready', node=True):
+    """A node version on the rail, its state set, with a node record (a summary of its own) unless ``node`` is False."""
+    namespace, _, name = node_id.partition('.')
+    artifact = {'kind': 'node', 'nodeId': node_id, 'module': f'{namespace}__{name}', 'sha256': f'sha-{node_id}'}
+    record = {
+        'nodeId': node_id,
+        'module': artifact['module'],
+        'sha256': artifact['sha256'],
+        'summary': {'title': node_id, 'protocol': f'{node_id}://'},
+    }
+    metadata = {'node': record} if node else {}
+    entry = await account.deployments_publish(org_id, node_id, artifact, ADMIN, metadata=metadata)
+    version = int(entry['version'])
+    if state != 'private':
+        await account.set_artifact_state(org_id, node_id, version, state, ADMIN)
+    return version
+
+
+async def _bind(org_id, node_id, slot, version, state='enabled'):
+    """Point ``slot`` (an audience string) of ``node_id`` at ``version``, its binding in ``state``."""
+    from ai.account.audience import audience_fields
+
+    await account.publish_set(org_id, 'node', node_id, audience_fields(slot), version, {}, ADMIN)
+    if state != 'enabled':
+        await account.publish_set_state(org_id, 'node', node_id, audience_fields(slot), state, ADMIN)
+
+
+def _member(teams=('t1', 't2')):
+    """u1 of org-1 (developer id acme), a member of ``teams`` in that order."""
+    return _caller('u1', [{'id': team, 'name': team, 'permissions': []} for team in teams])
+
+
+@pytest.mark.asyncio
+async def test_the_list_takes_a_node_at_its_first_rung_me_then_the_first_team_then_org_then_public(rail):
+    versions = [await _version('org-1', 'acme.echo') for _ in range(5)]
+    await _bind('org-1', 'acme.echo', '@public', versions[0])
+    await _bind('org-1', 'acme.echo', '=org/org-1', versions[1])
+    await _bind('org-1', 'acme.echo', '=team/t2', versions[2])
+    await _bind('org-1', 'acme.echo', '=team/t1', versions[3])
+    await _bind('org-1', 'acme.echo', '=user/u1', versions[4])
+
+    async def answer():
+        listed = (await node_deploy.list_nodes(_member()))['acme.echo']
+        return listed['rung'], listed['version']
+
+    assert await answer() == ('me', versions[4])
+    await _bind('org-1', 'acme.echo', '=user/u1', versions[4], state='removed')
+    assert await answer() == ('team', versions[3])
+    # The first team in the caller's order that serves the node answers
+    await _bind('org-1', 'acme.echo', '=team/t1', versions[3], state='removed')
+    assert await answer() == ('team', versions[2])
+    await _bind('org-1', 'acme.echo', '=team/t2', versions[2], state='removed')
+    assert await answer() == ('org', versions[1])
+    await _bind('org-1', 'acme.echo', '=org/org-1', versions[1], state='removed')
+    assert await answer() == ('public', versions[0])
+
+
+@pytest.mark.asyncio
+async def test_a_team_the_caller_is_no_member_of_serves_nothing(rail):
+    version = await _version('org-1', 'acme.echo')
+    await _bind('org-1', 'acme.echo', '=team/t9', version)
+
+    assert await node_deploy.list_nodes(_member()) == {}
+
+
+@pytest.mark.asyncio
+async def test_the_callers_own_rungs_list_only_ids_of_the_callers_own_namespace(rail):
+    version = await _version('org-1', 'zeta.thing')
+    await _bind('org-1', 'zeta.thing', '=user/u1', version)
+
+    assert await node_deploy.list_nodes(_member()) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'state, review',
+    [('disabled', 'ready'), ('enabled', 'failed')],
+    ids=['disabled-binding', 'failed-version'],
+)
+async def test_a_binding_that_does_not_serve_is_left_out(rail, state, review):
+    version = await _version('org-1', 'acme.echo', state=review)
+    await _bind('org-1', 'acme.echo', '=user/u1', version, state=state)
+
+    assert await node_deploy.list_nodes(_member()) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_public_version_not_approved_is_left_out_and_an_internal_rung_serves_it(rail):
+    version = await _version('org-1', 'acme.echo', state='private')
+    await _bind('org-1', 'acme.echo', '@public', version)
+
+    assert await node_deploy.list_nodes(_member()) == {}
+
+    await _bind('org-1', 'acme.echo', '=org/org-1', version)
+    assert (await node_deploy.list_nodes(_member()))['acme.echo']['rung'] == 'org'
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_version_records_no_node_is_left_out(rail):
+    version = await _version('org-1', 'acme.echo', node=False)
+    await _bind('org-1', 'acme.echo', '=user/u1', version)
+
+    assert await node_deploy.list_nodes(_member()) == {}
+
+
+def _saas_store(monkeypatch):
+    """A SaaS store: the public rung of every org listed under '' (here org-1's and local's rows)."""
+    listed = account.publish_list
+
+    async def publish_list(org_id, kind, audiences):
+        if org_id:
+            return await listed(org_id, kind, audiences)
+        return [*await listed('org-1', kind, audiences), *await listed('local', kind, audiences)]
+
+    monkeypatch.setattr(account, 'publish_list', publish_list)
+    monkeypatch.setattr(account, 'capabilities', ('saas',), raising=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('owner, listed', [('org-1', ['acme.echo']), ('org-9', [])], ids=['owner', 'not-owner'])
+async def test_a_public_row_counts_only_from_the_org_that_owns_its_namespace(rail, monkeypatch, owner, listed):
+    version = await _version('org-1', 'acme.echo')
+    await _bind('org-1', 'acme.echo', '@public', version)
+    _saas_store(monkeypatch)
+    owners = AsyncMock(return_value=owner)
+    monkeypatch.setattr(account, 'get_org_of_developer_id', owners)
+    stranger = SimpleNamespace(userId='x1', organization={'id': 'org-2', 'developerId': 'zeta', 'teams': []})
+
+    assert sorted(await node_deploy.list_nodes(stranger)) == listed
+    owners.assert_awaited_once_with('acme')
+
+
+@pytest.mark.asyncio
+async def test_with_no_caller_the_list_is_the_platform_orgs_public_nodes_alone(rail, monkeypatch):
+    platform = await _version('local', 'rocketride.echo')
+    await _bind('local', 'rocketride.echo', '@public', platform)
+    other = await _version('org-1', 'acme.echo')
+    await _bind('org-1', 'acme.echo', '@public', other)
+    _saas_store(monkeypatch)
+
+    nodes = await node_deploy.list_nodes(None)
+
+    # The platform's node is listed by the name a pipeline uses for it
+    assert sorted(nodes) == ['echo'] and nodes['echo']['nodeId'] == 'rocketride.echo'
+
+
+@pytest.mark.asyncio
+async def test_an_uploaded_row_with_no_summary_is_summarized_once_by_its_digest(rail, monkeypatch):
+    # A version uploaded before rows held a summary: its definitions and icons only
+    data = _package()
+    node = node_deploy.inspect_package(data, 'acme')
+    artifact = {'kind': 'node', 'nodeId': 'acme.echo', 'module': 'acme__echo', 'sha256': node['sha256']}
+    entry = await account.deployments_publish('org-1', 'acme.echo', artifact, ADMIN, metadata={'node': node})
+    await _bind('org-1', 'acme.echo', '=user/u1', int(entry['version']))
+    monkeypatch.setattr(node_deploy, '_summaries', OrderedDict())
+    calls = []
+    real = node_deploy.summary_record
+    monkeypatch.setattr(node_deploy, 'summary_record', lambda row: calls.append(row['sha256']) or real(row))
+
+    first = await node_deploy.list_nodes(_member())
+    second = await node_deploy.list_nodes(_member())
+
+    assert first['acme.echo']['summary']['protocol'] == 'acme.echo://'
+    assert second['acme.echo']['summary'] == first['acme.echo']['summary']
+    assert calls == [node['sha256']]
 
 
 def _misc(caller):
@@ -607,36 +945,44 @@ def _misc(caller):
 
 
 @pytest.mark.asyncio
-async def test_the_catalogue_lists_a_node_to_its_callers_and_never_in_the_shared_cache(engine, monkeypatch):
+async def test_the_catalogue_lists_a_node_to_its_callers_from_its_row_and_serves_it_alone_to_them(engine, monkeypatch):
     from ai.modules.task import services_catalog
     from ai.modules.task.commands.cmd_misc import MiscCommands
+    from ai.modules.task.types import TaskError
 
-    # The engine lists what it is given, so a published definition reaching the build would show
-    monkeypatch.setattr(
-        services_catalog,
-        'getServiceDefinitions',
-        lambda custom: {
-            # The engine's scan also registers a published copy an earlier run left in nodes/
-            'services': {'acme.left': {'title': 'L'}, **{d['protocol'].split(':')[0]: {'title': 'T'} for d in custom}},
-            'version': 1,
-        },
-    )
-    services_catalog.invalidate()
+    # The engine's own nodes: none here
+    monkeypatch.setattr(services_catalog, '_engine_listing', ({}, {}, 7))
     await _add(_conn(), _package(), deployTo='@me')
     owner, other = _misc(_caller('u1', [])), _misc(_caller('u2', []))
-    # The first build happens inside a request that serves the node
-    engine.use(await engine.resolve(_caller('u1', [])))
+    # The list is built from the rows: no definition is read, so no node is expanded
+    expanded = []
+    real = engine.expanded
+
+    async def counted(node):
+        expanded.append(node['nodeId'])
+        return await real(node)
+
+    monkeypatch.setattr(engine, 'expanded', counted)
 
     summary = (await MiscCommands.on_rrext_services(owner, {}))['body']
-    one = (await MiscCommands.on_rrext_services(owner, {'arguments': {'service': 'acme.echo'}}))['body']
-    every = (await MiscCommands.on_rrext_services(owner, {'arguments': {'definitions': True}}))['body']
 
-    assert summary['services']['acme.echo'] == {'title': 'Echo', 'icon': '0'}
-    assert summary['icons']['0'] == '<svg/>'
-    assert one == every['services']['acme.echo'] == {'title': 'Echo', 'properties': {'p': 1}}
-    assert not [name for name in (await MiscCommands.on_rrext_services(other, {}))['body']['services'] if '.' in name]
-    assert await services_catalog.get_service('acme.echo') is None
-    services_catalog.invalidate()
+    assert expanded == []
+    assert summary['version'] == 7
+    listed = summary['services']['acme.echo']
+    assert listed['protocol'] == 'acme.echo://' and listed['icon'] == '0' and 'iconSvg' not in listed
+    assert summary['icons'] == {'0': '<svg/>'}
+    assert (await MiscCommands.on_rrext_services(other, {}))['body']['services'] == {}
+
+    # One node, for its caller: its full entry, as the engine expanded its definition, with no icon
+    one = (await MiscCommands.on_rrext_services(owner, {'arguments': {'service': 'acme.echo'}}))['body']
+    assert one == {'title': 'Echo', 'protocol': 'acme.echo://', 'properties': {'p': 1}}
+    assert expanded == ['acme.echo']
+    with pytest.raises(ValueError, match="Service 'acme.echo' not found"):
+        await MiscCommands.on_rrext_services(other, {'arguments': {'service': 'acme.echo'}})
+
+    # Every node's full entry at once is no form a client can ask for
+    with pytest.raises(TaskError, match='definitions is removed'):
+        await MiscCommands.on_rrext_services(owner, {'arguments': {'definitions': True}})
 
 
 @pytest.mark.asyncio
@@ -692,110 +1038,95 @@ async def test_the_config_panel_resolves_the_node_published_to_its_caller(engine
 
 
 @pytest.mark.asyncio
-async def test_an_engine_never_replaces_the_files_of_a_version_another_engine_runs(engine, monkeypatch):
-    from ai.modules.task.task_engine import TaskEngine
-    from ai.modules.task.types import EngineState
+async def test_an_uploaded_versions_requirement_files_are_stored_apart_from_its_package_unchanged(engine, monkeypatch):
+    """They are in the version's dist/ folder byte for byte, and a run's are read from there, not the package."""
+    from ai.account.deployment_backend import artifact_content_dir
 
-    await _add(_conn(), _package(), deployTo='@me')
-    first = await engine.resolve(_caller('u1', []), PIPELINE)
-    await _add(_conn(), _package(services={'title': 'v2'}), deployTo='@me')
-    second = await engine.resolve(_caller('u1', []), PIPELINE)
-    monkeypatch.setattr(engine, 'place', lambda resolved, isolated=False: [])
+    # Line ends a text read would change; a file that is no requirement file
+    files = {'requirements.txt': 'requests>=2\r\nhttpx\r\n', 'overrides.txt': 'numpy<2\n', 'notes.txt': 'requests\n'}
+    await _add(_conn(), _package(files=files), deployTo='@me')
 
-    def task(nodes, state, pool):
-        built = TaskEngine.__new__(TaskEngine)
-        built.nodes, built.state, built._server = nodes, state, SimpleNamespace(engines=pool)
-        built._launcher = SimpleNamespace(isolated=True)
-        return built
+    (entry,) = await _versions()
+    dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
+    raw = Store.instance()._store
+    assert await raw.list_files(dist) == [f'{dist}overrides.txt', f'{dist}requirements.txt']
+    assert await raw.read_bytes(f'{dist}requirements.txt') == b'requests>=2\r\nhttpx\r\n'
+    assert await raw.read_bytes(f'{dist}overrides.txt') == b'numpy<2\n'
 
-    pool = {}
-    running = pool['a'] = task(first, EngineState.RUNNING, pool)
-    # The published node's folder is among those an isolated run copies into its container
-    assert await running._place_nodes({}) == ['acme__echo']
-    starting = pool['b'] = task(second, EngineState.NEW, pool)
-
-    # Both read the one nodes/: the version the running engine loads stays on disk
-    with pytest.raises(RuntimeError, match=r'acme.echo v1 is running on this server; v2 runs once it stops'):
-        await starting._place_nodes({})
-    folder = os.path.join(engine.node_release.nodes_dir(), 'acme__echo')
-    assert engine.node_packages.digest_of(folder) == first['acme.echo']['sha256']
-
-    # Once it stopped, the next version replaces it
-    running.state = EngineState.STOPPED
-    await starting._place_nodes({})
-    assert engine.node_packages.digest_of(folder) == second['acme.echo']['sha256']
-
-    # Its own version on disk is no pass while another engine starts the other one: that start replaces the files
-    pool['c'] = task(first, EngineState.STARTING, pool)
-    with pytest.raises(RuntimeError, match=r'acme.echo v1 is running on this server; v2 runs once it stops'):
-        await task(second, EngineState.NEW, pool)._place_nodes({})
+    # The version a run resolves is read from those files
+    monkeypatch.setattr(engine, '_requirements', OrderedDict())
+    monkeypatch.setattr(node_deploy, 'read_package', AsyncMock(side_effect=AssertionError('the package was read')))
+    nodes = await engine.resolve(_caller('u1', []), PIPELINE)
+    assert await engine.requirement_files(nodes['acme.echo']) == {
+        'overrides.txt': 'numpy<2\n',
+        'requirements.txt': 'requests>=2\r\nhttpx\r\n',
+    }
 
 
 @pytest.mark.asyncio
-async def test_a_published_node_runs_only_in_a_container(engine, monkeypatch):
-    from ai.modules.task.task_engine import TaskEngine
-    from ai.modules.task.types import EngineState
+async def test_a_version_stored_before_its_requirement_files_were_kept_apart_is_read_from_its_package(
+    engine, monkeypatch
+):
+    from ai.account.deployment_backend import artifact_content_dir
 
-    await _add(_conn(), _package(), deployTo='@me')
-    resolved = await engine.resolve(_caller('u1', []), PIPELINE)
-    monkeypatch.setattr(engine, 'place', lambda resolved, isolated=False: [])
+    await _add(_conn(), _package(files={'requirements.txt': 'requests>=2\r\n'}), deployTo='@me')
+    (entry,) = await _versions()
+    # As an upload stored it before: the package alone
+    raw = Store.instance()._store
+    dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
+    await raw.delete_file(f'{dist}requirements.txt')
+    assert await raw.list_files(dist) == []
 
-    def task(nodes, isolated):
-        built = TaskEngine.__new__(TaskEngine)
-        built.nodes, built.state, built._server = nodes, EngineState.NEW, SimpleNamespace(engines={})
-        built._launcher = SimpleNamespace(isolated=isolated)
-        return built
-
-    # On the server's host (spawn) the run is refused before anything is unpacked
-    with pytest.raises(PermissionError, match=r'acme.echo is published and runs only in a container'):
-        await task(resolved, isolated=False)._place_nodes({})
-    assert not os.path.exists(os.path.join(engine.node_release.nodes_dir(), 'acme__echo'))
-
-    # A run with no published node is not touched
-    assert await task({}, isolated=False)._place_nodes({}) == []
-    # In a container it is placed
-    assert await task(resolved, isolated=True)._place_nodes({}) == ['acme__echo']
+    monkeypatch.setattr(engine, '_requirements', OrderedDict())
+    nodes = await engine.resolve(_caller('u1', []), PIPELINE)
+    assert await engine.requirement_files(nodes['acme.echo']) == {'requirements.txt': 'requests>=2\r\n'}
 
 
 @pytest.mark.asyncio
-async def test_the_catalogue_leaves_out_a_node_no_rung_serves_the_caller(engine, monkeypatch):
+async def test_a_version_uploaded_with_no_requirement_file_stores_none_and_has_none(engine, monkeypatch):
+    from ai.account.deployment_backend import artifact_content_dir
+
     await _add(_conn(), _package(), deployTo='@me')
-    listed = account.publish_list
 
-    async def publish_list(org_id, kind, audiences):
-        # The store also holds a row no rung serves the caller (withdrawn, in review)
-        return [*await listed(org_id, kind, audiences), {'projectId': 'acme.ghost'}]
+    (entry,) = await _versions()
+    assert await Store.instance()._store.list_files(f'{artifact_content_dir(entry["artifactPath"])}/dist/') == []
+    monkeypatch.setattr(engine, '_requirements', OrderedDict())
+    nodes = await engine.resolve(_caller('u1', []), PIPELINE)
+    assert await engine.requirement_files(nodes['acme.echo']) == {}
 
-    monkeypatch.setattr(account, 'publish_list', publish_list)
 
-    assert list(await engine.resolve(_caller('u1', []))) == ['acme.echo']
+@pytest.mark.asyncio
+async def test_a_node_no_rung_serves_the_caller_is_refused_to_a_run_and_left_out_of_a_description(engine):
+    await _add(_conn(), _package(), deployTo='@me')
+    ghost = {'schema': 2, 'components': [{'id': 'e', 'provider': 'acme.echo'}, {'id': 'g', 'provider': 'acme.ghost'}]}
+
     with pytest.raises(PermissionError, match='acme.ghost is not published to you'):
-        await engine.resolve(_caller('u1', []), {'schema': 2, 'components': [{'id': 'g', 'provider': 'acme.ghost'}]})
+        await engine.resolve(_caller('u1', []), ghost)
+    assert list(await engine.resolve(_caller('u1', []), ghost, strict=False)) == ['acme.echo']
 
 
 @pytest.mark.asyncio
-async def test_a_node_the_engine_refuses_is_left_out_of_the_catalogue_and_refuses_a_run(engine, monkeypatch):
-    from ai.modules.task import node_store
-
+async def test_a_node_the_engine_refuses_refuses_a_run_and_is_left_out_named_of_a_description(engine, monkeypatch):
     await _add(_conn(), _package(), deployTo='@me')
     await _add(_conn(), _package('acme__bad'), deployTo='@me')
-    parse = node_store.getServiceDefinitions
+    stand_in = engine.engine_entry
 
-    def refusing(definitions, *args):
-        if any(d.get('protocol') == 'acme.bad://' for d in definitions):
+    def refusing(definition):
+        if definition.get('protocol') == 'acme.bad://':
             raise ValueError('acme.bad: invalid definition')
-        return parse(definitions, *args)
+        return stand_in(definition)
 
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', refusing)
+    monkeypatch.setattr(engine, 'engine_entry', refusing)
     warned = []
-    monkeypatch.setattr(node_store, 'warning', warned.append)
+    monkeypatch.setattr(engine, 'warning', warned.append)
+    both = {'schema': 2, 'components': [{'id': 'e', 'provider': 'acme.echo'}, {'id': 'b', 'provider': 'acme.bad'}]}
 
-    # The catalogue still lists the other node
-    assert list(await engine.resolve(_caller('u1', []))) == ['acme.echo']
-    assert warned == ['NODE_REFUSED: acme.bad is not served: acme.bad: invalid definition']
     # A run that names it is refused
     with pytest.raises(ValueError, match='invalid definition'):
-        await engine.resolve(_caller('u1', []), {'schema': 2, 'components': [{'id': 'b', 'provider': 'acme.bad'}]})
+        await engine.resolve(_caller('u1', []), both)
+    # A description leaves it out, named
+    assert list(await engine.resolve(_caller('u1', []), both, strict=False)) == ['acme.echo']
+    assert warned == ['NODE_REFUSED: acme.bad v1 is not served: acme.bad: invalid definition']
 
 
 @pytest.mark.asyncio
@@ -820,7 +1151,7 @@ async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine,
     await account.set_artifact_state('org-1', 'acme.echo', 1, 'ready', {'userId': 'admin'})
     await pointer._deploy_deploy({}, store)
     member = _caller('u3', [])
-    assert list(await engine.resolve(member)) == ['acme.echo']
+    assert (await node_deploy.list_nodes(member))['acme.echo']['rung'] == 'public'
     monkeypatch.setattr(account, 'get_org_of_developer_id', AsyncMock(return_value='org-1'))
     stranger = SimpleNamespace(
         userId='x1', organization={'id': 'org-2', 'developerId': 'zeta', 'teams': []}, endpoints=None
@@ -828,12 +1159,6 @@ async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine,
     nodes = await engine.resolve(stranger, PIPELINE)
     assert (nodes['acme.echo']['version'], nodes['acme.echo']['orgId']) == (1, 'org-1')
 
-    # The catalogue lists it too: a SaaS store lists the public rung of every org under ''
-    listed = account.publish_list
-
-    async def publish_list(org_id, kind, audiences):
-        return await listed('org-1' if org_id == '' else org_id, kind, audiences)
-
-    monkeypatch.setattr(account, 'publish_list', publish_list)
-    monkeypatch.setattr(account, 'capabilities', ('saas',), raising=False)
-    assert list(await engine.resolve(stranger)) == ['acme.echo']
+    # The list holds it too: a SaaS store lists the public rung of every org under ''
+    _saas_store(monkeypatch)
+    assert list(await node_deploy.list_nodes(stranger)) == ['acme.echo']

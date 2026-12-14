@@ -5,7 +5,6 @@ ALL = frozenset(
         'data',
         'mcp',
         'pipe',
-        'services',
         'shell',
         'task',
         'task_http',

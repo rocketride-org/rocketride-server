@@ -1,5 +1,6 @@
 {
 	"title": "CrewAI Agent",
+	"version": "1.0.0",
 	"protocol": "agent_crewai://",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],

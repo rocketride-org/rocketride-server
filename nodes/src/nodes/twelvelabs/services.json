@@ -1,5 +1,6 @@
 {
 	"title": "TwelveLabs",
+	"version": "1.0.0",
 	"protocol": "twelvelabs://",
 	"classType": ["video"],
 	"capabilities": [],

@@ -557,9 +557,31 @@ environment as it is.
 ./builder nodes:test-full --list-skipped=marker   # those tests are no longer listed
 ```
 
+### What `test` and `test-full` run
+
+The long-running tests are kept out of `nodes:test` and `ai:test`. Each `test-full`
+task runs its long-running tests first and then everything its `test` task runs:
+
+| Task | Runs first | Then |
+| --- | --- | --- |
+| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the doors' tests of the ai package (`packages/ai/tests/ai/egress/doors`), their `slow` cases each in a process of its own | `nodes:test` |
+| `ai:test-full` | the ai tests marked `full` (the files listed in `packages/ai/tests/conftest.py`), then the ones marked `slow`, each in a process of its own | `ai:test` |
+
+The doors' tests are with the nodes because the door nodes (`rocketride_sql`,
+`rocketride_vector`, `rocketride_graph`) are what use the doors. A `nodes:test-full`
+run that selects tests (`--pytest`, `--pytest-pattern`, `--markers`) leaves them out:
+the selection names node tests. To run the doors' tests, or some of them, by themselves:
+
+```bash
+./builder ai:run-pytest-doors
+./builder ai:run-pytest-doors --pytest=-k --pytest=test_values
+```
+
+The hosted CI runs `test`, so it runs none of the long-running tests.
+
 ### Full tests (`fulltest`)
 
-`nodes:test-full` also runs every profile listed under the `fulltest` key
+`nodes:test-full` runs every profile listed under the `fulltest` key
 (`test_dynamic_full.py`). These groups load real models, so:
 
 - Before the server starts, a warmup pass downloads the models of the selected

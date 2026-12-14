@@ -55,6 +55,7 @@ from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import rocketlib
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
@@ -676,7 +677,7 @@ async def test_a_submit_that_sends_an_env_on_a_request_source_runs_on_the_same_c
     assert 'env' not in first['ignored'] and 'env' in second['ignored']
 
     # Both opens went to that engine under the one global key, which nothing released
-    opens = [(sent_to, arguments) for sent_to, sub, arguments in data_path if sub == 'open']
+    opens = [(sent_to, arguments) for sent_to, sub, arguments in data_path if sub == 'process']
     assert [sent_to for sent_to, _ in opens] == [engine, engine]
     assert [arguments['_caller']['globalKey'] for _, arguments in opens] == [old_key, old_key]
     assert all('env' not in arguments['_caller'] for _, arguments in opens)
@@ -1155,43 +1156,31 @@ async def test_a_submit_whose_engine_a_restart_moved_off_while_it_waited_for_run
 
 
 @pytest.mark.asyncio
-async def test_a_cleanup_close_that_outlives_its_submit_settles_the_drain_when_it_finishes(
+async def test_a_submit_that_fails_while_its_control_moves_settles_the_drain_when_it_returns(
     catalog, engines, deployments, monkeypatch
 ):
-    """No further request is needed: the close ending is the last binding on the engine the control moved off."""
+    """No further request is needed: the frame ending is the last binding on the engine the control moved off."""
     ts = _server()
-    monkeypatch.setattr(cmd_submit, 'CONST_SUBMIT_CLOSE_SECONDS', 0.05)
-    closing = asyncio.Event()
     seen: Dict[str, Any] = {}
 
     async def send(self, request):
-        """The engine: a restart lands during the write, which fails; the cleanup close waits."""
+        """The engine: a restart lands while the request runs, and the request fails."""
         arguments = request['arguments']
-        sub = arguments['subcommand']
-        if sub == 'write':
-            # The control moves while its request is open here: this engine drains it
-            seen['engine'] = self
-            seen['control'] = ts._task_control[arguments['_caller']['controlId']]
-            await _restart(ts, seen['control'], _rewired())
-            raise TaskError(TaskError.CANCELLED, 'Pipe 1: the request was cancelled')
-        if sub == 'close':
-            await closing.wait()
-        return {'body': {'pipeId': 1}}
+        # The control moves while its request is open here: this engine drains it
+        seen['engine'] = self
+        seen['control'] = ts._task_control[arguments['_caller']['controlId']]
+        await _restart(ts, seen['control'], _rewired())
+        # Its one binding is still open on the drained engine, which keeps the hold meanwhile
+        seen['held'] = seen['control'].finishing_on(self) and self.holds == {seen['control'].key}
+        raise TaskError(TaskError.CANCELLED, 'the request was cancelled')
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
     with pytest.raises(TaskError):
         await submit_tests._submit(submit_tests._conn(ts, _caller()), pipeline=_pipeline(), data=b'x')
 
-    # The submit returned with its close still running: the drained engine keeps the hold
+    # The submit returned: its binding ended and the drain let go, with no request through the control
     old, control = seen['engine'], seen['control']
-    assert control.finishing_on(old) and old.holds == {control.key} and engines == []
-
-    # The close finishes: its binding ends and the drain lets go, with no request through the control
-    closing.set()
-    for _ in range(100):
-        if engines:
-            break
-        await asyncio.sleep(0.01)
+    assert seen['held']
     await global_key_tests._drain(ts)
     assert engines == [(old, 'restart')] and control.draining == [] and old.holds == frozenset()
 
@@ -2674,15 +2663,134 @@ async def test_a_restart_that_resolves_another_version_of_a_published_node_moves
     """The version a restart resolves is the control's from then on; its next request starts that version's engine."""
     versions = iter(['sha-1', 'sha-2'])
 
-    async def resolve(account_info, pipeline):
-        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        # A start's resolution (the published nodes, then the seeded ones); a lookup's reads none here
+        if not engine_rows:
+            return {}, {}
+        return {'acme.echo': {'sha256': next(versions), 'module': 'acme__echo'}}, {}
 
-    monkeypatch.setattr(task_server_module.node_store, 'resolve', resolve)
+    async def requirement_files(node):
+        # The rail's files of a version, which the stand-in rows above have no store path for
+        return {'requirements.txt': f'echo-of-{node["sha256"]}\n'}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server_module.node_store, 'requirement_files', requirement_files)
+    # A server started with no node sources: every node's files are its rail version's
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
     ts = _server()
     control = await _start(ts, _pipeline())
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-1\n'}}
 
     await _restart(ts, control, _pipeline())
 
     assert control.nodes['acme.echo']['sha256'] == 'sha-2' and control.moved
+    # The requirement files move with the version
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': 'echo-of-sha-2\n'}}
     new = await ts.ensure_engine(control)
     assert new.nodes == control.nodes
+    assert new.node_requirements == control.node_requirements
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_keeps_the_nodes_its_person_was_served(catalog, engines, monkeypatch):
+    """The restarter's rungs may serve another version of a node (their own @me one): the run keeps its person's."""
+    asked = []
+
+    async def resolve_kinds(account_info, pipeline, *, strict=True, engine_rows=True):
+        # A start's or a restart's resolution: each person's rungs serve a version of their own
+        if not engine_rows:
+            return {}, {}
+        user = getattr(account_info, 'userId', '') or 'nobody'
+        asked.append(user)
+        return {'acme.echo': {'sha256': f'sha-of-{user}', 'module': 'acme__echo'}}, {}
+
+    read = []
+
+    async def requirement_files(node):
+        # The rail's files of a version, which the stand-in rows above have no store path for
+        read.append(node['sha256'])
+        return {'requirements.txt': f'echo-of-{node["sha256"]}\n'}
+
+    monkeypatch.setattr(task_server_module.node_store, 'resolve_kinds', resolve_kinds)
+    monkeypatch.setattr(task_server_module.node_store, 'requirement_files', requirement_files)
+    # A server started with no node sources: every node's files are its rail version's
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    served = copy.deepcopy(control.nodes)
+    held = served['acme.echo']['sha256']
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': f'echo-of-{held}\n'}}
+    asked.clear()
+    read.clear()
+
+    result = await _restart_as(ts, control, _pipeline(), _person('user-b'))
+
+    # Nothing was resolved through user-b's rungs, and the run holds the version it held
+    assert result['token'] == control.control_id
+    assert asked == [] and control.nodes == served
+    # With that version's requirement files, gathered again from the rows it kept
+    assert read == [held]
+    assert control.node_requirements == {'acme__echo': {'requirements.txt': f'echo-of-{held}\n'}}
+
+    # The person's own restart resolves through their rungs, as before
+    await _restart_as(ts, control, _pipeline(), _person('user-a'))
+    assert asked == ['user-a']
+
+
+@pytest.mark.asyncio
+async def test_another_person_restarting_with_a_platform_node_named_by_its_rail_id_is_accepted(catalog, engines):
+    """``rocketride.prompt`` and ``prompt`` name one node: the body in the other spelling is the same pipeline."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
+    stored = copy.deepcopy(control.pipeline)
+    spelled = _pipeline(instructions=['Be brief.'])
+    spelled['components'][1]['provider'] = 'rocketride.prompt'
+
+    refused = None
+    try:
+        await _restart_as(ts, control, spelled, _person('user-b'))
+    except PermissionError as e:
+        refused = str(e)
+    assert refused is None
+    assert _by_component_id(control.pipeline) == _by_component_id(stored)
+
+    # A change in that spelling is still a change
+    spelled['components'][1]['config'] = {'instructions': ['Be thorough.']}
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, spelled, _person('user-b'))
+    assert _by_component_id(control.pipeline) == _by_component_id(stored)
+
+
+@pytest.mark.asyncio
+async def test_a_version_whose_source_drives_itself_as_built_is_not_repointed_by_any_caller(
+    catalog, engines, deployments, monkeypatch
+):
+    """The source's node was promoted between the call's read and the build: as built it listens, and no call moves the run."""
+    import dataclasses
+
+    from . import test_resolve_target as resolve_tests
+
+    resolve_tests._promote(deployments, 1, 'v1')
+    ts = resolve_tests._server()
+    # task.control passes a start's permission check: the refusal is the stop-first rule, not a permission
+    controller = resolve_tests._team_reader(['task.data', 'task.control'])
+    control = await resolve_tests._resolve(ts, ADDRESS, controller, 'task.data')
+    assert control.version == 1
+
+    build = task_server_module.TaskServer._build_spec
+
+    async def built_as_a_listener(self, candidate, launch_args, **kwargs):
+        # Version 2's spec, built from the node the rail serves by then, drives itself
+        shape = await build(self, candidate, launch_args, **kwargs)
+        return dataclasses.replace(shape, self_driven=True) if candidate.version == 2 else shape
+
+    monkeypatch.setattr(task_server_module.TaskServer, '_build_spec', built_as_a_listener)
+    resolve_tests._promote(deployments, 2, 'v2')
+    reason = None
+    try:
+        await resolve_tests._resolve(ts, ADDRESS, controller, 'task.data')
+    except TaskError as e:
+        reason = e.reason
+
+    assert reason == 'superseded'
+    assert control.version == 1 and resolve_tests._instructions(control) == ['v1'] and control.restarting is None

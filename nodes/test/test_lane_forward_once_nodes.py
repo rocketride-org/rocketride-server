@@ -10,9 +10,8 @@ The engine forwards a lane handler's incoming argument after the handler returns
 unless it raised Ec.PreventDefault (__checkCallParent, engLib/python/call.hpp).
 Seven handlers across five nodes forwarded explicitly and returned normally, so the
 payload they forwarded reached downstream twice. For the nodes that forward an enriched or converted
-copy, the second delivery was the unmodified original. context_optimizer, added later, had the
-same shape: the trimmed question and the untrimmed original both went downstream. So did
-memory_persistent (#1638), on all six exits of its questions and answers handlers.
+copy, the second delivery was the unmodified original. memory_persistent (#1638), added
+later, had the same shape on all six exits of its questions and answers handlers.
 
 A second shape leaks the same way: summarization, tool_guild and tool_n8n only buffer
 their input in the lane handlers and emit their own result from flush(), so the raw
@@ -26,7 +25,6 @@ stub for the node's own IGlobal module, so no API key, model or SDK is involved.
 """
 
 import contextlib
-import copy
 import importlib.util
 import os
 import re
@@ -261,8 +259,6 @@ def _make_stubs():
     stubs['ai.common.schema'].DocMetadata = FakeMetadata
     stubs['ai.common.schema'].Question = FakeQuestion
     stubs['ai.common.schema'].QuestionType = types.SimpleNamespace(QUESTION='question')
-    stubs['ai.common.schema'].QuestionHistory = types.SimpleNamespace
-    stubs['ai.common.schema'].QuestionText = types.SimpleNamespace
     stubs['ai.common.schema'].Answer = FakeAnswer
     # Only the tool faces of tool_guild / tool_n8n call these; the lane handlers never do.
     stubs['ai.common.utils'].normalize_tool_input = lambda args, **kw: args
@@ -720,132 +716,6 @@ def test_mistral_mixed_batch_delivers_each_document_once():
 
     assert len(delivered) == 1, f'expected only the converted document, got {len(delivered)}'
     assert [d.type for d in delivered] == ['Text']
-
-
-# ============================================================================
-# context_optimizer: forwards a trimmed copy, so the untrimmed original must not follow
-# ============================================================================
-
-
-class _BudgetQuestion:
-    """The Question fields context_optimizer budgets, plus the two methods it calls."""
-
-    def __init__(self, text):
-        """Build a question with one entry and no documents or history.
-
-        Args:
-            text: The question entry's text.
-        """
-        self.role = 'You are helpful.'
-        self.questions = [types.SimpleNamespace(text=text)]
-        self.documents = []
-        self.history = []
-
-    def model_copy(self, update=None):
-        """Return a shallow copy with *update* applied, as pydantic does.
-
-        Args:
-            update: Attribute values to set on the copy.
-
-        Returns:
-            The copy.
-        """
-        clone = copy.copy(self)
-        clone.__dict__.update(update or {})
-        return clone
-
-    def getPrompt(self):
-        """Render the question text; enough for the overhead measurement."""
-        return ' '.join(q.text for q in self.questions)
-
-
-class _StubOptimizer:
-    """Trims every question to a fixed marker, as a tiny token budget would."""
-
-    def count_tokens(self, text, encoding=None):
-        """Count whitespace-separated words.
-
-        Args:
-            text: The text to measure.
-            encoding: Ignored tokenizer name.
-
-        Returns:
-            The word count.
-        """
-        return len(text.split())
-
-    def optimize(self, question, system_prompt, documents, history, overhead_tokens):
-        """Return an optimizer result whose question was truncated.
-
-        Args:
-            question: The merged question text.
-            system_prompt: The role text, returned unchanged.
-            documents: The documents, returned unchanged.
-            history: The history messages, returned unchanged.
-            overhead_tokens: The measured prompt overhead, echoed in the metadata.
-
-        Returns:
-            A result dict in ContextOptimizer.optimize's shape.
-        """
-        return {
-            'system_prompt': system_prompt,
-            'question': 'TRIMMED',
-            'documents': documents,
-            'history': history,
-            'metadata': {
-                'tokens_used': 1,
-                'tokens_saved': 2,
-                'overhead_tokens': overhead_tokens,
-                'components_truncated': ['query'],
-                'model': 'stub',
-                'total_limit': 3,
-            },
-        }
-
-
-def _context_optimizer(optimizer):
-    """Build a context_optimizer instance with the given optimizer.
-
-    Args:
-        optimizer: The call's optimizer (beginInstance builds it from the call's settings), or None for config mode.
-
-    Returns:
-        (inst, fake_instance).
-    """
-    inst, fake = _build('context_optimizer', types.SimpleNamespace(catalog=None))
-    inst.optimizer = optimizer
-    return inst, fake
-
-
-def test_context_optimizer_delivers_only_the_trimmed_question():
-    """The trimmed copy is delivered, and the untrimmed original is not."""
-    inst, fake = _context_optimizer(_StubOptimizer())
-    question = _BudgetQuestion('a question far longer than the budget allows')
-
-    delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeQuestions(question), lambda: delivered.append(question))
-    delivered.extend(fake.delivered.get('questions', []))
-
-    assert len(delivered) == 1, (
-        f'questions lane delivered {len(delivered)} questions. The trimmed copy and the '
-        f'untrimmed original both arrive unless writeQuestions suppresses the default forward'
-    )
-    assert delivered[0] is not question
-    assert delivered[0].questions[0].text == 'TRIMMED'
-    assert question.questions[0].text == 'a question far longer than the budget allows'
-
-
-def test_context_optimizer_question_delivered_once_without_optimizer():
-    """The optimizer-is-None branch forwards too, so it needs its own suppression."""
-    inst, fake = _context_optimizer(None)
-    question = _BudgetQuestion('hello?')
-
-    delivered = []
-    _simulate_engine_dispatch(lambda: inst.writeQuestions(question), lambda: delivered.append(question))
-    delivered.extend(fake.delivered.get('questions', []))
-
-    assert len(delivered) == 1, f'questions lane delivered {len(delivered)} questions, expected 1'
-    assert delivered[0].questions[0].text == 'hello?'
 
 
 # ============================================================================

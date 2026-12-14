@@ -28,8 +28,8 @@ import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
@@ -196,6 +196,8 @@ export class DataPipe {
 	private _traceId?: string;
 	private _opened = false;
 	private _closed = false;
+	/** True while this pipe holds the SSE subscription a server without one-frame requests needs. */
+	private _subscribed = false;
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -316,24 +318,30 @@ export class DataPipe {
 			this._token = controlId;
 		}
 
-		// If an SSE callback was provided, subscribe (the server narrows by
-		// slot) and register under the request tree: the slot is reused by the
-		// next binding once this pipe closes, the traceId never is
+		// If an SSE callback was provided, register it under the request tree:
+		// the slot is reused by the next binding once this pipe closes, the
+		// traceId never is. A server that names one-frame requests delivers a
+		// tree's events to the connection that opened it, whatever that
+		// connection subscribed to, so no subscription is sent; any other
+		// server narrows a subscription by slot
 		if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
-			try {
-				await this._client.setEvents(this._token, ['SSE'], this._pipeId);
-			} catch (err) {
-				// Roll back: don't leave the pipe half-open on the server.
+			if (!this._client._oneFrame) {
 				try {
-					await this.close();
-				} catch {
-					// Best-effort cleanup
+					// Set before the await: the server can have stored the entry even when the request fails or times out
+					this._subscribed = true;
+					await this._client.setEvents(this._token, ['SSE'], this._pipeId);
+				} catch (err) {
+					// Roll back: don't leave the pipe half-open on the server.
+					try {
+						await this.close();
+					} catch {
+						// Best-effort cleanup
+					}
+					const errMsg = err instanceof Error ? err.message : String(err);
+					const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
+					throw new PipeException({ message: msg });
 				}
-				const errMsg = err instanceof Error ? err.message : String(err);
-				const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
-				throw new PipeException({ message: msg });
 			}
-
 			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
 			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
 		}
@@ -490,16 +498,19 @@ export class DataPipe {
 			this._closed = true;
 			this._opened = false;
 
-			// Unregister SSE callback and scoped monitor subscription
+			// Unregister the SSE callback, and the subscription an older server needed
 			if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
 				if (this._client._ssePipeCallbacks.get(this._pipeId) === this._onSSE) {
 					this._client._ssePipeCallbacks.delete(this._pipeId);
 				}
 				this._client._sseTraceCallbacks.delete(this._traceId);
-				try {
-					await this._client.setEvents(this._token, [], this._pipeId);
-				} catch {
-					// Best-effort cleanup
+				if (this._subscribed) {
+					this._subscribed = false;
+					try {
+						await this._client.setEvents(this._token, [], this._pipeId);
+					} catch {
+						// Best-effort cleanup
+					}
 				}
 			}
 		}
@@ -651,6 +662,28 @@ export class RocketRideClient extends DAPClient {
 	 * reused. `_ssePipeCallbacks` keeps its frozen type and is no longer read.
 	 */
 	readonly _sseTraceCallbacks = new Map<string, (type: string, data: Record<string, unknown>) => Promise<void>>();
+
+	/**
+	 * SSE callbacks by a one-frame request's own number (its DAP `seq`). Such a
+	 * request is answered only when it has run, so its traceId is not known
+	 * while its events arrive: the server stamps this connection's copy of each
+	 * with the number the request was sent under (`requestSeq`).
+	 */
+	private readonly _sseRequestCallbacks = new Map<number, (type: string, data: Record<string, unknown>) => Promise<void>>();
+
+	/**
+	 * Whether the connected server runs a whole small request in one `process`
+	 * frame. It says so in its login answer (`serverFeatures`). Such a server
+	 * numbers its request trees and delivers a tree's SSE events to the
+	 * connection that opened it, stamped with the request's own number. A
+	 * server that does not say so gets a pipe (open, write, close) and the
+	 * pipe's own SSE subscription.
+	 *
+	 * @returns True when the server named the feature at this login
+	 */
+	get _oneFrame(): boolean {
+		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_ONE_FRAME);
+	}
 
 	// Desired state model — replaces old flag soup
 	private _desiredState: 'detached' | 'attached' | 'authenticated' = 'detached';
@@ -2054,8 +2087,11 @@ export class RocketRideClient extends DAPClient {
 	 * preview has no version, so there the app passes `version` itself (as on
 	 * `use()`).
 	 * Data up to `SUBMIT_INLINE_MAX` bytes
-	 * travels inline in the one request; larger data, and every call with
-	 * `onSSE`, streams through a pipe on the control the server answered with.
+	 * travels inline in the one request; larger data streams through a pipe on
+	 * the control the server answered with. A call with `onSSE` goes inline
+	 * to a server that names one-frame requests among its login answer's
+	 * `serverFeatures` (it stamps the request's events with the request's
+	 * number); to any other it streams.
 	 *
 	 * @param options.name - The pipeline's address (XOR with pipeline/filepath)
 	 * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
@@ -2159,8 +2195,12 @@ export class RocketRideClient extends DAPClient {
 			if (value !== undefined) arguments_[key] = value;
 		}
 
-		// Step 3: inline in one request, unless the SDK must stream
-		const inline = data !== undefined && onSSE === undefined && data.length <= SUBMIT_INLINE_MAX;
+		// Step 3: inline in one request, unless the SDK must stream. A call
+		// with an SSE callback goes inline only to a server that stamps a
+		// one-frame request's events with the request's number (it names the
+		// feature in its login answer); to any other it streams, as it always did
+		const sseInline = onSSE === undefined || this._oneFrame;
+		const inline = data !== undefined && sseInline && data.length <= SUBMIT_INLINE_MAX;
 		if (inline) {
 			arguments_.data = data;
 		}
@@ -2173,7 +2213,8 @@ export class RocketRideClient extends DAPClient {
 		// OUT_OF_CREDITS, TASK_*) on a PipeException
 		const submitRequest = this.buildRequest('rrext_submit', { arguments: arguments_ });
 		this._onTrace?.(TraceType.Request, redactProtocolMessage(submitRequest));
-		const submitResponse = await this.request(submitRequest);
+		// The inline request's SSE events reach onSSE by the request's own number
+		const submitResponse = await this._requestListening(submitRequest, inline ? onSSE : undefined);
 		if (submitResponse.success === false) {
 			this._onTrace?.(TraceType.Error, redactProtocolMessage(submitResponse));
 			const message = String(submitResponse.message ?? '');
@@ -2435,6 +2476,16 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('data must be either a string or Uint8Array');
 		}
 
+		// A small payload goes in ONE request: the server opens, writes and
+		// closes for it (a streamed pipe is three round trips for the same
+		// result). A larger payload, and a server that does not name the
+		// request among its features, keep the pipe below
+		if (buffer.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
+			// The retired option is refused here as the pipe's constructor refuses it
+			refuseTeamOption(team);
+			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
+		}
+
 		// Create and use a temporary pipe for the data
 		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params);
 
@@ -2452,6 +2503,68 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 			throw error;
+		}
+	}
+
+	/**
+	 * Send a whole small payload in one `process` request: what a pipe's open,
+	 * write and close do together.
+	 *
+	 * The request's SSE events reach `onSSE` by the request's own number: the
+	 * callback is registered under it before the request is sent, and the
+	 * server stamps the number on this connection's copy of each event
+	 * (`requestSeq`), so none is missed while the request runs.
+	 *
+	 * @param token - The control id, or an address the server resolves as an open does
+	 * @param objinfo - The object info as the pipe's open would send it
+	 * @param mimetype - The MIME type; undefined is application/octet-stream, the pipe's own default
+	 * @param buffer - The payload
+	 * @param params - Per-call parameter values by public name
+	 * @param onSSE - Callback for the request's SSE events
+	 * @returns The close body
+	 * @throws PipeException when the server refused the request or the pipeline failed it
+	 */
+	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT> {
+		const request = this.buildRequest('rrext_process', {
+			arguments: {
+				subcommand: 'process',
+				object: objinfo,
+				mimeType: mimetype ?? 'application/octet-stream',
+				...(params ? { params } : {}),
+				data: buffer,
+			},
+			token,
+		});
+		const response = await this._requestListening(request, onSSE);
+		if (!this.didFail(response)) {
+			return (response.body ?? {}) as PIPELINE_RESULT;
+		}
+		throw new PipeException({ ...response, message: String(response.message ?? '') || 'Failed to process the data.' });
+	}
+
+	/**
+	 * Send a request whose SSE events reach `onSSE` by the request's own number.
+	 *
+	 * `request()` numbers the frame as it sends it, before it first yields, so
+	 * the number is read off the frame once the call has started: nothing can
+	 * arrive between the two, and the callback is in place before any event of
+	 * the request is.
+	 *
+	 * @param request - The request to send
+	 * @param onSSE - Callback for the request's SSE events; none sends the request as request() does
+	 * @returns The server's response
+	 */
+	private async _requestListening(request: DAPMessage, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<DAPMessage> {
+		const pending = this.request(request);
+		const seq = request.seq;
+		if (onSSE === undefined || typeof seq !== 'number') {
+			return pending;
+		}
+		this._sseRequestCallbacks.set(seq, onSSE);
+		try {
+			return await pending;
+		} finally {
+			this._sseRequestCallbacks.delete(seq);
 		}
 	}
 
@@ -2661,6 +2774,18 @@ export class RocketRideClient extends DAPClient {
 			const objinfo = { name: `Question ${this._nextChatId}` };
 			this._nextChatId += 1;
 
+			// The question as JSON data for the AI system
+			const questionJson = JSON.stringify(question.toDict());
+			const questionBytes = new TextEncoder().encode(questionJson);
+
+			// A question goes in ONE request, as send() sends a small payload: the server
+			// opens, writes and closes for it, and its SSE events reach onSSE by the request's
+			// number. A larger one, and a server that does not name the request among its
+			// features, keep the pipe below
+			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
+				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
+			}
+
 			// Create pipe instance — no provider filter so chat() works with chat, webhook,
 			// and dropper sources. The rocketride-question MIME type routes to the 'questions' lane.
 			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE);
@@ -2670,8 +2795,6 @@ export class RocketRideClient extends DAPClient {
 				await pipe.open();
 
 				// Send the question as JSON data to the AI system
-				const questionJson = JSON.stringify(question.toDict());
-				const questionBytes = new TextEncoder().encode(questionJson);
 				await pipe.write(questionBytes);
 
 				// Close the pipe and get the AI's response
@@ -2797,7 +2920,8 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			this._connectResult = eventBody as unknown as ConnectResult;
+			// What the server does is said once, at login: a refresh of the account keeps it
+			this._connectResult = { ...(eventBody as unknown as ConnectResult), serverFeatures: this._connectResult?.serverFeatures };
 			if (this._connectResult?.userToken) {
 				this._apikey = this._connectResult.userToken;
 			}
@@ -2807,17 +2931,22 @@ export class RocketRideClient extends DAPClient {
 		// by the request tree (never by the slot, which the next pipe reuses)
 		if (eventType === 'apaevt_sse') {
 			const traceId = (eventBody as Record<string, unknown>)?.traceId;
-			if (typeof traceId === 'string') {
-				const cb = this._sseTraceCallbacks.get(traceId);
-				if (cb) {
-					try {
-						const body = eventBody as Record<string, unknown>;
-						const type = (body.type as string) ?? '';
-						const data = (body.data as Record<string, unknown>) ?? {};
-						await cb(type, data);
-					} catch (error) {
-						this.debugMessage(`Error in SSE callback for trace ${traceId}: ${error}`);
-					}
+			let cb = typeof traceId === 'string' ? this._sseTraceCallbacks.get(traceId) : undefined;
+			// ... or to the callback of the one-frame request the server names by its number
+			if (!cb) {
+				const requestSeq = (eventBody as Record<string, unknown>)?.requestSeq;
+				if (typeof requestSeq === 'number') {
+					cb = this._sseRequestCallbacks.get(requestSeq);
+				}
+			}
+			if (cb) {
+				try {
+					const body = eventBody as Record<string, unknown>;
+					const type = (body.type as string) ?? '';
+					const data = (body.data as Record<string, unknown>) ?? {};
+					await cb(type, data);
+				} catch (error) {
+					this.debugMessage(`Error in SSE callback for trace ${traceId}: ${error}`);
 				}
 			}
 		}
@@ -4687,8 +4816,10 @@ export class RocketRideClient extends DAPClient {
 	 * Returns the server's cached service catalog: one SUMMARY per service
 	 * with the display fields (title, classType, lanes, ...) plus a
 	 * deduplicated icon table (`icons`) that each summary's `icon` id
-	 * points into. Configuration schema is not included — call
-	 * {@link getService} when the user opens the configure panel.
+	 * points into. A summary also carries `credentials` (the credential
+	 * type the node runs on) or `secrets` (the settings of its own config
+	 * that hold a secret) when they apply. Configuration schema is not
+	 * included — call {@link getService} for one node's full definition.
 	 *
 	 * @returns Promise resolving to `{ services, icons, version }` where
 	 *          services maps service names to their summaries
@@ -4711,17 +4842,8 @@ export class RocketRideClient extends DAPClient {
 	 * }
 	 * ```
 	 */
-	getServices(): Promise<ServicesResponse>;
-	getServices(options: { definitions: true }): Promise<ServiceDefinitionsResponse>;
-	getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse>;
-	async getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse> {
-		// definitions: every entry is the FULL definition (configuration
-		// schema included) and there is no icons table — the bulk form of
-		// getService(), for callers that need every service's properties
-		return this.call<ServicesResponse | ServiceDefinitionsResponse>(
-			'rrext_services',
-			options?.definitions ? { definitions: true } : {}
-		);
+	async getServices(): Promise<ServicesResponse> {
+		return this.call<ServicesResponse>('rrext_services', {});
 	}
 
 	/**

@@ -1,5 +1,6 @@
 {
 	"title": "OpenSearch",
+	"version": "1.0.0",
 	"protocol": "opensearch://",
 	"classType": ["store"],
 	"capabilities": [],

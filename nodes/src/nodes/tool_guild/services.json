@@ -1,5 +1,6 @@
 {
 	"title": "Guild.ai",
+	"version": "1.0.0",
 	"protocol": "tool_guild://",
 	"classType": ["data", "tool"],
 	"capabilities": ["invoke", "experimental"],

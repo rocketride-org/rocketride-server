@@ -3,6 +3,7 @@
 	// Required: The displayable name of this node
 	//
 	"title": "HydraDB",
+	"version": "1.0.0",
 	//
 	// Required: The protocol is the endpoint protocol
 	//

@@ -34,6 +34,9 @@ from .engine import getCredentialTypes
 from .engine import getServiceDefinition
 from .engine import getServiceDefinitions
 from .engine import getServiceSchema
+from .engine import loadInstalledNodes
+from .engine import nodesSourceDir
+from .engine import requiredNodes
 from .engine import getTask
 from .engine import isCancelled
 from .engine import getVersion
@@ -158,6 +161,9 @@ __all__ = [
     'getServiceDefinition',
     'getServiceDefinitions',
     'getServiceSchema',
+    'loadInstalledNodes',
+    'nodesSourceDir',
+    'requiredNodes',
     'getTask',
     'isCancelled',
     'getVersion',
