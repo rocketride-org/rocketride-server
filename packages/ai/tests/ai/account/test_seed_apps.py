@@ -46,7 +46,7 @@ ENTRY = {'id': APP_ID, 'name': 'Home', 'version': '1.0.0', 'entry': '/apps/rocke
 
 @pytest.fixture
 def static_apps(tmp_path, monkeypatch):
-    """Point the seeder's local bundle root at a temp static/apps tree."""
+    """Point the seeder's local bundle root at a temp seed/apps tree."""
     monkeypatch.setattr(seed_apps, '_local_bundle_root', lambda app_id: str(tmp_path / app_id))
     return tmp_path
 

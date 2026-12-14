@@ -1,5 +1,6 @@
 {
 	"title": "Memory (Internal)",
+	"version": "1.0.0",
 	"protocol": "memory_internal://",
 	"classType": ["memory"],
 	"capabilities": ["invoke"],

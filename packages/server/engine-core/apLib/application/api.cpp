@@ -71,6 +71,24 @@ bool hosted() noexcept {
     return false;
 }
 
+// The folder of node sources the process is started with: --nodes=<folder>
+static Opt NodesSource{"--nodes"};
+
+// The option, or RR_NODES for a process whose command line is not its own
+// to extend (a test binary under its test runner): see api.h
+file::Path nodesSourceDir() noexcept {
+    Text named = NodesSource.val();
+    if (!named) named = plat::env("RR_NODES");
+    if (!named) return {};
+    // One spelling for every reader, whatever folder the process is in: a
+    // relative folder is taken from where this process was started, since a
+    // run the server starts has another working folder and is handed this
+    // value as it stands
+    file::Path path{named};
+    if (path.isRelative()) path = file::cwd() / path;
+    return path.resolve();
+}
+
 // One way, process wide, and read on every expansion. See api.h for why this
 // is a latch rather than a scope carried per thread
 static std::atomic<bool> s_envSealed{false};

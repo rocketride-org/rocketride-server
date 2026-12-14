@@ -1,5 +1,6 @@
 {
 	"title": "HTTP Request",
+	"version": "1.0.0",
 	"protocol": "tool_http_request://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

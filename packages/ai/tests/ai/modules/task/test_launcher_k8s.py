@@ -32,8 +32,8 @@ environment value, every ``$`` doubled), the start stream, the order ``create``
 → ``Running`` → ``attach`` → the stream, a start refused by a waiting reason,
 the exit code from the watch and never from ``kubectl attach``, a lost pod,
 ``terminate`` and ``kill``, both address modes and the port's return, the
-refusal of a loopback address without an alias, the sweep at start and
-the cleanup on a failure, and the metrics sampler.
+refusal of a loopback address without an alias, the sweep and the metrics
+look at start, the cleanup on a failure, and the metrics sampler.
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import launcher as launcher_pkg
 from ai.modules.task import task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
+from ai.modules.task.launcher import docker as docker_runtime
 from ai.modules.task.launcher import k8s as k8
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
@@ -97,8 +98,6 @@ PINNED_BOOTSTRAP = (
     'timeout "$t" head -c "$n" | tar -xf - -C /opt/data\n'
     '[ -f /opt/data/.rr-env ] || { echo "rr-task: the start stream ended early" >&2; exit 1; }\n'
     'set -a; . /opt/data/.rr-env; set +a; rm -f /opt/data/.rr-env\n'
-    'if [ -d /opt/data/.rr-nodes ]; then for d in /opt/data/.rr-nodes/*; do rm -rf /opt/rocketride/nodes/"${d##*/}";'
-    ' mv "$d" /opt/rocketride/nodes/; done; rmdir /opt/data/.rr-nodes; fi\n'
     'umask 022\n'
     'exec "$@"'
 )
@@ -116,17 +115,33 @@ class FakeStream:
     def close(self):
         self._chunks.put_nowait(b'')
 
-    async def readline(self):
-        return await self._chunks.get()
+    def fail(self, error):
+        """The next read raises ``error``, as a pipe whose transport failed."""
+        self._chunks.put_nowait(error)
 
-    async def read(self, _size=-1):
-        return await self._chunks.get()
+    async def _next(self):
+        chunk = await self._chunks.get()
+        if isinstance(chunk, BaseException):
+            raise chunk
+        return chunk
+
+    async def readline(self):
+        return await self._next()
+
+    async def read(self, size=-1):
+        if size >= 0:
+            return await self._next()
+        # To its end, as asyncio's StreamReader: a read cut short keeps nothing
+        chunks = []
+        while chunk := await self._next():
+            chunks.append(chunk)
+        return b''.join(chunks)
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
-        line = await self._chunks.get()
+        line = await self._next()
         if not line:
             raise StopAsyncIteration
         return line
@@ -160,12 +175,14 @@ class FakeProcess:
         self.killed = False
         self.stdin = FakeStdin(log if log is not None else [])
         self.stdout = FakeStream()
+        self.stderr = FakeStream()
         self._exited = asyncio.Event()
 
     def exit(self, code=0):
         """End by itself, as a watch the API server closed does."""
         self.returncode = code
         self.stdout.close()
+        self.stderr.close()
         self._exited.set()
 
     def kill(self):
@@ -181,11 +198,12 @@ class FakeProcess:
 class FakeKubectl:
     """Records every kubectl command; answers from ``responses`` keyed by the subcommand, and plays the watch.
 
-    A key of two words wins over one: ``delete jobs`` is the sweep's delete of them all and ``get jobs``
-    its listing, so a test's ``delete`` or ``get`` answer (one Job, a pod look, metrics) is not taken for them.
+    A key of two words wins over one: ``delete jobs`` is the sweep's delete of them all, ``get jobs``
+    its listing and ``get --raw`` the pod metrics (``metrics``), so a test's ``delete`` or ``get`` answer
+    (one Job, a pod look) is not taken for them.
     """
 
-    def __init__(self, **responses):
+    def __init__(self, metrics=None, **responses):
         self.calls = []
         self.attached = []
         self.spawned = []
@@ -194,8 +212,12 @@ class FakeKubectl:
         self.attach_process = None
         # What happened, in order: every command, and each write to the attach's stdin
         self.log = []
-        # No Job is left from an earlier run unless a test says so
-        self.responses = {'create': self._create, 'get jobs': CliResult(0, '', '')}
+        # No Job is left from an earlier run, and the metrics API has no pod yet, unless a test says so
+        self.responses = {
+            'create': self._create,
+            'get jobs': CliResult(0, '', ''),
+            'get --raw': metrics or CliResult(0, '{"kind": "PodMetricsList", "items": []}', ''),
+        }
         self.responses.update(responses)
         self.attach_error = None
         self.spawn_error = None
@@ -308,6 +330,12 @@ async def _watches_end_with_the_test():
         await launcher._watcher.stop()
 
 
+@pytest.fixture(autouse=True)
+def _hosted_engine(monkeypatch):
+    """A hosted engine unless a test says otherwise: its start waits for the metrics look."""
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)
+
+
 def _server():
     """A stand-in for TaskServer's pool and config."""
     return SimpleNamespace(
@@ -395,20 +423,27 @@ def test_config_takes_server_config_over_environment_over_defaults(monkeypatch):
     assert cfg['image_pull_policy'] == 'Never'
 
 
-def test_config_installs_offline_unless_told_otherwise(monkeypatch):
-    """uv_offline is true by default; RR_K8S_UV_OFFLINE or the server config turn it off, in any case."""
+def test_config_consults_the_index_unless_told_otherwise(monkeypatch):
+    """uv_offline is false by default; RR_K8S_UV_OFFLINE or the server config turn it on, in any case."""
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
-    assert k8s_config({}, {})['uv_offline'] == 'true'
+    assert k8s_config({}, {})['uv_offline'] == 'false'
+    assert k8s_config({}, {'RR_K8S_UV_OFFLINE': ' True '})['uv_offline'] == 'true'
+    assert k8s_config({'k8s': {'uv_offline': True}}, {})['uv_offline'] == 'true'
+    # Said outright, false is false, and the server config wins over the variable either way
     assert k8s_config({}, {'RR_K8S_UV_OFFLINE': ' False '})['uv_offline'] == 'false'
     assert k8s_config({'k8s': {'uv_offline': False}}, {})['uv_offline'] == 'false'
-    # An index in PyPI's place goes with false only; one added to PyPI's keeps the image's cache in reach
+    assert k8s_config({'k8s': {'uv_offline': False}}, {'RR_K8S_UV_OFFLINE': 'true'})['uv_offline'] == 'false'
+    # An index in PyPI's place goes with false only, the default; one added to PyPI's keeps the image's cache in reach
     mirror = 'https://mirror.example/simple'
+    assert k8s_config({}, {'UV_INDEX_URL': mirror})['uv_offline'] == 'false'
     assert k8s_config({}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})['uv_offline'] == 'false'
     # The server config wins over the variable: the way out it names is the config's key
     with pytest.raises(ValueError, match='k8s.uv_offline to false in the server configuration') as refused:
         k8s_config({'k8s': {'uv_offline': 'true'}}, {'UV_INDEX_URL': mirror, 'RR_K8S_UV_OFFLINE': 'false'})
     assert 'RR_K8S_UV_OFFLINE' not in str(refused.value)
-    assert k8s_config({}, {'UV_EXTRA_INDEX_URL': mirror, 'UV_INDEX': mirror})['uv_offline'] == 'true'
+    added = {'UV_EXTRA_INDEX_URL': mirror, 'UV_INDEX': mirror}
+    assert k8s_config({}, {**added, 'RR_K8S_UV_OFFLINE': 'true'})['uv_offline'] == 'true'
+    assert k8s_config({}, added)['uv_offline'] == 'false'
 
 
 def test_config_never_pulls_the_default_image(monkeypatch):
@@ -446,7 +481,7 @@ def test_config_defaults(monkeypatch):
         'runtime_class': '',
         'start_timeout': '120',
         'ttl': '600',
-        'uv_offline': 'true',
+        'uv_offline': 'false',
     }
 
 
@@ -479,8 +514,14 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_NODE': 'same'}, 'NODE_NAME'),
         ({'RR_K8S_INSTANCE': '...'}, 'instance'),
         ({'RR_K8S_UV_OFFLINE': 'yes'}, 'uv_offline'),
-        ({'UV_INDEX_URL': 'https://mirror.example/simple'}, 'UV_INDEX_URL.*RR_K8S_UV_OFFLINE=false'),
-        ({'UV_DEFAULT_INDEX': 'https://mirror.example/simple'}, 'UV_DEFAULT_INDEX.*RR_K8S_UV_OFFLINE=false'),
+        (
+            {'UV_INDEX_URL': 'https://mirror.example/simple', 'RR_K8S_UV_OFFLINE': 'true'},
+            'UV_INDEX_URL.*RR_K8S_UV_OFFLINE=false',
+        ),
+        (
+            {'UV_DEFAULT_INDEX': 'https://mirror.example/simple', 'RR_K8S_UV_OFFLINE': 'true'},
+            'UV_DEFAULT_INDEX.*RR_K8S_UV_OFFLINE=false',
+        ),
     ],
 )
 def test_config_refuses_what_it_cannot_use(monkeypatch, environ, named):
@@ -552,15 +593,17 @@ def test_label_value_fits_what_kubernetes_allows(text, expected):
 
 
 # ---------------------------------------------------------------------------
-# prepare(): the startup sweep and the watch, once
+# prepare(): the startup sweep, the metrics look and the watch, once
 # ---------------------------------------------------------------------------
 
 
 async def test_prepare_sweeps_this_instances_leftovers_then_watches():
     cli = FakeKubectl()
     await _launcher(cli).prepare()
-    assert cli.log == ['delete', 'watch']
+    assert cli.log == ['delete', 'get', 'watch']
     assert cli.call('delete').args == ['delete', 'jobs', '-l', SELECTOR, '--ignore-not-found', '--wait=false']
+    # The request each reading makes, so a cluster that would refuse a reading refuses this one
+    assert cli.call('get').args == ['get', '--raw', METRICS_PATH]
     assert cli.spawned == [
         [
             'get',
@@ -603,9 +646,9 @@ async def test_prepare_runs_once_however_many_tasks_start():
     gate = asyncio.Event()
     original = cli.run
 
-    async def run(args, *, stdin=None, check=True):
+    async def run(args, *, stdin=None, check=True, timeout=None):
         """The fake kubectl, whose delete answers only once the gate opens."""
-        result = await original(args, stdin=stdin, check=check)
+        result = await original(args, stdin=stdin, check=check, timeout=timeout)
         if args[0] == 'delete':
             await gate.wait()
         return result
@@ -635,11 +678,11 @@ async def test_prepare_failure_is_raised_and_retried():
     gate = asyncio.Event()
     original = cli.run
 
-    async def run(args, *, stdin=None, check=True):
+    async def run(args, *, stdin=None, check=True, timeout=None):
         """The fake kubectl, whose delete answers only once the gate opens."""
         if args[0] == 'delete':
             await gate.wait()
-        return await original(args, stdin=stdin, check=check)
+        return await original(args, stdin=stdin, check=check, timeout=timeout)
 
     cli.run = run
     launcher = _launcher(cli)
@@ -663,8 +706,8 @@ async def test_prepare_failure_is_raised_and_retried():
     assert isinstance(error, K8sError) and 'Unable to connect' in str(error)
     assert all(other is error for other in others)
     await launcher.prepare()
-    # One sweep that failed for all three (its delete, then its listing), then one sweep and the watch
-    assert cli.log == ['delete', 'get', 'delete', 'watch']
+    # One sweep that failed for all three (its delete, then its listing), then one sweep, the metrics and the watch
+    assert cli.log == ['delete', 'get', 'delete', 'get', 'watch']
 
 
 async def test_the_sweep_says_how_many_jobs_it_removed(monkeypatch):
@@ -753,6 +796,142 @@ async def test_a_missing_kubectl_is_named():
     cli.spawn_error = FileNotFoundError('kubectl')
     with pytest.raises(K8sError, match='No usable kubectl for --runtime=k8s'):
         await _launcher(cli).prepare()
+
+
+NO_METRICS_API = CliResult(1, '', 'Error from server (NotFound): the server could not find the requested resource')
+NO_LIST_ROLE = CliResult(
+    1,
+    '',
+    'Error from server (Forbidden): pods.metrics.k8s.io is forbidden: User "eas" cannot list resource "pods" '
+    'in API group "metrics.k8s.io" in the namespace "rocketride-tasks"',
+)
+
+
+def _metrics_timed_out(args, stdin):
+    """An API server that does not answer the metrics request."""
+    raise K8sError('kubectl get timed out after 60 s')
+
+
+def _no_kubectl(args, stdin):
+    """The kubectl binary cannot be started any more."""
+    raise FileNotFoundError(2, 'No such file or directory', 'kubectl')
+
+
+def _unread(said):
+    """What every engine says when the pods' CPU and memory cannot be read, with what kubectl said."""
+    return (
+        'the pod metrics (metrics.k8s.io) cannot be read: install metrics-server in the cluster, or grant list on '
+        f'pods.metrics.k8s.io in namespace rocketride-tasks to the account kubectl uses ({said})'
+    )
+
+
+@pytest.mark.parametrize(
+    'metrics, said',
+    [
+        (NO_METRICS_API, f'kubectl get failed (exit 1): {NO_METRICS_API.stderr}'),
+        (NO_LIST_ROLE, f'kubectl get failed (exit 1): {NO_LIST_ROLE.stderr}'),
+        (_metrics_timed_out, 'kubectl get timed out after 60 s'),
+        (CliResult(0, '<html>502 Bad Gateway</html>', ''), 'kubectl get --raw answered no list of pods'),
+        (CliResult(0, '[]', ''), 'kubectl get --raw answered no list of pods'),
+        (CliResult(0, '{"items": "none"}', ''), 'kubectl get --raw answered no list of pods'),
+        (CliResult(0, '{"items": {}}', ''), 'kubectl get --raw answered no list of pods'),
+    ],
+    ids=['no-metrics-api', 'no-list-role', 'timed-out', 'not-json', 'not-an-object', 'not-a-list', 'empty-object'],
+)
+async def test_a_hosted_engine_starts_no_task_whose_cpu_it_cannot_read(metrics, said):
+    """Its CPU would read zero, and its bill with it: the start says how to give the cluster its metrics."""
+    cli = FakeKubectl(metrics=metrics)
+    with pytest.raises(K8sError) as refused:
+        await _launcher(cli).start(_spec())
+    assert str(refused.value) == f'A hosted engine bills a task by its CPU, and {_unread(said)}'
+    assert 'create' not in cli.commands()
+    assert cli.watches == []
+
+
+@pytest.mark.parametrize(
+    'listed',
+    [
+        {'kind': 'PodMetricsList', 'items': []},
+        # Go writes a nil list as null; a reading takes null and a missing list as no pod listed
+        {'kind': 'PodMetricsList', 'items': None},
+        {'kind': 'PodMetricsList'},
+        {'kind': 'PodMetricsList', 'items': [{'metadata': {'name': 'rr-x-abc'}, 'containers': []}]},
+    ],
+    ids=['no-pod-yet', 'null-items', 'no-items', 'a-pod'],
+)
+async def test_a_hosted_engine_that_can_read_the_cpu_starts_tasks(monkeypatch, listed):
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    cli = FakeKubectl(metrics=CliResult(0, json.dumps(listed), ''))
+    await _launcher(cli).start(_spec())
+    assert 'create' in cli.commands()
+    assert said == []
+
+
+async def test_the_metrics_look_waits_for_an_answer_as_long_as_a_reading():
+    """The look gives the API as long as a reading does: a slow API that still serves the readings is not refused."""
+    cli = FakeKubectl()
+    await _launcher(cli).prepare()
+    (look,) = [call for call in cli.calls if call.args[:2] == ['get', '--raw']]
+    assert look.timeout == 60.0
+
+
+async def test_a_kubectl_that_cannot_run_at_the_metrics_look_is_named_as_such():
+    """Not as missing metrics: installing metrics-server would not help."""
+    cli = FakeKubectl(metrics=_no_kubectl)
+    with pytest.raises(K8sError) as refused:
+        await _launcher(cli).start(_spec())
+    assert str(refused.value) == "No usable kubectl for --runtime=k8s: [Errno 2] No such file or directory: 'kubectl'"
+    assert 'create' not in cli.commands()
+
+
+async def test_another_engine_starts_tasks_without_waiting_for_the_metrics_look(monkeypatch):
+    """Nobody is billed by the readings there: a metrics API with no answer holds up no start, then warns."""
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    cli = FakeKubectl(metrics=NO_METRICS_API)
+    answer = asyncio.Event()
+    original = cli.run
+
+    async def run(args, *, stdin=None, check=True, timeout=None):
+        """The fake kubectl, whose metrics API answers only once the test lets it."""
+        if args[:2] == ['get', '--raw']:
+            await answer.wait()
+        return await original(args, stdin=stdin, check=check, timeout=timeout)
+
+    cli.run = run
+    launcher = _launcher(cli)
+    await asyncio.wait_for(launcher.start(_spec()), timeout=5)
+    assert 'create' in cli.commands()
+    assert said == []
+    answer.set()
+    await asyncio.wait_for(launcher._metrics_look, timeout=5)
+    assert said == [
+        '[k8s] Tasks read zero CPU and memory: ' + _unread(f'kubectl get failed (exit 1): {NO_METRICS_API.stderr}')
+    ]
+
+
+async def test_another_engine_does_not_blame_the_metrics_for_a_kubectl_that_cannot_run(monkeypatch):
+    """The start that needs kubectl names it; the look in the background ends quietly."""
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    launcher = _launcher(FakeKubectl(metrics=_no_kubectl))
+    await launcher.prepare()
+    await asyncio.wait_for(launcher._metrics_look, timeout=5)
+    assert said == []
+
+
+async def test_a_hosted_engine_starts_tasks_once_the_cluster_has_its_metrics():
+    """No restart: the next start looks again, and finds the metrics server installed meanwhile."""
+    cli = FakeKubectl(metrics=NO_METRICS_API)
+    launcher = _launcher(cli)
+    with pytest.raises(K8sError, match=r'metrics\.k8s\.io'):
+        await launcher.start(_spec())
+    cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
+    await launcher.start(_spec())
+    assert cli.log[:6] == ['delete', 'get', 'delete', 'get', 'watch', 'create']
 
 
 # ---------------------------------------------------------------------------
@@ -1173,63 +1352,22 @@ def test_the_limit_on_mounted_directories_is_16_mib():
     assert k8.CONST_MOUNT_SIZE_LIMIT == 16 * 1024 * 1024
 
 
-def _node(root, name, files):
-    """A node folder unpacked on the engine's disk: its files and the digest of its package."""
-    folder = root / name
-    folder.mkdir(parents=True)
-    for file, text in {**files, '.rrnode.sha256': name}.items():
-        (folder / file).write_text(text)
-    return str(folder)
-
-
-def test_the_runs_nodes_travel_before_the_environment_and_belong_to_the_image_user(tmp_path):
-    """Each node folder under .rr-nodes with its digest file; the environment file stays last."""
-    node = _node(tmp_path, 'llm_x', {'IGlobal.py': 'x = 1'})
-    archive = tarfile.open(fileobj=io.BytesIO(payload_tar(b'{}', {}, {}, [node])))
-    assert archive.getnames() == [
-        'task.json',
-        '.rr-nodes/llm_x',
-        '.rr-nodes/llm_x/.rrnode.sha256',
-        '.rr-nodes/llm_x/IGlobal.py',
-        '.rr-env',
-    ]
-    assert archive.extractfile('.rr-nodes/llm_x/IGlobal.py').read() == b'x = 1'
-    assert {(m.uid, m.gid) for m in archive.getmembers()} == {(1000, 1000)}
-
-
 @pytest.mark.skipif(sys.platform != 'linux', reason='the bootstrap runs in a Linux pod; macOS has no timeout(1)')
-@pytest.mark.parametrize('sent', [True, False])
-def test_bootstrap_moves_the_runs_nodes_into_the_images_nodes_folder(tmp_path, sent):
-    """The nodes arrive under .rr-nodes and end in the image's nodes folder, each in place of a
-    folder of its name; a run with none leaves that folder as it is.
-    """
+def test_bootstrap_unpacks_the_start_stream_and_removes_the_environment_file(tmp_path):
+    """The bootstrap runs to the engine; the task file stays in the data directory, the environment file does not."""
     import subprocess
 
-    data, nodes = tmp_path / 'data', tmp_path / 'image-nodes'
+    data = tmp_path / 'data'
     data.mkdir()
-    _node(nodes, 'llm_x', {'stale.py': 'old'})
-    (nodes / 'core').mkdir()
-    source = [_node(tmp_path / 'engine', 'llm_x', {'IGlobal.py': 'x = 1'})] if sent else []
-    payload = payload_tar(b'{}', {}, {}, source)
-    script = BOOTSTRAP.replace(k8.CONST_CONTAINER_DATA_PATH, shlex.quote(str(data))).replace(
-        k8.CONST_CONTAINER_NODES_PATH, shlex.quote(str(nodes))
-    )
+    payload = payload_tar(b'{}', {}, {})
+    script = BOOTSTRAP.replace(k8.CONST_CONTAINER_DATA_PATH, shlex.quote(str(data)))
 
     done = subprocess.run(
         ['sh', '-c', script, 'rr-task', str(len(payload)), '30', 'true'], input=payload, capture_output=True
     )
 
     assert done.returncode == 0, done.stderr
-    assert sorted(os.listdir(nodes)) == ['core', 'llm_x']
-    expected = ['.rrnode.sha256', 'IGlobal.py'] if sent else ['.rrnode.sha256', 'stale.py']
-    assert sorted(os.listdir(nodes / 'llm_x')) == expected
     assert sorted(os.listdir(data)) == ['task.json']
-
-
-async def test_the_runs_nodes_go_in_on_the_attach_stdin(tmp_path):
-    cli = FakeKubectl()
-    await _launcher(cli).start(_spec(nodes=[_node(tmp_path, 'llm_x', {'IGlobal.py': 'x = 1'})]))
-    assert cli.payload().extractfile('.rr-nodes/llm_x/IGlobal.py').read() == b'x = 1'
 
 
 async def test_task_file_and_environment_go_in_on_the_attach_stdin():
@@ -1241,11 +1379,26 @@ async def test_task_file_and_environment_go_in_on_the_attach_stdin():
     assert env['MULTI'] == 'line one\nline two'
 
 
-async def test_a_task_installs_its_packages_offline_by_default():
-    """UV_OFFLINE=1 is in the start stream, whether the engine passed another value or none: uv uses the image's cache."""
+async def test_uv_offline_true_has_a_task_install_its_packages_offline():
+    """Turned on, UV_OFFLINE=1 is in the start stream, whether the engine passed another value or none."""
     cli = FakeKubectl()
-    await _launcher(cli).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    await _launcher(cli, uv_offline='true').start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
     assert cli.task_environment()['UV_OFFLINE'] == '1'
+
+    untold = FakeKubectl()
+    await _launcher(untold, uv_offline='true').start(_spec())
+    assert untold.task_environment()['UV_OFFLINE'] == '1'
+
+
+async def test_a_task_consults_the_index_by_default():
+    """By default the launcher sets no UV_OFFLINE: the pod gets the engine's own value, if it passes one."""
+    told = FakeKubectl()
+    await _launcher(told).start(_spec(env={**_spec().env, 'UV_OFFLINE': '0'}))
+    assert told.task_environment()['UV_OFFLINE'] == '0'
+
+    untold = FakeKubectl()
+    await _launcher(untold).start(_spec())
+    assert 'UV_OFFLINE' not in untold.task_environment()
 
 
 async def test_uv_offline_false_leaves_the_engines_own_choice():
@@ -1300,6 +1453,48 @@ async def test_a_variable_named_in_mounts_travels_and_points_at_its_copy(tmp_pat
     assert cli.task_environment()['RR_MOCK'] == '/opt/data/mounts/RR_MOCK'
 
 
+POD_ENV_DIR = '/opt/rocketride/envs/7'
+
+
+async def test_a_pod_is_told_its_launch_folder_and_looks_for_its_nodes_there(monkeypatch, tmp_path):
+    """A server with no node sources: RR_ENV_DIR is in the start stream, --nodes=<env dir>/nodes ahead of the pipeline's."""
+    # The pod's command line is the docker runtime's, which asks the engine for its node sources
+    monkeypatch.setattr(docker_runtime, 'nodesSourceDir', lambda: '')
+    cli = FakeKubectl()
+    # Neither the engine's environment nor a mount names the folder: the runtime does, last
+    env = {**_spec().env, 'RR_ENV_DIR': str(tmp_path)}
+    spec = _spec(env_dir=POD_ENV_DIR, env=env, args=['--nodes=/pipe'])
+
+    await _launcher(cli, mounts='RR_ENV_DIR').start(spec)
+
+    assert cli.task_environment()['RR_ENV_DIR'] == POD_ENV_DIR
+    argv = cli.container()['args']
+    assert [a for a in argv if a.startswith('--nodes=')] == [f'--nodes={POD_ENV_DIR}/nodes', '--nodes=/pipe']
+    # The pod makes its folder itself: nothing is made on the server's host
+    assert os.listdir(tmp_path) == []
+
+
+async def test_a_pod_of_a_server_with_node_sources_is_passed_no_nodes_folder_and_still_its_launch_folder(monkeypatch):
+    """A pod cannot see the server's sources, so it is passed none, as before; RR_ENV_DIR is still set."""
+    monkeypatch.setattr(docker_runtime, 'nodesSourceDir', lambda: '/repo/nodes/src/nodes')
+    cli = FakeKubectl()
+
+    await _launcher(cli).start(_spec(env_dir=POD_ENV_DIR))
+
+    assert cli.task_environment()['RR_ENV_DIR'] == POD_ENV_DIR
+    assert not [a for a in cli.container()['args'] if a.startswith('--nodes=')]
+
+
+async def test_a_pod_launch_without_a_folder_is_started_as_before(monkeypatch):
+    monkeypatch.setattr(docker_runtime, 'nodesSourceDir', lambda: '')
+    cli = FakeKubectl()
+
+    await _launcher(cli).start(_spec())
+
+    assert 'RR_ENV_DIR' not in cli.task_environment()
+    assert not [a for a in cli.container()['args'] if a.startswith('--nodes=')]
+
+
 async def test_a_variable_not_named_in_mounts_stays_a_host_path(tmp_path):
     spec = _spec()
     spec.env['RR_MOCK'] = str(tmp_path)
@@ -1349,7 +1544,7 @@ async def test_directories_over_the_limit_are_refused_before_anything_is_created
 async def test_start_creates_waits_attaches_and_only_then_sends():
     cli = FakeKubectl()
     launch = await _launcher(cli).start(_spec())
-    assert cli.log == ['delete', 'watch', 'create', 'attach', 'write', 'drain', 'port-forward']
+    assert cli.log == ['delete', 'get', 'watch', 'create', 'attach', 'write', 'drain', 'port-forward']
     assert cli.attached == [['attach', '-i', '-q', '-c', 'task', cli.pod]]
     assert launch.process is cli.attach_process
     assert launch.pid == 777
@@ -1555,13 +1750,19 @@ async def test_a_forward_that_does_not_come_up_fails_the_start_and_gives_the_por
     server.release_port.assert_called_once_with(20009)
 
 
-async def test_a_forward_that_stays_silent_is_given_up(monkeypatch):
+@pytest.mark.parametrize(
+    'says, expected',
+    [([], 'no message'), (['error: lost connection to pod\n'], 'error: lost connection to pod')],
+    ids=['silent', 'said'],
+)
+async def test_a_forward_that_does_not_listen_in_time_is_given_up_with_what_it_said(monkeypatch, says, expected):
     monkeypatch.setattr(k8, 'CONST_FORWARD_TIMEOUT', 0.05)
     server = _server()
     cli = FakeKubectl()
-    cli.forward_says = []
-    with pytest.raises(K8sError, match='did not listen within 0.05 s'):
+    cli.forward_says = says
+    with pytest.raises(K8sError) as raised:
         await _launcher(cli, server=server).start(_spec())
+    assert str(raised.value) == f'kubectl port-forward to pod {cli.pod} did not listen within 0.05 s: {expected}'
     assert cli.forwards[0].killed
     server.release_port.assert_called_once_with(20009)
 
@@ -1702,8 +1903,15 @@ async def test_the_launcher_ends_a_watch_that_ran_its_time_and_starts_another(mo
         await asyncio.sleep(0)
     assert first.killed
     assert len(cli.watches) >= 2 and cli.spawned[1] == cli.spawned[0]
-    # And the new one tells a task started now of its pod
+    # And the new one tells a task started now of its pod. A watch reads its time when it starts, so the ones
+    # started so far still end after 0.05 s: an event fed to one of those as it ends is lost. The task is
+    # started once a watch that began after the change is the one running
     monkeypatch.setattr(k8, 'CONST_WATCH_MAX_LIFE', 300)
+    short_lived = len(cli.watches)
+    deadline = time.monotonic() + 5
+    while len(cli.watches) <= short_lived and time.monotonic() < deadline:
+        await asyncio.sleep(0)
+    assert len(cli.watches) > short_lived
     launch = await launcher.start(_spec())
     cli.emit('Succeeded', exit_code='0')
     assert await launch.wait() == 0
@@ -1749,7 +1957,10 @@ async def test_a_pod_that_went_while_the_watch_was_down_is_lost(monkeypatch):
     assert await gone.wait() == -9
     assert alive.returncode is None
     listing = [call.args for call in cli.calls if call.args[0] == 'get']
-    assert listing == [['get', 'pods', '-l', SELECTOR, '-o', 'jsonpath={.items[*].metadata.name}']]
+    assert listing == [
+        ['get', '--raw', METRICS_PATH],
+        ['get', 'pods', '-l', SELECTOR, '-o', 'jsonpath={.items[*].metadata.name}'],
+    ]
 
 
 async def test_a_listing_that_fails_judges_nobody(monkeypatch):
@@ -1758,7 +1969,7 @@ async def test_a_listing_that_fails_judges_nobody(monkeypatch):
     launch = await _launcher(cli).start(_spec())
     cli.watches[0].exit(1)
     await _settle()
-    assert 'get' in cli.commands()
+    assert ['get', 'pods'] in [call.args[:2] for call in cli.calls]
     assert launch.returncode is None
 
 
@@ -1769,8 +1980,8 @@ async def test_terminate_and_kill_delete_the_pod():
     launch.kill()
     await _settle()
     assert cli.deletes('pod') == [
-        ['delete', 'pod', cli.pod, '--grace-period=5', '--wait=false'],
-        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=5', '--ignore-not-found', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false'],
     ]
     # Its stream is still up: the engine ended it, nothing was lost
     assert launch.lost is None
@@ -1782,7 +1993,7 @@ async def test_kill_keeps_the_exit_code_of_a_pod_that_has_ended():
     launch = await _launcher(cli).start(_spec())
     launch.kill()
     assert await launch.wait() == 3
-    look = cli.call('get')
+    (look,) = [call for call in cli.calls if call.args[:2] == ['get', 'pod']]
     assert look.args == ['get', 'pod', cli.pod, '-o', f'jsonpath={{{k8.EXIT_CODE_PATH}}}|{{{k8.END_REASON_PATH}}}']
     # The engine waits five seconds for the end after a kill: the look must be shorter
     assert look.timeout == 3.0
@@ -1846,7 +2057,9 @@ async def test_kill_deletes_a_pod_that_shows_no_exit_code(look):
     launch = await _launcher(cli).start(_spec())
     launch.kill()
     await asyncio.gather(*launch._signals)
-    assert cli.deletes('pod') == [['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false']]
+    assert cli.deletes('pod') == [
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false']
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1877,7 +2090,9 @@ async def test_a_pod_that_shows_no_exit_code_after_its_stream_ended_is_lost(phas
     launch.process.exit(1)
     launch.kill()
     await asyncio.gather(*launch._signals)
-    assert cli.deletes('pod') == [['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false']]
+    assert cli.deletes('pod') == [
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false']
+    ]
     assert launch.lost == lost
 
 
@@ -1908,7 +2123,15 @@ async def test_kill_closes_the_attach_stdin_and_terminate_does_not():
     await asyncio.gather(*launch._signals)
     assert cli.attach_process.stdin.closed is True
     # The delete is still asked for: the right may be there
-    assert cli.deletes('pod')[-1] == ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false']
+    assert cli.deletes('pod')[-1] == [
+        'delete',
+        'pod',
+        cli.pod,
+        '--grace-period=0',
+        '--force',
+        '--ignore-not-found',
+        '--wait=false',
+    ]
 
 
 async def test_a_stop_whose_deletes_the_cluster_refuses_lets_go_and_a_later_stop_signals_again(monkeypatch):
@@ -1933,8 +2156,8 @@ async def test_a_stop_whose_deletes_the_cluster_refuses_lets_go_and_a_later_stop
 
     await asyncio.wait_for(TaskEngine.stop_task(engine, reason='user'), timeout=5)
     signals = [
-        ['delete', 'pod', cli.pod, '--grace-period=5', '--wait=false'],
-        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=5', '--ignore-not-found', '--wait=false'],
+        ['delete', 'pod', cli.pod, '--grace-period=0', '--force', '--ignore-not-found', '--wait=false'],
     ]
     assert cli.deletes('pod') == signals * 2
     assert engine.left_running
@@ -2017,6 +2240,17 @@ async def test_a_job_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypat
     assert [line for line in said if f'could not delete job {cli.job}' in line and 'Forbidden' in line]
 
 
+async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
+    """A stop's delete runs in the background, and nobody waits for its answer: the log must say it was refused."""
+    said = []
+    monkeypatch.setattr(k8, 'debug', said.append)
+    cli = FakeKubectl(**{'delete pod': FORBIDDEN})
+    launch = await _launcher(cli).start(_spec())
+    launch.terminate()
+    await asyncio.gather(*launch._signals)
+    assert [line for line in said if f'could not delete pod {cli.pod}' in line and 'Forbidden' in line]
+
+
 # ---------------------------------------------------------------------------
 # The Job goes on a failure at any step
 # ---------------------------------------------------------------------------
@@ -2077,6 +2311,75 @@ async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
 
 
+ATTACH_REFUSAL = 'error: unable to upgrade connection: pods "rr-x" is forbidden: cannot create resource "pods/attach"'
+
+
+def _attach_that_breaks(cli, chunks=(), end='exit'):
+    """
+    An attach whose kubectl exits while it takes the start stream, after writing ``chunks`` to its stderr.
+
+    ``end`` is what its stderr does then: 'exit' ends with kubectl, 'held' stays open (as when something
+    kubectl left behind holds it), 'error' fails the next read.
+    """
+    original = cli.attach
+
+    async def broken_attach(args):
+        process = await original(args)
+
+        async def drain():
+            for chunk in chunks:
+                process.stderr.feed(chunk)
+            if end == 'exit':
+                process.exit(1)
+            else:
+                if end == 'error':
+                    process.stderr.fail(ConnectionResetError(104, 'Connection reset by peer'))
+                process.returncode = 1
+                process._exited.set()
+            raise BrokenPipeError
+
+        process.stdin.drain = drain
+        return process
+
+    cli.attach = broken_attach
+
+
+@pytest.mark.parametrize(
+    'chunks, expected',
+    [
+        ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
+        ([f'{"x" * 5000}\n{ATTACH_REFUSAL}\n'], f'{"x" * 5000}\n{ATTACH_REFUSAL}'[-4000:]),
+        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], f'{"y" * 30000}\n{ATTACH_REFUSAL}'[-4000:]),
+    ],
+    ids=['refusal', 'long', 'many-chunks'],
+)
+async def test_an_attach_that_ends_while_it_takes_the_start_stream_says_why(chunks, expected):
+    """A role without pods/attach: kubectl says so on stderr and exits, and the write only sees a broken pipe."""
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, chunks)
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
+    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+@pytest.mark.parametrize('end', ['held', 'error'])
+@pytest.mark.parametrize(
+    'chunks, expected', [([], 'no message'), ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL)], ids=['silent', 'refusal']
+)
+async def test_an_attach_whose_stderr_does_not_end_still_ends_the_start_with_what_it_said(
+    monkeypatch, chunks, expected, end
+):
+    """Something kubectl left behind may hold its stderr open, or the read fails: what came before is kept."""
+    monkeypatch.setattr(k8, 'CONST_LOOK_TIMEOUT', 0.05)
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, chunks, end)
+    with pytest.raises(K8sError) as raised:
+        await asyncio.wait_for(_launcher(cli).start(_spec()), 5)
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
+    assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
 async def test_a_start_that_is_cancelled_deletes_the_job():
     cli = FakeKubectl()
     cli.pod_events = [('Pending', '', '', '')]
@@ -2117,7 +2420,7 @@ async def test_the_launch_line_follows_the_start_stream_on_the_attach_stdin_once
     line = LaunchLine(egress=dict(EGRESS)).encode()
     launch = await _launcher(cli).start(_spec(launch_line=line))
     try:
-        assert cli.log == ['delete', 'watch', 'create', 'attach', 'write', 'drain', 'port-forward']
+        assert cli.log == ['delete', 'get', 'watch', 'create', 'attach', 'write', 'drain', 'port-forward']
         start_stream = cli.attach_process.stdin.written
         await asyncio.wait_for(launch._delivery, timeout=5)
         assert cli.log[-2:] == ['write', 'drain'] and cli.log.count('write') == 2
@@ -2223,6 +2526,15 @@ async def test_loopback_addresses_move_to_the_host_alias():
         {'modelserver': 'localhost:5590'},
         {'modelserver': 'ws://127.0.0.1:5590/models'},
         {'modelserver': '127.0.0.2:5590'},
+        # Every spelling a pod's C library dials as the pod itself (#3508)
+        {'modelserver': 'localhost.:5590'},
+        {'modelserver': 'models.localhost:5590'},
+        {'modelserver': '127.1:5590'},
+        {'modelserver': '0x7f000001:5590'},
+        {'modelserver': '2130706433:5590'},
+        {'modelserver': '0.0.0.0:5590'},
+        {'modelserver': '[::]:5590'},
+        {'modelserver': '[::ffff:127.0.0.1]:5590'},
     ],
 )
 async def test_a_loopback_address_without_an_alias_is_refused_before_anything_is_created(overrides):
@@ -2232,6 +2544,7 @@ async def test_a_loopback_address_without_an_alias_is_refused_before_anything_is
     assert '--modelserver' in str(refused.value)
     # The setting is named; the address itself is never repeated
     assert '127.0.0.1' not in str(refused.value)
+    assert overrides['modelserver'].rsplit(':', 1)[0] not in str(refused.value)
     assert 'create' not in cli.commands()
 
 
@@ -2265,9 +2578,10 @@ def _sampler(cli, pod='rr-x-abc'):
 
 async def test_metrics_sampler_reads_cpu_and_memory():
     """Nanocores to percent summed over cores, the way psutil reports it."""
-    cli = FakeKubectl(get=CliResult(0, _pod_metrics({'cpu': '1502500000n', 'memory': '262144Ki'}), ''))
+    cli = FakeKubectl(metrics=CliResult(0, _pod_metrics({'cpu': '1502500000n', 'memory': '262144Ki'}), ''))
     assert await _sampler(cli).sample() == (pytest.approx(150.25), 256 * 1024**2, None)
     assert cli.calls[0].args == ['get', '--raw', METRICS_PATH]
+    assert cli.calls[0].timeout == 60.0
 
 
 @pytest.mark.parametrize(
@@ -2284,13 +2598,13 @@ async def test_metrics_sampler_reads_cpu_and_memory():
 )
 async def test_a_reading_carries_when_its_window_ended(timestamp, end):
     """The API averages the usage over [timestamp - window, timestamp]: the reading says when that window ended."""
-    cli = FakeKubectl(get=CliResult(0, _pod_metrics({'cpu': '1', 'memory': '1Mi'}, timestamp=timestamp), ''))
+    cli = FakeKubectl(metrics=CliResult(0, _pod_metrics({'cpu': '1', 'memory': '1Mi'}, timestamp=timestamp), ''))
     assert await _sampler(cli).sample() == (pytest.approx(100.0), 2**20, end)
 
 
 async def test_metrics_sampler_adds_up_the_containers():
     cli = FakeKubectl(
-        get=CliResult(0, _pod_metrics({'cpu': '250m', 'memory': '1Mi'}, {'cpu': '1', 'memory': '1024'}), '')
+        metrics=CliResult(0, _pod_metrics({'cpu': '250m', 'memory': '1Mi'}, {'cpu': '1', 'memory': '1024'}), '')
     )
     assert await _sampler(cli).sample() == (pytest.approx(125.0), 2**20 + 1024, None)
 
@@ -2303,7 +2617,7 @@ async def test_one_metrics_request_serves_every_task(monkeypatch):
             {'metadata': {'name': 'rr-b'}, 'containers': [{'usage': {'cpu': '500m', 'memory': '2Mi'}}]},
         ]
     }
-    cli = FakeKubectl(get=CliResult(0, json.dumps(listed), ''))
+    cli = FakeKubectl(metrics=CliResult(0, json.dumps(listed), ''))
     metrics = PodMetrics(cli, 'rocketride-tasks', SELECTOR)
     a, b = K8sMetricsSampler(metrics, 'rr-a'), K8sMetricsSampler(metrics, 'rr-b')
     assert await asyncio.gather(a.sample(), b.sample(), a.sample()) == [
@@ -2326,13 +2640,14 @@ async def test_one_metrics_request_serves_every_task(monkeypatch):
         CliResult(0, _pod_metrics({'cpu': '1', 'memory': '1Mi'}, pod='rr-other'), ''),
         CliResult(0, 'not json', ''),
         CliResult(0, '[]', ''),
+        CliResult(0, '{"items": 5}', ''),
         CliResult(0, _pod_metrics(), ''),
         CliResult(0, _pod_metrics({'cpu': 'lots', 'memory': '1Mi'}), ''),
         CliResult(0, _pod_metrics({'memory': '1Mi'}), ''),
     ],
 )
 async def test_metrics_sampler_returns_none_when_it_cannot_read(result):
-    cli = FakeKubectl(get=result)
+    cli = FakeKubectl(metrics=result)
     assert await _sampler(cli).sample() is None
 
 
@@ -2346,7 +2661,7 @@ async def test_a_pod_that_cannot_be_read_does_not_cost_the_others_their_reading(
             {'metadata': {'name': 'rr-unsampled'}, 'containers': [{}]},
         ]
     }
-    cli = FakeKubectl(get=CliResult(0, json.dumps(listed), ''))
+    cli = FakeKubectl(metrics=CliResult(0, json.dumps(listed), ''))
     assert await _sampler(cli).sample() == (pytest.approx(100.0), 2**20, None)
     # The pod whose usage is not an object has no reading, the same listing still serves the other
     assert await _sampler(cli, pod='rr-bad').sample() is None
@@ -2360,10 +2675,10 @@ async def test_a_pod_that_cannot_be_read_does_not_cost_the_others_their_reading(
 async def test_a_listing_that_fails_is_taken_again_by_the_next_task(monkeypatch):
     """Whatever a listing dies of, it does not stay in the way of the next one."""
     monkeypatch.setattr(PodMetrics, 'min_interval', 0.0)
-    cli = FakeKubectl(get=CliResult(0, _pod_metrics({'cpu': '1', 'memory': '1Mi'}), ''))
+    cli = FakeKubectl(metrics=CliResult(0, _pod_metrics({'cpu': '1', 'memory': '1Mi'}), ''))
     answer = cli.run
 
-    async def broken(args, *, stdin=None, check=True):
+    async def broken(args, *, stdin=None, check=True, timeout=None):
         raise RuntimeError('the subprocess layer gave up')
 
     cli.run = broken
@@ -2378,7 +2693,7 @@ async def test_metrics_sampler_returns_none_when_kubectl_times_out():
     """A metrics API that does not answer costs a reading, not the task."""
     cli = FakeKubectl()
 
-    async def hung(args, *, stdin=None, check=True):
+    async def hung(args, *, stdin=None, check=True, timeout=None):
         raise K8sError('kubectl get timed out after 60 s')
 
     cli.run = hung
@@ -2452,7 +2767,7 @@ async def test_removing_a_job_never_raises_when_kubectl_times_out():
 async def test_metrics_sampler_returns_none_without_kubectl():
     cli = FakeKubectl()
 
-    async def no_cli(args, *, stdin=None, check=True):
+    async def no_cli(args, *, stdin=None, check=True, timeout=None):
         raise OSError('no kubectl binary')
 
     cli.run = no_cli

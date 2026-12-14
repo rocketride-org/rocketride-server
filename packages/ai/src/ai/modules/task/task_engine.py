@@ -103,7 +103,6 @@ from ai.constants import (
     CONST_FRAME_REFUSAL_REPORT_SECONDS,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
-from ai.common import node_release
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
 from ai.common.node_config import resolve_node_config
 from ai.common.secret_names import CONST_SUBPROCESS_ENV_NOT_SECRETS, CONST_SUBPROCESS_ENV_SECRET_WORDS  # noqa: F401
@@ -137,6 +136,7 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
+from .launcher import subprocess as subprocess_runtime
 from .task_home import (
     CONST_TASK_HOME_NAMES,
     CONST_TASK_HOME_PREFIXES,
@@ -146,6 +146,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR
 from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
     IndexMap,
@@ -164,6 +165,7 @@ from .pipeline import (
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
 from . import credential_scrub, node_credentials, node_doors, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
+from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
 from . import deployment_failures
 from .task_metrics import TaskMetrics, TraceUsage
 
@@ -940,9 +942,6 @@ def _passing_subprocess_env(
     return allowed
 
 
-# The published nodes a run resolved, {folder: sha256}, for the engine's start-up scan (services.cpp)
-CONST_PUBLISHED_NODES_ENV = 'RR_PUBLISHED_NODES'
-
 # Set in every task subprocess's environment: python-dotenv (1.2+) then loads
 # no .env file. A library that calls load_dotenv() at import (pymilvus does)
 # would otherwise add a .env's names to the child's allowlisted environment:
@@ -987,6 +986,9 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 # case-insensitive.
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
+
+# Nodes that read or write files on the engine's host (filesys, local-text-output): refused in a container or a pod
+CONST_HOST_FILES_CAPABILITY = 'filesystem'
 
 # The capability pair that marks a test node (test_crash, test_doors and test_doors_source carry both; no shipped
 # node does). A test node does what no shipped node may do for a stranger, so it runs only in a development layout
@@ -1594,11 +1596,11 @@ def _development_layout() -> bool:
       are ``dist`` and ``server`` (``execDir[n] != "dist"``, ``!= "server"``). A path component's type carries the
       platform's path trait, case-insensitive on Windows and exact elsewhere, and that is what ``os.path.normcase``
       gives here.
-    - The source tree: ``projectDir`` alone serves nothing. The engine serves nodes from the server's own source
-      tree's ``nodes/src/nodes`` only when that folder exists, falling back to ``<execDir>/nodes``
-      (``IServices::nodesRoot``), and takes the server's Python paths only when they all exist
-      (``python/init.cpp``); in a project that holds the server as its ``rocketride-server`` submodule both read the
-      submodule's tree (``application::serverSourceDir``). The second half is that existence test.
+    - The source tree: ``projectDir`` alone is not a source tree. The engine takes the server's Python paths
+      from the source tree only when they all exist (``python/init.cpp``); in a project that holds the server as
+      its ``rocketride-server`` submodule it reads the submodule's tree (``application::serverSourceDir``). The
+      second half is the existence test for that tree's ``nodes/src/nodes``, the folder a development engine is
+      started with (``--nodes=<folder>``) to load a node from its source.
 
     Returns:
         True in a development layout.
@@ -1646,6 +1648,47 @@ def refused_test_node(pipeline: Dict[str, Any], get_service: Callable[[str], Any
     return None
 
 
+def isolated_runtime_refusal(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
+    """
+    Why a task in a container or a pod must refuse ``pipeline``, or None.
+
+    A node with the :data:`CONST_HOST_FILES_CAPABILITY` capability reads or writes paths on the engine's host;
+    in a container or a pod they would be the task's own files, which go with it.
+
+    Args:
+        pipeline: The spec as it will run.
+        get_service: The service definition of a provider, or None.
+
+    Returns:
+        The refusal, naming the first such component, or None.
+    """
+    for component in pipeline.get('components', []) or []:
+        provider = str(component.get('provider') or '')
+        service = get_service(provider) if provider else None
+        if CONST_HOST_FILES_CAPABILITY in _service_capabilities(service):
+            label = component.get('name') or component.get('id') or provider
+            return (
+                f'Node "{label}" ({provider}) reads or writes files on the server\'s machine, which a task in a '
+                'container or a pod cannot reach.'
+            )
+    return None
+
+
+def _service_of(provider: str) -> Any:
+    """
+    The service definition of ``provider``: the engine's own, else one EaaS serves (not in the engine's registry).
+
+    Args:
+        provider: The provider's name.
+
+    Returns:
+        The definition, or None.
+    """
+    from rocketlib import getServiceDefinition
+
+    return getServiceDefinition(provider) or node_store.served(provider)
+
+
 def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """
     Why the engine must refuse ``pipeline`` before launch, or None when it may run.
@@ -1673,12 +1716,10 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     Returns:
         The refusal, or None.
     """
-    from rocketlib import getServiceDefinition
-
-    # A node EaaS serves is not in the engine's registry, and the gate must see it too
-    # (its config resolves through node_config, which falls back to the node store itself)
-    def get_service(provider: str) -> Any:
-        return getServiceDefinition(provider) or node_store.served(provider)
+    # A node the rail serves is not in the engine's registry, and the gate must see it too: the caller serves
+    # the request the nodes its pipeline resolved (node_store.use), and its config resolves through node_config,
+    # which falls back to the node store itself
+    get_service = _service_of
 
     # Step 1: the engine's own environment, and a test node outside a development layout, on every engine
     refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
@@ -2006,6 +2047,8 @@ class TaskEngine(DAPBase):
     _settling_stop: Optional[Tuple[Optional[str]]] = None
     # The published nodes it runs (``__init__`` sets them); read-only here, so an engine built without any shares none
     nodes: Mapping[str, Dict[str, Any]] = MappingProxyType({})
+    # The seeded nodes it runs, as its owner's rungs served them (``__init__`` sets them); read-only here likewise
+    platform_nodes: Mapping[str, Dict[str, Any]] = MappingProxyType({})
 
     # The stop the teardown settled for this launch's end, as a 1-tuple, from then until the next launch: how a
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
@@ -2193,6 +2236,8 @@ class TaskEngine(DAPBase):
         self_driven: bool = False,
         app_id: str = '',
         nodes: Optional[Dict[str, Dict[str, Any]]] = None,
+        platform_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
+        node_requirements: Optional[Dict[str, Dict[str, str]]] = None,
         **kwargs,
     ) -> None:
         """
@@ -2242,6 +2287,9 @@ class TaskEngine(DAPBase):
                 keyed by it (``TaskServer._engine_shape``), so every control
                 it serves runs for that app and its owner's debit rows carry it
             nodes: The published nodes it runs (``EngineShape.nodes``)
+            platform_nodes: The seeded nodes it runs (``EngineShape.platform_nodes``)
+            node_requirements: The requirement files of its nodes, by node folder
+                (``EngineShape.node_requirements``): its task file carries them
             **kwargs: Additional DAP configuration (forwarded to DAPBase)
         """
         # A shared engine is nobody's (plan 7.2 "Shared-engine identity"): it
@@ -2279,6 +2327,15 @@ class TaskEngine(DAPBase):
 
         # The published nodes it unpacks and runs; their definitions serve its start's lookups
         self.nodes = dict(nodes or {})
+
+        # The seeded nodes its pipeline names, as the rail serves its owner: what the run is handed when
+        # it asks the server for its nodes (node_fetch); their definitions serve its start's lookups too
+        self.platform_nodes = dict(platform_nodes or {})
+
+        # The requirement and override files of those nodes, {node folder: {path: text}}: written into
+        # the task file (``_build_task``), so the run installs before it has downloaded a node. They come
+        # from the rail and the server's node sources, never from a caller, so a shared engine keeps them
+        self.node_requirements = dict(node_requirements or {})
 
         # The digest of the configs a self-driven engine's task file carries
         # (``engine_key.written_config_digest``, set when the start writes
@@ -2647,14 +2704,6 @@ class TaskEngine(DAPBase):
         for name in CONST_SUBPROCESS_ENV_DB_SCRUBBED:
             subprocess_env.pop(name, None)
 
-        # The published nodes this run resolved, folder -> sha256: the engine's start-up scan loads those
-        # versions only (services.cpp, PublishedNodesEnv); never the operator's value
-        subprocess_env.pop(CONST_PUBLISHED_NODES_ENV, None)
-        if self.nodes:
-            subprocess_env[CONST_PUBLISHED_NODES_ENV] = json.dumps(
-                {node['module']: node['sha256'] for node in self.nodes.values()}, sort_keys=True
-            )
-
         return subprocess_env
 
     def _shares_host(self) -> bool:
@@ -2854,6 +2903,12 @@ class TaskEngine(DAPBase):
             task['launchLine'] = LAUNCH_LINE_VERSION
             if line is not None:
                 line.egress = dict(egress)
+
+        # The requirement files of the run's nodes, by node folder: the run installs from them before it
+        # has downloaded a node. The engine reads only the members it knows, so this one is the Python
+        # side's alone (ai/node.py). Left out when no node has any
+        if self.node_requirements:
+            task['nodeRequirements'] = {module: dict(files) for module, files in self.node_requirements.items()}
         return task
 
     def _self_driven_configs(self, pipeline: Dict[str, Any]) -> Dict[str, Any]:
@@ -3261,8 +3316,8 @@ class TaskEngine(DAPBase):
         # Get the arguments
         args = data.get('arguments', {})
 
-        # See if a provider was specified
-        if args.get('subcommand', '') == 'open':
+        # See if a provider was specified (on the frame that takes the pipe: an open, or a one-frame process)
+        if args.get('subcommand', '') in ('open', 'process'):
             # Get the specified provider (if any)
             provider = args.get('provider', None)
 
@@ -3407,6 +3462,24 @@ class TaskEngine(DAPBase):
             str: The wire traceId.
         """
         return f'{self._server.node_id}.{self.engine_id}.{trace_id}'
+
+    def next_trace(self) -> int:
+        """
+        The bare trace id of the next request this server sends the engine: 1, 2, 3 ...
+
+        The server numbers its requests itself, so a request's tree has its
+        owner (``trace_owners.claim``) before the request runs and every event
+        its pipe emits carries a number the server already holds. The engine
+        starts the tree under the number (``getPipe(traceId=)``) and numbers
+        the trees it starts itself from 2^40, so the two never meet. The
+        count runs on across a relaunch: with the launch's prefix
+        (``trace_ref``) a number is never used twice.
+
+        Returns:
+            int: The number.
+        """
+        self._trace_numbers = getattr(self, '_trace_numbers', 0) + 1
+        return self._trace_numbers
 
     def admit_binding(
         self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False
@@ -4073,7 +4146,12 @@ class TaskEngine(DAPBase):
                 self.debug_task_message(f'failed to start (exit code {exit_code})')
             else:
                 self._status.status = 'Stopped'
-                self.debug_task_message(f'terminated abnormally with exit code {exit_code}')
+                # What the run last said, when it said anything: a run that refuses itself (its nodes
+                # could not be fetched or installed) warns why and exits, and without this the log
+                # holds only its exit code
+                said = (self._status.errors or self._status.warnings or [None])[-1]
+                reason = f': {said}' if said else ''
+                self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
             self._status.state = TASK_STATE.CANCELLED.value
 
             # A crash after the run confirmed running leaves the holders
@@ -6163,33 +6241,6 @@ class TaskEngine(DAPBase):
             return False
         return source_kind(service) != 'listener'
 
-    async def _place_nodes(self, resolved: Dict[str, Any]) -> List[str]:
-        """Put the run's nodes in nodes/: the published versions it resolved, then the index nodes ``resolved`` names.
-
-        Returns:
-            The names of the folders under nodes/ the run loads, the published nodes first (``node_store.place``).
-
-        Raises:
-            PermissionError: The run names a published node and the runtime runs it on the server's host.
-            RuntimeError: Another engine runs another version of one of its published nodes.
-        """
-        ended = (EngineState.STOPPED, EngineState.FAILED)
-        if self.nodes and not self._launcher.isolated:
-            # A published node is someone else's code: it runs only in the run's own container
-            raise PermissionError(
-                f'Node {sorted(self.nodes)[0]} is published and runs only in a container: '
-                'start the server with --runtime=docker or --runtime=k8s'
-            )
-        if self.nodes:
-            in_use = [
-                engine.nodes
-                for engine in self._server.engines.values()
-                if engine is not self and engine.state not in ended
-            ]
-            await node_store.place_published(self.nodes, in_use)
-        placed = await asyncio.to_thread(node_store.place, resolved, self._launcher.isolated)
-        return list(dict.fromkeys([node['module'] for node in self.nodes.values()] + placed))
-
     async def start_task(self) -> None:
         """
         Launch subprocess and initialize communication interfaces.
@@ -6222,7 +6273,9 @@ class TaskEngine(DAPBase):
         # startup failure before the new one exists is not recorded with the
         # old exit code.
         self._launch = None
-        node_store.use(self.nodes)
+        # The lookups of this start see the definitions of the nodes its pipeline names, seeded and published,
+        # as they were resolved for the run's owner when its control was built
+        node_store.use({**self.platform_nodes, **self.nodes})
 
         try:
             # Make sure some of our start is initialized in case we are restarting
@@ -6274,6 +6327,12 @@ class TaskEngine(DAPBase):
                 if refusal:
                     raise ValueError(refusal)
 
+            # A container or a pod sees none of the host's files; a shared engine's shape still names its nodes
+            if self._launcher.isolated:
+                refusal = isolated_runtime_refusal(checked, _service_of)
+                if refusal:
+                    raise ValueError(refusal)
+
             # Mark the start time
             self._status.startTime = time.time()
 
@@ -6303,12 +6362,9 @@ class TaskEngine(DAPBase):
             # the secret has nowhere else to go
             check_launch_line(self._launcher, launch_line)
 
-            # The nodes it names that the server does not carry go on disk first: the run's start-up scan
-            # loads them. Every control that attaches later runs this engine's spec, so its nodes are these
-            try:
-                nodes = await self._place_nodes(checked)
-            except Exception as e:
-                raise RuntimeError(f"Refusing to run: could not get the pipeline's nodes ({e})") from e
+            # The run fetches its own nodes once it has started, into its launch's own folder: runs share
+            # no nodes folder, so two of them may run two versions of one node at once. Every control that
+            # attaches later runs this engine's spec, so its nodes are these, at these versions
             # Whether the run's own source is a scan, read from what is
             # launched. The answer alone is kept
             own_source = self._runs_own_source(checked)
@@ -6398,6 +6454,13 @@ class TaskEngine(DAPBase):
             if self._stop_reason is not None:
                 raise RuntimeError('the task was stopped before it started')
 
+            # This launch's own folder, as its task sees it: under the engine's folder on this host for a
+            # child process, under the image's for a container or a pod (which makes it itself)
+            if self._launcher.isolated:
+                env_dir = f'{CONST_CONTAINER_ENGINE_DIR}/{CONST_ENVS_DIR}/{self.engine_id}'
+            else:
+                env_dir = os.path.join(subprocess_runtime.envs_root(), str(self.engine_id))
+
             # The one place the runtimes differ: a child process or a container
             self._launch = await self._launcher.start(
                 LaunchSpec(
@@ -6417,7 +6480,7 @@ class TaskEngine(DAPBase):
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
                     launch_line=launch_line,
-                    nodes=[os.path.join(node_release.nodes_dir(), name) for name in nodes],
+                    env_dir=env_dir,
                 )
             )
             del task_file, launch_line

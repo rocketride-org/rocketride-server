@@ -306,7 +306,7 @@ on disk declaring a shipped type with no label, with one more field, or with
 its fields in another order used to be merged into the type, and now stops the
 start. An operator removes or corrects the folder the message names (an
 unmarked folder an earlier install left in `nodes/` included). A node the server
-does not carry (one the node index serves) is held to the form of the server's
+does not carry (one it knows from the node rail) is held to the form of the server's
 own nodes of its type: one whose form differs is refused, and only that node
 is unavailable. A
 field's short name is what the node reads from the fields it is handed. The

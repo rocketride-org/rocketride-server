@@ -1320,6 +1320,46 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
+    ///		Loads nodes into this engine and registers the node types
+    ///		that are not registered yet (IServices::loadInstalled). An
+    ///		engine starts with none. Given a list of node folder names,
+    ///		it loads the shared core and those folders of the installed
+    ///		nodes, and no other: a run passes the nodes its pipeline
+    ///		names, once they are in its nodes folder and before the
+    ///		pipeline is loaded; the server passes an empty list. Given
+    ///		None (the default), it loads every installed node. Either
+    ///		way the node sources are scanned first, once, in an engine
+    ///		started --nodes=<folder>. It may be called again after more
+    ///		nodes are installed.
+    ///		Raises when a definition it finds is refused.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(
+        loadInstalledNodes,
+        [](py::object folders) {
+            if (folders.is_none()) {
+                if (auto ccode = IServices::loadInstalled()) throw ccode;
+                return;
+            }
+            std::vector<Text> names;
+            for (auto name : folders)
+                names.emplace_back(py::cast<std::string>(name));
+            if (auto ccode = IServices::loadInstalled(names)) throw ccode;
+        },
+        py::arg("folders") = py::none());
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		The folder of node sources this engine was started with
+    ///		(application::nodesSourceDir: --nodes=<folder>, resolved),
+    ///		or an empty string when it was given none. The server asks,
+    ///		to start its runs with the same folder.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(nodesSourceDir, []() -> std::string {
+        return application::nodesSourceDir().str().c_str();
+    });
+
+    //-------------------------------------------------------------
+    /// @details
     ///		Returns the RAW service definition for a logical type - the
     ///		services.json as authored. Plan gating (pipeline_validation
     ///		reads "plans") and the hosted capability refusal read its
@@ -1813,7 +1853,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               py::object parentObject, py::object callerObject) -> py::object {
+               py::object parentObject, py::object callerObject,
+               std::optional<uint64_t> traceId) -> py::object {
                 // The tree to join and the caller to carry, read off the
                 // parent in one pass; an empty one starts a tree
                 const ParentBinding parent = parentBinding(parentObject);
@@ -1846,6 +1887,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "open a sub-pipe with parent= to run for "
                                 "this request's caller");
 
+                // The id a new tree starts under is the server's to name,
+                // with the caller it names: the server numbers its requests,
+                // so it holds a request's id before the request runs. Named
+                // with no caller (node code, a sub-pipe) it is refused
+                if (traceId && callerObject.is_none())
+                    throw APERR(Ec::InvalidParam,
+                                "getPipe: traceId is the server's to set, "
+                                "with the caller of a new request tree");
+
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
                 auto level = self.config.pipelineTraceLevel;
@@ -1863,7 +1913,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Retrieve the pipe, letting others run meanwhile
                 auto result = [&] {
                     engine::python::UnlockPython unlock;
-                    return self.getPipe(level, parent.traceId);
+                    return traceId ? self.getPipeAs(level, *traceId)
+                                   : self.getPipe(level, parent.traceId);
                 }();
                 pipeRefusal = nullptr;
                 if (refusal) throw *refusal;
@@ -1919,7 +1970,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 return makeBoundPipe(pipe, self.endpoint, generation);
             },
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
-            py::arg("caller") = py::none())
+            py::arg("caller") = py::none(), py::arg("traceId") = py::none())
 
         .PYBIND_FUNCTION(
             putPipe,

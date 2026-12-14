@@ -27,26 +27,45 @@ _QDRANT_PROPERTIES = [
 ]
 
 
-def _services_with_catalog_node():
+#: Qdrant's secret setting, as the server lists it in the node's summary (``secrets``).
+_QDRANT_SECRETS = [{'path': 'apikey', 'title': 'API key', 'required': True}]
+
+
+def _catalog_definitions():
     return {
-        'services': {
-            'ocr': {
-                'title': 'OCR',
-                'protocol': 'ocr',
-                'classType': ['source'],
-                'description': 'Optical character recognition component',
-            },
-            'store_qdrant': {
-                'title': 'Qdrant',
-                'protocol': 'qdrant',
-                'classType': ['store'],
-                'description': 'Vector store',
-                'documentation': 'https://qdrant.tech/documentation/',
-                'properties': _QDRANT_PROPERTIES,
-            },
+        'ocr': {
+            'title': 'OCR',
+            'protocol': 'ocr',
+            'classType': ['source'],
+            'description': 'Optical character recognition component',
         },
-        'version': 'x',
+        'store_qdrant': {
+            'title': 'Qdrant',
+            'protocol': 'qdrant',
+            'classType': ['store'],
+            'description': 'Vector store',
+            'documentation': 'https://qdrant.tech/documentation/',
+            'properties': _QDRANT_PROPERTIES,
+        },
     }
+
+
+def _engine(definitions, **kwargs):
+    """An engine that lists ``definitions`` as summaries and serves each in full by name.
+
+    Each summary is its definition without ``properties``; Qdrant's carries
+    its ``secrets``, as the server lists them for a node with no credentials
+    block.
+    """
+    from .conftest import FakeEngineClient
+
+    services = {}
+    for name, definition in definitions.items():
+        summary = {key: value for key, value in definition.items() if key != 'properties'}
+        if name == 'store_qdrant' and 'credentials' not in definition:
+            summary['secrets'] = _QDRANT_SECRETS
+        services[name] = summary
+    return FakeEngineClient(services={'services': services, 'version': 'x'}, service_defs=definitions, **kwargs)
 
 
 # --- registration -------------------------------------------------------
@@ -87,7 +106,9 @@ async def test_list_components_slims_services(fake_engine):
     result = await registry.handler('list_components')(fake_engine, None, {})
 
     assert result['ok'] is True
+    # The services list alone: no node's full definition is read
     assert fake_engine.get_services_calls == 1
+    assert fake_engine.get_service_calls == []
     by_name = {c['name']: c for c in result['components']}
     assert by_name['ocr'] == {
         'name': 'ocr',
@@ -126,9 +147,7 @@ async def test_list_components_lists_a_secret_only_node_without_a_wiring(env_key
     its secret is written in its config. Whatever the caller's variables hold,
     they are not read, and no entry wires one as a ${NAME} placeholder.
     """
-    from .conftest import FakeEngineClient
-
-    engine = FakeEngineClient(services=_services_with_catalog_node(), env_keys=env_keys)
+    engine = _engine(_catalog_definitions(), env_keys=env_keys)
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -197,11 +216,9 @@ async def test_describe_component_zero_config_node_has_no_credentials_key(fake_e
 
 @pytest.mark.asyncio
 async def test_describe_component_of_a_secret_only_node_is_set_on_the_node_with_no_wiring():
-    from .conftest import FakeEngineClient
-
     # The caller has every variable the definition names: a catalog that still
     # wired variables would answer ${ROCKETRIDE_...} here
-    engine = FakeEngineClient(services=_services_with_catalog_node(), env_keys=_VARIABLES)
+    engine = _engine(_catalog_definitions(), env_keys=_VARIABLES)
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -223,10 +240,10 @@ async def test_describe_component_of_a_secret_only_node_is_set_on_the_node_with_
 # --- nodes that run on a keyring connection (R276) ------------------------
 
 
-def _services_with_connection_node():
+def _connection_definitions():
     """The secret-only node, a zero-config node and llm_openai, which has a `credentials` block."""
-    services = _services_with_catalog_node()
-    services['services']['llm_openai'] = {
+    definitions = _catalog_definitions()
+    definitions['llm_openai'] = {
         'title': 'OpenAI',
         'protocol': 'llm_openai',
         'classType': ['llm'],
@@ -239,14 +256,12 @@ def _services_with_connection_node():
             'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
         },
     }
-    return services
+    return definitions
 
 
 def _connection_engine(records):
-    from .conftest import FakeEngineClient
-
-    return FakeEngineClient(
-        services=_services_with_connection_node(),
+    return _engine(
+        _connection_definitions(),
         credential_types=[{'type': 'openai', 'label': 'OpenAI'}],
         credential_records=records,
     )

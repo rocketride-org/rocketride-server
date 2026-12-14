@@ -1,5 +1,6 @@
 {
 	"title": "LaserData Memory",
+	"version": "1.0.0",
 	"protocol": "tool_laserdata_memory://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

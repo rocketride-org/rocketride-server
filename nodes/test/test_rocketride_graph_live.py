@@ -303,6 +303,10 @@ def rr_env(_own_modules_isolated, monkeypatch):
     warnings: list[str] = []
 
     rocketlib = types.ModuleType('rocketlib')
+    # A package, as the real one is: the real base's hooks import their own
+    # siblings by relative name (rocketlib.filters: ``from .process import``),
+    # which resolves through whatever sys.modules holds under 'rocketlib'.
+    rocketlib.__path__ = _real_rocketlib.__path__
     # The real base and service lookups: IGlobal.config and _resolved() resolve
     # glb.connConfig through the engine's schema.
     rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase

@@ -1186,6 +1186,19 @@ class FileDeploymentBackend:
         }
 
     @staticmethod
+    def _node_field(kind: str, ver: Dict[str, Any]) -> Dict[str, Any]:
+        """A node row's ``node``: its version's ``metadata.node`` (None when it has none); nothing for another kind.
+
+        The list of the nodes a caller is served is built from the rows alone, so each node row
+        carries what its version records of the node (its summary, its declaration).
+        """
+        if kind != 'node':
+            return {}
+        metadata = ver.get('metadata') if isinstance(ver.get('metadata'), dict) else {}
+        node = metadata.get('node')
+        return {'node': node if isinstance(node, dict) else None}
+
+    @staticmethod
     def _build_status_of(ver: Dict[str, Any]) -> str:
         """One registry entry's build status ('' when never stamped)."""
         metadata = ver.get('metadata') if isinstance(ver.get('metadata'), dict) else {}
@@ -1323,15 +1336,18 @@ class FileDeploymentBackend:
                 }
             )
             ver = self._artifact_entry_of(meta, version)
-            return self._publish_row(
-                key,
-                row,
-                org_id,
-                app_id,
-                self._review_state_of(ver),
-                str(ver.get('artifactPath') or ''),
-                self._build_status_of(ver),
-            )
+            return {
+                **self._publish_row(
+                    key,
+                    row,
+                    org_id,
+                    app_id,
+                    self._review_state_of(ver),
+                    str(ver.get('artifactPath') or ''),
+                    self._build_status_of(ver),
+                ),
+                **self._node_field(kind, ver),
+            }
 
         return await self._mutate_meta(org_id, app_id, mutate)
 
@@ -1351,15 +1367,18 @@ class FileDeploymentBackend:
         if not row or row.get('state') == 'removed' or self._row_kind(meta, row) != kind:
             return None
         ver = self._artifact_entry_of(meta, row.get('version', 0))
-        return self._publish_row(
-            key,
-            row,
-            org_id,
-            app_id,
-            self._review_state_of(ver),
-            str(ver.get('artifactPath') or ''),
-            self._build_status_of(ver),
-        )
+        return {
+            **self._publish_row(
+                key,
+                row,
+                org_id,
+                app_id,
+                self._review_state_of(ver),
+                str(ver.get('artifactPath') or ''),
+                self._build_status_of(ver),
+            ),
+            **self._node_field(kind, ver),
+        }
 
     async def publish_of_app(self, org_id: str, kind: str, app_id: str) -> List[Dict[str, Any]]:
         """Every live publish row of one app (the where/reverse index feed)."""
@@ -1376,15 +1395,18 @@ class FileDeploymentBackend:
                 continue
             ver = self._artifact_entry_of(meta, row.get('version', 0))
             out.append(
-                self._publish_row(
-                    key,
-                    row,
-                    org_id,
-                    app_id,
-                    self._review_state_of(ver),
-                    str(ver.get('artifactPath') or ''),
-                    self._build_status_of(ver),
-                )
+                {
+                    **self._publish_row(
+                        key,
+                        row,
+                        org_id,
+                        app_id,
+                        self._review_state_of(ver),
+                        str(ver.get('artifactPath') or ''),
+                        self._build_status_of(ver),
+                    ),
+                    **self._node_field(kind, ver),
+                }
             )
         return out
 
@@ -1408,15 +1430,18 @@ class FileDeploymentBackend:
                 if key in keys and row.get('state') != 'removed' and self._row_kind(meta, row) == kind:
                     ver = self._artifact_entry_of(meta, row.get('version', 0))
                     out.append(
-                        self._publish_row(
-                            key,
-                            row,
-                            org_id,
-                            project_id,
-                            self._review_state_of(ver),
-                            str(ver.get('artifactPath') or ''),
-                            self._build_status_of(ver),
-                        )
+                        {
+                            **self._publish_row(
+                                key,
+                                row,
+                                org_id,
+                                project_id,
+                                self._review_state_of(ver),
+                                str(ver.get('artifactPath') or ''),
+                                self._build_status_of(ver),
+                            ),
+                            **self._node_field(kind, ver),
+                        }
                     )
         return out
 
