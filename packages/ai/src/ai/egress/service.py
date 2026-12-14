@@ -66,7 +66,7 @@ from .doors.service import DoorsService
 from .task_identity import TaskIdentity
 
 #: The listeners this service may open; a configured port is used as is, else the system picks one. The doors
-#: listener (R7) opens only when the server names its engines.
+#: listener opens only when the server names its engines.
 LISTENERS: Tuple[str, ...] = ('doors',)
 
 #: Seconds a call into the core's loop is waited for.
@@ -160,7 +160,7 @@ class EgressService:
                 (:func:`~ai.egress.doors.pg_gate.set_hosted`).
             engine_of: The ``TaskEngine`` of an engine launch's id (the id
                 ``register_engine`` was given), or None once it ended; called
-                on the server's loop. With it the doors listener (R7 §7.2)
+                on the server's loop. With it the doors listener
                 opens, its handles decided on the loop ``start`` is called
                 from; without it there is none, and an engine's task file
                 names no ``doors`` port.
@@ -191,7 +191,7 @@ class EgressService:
         self._lifecycle = threading.Lock()
         self._core: Optional[ProxyCore] = None
         self._ports: Dict[str, int] = {}
-        # The doors listener (R7): its service and its idle sweep, when the server names its engines
+        # The doors listener: its service and its idle sweep, when the server names its engines
         self._engine_of = engine_of
         self._doors: Optional[DoorsService] = None
         self._doors_sweeper: Optional[asyncio.Task] = None
@@ -230,7 +230,7 @@ class EgressService:
             try:
                 core.start()
 
-                # The doors listener (R7 §7.2), when the server names its engines: the token proven by the
+                # The doors listener, when the server names its engines: the token proven by the
                 # engines' identity, the handles decided on the server's loop, their backends on the worker
                 # pool; its idle sweep on the core's loop, and the server's end calls
                 # (doors.service.end_binding / end_engine) reach it
@@ -247,7 +247,7 @@ class EgressService:
                         identity=self._tasks, engine_of=self._engine_of, server_loop=server_loop
                     )
                     # A door's PostgreSQL gate reaches a public database over verify-full TLS on the hosted
-                    # server, whatever its DSN's sslmode (R75). Said once the doors exist, so a failure building
+                    # server, whatever its DSN's sslmode. Said once the doors exist, so a failure building
                     # them leaves nothing said (the gate keeps the hosted rule)
                     pg_gate.set_hosted(self._hosted)
                     bind_host = '127.0.0.1' if self._host == 'localhost' else self._host
@@ -337,7 +337,7 @@ class EgressService:
             engine_id: The engine's id.
         """
         # The token first, so no new doors connection is proven by it; then a revoked engine's door handles close,
-        # rolling back, and its doors connections drop, on the core's loop (R7)
+        # rolling back, and its doors connections drop, on the core's loop
         self._tasks.revoke(engine_id)
         core, doors = self._core, self._doors
         if core is not None and doors is not None:

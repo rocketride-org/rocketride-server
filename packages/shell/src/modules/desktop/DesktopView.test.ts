@@ -6,7 +6,7 @@
 /// <reference types="node" />
 
 /**
- * node:test suite for the desktop's first-use answer (R356): the answer is
+ * node:test suite for the desktop's first-use answer: the answer is
  * recorded before any desktop write settles, so the question never comes
  * back; a starter app whose add failed is named in the desktop's banner,
  * with the Catalog as the way to add it; and when every add lands there is

@@ -1,5 +1,6 @@
 {
 	"title": "Text Chunker",
+	"version": "1.0.0",
 	"protocol": "chunker://",
 	"classType": ["preprocessor"],
 	"capabilities": ["experimental"],

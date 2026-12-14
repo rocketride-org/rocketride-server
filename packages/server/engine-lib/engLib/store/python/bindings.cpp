@@ -279,7 +279,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 
 //-----------------------------------------------------------------------------
 /// @details
-///		The binding a node's IInstance was built for (R325): the slot's
+///		The binding a node's IInstance was built for: the slot's
 ///		pooled filter instance, and the pipe generation the binding holds.
 ///		The filter instance itself serves every binding its slot takes, so
 ///		a call on it acts for whichever binding the slot serves NOW; this
@@ -294,7 +294,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 ///		lands in the next. Every field read here is atomic: the check runs
 ///		on whatever thread the node calls from.
 ///
-///		The filter instance is held weakly (R351): a handle kept past the
+///		The filter instance is held weakly: a handle kept past the
 ///		endpoint's teardown finds it gone and is refused, where a raw
 ///		pointer read freed memory. A call holds it strongly while it runs
 ///		(BoundCall), so it is never freed under the call.
@@ -302,7 +302,7 @@ static void emitSSE(uint32_t pipeId, uint64_t traceId, const std::string &type,
 ///		Its pipe and endpoint are held weakly too, taken when the handle is
 ///		made: a call is checked, counted in and counted out without reading
 ///		the filter instance's own pipe or endpoint member, which the
-///		endpoint's teardown resets on its thread (R351 item 6). The members
+///		endpoint's teardown resets on its thread. The members
 ///		are read only once the call is admitted, and the teardown waits for
 ///		an admitted call
 ///----------------------------------------------------------------------------
@@ -357,7 +357,7 @@ struct BoundState {
 /// the call, counted in on the pipe and checked when it begins (refused,
 /// and counted out again, if the instance is gone or the binding ended),
 /// counted out when it ends, however it ends. While it lasts the calling
-/// thread is inside the pipe's chain (InChain, R367)
+/// thread is inside the pipe's chain (InChain)
 class BoundCall {
 public:
     explicit BoundCall(const BoundState &state)
@@ -380,7 +380,7 @@ public:
 
 private:
     /// Count the call out of its pipe; the last call out of a pipe putPipe()
-    /// quarantined gives it back (R351), once, whoever takes the mark
+    /// quarantined gives it back, once, whoever takes the mark
     /// (takeQuarantine: a count-out that stalled past the pipe's next
     /// quarantine takes nothing, R351 item 8). The endpoint is the call's
     /// own reference, so nothing is read here that the endpoint's teardown
@@ -815,7 +815,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		refuses the pipe. None sets no gate. The engine's data
     ///		server calls it once, as it starts, before any node code is
     ///		loaded: the credit gate on a hosted engine, None otherwise.
-    ///		That first call is the only one (R389): the gate decides
+    ///		That first call is the only one: the gate decides
     ///		whether a caller out of credit gets a pipe, so node code that
     ///		replaced it could hand every caller unpaid pipes or refuse
     ///		every caller. A later call that would change it is refused
@@ -935,7 +935,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		Returns the egress section of the launch line this engine
-    ///		read from its stdin at start-up (R294): the proxy's
+    ///		read from its stdin at start-up: the proxy's
     ///		addresses and this launch's token, held in memory, never
     ///		on disk. None when the engine was started without a launch
     ///		line or its line carries no section. The Python data server
@@ -1026,7 +1026,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Hands the engine its metrics entry points, once (R389):
+    ///		Hands the engine its metrics entry points, once:
     ///		the snapshot's build and written calls and the four task
     ///		hooks. ai.web.metrics calls it as it is first imported,
     ///		which the node engine does first thing (ai.node), before
@@ -1078,7 +1078,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
     //-------------------------------------------------------------
     /// @details
-    ///		Sends the engine's metrics snapshot now (R389). The engine
+    ///		Sends the engine's metrics snapshot now. The engine
     ///		builds it through the entry point it holds (ai.web.metrics'
     ///		_build_snapshot, bound once by _bindMetrics), writes the
     ///		>MET line, and only then marks it written (_snapshot_written),
@@ -1316,6 +1316,46 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
         // Output it
         LOGX(logLevel, params);
+    });
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		Loads nodes into this engine and registers the node types
+    ///		that are not registered yet (IServices::loadInstalled). An
+    ///		engine starts with none. Given a list of node folder names,
+    ///		it loads the shared core and those folders of the installed
+    ///		nodes, and no other: a run passes the nodes its pipeline
+    ///		names, once they are in its nodes folder and before the
+    ///		pipeline is loaded; the server passes an empty list. Given
+    ///		None (the default), it loads every installed node. Either
+    ///		way the node sources are scanned first, once, in an engine
+    ///		started --nodes=<folder>. It may be called again after more
+    ///		nodes are installed.
+    ///		Raises when a definition it finds is refused.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(
+        loadInstalledNodes,
+        [](py::object folders) {
+            if (folders.is_none()) {
+                if (auto ccode = IServices::loadInstalled()) throw ccode;
+                return;
+            }
+            std::vector<Text> names;
+            for (auto name : folders)
+                names.emplace_back(py::cast<std::string>(name));
+            if (auto ccode = IServices::loadInstalled(names)) throw ccode;
+        },
+        py::arg("folders") = py::none());
+
+    //-------------------------------------------------------------
+    /// @details
+    ///		The folder of node sources this engine was started with
+    ///		(application::nodesSourceDir: --nodes=<folder>, resolved),
+    ///		or an empty string when it was given none. The server asks,
+    ///		to start its runs with the same folder.
+    ///------------------------------------------------------------
+    engLib.PYBIND_FUNCTION(nodesSourceDir, []() -> std::string {
+        return application::nodesSourceDir().str().c_str();
     });
 
     //-------------------------------------------------------------
@@ -1781,7 +1821,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // parent instance is serving; a tree is never named by its id from
         // Python, so a node joins only a tree it holds an instance of, and
         // only while that instance's binding lasts
-        // The pipe comes back as a handle held to the new binding (R351): a
+        // The pipe comes back as a handle held to the new binding: a
         // kept sub-pipe used after its putPipe() acts for no caller, as a
         // node's own handle does
         //
@@ -1813,7 +1853,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               py::object parentObject, py::object callerObject) -> py::object {
+               py::object parentObject, py::object callerObject,
+               std::optional<uint64_t> traceId) -> py::object {
                 // The tree to join and the caller to carry, read off the
                 // parent in one pass; an empty one starts a tree
                 const ParentBinding parent = parentBinding(parentObject);
@@ -1846,6 +1887,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "open a sub-pipe with parent= to run for "
                                 "this request's caller");
 
+                // The id a new tree starts under is the server's to name,
+                // with the caller it names: the server numbers its requests,
+                // so it holds a request's id before the request runs. Named
+                // with no caller (node code, a sub-pipe) it is refused
+                if (traceId && callerObject.is_none())
+                    throw APERR(Ec::InvalidParam,
+                                "getPipe: traceId is the server's to set, "
+                                "with the caller of a new request tree");
+
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
                 auto level = self.config.pipelineTraceLevel;
@@ -1863,14 +1913,15 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Retrieve the pipe, letting others run meanwhile
                 auto result = [&] {
                     engine::python::UnlockPython unlock;
-                    return self.getPipe(level, parent.traceId);
+                    return traceId ? self.getPipeAs(level, *traceId)
+                                   : self.getPipe(level, parent.traceId);
                 }();
                 pipeRefusal = nullptr;
                 if (refusal) throw *refusal;
                 if (!result) throw result.ccode();
 
                 // The pipe, held to the binding just stamped onto it, and
-                // marked as Python's to put back (R392). Nothing else holds
+                // marked as Python's to put back. Nothing else holds
                 // the binding yet, so its generation is read here safely
                 auto pipe = *result;
 
@@ -1895,8 +1946,8 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 const uint64_t generation = pipe->generation.load();
                 pipe->pythonGeneration.store(generation);
 
-                // The caller, and with it the binding's correlationId
-                // (R396), under the GIL. putPipe() clears both, so a pipe
+                // The caller, and with it the binding's correlationId,
+                // under the GIL. putPipe() clears both, so a pipe
                 // from a reused slot carries none; one that does is not
                 // overwritten, it is refused, and the pipe goes back
                 if (const py::object &caller =
@@ -1919,7 +1970,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 return makeBoundPipe(pipe, self.endpoint, generation);
             },
             py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
-            py::arg("caller") = py::none())
+            py::arg("caller") = py::none(), py::arg("traceId") = py::none())
 
         .PYBIND_FUNCTION(
             putPipe,
@@ -1956,7 +2007,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         "putPipe: pipe must be a pipe getPipe returned");
                 }
 
-                // Only the endpoint that gave the pipe takes it back (R367):
+                // Only the endpoint that gave the pipe takes it back:
                 // putPipe() ends the binding of the slot the pipe's id names
                 // on the endpoint it is called on and frees the pipe there,
                 // so another endpoint's pipe would end a binding of this
@@ -1967,7 +2018,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         "putPipe: this pipe is not this endpoint's; it is put "
                         "back on the endpoint that gave it");
 
-                // Never from code the pipe is serving (R367): a node putting
+                // Never from code the pipe is serving: a node putting
                 // its own pipe back (self.instance, or a handle reached from
                 // it) would end the binding and free the slot while the write
                 // that called the node is still inside the chain, and the
@@ -1980,7 +2031,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         "back; its holder puts it back once the call has "
                         "returned");
 
-                // Only a binding a getPipe() from Python took (R392): a C++
+                // Only a binding a getPipe() from Python took: a C++
                 // driver's binding (pipetask's processItem, a source pipe)
                 // is put back by the driver, which writes on through the
                 // raw pipe between its lanes with no generation check. Put
@@ -2130,7 +2181,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     //-------------------------------------------------------------
     /// @details
     ///		Declare the handle a node's IInstance holds as `instance`
-    ///		(R325): the same API, acting on the slot's filter instance
+    ///		: the same API, acting on the slot's filter instance
     ///		while the binding the IInstance was built for holds the pipe,
     ///		and refused after. The instances it reaches are handles held
     ///		to the same binding; it has a node instance's target members

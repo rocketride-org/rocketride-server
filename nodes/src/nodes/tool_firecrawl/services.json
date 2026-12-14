@@ -1,5 +1,6 @@
 {
 	"title": "Firecrawl",
+	"version": "1.0.0",
 	"protocol": "tool_firecrawl://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

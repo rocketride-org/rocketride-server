@@ -99,6 +99,7 @@ def test_run_does_not_call_use_data_when_shared_server_is_used():
     shared.use.assert_not_called()
 
 
+@pytest.mark.full
 def test_run_blocks_until_shutdown_event_is_set():
     """_run() must not return until self._shutdown_event is set."""
     ep = _make_endpoint()
