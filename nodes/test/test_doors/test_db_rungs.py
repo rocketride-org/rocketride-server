@@ -96,7 +96,7 @@ from .test_rungs import LOCAL_HOSTS, NODE_ID, STRIPPED_DB_NAMES, Report, Rig, _p
 RUNGS = ('spec', 'me', 'team', 'org', 'public')
 PUBLISHED_RUNGS = ('me', 'team', 'org', 'public')
 
-#: The callerless sources (``test_doors_source``): a scan, and a listener (R7 C34).
+#: The callerless sources (``test_doors_source``): a scan, and a listener.
 SOURCE_KINDS = ('scan', 'listen')
 
 #: The source's component id in the callerless pipelines.
@@ -894,7 +894,7 @@ async def test_the_database_door_keeps_its_transaction_and_reports_no_statement(
     """
     The database door's methods on SQLite: a transaction, its savepoint reads, a failed explain inside it.
 
-    A generated query is refused while the transaction is open (R10), and a
+    A generated query is refused while the transaction is open, and a
     statement the database refuses carries R10's kind and never the statement.
     """
     table, marker, other = rig.table, rig.marker('tx', 'rolled-back'), rig.marker('tx', 'committed')
@@ -936,7 +936,7 @@ async def test_the_database_door_keeps_its_transaction_and_reports_no_statement(
     assert report.value(6)['valid'] is False
     assert report.value(7)['rows'] == [{'marker': marker}]
 
-    # A generated query is refused while the transaction is open (R10)
+    # A generated query is refused while the transaction is open
     assert report.refusal(8).startswith('DoorQueryError: ') and report.results[8]['kind'] == 'generated_in_transaction'
 
     # Rolled back: gone; committed: there
@@ -989,6 +989,7 @@ async def test_a_callerless_engine_holds_no_database_name(rig, kind, rung):
 # ==== A bucket store with no broker ===============================================
 
 
+@pytest.mark.requires_server  # connects by itself, through no fixture: --tasks-only keeps it by this marker
 async def test_a_bucket_store_without_a_broker_refuses_the_database_door():
     """§7.7: on an s3:// or azure:// store with no broker, the database door is refused, naming why."""
     # Only on a server whose store is a bucket: the launcher gives this process the same settings

@@ -202,7 +202,7 @@ function(rocketride_load_sources output_var)
         endif()
         # CONFIGURE_DEPENDS: the build re-checks the glob, so a source file added
         # or removed since the last configure reconfigures by itself instead of
-        # needing `./builder server:configure --force`
+        # needing `./builder engine:configure --force`
         file(GLOB_RECURSE _source_files LIST_DIRECTORIES false CONFIGURE_DEPENDS ${pattern})
         set(source_files ${source_files} ${_source_files})
     endforeach()

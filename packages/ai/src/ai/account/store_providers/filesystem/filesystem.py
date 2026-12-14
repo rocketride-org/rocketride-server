@@ -3,6 +3,7 @@
 import aiofiles
 import aiofiles.os
 import asyncio
+import errno
 import hashlib
 import os
 import shutil
@@ -658,21 +659,99 @@ def _replace_at_new_version(
     return str(after.st_mtime)
 
 
+#: How long a Windows lock is waited for before the call fails, and how often it is tried meanwhile
+_LOCK_WAIT_SECONDS = 10.0
+_LOCK_RETRY_SECONDS = 0.05
+
+if sys.platform == 'win32':
+
+    class _Overlapped(ctypes.Structure):
+        """``OVERLAPPED``: here only the offset of the byte a lock covers (zero)."""
+
+        _fields_ = (
+            ('Internal', ctypes.c_void_p),
+            ('InternalHigh', ctypes.c_void_p),
+            ('Offset', wintypes.DWORD),
+            ('OffsetHigh', wintypes.DWORD),
+            ('hEvent', wintypes.HANDLE),
+        )
+
+    _kernel32.LockFileEx.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_Overlapped),
+    )
+    _kernel32.LockFileEx.restype = wintypes.BOOL
+    _kernel32.UnlockFileEx.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_Overlapped),
+    )
+    _kernel32.UnlockFileEx.restype = wintypes.BOOL
+
+    # The two lock calls, bound once: the lock does not depend on what the replace's calls are set to
+    _lock_file_ex = _kernel32.LockFileEx
+    _unlock_file_ex = _kernel32.UnlockFileEx
+
+    _LOCKFILE_FAIL_IMMEDIATELY = 0x1
+    _LOCKFILE_EXCLUSIVE_LOCK = 0x2
+    _ERROR_LOCK_VIOLATION = 33
+    _ERROR_NOT_LOCKED = 158
+
+
 def _lock_blocking(lock_fd: int, shared: bool) -> None:
-    """Take a file's lock (``FilesystemStore._acquire_lock``'s rule), blocking: for a worker thread."""
-    if sys.platform == 'win32':
-        # Windows: only exclusive locks, so reads and writes are serialized
-        msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
-    else:
+    """
+    Take a file's lock (``FilesystemStore._acquire_lock``'s rule), blocking: for a worker thread.
+
+    A shared lock is held by any number of readers at once; an exclusive lock is held alone. On Windows the lock
+    is the first byte of the lock file (``LockFileEx``), tried until it is granted or ``_LOCK_WAIT_SECONDS`` have
+    passed.
+
+    Raises:
+        OSError: On Windows, when the lock was not granted in time (``errno.EDEADLOCK``), or the call failed.
+    """
+    if sys.platform != 'win32':
         fcntl.flock(lock_fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        return
+
+    handle = msvcrt.get_osfhandle(lock_fd)
+    flags = _LOCKFILE_FAIL_IMMEDIATELY | (0 if shared else _LOCKFILE_EXCLUSIVE_LOCK)
+    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+    while True:
+        if _lock_file_ex(handle, flags, 0, 1, 0, ctypes.byref(_Overlapped())):
+            return
+        error = ctypes.get_last_error()
+        if error != _ERROR_LOCK_VIOLATION:
+            raise ctypes.WinError(error)
+        if time.monotonic() >= deadline:
+            kind = 'shared' if shared else 'exclusive'
+            raise OSError(
+                errno.EDEADLOCK,
+                f'the {kind} lock was not granted in {_LOCK_WAIT_SECONDS:g} seconds: another holder kept it',
+            )
+        time.sleep(_LOCK_RETRY_SECONDS)
 
 
 def _unlock_blocking(lock_fd: int) -> None:
-    """Release a file's lock taken by ``_lock_blocking``: for a worker thread."""
-    if sys.platform == 'win32':
-        msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
-    else:
+    """
+    Release a file's lock taken by ``_lock_blocking``: for a worker thread.
+
+    A lock that was never taken is no error, so a release in a ``finally`` does not hide why the lock failed.
+    """
+    if sys.platform != 'win32':
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        return
+
+    if _unlock_file_ex(msvcrt.get_osfhandle(lock_fd), 0, 1, 0, ctypes.byref(_Overlapped())):
+        return
+    error = ctypes.get_last_error()
+    if error != _ERROR_NOT_LOCKED:
+        raise ctypes.WinError(error)
 
 
 def _remove_temporary(temporary: str) -> None:
@@ -1649,7 +1728,7 @@ class FilesystemStore(IStore):
             shared: If True, acquire shared lock (multiple readers).
                    If False, acquire exclusive lock (single writer).
 
-        Note: Windows doesn't support shared locks, so all locks are exclusive on Windows.
+        Note: on Windows the wait is bounded (``_LOCK_WAIT_SECONDS``); elsewhere it lasts until granted.
         """
         await asyncio.get_event_loop().run_in_executor(None, _lock_blocking, lock_fd, shared)
 

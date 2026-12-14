@@ -25,9 +25,9 @@
 """
 The doors probe's callerless sources: a scan and a listener that send one script with no caller.
 
-The doors resolve a run with no caller through the rung it was started from
-(R49; §7.3), so the leak tests need runs that have none: a
-scan (``test_doors_scan``) and a listener (``test_doors_listen``, R7 C34).
+The doors resolve a run with no caller through the rung it was started from,
+so the leak tests need runs that have none: a
+scan (``test_doors_scan``) and a listener (``test_doors_listen``).
 Both send the script in their ``script`` setting to the pipeline as one text
 message, through a pipe of the engine's own (``getPipe`` with no parent: a
 new request tree with no caller), exactly as a listener hands on a message

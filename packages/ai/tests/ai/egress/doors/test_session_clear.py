@@ -409,16 +409,12 @@ def test_the_graph_doors_read_only_opening_and_its_commit_bound_carry_the_clear(
     _graph()._bound(cur)
     assert _opening(cur.sent[0])[1] == SESSION_CLEAR
     cur = _Cursor(INTRANS)
-    graph = _graph()
-    graph._bound(cur)
-    graph._bound(cur, commit=True)
-    # Before a FETCH the bound alone (the clear would close the cursor read); before the COMMIT, the clear with it,
-    # and no reset (it would undo nothing the next opening does not)
-    assert 'CLOSE ALL' not in cur.sent[0] and cur.sent[1].endswith(f'; {SESSION_CLEAR}')
-    assert 'RESET' not in cur.sent[1]
+    _graph()._bound(cur)
+    # Before the COMMIT, the clear with the bound, and no reset (it would undo nothing the next opening does not)
+    assert cur.sent[0].endswith(f'; {SESSION_CLEAR}') and 'RESET' not in cur.sent[0]
     # A failed transaction's commit is a rollback: nothing more is sent with its bound
     cur = _Cursor(INERROR)
-    _graph()._bound(cur, commit=True)
+    _graph()._bound(cur)
     assert 'CLOSE ALL' not in cur.sent[0]
 
 

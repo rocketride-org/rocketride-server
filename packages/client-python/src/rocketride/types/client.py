@@ -151,16 +151,16 @@ Callback function for handling real-time events from the server.
 Events include pipeline status updates, processing progress,
 error notifications, and system alerts.
 """
-EventCallback = Callable[[DAPMessage], Awaitable[None]]
+EventCallback = Callable[[DAPMessage], None | Awaitable[None]]
 
 """Callback function for connection establishment events."""
-ConnectCallback = Callable[[Optional[str]], Awaitable[None]]
+ConnectCallback = Callable[[Optional[str]], None | Awaitable[None]]
 
-"""Callback function for connection attempt failure (e.g. connect or reconnect failed). Async."""
-ConnectErrorCallback = Callable[[str], Awaitable[None]]
+"""Callback function for connection attempt failure (e.g. connect or reconnect failed). Sync or async."""
+ConnectErrorCallback = Callable[[str], None | Awaitable[None]]
 
 """Callback function for disconnection events."""
-DisconnectCallback = Callable[[Optional[str], Optional[bool]], Awaitable[None]]
+DisconnectCallback = Callable[[Optional[str], Optional[bool]], None | Awaitable[None]]
 
 
 class RocketRideClientConfig(TypedDict, total=False):
@@ -177,8 +177,9 @@ class RocketRideClientConfig(TypedDict, total=False):
     auth: str  # API authentication key or token
     uri: str  # Server URI (will be converted to WebSocket URI automatically)
 
-    # Environment variables for pipeline config substitution.
-    # If not provided, loads values from `.env`.
+    # Environment variables for the client's own connection (ROCKETRIDE_URI,
+    # ROCKETRIDE_APIKEY); nothing from it is sent to a run.
+    # If not provided, uses os.environ and loads values from `.env`.
     env: dict[str, str]
 
     # Callbacks
@@ -247,24 +248,6 @@ class OrgInfo(TypedDict):
     audience: NotRequired[str]
 
 
-class DevEntry(TypedDict):
-    """
-    One live dev-server registration in an app's ``devEntries`` list.
-
-    The server emits all three keys on every entry ('' / 0 as the unknown
-    fallbacks), so none is optional.
-
-    Attributes:
-        url (str): The dev server's remoteEntry URL (with its cache-buster).
-        session (str): The owning editor's session nonce ('' when unknown).
-        registeredAt (float): Registration time, epoch seconds (0 when unknown).
-    """
-
-    url: str
-    session: str
-    registeredAt: float
-
-
 class AppManifestEntry(TypedDict, total=False):
     """
     A single app entry in the server-provided manifest.
@@ -325,11 +308,6 @@ class AppManifestEntry(TypedDict, total=False):
         seats (int): Total seats on the subscription.
         seatsUsed (int): Seats currently occupied in this org.
         features (list[str]): Feature flags enabled by the subscribed plan.
-        dev (bool): True when ``entry`` is a dev-overlay override (live
-            watch build).
-        devEntries (list[DevEntry]): Every live dev-server registration
-            for this app — one per editor session, newest first; ``entry``
-            already carries the newest.
         kind (str): ``'pipe'`` on an agent entry: a published pipeline in
             the catalog or on the desktop. Absent on an app.
         pipe (str): An agent entry's address ``developerId.pipeId``; ``id``
@@ -373,8 +351,6 @@ class AppManifestEntry(TypedDict, total=False):
     seats: int
     seatsUsed: int
     features: list[str]
-    dev: bool
-    devEntries: list[DevEntry]
     kind: str
     pipe: str
     hostAppId: str
@@ -411,6 +387,9 @@ class ConnectResult(TypedDict, total=False):
         endpoints (list[str] | None): The API key's task-address scope — patterns
             (``developerId.pipelineId.source`` or ``developerId.pipelineId.*``) the key may send
             to; None for an unscoped key. Enforced server-side where a task address is resolved.
+        serverFeatures (list[str]): What this server does beyond the wire protocol's base, by name;
+            absent from a server that names none. ``'process'``: a whole small request runs in one
+            frame, and a request's SSE events reach the connection that opened it with no subscription.
     """
 
     userToken: str
@@ -434,6 +413,7 @@ class ConnectResult(TypedDict, total=False):
     apps: list[AppManifestEntry]
     waitlisted: bool
     endpoints: list[str] | None
+    serverFeatures: list[str]
 
 
 class ServerInfoResult(TypedDict, total=False):

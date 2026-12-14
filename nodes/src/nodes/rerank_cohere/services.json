@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Cohere Rerank",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol

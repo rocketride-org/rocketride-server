@@ -1,5 +1,6 @@
 {
 	"title": "OneDrive",
+	"version": "1.0.0",
 	"protocol": "tool_onedrive://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

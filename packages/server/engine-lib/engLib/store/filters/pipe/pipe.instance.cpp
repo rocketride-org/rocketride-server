@@ -211,7 +211,7 @@ bool IFilterInstance::hasUnended() noexcept {
 ///		that held it has ended by now (the pipe's last call counted out),
 ///		and a binding of a later generation is never ended by a stale
 ///		record. Taken out under the lock, ended outside it, each inside the
-///		request's binding it was recorded with (R396): on the count-out's
+///		request's binding it was recorded with: on the count-out's
 ///		thread or after the pipe's binding is cleared, its endInstance's
 ///		egress is still that request's, never engine-level work. A record
 ///		with no binding (a pipe no caller bound) ends as engine-level work:
@@ -242,7 +242,7 @@ Error IFilterInstance::endUnended() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Take the quarantine mark (R351 items 3 and 8). The mark is read
+///		Take the quarantine mark. The mark is read
 ///		first and the count after it: a count-out that saw the count reach
 ///		zero, then stalled past the pipe's release, its next binding and
 ///		that binding's own quarantine, reads that binding's mark and its

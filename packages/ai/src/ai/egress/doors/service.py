@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The doors listener: hello, the handle registry, the close hooks, the idle sweep and paging (R7, plan Appendix K §7.2).
+The doors listener: hello, the handle registry, the close hooks, the idle sweep and paging.
 
 An engine's nodes reach their database, vector and graph doors through one
 connection per engine process to this listener, framed as :mod:`ai.egress.doors`
@@ -1827,7 +1827,7 @@ class DoorsService:
             )
 
         # Step 2: a request binding is served as its caller, never as anyone else (C20). The caller is the
-        # binding's own (binding_caller, recorded at admission): a shared control (R48) names no one caller
+        # binding's own (binding_caller, recorded at admission): a shared control names no one caller
         if correlation_id and not self_driven and caller is None:
             raise DoorRefusal(f'the {door} door: this request has no caller, so it reaches no database')
 
@@ -3312,7 +3312,7 @@ def _is_write(door: str, op: str, ending: str) -> bool:
     COMMIT, END, ROLLBACK or ABORT (``_ending``: the door's commit or
     rollback, with the commit's own deadline). A SELECT sent to execute is a
     write too: it can call a function that writes, and the door does not
-    judge that from the text (R10 does not either).
+    judge that from the text (the pipe connection does not either).
 
     Args:
         door: The door.

@@ -7,7 +7,7 @@ through the Microsoft Graph API.
 
 The node scans a Microsoft 365 tenant and feeds what it finds into the pipeline
 on the `tags` lane, or writes to a drive as a target. It registers one service,
-`ms-sharepointcpp`, over a Graph connector. The service is marked internal, so
+`ms_sharepointcpp`, over a Graph connector. The service is marked internal, so
 it is not offered on the canvas and is reached through task or pipeline
 configuration.
 
@@ -23,7 +23,7 @@ The service authenticates as a registered Entra ID application, so it takes a
 `clientId` and a `clientSecret`. Include paths begin with the container: a site,
 then a drive.
 
-### ms-sharepointcpp
+### ms_sharepointcpp
 
 Set `tenant` to the directory (tenant) id the application belongs to.
 
@@ -77,7 +77,7 @@ ran out of retries) fails that one object, and the task goes on with the
 next. Only Graph's answer reports it deleted: Graph's own "not there" (404),
 or an item Graph finds in another folder than the one it was stored under (it
 was moved), which is reported deleted from the stored path. A file renamed in
-place still reads as present under its old name (R405).
+place still reads as present under its old name.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

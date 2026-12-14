@@ -480,6 +480,9 @@ def table_from_data(
         # Seed the inferred type from the first row's value.
         inferred_type = infer(col_value)
         has_complex_types = isinstance(col_value, (list, dict))
+        # Text is two things here: the default for a None (no value seen yet) and a real string's type. Only the
+        # default may be narrowed by a later value; once a value was seen, the column never narrows again.
+        seen_value = col_value is not None
 
         for row in sample_data[1:]:
             if not isinstance(row, dict):
@@ -500,16 +503,18 @@ def table_from_data(
 
             # Type-widening / narrowing rules applied in priority order:
             #
-            #   • Text (default from None) can be narrowed to a more
-            #     specific type when we see a concrete value.
+            #   • Text (default from None, no value seen yet) takes the
+            #     first concrete value's type.
             #   • Integer widens to Float (Float is a numeric superset).
             #   • Any concrete type + an actual string → must be Text.
             #   • Two incompatible concrete types (e.g. Integer vs
             #     DateTime) → no clean common SQL type; fall back to Text.
+            #   • Text from a real value (a string, or the fallback
+            #     above) stays Text whatever follows.
             if not has_complex_types:
-                if inferred_type == Text and row_type != Text:
-                    # Tentatively narrow from the null-default; may
-                    # still widen to Text again on a later row.
+                if not seen_value:
+                    # Narrow from the null-default; may still widen to
+                    # Text again on a later row.
                     inferred_type = row_type
                 elif inferred_type == Integer and row_type == Float:
                     # Float can represent all integers; widen.
@@ -522,6 +527,7 @@ def table_from_data(
                     # fits both, so store as Text.
                     inferred_type = Text
                 # Matching types: no change needed.
+            seen_value = True
 
         # ------------------------------------------------------------------
         # Phase 2: finalise the Column definition.

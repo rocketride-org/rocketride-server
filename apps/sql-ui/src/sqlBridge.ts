@@ -116,6 +116,6 @@ export const attachSqlDocumentHost = bridge.attachDocumentHost;
  * Commits an editor document's save in the controller realm, and waits for
  * it: the reply comes once the store write landed, and a failed write is a
  * rejection carrying its message, so the editor reports a save only once it
- * is durable (R313).
+ * is durable.
  */
 export const sendConnectionSave = bridge.sendConnectionSave;

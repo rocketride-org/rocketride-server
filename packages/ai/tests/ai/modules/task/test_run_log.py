@@ -370,8 +370,9 @@ class TestSegmentCodec:
         decoded_by_seq = {
             m['body']['logSeq']: m for m in decoded if isinstance(m.get('body'), dict) and 'logSeq' in m['body']
         }
+        # ... with the seal stamp every record a writer of this version stores carries
         for original in appended:
-            assert decoded_by_seq[original['body']['logSeq']] == original
+            assert decoded_by_seq[original['body']['logSeq']] == {**original, run_log.SEAL_STAMP: run_log.SEAL_VERSION}
 
     @pytest.mark.asyncio
     async def test_cross_segment_leave_stored_full(self, istore, spool_root, monkeypatch):
@@ -783,6 +784,25 @@ class TestTruncation:
         msg = output_event('short')
         assert truncate_event(msg, max_bytes=1024) is msg
 
+    def test_a_token_after_a_literal_escape_is_never_cut_through(self):
+        # Failing first: a literal escape (written doubled) right before a sealed token read as escaping the
+        # token's start, so the 1024-character cut kept part of the token, which a reader shows as text
+        from ai.modules.task.run_log_seal import ESCAPE, TOKEN_END, TOKEN_START
+
+        token = TOKEN_START + 'x' * 100 + TOKEN_END
+        msg = {**output_event('a' * 970 + ESCAPE * 2 + token + 'b' * 200_000), 'seal': 1}
+        output = truncate_event(msg, max_bytes=1024)['body']['output']
+        assert TOKEN_START not in output and output.startswith('a' * 970 + ESCAPE * 2)
+
+    def test_an_unsealed_output_keeps_its_first_1024_characters_whatever_they_hold(self):
+        # Failing first: the cut that keeps a sealed token whole ran on records not yet sealed too (they are escaped
+        # after the cut), so a literal U+E000 in console output (an icon font's glyph) dropped everything after it
+        from ai.modules.task.run_log_seal import TOKEN_START
+
+        text = 'ab' + TOKEN_START + 'x' * 5000
+        output = truncate_event(output_event(text), max_bytes=1024)['body']['output']
+        assert output == text[:1024] + '…[truncated]'
+
 
 # =============================================================================
 # LEASES + STARTUP HYGIENE
@@ -1038,6 +1058,7 @@ async def test_a_graceful_stop_ends_every_live_run_and_uploads_its_tail(istore, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(istore, spool_root, monkeypatch):
     """A store that does not answer costs the stop its bound; the writer is cut off closed, and its stream's next open closes the chapter."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1069,6 +1090,7 @@ async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(isto
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_for(istore, spool_root, monkeypatch):
     """A connection that closed ended its run as the stop began: the stop waits for that end's upload, in its bound."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1117,6 +1139,7 @@ async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(istore, spool_root, monkeypatch):
     """A writer the stop finds opening is not passed over: it is ended once it is open."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1164,6 +1187,7 @@ async def test_a_status_sampled_away_still_counts_as_offered(istore, spool_root)
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_run_whose_engine_is_tearing_down_writes_its_own_outcome(istore, spool_root, monkeypatch):
     """A clean exit still sending its final events is not closed as interrupted in front of them."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1282,6 +1306,7 @@ async def test_a_close_that_failed_still_closes_the_writer_before_it_is_deregist
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatch):
     """A deadline shared by the stop's seals: a later seal spends what is left of it, never a fresh bound."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1318,6 +1343,7 @@ async def test_a_healthy_run_started_after_the_deadline_still_gets_its_end(istor
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_an_ending_run_whose_engine_never_ends_it_is_sealed_after_half_the_bound(istore, spool_root, monkeypatch):
     """The engine marked its teardown and then hung: the stop waits half its bound, then closes the run as interrupted.
 
