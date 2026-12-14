@@ -47,8 +47,13 @@ Usage:
 Components:
     format_size: Convert bytes to human-readable size format
     format_duration: Convert timestamps to readable duration format
+    format_when: Format a unix-seconds timestamp as ISO 8601 UTC
     truncate_filename: Intelligently truncate long filenames
 """
+
+import math
+from datetime import datetime, timezone
+from typing import Optional
 
 
 def format_size(size_bytes: int) -> str:
@@ -199,3 +204,25 @@ def truncate_filename(filename: str, max_length: int) -> str:
         return f'{name[:available]}...{ext}'
     else:
         return f'{filename[: max_length - 3]}...'
+
+
+def format_when(seconds: Optional[float]) -> str:
+    """
+    Format a unix-seconds timestamp for human output, or ``-`` when absent.
+
+    Twin of ``formatWhen`` in the TypeScript CLI's ``src/cli/common.ts``.
+
+    Args:
+        seconds: Unix timestamp in seconds.
+
+    Returns:
+        ISO 8601 UTC date-time string, e.g. ``2025-12-04T00:00:00Z``, or
+        ``Invalid Date`` for a value that is not a date in years 1 to 9999.
+    """
+    if not seconds:
+        return '-'
+    try:
+        # floor, as the TypeScript CLI drops the fraction
+        return datetime.fromtimestamp(math.floor(seconds), tz=timezone.utc).isoformat().replace('+00:00', 'Z')
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 'Invalid Date'
