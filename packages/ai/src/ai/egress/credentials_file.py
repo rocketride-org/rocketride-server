@@ -522,7 +522,7 @@ def _check_given_scopes(value: Any) -> List[str]:
 
 def _check_scope_edit(edit: Any, scopes: Any) -> Optional[ScopeEdit]:
     """
-    Check an edit of an account's scopes (R254) before the write that applies it.
+    Check an edit of an account's scopes before the write that applies it.
 
     What it adds is checked as any scope given is (:func:`_check_given_scopes`).
     What it removes needs only to be names: removing a scope stored before
@@ -591,6 +591,29 @@ def _check_status(value: Any) -> str:
     if value not in STATUSES:
         raise CredentialsInvalid('status', f"An account's status is one of {', '.join(STATUSES)}, not {value!r}")
     return value
+
+
+def _check_revision(value: Any) -> int:
+    """
+    Check an account's revision: how many writes it has had since revisions began.
+
+    Args:
+        value: The value read (0 for a row written before revisions existed).
+
+    Returns:
+        The value.
+
+    Raises:
+        CredentialsInvalid: It is not a whole number of at least 0 (a bool is not one).
+    """
+    if type(value) is not int or value < 0:
+        raise CredentialsInvalid('revision', "An account's revision is a whole number of at least 0")
+    return value
+
+
+def _next_revision(old: Mapping[str, Any]) -> int:
+    """The revision a write of ``old`` gives its row: one more than it had (0 for a row with none)."""
+    return int(old.get('revision', 0)) + 1
 
 
 def _check_secret(value: Any) -> str:
@@ -928,6 +951,7 @@ def _account_ref(account: Mapping[str, Any]) -> AccountRef:
         origin=account['origin'],
         fields=copy.deepcopy(account['fields']),
         scopes=tuple(account['scopes']),
+        revision=str(account.get('revision', 0)),
     )
 
 
@@ -1351,7 +1375,7 @@ class FileKeyringBackend:
 
     def connection_id(self, row_id: str) -> str:
         """
-        A stable, non-secret id of an account (R377), from the key file's key (``keyring.connection_id_from``).
+        A stable, non-secret id of an account, from the key file's key (``keyring.connection_id_from``).
 
         Args:
             row_id: The account's id.
@@ -1621,6 +1645,7 @@ class FileKeyringBackend:
             row = dict(account)
             row['id'] = self._new_id(doc)
             row['created_at'] = row['updated_at'] = _now()
+            row['revision'] = 0
             _seal(key, row, secret)
             return _Doc(_key_id(key), doc.accounts + [row], doc.choices, doc.requirements), _stored(row)
 
@@ -1671,7 +1696,7 @@ class FileKeyringBackend:
             scopes: New scopes, replacing the old; ``()`` clears them.
             status: A new status, one of :data:`STATUSES`.
             scope_edit: An edit of the scopes, applied inside this write to
-                the scopes the file holds then (R254); never with ``scopes``.
+                the scopes the file holds then; never with ``scopes``.
             key_guard: The rules the update is held to (T1): a fields update
                 without a new key moves no stored key, and a key carried or
                 cleared goes where its stated destination says. Checked
@@ -1774,6 +1799,8 @@ class FileKeyringBackend:
                 except ValueError as error:
                     raise CredentialsInvalid('scopes', str(error)) from None
             row['updated_at'] = _now()
+            # Every write moves it, a secret-only rotation included: updated_at is to the second, this is not
+            row['revision'] = _next_revision(old)
             renamed = row['name'] != old['name']
             if renamed and _identity(row) in doc.by_identity:
                 raise AccountExists('name', f'This scope already has a {row["provider"]} account named {row["name"]!r}')
@@ -1844,6 +1871,7 @@ class FileKeyringBackend:
             # The file's canonical order, as every write keeps it
             row['scopes'] = sorted(merged)
             row['updated_at'] = _now()
+            row['revision'] = _next_revision(old)
             accounts = [row if account['id'] == row_id else account for account in doc.accounts]
             return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
 
@@ -2064,7 +2092,9 @@ class FileKeyringBackend:
             item: The entry.
 
         Returns:
-            The entry, with only the known keys, in their canonical form.
+            The entry: the known keys in their canonical form, then any key this version does not know, kept as it
+            was written. A later version's field (a row written by a newer server, then edited by this one) must
+            survive this version's rewrite, so a key it does not read is carried through, never dropped.
 
         Raises:
             CredentialsFileError: The entry is not well formed.
@@ -2087,11 +2117,17 @@ class FileKeyringBackend:
                 'updated_at': _check_text('updated_at', item.get('updated_at'), _MAX_TIME),
                 'nonce': _check_sealed('nonce', item.get('nonce'), _NONCE_BYTES, _NONCE_BYTES),
                 'ciphertext': _check_sealed('ciphertext', item.get('ciphertext'), _TAG_BYTES + 1, None),
+                # Absent on a row written before revisions existed: it is revision 0 until its next write
+                'revision': _check_revision(item.get('revision', 0)),
             }
             _check_org_scope(account)
         except CredentialsInvalid as e:
             # The field's name only: its value may be a secret pasted in the wrong place
             raise self._corrupt(f'account {index} has no valid {e.field}') from None
+        # A key this version does not know (a newer server's field) is kept as written, so a rewrite keeps it
+        for name, value in item.items():
+            if name not in account:
+                account[name] = copy.deepcopy(value)
         return account
 
     def _choice_from_file(self, index: int, item: Any) -> Dict[str, Any]:

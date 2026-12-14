@@ -76,7 +76,7 @@ class TestCProfileClientContract:
 
     @pytest.mark.asyncio
     async def test_report_tree_forwards_its_tuning_arguments(self, client):
-        """max_depth/min_pct/include_system are always sent, unlike target."""
+        """max_depth/min_pct/include_system are sent when the caller sets them."""
         result = await client.cprofile_report_tree(max_depth=7, min_pct=0.5, include_system=False)
 
         # No session yet, so the server reports that rather than a tree — the

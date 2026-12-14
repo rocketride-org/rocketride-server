@@ -1,5 +1,6 @@
 {
 	"title": "Cognee",
+	"version": "1.0.0",
 	"protocol": "tool_cognee://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

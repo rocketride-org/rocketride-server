@@ -113,6 +113,7 @@ def test_the_rewritten_name_branch_takes_exactly_what_the_old_one_took():
     assert 50 < len(taken) < len(values) - 50, f'{len(taken)} of {len(values)} taken: a one-sided corpus'
 
 
+@pytest.mark.full
 def test_a_value_of_many_spaces_is_refused_without_searching_every_way_to_split_it():
     """The reason for the rewrite, measured.
 

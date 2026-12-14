@@ -1,5 +1,6 @@
 {
 	"title": "Apify",
+	"version": "1.0.0",
 	"protocol": "tool_apify://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

@@ -114,6 +114,24 @@ def test_saving_a_reserved_key_in_the_lanes_mapping_is_refused():
         _global(config, 'response', cls=IValidator).validateConfig()
 
 
+def test_a_lane_listed_twice_is_judged_by_its_last_entry_as_the_node_reads_it():
+    """
+    Failing first: the rule judged every entry of ``lanes``, while the node keeps the last complete entry per lane
+    (configured_keys), so a lane remapped from a reserved key to an ordinary one was refused at save and at each call.
+    The services file declares ``lanes`` keyed by ``laneId`` (itemKey), so the rule now judges the entries the node
+    uses, read through the engine's own services loader here.
+    """
+    remapped = {'lanes': [{'laneId': 'text', 'laneName': 'metadata'}, {'laneId': 'text', 'laneName': 'my_text'}]}
+    _global(remapped, 'response', cls=IValidator).validateConfig()
+    _instance(_global(remapped, 'response'))
+
+    reversed_ = {'lanes': [{'laneId': 'text', 'laneName': 'my_text'}, {'laneId': 'text', 'laneName': 'metadata'}]}
+    with pytest.raises(ConfigError, match="'metadata' is reserved"):
+        _global(reversed_, 'response', cls=IValidator).validateConfig()
+    with pytest.raises(ValueError, match="'metadata' is reserved"):
+        _instance(_global(reversed_, 'response'))
+
+
 def test_valid_keys_validate_silently():
     """An ordinary custom key validates, and the shape-only check never looks at the key."""
     _global({'laneName': 'my_answers'}, cls=IValidator).validateConfig()
