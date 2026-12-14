@@ -149,9 +149,12 @@ function applyEdit(bag: StoredBag, key: string, edit: SavedQueryEdit): StoredBag
 	return result;
 }
 
+/** How a dropped write is worded, per edit. */
+const NOT_KEPT: Record<SavedQueryEdit['action'], string> = { add: 'Not saved', rename: 'Not renamed', remove: 'Not deleted' };
+
 /**
  * Apply one edit through the prefs: read the key now, change one entry, write
- * it back. A refused edit writes nothing.
+ * it back, then read it again. A refused edit writes nothing.
  *
  * @param prefs - The workspace prefs accessor.
  * @param key - The connection's endpoint key.
@@ -163,7 +166,10 @@ export function editSavedQueries(prefs: IPrefsApi, key: string, edit: SavedQuery
 	const next = applyEdit(isObject(stored) ? stored : {}, key, edit);
 	if (typeof next === 'string') return next;
 	prefs.setPref(SAVED_QUERIES_PREF, next);
-	return null;
+	// Where no prefs provider is mounted the write is dropped: say so.
+	const kept = prefs.getPref(SAVED_QUERIES_PREF);
+	if (JSON.stringify(isObject(kept) ? kept[key] : undefined) === JSON.stringify(next[key])) return null;
+	return `${NOT_KEPT[edit.action]}: preferences are not available here.`;
 }
 
 /**
