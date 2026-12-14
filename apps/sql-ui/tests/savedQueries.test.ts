@@ -112,4 +112,15 @@ describe('saved queries', () => {
 		assert.deepEqual(stored[KEY][1], unknown);
 		assert.equal(savedQueriesFor(stored, KEY).length, 1);
 	});
+	it('says so when the prefs drop the write (no provider mounted), instead of reporting a save', () => {
+		const dropped = { getPref: (): unknown => undefined, setPref: (): void => undefined };
+		const query = newSavedQuery('Open orders', 'SELECT 1', 1);
+		assert.equal(editSavedQueries(dropped, KEY, { action: 'add', query }), 'Not saved: preferences are not available here.');
+		const file = prefsFile();
+		const kept = file.realm();
+		assert.equal(editSavedQueries(kept, KEY, { action: 'add', query }), null);
+		const readOnly = { getPref: kept.getPref, setPref: (): void => undefined };
+		assert.equal(editSavedQueries(readOnly, KEY, { action: 'rename', id: query.id, name: 'Other' }), 'Not renamed: preferences are not available here.');
+		assert.equal(editSavedQueries(readOnly, KEY, { action: 'remove', id: query.id }), 'Not deleted: preferences are not available here.');
+	});
 });
