@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Vertex AI Vector Search's start names the problem in one fixed sentence (R418).
+"""Vertex AI Vector Search's start names the problem in one fixed sentence.
 
 Saving no longer contacts Google, so the start says what the old save-time check
 said: a key Google refuses, no credentials, an index endpoint that does not

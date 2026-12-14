@@ -1,5 +1,6 @@
 {
 	"title": "Video Composer",
+	"version": "1.0.0",
 	"protocol": "video_composer://",
 	"classType": ["video"],
 	"capabilities": [],

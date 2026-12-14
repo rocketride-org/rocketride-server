@@ -90,8 +90,7 @@ export function decidePipeFile(input: PipeFileDecisionInput): PipeFileDecision {
 	// §2.1). Refused, never rewritten: the user chose it and is told why.
 	if (!SHORT_ID_PATTERN.test(projectId)) return { kind: 'refuse-dotted', projectId };
 
-	// Two files carrying one id are the publisher's own pipeline (Rod,
-	// 2026-11-16): the id is chosen by the author now, so the duplicate prompt
+	// Two files carrying one id are the publisher's own pipeline: the id is chosen by the author now, so the duplicate prompt
 	// that guarded minted GUIDs is gone; the server resolves by address.
 	// A saved pipe without a store block gets the default one (plan §9): the
 	// block is implicit, every saved pipe is listable, the author fills it in

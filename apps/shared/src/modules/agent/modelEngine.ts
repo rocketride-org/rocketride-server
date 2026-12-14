@@ -32,7 +32,7 @@
  */
 
 import { Answer, PIPELINE_FORMAT_SCHEMA, Question, agentConnectionsSection } from 'rocketride';
-import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, SUBMIT_RESULT } from 'rocketride';
+import type { AgentConnections, AnswerError, CredentialRecord, PIPELINE_RESULT, PipelineConfig, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
 
 import { isAuthRequiredRefusal, pipelineKeyOf } from '../../tools/pipelines/authRequired';
 import { CURRENT_MODELS, listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type ModelChoice, type ModelRequest, type ModelResponse, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
@@ -47,28 +47,48 @@ import { readTokens, type Tokens } from './usage';
 const SERVICE_PREFIX = 'llm_';
 
 /**
- * The providers among the engine's service definitions: every chat node (an LLM whose questions lane
- * gives answers) that declares a credential type, by title. A node that still takes its key in its
- * config declares none, and joins once it takes a connection.
+ * The credential type of a provider's node, read from its summary in the services list: a chat node
+ * (an LLM whose questions lane gives answers) named `llm_*` that declares a credential type. A node
+ * that still takes its key in its config declares none, and joins once it takes a connection.
+ *
+ * @returns The credential type, or undefined when the node is not a provider's.
  */
-export function providersOf(services: Readonly<Record<string, ServiceDefinition>>): Provider[] {
-	return Object.entries(services)
-		.flatMap(([name, service]) => {
-			const provider = providerOf(name, service);
+function providerCredentialOf(name: string, summary: ServiceSummary): string | undefined {
+	const chats = name.startsWith(SERVICE_PREFIX) && summary.classType?.includes('llm') && summary.lanes?.questions?.includes('answers');
+	const credentialType = summary.credentials?.type;
+	return chats && typeof credentialType === 'string' && credentialType !== '' ? credentialType : undefined;
+}
+
+/** The names of the providers' nodes among the engine's service summaries: the nodes whose full definitions are read. */
+function providerNodesOf(services: Readonly<Record<string, ServiceSummary>>): string[] {
+	return Object.entries(services).flatMap(([name, summary]) => (providerCredentialOf(name, summary) ? [name] : []));
+}
+
+/**
+ * The providers, by title: each provider's node of the services list (`summaries`) whose full
+ * definition was read (`definitions`), with the models its `model` property offers. A node whose
+ * definition is missing is left out.
+ *
+ * @param summaries - The services list, as `getServices()` serves it.
+ * @param definitions - The full definitions of the providers' nodes, by name, as `getService(name)` serves each.
+ */
+export function providersOf(summaries: Readonly<Record<string, ServiceSummary>>, definitions: Readonly<Record<string, ServiceDefinition>>): Provider[] {
+	return Object.entries(summaries)
+		.flatMap(([name, summary]) => {
+			const definition = Object.hasOwn(definitions, name) ? definitions[name] : undefined;
+			const provider = definition && providerOf(name, summary, definition);
 			return provider ? [provider] : [];
 		})
 		.sort((a, b) => a.title.localeCompare(b.title));
 }
 
-function providerOf(name: string, service: ServiceDefinition): Provider | undefined {
-	const chats = name.startsWith(SERVICE_PREFIX) && service.classType?.includes('llm') && service.lanes?.questions?.includes('answers');
-	const credentials: unknown = service.credentials;
-	const credentialType = credentials && typeof credentials === 'object' && 'type' in credentials ? credentials.type : undefined;
-	if (!chats || typeof credentialType !== 'string' || credentialType === '') return undefined;
+function providerOf(name: string, summary: ServiceSummary, definition: ServiceDefinition): Provider | undefined {
+	const credentialType = providerCredentialOf(name, summary);
+	if (!credentialType) return undefined;
 	const id = name.slice(SERVICE_PREFIX.length);
-	const field = service.properties?.find((property) => property.name === 'model');
+	const field = definition.properties?.find((property) => property.name === 'model');
 	const models = modelsOf(id, field);
-	return models && { id, title: service.title || name, credentialType, models };
+	return models && { id, title: summary.title || name, credentialType, models };
 }
 
 /**
@@ -90,18 +110,55 @@ function modelsOf(provider: ProviderId, field: ServiceProperty | undefined): Pro
 }
 
 /** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
-const providerReads = new WeakMap<RocketRideClient, Promise<readonly Provider[]>>();
+const providerReads = new WeakMap<RocketRideClient, Promise<ProviderRead>>();
 
-/** The engine's providers, from one read of every service's definition. A failed read is tried again on the next call. */
-function readProviders(c: RocketRideClient): Promise<readonly Provider[]> {
+/** One read of the engine's providers, and the providers left out of it because their node could not be read. */
+interface ProviderRead {
+	readonly providers: readonly Provider[];
+	readonly unread: readonly ProviderId[];
+}
+
+/** One node's full definition, by name, or undefined when it cannot be read: that provider alone is then left out. */
+async function readDefinition(c: RocketRideClient, name: string): Promise<[string, ServiceDefinition] | undefined> {
+	try {
+		return [name, await c.getService(name)];
+	} catch (err) {
+		console.log(`[agent] could not read the ${name} node: ${messageOf(err)}`);
+		return undefined;
+	}
+}
+
+/**
+ * The engine's providers: one read of the services list, then each provider's node's full definition,
+ * read singly and in parallel. A node whose definition cannot be read is left out, and its provider
+ * is named in `unread`.
+ */
+async function readProviderList(c: RocketRideClient): Promise<ProviderRead> {
+	const { services } = await c.getServices();
+	const names = providerNodesOf(services);
+	const read = await Promise.all(names.map((name) => readDefinition(c, name)));
+	const definitions = read.filter((entry): entry is [string, ServiceDefinition] => entry !== undefined);
+	const unread = names.filter((_, index) => read[index] === undefined).map((name) => name.slice(SERVICE_PREFIX.length));
+	return { providers: providersOf(services, Object.fromEntries(definitions)), unread };
+}
+
+/**
+ * The engine's providers, read once per client. A failed read is tried again on the next call, and so
+ * is a read that left a provider out because its node's definition could not be read.
+ */
+function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 	let read = providerReads.get(c);
 	if (!read) {
-		read = c.getServices({ definitions: true }).then(({ services }) => providersOf(services));
+		read = readProviderList(c);
 		providerReads.set(c, read);
-		read.catch(() => providerReads.delete(c));
+		const forget = () => providerReads.delete(c);
+		// A caller that fails before it awaits this read (its other reads throw first) must not
+		// leave the read's own failure unhandled; a caller that does await it still gets it
+		read.then(({ unread }) => unread.length === 0 || forget(), forget);
 	}
 	return read;
 }
+
 
 /**
  * Whether a run can use the connection for the person: active, served as saved (no `problem`), and at
@@ -116,15 +173,17 @@ interface Reach {
 	readonly all: readonly Provider[];
 	readonly reachable: readonly Provider[];
 	readonly homeTeamId: string | undefined;
+	/** The providers `all` lacks because their node could not be read: the engine has them. */
+	readonly unread: readonly ProviderId[];
 }
 
 /** One read of the engine's providers and the person's connections, or null when either cannot be read. Connections are read fresh, so one added since counts. */
 async function readReach(c: RocketRideClient): Promise<Reach | null> {
 	try {
-		const [all, connections, { homeTeam }] = await Promise.all([readProviders(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
+		const [{ providers: all, unread }, connections, { homeTeam }] = await Promise.all([readProviderRead(c), c.credentials.list({ status: 'active' }), c.credentials.context()]);
 		const homeTeamId = homeTeam?.id;
 		const types = new Set(connections.filter((connection) => usable(connection, homeTeamId)).map((connection) => connection.type));
-		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId };
+		return { all, reachable: all.filter((provider) => types.has(provider.credentialType)), homeTeamId, unread };
 	} catch (err) {
 		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
 		return null;
@@ -142,7 +201,10 @@ async function readReach(c: RocketRideClient): Promise<Reach | null> {
 export async function turnModel(client: ClientGetter, wanted: readonly [ModelChoice, ModelChoice | undefined]): Promise<{ choice: ModelChoice; listed: boolean }> {
 	const c = client();
 	const reach = c ? await readReach(c) : null;
-	const choice = (reach && modelAmong(reach.reachable, wanted)) ?? wanted[0];
+	// A conversation's provider that is missing only because its node could not be read keeps the
+	// conversation's model: the send reads again, and fails as retryable if the node is still unreadable
+	const unread = reach !== null && reach.unread.includes(wanted[0].provider);
+	const choice = (!unread && reach && modelAmong(reach.reachable, wanted)) || wanted[0];
 	const provider = reach?.all.find((p) => p.id === choice.provider);
 	return { choice, listed: provider !== undefined && listsModel(provider, choice.model) };
 }
@@ -404,15 +466,17 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 
 /** The engine's provider of a choice, or the failure that stops its send. */
 async function providerFor(c: RocketRideClient, id: ProviderId): Promise<Provider> {
-	let providers: readonly Provider[];
+	let read: ProviderRead;
 	try {
-		providers = await readProviders(c);
+		read = await readProviderRead(c);
 	} catch (error) {
 		throw new ModelFailure(`The agent could not read the engine's models: ${messageOf(error)}`, { retryable: true, billed: false });
 	}
-	const provider = providers.find((p) => p.id === id);
-	if (!provider) throw new ModelFailure(`This engine has no ${id} models. Pick another model.`, { retryable: false, billed: false });
-	return provider;
+	const provider = read.providers.find((p) => p.id === id);
+	if (provider) return provider;
+	// A provider left out because its node could not be read is not a provider the engine lacks: the next read may have it
+	if (read.unread.includes(id)) throw new ModelFailure(`The agent could not read the engine's ${id} models.`, { retryable: true, billed: false });
+	throw new ModelFailure(`This engine has no ${id} models. Pick another model.`, { retryable: false, billed: false });
 }
 
 // =============================================================================

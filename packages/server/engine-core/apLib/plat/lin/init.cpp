@@ -40,8 +40,9 @@ bool hosted() noexcept { return application::hosted(); }
 
 //-----------------------------------------------------------------------------
 /// @details
-///		Clear the process's dumpable flag (R348). A dumpable process that
-///		dies of a core-dumping signal (every fatality ends in abort()) is
+///		Clear the process's dumpable flag. A dumpable process that
+///		dies of a core-dumping signal (a crash, and a fatality once a
+///		fatality handler is up, end in abort()) is
 ///		dumped by the kernel to the host's core_pattern, whatever the engine
 ///		was asked: to a file when RLIMIT_CORE allows, and through a piped
 ///		pattern (systemd-coredump, apport, WSL) whatever RLIMIT_CORE says.
@@ -72,7 +73,7 @@ void closeDumpable() noexcept {
 }  // namespace
 
 void init() noexcept {
-    // Not dumpable from the start (R348), before Crashpad, which reads the
+    // Not dumpable from the start, before Crashpad, which reads the
     // flag as it starts
     closeDumpable();
 

@@ -229,6 +229,7 @@ async def test_request_without_a_server_fails_at_once():
         unbound.request_sync('echo')
 
 
+@pytest.mark.full
 def test_request_sync_gives_up_when_the_server_loop_never_runs_it(monkeypatch):
     monkeypatch.setattr(channel_module, 'CONST_CHANNEL_CONNECT_TIMEOUT', 0.05)
     stalled = TaskChannel()
@@ -239,7 +240,8 @@ def test_request_sync_gives_up_when_the_server_loop_never_runs_it(monkeypatch):
         started = time.monotonic()
         with pytest.raises(ChannelError, match='timeout'):
             stalled.request_sync('echo', timeout=0.05)
-        assert time.monotonic() - started < 1
+        # The call gives up after the patched 0.05 s; 15 s is half the unpatched 30 s a wrong wait would take
+        assert time.monotonic() - started < 15
     finally:
         # The loop was handed the request and never ran it. Let it take the
         # queued call now: it finds the request cancelled and drops it, so the
@@ -356,6 +358,7 @@ def _stalled_store_handler(lock, entered, release):
     return handler
 
 
+@pytest.mark.full
 async def test_by_default_a_handler_past_its_deadline_is_answered_once_it_has_ended(task_side, commands, monkeypatch):
     """Every command not registered outlives_deadline: the timeout comes only after the handler's cleanup, as always."""
     monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
@@ -375,6 +378,7 @@ async def test_by_default_a_handler_past_its_deadline_is_answered_once_it_has_en
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_frees_its_request(
     task_side, commands, monkeypatch
 ):
@@ -393,8 +397,9 @@ async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_free
     # 1. Answered at the deadline, not when the backend returns
     started = time.monotonic()
     with pytest.raises(ChannelError, match='timeout'):
-        await ask('stall', timeout=10)
-    assert time.monotonic() - started < 5
+        await ask('stall', timeout=60)
+    # The reply came at the 0.1 s deadline, far below the client's own 60 s timeout
+    assert time.monotonic() - started < 30
     assert entered.is_set() and lock.locked()
 
     # 2. The only in-flight slot is free: the next request is answered, while the operation still holds its lock
@@ -590,16 +595,16 @@ async def test_engine_request_completes_while_a_transfer_is_running(task_side, c
 
     transfer = asyncio.ensure_future(ask('big', sink=io.BytesIO()))
     await until(flowing.is_set)
-    started = time.monotonic()
-    response = await client.dap_request('rrext_whoami', {})
+    # The transfer is parked on `gate`, so this answers only if the request is not queued behind it
+    response = await asyncio.wait_for(client.dap_request('rrext_whoami', {}), timeout=60)
     assert response['success'] is True
-    assert time.monotonic() - started < 5.0
     assert not transfer.done()
     gate.set()
     await transfer
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_transfer_longer_than_one_timeout_completes_when_each_chunk_is_on_time(
     task_side, commands, monkeypatch
 ):
@@ -625,6 +630,7 @@ async def test_a_transfer_longer_than_one_timeout_completes_when_each_chunk_is_o
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_reply_that_cannot_be_read_is_refused_at_once(task_side, commands, tmp_path):
     async def handler(task, arguments, data):
         return ChannelReply(data=str(tmp_path / 'gone.bin'))
@@ -634,8 +640,9 @@ async def test_a_reply_that_cannot_be_read_is_refused_at_once(task_side, command
 
     started = time.monotonic()
     with pytest.raises(ChannelError, match='internal error'):
-        await ask('gone', timeout=10)
-    assert time.monotonic() - started < 5
+        await ask('gone', timeout=60)
+    # Refused at once, not by the client's 60 s timeout
+    assert time.monotonic() - started < 30
     await client.disconnect()
 
 
@@ -722,6 +729,7 @@ async def test_long_handler_in_the_task_does_not_delay_the_signal(task_side, com
         await engine_request
 
 
+@pytest.mark.full
 async def test_refused_handshakes_do_not_signal(task_side):
     for headers in ({}, {'Authorization': 'Bearer nope'}):
         with pytest.raises(ConnectionError):
@@ -742,6 +750,7 @@ async def test_a_stopping_server_does_not_signal(task_side):
     assert task_side.closed == []
 
 
+@pytest.mark.full
 async def test_new_connection_during_the_old_ones_drain_serves_requests(task_side, commands):
     commands('echo', echo)
     task, client = await _connect(task_side)

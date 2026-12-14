@@ -20,9 +20,9 @@
 import * as https from 'https';
 import * as vscode from 'vscode';
 import { RocketRideClient, ConnectionException } from 'rocketride';
-// Deep imports on purpose — ext-host-safe .ts leaves (see busHost.ts).
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus, OpImplTable } from 'shell/src/ops/busOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { registerOpHandlers } from 'shell/core';
+import type { IOpBus, OpImplTable } from 'shell/core';
 import type { SettingsHostOpMap, SettingsData, SettingsPayload, SettingsOpenArgs, CloudAuthStatus, EngineVersionItem, EngineVersionsPayload, EngineStatusPayload, EngineProgress } from 'shared/ops/settingsOps';
 import { EngineInstaller } from '../engine/shared/engine-installer';
 import { IMAGE_BASE } from '../engine/docker/docker-manager';

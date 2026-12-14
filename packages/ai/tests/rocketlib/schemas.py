@@ -197,7 +197,7 @@ PATTERNED: Dict[str, Any] = {
 }
 
 
-# ==== Depth estimate: a param, an env-valued key, a group ====================
+# ==== Depth estimate: a param, an api key, a group ===========================
 
 DEPTH_ESTIMATE: Dict[str, Any] = {
     'title': 'Depth estimate',
@@ -208,7 +208,7 @@ DEPTH_ESTIMATE: Dict[str, Any] = {
         _leaf('model', 'model', type='string', default='depth-anything-v2'),
         _leaf('revision', 'revision', type='string', default='main'),
         _leaf('maxEdge', 'maxEdge', type='integer', default=640, minimum=64, maximum=4096),
-        _leaf('apikey', 'apikey', type='string', default='${ROCKETRIDE_DEPTH_APIKEY}'),
+        _leaf('apikey', 'apikey', type='string', default='sk-depth-default'),
         {
             'name': 'tuning',
             'properties': [

@@ -101,7 +101,36 @@ def test_small_data_travels_inline_in_one_request():
     assert client.sent == []
 
 
-def test_on_sse_always_streams_even_for_a_tiny_payload():
+def test_on_sse_goes_inline_to_a_server_that_names_one_frame_requests():
+    """The callback is registered under the request's number while it runs, and gone once it is answered."""
+
+    class _Numbered(_Client):
+        registered = None
+
+        def build_request(self, command, arguments=None, token=None):
+            return {**super().build_request(command, arguments, token), 'seq': 17}
+
+        def _register_sse_request(self, seq, callback):
+            self.registered = [('in', seq, callback)]
+
+        def _unregister_sse_request(self, seq):
+            self.registered.append(('out', seq))
+
+    client = _Numbered()
+    client._connect_result = {'serverFeatures': ['process']}
+
+    async def on_sse(kind, body):
+        return None
+
+    result = _run(client.submit(name='acme.docBrain', data=b'0123456789', on_sse=on_sse))
+
+    assert client.calls[0][1]['data'] == b'0123456789' and client.sent == []
+    assert client.registered == [('in', 17, on_sse), ('out', 17)]
+    assert result['answers'] == ['inline']
+
+
+def test_on_sse_streams_to_a_server_that_names_no_such_feature():
+    """An older server would send the inline request's events under no number this client knows."""
     client = _Client()
 
     async def on_sse(kind, body):
@@ -121,16 +150,20 @@ def test_over_the_inline_limit_streams(monkeypatch):
     assert 'data' not in client.calls[0][1] and len(client.sent) == 1
 
 
-def test_a_spec_call_sends_the_rocketride_env_and_no_change_policy():
-    """A spec call carries the spec and the env; there is no on_change (a changed spec is a new control)."""
+def test_a_spec_call_sends_no_env_and_no_change_policy():
+    """A spec call carries the spec and no env; there is no on_change (a changed spec is a new control)."""
     client = _Client()
     _run(client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, pipeline_trace_level='full'))
     arguments = client.calls[0][1]
     assert arguments['pipelineTraceLevel'] == 'full' and 'onChange' not in arguments
-    assert arguments['env'] == {'ROCKETRIDE_TONE': 'dry'}
+    assert 'env' not in arguments  # the client's env is for its own connection only
 
     with pytest.raises(TypeError):
         _run(client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, on_change='auto'))
+    with pytest.raises(TypeError):
+        _run(
+            client.submit(pipeline={'schema': 2, 'components': [], 'project_id': 'docBrain'}, env={'ROCKETRIDE_A': 'a'})
+        )
 
 
 def test_a_streamed_payload_is_sent_on_the_control_id_the_server_answered():

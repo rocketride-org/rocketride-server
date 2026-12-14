@@ -52,9 +52,6 @@ import re
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
-from .pipeline import ALLOWED_ENV_PREFIX
-from .pipeline import PLACEHOLDER as ENV_PLACEHOLDER
-
 #: The node setting a store node holds its endpoint key pin in.
 STATE_KEY_FIELD = 'stateKey'
 
@@ -154,41 +151,16 @@ def set_path(tree: Dict[str, Any], path: str, value: Any) -> None:
     node[parts[-1]] = value
 
 
-def run_filled(value: Any) -> bool:
-    """
-    Whether a value is text whose only braces are ``${ROCKETRIDE_*}`` references a run fills.
-
-    A run fills them with ``pipeline.resolve_pipeline_env``, the substitution
-    every node's config gets (``TaskControl.caller_config``).
-
-    Args:
-        value: A value the node's settings hold.
-
-    Returns:
-        True for text holding at least one such reference and no other brace.
-    """
-    if not isinstance(value, str):
-        return False
-    names = ENV_PLACEHOLDER.findall(value)
-    if not names or not all(name.startswith(ALLOWED_ENV_PREFIX) for name in names):
-        return False
-    rest = ENV_PLACEHOLDER.sub('', value)
-    return '{' not in rest and '}' not in rest
-
-
-def state_template(template: Any, config: Mapping[str, Any], keep_references: bool = False) -> Optional[str]:
+def state_template(template: Any, config: Mapping[str, Any]) -> Optional[str]:
     """
     A ``stateKeyRule`` template filled from the node's settings; its ``{=field}`` placeholders are left for the server.
 
     A path holds a string or nothing: anything else, or a string that holds a
     brace (it could pass for a placeholder the server fills), makes no key.
-    With ``keep_references``, a value whose only braces are ``${ROCKETRIDE_*}``
-    references (:func:`run_filled`) is kept as written, for a run to fill.
 
     Args:
         template: The rule's template.
         config: The node's settings.
-        keep_references: Keep a run-filled value's references as written.
 
     Returns:
         The text, or None when the template is no string or a value cannot be read as one.
@@ -205,8 +177,6 @@ def state_template(template: Any, config: Mapping[str, Any], keep_references: bo
         value = get_path(config, path)
         if value is None:
             return default or ''
-        if keep_references and run_filled(value):
-            return value
         if not isinstance(value, str) or '{' in value or '}' in value:
             failed = True
             return ''
@@ -481,11 +451,9 @@ def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
     are taken: the key is parsed back through the rule's key template (each
     ``{path}`` a brace-free value, each ``{=field}`` as written), and the
     rule over those values (:func:`make_state_key`) must give this very key
-    and these very store patterns. A pin with no ``store`` (a key a run
-    filled from a ``${ROCKETRIDE_*}`` variable) takes the store the rule
-    makes from its key; its key must still be exactly the rule's, and a
-    reference a run left unfilled (the variable unset) holds a brace, so it
-    parses as no key.
+    and these very store patterns. A pin with no ``store`` takes the store
+    the rule makes from its key; its key must still be exactly the rule's,
+    and a key holding a brace parses as no key.
 
     Args:
         rule: The node's ``stateKeyRule`` (:func:`state_key_rule`).

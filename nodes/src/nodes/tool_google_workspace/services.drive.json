@@ -1,5 +1,6 @@
 {
 	"title": "Google Drive",
+	"version": "1.0.0",
 	"protocol": "tool_drive://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

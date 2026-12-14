@@ -79,8 +79,8 @@ def test_the_service_declares_a_hydradb_credential_and_no_key_or_endpoint():
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     assert 'api_key' not in declared and 'base_url' not in declared
     assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' not in declared
-    # The database stays the node's, with its account variable
-    assert service['propertyDefinitions']['hydradb.database']['env'] == 'ROCKETRIDE_GRAPH_HYDRADB_DATABASE'
+    # The database stays the node's, written in its setting: no field declares a variable
+    assert 'env' not in service['propertyDefinitions']['hydradb.database']
     # The old-format section is gone: no pipeline is converted any more
     assert 'legacy' not in service
 

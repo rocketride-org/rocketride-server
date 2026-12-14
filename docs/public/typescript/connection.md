@@ -108,8 +108,8 @@ when reconnection should stop.
 
 `getConnectionInfo()` returns `{ connected, transport, uri }` — useful for a
 "Connected to …" display. `getApiKey()` returns the key in use (debugging only;
-avoid logging it). `setEnv()` replaces the environment map used for
-`${ROCKETRIDE_*}` substitution and credential lookup.
+avoid logging it). `setEnv()` replaces the environment map the client reads for
+its own credential lookup (`ROCKETRIDE_APIKEY`); nothing from it is sent to a run.
 
 ## Optional signup attribution
 

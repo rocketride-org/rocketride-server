@@ -284,7 +284,7 @@ def test_the_service_declares_a_reducto_credential_and_no_key():
 
     assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'reducto',
-        'properties': ['reducto.apikey', 'reducto.customEndpoint'],
+        'properties': ['reducto.apikey', 'reducto.customEndpoint', 'reducto.caCertificate'],
     }
     assert 'api_key' not in json.dumps([service['properties'], service['propertyDefinitions']])
     # The old-format section is gone: no pipeline is converted any more
@@ -430,6 +430,37 @@ def test_a_connection_without_a_custom_endpoint_parses_on_reductos_public_api(no
     iglobal.endGlobal()
 
     assert node.built[0]['api_key'] == _KEY and node.built[0]['base_url'] == 'https://platform.reducto.ai'
+
+
+def test_a_custom_endpoints_ca_is_trusted_beside_the_usual_roots_and_reductos_public_api_uses_none(node, monkeypatch):
+    """The client trusts a custom endpoint's CA beside certifi's roots; on the public API, or with no CA, as before."""
+    from .._operator_ca import common_names, no_operator_ca, private_ca
+
+    # No operator CA, so a client with no connection CA is built with httpx's own roots, as before
+    no_operator_ca(monkeypatch)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    ca = private_ca('Reducto connection test CA')
+    for fields in (
+        {'apikey': _KEY, 'customEndpoint': 'https://reducto.corp.example', 'caCertificate': ca},
+        {'apikey': _KEY, 'caCertificate': ca},
+        {'apikey': _KEY, 'customEndpoint': 'https://reducto.corp.example'},
+    ):
+        iglobal = _iglobal(node, monkeypatch, fields)
+        iglobal.beginGlobal()
+        iglobal.endGlobal()
+
+    custom, public, no_ca = built
+    trusted = common_names(custom['verify'])
+    assert 'Reducto connection test CA' in trusted and len(trusted) > 1
+    assert 'verify' not in public and 'verify' not in no_ca
 
 
 def test_a_refused_fetch_fails_the_start(node, monkeypatch):

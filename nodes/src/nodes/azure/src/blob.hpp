@@ -230,7 +230,6 @@ struct BlobConfig {
         // A target's store path names the container it writes: with none
         // listed, that one is named, so the person knows what to add (a pipe
         // converted from one that wrote with no include paths lists none)
-        // (R334)
         if (blobConfig.containers.empty() &&
             serviceConfig.serviceMode == SERVICE_MODE::TARGET &&
             !serviceConfig.storePath.empty()) {

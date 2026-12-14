@@ -791,6 +791,9 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 					failedDelta = Math.max(0, Number(nextBody.failedCount ?? 0) - Number(atBody.failedCount ?? 0)) / span;
 				}
 
+				// The GPU percent stays ABSENT when the snapshot carries none (no GPU, or no reading
+				// from the driver): a 0 here would draw an idle GPU where there is nothing to say
+				const gpuPercent = atBody?.metrics?.gpu_percent;
 				points.push({
 					timestamp: t * 1000,
 					totalDelta,
@@ -798,6 +801,7 @@ export function useTaskEvents(options: UseTaskEventsOptions): UseTaskEventsResul
 					cpuPercent: Number(atBody?.metrics?.cpu_percent ?? 0),
 					cpuMemoryMb: Number(atBody?.metrics?.cpu_memory_mb ?? 0),
 					gpuMemoryMb: Number(atBody?.metrics?.gpu_memory_mb ?? 0),
+					gpuPercent: typeof gpuPercent === 'number' ? gpuPercent : undefined,
 				});
 			}
 			return points;

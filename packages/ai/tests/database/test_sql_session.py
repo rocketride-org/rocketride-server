@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""The SqlSession seam (R7 §7.6): every database call of ``DatabaseInstanceBase`` goes through one session.
+"""The SqlSession seam: every database call of ``DatabaseInstanceBase`` goes through one session.
 
 Three layers:
 
