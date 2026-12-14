@@ -9,8 +9,7 @@
  *
  * Every run is named `<developerId>.<pipeline>.<source>`, and the id is the
  * organization's: an org admin claims it once. An organization that has
- * none cannot run, deploy or publish anything; it registers first (Rod's
- * ruling, item 54, and the developer-id gate of 2026-12-05). On SaaS the
+ * none cannot run, deploy or publish anything; it registers first. On SaaS the
  * UI says so before anything else: Rocket Builder and every VS Code view
  * that edits or runs open on the gate page (DeveloperIdGate) until the id
  * is set ({@link developerGateOf} decides; developerGateWatch keeps the
@@ -219,7 +218,7 @@ export function isDeveloperRequiredRefusal(err: unknown): boolean {
  * 0. The connection's state not known yet (a VS Code webview before a status
  *    delivery carries a settled root state, or a caller that does not say):
  *    loading. Read as offline it would pass, and the product would show for
- *    a moment before a connected account with no developer id shut it (R486).
+ *    a moment before a connected account with no developer id shut it.
  * 1. Not connected: the product. Nothing can run offline, and editing must
  *    keep working (the VS Code sidebar keeps its sign-in footer).
  * 2. Connected, no account delivered yet: loading. Nothing of the product

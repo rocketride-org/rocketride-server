@@ -1,5 +1,6 @@
 {
 	"title": "Excel",
+	"version": "1.0.0",
 	"protocol": "tool_excel://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-Saving a GLM node checks its shape and leaves the process for nothing (R418).
+Saving a GLM node checks its shape and leaves the process for nothing.
 
 ``IValidator.validateConfig`` runs on the server's event loop, so it keeps the
 schema check (the resolver: a config that does not fit is a hard

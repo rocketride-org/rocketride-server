@@ -38,7 +38,7 @@ using namespace engine::store::filter::msNode::msSharepointNode;
 /// @details
 ///		Declare our factory info
 //-------------------------------------------------------------------------
-_const auto Type = "ms-sharepointcpp"_itv;
+_const auto Type = "ms_sharepointcpp"_itv;
 
 //-------------------------------------------------------------------------
 ///	@details

@@ -10,20 +10,18 @@
 
 services:
   engine:
+    environment:
+      # The node sources: the engine looks there first, and passes the folder on to its runs
+      # (the same as starting it --nodes=<folder>).
+      - RR_NODES=/opt/rocketride/src/nodes
     volumes:
       # Hot-reload Python nodes during development.
       # Host path: <repo-root>/nodes/src/nodes
-      # Container path: /opt/rocketride/nodes (WORKDIR /opt/rocketride; the engine scans ./nodes)
-      # Requires a prior `dist/server/` build; the bind mount shadows the server's nodes/ with every node.
-      - ../nodes/src/nodes:/opt/rocketride/nodes:ro
-      # The C++ nodes come from dist/server/nodes, which holds their built libraries;
-      # they reload from a build, not from source. A new C++ node needs a line here.
-      - ../dist/server/nodes/azure:/opt/rocketride/nodes/azure:ro
-      - ../dist/server/nodes/hash:/opt/rocketride/nodes/hash:ro
-      - ../dist/server/nodes/indexer:/opt/rocketride/nodes/indexer:ro
-      - ../dist/server/nodes/msservices:/opt/rocketride/nodes/msservices:ro
-      - ../dist/server/nodes/objstore:/opt/rocketride/nodes/objstore:ro
-      - ../dist/server/nodes/parse:/opt/rocketride/nodes/parse:ro
+      # Container path: /opt/rocketride/src/nodes, beside the engine's own nodes/, which stays
+      # writable: a run unpacks there what it downloads from the rail. A C++ node is always
+      # downloaded (its sources hold no library), so it reloads from a build and a seed, not
+      # from source.
+      - ../nodes/src/nodes:/opt/rocketride/src/nodes:ro
 
   etcd:
     ports:

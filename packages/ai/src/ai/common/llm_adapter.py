@@ -330,7 +330,7 @@ _GENERIC_LANGCHAIN_PACKAGES = frozenset({'core', 'community', 'experimental', 'c
 
 
 def usage_provider_name(node_provider: Any) -> str:
-    """Return the provider a usage counter names for a call an LLM node made: the node itself (R520).
+    """Return the provider a usage counter names for a call an LLM node made: the node itself.
 
     The node's provider name (its protocol, as ``ChatBase`` is built with it)
     without its ``llm_`` or ``image_`` kind and its ``vision_`` part:
@@ -350,7 +350,7 @@ def usage_provider_name(node_provider: Any) -> str:
 
 
 def llm_provider_name(llm: Any) -> str:
-    """Return the provider a LangChain chat model calls: the fallback for an adapter built with no node's chat (R520).
+    """Return the provider a LangChain chat model calls: the fallback for an adapter built with no node's chat.
 
     A call an LLM node makes is named for the node (``usage_provider_name``).
     With no node, the integration package names it: ``langchain_openai`` is
@@ -386,7 +386,7 @@ def report_llm_tokens(
     (``llm_input_tokens`` ...), recorded and never billed, and the named
     ``llm.<kind>`` counter for the provider and model, which the caller is shown as
     ``advisoryUsage`` (``task_metrics.CONST_ADVISORY_PREFIXES``). Neither is priced or
-    charged, whatever the ``metrics_conversions`` table holds (R520).
+    charged, whatever the ``metrics_conversions`` table holds.
 
     ``input_tokens`` is fresh (non-cached) input. Cache-read and cache-creation tokens
     ride their own counters because providers bill them at rates distinct from fresh
@@ -395,7 +395,7 @@ def report_llm_tokens(
     The same counts are also booked per provider and model,
     ``llm.{input,output,cache_read,cache_write}:<provider>:<model>``: the
     request's own control shows them as usage that is not charged
-    (``advisoryUsage``, R520). ``llm.`` is a name only the engine books, so
+    (``advisoryUsage``). ``llm.`` is a name only the engine books, so
     node code cannot write those counters itself.
     """
     try:
@@ -405,7 +405,7 @@ def report_llm_tokens(
         cc = int(cache_creation_tokens or 0)
         if not (it or ot or cr or cc):
             return
-        # The engine's own reference: rebinding the public name redirects nothing (R389)
+        # The engine's own reference: rebinding the public name redirects nothing
         from ai.web.metrics import _metrics
 
         for count, plain, named in (
@@ -525,7 +525,7 @@ class LangChainAdapter:
         self, llm: Any, history: list[Any] | None = None, stream_kwargs: dict | None = None, provider: str = ''
     ):
         self.llm = llm
-        # The node that makes the calls, named on its usage counters (R520); '' falls back to the model's package
+        # The node that makes the calls, named on its usage counters; '' falls back to the model's package
         self.provider = provider
         self.history: list[Any] = history if history is not None else []
         self.stream_kwargs = stream_kwargs or {}

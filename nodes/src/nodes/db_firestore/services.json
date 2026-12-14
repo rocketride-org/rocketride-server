@@ -1,5 +1,6 @@
 {
 	"title": "Firestore",
+	"version": "1.0.0",
 	"protocol": "db_firestore://",
 	"classType": ["database", "tool"],
 	"capabilities": ["noremote", "invoke"],

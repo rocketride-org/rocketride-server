@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Pinecone",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
@@ -138,7 +139,6 @@
 	"propertyDefinitions": {
 		"pinecone.apikey": {
 			"base": "vector.apikey",
-			"env": "ROCKETRIDE_PINECONE_APIKEY",
 			"required": true
 		},
 		"pinecone.collection": {
