@@ -2,6 +2,7 @@
 	"title": "Pipeline Tool",
 	"version": "1.0.0",
 	"protocol": "tool_pipe://",
+	"permission": "read",
 	"classType": ["tool"],
 	"sourceKind": "request",
 	"capabilities": ["invoke"],

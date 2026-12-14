@@ -2,6 +2,7 @@
 	"title": "Bland AI",
 	"version": "1.0.0",
 	"protocol": "tool_bland_ai://",
+	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

@@ -2,6 +2,7 @@
 	"title": "Depth Estimation",
 	"version": "1.0.0",
 	"protocol": "depth_estimate://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],
 	"register": "filter",

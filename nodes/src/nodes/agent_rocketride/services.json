@@ -2,6 +2,7 @@
 	"title": "RocketRide Wave",
 	"version": "1.0.0",
 	"protocol": "agent_rocketride://",
+	"permission": "read",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

@@ -2,6 +2,7 @@
 	"title": "OCR",
 	"version": "1.0.0",
 	"protocol": "ocr://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["gpu"],
 	"register": "filter",

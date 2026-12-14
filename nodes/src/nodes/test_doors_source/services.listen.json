@@ -9,6 +9,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "test_doors_listen://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does

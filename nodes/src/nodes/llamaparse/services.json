@@ -2,6 +2,7 @@
 	"title": "LlamaParse",
 	"version": "1.0.0",
 	"protocol": "llamaparse://",
+	"permission": "read",
 	"classType": ["data"],
 	"capabilities": ["gpu"],
 	"register": "filter",

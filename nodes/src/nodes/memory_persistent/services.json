@@ -2,6 +2,7 @@
 	"title": "Persistent Memory",
 	"version": "1.0.0",
 	"protocol": "memory_persistent://",
+	"permission": "write",
 	"classType": ["memory"],
 	"capabilities": ["experimental"],
 	"register": "filter",

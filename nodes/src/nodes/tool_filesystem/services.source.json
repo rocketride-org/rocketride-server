@@ -2,6 +2,7 @@
 	"title": "File Store Source",
 	"version": "1.0.0",
 	"protocol": "filestore_source://",
+	"permission": "read",
 	"classType": ["source"],
 	"sourceKind": "scan",
 	"capabilities": ["noinclude"],

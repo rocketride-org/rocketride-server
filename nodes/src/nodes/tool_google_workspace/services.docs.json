@@ -2,6 +2,7 @@
 	"title": "Google Docs",
 	"version": "1.0.0",
 	"protocol": "tool_docs://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

@@ -2,6 +2,7 @@
 	"title": "Web Scraper Source",
 	"version": "1.0.0",
 	"protocol": "scraper_beautifulsoup_source://",
+	"permission": "destructive",
 	"classType": ["source"],
 	"capabilities": ["noinclude"],
 	"register": "endpoint",

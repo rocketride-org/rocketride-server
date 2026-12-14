@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "scan_cropper://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does. Also decides the docs-site

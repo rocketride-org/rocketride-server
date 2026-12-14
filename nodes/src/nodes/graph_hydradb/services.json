@@ -8,6 +8,7 @@
 	// Required: The protocol is the endpoint protocol
 	//
 	"protocol": "db_hydradb://",
+	"permission": "write",
 	//
 	// Required: Class type of the node - a database that is also an agent-callable tool
 	//

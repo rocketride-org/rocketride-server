@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "chat://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does

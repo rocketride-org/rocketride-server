@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "aparavi_aql://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does

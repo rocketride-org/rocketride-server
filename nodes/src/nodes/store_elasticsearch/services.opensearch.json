@@ -2,6 +2,7 @@
 	"title": "OpenSearch",
 	"version": "1.0.0",
 	"protocol": "opensearch://",
+	"permission": "destructive",
 	"classType": ["store"],
 	"capabilities": [],
 	"register": "filter",

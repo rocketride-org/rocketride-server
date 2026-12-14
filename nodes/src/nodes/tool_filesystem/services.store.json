@@ -2,6 +2,7 @@
 	"title": "File Store",
 	"version": "1.0.0",
 	"protocol": "filestore://",
+	"permission": "write",
 	"classType": ["store"],
 	"capabilities": [],
 	"register": "filter",

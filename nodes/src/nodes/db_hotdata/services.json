@@ -2,6 +2,7 @@
 	"title": "Hotdata",
 	"version": "1.0.0",
 	"protocol": "db_hotdata://",
+	"permission": "destructive",
 	"classType": ["database", "tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",

@@ -14,6 +14,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "discord://",
+	"permission": "write",
 	//
 	// Required:
 	//		Class type of the node - what it does

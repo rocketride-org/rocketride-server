@@ -2,6 +2,7 @@
 	"title": "Memory (Internal)",
 	"version": "1.0.0",
 	"protocol": "memory_internal://",
+	"permission": "read",
 	"classType": ["memory"],
 	"capabilities": ["invoke"],
 	"register": "filter",

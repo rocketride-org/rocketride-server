@@ -2,6 +2,7 @@
 	"title": "Telegram Bot",
 	"version": "1.0.0",
 	"protocol": "telegram://",
+	"permission": "write",
 	"classType": ["source"],
 	"sourceKind": "listener",
 	"capabilities": ["noinclude"],
