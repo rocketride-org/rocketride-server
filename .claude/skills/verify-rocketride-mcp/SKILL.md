@@ -86,6 +86,6 @@ All under `bin/`, run with the `rrv` entry point, which installs the pinned tool
 
 - Unit suites run as direct commands on the worktree's engine (`bin/lib/suites.mjs`). Never use `./builder <x>:test` in a light worktree: it compiles a whole engine (about 4 GB).
 - After the integration worktree's engine is rebuilt (piece 3 merged), delete your `dist/` so launch clones the new one.
-- Disk: stop and report if free space would drop under 15 GiB. An instance costs little; a full engine build about 4 GB.
+- Disk: stop and report if free space would drop under 5 GB (Dylan, 12-14). An instance costs little; a full engine build about 4 GB.
 - `.pipe` and README files a journey writes live in the instance temp dir, never in a worktree, where the Cursor extension rewrites `.pipe` files.
 - The MCP endpoint takes the bearer header only. In SaaS mode only `rr_` keys work here; OAuth is not exercised.
