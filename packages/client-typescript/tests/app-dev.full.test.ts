@@ -42,6 +42,9 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { DevSession } from '../src/app-dev/index';
 import * as vendor from '../src/app-pack/vendor';
+import * as common from '../src/cli/common';
+import { executeAppDev } from '../src/cli/commands/app';
+import { Output } from '../src/cli/output';
 
 let ws: string;
 
@@ -77,6 +80,12 @@ afterEach(async () => {
 	jest.restoreAllMocks();
 	await removeWorkspace(ws);
 }, 60000);
+
+/** A connectClient stand-in for executeAppDev (validated once, then dropped). */
+function fakeClient() {
+	const calls: Array<Record<string, unknown>> = [];
+	return { calls, call: async (_command: string, args: Record<string, unknown>) => { calls.push(args); return {}; }, disconnect: async () => undefined };
+}
 
 /** Writes an app at apps/clock-ui whose "rsbuild" prints a dev banner and a build. */
 function writeServedApp(port = 3999): { folder: string; app: { id: string; name: string; folder: string } } {
@@ -179,11 +188,16 @@ describe('DevSession', () => {
 		};
 
 		await session.start();
-		atomicSave('0.1.1');
-		await waitFor(() => restarts() === 1);
-		atomicSave('0.1.2');
-		await waitFor(() => restarts() === 2);
-		await session.stop();
+		// Stopped whatever the waits do: a wait that gives up would otherwise leave the child and the
+		// watcher running after the workspace is removed
+		try {
+			atomicSave('0.1.1');
+			await waitFor(() => restarts() === 1);
+			atomicSave('0.1.2');
+			await waitFor(() => restarts() === 2);
+		} finally {
+			await session.stop();
+		}
 		// two restarts, each a stop, a debounced file event and a respawn: real work a loaded runner stretches
 	}, 60000);
 
@@ -204,4 +218,31 @@ describe('DevSession', () => {
 			await session.stop();
 		}
 	}, 60000);
+});
+
+// A real child process, and a fixed wait for its banner: on a busy host the banner comes later than
+// the wait, the interrupt handler is not registered yet, and the case fails with the CLI working
+describe('executeAppDev', () => {
+	it('prints the dev-origin preview URL, runs until interrupted, then stops', async () => {
+		writeServedApp(3998);
+		const client = fakeClient();
+		jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as Awaited<ReturnType<typeof common.connectClient>>);
+		const logs: string[] = [];
+		jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+			logs.push(args.map(String).join(' '));
+		});
+		jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+		const running = executeAppDev('clock', { uri: 'https://api.rocketride.ai', apikey: 'k', workspace: ws, install: false }, new Output(undefined));
+		for (let i = 0; i < 100 && !logs.some((l) => l.startsWith('Preview:')); i++) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		expect(common.takeInterrupt()).toBe(true);
+
+		expect(await running).toBe(0);
+		expect(logs.join('\n')).toContain('Dev server: http://localhost:3998');
+		// local-first: the preview rides the DEV SERVER's origin, not the engine's
+		expect(logs.join('\n')).toContain('Preview:    http://localhost:3998/?appid=clock&rrdev=1');
+		expect(client.calls.length).toBe(0);
+	});
 });

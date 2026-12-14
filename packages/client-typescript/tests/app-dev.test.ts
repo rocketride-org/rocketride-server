@@ -40,9 +40,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawn } from 'child_process';
 import { classifyDevOutput, DEV_SERVER_GUARD_SOURCE, devPreviewUrl, materializeDevServerGuard, resolveRsbuildInvocation, splitCompleteLines, stopDevServer, writeProxyConfig } from '../src/app-dev/index';
-import * as common from '../src/cli/common';
-import { executeAppDev } from '../src/cli/commands/app';
-import { Output } from '../src/cli/output';
 
 let ws: string;
 
@@ -78,23 +75,6 @@ afterEach(async () => {
 	jest.restoreAllMocks();
 	await removeWorkspace(ws);
 }, 60000);
-
-/** A connectClient stand-in for executeAppDev (validated once, then dropped). */
-function fakeClient() {
-	const calls: Array<Record<string, unknown>> = [];
-	return { calls, call: async (_command: string, args: Record<string, unknown>) => { calls.push(args); return {}; }, disconnect: async () => undefined };
-}
-
-/** Writes an app at apps/clock-ui whose "rsbuild" prints a dev banner and a build. */
-function writeServedApp(port = 3999): { folder: string; app: { id: string; name: string; folder: string } } {
-	const folder = path.join(ws, 'apps', 'clock-ui');
-	const bin = path.join(folder, 'node_modules', '@rsbuild', 'core', 'bin');
-	fs.mkdirSync(bin, { recursive: true });
-	fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name: 'clock-ui', version: '0.1.0', appManifest: { id: 'clock', name: 'Clock' } }));
-	fs.writeFileSync(path.join(folder, 'clock.rrapp'), '{}');
-	fs.writeFileSync(path.join(bin, 'rsbuild.js'), `console.log('  \\u279c Local:    http://localhost:${port}/');\nconsole.log('ready   built in 0.10 s');\nsetInterval(() => {}, 1000);\n`);
-	return { folder, app: { id: 'clock', name: 'Clock', folder } };
-}
 
 describe('primitives', () => {
 	it('devPreviewUrl locks the app and turns dev hooks on, on the dev origin', () => {
@@ -176,30 +156,5 @@ describe('primitives', () => {
 
 		expect(output).toContain('hello from child');
 		expect(proc.exitCode !== null || proc.signalCode !== null).toBe(true);
-	});
-});
-
-describe('executeAppDev', () => {
-	it('prints the dev-origin preview URL, runs until interrupted, then stops', async () => {
-		writeServedApp(3998);
-		const client = fakeClient();
-		jest.spyOn(common, 'connectClient').mockImplementation(async () => client as unknown as Awaited<ReturnType<typeof common.connectClient>>);
-		const logs: string[] = [];
-		jest.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
-			logs.push(args.map(String).join(' '));
-		});
-		jest.spyOn(console, 'error').mockImplementation(() => undefined);
-
-		const running = executeAppDev('clock', { uri: 'https://api.rocketride.ai', apikey: 'k', workspace: ws, install: false }, new Output(undefined));
-		for (let i = 0; i < 100 && !logs.some((l) => l.startsWith('Preview:')); i++) {
-			await new Promise((resolve) => setTimeout(resolve, 100));
-		}
-		expect(common.takeInterrupt()).toBe(true);
-
-		expect(await running).toBe(0);
-		expect(logs.join('\n')).toContain('Dev server: http://localhost:3998');
-		// local-first: the preview rides the DEV SERVER's origin, not the engine's
-		expect(logs.join('\n')).toContain('Preview:    http://localhost:3998/?appid=clock&rrdev=1');
-		expect(client.calls.length).toBe(0);
 	});
 });

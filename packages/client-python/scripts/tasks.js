@@ -35,6 +35,7 @@ const path = require('path');
 const {
 	execCommand,
 	runPytest,
+	runPartition,
 	namesMarkers,
 	pytestPatternArgs,
 	syncDir,
@@ -343,12 +344,23 @@ function makeRunPytestAction(options = {}, full = false) {
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));
 
-			// engine.exe uses an isolated environment - cwd must be dist/server
-			await runPytest({
-				engine: ENGINE,
-				testsDir,
-				extraArgs,
-				execOpts: { task, cwd: SERVER_DIR, env: testEnv },
+			// engine.exe uses an isolated environment - cwd must be dist/server.
+			// A selection of the caller's own may name tests of one pass only (the ones marked full, or
+			// the rest): the pass that holds none is let through, and the last one, client-python:test's
+			// own, fails only when neither ran a test (runPartition)
+			const selects = !!(options.pytest?.length || options.pytestPattern);
+			await runPartition({
+				ctx,
+				key: '_clientPythonTestsRan',
+				selects,
+				last: !full,
+				run: () =>
+					runPytest({
+						engine: ENGINE,
+						testsDir,
+						extraArgs,
+						execOpts: { task, cwd: SERVER_DIR, env: testEnv },
+					}),
 			});
 		},
 	};

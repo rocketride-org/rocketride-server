@@ -51,6 +51,7 @@ const {
 	stopServer,
 	execCommand,
 	runPytest,
+	runPartition,
 	splitPytestOpts,
 	pytestPatternArgs,
 	withoutXdistArgs,
@@ -683,7 +684,10 @@ function makeRunPytestAction(options = {}) {
 				!!options.markers ||
 				pytestTokens.some((t) => t === '-m' || (t.startsWith('-m') && !t.startsWith('--')));
 			if (!hasExplicitMarkers) {
-				extraArgs.push('-m', DEFAULT_MARKERS);
+				// A report of the full run (--list-skipped, the warmup) covers the tests marked full too:
+				// they are among what nodes:test-full runs, and a report without them would not say why
+				// one of them is skipped
+				extraArgs.push('-m', mode !== 'run' && options.test_full ? 'not skip_node' : DEFAULT_MARKERS);
 			}
 
 			// Additional pytest options from --pytest="-s -v"; the collect-only
@@ -737,18 +741,27 @@ function makeRunPytestAction(options = {}) {
 				await collectPytestReport(ctx, (reportArg) => pytest([reportArg]));
 				return;
 			}
-			if (!fullOnly || fullTargets.length > 0) await pytest();
+			// A selection of the caller's own names tests that may all be in one pass (the full files, the
+			// tests marked full, or the rest): a pass that holds none of them is let through, and the last
+			// pass, nodes:test's own, fails only when no pass ran a test (runPartition)
+			const selects = !!(pytestTokens.length || options.pytestPattern || options.markers);
+			const pass = (run) =>
+				runPartition({ ctx, key: '_nodeTestsRan', selects, last: !fullOnly, run });
+
+			if (!fullOnly || fullTargets.length > 0) await pass(() => pytest());
 			else task.output = 'No full node tests found';
 
 			// nodes:test-full's own part also runs the tests marked full in the ordinary test files, which
 			// nodes:test leaves out. A caller who names markers has made the selection: nodes:test runs it
 			if (fullOnly && !hasExplicitMarkers) {
-				await runPytest({
-					engine: ENGINE,
-					testsDir: TEST_DIR,
-					extraArgs: markedFullArgs(extraArgs.slice(Math.max(fullTargets.length - 1, 0))),
-					execOpts: { task, cwd: PACKAGE_DIR, env: testEnv },
-				});
+				await pass(() =>
+					runPytest({
+						engine: ENGINE,
+						testsDir: TEST_DIR,
+						extraArgs: markedFullArgs(extraArgs.slice(Math.max(fullTargets.length - 1, 0))),
+						execOpts: { task, cwd: PACKAGE_DIR, env: testEnv },
+					})
+				);
 				// And the ones marked full among the static checks, which nodes:test runs without them
 				const [first, ...rest] = STATIC_CHECKS.map((name) => path.join(PROJECT_ROOT, 'tests', name));
 				await runPytest({

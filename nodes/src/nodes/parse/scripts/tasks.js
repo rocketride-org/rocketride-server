@@ -120,12 +120,15 @@ function makeCopyOutputsAction(options = {}) {
 		run: async (ctx, task) => {
 			// Skip if already copied, and still listed for the engine bundle: a compile that
 			// follows a downloaded engine drops the bundle's lists and leaves the jars in dist,
-			// and jars that are there but unlisted would be left out of the next bundle
+			// and jars that are there but unlisted would be left out of the next bundle.
+			// The dependency folder is the last thing this step lists, after the config
+			// and the jar: listed, every sync before it ran to its end
 			if (
 				!options.force &&
 				!ctx.parseSourceChanged &&
 				(await exists(distParseJar)) &&
-				(await isListed(path.join(BUILD_DIR, 'rocketride-parse.jar'), { engine: true }))
+				(await isListed(path.join(BUILD_DIR, 'rocketride-parse.jar'), { engine: true })) &&
+				(await isListed(path.join(BUILD_DIR, 'dependency'), { engine: true }))
 			) {
 				task.output = 'Already copied';
 				return;
