@@ -15,7 +15,7 @@ From your worktree, at the commit you are handing back:
 .claude/skills/verify-rocketride-mcp/bin/rrv verify <piece>
 ```
 
-`<piece>` is the build.md piece number (`0`, `1`, `4a`, ...). It takes about 35 minutes: launch under a minute, suites about 25, journeys a few. It prints the proof folder and a one-line tally, and exits 0 only when launch, doctor, every suite, every journey that is built, and both system checks pass. "Not built" never fails the run; "fail" always does.
+`<piece>` is the build.md piece number (`0`, `1`, `4a`, ...). It takes about 35 minutes: launch under a minute, suites about 25, journeys a few. It prints the proof folder and a one-line tally, and exits 0 only when launch, doctor, every suite, every journey that is built, and both system checks pass. "Not built" fails only the piece that completes the promise, the last one its `pieces` lists; "fail" always fails.
 
 Options: `--instance <name>` (default: the worktree folder name), `--suites none|all|<id,...>` (default `all`; `none` is for iterating on a journey, and makes p23 fail because it reads the suite results), `--only <journey-id,...>`, `--keep` (leave the instance running afterwards).
 

@@ -94,7 +94,7 @@ function filesUnder(dir, base) {
 	return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesUnder(path.join(dir, e.name), base) : [path.relative(base, path.join(dir, e.name))]));
 }
 
-export async function runJourneys(state, proofDir, suites, only) {
+export async function runJourneys(state, proofDir, suites, only, piece) {
 	const fixtures = JSON.parse(fs.readFileSync(instancePaths(state.name).fixtures, 'utf8'));
 	const tools = {
 		saas: await probe(`http://127.0.0.1:${state.ports.saas}/mcp`, fixtures.users.alice.key),
@@ -112,9 +112,12 @@ export async function runJourneys(state, proofDir, suites, only) {
 		let reason = '';
 		try {
 			const missing = journey.built ? await journey.built(ctx) : null;
+			// `pieces` lists a promise's pieces in build order, so the last one completes it.
+			// Verifying that piece with the feature still undetected is a failure.
+			const completes = String(journey.pieces ?? '').split(/,\s*/).at(-1) === String(piece);
 			if (missing) {
-				verdict = 'not built';
-				reason = missing;
+				verdict = completes ? 'fail' : 'not built';
+				reason = completes ? `piece ${piece} completes this promise but it is not built: ${missing}` : missing;
 			} else {
 				await journey.run(ctx);
 				const failed = ctx.checks.filter((c) => !c.ok);
@@ -176,7 +179,7 @@ export async function verify({ piece, instance, worktree, suites: suiteMode, onl
 		const state = readState(instance);
 		if (suiteMode !== 'none') record.suites = await runSuites(state, proof.dir, { only: suiteMode === 'all' ? null : suiteMode.split(',') });
 		save();
-		const j = await runJourneys(state, proof.dir, record.suites, only);
+		const j = await runJourneys(state, proof.dir, record.suites, only, piece);
 		record.journeys = j.results;
 		record.surfaces = j.surfaces;
 		record.toolCounts = { saas: j.tools.saas.length, oss: j.tools.oss.length };
