@@ -1,0 +1,1051 @@
+# Copyright 2026 Aparavi Software AG. MIT License.
+"""The function table: every RocketRide function the MCP execute tools reach.
+
+``operations.yaml`` (``packages/client-common``; ``ai:sync`` copies it beside this module) names
+each function by its Python SDK method path on the client (``deploy.add``, ``fs_list_dir``), with
+a description, a group and a kind. :func:`load_functions` turns each entry into a
+:class:`Function`: its input schema, built from the SDK method's signature and docstring, and
+how to run it with the caller's own SDK client.
+
+Some functions are ours rather than the SDK's, kept here under the same names (``HELPERS``):
+
+- ``monitor``, which waits on the engine's events for a run and on our runner's signal;
+- the filestore versions of the SDK's five local-disk deploy helpers (``deploy.add_pipe``,
+  ``deploy.add_app``, ``deploy.create_pipe``, ``deploy.create_app``, ``deploy.verify_app``),
+  which read and write the caller's store in the browser's workspace layout;
+- one-call ``fs_read``, ``fs_write`` and ``database.transaction``, whose SDK versions need a
+  handle that outlives one MCP call;
+- ``wait_for_app_build``, the SDK's wait with its time limit capped.
+
+Six functions are still today's MCP tools (``LEGACY_TOOLS``): their schema and handler come from
+the tool registry until those tools are retired.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import codecs
+import collections.abc
+import inspect
+import io
+import json
+import re
+import types
+import typing
+import uuid
+import zipfile
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+
+Kind = Literal['read', 'write', 'delete']
+KINDS: Tuple[str, ...] = typing.get_args(Kind)
+
+GROUPS: Dict[str, str] = {
+    'building': 'Building pipelines: components, configuration, validation and templates.',
+    'running': 'Running pipelines: start, feed, chat with, restart and stop runs.',
+    'watching': 'Watching runs: status, waiting for a run, run logs and traces.',
+    'deploying': 'Deploying: pipeline and app versions, deployments, schedules, publishing and store review.',
+    'files': 'Files in your store: list, read, write, rename and delete.',
+    'database': 'Database: statements and transactions on database nodes, and reachability checks.',
+    'connections': 'Connections and keys: connections, which node uses which, and environment key names.',
+    'account': 'Account and billing: profile, org, teams, keys, usage, credits and promo codes.',
+}
+
+LOCAL_ENGINE_ONLY = frozenset({'send_files'})
+
+LEGACY_TOOLS = frozenset(
+    {'list_components', 'describe_component', 'scaffold_node', 'log_traces', 'log_trace', 'run_dropper_pipe'}
+)
+
+# Parameters that mean something only on the machine running the SDK (a local file, a callback).
+_LOCAL_PARAMS = frozenset({'filepath', 'on_sse', 'on_progress', 'on_status', 'on_event'})
+
+
+# ==== The table ====================================================================================
+
+
+@dataclass(frozen=True)
+class Function:
+    """One row of the function table.
+
+    Attributes:
+        name: The Python SDK method path on the client, which is also the name the model calls.
+        description: One line for the model and for search.
+        group: A key of :data:`GROUPS`.
+        kind: ``read``, ``write`` or ``delete``: which execute tool runs it.
+        schema: The JSON Schema of its arguments.
+        local_engine_only: Offered only on a self-hosted engine.
+        run: ``await run(engine, tasks, args)`` checks ``args`` against the schema and calls the
+            function as the caller; ``engine`` is the request's ``EngineClient``.
+    """
+
+    name: str
+    description: str
+    group: str
+    kind: Kind
+    schema: Dict[str, Any]
+    local_engine_only: bool
+    run: Callable[[Any, Any, Dict[str, Any]], Awaitable[Any]]
+
+
+def table_path() -> Path:
+    """The ``operations.yaml`` this module reads: beside it in a built engine, else in the source tree."""
+    beside = Path(__file__).with_name('operations.yaml')
+    return beside if beside.exists() else Path(__file__).resolve().parents[5] / 'client-common' / 'operations.yaml'
+
+
+def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
+    """Load the function table, one :class:`Function` per entry, in file order.
+
+    Raises:
+        ValueError: An entry with an unknown group or kind, or a name that is neither an SDK
+            method, one of ``HELPERS`` nor one of ``LEGACY_TOOLS``.
+    """
+    entries = yaml.safe_load((path or table_path()).read_text(encoding='utf-8'))
+    legacy = _legacy_tools()
+    table: Dict[str, Function] = {}
+    for name, entry in entries.items():
+        if entry.get('group') not in GROUPS:
+            raise ValueError(f'{name}: unknown group {entry.get("group")!r}')
+        if entry.get('kind') not in KINDS:
+            raise ValueError(f'{name}: unknown kind {entry.get("kind")!r}')
+        schema, run = legacy[name] if name in LEGACY_TOOLS else _sdk_or_helper(name)
+        table[name] = Function(
+            name=name,
+            description=str(entry.get('description') or ''),
+            group=entry['group'],
+            kind=entry['kind'],
+            schema=schema,
+            local_engine_only=name in LOCAL_ENGINE_ONLY,
+            run=run,
+        )
+    return table
+
+
+def _sdk_or_helper(name: str) -> Tuple[Dict[str, Any], Callable]:
+    helper = HELPERS.get(name)
+    params, takes_any = _params_model(name, helper or _sdk_method(name))
+
+    async def run(engine: Any, tasks: Any, args: Dict[str, Any]) -> Any:
+        args = args or {}
+        unknown = [key for key in args if key not in params.model_fields]
+        if unknown and not takes_any:
+            raise ValidationError.from_exception_data(
+                params.__name__, [{'type': 'extra_forbidden', 'loc': (key,), 'input': args[key]} for key in unknown]
+            )
+        parsed = params.model_validate(args)
+        kwargs = {field: getattr(parsed, field) for field in parsed.model_fields_set}
+        kwargs.update(parsed.model_extra or {})
+
+        async def call(sdk: Any) -> Any:
+            result = helper(sdk, **kwargs) if helper else _bound(sdk, name)(**kwargs)
+            return await result if inspect.isawaitable(result) else result
+
+        return await engine.with_sdk(call)
+
+    return params.model_json_schema(), run
+
+
+def _sdk_method(name: str) -> Callable:
+    """The unbound SDK function a method path names, found on the classes, with no client built."""
+    from rocketride import RocketRideClient
+
+    owner: Any = RocketRideClient
+    *namespaces, method = name.split('.')
+    for namespace in namespaces:
+        accessor = getattr(owner, namespace, None)
+        func = getattr(accessor, 'func', None)
+        if func is None:
+            raise ValueError(f'{name}: the SDK client has no namespace {namespace!r}')
+        owner = typing.get_type_hints(func)['return']
+    target = getattr(owner, method, None)
+    if not callable(target):
+        raise ValueError(f'{name}: not a Python SDK method, a helper here, or a legacy tool')
+    return target
+
+
+def _bound(sdk: Any, name: str) -> Callable:
+    target = sdk
+    for part in name.split('.'):
+        target = getattr(target, part)
+    return target
+
+
+def _legacy_tools() -> Dict[str, Tuple[Dict[str, Any], Callable]]:
+    from .tooling import ToolRegistry
+    from .tools import register_all
+
+    registry = ToolRegistry(local_engine=True)
+    register_all(registry)
+    schemas = {tool.name: tool.input_schema for tool in registry.tools()}
+    return {name: (schemas[name], registry.handler(name)) for name in LEGACY_TOOLS}
+
+
+# ==== Input schemas from signatures ================================================================
+
+
+def _params_model(name: str, target: Callable) -> Tuple[type[BaseModel], bool]:
+    """The arguments model of ``target`` (its parameters after ``self``, or a helper's client), and whether it takes ``**kwargs``.
+
+    Parameters with no JSON form (a callback, raw bytes) and local-machine ones are left out, so
+    the SDK default applies. Descriptions come from the docstring's ``Args:`` section. The model
+    allows extra keys because that setting reaches the SDK's nested TypedDicts, which do not list
+    every key a real value carries (``PipelineConfig`` has no ``name``); unknown top-level
+    arguments are refused by the caller instead.
+    """
+    hints = typing.get_type_hints(target, include_extras=True)
+    docs = _arg_docs(inspect.getdoc(target) or '')
+    fields: Dict[str, Any] = {}
+    var_keyword = None
+    for param in list(inspect.signature(target).parameters.values())[1:]:
+        if param.kind is param.VAR_KEYWORD:
+            var_keyword = param.name
+            continue
+        annotation = hints.get(param.name, Any)
+        if param.kind is param.VAR_POSITIONAL or param.name in _LOCAL_PARAMS or not _has_json_form(annotation):
+            continue
+        default = ... if param.default is param.empty else param.default
+        if default is not ... and not _json_value(default):
+            default = None
+        fields[param.name] = (annotation, Field(default, description=docs.get(param.name)))
+    if var_keyword:
+        top = {'additionalProperties': True, 'description': docs.get(var_keyword, '')}
+    else:
+        top = {'additionalProperties': False}
+    config = ConfigDict(extra='allow', json_schema_extra=top)
+    return create_model(re.sub(r'\W', '_', name), __config__=config, **fields), var_keyword is not None
+
+
+def _has_json_form(annotation: Any) -> bool:
+    origin = typing.get_origin(annotation)
+    if origin is Annotated:
+        return _has_json_form(typing.get_args(annotation)[0])
+    if origin in (typing.Union, types.UnionType):
+        return any(_has_json_form(arg) for arg in typing.get_args(annotation) if arg is not type(None))
+    return annotation not in (bytes, bytearray) and collections.abc.Callable not in (annotation, origin)
+
+
+def _json_value(value: Any) -> bool:
+    try:
+        json.dumps(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _arg_docs(doc: str) -> Dict[str, str]:
+    """Each parameter's description from a Google-style ``Args:`` section."""
+    docs: Dict[str, List[str]] = {}
+    current: Optional[str] = None
+    indent = None
+    in_args = False
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped in ('Args:', 'Arguments:', 'Parameters:'):
+            in_args, current, indent = True, None, None
+            continue
+        if not in_args:
+            continue
+        if stripped and not line.startswith(' ') and stripped.endswith(':'):
+            break
+        if not stripped:
+            current = None
+            continue
+        depth = len(line) - len(line.lstrip())
+        match = re.match(r'\**(\w+)(?:\s*\([^)]*\))?:\s*(.*)', stripped)
+        if match and (indent is None or depth <= indent):
+            indent = depth
+            current = match.group(1)
+            docs[current] = [match.group(2)]
+        elif current is not None:
+            docs[current].append(stripped)
+    return {key: ' '.join(part for part in parts if part) for key, parts in docs.items()}
+
+
+# ==== monitor ======================================================================================
+
+MONITOR_DEFAULT_SECONDS = 30.0
+MONITOR_MAX_SECONDS = 45.0
+
+_STATE_LABELS = {
+    0: 'none',
+    1: 'starting',
+    2: 'initializing',
+    3: 'running',
+    4: 'stopping',
+    5: 'completed',
+    6: 'cancelled',
+}
+_STATUS_KEYS = (
+    'name',
+    'state',
+    'completed',
+    'status',
+    'totalCount',
+    'completedCount',
+    'failedCount',
+    'errors',
+    'warnings',
+    'exitCode',
+    'exitMessage',
+)
+
+
+class RunSignals:
+    """Our runner's signal, by run token: set once a request it started on that run finishes.
+
+    Bounded: the oldest tokens are forgotten first.
+    """
+
+    def __init__(self, cap: int = 1024) -> None:
+        """Hold up to ``cap`` tokens."""
+        self._events: 'OrderedDict[str, asyncio.Event]' = OrderedDict()
+        self._cap = cap
+
+    def event(self, token: str) -> asyncio.Event:
+        """The token's event, made on first use."""
+        event = self._events.get(token)
+        if event is None:
+            event = self._events[token] = asyncio.Event()
+            while len(self._events) > self._cap:
+                self._events.popitem(last=False)
+        return event
+
+    def finished(self, token: str) -> None:
+        """Signal that the runner's request on ``token`` finished."""
+        self.event(token).set()
+
+
+run_signals = RunSignals()
+
+
+def _finished_requests(status: Dict[str, Any]) -> int:
+    return int(status.get('completedCount') or 0) + int(status.get('failedCount') or 0)
+
+
+def _monitor_answer(token: str, done: bool, reason: str, status: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    status = status or {}
+    return {
+        'token': token,
+        'done': done,
+        'reason': reason,
+        'state': _STATE_LABELS.get(status.get('state'), 'unknown'),
+        'status': {key: status[key] for key in _STATUS_KEYS if key in status},
+    }
+
+
+async def monitor(
+    client: Any,
+    token: str,
+    timeout: Annotated[float, Field(ge=0, le=MONITOR_MAX_SECONDS)] = MONITOR_DEFAULT_SECONDS,
+) -> Dict[str, Any]:
+    """Wait until a run is done, or until ``timeout`` seconds pass, and return its status.
+
+    A run is done when it ends (completed or cancelled), when our runner says the request it
+    started has finished, when a request finishes and none is left open (nothing in progress), or
+    when the engine no longer has the run. The wait is on the engine's events for this run, never
+    a polling loop. The engine does not publish requests still in flight, so a run that was
+    already idle when ``monitor`` was called is done only by our runner's signal or its end.
+
+    Args:
+        token: The run's token, from use, submit or a "still running" answer.
+        timeout: Seconds to wait before answering with the run's current status (default 30, at most 45).
+
+    Returns:
+        ``done``; ``reason`` (``ended``, ``finished``, ``idle``, ``gone`` or ``timeout``); the run's
+        ``state``; and its last ``status``.
+    """
+    runner = run_signals.event(token)
+    if runner.is_set():
+        return _monitor_answer(token, True, 'finished', None)
+
+    changed = asyncio.Event()
+    heard: Dict[str, Any] = {}
+
+    def hear(message: Dict[str, Any]) -> None:
+        body = message.get('body') or {}
+        if message.get('event') == 'apaevt_status_update' and body.get('controlId') == token:
+            heard['status'] = body
+            heard['address'] = body.get('address') or body.get('__id')
+            changed.set()
+        elif message.get('event') == 'apaevt_task' and body.get('action') == 'end':
+            if heard.get('address') and any(task.get('id') == heard['address'] for task in body.get('tasks') or []):
+                heard['end'] = True
+                changed.set()
+
+    stop_hearing = client.subscribe_events(hear)
+    key = {'token': token}
+    subscribed = False
+    try:
+        try:
+            await client.add_monitor(key, ['summary', 'task'])
+            subscribed = True
+            status = await client.get_task_status(token) or {}
+        except Exception:
+            return _monitor_answer(token, True, 'gone', None)
+        if status.get('state') in (5, 6) or status.get('completed'):
+            return _monitor_answer(token, True, 'ended', status)
+        baseline = _finished_requests(status)
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return _monitor_answer(token, False, 'timeout', status)
+            waits = [asyncio.ensure_future(changed.wait()), asyncio.ensure_future(runner.wait())]
+            try:
+                await asyncio.wait(waits, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for wait in waits:
+                    wait.cancel()
+            if runner.is_set():
+                return _monitor_answer(token, True, 'finished', status)
+            if not changed.is_set():
+                continue
+            changed.clear()
+            status = heard.get('status', status)
+            if heard.get('end') or status.get('state') in (5, 6) or status.get('completed'):
+                return _monitor_answer(token, True, 'ended', status)
+            finished = _finished_requests(status)
+            if finished > baseline and int(status.get('totalCount') or 0) <= finished:
+                return _monitor_answer(token, True, 'idle', status)
+    finally:
+        stop_hearing()
+        if subscribed:
+            try:
+                await client.remove_monitor(key, ['summary', 'task'])
+            except Exception:  # noqa: BLE001 - the subscription closes with the connection anyway
+                pass
+
+
+# ==== Files and database, one call each ============================================================
+
+FS_READ_DEFAULT_BYTES = 40_000
+FS_IO_MAX_BYTES = 1_000_000
+Encoding = Literal['text', 'base64']
+
+
+async def fs_read(
+    client: Any,
+    path: str,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    length: Annotated[int, Field(ge=4, le=FS_IO_MAX_BYTES)] = FS_READ_DEFAULT_BYTES,
+    encoding: Encoding = 'text',
+) -> Dict[str, Any]:
+    """Read part of a file in your store in one call.
+
+    Args:
+        path: The file's path in your store.
+        offset: Byte offset to start at (default 0). Pass the last answer's ``next_offset`` to read on.
+        length: Most bytes to read (default 40,000, at most 1,000,000).
+        encoding: ``text`` for UTF-8 text, or ``base64`` for any file.
+
+    Returns:
+        ``content``, ``encoding``, ``offset``, ``next_offset``, ``size`` and ``eof``.
+    """
+    opened = await client.fs_open(path, 'r')
+    handle = opened['handle']
+    try:
+        data = await client.fs_read(handle, offset, length)
+    finally:
+        await client.fs_close(handle, 'r')
+    size = opened.get('size')
+    eof = len(data) < length or (isinstance(size, int) and offset + len(data) >= size)
+    if encoding == 'base64':
+        content, used = base64.b64encode(data).decode('ascii'), len(data)
+    else:
+        decoder = codecs.getincrementaldecoder('utf-8')()
+        try:
+            content = decoder.decode(data, final=eof)
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f'{path} is not UTF-8 text at byte {offset + exc.start}: read it with encoding base64'
+            ) from None
+        used = len(data) - len(decoder.getstate()[0])
+    return {
+        'path': path,
+        'content': content,
+        'encoding': encoding,
+        'offset': offset,
+        'next_offset': offset + used,
+        'size': size,
+        'eof': eof,
+    }
+
+
+async def fs_write(client: Any, path: str, content: str, encoding: Encoding = 'text') -> Dict[str, Any]:
+    """Write a whole file to your store in one call, replacing any file at ``path``.
+
+    Args:
+        path: The file's path in your store.
+        content: The whole file, as text or base64.
+        encoding: ``text`` to write ``content`` as UTF-8, or ``base64`` to write its decoded bytes.
+
+    Returns:
+        ``path`` and the ``bytes`` written.
+    """
+    try:
+        data = base64.b64decode(content, validate=True) if encoding == 'base64' else content.encode('utf-8')
+    except binascii.Error as exc:
+        raise ValueError(f'content is not valid base64: {exc}') from None
+    if len(data) > FS_IO_MAX_BYTES:
+        raise ValueError(f'{len(data)} bytes is over the 1 MB fs_write limit: send bigger files with upload_file')
+    opened = await client.fs_open(path, 'w')
+    handle = opened['handle']
+    try:
+        written = await client.fs_write(handle, data)
+    except BaseException:
+        try:
+            await client.fs_close(handle, 'w')
+        except Exception:  # noqa: BLE001 - the write's own error is the one to report
+            pass
+        raise
+    await client.fs_close(handle, 'w')
+    return {'path': path, 'bytes': written}
+
+
+class Statement(BaseModel):
+    """One statement of a transaction."""
+
+    model_config = ConfigDict(extra='forbid')
+
+    sql: str = Field(description='The SQL or Cypher statement.')
+    params: Optional[List[Any]] = Field(None, description='Positional parameters for the statement.')
+
+
+async def database_transaction(
+    client: Any,
+    token: str,
+    statements: Annotated[List[Statement], Field(min_length=1)],
+    node_id: str = '',
+) -> Dict[str, Any]:
+    """Run statements on a database node as one transaction: all are committed, or none.
+
+    A rollback undoes only what the database can roll back: DDL on MySQL and MariaDB, and tables
+    without transactions, stay changed.
+
+    Args:
+        token: The running pipeline's token or address.
+        statements: The statements, run in order.
+        node_id: The database node; empty lets the pipeline's first database node take it.
+
+    Returns:
+        ``committed`` and each statement's ``results``, in order.
+    """
+    results = []
+    transaction = await client.database.transaction(token=token, node_id=node_id)
+    async with transaction:
+        for number, statement in enumerate(statements, start=1):
+            try:
+                results.append(await transaction.query(sql=statement.sql, params=statement.params))
+            except Exception as exc:
+                raise RuntimeError(f'statement {number} failed, so the transaction was rolled back: {exc}') from exc
+    return {'committed': True, 'results': results}
+
+
+APP_BUILD_MAX_WAIT_SECONDS = MONITOR_MAX_SECONDS
+
+
+async def wait_for_app_build(
+    client: Any,
+    app_id: str,
+    registry_version: int,
+    timeout: Annotated[float, Field(ge=0, le=APP_BUILD_MAX_WAIT_SECONDS)] = MONITOR_DEFAULT_SECONDS,
+) -> Any:
+    """Wait for one app version's server build to finish, up to ``timeout`` seconds.
+
+    Args:
+        app_id: The app.
+        registry_version: The version whose build to wait for.
+        timeout: Seconds to wait (default 30, at most 45). Call again if the build is still going.
+
+    Returns:
+        The build's state.
+    """
+    return await client.wait_for_app_build(app_id, registry_version, timeout=timeout)
+
+
+# ==== Deploying from the store =====================================================================
+# The browser's workspace layout (apps/rocket-ui/src/surfaces/workspace/vfs/workspace.ts): pipelines
+# under .projects/, apps under .projects/.appdev/<slug>-ui, both in the user's dev team's folder
+# while that team is in their org, else in their own tree.
+
+_PIPELINES_DIR = '.projects'
+_APPS_DIR = '.projects/.appdev'
+_SKIPPED_DIRS = frozenset({'node_modules', 'dist', 'build', '.git'})
+_SAFE_TEAM_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+_READ_MANY_PATHS = 256
+_READ_MANY_BYTES = 32 * 1024 * 1024
+
+
+def _workspace(client: Any) -> str:
+    """The store prefix the browser roots the caller's workspace at."""
+    info = client.get_account_info() or {}
+    team = info.get('devTeam') or ''
+    teams = (info.get('organization') or {}).get('teams') or []
+    in_org = any(isinstance(t, dict) and t.get('id') == team for t in teams)
+    return f'=team/{team}/' if team and _SAFE_TEAM_ID.match(team) and in_org else ''
+
+
+def _store_path(path: str) -> str:
+    clean = path.replace('\\', '/').strip('/')
+    if not clean or '..' in clean.split('/'):
+        raise ValueError(f'"{path}" is not a path in your store')
+    return clean
+
+
+async def _names(client: Any, folder: str) -> set:
+    """The lower-cased names in a store folder, empty when it does not exist."""
+    if not (await client.fs_stat(folder)).get('exists'):
+        return set()
+    return {entry['name'].lower() for entry in (await client.fs_list_dir(folder)).get('entries') or []}
+
+
+async def _walk(client: Any, root: str) -> Dict[str, int]:
+    """Every file under ``root`` (relative path to size), skipping the folders the browser's packer skips."""
+    from ai.account.app_deploy import _ZIP_MAX_FILES
+
+    found: Dict[str, int] = {}
+    pending = ['']
+    while pending:
+        rel = pending.pop()
+        listing = await client.fs_list_dir(f'{root}/{rel}' if rel else root)
+        for entry in listing.get('entries') or []:
+            name = entry['name']
+            child = f'{rel}/{name}' if rel else name
+            if entry.get('type') == 'dir':
+                if name not in _SKIPPED_DIRS:
+                    pending.append(child)
+            elif name != '.dirmarker':
+                found[child] = int(entry.get('size') or 0)
+        if len(found) > _ZIP_MAX_FILES:
+            raise ValueError(f'"{root}" holds more than {_ZIP_MAX_FILES} files, more than an app deploy takes')
+    return found
+
+
+async def _read(client: Any, root: str, sizes: Dict[str, int]) -> Dict[str, bytes]:
+    """Read files under ``root`` with ``fs_read_many``, in batches inside its path and byte limits."""
+    batches: List[List[str]] = []
+    used = 0
+    for rel in sorted(sizes):
+        if not batches or len(batches[-1]) == _READ_MANY_PATHS or used + sizes[rel] > _READ_MANY_BYTES:
+            batches.append([])
+            used = 0
+        batches[-1].append(rel)
+        used += sizes[rel]
+    contents: Dict[str, bytes] = {}
+    for batch in batches:
+        for rel, result in zip(batch, await client.fs_read_many([f'{root}/{rel}' for rel in batch])):
+            if not result.get('ok'):
+                raise ValueError(f'{root}/{rel} could not be read: {result.get("error")}')
+            contents[rel] = result['data']
+    return contents
+
+
+async def _read_beside(client: Any, folder: str, rel: str, cap: int) -> bytes:
+    """One file a pipe declares or its README references, under its cap, never above the pipe's folder."""
+    from rocketride._pipe_bundle import normalize_posix_path
+
+    rel = normalize_posix_path(rel)
+    if not rel or rel.split('/')[0] == '..':
+        raise ValueError(f"{rel or '(empty)'} resolves outside the pipe file's folder")
+    [result] = await client.fs_read_many([f'{folder}/{rel}' if folder else rel])
+    if not result.get('ok'):
+        raise ValueError(f'{rel} does not exist beside the pipe')
+    if len(result['data']) > cap:
+        raise ValueError(f'{rel} exceeds {cap} bytes')
+    return result['data']
+
+
+def _zip(entries: List[Tuple[str, bytes]]) -> bytes:
+    """A deploy zip: entries in the given order, with the SDK's fixed timestamp and mode."""
+    from rocketride._pipe_bundle import ZIP_ENTRY_DATE_TIME
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for rel, data in entries:
+            info = zipfile.ZipInfo(rel, date_time=ZIP_ENTRY_DATE_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            archive.writestr(info, data)
+    return buffer.getvalue()
+
+
+async def deploy_add_pipe(
+    client: Any, pipe_path: str, comment: Optional[str] = None, deploy_to: Optional[str] = None
+) -> Any:
+    """Pack one pipeline from your store, with its README, icon and README images, and deploy it.
+
+    The pipe's ``store`` block names its README and icon, at paths beside the ``.pipe`` file. A
+    pipe without one gets the default block. The new version is the next one in the registry.
+
+    Args:
+        pipe_path: The ``.pipe`` file's path in your store (``create_pipe`` returns it).
+        comment: What changed, kept with the version.
+        deploy_to: A target to deploy the new version to at once: ``@me``, ``@<team>``,
+            ``=team/<id>`` or ``@public``.
+
+    Returns:
+        ``artifact``, plus ``deployment`` when ``deploy_to`` was given.
+    """
+    from rocketride._app_pack import MAX_ZIP_BYTES
+    from rocketride._json_numbers import parse_finite_float, reject_json_constant
+    from rocketride._pipe_bundle import (
+        MAX_ICON_BYTES,
+        MAX_PIPE_README_BYTES,
+        MAX_README_IMAGE_BYTES,
+        default_store_block,
+        normalize_posix_path,
+        pipe_store_files,
+        validate_store_block,
+    )
+
+    path = _store_path(pipe_path)
+    folder, _, base = path.rpartition('/')
+    if not base.endswith('.pipe'):
+        raise ValueError(f'{pipe_path} is not a .pipe file')
+    [read] = await client.fs_read_many([path])
+    if not read.get('ok'):
+        raise ValueError(f'{pipe_path} does not exist')
+    pipe_bytes = read['data']
+    try:
+        pipe = json.loads(
+            pipe_bytes.decode('utf-8'), parse_float=parse_finite_float, parse_constant=reject_json_constant
+        )
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f'{base} is not valid JSON: {exc}') from exc
+    if not isinstance(pipe, dict):
+        raise ValueError(f'{base} must hold a JSON object')
+
+    if 'store' in pipe:
+        packed_pipe, packed_bytes = pipe, pipe_bytes
+    else:
+        block = default_store_block()
+        if block.get('readme'):
+            readme_path = f'{folder}/{normalize_posix_path(block["readme"])}' if folder else block['readme']
+            if not (await client.fs_stat(readme_path)).get('exists'):
+                del block['readme']
+        packed_pipe = {**pipe, 'store': block}
+        packed_bytes = (json.dumps(packed_pipe, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
+    store = validate_store_block(packed_pipe['store'])
+    pipeline = {**packed_pipe, 'name': str(pipe.get('name') or base[: -len('.pipe')])}
+
+    entries: Dict[str, bytes] = {}
+    readme_rel = normalize_posix_path(store['readme']) if store.get('readme') else None
+    readme_text = None
+    if readme_rel:
+        entries[readme_rel] = await _read_beside(client, folder, readme_rel, MAX_PIPE_README_BYTES)
+        readme_text = entries[readme_rel].decode('utf-8', errors='replace')
+    if store.get('icon'):
+        icon_rel = normalize_posix_path(store['icon'])
+        entries[icon_rel] = await _read_beside(client, folder, icon_rel, MAX_ICON_BYTES)
+    for rel in pipe_store_files(store, readme_text, readme_rel)['referenced']:
+        if rel in entries or rel == base:
+            continue
+        if rel.endswith('.pipe') and '/' not in rel:
+            raise ValueError(f'{rel} is another pipeline at the root: a README may not reference a sibling .pipe')
+        entries[rel] = await _read_beside(client, folder, rel, MAX_README_IMAGE_BYTES)
+
+    data = _zip([(base, packed_bytes), *sorted(entries.items())])
+    if len(data) > MAX_ZIP_BYTES:
+        raise ValueError(f'The pipe zips to {len(data)} bytes, over the {MAX_ZIP_BYTES} byte upload cap')
+    return await client.deploy.add(pipeline, kind='pipe', data=data, comment=comment, deploy_to=deploy_to)
+
+
+def _app_manifest(package_json: Optional[bytes]) -> Tuple[Optional[Dict[str, Any]], str]:
+    """``appManifest`` from package.json bytes, or None and why not."""
+    if package_json is None:
+        return None, 'package.json is missing'
+    try:
+        package = json.loads(package_json.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError) as exc:
+        return None, f'package.json is not valid JSON: {exc}'
+    manifest = package.get('appManifest') if isinstance(package, dict) else None
+    return (manifest, '') if isinstance(manifest, dict) else (None, 'package.json has no appManifest block')
+
+
+def _include_refusal(manifest: Dict[str, Any]) -> str:
+    include = manifest.get('include')
+    if not include:
+        return ''
+    return (
+        'appManifest.include names folders outside the app, which a deploy from the store does not carry: '
+        'move them into the app folder or deploy from the CLI'
+    )
+
+
+async def deploy_add_app(
+    client: Any, app_root: str, comment: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None
+) -> Any:
+    """Pack an app folder's source from your store and deploy it as the app's next version.
+
+    Packs what the App Builder packs: every file in the folder except ``node_modules``, ``dist``,
+    ``build`` and ``.git``, with ``package.json`` at the zip's root. A ``.env`` file, or an
+    ``.npmrc`` holding a registry token, refuses the deploy. The server builds the app.
+
+    Args:
+        app_root: The app folder's path in your store (``create_app`` returns it).
+        comment: What changed, kept with the version.
+        metadata: Extra deploy metadata; the app's ``projectId`` is added when it has one.
+
+    Returns:
+        ``artifact``: the new version.
+    """
+    from ai.account.app_deploy import _ZIP_MAX_UNPACKED
+    from rocketride._app_pack import MAX_ZIP_BYTES, env_file_refusal, is_env_file, is_npmrc_file, npmrc_holds_token
+    from rocketride._app_pack import npmrc_token_refusal
+
+    root = _store_path(app_root)
+    sizes = await _walk(client, root)
+    if not sizes:
+        raise ValueError(f'Nothing to pack under "{root}": the folder is empty or missing')
+    env_file = next((rel for rel in sorted(sizes) if is_env_file(rel)), None)
+    if env_file is not None:
+        raise ValueError(env_file_refusal(env_file))
+    if sum(sizes.values()) > _ZIP_MAX_UNPACKED:
+        raise ValueError(f'"{root}" holds more than {_ZIP_MAX_UNPACKED} bytes, more than an app deploy takes')
+    contents = await _read(client, root, sizes)
+    token_file = next(
+        (rel for rel in sorted(contents) if is_npmrc_file(rel) and npmrc_holds_token(contents[rel])), None
+    )
+    if token_file is not None:
+        raise ValueError(npmrc_token_refusal(token_file))
+    manifest, why = _app_manifest(contents.get('package.json'))
+    if manifest is None:
+        raise ValueError(why)
+    if _include_refusal(manifest):
+        raise ValueError(_include_refusal(manifest))
+
+    data = _zip(sorted(contents.items()))
+    if len(data) > MAX_ZIP_BYTES:
+        raise ValueError(f'The app zips to {len(data)} bytes, over the {MAX_ZIP_BYTES} byte upload cap')
+    project_id = manifest.get('projectId')
+    if not (isinstance(project_id, str) and project_id):
+        slug = str(manifest.get('id') or '').rsplit('.', 1)[-1]
+        try:
+            project_id = json.loads(contents.get(f'{slug}.rrapp', b'{}')).get('projectId')
+        except (ValueError, AttributeError):
+            project_id = None
+    merged = {**(metadata or {}), **({'projectId': project_id} if isinstance(project_id, str) and project_id else {})}
+    return await client.deploy.add(kind='app', data=data, metadata=merged or None, comment=comment)
+
+
+async def deploy_create_pipe(client: Any, pipe_id: str, name: Optional[str] = None) -> Dict[str, Any]:
+    """Create a pipeline folder in your store, where the browser's Pipelines view keeps it.
+
+    Writes ``<pipe_id>.pipe`` with the default ``store`` block, a starter ``README.md`` and an
+    empty ``assets`` folder. Write a real README before deploying it to anyone.
+
+    Args:
+        pipe_id: The pipeline id: letters, digits, ``_`` or ``-``.
+        name: Display name (default: the id).
+
+    Returns:
+        ``folder``, ``pipePath`` and ``files``, as store paths.
+    """
+    from rocketride._pipe_bundle import _PIPE_ID_RE, default_store_block, pipe_readme_stub
+    from rocketride.types.pipeline import PIPELINE_FORMAT_SCHEMA
+
+    if not _PIPE_ID_RE.match(pipe_id):
+        raise ValueError(f'Pipeline id "{pipe_id}" is invalid: one dot-free segment of letters, digits, _ or -')
+    parent = f'{_workspace(client)}{_PIPELINES_DIR}'
+    if pipe_id.lower() in await _names(client, parent):
+        raise ValueError(f'"{parent}/{pipe_id}" already exists: pick another id')
+    folder = f'{parent}/{pipe_id}'
+    display = name or pipe_id
+    pipe = {
+        'components': [],
+        'schema': PIPELINE_FORMAT_SCHEMA,
+        'project_id': pipe_id,
+        'name': display,
+        'description': '',
+        'store': default_store_block(),
+    }
+    files = [
+        (f'{folder}/{pipe_id}.pipe', json.dumps(pipe, indent=2) + '\n'),
+        (f'{folder}/README.md', pipe_readme_stub(display)),
+    ]
+    for path, text in files:
+        await client.fs_write_string(path, text)
+    await client.fs_mkdir(f'{folder}/assets')
+    return {'folder': folder, 'pipePath': files[0][0], 'files': [path for path, _ in files]}
+
+
+async def deploy_create_app(
+    client: Any,
+    slug: str,
+    template: str = 'Blank',
+    display_name: Optional[str] = None,
+    sidebar: bool = False,
+    status_footer: bool = True,
+    doc_tabs: bool = False,
+) -> Dict[str, Any]:
+    """Create an app folder in your store from a template, where the App Builder keeps it.
+
+    Renders the App Builder's own templates into ``<slug>-ui``. The server installs and builds
+    the app when it is deployed.
+
+    Args:
+        slug: The app's slug: a lowercase letter, then letters, digits, ``-`` or ``_``.
+        template: ``Blank`` or ``Dashboard``.
+        display_name: Display name (default: the slug, title-cased).
+        sidebar: A navigation sidebar on the left.
+        status_footer: A status bar across the bottom.
+        doc_tabs: A document tab strip across the content area.
+
+    Returns:
+        ``appId``, ``folder`` and ``files``, as store paths.
+    """
+    from rocketride._app_scaffold import _SLUG_RE, TEMPLATE_NAMES, FrameOptions, TemplateVars, render_template
+
+    if not _SLUG_RE.match(slug):
+        raise ValueError(f'App slug "{slug}" is invalid: a lowercase letter, then letters, digits, - or _')
+    if template not in TEMPLATE_NAMES:
+        raise ValueError(f'Unknown template "{template}": use one of {", ".join(TEMPLATE_NAMES)}')
+    parent = f'{_workspace(client)}{_APPS_DIR}'
+    if f'{slug}-ui'.lower() in await _names(client, parent):
+        raise ValueError(f'"{parent}/{slug}-ui" already exists: pick another slug')
+    folder = f'{parent}/{slug}-ui'
+    name = (
+        display_name
+        if display_name is not None
+        else re.sub(r'\b[a-z]', lambda m: m.group(0).upper(), re.sub(r'[-_]+', ' ', slug))
+    )
+    rendered = dict(
+        render_template(
+            template,
+            TemplateVars(
+                app_id=slug,
+                app_name=name,
+                module_id=re.sub(r'[.-]', '_', slug),
+                port=3011,
+                preview_url=f'/?appid={slug}&rrdev=1',
+            ),
+            FrameOptions(sidebar=sidebar, status_footer=status_footer, doc_tabs=doc_tabs),
+        )
+    )
+    package = json.loads(rendered['package.json'])
+    package['appManifest']['projectId'] = str(uuid.uuid4())
+    rendered['package.json'] = json.dumps(package, indent=2, ensure_ascii=False) + '\n'
+    for rel, text in rendered.items():
+        await client.fs_write_string(f'{folder}/{rel}', text)
+    return {'appId': slug, 'folder': folder, 'files': [f'{folder}/{rel}' for rel in rendered]}
+
+
+def _asset_problem(declared: str, files: Dict[str, int]) -> str:
+    """Why a manifest asset path would not reach the server (the SDK's ``app_asset_file`` rules), or ''."""
+    from rocketride._app_pack import SERVER_ASSET_CHARS
+
+    spelled = declared.replace('\\', '/').strip()
+    segments = [part for part in spelled.split('/') if part not in ('', '.')]
+    if spelled.startswith('/') or ':' in spelled:
+        return 'is an absolute path, and the server carries only a path inside the app folder'
+    if '..' in segments:
+        return 'has a ".." segment, which the server refuses, so the asset would be dropped'
+    if not SERVER_ASSET_CHARS.match(spelled):
+        return 'uses a character the server refuses in an asset path'
+    carried = '/'.join(segments)
+    if carried in files:
+        return ''
+    if any(part in _SKIPPED_DIRS for part in segments[:-1]):
+        return 'is in a folder the pack leaves out'
+    return 'does not exist in the app folder'
+
+
+async def deploy_verify_app(client: Any, app_root: str) -> Any:
+    """Check an app folder in your store for everything deploying it needs, without deploying.
+
+    Args:
+        app_root: The app folder's path in your store.
+
+    Returns:
+        ``ok``, the ``checks`` (``id``, ``ok``, ``note``), ``file_count`` and ``uncompressed_bytes``.
+    """
+    from ai.account.app_deploy import _ZIP_MAX_FILES, _ZIP_MAX_UNPACKED
+    from rocketride._app_pack import _APP_SLUG_RE, app_slug_of, env_file_refusal, is_env_file, is_npmrc_file
+    from rocketride._app_pack import npmrc_holds_token, npmrc_token_refusal
+    from rocketride.types.deploy import AppVerifyCheck, AppVerifyReport
+
+    root = _store_path(app_root)
+    sizes = await _walk(client, root)
+    checks: List[AppVerifyCheck] = []
+    read_now = {rel: size for rel, size in sizes.items() if rel == 'package.json' or is_npmrc_file(rel)}
+    contents = await _read(client, root, read_now)
+    manifest, why = _app_manifest(contents.get('package.json'))
+    checks.append(AppVerifyCheck('manifest', manifest is not None, why or 'appManifest present'))
+    if manifest is not None:
+        app_id = manifest.get('id') if isinstance(manifest.get('id'), str) else ''
+        ok_id = bool(app_id) and bool(_APP_SLUG_RE.match(app_slug_of(app_id)))
+        checks.append(
+            AppVerifyCheck(
+                'id',
+                ok_id,
+                f'slug "{app_slug_of(app_id)}"' if ok_id else f'appManifest.id "{app_id}" is not an app slug',
+            )
+        )
+        name = manifest.get('name') if isinstance(manifest.get('name'), str) else ''
+        checks.append(
+            AppVerifyCheck(
+                'name',
+                bool(name.strip()),
+                f'display name "{name}"' if name.strip() else 'appManifest.name is missing or empty',
+            )
+        )
+        for key in ('icon', 'readme'):
+            declared = manifest.get(key) if isinstance(manifest.get(key), str) else ''
+            problem = _asset_problem(declared, sizes) if declared else ''
+            checks.append(
+                AppVerifyCheck(
+                    key,
+                    not problem,
+                    f'{key} "{declared}" {problem}' if problem else f'{key} {"ok" if declared else "not declared"}',
+                )
+            )
+        refusal = _include_refusal(manifest)
+        checks.append(AppVerifyCheck('include', not refusal, refusal or 'no include entries'))
+    env_file = next((rel for rel in sorted(sizes) if is_env_file(rel)), None)
+    token_file = next(
+        (rel for rel in sorted(contents) if is_npmrc_file(rel) and npmrc_holds_token(contents[rel])), None
+    )
+    if env_file is not None or token_file is not None:
+        checks.append(
+            AppVerifyCheck(
+                'env-files', False, env_file_refusal(env_file) if env_file else npmrc_token_refusal(token_file)
+            )
+        )
+    total = sum(sizes.values())
+    pack_ok = 0 < len(sizes) <= _ZIP_MAX_FILES and total <= _ZIP_MAX_UNPACKED
+    checks.append(
+        AppVerifyCheck(
+            'pack',
+            pack_ok,
+            f'{len(sizes)} files, {total} bytes'
+            + ('' if pack_ok else f' (needs 1 to {_ZIP_MAX_FILES} files and at most {_ZIP_MAX_UNPACKED} bytes)'),
+        )
+    )
+    return AppVerifyReport(
+        ok=all(check.ok for check in checks), checks=checks, file_count=len(sizes), uncompressed_bytes=total
+    )
+
+
+# The functions that are ours, by the name the model calls. Each takes the caller's SDK client first.
+HELPERS: Dict[str, Callable[..., Awaitable[Any]]] = {
+    'monitor': monitor,
+    'fs_read': fs_read,
+    'fs_write': fs_write,
+    'database.transaction': database_transaction,
+    'wait_for_app_build': wait_for_app_build,
+    'deploy.add_pipe': deploy_add_pipe,
+    'deploy.add_app': deploy_add_app,
+    'deploy.create_pipe': deploy_create_pipe,
+    'deploy.create_app': deploy_create_app,
+    'deploy.verify_app': deploy_verify_app,
+}

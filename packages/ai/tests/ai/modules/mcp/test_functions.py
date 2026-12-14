@@ -1,0 +1,348 @@
+# Copyright 2026 Aparavi Software AG. MIT License.
+"""The function table (`functions.py`): every entry loads with a schema, the helpers, and `monitor`."""
+
+import asyncio
+import base64
+import io
+import zipfile
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from ai.modules.mcp import functions
+
+ALWAYS_ASK = {
+    'delete_template',
+    'log.delete',
+    'delete_log',
+    'deploy.delete',
+    'fs_delete',
+    'fs_rmdir',
+    'database.query',
+    'database.transaction',
+    'tool',
+    'credentials.delete',
+    'reply_app',
+}
+
+
+class FakeStore:
+    """The store calls the helpers make, over a dict of path to bytes."""
+
+    def __init__(self, files=None):
+        self.files = dict(files or {})
+        self.dirs = set()
+        self.handles = {}
+
+    async def fs_open(self, path, mode='r'):
+        handle = f'h{len(self.handles)}'
+        self.handles[handle] = (path, mode, bytearray())
+        return {'handle': handle, 'size': len(self.files[path])} if mode == 'r' else {'handle': handle}
+
+    async def fs_read(self, handle, offset=0, length=4_194_304):
+        return self.files[self.handles[handle][0]][offset : offset + length]
+
+    async def fs_write(self, handle, data):
+        self.handles[handle][2].extend(data)
+        return len(data)
+
+    async def fs_close(self, handle, mode='r'):
+        path, opened_mode, data = self.handles.pop(handle)
+        if opened_mode == 'w':
+            self.files[path] = bytes(data)
+
+    async def fs_write_string(self, path, text):
+        self.files[path] = text.encode('utf-8')
+
+    async def fs_mkdir(self, path):
+        self.dirs.add(path)
+
+    async def fs_read_many(self, paths):
+        return [{'path': p, 'ok': p in self.files, 'data': self.files.get(p)} for p in paths]
+
+    def _children(self, folder):
+        prefix = f'{folder}/' if folder else ''
+        names = {}
+        for path in [*self.files, *self.dirs]:
+            if path.startswith(prefix):
+                first, _, rest = path[len(prefix) :].partition('/')
+                names.setdefault(first, 'dir' if rest or path in self.dirs else 'file')
+        return names
+
+    async def fs_stat(self, path):
+        return {'exists': path in self.files or bool(self._children(path))}
+
+    async def fs_list_dir(self, path=''):
+        entries = []
+        for name, kind in self._children(path).items():
+            full = f'{path}/{name}' if path else name
+            entries.append({'name': name, 'type': kind, 'size': len(self.files.get(full, b''))})
+        return {'entries': entries, 'count': len(entries)}
+
+
+class FakeDeploy:
+    def __init__(self):
+        self.added = []
+
+    async def add(self, pipeline=None, *, kind='pipe', data=None, metadata=None, comment=None, deploy_to=None):
+        self.added.append(
+            {'pipeline': pipeline, 'kind': kind, 'data': data, 'metadata': metadata, 'deploy_to': deploy_to}
+        )
+        return {'artifact': {'version': len(self.added)}}
+
+
+class FakeSdk(FakeStore):
+    """A connected Python SDK client, as far as the helpers use one."""
+
+    def __init__(self, files=None):
+        super().__init__(files)
+        self.deploy = FakeDeploy()
+        self.listened = []
+        self.status = {'state': 3, 'totalCount': 0, 'completedCount': 0, 'failedCount': 0}
+        self.on_subscribe = []
+        self.refuse_monitor = False
+
+    async def use(self, **kwargs):
+        return kwargs
+
+    def get_account_info(self):
+        return {'devTeam': '', 'organization': {'teams': []}}
+
+    def subscribe_events(self, listener):
+        self.listened.append(listener)
+        return lambda: self.listened.remove(listener)
+
+    async def add_monitor(self, key, types):
+        if self.refuse_monitor:
+            raise RuntimeError('Access denied: not your control, or it no longer exists')
+        for message in self.on_subscribe:
+            asyncio.get_running_loop().call_later(0.01, self.emit, message)
+
+    async def remove_monitor(self, key, types):
+        pass
+
+    async def get_task_status(self, token):
+        return dict(self.status)
+
+    def emit(self, message):
+        for listener in list(self.listened):
+            listener(message)
+
+
+class FakeEngine:
+    def __init__(self, sdk):
+        self.sdk = sdk
+
+    async def with_sdk(self, call):
+        return await call(self.sdk)
+
+
+def status_event(token, **body):
+    return {'event': 'apaevt_status_update', 'body': {'controlId': token, 'state': 3, **body}}
+
+
+def zip_names(data):
+    return zipfile.ZipFile(io.BytesIO(data)).namelist()
+
+
+# ---- the table -------------------------------------------------------------------------------------
+
+
+def test_every_entry_loads_with_a_schema():
+    entries = yaml.safe_load(functions.table_path().read_text(encoding='utf-8'))
+    table = functions.load_functions()
+
+    assert list(table) == list(entries)
+    for function in table.values():
+        assert function.group in functions.GROUPS, function.name
+        assert function.description, function.name
+        assert function.schema['type'] == 'object', function.name
+    assert {name for name, f in table.items() if f.kind == 'delete'} == ALWAYS_ASK
+    assert {name for name, f in table.items() if f.local_engine_only} == {'send_files'}
+
+
+@pytest.mark.asyncio
+async def test_a_call_checks_its_arguments_then_runs_on_the_callers_sdk():
+    sdk = FakeSdk({'notes/a.txt': b'hi'})
+    table = functions.load_functions()
+    pipeline = {'name': 'echo', 'project_id': 'p', 'components': []}
+
+    listing = await table['fs_list_dir'].run(FakeEngine(sdk), None, {'path': 'notes'})
+    started = await table['use'].run(FakeEngine(sdk), None, {'pipeline': pipeline, 'ttl': 60})
+
+    assert [entry['name'] for entry in listing['entries']] == ['a.txt']
+    assert started == {'pipeline': pipeline, 'ttl': 60}
+    with pytest.raises(ValidationError):
+        await table['fs_list_dir'].run(FakeEngine(sdk), None, {'path': 'notes', 'recursive': True})
+
+
+# ---- files and database, one call each -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_fs_write_then_fs_read_in_pieces_keeps_every_character():
+    sdk = FakeSdk()
+    text = 'café ünïcödé ' * 3
+
+    await functions.fs_write(sdk, 'notes/t.txt', text)
+    pieces, offset, eof = [], 0, False
+    while not eof:
+        part = await functions.fs_read(sdk, 'notes/t.txt', offset=offset, length=5)
+        pieces.append(part['content'])
+        offset, eof = part['next_offset'], part['eof']
+
+    assert ''.join(pieces) == text
+
+
+@pytest.mark.asyncio
+async def test_fs_write_takes_base64_and_refuses_over_one_megabyte():
+    sdk = FakeSdk()
+    blob = bytes(range(256))
+
+    await functions.fs_write(sdk, 'img.bin', base64.b64encode(blob).decode(), encoding='base64')
+    read = await functions.fs_read(sdk, 'img.bin', length=1000, encoding='base64')
+
+    assert base64.b64decode(read['content']) == blob
+    with pytest.raises(ValueError, match='upload_file'):
+        await functions.fs_write(sdk, 'big.txt', 'x' * (functions.FS_IO_MAX_BYTES + 1))
+
+
+class FakeTransaction:
+    def __init__(self, log, fail_on=None):
+        self.log = log
+        self.fail_on = fail_on
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.log.append('rollback' if exc_type else 'commit')
+        return False
+
+    async def query(self, *, sql, params=None):
+        if sql == self.fail_on:
+            raise RuntimeError('syntax error')
+        self.log.append(sql)
+        return {'rows': []}
+
+
+@pytest.mark.asyncio
+async def test_database_transaction_commits_all_or_rolls_back():
+    log = []
+    sdk = FakeSdk()
+
+    async def transaction(token, node_id=''):
+        return FakeTransaction(log, fail_on='BAD')
+
+    sdk.database = type('Db', (), {'transaction': staticmethod(transaction)})()
+    run = functions.load_functions()['database.transaction'].run
+
+    result = await run(FakeEngine(sdk), None, {'token': 't', 'statements': [{'sql': 'A'}, {'sql': 'B'}]})
+    assert result['committed'] and log == ['A', 'B', 'commit']
+
+    log.clear()
+    with pytest.raises(RuntimeError, match='statement 2 failed'):
+        await run(FakeEngine(sdk), None, {'token': 't', 'statements': [{'sql': 'A'}, {'sql': 'BAD'}]})
+    assert log == ['A', 'rollback']
+
+
+# ---- deploying from the store ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_created_in_the_store_deploys_with_its_readme_and_images():
+    sdk = FakeSdk()
+    created = await functions.deploy_create_pipe(sdk, 'summarize', name='Summarize')
+    folder = created['folder']
+    sdk.files[f'{folder}/README.md'] = b'# Summarize\n\n![flow](assets/flow.png)\n'
+    sdk.files[f'{folder}/assets/flow.png'] = b'\x89PNG'
+
+    await functions.deploy_add_pipe(sdk, created['pipePath'], deploy_to='@me')
+
+    [added] = sdk.deploy.added
+    assert folder == '.projects/summarize'
+    assert added['kind'] == 'pipe' and added['deploy_to'] == '@me'
+    assert added['pipeline']['name'] == 'Summarize'
+    assert zip_names(added['data']) == ['summarize.pipe', 'README.md', 'assets/flow.png']
+    with pytest.raises(ValueError, match='already exists'):
+        await functions.deploy_create_pipe(sdk, 'Summarize')
+
+
+@pytest.mark.asyncio
+async def test_an_app_created_in_the_store_verifies_and_deploys_from_its_root():
+    sdk = FakeSdk()
+    created = await functions.deploy_create_app(sdk, 'notes')
+    folder = created['folder']
+    sdk.files[f'{folder}/node_modules/x/index.js'] = b'skipped'
+
+    report = await functions.deploy_verify_app(sdk, folder)
+    await functions.deploy_add_app(sdk, folder, comment='first')
+
+    assert folder == '.projects/.appdev/notes-ui'
+    assert report.ok, [check for check in report.checks if not check.ok]
+    [added] = sdk.deploy.added
+    names = zip_names(added['data'])
+    assert added['kind'] == 'app' and 'package.json' in names
+    assert not any(name.startswith('node_modules/') for name in names)
+    assert added['metadata']['projectId']
+
+
+@pytest.mark.asyncio
+async def test_an_app_with_an_env_file_is_refused():
+    sdk = FakeSdk()
+    created = await functions.deploy_create_app(sdk, 'secrets')
+    sdk.files[f'{created["folder"]}/.env'] = b'KEY=1'
+
+    report = await functions.deploy_verify_app(sdk, created['folder'])
+
+    assert not report.ok
+    with pytest.raises(ValueError, match='.env'):
+        await functions.deploy_add_app(sdk, created['folder'])
+    assert sdk.deploy.added == []
+
+
+# ---- monitor ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_monitor_reports_a_run_that_ends_from_its_events():
+    sdk = FakeSdk()
+    sdk.on_subscribe = [status_event('run-1', state=5, completed=True)]
+
+    answer = await functions.monitor(sdk, 'run-1', timeout=5)
+
+    assert (answer['done'], answer['reason'], answer['state']) == (True, 'ended', 'completed')
+    assert sdk.listened == []
+
+
+@pytest.mark.asyncio
+async def test_monitor_counts_nothing_in_progress_as_done():
+    sdk = FakeSdk()
+    sdk.on_subscribe = [
+        status_event('another-run', totalCount=1, completedCount=1),
+        status_event('run-2', totalCount=1, completedCount=1),
+    ]
+
+    answer = await functions.monitor(sdk, 'run-2', timeout=5)
+
+    assert (answer['done'], answer['reason'], answer['state']) == (True, 'idle', 'running')
+
+
+@pytest.mark.asyncio
+async def test_monitor_waits_on_the_runner_and_knows_a_run_that_is_gone():
+    sdk = FakeSdk()
+    asyncio.get_running_loop().call_later(0.01, functions.run_signals.finished, 'run-3')
+
+    assert (await functions.monitor(sdk, 'run-3', timeout=5))['reason'] == 'finished'
+    assert (await functions.monitor(sdk, 'run-3', timeout=5))['reason'] == 'finished'
+
+    sdk.refuse_monitor = True
+    assert (await functions.monitor(sdk, 'run-4', timeout=5))['reason'] == 'gone'
+
+
+@pytest.mark.asyncio
+async def test_monitor_answers_still_running_when_its_time_is_up():
+    answer = await functions.monitor(FakeSdk(), 'run-5', timeout=0.05)
+
+    assert (answer['done'], answer['reason']) == (False, 'timeout')

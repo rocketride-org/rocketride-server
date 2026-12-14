@@ -9,7 +9,7 @@ without touching any tool code.
 
 import asyncio
 import os
-from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, runtime_checkable
 
 
 class LogNotFound(KeyError):
@@ -106,6 +106,7 @@ class EngineClient(Protocol):
     async def credential_types(self) -> List[Dict[str, Any]]: ...
     async def credential_list(self) -> List[Dict[str, Any]]: ...
     async def credential_context(self) -> Dict[str, Any]: ...
+    async def with_sdk(self, call: Callable[[Any], Awaitable[Any]]) -> Any: ...
     async def close(self) -> None: ...
 
 
@@ -184,6 +185,14 @@ class WsEngineClient:
         except (ConnectionError, RuntimeError) as exc:
             self._note_transport_error(exc)
             raise
+
+    async def with_sdk(self, call: Callable[[Any], Awaitable[Any]]) -> Any:
+        """Await ``call(client)`` on this caller's connected Python SDK client.
+
+        The function table (``functions.py``) runs every SDK method and helper through this, so
+        each runs with the caller's own credentials and a lost transport un-latches as here.
+        """
+        return await self._guarded(lambda: call(self._client))
 
     async def close(self) -> None:
         """Tear down the connection. Safe to call even if never connected.
