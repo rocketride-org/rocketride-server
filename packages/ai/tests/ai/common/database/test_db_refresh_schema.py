@@ -28,21 +28,10 @@ from __future__ import annotations
 import re
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError, NoSuchTableError
 
 import ai.common.database.db_global_base as db_global_base_module
 from ai.common.database.db_instance_base import _format_table
-
-from ._sqlite_node import make_instance
-
-
-@pytest.fixture
-def instance():
-    """Single-threaded instance on an in-memory SQLite database."""
-    inst = make_instance(create_engine('sqlite:///:memory:'))
-    yield inst
-    inst.IGlobal.engine.dispose()
 
 
 def test_refresh_schema_sees_a_table_created_after_startup(instance):
