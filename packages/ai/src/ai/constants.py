@@ -97,7 +97,7 @@ CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe
 # What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
 # frame (cmd_data), and a request's SSE events reach the connection that opened it with no subscription,
 # stamped with the request's own number. The SDKs share the name (FEATURE_ONE_FRAME)
-CONST_SERVER_FEATURES = ('process',)
+CONST_SERVER_FEATURES = ('process', 'stream')  # BENCHMARK PROTOTYPE: 'stream' (rrext_write_stream, cmd_data)
 CONST_ACCEPT_PROTOCOL_1 = (
     True  # a login with no `protocol` is protocol 1, translated at the connection (plan 11.3); False refuses it
 )

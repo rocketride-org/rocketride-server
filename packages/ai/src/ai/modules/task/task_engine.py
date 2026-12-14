@@ -116,6 +116,7 @@ from ai.common.server_env import (
     oauth_broker_url,
 )
 from hosting import MODEL_SERVER_FLAG
+from rocketride.core.constants import STREAM_EVENT
 from ai.modules.task import node_store
 from ai.modules.task.pipeflow import apply_pipeflow_event
 from ai.modules.task.run_log import RunLogWriter
@@ -3270,9 +3271,13 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Could not answer the task: {e}')
 
-    async def _send_data(self, data: Dict[str, Any]) -> None:
+    async def _send_data(self, data: Dict[str, Any], *, stream: bool = False) -> None:
         """
         Send data requests to task's data communication channel.
+
+        ``stream`` (BENCHMARK PROTOTYPE, 2026-12-14): the frame is one of a
+        pipe's stream. It goes as an ``rrext_write_stream`` event numbered by
+        this connection, nothing answers it, and ``{}`` is returned.
 
         A task that reported its listener is connected on that signal; this
         waits for that connection and never dials by itself. A task that did
@@ -3324,6 +3329,11 @@ class TaskEngine(DAPBase):
             # If one was specified, make sure it matches our pipeline
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
+
+        # A stream frame: an event of this connection's own numbering (build_event), no reply
+        if stream:
+            await client._send(client.build_event(STREAM_EVENT, body=args))
+            return {}
 
         # Build a brand new DAP packet for the outbound hop instead of forwarding
         # the inbound dict.  Many concurrent inbound chat clients multiplex through

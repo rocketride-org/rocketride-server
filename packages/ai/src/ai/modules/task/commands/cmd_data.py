@@ -235,6 +235,21 @@ class DataCommands(DAPConn):
             if subcommand == 'process' and pipe_id is not None:
                 raise ValueError('A process request names no pipeId: it opens, writes and closes its own')
 
+            # BENCHMARK PROTOTYPE (2026-12-14): a stream frame belongs to an open pipe, never
+            # to a binding of its own. And a frame of this pipe's stream that was refused here
+            # never reached the task (TaskConn._on_write_stream): the pipe's next acknowledged
+            # write answers with that refusal, and its close forgets it (the task, which waited
+            # for the frame, fails the close as an incomplete stream)
+            if subcommand == 'write_stream' and pipe_id is None:
+                raise ValueError('A write_stream frame names the pipeId of an open pipe')
+            if subcommand in ('write', 'close') and pipe_id is not None:
+                refusals = getattr(self, '_stream_refusals', None)
+                if refusals:
+                    key = (arguments.get('token'), pipe_id, arguments.get('traceId'))
+                    refused = refusals.pop(key, None) if subcommand == 'close' else refusals.get(key)
+                    if refused and subcommand == 'write':
+                        raise RuntimeError(f'A frame of this stream was refused: {refused}')
+
             # Step 1: the caller's control for the address; its attribution pays
             # for every binding opened through it (plan 8.3). The session epoch
             # and the account are read first, before any await (R314)
@@ -589,7 +604,15 @@ class DataCommands(DAPConn):
         """
         # Step 1: strip-then-inject the caller context (plan 5.3): every
         # reserved key the client sent is removed, the server's _caller set
-        # (the control id on every frame, the control's config on the open)
+        # (the control id on every frame, the control's config on the open).
+        # BENCHMARK PROTOTYPE: a stream frame's data is a view of the message it arrived in.
+        # The stamp deep-copies the arguments, which a view does not allow (and bytes pass
+        # through uncopied anyway), so the view is held aside and goes on as it is
+        view = arguments.get('data')
+        if isinstance(view, memoryview):
+            arguments = {name: value for name, value in arguments.items() if name != 'data'}
+        else:
+            view = None
         stamped = caller_stamp.prepare(
             self,
             control,
@@ -599,14 +622,18 @@ class DataCommands(DAPConn):
             caller=caller,
             trace_number=frame.trace_number,
         )
+        if view is not None:
+            stamped['data'] = view
         # An open carries its request id in the clear too: the engine's
         # idempotent open keys on it (ALB seam 7); a one-frame request's too,
         # so the engine runs it once
         if arguments.get('subcommand') in ('open', 'process'):
             stamped['correlationId'] = frame.correlation_id
         # The bytes a write carries count toward this control's own totals
-        if arguments.get('subcommand') == 'write' and frame.record is not None:
-            frame.record.bytes += len(arguments.get('data') or b'')
+        # (a stream frame is a write: BENCHMARK PROTOTYPE; its data may be a view, counted in bytes)
+        streamed = arguments.get('subcommand') == 'write_stream'
+        if arguments.get('subcommand') in ('write', 'write_stream') and frame.record is not None:
+            frame.record.bytes += view.nbytes if view is not None else len(arguments.get('data') or b'')
         forwarded = dict(request)
         forwarded['arguments'] = stamped
 
@@ -622,7 +649,8 @@ class DataCommands(DAPConn):
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle
             with frame.engine.request_in_flight(control.key):
-                response = await frame.engine._send_data(forwarded)
+                # A stream frame goes to the task as the event it came as: nothing answers it
+                response = await frame.engine._send_data(forwarded, stream=streamed)
         finally:
             control.end_request()
             # The engine the frame went to dates its idle time from it, at the

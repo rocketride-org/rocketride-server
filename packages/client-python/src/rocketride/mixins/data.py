@@ -58,7 +58,8 @@ import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from ..core import DAPClient, PipeException
-from ..core.constants import FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX
+from ..core import constants
+from ..core.constants import FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_EVENT, SUBMIT_INLINE_MAX
 from ..types import PIPELINE_RESULT, PipelineTraceLevel, UPLOAD_RESULT
 
 # A just-registered pipeline's per-pipe data listener can occasionally still be
@@ -180,6 +181,8 @@ class DataMixin(DAPClient):
             self._opened = False
             self._closed = False
             self._on_sse = on_sse
+            # The next frame's place in this pipe's stream (write_streamed)
+            self._stream_seq = 0
 
         @property
         def is_opened(self) -> bool:
@@ -368,6 +371,90 @@ class DataMixin(DAPClient):
                 response = dict(response)
                 response['message'] = msg
                 raise PipeException(response)
+
+        async def write_streamed(self, buffer: bytes) -> None:
+            """
+            Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+
+            BENCHMARK PROTOTYPE (2026-12-14). The buffer goes out in frames of
+            ``STREAM_CHUNK`` bytes. ``STREAM_WINDOW`` of them travel as
+            ``rrext_write_stream`` events, which have no response; the next is an
+            ordinary acknowledged ``write``; and so on, the last frame always a
+            ``write``. Every frame names its place in the pipe's stream
+            (``streamSeq``), so the task puts them in order whatever order they
+            arrive in. A ``write`` is answered once every frame before it has
+            reached the pipeline, with the first error any of them hit.
+
+            The sender does not stop at a window's edge: it sends the ``write``
+            and goes on with the next window, and waits only while
+            ``STREAM_ACKS_OUTSTANDING`` writes are unanswered. Every
+            acknowledgement is in before this returns.
+
+            Only for a server that names ``FEATURE_STREAM`` in its ``serverFeatures``.
+
+            Args:
+                buffer: Data to send (bytes).
+
+            Raises:
+                RuntimeError: If the pipe is not opened.
+                PipeException: If the server reports a write failure, for any frame.
+                ValueError: If buffer is not bytes.
+            """
+            if not self._opened:
+                raise RuntimeError('Pipe not opened')
+            if not isinstance(buffer, bytes):
+                raise ValueError('Buffer must be bytes')
+
+            # The stream's settings are read at the call, so a caller can set them per run
+            chunk = max(1, int(constants.STREAM_CHUNK))
+            window = max(0, int(constants.STREAM_WINDOW))
+            outstanding = max(1, int(constants.STREAM_ACKS_OUTSTANDING))
+
+            def check(response: Dict[str, Any]) -> None:
+                if self._client.did_fail(response):
+                    failed = dict(response)
+                    failed['message'] = response.get('message') or 'Failed to write to a data pipe.'
+                    raise PipeException(failed)
+
+            # Frames are views of the caller's buffer: nothing is copied to cut it
+            view = memoryview(buffer)
+            total = len(view)
+            acks: List['asyncio.Future'] = []
+            try:
+                since_ack = 0
+                for offset in range(0, max(total, 1), chunk):
+                    piece = view[offset : offset + chunk]
+                    seq = self._stream_seq
+                    self._stream_seq += 1
+                    last = offset + chunk >= total
+
+                    if last or since_ack >= window:
+                        # The acknowledged write of this window: sent, and answered later
+                        request = self._client.build_request(
+                            'rrext_process',
+                            arguments={'subcommand': 'write', **self._binding_args(), 'streamSeq': seq, 'data': piece},
+                            token=self._token,
+                        )
+                        acks.append(asyncio.ensure_future(self._client.request(request)))
+                        since_ack = 0
+                        # Wait only while too many acknowledgements are out
+                        while len(acks) >= outstanding and not last:
+                            check(await acks.pop(0))
+                    else:
+                        event = self._client.build_event(
+                            STREAM_EVENT,
+                            body={'token': self._token, **self._binding_args(), 'streamSeq': seq, 'data': piece},
+                        )
+                        await self._client._send(event)
+                        since_ack += 1
+
+                # Every acknowledgement, in order: the first failure is the stream's
+                while acks:
+                    check(await acks.pop(0))
+            finally:
+                # A failure leaves no request of this stream running unobserved
+                for ack in acks:
+                    ack.cancel()
 
         async def close(self) -> PIPELINE_RESULT:
             """
@@ -714,7 +801,13 @@ class DataMixin(DAPClient):
 
         try:
             await pipe.open()
-            await pipe.write(buffer)
+            # A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
+            # gets the payload as a stream of frames (BENCHMARK PROTOTYPE); any other, one
+            # write of the whole payload, as before
+            if self._streams() and len(buffer) > constants.STREAM_CHUNK:
+                await pipe.write_streamed(buffer)
+            else:
+                await pipe.write(buffer)
             return await pipe.close()
 
         except Exception:
@@ -725,6 +818,16 @@ class DataMixin(DAPClient):
                 except Exception:
                     pass  # Ignore cleanup errors
             raise
+
+    def _streams(self) -> bool:
+        """
+        Whether the connected server takes streamed writes (``write_streamed``).
+
+        Returns:
+            bool: True when the server named ``FEATURE_STREAM`` at this login.
+        """
+        connected = getattr(self, '_connect_result', None) or {}
+        return FEATURE_STREAM in (connected.get('serverFeatures') or ())
 
     def _one_frame(self) -> bool:
         """
