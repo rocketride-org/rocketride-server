@@ -52,7 +52,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `check-externals` | 3rd-party interface contract test framework | run, test |
 | `client-mcp` | MCP Protocol client | build, clean, test |
 | `client-python` | Python SDK | build, clean, test, test-full |
-| `client-typescript` | TypeScript/JavaScript SDK | build, check, clean, freeze, regen, test |
+| `client-typescript` | TypeScript/JavaScript SDK | build, check, clean, freeze, regen, test, test-full |
 | `docs` | Documentation site | build, check, clean, dev, export, serve, test |
 | `engine` | C++ engine and C++ nodes: compiled, or downloaded when the same C++ sources were built before | build, test, publish, signature |
 | `events-ui` | Event monitor application | build, clean, dev |
@@ -68,7 +68,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `parse` | C++ and Java filter extracting content from documents (Tika) | build |
 | `playground-ui` | Playground: one front end for every agent (app + dev tool) | build, clean, dev, test |
 | `profiler-ui` | cProfile process profiler | build, clean |
-| `rocket-ui` | Data toolchain interface application | build, clean, dev |
+| `rocket-ui` | Data toolchain interface application | build, clean, dev, test, test-full |
 | `server` | Server distribution, built around the engine: rocketlib, pip, the ai modules, the nodes, the shell and the clients | build, compile, clean, test, build-all, clean-all, configure-cmake, dev, package, run, setup-test-deps |
 | `shared` | RocketRide shared source library | check-gallery-tokens, gen-gallery-tokens, test |
 | `shell` | Shell platform (host + frozen API surface) | build, check, clean, dev, freeze, regen, regen-derived, test |

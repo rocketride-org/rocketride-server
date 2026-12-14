@@ -29,15 +29,17 @@
  * output classification, the proxy wrapper, tree stop — against
  * a stand-in `node_modules/@rsbuild/core/bin/rsbuild.js` that prints
  * rsbuild's banner and a build line, then idles.
+ *
+ * The DevSession cases, which wait on real child processes behind a ~5 s guard, run under
+ * client-typescript:test-full, from app-dev.full.test.ts.
  */
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { spawn, spawnSync } from 'child_process';
-import { classifyDevOutput, DEV_SERVER_GUARD_SOURCE, DevSession, devPreviewUrl, materializeDevServerGuard, resolveRsbuildInvocation, splitCompleteLines, stopDevServer, writeProxyConfig } from '../src/app-dev/index';
-import * as vendor from '../src/app-pack/vendor';
+import { spawn } from 'child_process';
+import { classifyDevOutput, DEV_SERVER_GUARD_SOURCE, devPreviewUrl, materializeDevServerGuard, resolveRsbuildInvocation, splitCompleteLines, stopDevServer, writeProxyConfig } from '../src/app-dev/index';
 import * as common from '../src/cli/common';
 import { executeAppDev } from '../src/cli/commands/app';
 import { Output } from '../src/cli/output';
@@ -92,19 +94,6 @@ function writeServedApp(port = 3999): { folder: string; app: { id: string; name:
 	fs.writeFileSync(path.join(folder, 'clock.rrapp'), '{}');
 	fs.writeFileSync(path.join(bin, 'rsbuild.js'), `console.log('  \\u279c Local:    http://localhost:${port}/');\nconsole.log('ready   built in 0.10 s');\nsetInterval(() => {}, 1000);\n`);
 	return { folder, app: { id: 'clock', name: 'Clock', folder } };
-}
-
-/** The folder's 8.3 short path on Windows; undefined elsewhere or when it cannot be read. */
-function shortPath(folder: string): string | undefined {
-	if (process.platform !== 'win32') return undefined;
-	const result = spawnSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${folder}") do @echo %~sI"`], { encoding: 'utf8', windowsVerbatimArguments: true });
-	return result.status === 0 ? result.stdout.trim() : undefined;
-}
-
-/** Polls until the condition holds (fails the test after ~5 s). */
-async function waitFor(condition: () => boolean): Promise<void> {
-	for (let i = 0; i < 100 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
-	expect(condition()).toBe(true);
 }
 
 describe('primitives', () => {
@@ -188,110 +177,6 @@ describe('primitives', () => {
 		expect(output).toContain('hello from child');
 		expect(proc.exitCode !== null || proc.signalCode !== null).toBe(true);
 	});
-});
-
-describe('DevSession', () => {
-	it('serves through the generated proxy wrapper and stops clean (nothing to unregister)', async () => {
-		const { app } = writeServedApp(3999);
-		const states: string[] = [];
-		const session = new DevSession({ app, workspaceRoot: ws, engineOrigin: 'http://localhost:5565', install: false, watchPackageJson: false, onState: (s) => states.push(s) });
-
-		const origin = await session.start();
-		const rocketrideDir = path.join(app.folder, '.rocketride');
-		let wrapperName = '';
-		let wrapper = '';
-		try {
-			await waitFor(() => states.includes('ok'));
-
-			// the per-session wrapper is the preview's front door
-			const wrapperNames = fs.readdirSync(rocketrideDir).filter((name) => name.startsWith('dev-proxy.'));
-			expect(wrapperNames).toHaveLength(1);
-			wrapperName = wrapperNames[0];
-			wrapper = fs.readFileSync(path.join(rocketrideDir, wrapperName), 'utf8');
-		} finally {
-			await session.stop();
-		}
-
-		expect(origin).toBe('http://localhost:3999');
-		expect(wrapper).toContain('"http://localhost:5565"');
-		expect(wrapper).toContain('"/apps/clock/dev"');
-		// stop() removes the session's own wrapper
-		expect(fs.existsSync(path.join(rocketrideDir, wrapperName))).toBe(false);
-		expect(states).toContain('ok');
-		expect(states[states.length - 1]).toBe('stopped');
-	});
-
-	it('serializes package.json restarts so an overlapping one never spawns a second server', async () => {
-		const { app } = writeServedApp(3997);
-		const installs: Array<() => void> = [];
-		jest.spyOn(vendor, 'runRootInstall').mockImplementation(() => new Promise<void>((resolve) => installs.push(resolve)));
-		const states: string[] = [];
-		const session = new DevSession({ app, workspaceRoot: ws, engineOrigin: 'http://localhost:5565', watchPackageJson: false, onState: (s) => states.push(s) });
-		const restart = () => (session as unknown as { requestRestart(): void }).requestRestart();
-
-		const started = session.start();
-		await waitFor(() => installs.length === 1);
-		installs[0]();
-		await started;
-
-		// step: a second change lands while the first restart is installing
-		restart();
-		await waitFor(() => installs.length === 2);
-		restart();
-		await new Promise((resolve) => setTimeout(resolve, 300));
-		expect(installs.length).toBe(2);
-
-		// step: the queued restart runs only after the first one spawned
-		installs[1]();
-		await waitFor(() => installs.length === 3);
-		expect(states.filter((s) => s === 'starting').length).toBe(2);
-		installs[2]();
-		await waitFor(() => states.filter((s) => s === 'starting').length === 3);
-
-		// the last spawned server is the one stop() must end; a signal-killed
-		// process (Linux/macOS tree kill) has exitCode null and signalCode set
-		const proc = (session as unknown as { proc: { exitCode: number | null; signalCode: string | null } }).proc;
-		await session.stop();
-		await waitFor(() => proc.exitCode !== null || proc.signalCode !== null);
-	});
-
-	it('keeps restarting after successive atomic saves of package.json', async () => {
-		const { folder, app } = writeServedApp(3996);
-		const lines: string[] = [];
-		const session = new DevSession({ app, workspaceRoot: ws, engineOrigin: 'http://localhost:5565', install: false, onLine: (line) => lines.push(line) });
-		const restarts = () => lines.filter((l) => l.startsWith('package.json changed')).length;
-		const atomicSave = (version: string) => {
-			const pkg = path.join(folder, 'package.json');
-			fs.writeFileSync(`${pkg}.new`, JSON.stringify({ name: 'clock-ui', version, appManifest: { id: 'clock', name: 'Clock' } }));
-			fs.renameSync(`${pkg}.new`, pkg);
-		};
-
-		await session.start();
-		atomicSave('0.1.1');
-		await waitFor(() => restarts() === 1);
-		atomicSave('0.1.2');
-		await waitFor(() => restarts() === 2);
-		await session.stop();
-		// two restarts, each a stop, a debounced file event and a respawn: real work a loaded runner stretches
-	}, 60000);
-
-	it('restarts on a package.json change when the app folder is named through its 8.3 short path', async () => {
-		const { folder, app } = writeServedApp(3995);
-		const short = shortPath(folder);
-		// Other platforms, and Windows volumes without 8.3 names, have no short path to watch through.
-		if (!short || short.toLowerCase() === folder.toLowerCase()) return;
-		const lines: string[] = [];
-		const session = new DevSession({ app: { ...app, folder: short }, workspaceRoot: ws, engineOrigin: 'http://localhost:5565', install: false, onLine: (line) => lines.push(line) });
-
-		await session.start();
-		try {
-			fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name: 'clock-ui', version: '0.1.1', appManifest: { id: 'clock', name: 'Clock' } }));
-			// the replacement server prints a second banner
-			await waitFor(() => lines.filter((l) => l.includes('http://localhost:3995')).length >= 2);
-		} finally {
-			await session.stop();
-		}
-	}, 60000);
 });
 
 describe('executeAppDev', () => {
