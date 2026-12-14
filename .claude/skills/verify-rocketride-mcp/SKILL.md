@@ -1,6 +1,6 @@
 ---
 name: verify-rocketride-mcp
-description: Prove the RocketRide MCP redesign works end to end from any worktree off feat/mcp-redesign. Launches an isolated SaaS engine, OSS engine, pgvector and DB broker, runs every unit suite, drives /mcp through a real MCP client for one journey per plan promise, renders the dropper in an MCP Apps host, and writes proof to rocketride-saas/.verify/mcp-redesign/<piece>/<sha>/. Use before handing back any MCP redesign piece, when reviewing one, or when you need a running engine to test against.
+description: Prove the RocketRide MCP redesign works end to end from any worktree off feat/mcp-redesign. Launches an isolated SaaS engine, OSS engine, pgvector and DB broker, runs every unit suite, drives /mcp through a real MCP client for one journey per plan promise, renders the dropper in an MCP Apps host, and writes proof to rocketride-saas/.verify/mcp-redesign/<piece>/<sha>/. `rrv evals` then runs the agent tests once per piece. Use before handing back any MCP redesign piece, when reviewing one, or when you need a running engine to test against.
 ---
 
 # verify-rocketride-mcp
@@ -74,11 +74,28 @@ Proof standards: drive the real path a user's app takes (`/mcp` with a bearer ke
 
 Stops only processes whose pid file this instance wrote and whose command line still carries its marker, removes its container by name and label, releases its slot and deletes its scratch folder. It never touches the proof folder, Docker Desktop itself, the shared tool cache or the clone in `<worktree>/dist`. `verify` runs it at the end unless `--keep`, then confirms `report.md` and `run.json` still exist. `rrv status` lists instances on this machine. A verify or launch stopped by SIGINT, SIGTERM or SIGHUP kills the commands it was running and cleans up its instance, `--keep` or not. If one dies another way (SIGKILL), run `rrv cleanup` for its instance; the next verify takes over the locks a dead run left.
 
+## Agent evals
+
+```bash
+.claude/skills/verify-rocketride-mcp/bin/rrv evals <piece>
+```
+
+Run it once per piece, after `rrv verify <piece>` passes and before the `sol-loop` review (build.md, "How each piece is built"). Never inside verify: it costs money and its results vary run to run. If review changes code, verify again, but don't rerun evals.
+
+- It needs the verify proof folder for this commit, launches or reuses the instance, and cleans up afterwards unless `--keep`.
+- An mcp-use `MCPAgent` (Claude Opus 5.5) does each task with the task's disallowed tools hidden. Claude Haiku 5.5 judges the final answer against the task's criteria, and the tool calls are checked against `required-tools` and `disallowed-tools`. A task passes when the agent finished, the score meets its threshold and every tool check passes.
+- Tasks live in `bin/evals/suites/*.yaml`, in Manufact's eval format plus one key of ours, `callers`. Each caller is one run: `oss` on the OSS engine, and `alice`, `bob`, `carol`, `root` or `alice_alpha` on the SaaS engine with that fixture key. For now the folder holds only the 3 samples from `claude/research/mcp-redesign/manufact-local.md`. Dylan writes the real task list.
+- The caller's key goes to mcp-use as `"auth"`, a static bearer. Without it mcp-use falls into OAuth against whatever authorization server the engine advertises.
+- `ANTHROPIC_API_KEY` comes from the environment or from `rocketride-saas/.env.local`, where tokenstash keeps it (`RRV_EVALS_ENV_FILE` overrides the path). Only the runner's own process reads that file. Never read, print or copy it. With no key the runner exits 2 and writes no results.
+- Results go to `<proof>/evals/`: `results.json` (transcript, score, judge reason, tool checks, tokens, dollars at list price and model names per run), `report.md` and `log.txt`. The proof's `report.md` gets an "Agent evals" section. A rerun moves the old `evals/` to `evals.prev-<time>`. Anything shaped like an Anthropic key is redacted from the proof.
+- The 3 samples as `oss` and `alice` are 6 runs: about $1.50 and 17 s, run in parallel.
+
 ## Helpers
 
-All under `bin/`, run with the `rrv` entry point, which installs the pinned tools from `bin/package.json` once into `~/.cache/verify-rocketride-mcp/tools-<hash>/` (about 284 MB, Chromium headless shell included):
+All under `bin/`, run with the `rrv` entry point, which installs the pinned tools from `bin/package.json` once into `~/.cache/verify-rocketride-mcp/tools-<hash>/` (about 284 MB, Chromium headless shell included). `rrv evals` installs `bin/evals/requirements.txt` with `uv` once into `~/.cache/verify-rocketride-mcp/evals-py-<hash>/` (about 124 MB):
 
-- `rrv verify|launch|doctor|cleanup|status` (`rrv.mjs`).
+- `rrv verify|launch|doctor|cleanup|status|evals` (`rrv.mjs`).
+- `evals/run_evals.py` runs the suites; `rrv evals` calls it.
 - `py/boot_saas.py`, `py/saas_tool.py <module> [args]`, `py/saas_users.py <spec> <out>`, `py/broker.py <port>`, `py/sdk_call.py <uri> <key>` run on the worktree's engine Python (`dist/server/engine`); launch and journeys call them, so you rarely do.
 - `conformance-baseline.yaml`: the conformance scenarios that need the suite's reference server. Add one only with its reason.
 

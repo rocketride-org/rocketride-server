@@ -52,7 +52,7 @@ function proofDirFor(piece, worktree, instance) {
 	return { dir, lock, sha, dirty };
 }
 
-function secretsOf(name) {
+export function secretsOf(name) {
 	const p = instancePaths(name);
 	const state = readState(name);
 	const out = Object.values(state?.secrets ?? {});
@@ -64,9 +64,10 @@ function secretsOf(name) {
 	return out.filter((s) => s && s.length >= 8);
 }
 
-function redact(text, secrets) {
+// Anthropic keys are matched by shape: the evals runner holds one that rrv never sees.
+export function redact(text, secrets) {
 	for (const s of secrets) text = text.split(s).join('<redacted>');
-	return text;
+	return text.replace(/sk-ant-[\w-]+/g, '<redacted>');
 }
 
 function copyLogs(name, proofDir, secrets) {
@@ -80,7 +81,7 @@ function copyLogs(name, proofDir, secrets) {
 }
 
 // Every text file in the proof, whoever wrote it, loses the instance's keys and passwords.
-function redactTree(dir, secrets) {
+export function redactTree(dir, secrets) {
 	for (const rel of filesUnder(dir, dir)) {
 		if (!/\.(json|jsonl|log|txt|md|yaml)$/.test(rel)) continue;
 		const file = path.join(dir, rel);

@@ -1,0 +1,6 @@
+mcp-use==1.7.1
+langchain-anthropic==1.9.1
+langchain-core==1.9.4
+anthropic==2.20.0
+python-dotenv==1.2.4
+pyyaml==6.0.4

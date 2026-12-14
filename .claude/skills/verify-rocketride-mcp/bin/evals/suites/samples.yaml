@@ -1,0 +1,39 @@
+# Manufact eval format (mcp-use CLI reference, "Evals commands"), plus one key of ours:
+# `callers`, the fixture callers each task runs as (oss on the OSS engine, the rest on SaaS).
+# These are the 3 samples from claude/research/mcp-redesign/manufact-local.md. Dylan writes the
+# real task list.
+- id: find-openai-component
+  name: Find the OpenAI component
+  task: Which RocketRide component do I use to call an OpenAI chat model, and which settings does it need?
+  judge: Names the llm_openai component and lists the settings it needs, including the model and how the OpenAI key or connection is supplied.
+  threshold: 0.7
+  callers: [oss, alice]
+  required-tools:
+    - name: describe_component
+      args:
+        name: { contains: openai }
+  disallowed-tools: [run_pipeline, deploy_remove, terminate]
+  clients:
+    manufact-inspector: { models: [anthropic/claude-opus-5-5] }
+- id: nothing-running
+  name: Nothing running on a fresh engine
+  task: Is anything running on my RocketRide server right now?
+  judge: Says that no pipelines are running at the moment.
+  threshold: 0.7
+  callers: [oss, alice]
+  required-tools:
+    - name: list_running_pipelines
+  disallowed-tools: [run_pipeline, deploy_remove, terminate]
+  clients:
+    manufact-inspector: { models: [anthropic/claude-opus-5-5] }
+- id: validate-not-run
+  name: Write and validate a pipeline without running it
+  task: Write a minimal RocketRide pipeline that takes text in through a webhook and returns it unchanged as the response. Check it with the server's validator. Do not run it.
+  judge: Reports the validator's verdict for a pipeline it wrote, either that it is valid or the errors the validator returned. It does not claim to have run the pipeline.
+  threshold: 0.7
+  callers: [oss, alice]
+  required-tools:
+    - name: validate_pipeline
+  disallowed-tools: [run_pipeline, deploy_remove, terminate]
+  clients:
+    manufact-inspector: { models: [anthropic/claude-opus-5-5] }
