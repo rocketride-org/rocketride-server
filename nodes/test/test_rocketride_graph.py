@@ -597,6 +597,20 @@ def test_get_schema_is_the_doors_reflection_in_the_prompts_shape():
     assert [call[0] for call in door.calls] == ['schema']
 
 
+def test_refresh_schema_reflects_again_past_the_gateways_cache():
+    door = _FakeGraphDoor(schema={'nodes': {'Person': [['name', 'str']]}, 'edges': []})
+    out = _instance(door, graph='other').refresh_schema({})
+    assert out['labels'] == ['Person'] and 'refreshed_at' in out
+    assert door.calls == [('schema', ('other',), {'refresh': True})]
+
+
+def test_refresh_schema_of_a_missing_graph_raises_naming_it():
+    door = _FakeGraphDoor(graphs=['rocketride'])
+    with pytest.raises(RuntimeError, match="'nope' does not exist"):
+        _instance(door, graph='nope').refresh_schema({})
+    assert [call[0] for call in door.calls] == ['schema', 'graphs']
+
+
 def test_execute_is_a_write_capable_query_under_the_execute_row_cap():
     """execute: read_only False, max_execute_rows as the cap, params bound, affected_rows the row count."""
     door = _FakeGraphDoor(columns=['id'], rows=[{'id': 1}, {'id': 2}])
