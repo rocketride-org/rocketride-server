@@ -21,7 +21,17 @@ import sys
 import time
 from pathlib import Path
 
-os.environ.setdefault('MCP_USE_ANONYMIZED_TELEMETRY', 'false')
+# Transcripts never leave this process. LangSmith takes the first of its four tracing switches
+# that is set, and mcp-use loads a .env at import without overriding, so set them all, not unset.
+os.environ.update(
+    MCP_USE_ANONYMIZED_TELEMETRY='false',
+    MCP_USE_LANGFUSE='false',
+    MCP_USE_LAMINAR='false',
+    LANGSMITH_TRACING_V2='false',
+    LANGCHAIN_TRACING_V2='false',
+    LANGSMITH_TRACING='false',
+    LANGCHAIN_TRACING='false',
+)
 
 import yaml
 from dotenv import dotenv_values
