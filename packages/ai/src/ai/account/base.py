@@ -31,7 +31,6 @@
 # =============================================================================
 
 import asyncio
-import json
 import os
 import re
 from abc import ABC, abstractmethod
@@ -368,7 +367,7 @@ class AccountBase(ABC):
         return None
 
     # =========================================================================
-    # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides all three
+    # CONCRETE DEFAULTS — no-op in OSS; SaaS overrides them
     # =========================================================================
 
     def get_billing_rates(self) -> dict[str, float]:
@@ -390,26 +389,6 @@ class AccountBase(ABC):
         """
         return {}
 
-    async def get_merged_env(self, user_id: str, org_id: str, team_id: str | None) -> dict[str, str]:
-        """
-        Build the merged ROCKETRIDE_* environment for a user.
-
-        Merge order: os.environ → org → team → user.  Each layer overrides
-        the previous.
-
-        OSS default: returns ROCKETRIDE_* entries from os.environ only.
-        SaaS override: also decrypts org/team/user secrets from the database.
-
-        Args:
-            user_id: The user's internal ID.
-            org_id:  The user's organization ID.
-            team_id: The user's active team ID, or None.
-
-        Returns:
-            Merged key-value dict ready for pipeline variable resolution.
-        """
-        return {k: v for k, v in os.environ.items() if k.startswith('ROCKETRIDE_')}
-
     async def init_account(self, server) -> None:
         """
         Register HTTP routes onto the WebServer instance and run async startup work.
@@ -423,24 +402,13 @@ class AccountBase(ABC):
         """
         pass
 
-    def node_index(self) -> dict:
-        """The nodes this server serves: {contract, archive, nodes: {name: {sha256, services, icons, requires}}}."""
-        from ai.common import node_release
-
-        return json.loads(node_release.read_index())
-
-    def node_package(self, name: str, sha256: str) -> bytes:
-        """The <name>.rrnode the index lists with that digest."""
-        from ai.common import node_release
-
-        return node_release.read_package(name, sha256)
-
     async def get_public_apps(self) -> list:
         """
         Return apps visible to unauthenticated users.
 
-        OSS reads ``dist/server/static/apps.json`` and filters by
-        ``public !== false``.  SaaS queries the DB for ``owner_type='public'``.
+        Both editions answer from the rail: the versions bound to the public
+        audience. OSS reads its file-backed registry, SaaS its database. The
+        build's ``seed/apps.json`` is read only by the seed, never here.
 
         Returns:
             List of app manifest dicts (same shape as apps.json entries).
@@ -812,6 +780,63 @@ class AccountBase(ABC):
             RuntimeError: the broker rejected the request (HTTP 409: the
                 database is retired or being deleted) or returned no DSN.
         """
+        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
+
+        import asyncio
+
+        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
+
+    async def lookup_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[str]:
+        """
+        The DSN of a cloud database that already exists, or None when it does not; nothing is created.
+
+        The provisioner's ``/lookup`` sits beside ``/provision`` (the configured
+        URL's last segment swapped, as its other routes are reached) and takes
+        the same body, token and grant. It answers from its registry and
+        creates, locks and writes nothing. The connection test
+        (``ai.egress.doors.probe``) asks it for a database no door opened
+        lately, where ``resolve_db_dsn`` would create the database.
+
+        Args:
+            client_id: The tenant's org id, as ``resolve_db_dsn`` takes it.
+            scope: ``'org'``, ``'team'`` or ``'user'``.
+            owner_id: The team id or user id for team and user scope.
+
+        Returns:
+            The DSN, as ``resolve_db_dsn`` returns it, or None when the provisioner has no such database.
+
+        Raises:
+            NotImplementedError: broker environment not configured, or its URL
+                does not end in ``/provision`` (so it names no sibling route).
+            ValueError: as ``resolve_db_dsn``.
+            RuntimeError: as ``resolve_db_dsn``; an older provisioner, which
+                has no ``/lookup``, answers 404.
+        """
+        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
+        base = broker_url.rstrip('/')
+        if not base.endswith('/provision'):
+            raise NotImplementedError('RR_DB_BROKER_URL does not end in /provision, so it names no look-only route')
+
+        import asyncio
+
+        return await asyncio.to_thread(
+            self._call_db_broker,
+            base[: -len('/provision')] + '/lookup',
+            broker_token,
+            body,
+            extra_headers=headers,
+            absent_is_none=True,
+        )
+
+    def _broker_call(self, client_id: str, scope: str, owner_id: str) -> Tuple[str, str, dict, dict]:
+        """
+        The broker URL, token, body and extra headers of one call naming a tenant (``resolve_db_dsn``'s checks).
+
+        Raises:
+            NotImplementedError: broker environment not configured.
+            ValueError: empty id, unknown scope, or a scope/owner mismatch.
+            RuntimeError: a broker URL that is not https (or http to localhost).
+        """
         broker_url = os.environ.get('RR_DB_BROKER_URL', '').strip()
         broker_token = os.environ.get('RR_DB_BROKER_TOKEN', '').strip()
         if not broker_url or not broker_token:
@@ -844,10 +869,7 @@ class AccountBase(ABC):
         # names no tenant, so the account signs what this call is for. Asked
         # here, after the body is final, so the grant names exactly this body.
         headers = self.db_broker_headers(body)
-
-        import asyncio
-
-        return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
+        return broker_url, broker_token, body, headers
 
     def db_broker_headers(self, body: dict) -> dict:
         """
@@ -894,7 +916,9 @@ class AccountBase(ABC):
         )
 
     @staticmethod
-    def _call_db_broker(url: str, token: str, body: dict, *, extra_headers: dict | None = None) -> str:
+    def _call_db_broker(
+        url: str, token: str, body: dict, *, extra_headers: dict | None = None, absent_is_none: bool = False
+    ) -> Optional[str]:
         """Blocking POST of ``body`` to the provisioner; runs in a worker thread.
 
         Stdlib-only on purpose: the account layer has no async-HTTP dependency,
@@ -952,6 +976,9 @@ class AccountBase(ABC):
         except Exception as e:
             raise RuntimeError(f'DB broker unreachable: {e}') from e
 
+        # The look-only route's answer for a database that does not exist: no DSN, and no error
+        if absent_is_none and isinstance(body, dict) and body.get('exists') is False:
+            return None
         dsn = body.get('dsn') if isinstance(body, dict) else None
         if not dsn or not isinstance(dsn, str):
             raise RuntimeError('DB broker response did not include a DSN')
@@ -1481,6 +1508,38 @@ class AccountBase(ABC):
         from .seed_apps import seed_apps_from_manifest
 
         return await seed_apps_from_manifest(self, org_id, actor, force=force, seed_entry=seed_entry)
+
+    def platform_org_id(self) -> str:
+        """The org the platform's own seeds are registered under.
+
+        The org ``seed_apps_from_manifest`` and ``seed_nodes_from_manifest``
+        are run with: where a seeded node's rail rows are. A standalone
+        server has one org, ``'local'``; the SaaS account names its platform
+        org.
+
+        Returns:
+            The org id.
+        """
+        return 'local'
+
+    async def seed_nodes_from_manifest(self, org_id: str, actor: dict) -> dict:
+        """Walk nodes.json and seed every seeded node that is absent or changed.
+
+        The nodes' counterpart of ``seed_apps_from_manifest``: each entry
+        becomes a pre-approved rail version of kind 'node', with its package
+        and served files in the store, bound to the public audience. A node
+        whose newest seed version matches the build is left as it is.
+
+        Args:
+            org_id: Owning org: the platform org on SaaS, 'local' on OSS.
+            actor: Audit actor for the registry rows.
+
+        Returns:
+            ``{total, seeded, skipped, failed}`` counts, plus ``error`` when nodes.json is missing.
+        """
+        from .seed_nodes import seed_nodes_from_manifest
+
+        return await seed_nodes_from_manifest(self, org_id, actor)
 
     async def deployments_history_append(
         self, org_id: str, project_id: str, action: str, actor: dict, version: int = None, data: dict = None

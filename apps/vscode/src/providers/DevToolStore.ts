@@ -13,11 +13,10 @@
  */
 
 import * as vscode from 'vscode';
-// Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
-import { appPartition } from 'shell/src/workspace/workspaceStore';
+// The shell's DOM-free entry (see busHost.ts).
+import { DEV_TOOL_PINS_KEY, appPartition, readDevToolPinsOrDefault, storeToolIds } from 'shell/core';
+import type { WorkspaceStore } from 'shell/core';
 import { PIPE_BUILDER_APP_ID } from '../shared/types';
-import type { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
-import { readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY } from 'shell/src/workspace/devToolPins';
 // The builtins' ids from their PURE leaf: this process cannot load the registry.
 import { ALL_BUILTIN_PIN_IDS } from 'shared/tools/builtinIds';
 

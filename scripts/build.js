@@ -21,6 +21,8 @@
 // ! parseArgs() is called first and global variables are set.
 // !
 const path = require('path');
+// Node built-ins only, so it loads before the workspace is installed
+const { parseModuleArg, resolveModuleOptions, describeModuleOptions } = require('./lib/module-options');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -62,6 +64,7 @@ function parseArgs(args) {
 		buildHash: null,
 		buildStamp: null,
 		except: [], // --except=<task>: tasks left out of the global commands' expansion
+		moduleArgs: [], // flags the builder does not know, held for a module's declared options
 	};
 	const globalCommands = []; // Commands without module (e.g., just "build")
 
@@ -226,6 +229,11 @@ function parseArgs(args) {
 			options.buildStamp = arg.substring('--stamp='.length);
 		} else if (arg.startsWith('--except=')) {
 			options.except.push(arg.substring('--except='.length));
+		} else if (parseModuleArg(arg)) {
+			// A flag the builder does not know (its value may hold a ':'): held until the registry is
+			// loaded, then accepted only if a module whose command this run names declares it
+			// (lib/module-options); anything else is refused there as an unknown argument
+			options.moduleArgs.push(parseModuleArg(arg));
 		} else if (arg.includes(':')) {
 			// Unified model: action names like "server:build", "nodes:sync"
 			// Extract module from action name (first part before colon)
@@ -270,6 +278,12 @@ Actions:`);
   ${moduleName} - ${mod.description || ''}`);
 		for (const cmd of cmds) {
 			console.log(`    ${cmd.full.padEnd(30)} ${cmd.description}`);
+		}
+		// The module's own flags, which only its commands take (lib/module-options)
+		const own = describeModuleOptions(mod);
+		if (own.length) {
+			console.log(`    options of ${moduleName}:`);
+			for (const line of own) console.log(line);
 		}
 	}
 
@@ -316,8 +330,8 @@ Options:
   --sequential, -s    Run modules sequentially (default: parallel)
   --simulate-gpus=N   Simulate N virtual GPUs on cuda:0 (model_server:dev)
   --stamp=STAMP       Set build stamp
-  --suffix=NAME       Download the server from the server-v<version>-NAME release
-                      (an experimental release's tag_suffix) instead of a prerelease
+  --suffix=NAME       Retired, and refused: the engine comes from the engine-cache
+                      release by the signature of its C++ sources
   --system-compiler   Install a compatible clang system-wide via apt/dnf (needs --autoinstall + root)
   --taskserver=ADDR   Use existing task server (port or host:port) for tests/run
   --trace="a,b,c"     Enable trace output (passed to engine/tests)
@@ -412,7 +426,7 @@ async function main() {
 	process.on('SIGTERM', () => void handleTermination('SIGTERM'));
 
 	// C++/VS setup (Windows) and C++ toolchain (Linux/Mac) run only when compiling the engine
-	// (server:setup-tools in the server build path). Not needed if using a prebuilt engine.
+	// (engine:setup-tools in the server build path). Not needed if using a prebuilt engine.
 
 	// Discover modules silently (they're listed in help screen)
 	await registry.discover(ROOT);
@@ -434,6 +448,18 @@ async function main() {
 		process.exit(1);
 	}
 	const requests = [...explicitRequests, ...expandedRequests];
+
+	// Flags the parser held (lib/module-options): each must be an option a module of this run's
+	// commands declares. Its value lands in options under its camelCase name; any other is refused
+	if (options.moduleArgs.length) {
+		const reserved = new Set(Object.keys(options));
+		const { values, errors } = resolveModuleOptions(options.moduleArgs, requests, registry, reserved);
+		if (errors.length) {
+			for (const error of errors) console.error(`Error: ${error}`);
+			process.exit(1);
+		}
+		Object.assign(options, values);
+	}
 
 	// Handle --list-actions - show ALL registered actions across all modules
 	if (options.listActions) {
@@ -457,6 +483,7 @@ async function main() {
 		for (const name of modules) {
 			const mod = registry.get(name);
 			console.log(`  ${name.padEnd(20)} ${mod.description || ''}`);
+			for (const line of describeModuleOptions(mod)) console.log(line);
 		}
 		console.log(`\nTotal: ${modules.length} modules\n`);
 		process.exit(0);

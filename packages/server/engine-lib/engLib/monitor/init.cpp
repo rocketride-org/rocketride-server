@@ -80,7 +80,7 @@ Error init() noexcept {
     config::monitor() = _mv(*monitor);
 
     // The App monitor's stdout carries its frames: node output on 1 and 2
-    // goes through the output sink from here on, before Python starts (R299)
+    // goes through the output sink from here on, before Python starts
     if (config::monitor()->isAppMonitor())
         if (auto ccode = sink::install()) return ccode;
 
@@ -105,7 +105,7 @@ void deinit() noexcept {
     // Python and the tasks are gone. With no exit frame written (a Java run
     // turns it off), what they wrote goes out first, bounded; after an exit
     // frame the sink is closed already and nothing more goes out. Then the
-    // sink stops. The exit has begun (R352 item 9)
+    // sink stops. The exit has begun
     sink::exitBegun();
     sink::settle(1000);
     sink::uninstall();

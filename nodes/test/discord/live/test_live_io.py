@@ -615,6 +615,7 @@ def test_d10a_emit_reactions(live_bot):
         assert pipe.meta['messageId'] == str(message.id)
 
 
+@pytest.mark.full
 def test_d10b_emit_no_reply(live_bot):
     """An empty answer and a failing pipeline each emit one no_reply event."""
     empty = StubTarget(answer='')
@@ -667,6 +668,7 @@ def test_d10c_emit_outbound(live_bot):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_d12_silence_on_empty_answer(live_bot):
     """An empty answer posts nothing and, with emitNoReply off, emits nothing."""
     target = StubTarget(answer='')
@@ -837,6 +839,7 @@ def test_d16_thread_history_context(live_bot):
     assert [m.content for m in live_bot.wait_for_bot_message(thread, after_id=follow_up.id)] == ['D16 stub answer']
 
 
+@pytest.mark.full
 def test_d17_escalation_pause(live_bot):
     """An escalated thread goes quiet until the bot is @mentioned again."""
     marker = '<@&900000000000000017>'  # a role that does not exist: it can never ping
@@ -890,6 +893,7 @@ def test_d17_escalation_pause(live_bot):
     assert str(thread.id) not in endpoint._paused_threads
 
 
+@pytest.mark.full
 def test_d18_aimed_at_someone_else(live_bot):
     """A message aimed at another member is acknowledged with a reaction only."""
     try:

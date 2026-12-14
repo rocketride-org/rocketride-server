@@ -23,7 +23,7 @@
 
 """RocketRide cloud graph global state: configuration only.
 
-The node is served by the graph door (plan R7 §7.6). The server's gateway runs
+The node is served by the graph door. The server's gateway runs
 every query: it holds the tenant database's connection, its Apache AGE
 version and the Cypher-to-AGE translation (``ai.common.graph.age``), and it
 caches the reflected schema. So this IGlobal holds no connection, no DSN, no

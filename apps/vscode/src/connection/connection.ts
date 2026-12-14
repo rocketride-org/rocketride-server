@@ -107,7 +107,7 @@ export class ConnectionManager extends EventEmitter {
 	private configChangeTimeout?: NodeJS.Timeout;
 	private engineStatusHandler?: (event: EngineStatusEvent & { mode?: ConnectionMode }) => void;
 	private connectionGeneration = new ConnectionGenerationController();
-	/** The credential the live connection presented, with its attempt (R495): what resolveAuthCredential answers. */
+	/** The credential the live connection presented, with its attempt: what resolveAuthCredential answers. */
 	private readonly presentedCredential = new PresentedCredential();
 
 	// Resource cleanup tracking
@@ -264,7 +264,7 @@ export class ConnectionManager extends EventEmitter {
 			case 'error':
 				// Nothing connected yet: a start for this manager's mode that ended
 				// without a connection (a FIRST start that failed) settles the status
-				// instead of leaving the start's 'connecting' for good (R567)
+				// instead of leaving the start's 'connecting' for good
 				if (!this.connectedMode) {
 					const ended = engineStartEndStatus({ phase: event.phase === 'error' ? 'error' : 'idle', mode: event.mode, error: event.error, message: event.message }, { targetMode: this.targetEngineMode(), state: this.connectionStatus.state });
 					if (ended) this.updateConnectionStatus({ ...ended, state: ConnectionState.DISCONNECTED, progressMessage: undefined, progressLogLine: undefined });
@@ -313,7 +313,7 @@ export class ConnectionManager extends EventEmitter {
 
 				if (event.mode !== effectiveMode) return;
 				if (!event.uri) {
-					// No address to connect to: settle the start's 'connecting' rather than leave it (R567)
+					// No address to connect to: settle the start's 'connecting' rather than leave it
 					const ended = engineReadyWithoutAddressStatus(event, { targetMode: effectiveMode, connectedMode: this.connectedMode, state: this.connectionStatus.state });
 					if (ended) this.updateConnectionStatus({ ...ended, state: ConnectionState.DISCONNECTED, progressMessage: undefined, progressLogLine: undefined });
 					return;
@@ -374,7 +374,7 @@ export class ConnectionManager extends EventEmitter {
 		if (!this.connectionGeneration.activateAttemptCallbacks(generation)) return;
 		// Hold the credential with this attempt BEFORE the SDK call: the
 		// connected event fires inside it, and whoever answers on that event
-		// must get this connection's credential, not the store's (R495)
+		// must get this connection's credential, not the store's
 		this.presentedCredential.present(generation, auth);
 		await this.client.connect(auth, { uri, timeout: CONNECT_TIMEOUT_MS });
 		if (!this.isCurrentConnectionAttempt(generation)) return;
@@ -457,7 +457,7 @@ export class ConnectionManager extends EventEmitter {
 	 * render with a real signed-in session + live connection), the dev-tool
 	 * README fetch, and the shared-mode deploy mirror.
 	 *
-	 * Never read from the stored sign-in (R495): during an account switch the
+	 * Never read from the stored sign-in: during an account switch the
 	 * store already holds the next account's token while this connection is
 	 * still the previous account's, and the identity every caller pairs this
 	 * with is the connection's. A reconnect presents, and so replaces, both.

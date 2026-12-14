@@ -113,6 +113,15 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
         # lazily so module import never depends on it.
         from rocketride import EVENT_TYPE
 
+        from ai.account.audience import KIND_USER, AudienceError, parse_audience
+
+        # A member's personal deployment (=user/<uid>) is theirs: its event goes to them alone, never to the org
+        try:
+            audience = parse_audience(team_id) if team_id else None
+        except AudienceError:
+            audience = None
+        mine = {'user_id': audience.id} if audience is not None and audience.kind == KIND_USER else {}
+
         await server.broadcast_server_event(
             EVENT_TYPE.DEPLOY,
             {
@@ -126,6 +135,7 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
                 },
             },
             org_id=org_id,
+            **mine,
         )
     except Exception as e:
         error(f'[DEPLOY] {team_id}/{project_id}: deploy-change broadcast failed: {e}')

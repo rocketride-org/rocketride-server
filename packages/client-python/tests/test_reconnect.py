@@ -351,6 +351,7 @@ async def test_an_attach_on_a_transport_already_connected_connects_nothing_again
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_recovery_handler_that_attaches_does_not_cancel_the_retry_it_runs_in():
     """`_do_reconnect` owns the timer while it awaits `on_connect_error` inline.
 
