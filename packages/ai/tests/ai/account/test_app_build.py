@@ -1210,32 +1210,27 @@ async def test_zip_entries_under_node_modules_are_refused(monkeypatch, build_sto
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'entry',
-    ['Node_Modules/typescript/bin/tsc', 'apps/brandy-ui/NODE_MODULES/x.js', 'node_module' + chr(0x17F) + '/x.js'],
+    [
+        # node_modules in any case, or as a case-insensitive or Win32 filesystem reads the name
+        'Node_Modules/typescript/bin/tsc',
+        'apps/brandy-ui/NODE_MODULES/x.js',
+        'node_module' + chr(0x17F) + '/x.js',
+        'node_modules./x/a.js',
+        'node_modules /x/a.js',
+        # '!' is the bundler's request separator: no path may forge a resolved request
+        'apps/brandy-ui/src/x!y/a.ts',
+        # ':' in any segment: an NTFS alternate data stream, or a drive letter
+        'node_modules:$I30:$INDEX_ALLOCATION/x.js',
+        'apps/a:b/x.js',
+        'C:/x.js',
+        # pnpm reads these manifests; the spec checks read only package.json
+        'packages/lib/package.yaml',
+        'apps/x/PACKAGE.JSON5',
+    ],
 )
-async def test_zip_node_modules_check_is_case_insensitive(monkeypatch, build_store, toolchain, entry):
-    zip_bytes = _hardening_zip({entry: '// inert placeholder'})
-    rail, fake = await _run_capturing(monkeypatch, zip_bytes)
-    final = rail.stamps[-1]
-    assert (final['status'], final['phase']) == ('failed', 'materialize')
-    assert not any('install' in c['argv'] for c in fake.calls)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('entry', ['node_modules./x/a.js', 'node_modules /x/a.js'])
-async def test_zip_node_modules_check_strips_win32_trailing_chars(monkeypatch, build_store, toolchain, entry):
+async def test_zip_entries_the_build_refuses_by_name(monkeypatch, build_store, toolchain, entry):
+    """Each of these entry names fails the job at materialize, before any install."""
     rail, fake = await _run_capturing(monkeypatch, _hardening_zip({entry: '// inert'}))
-    final = rail.stamps[-1]
-    assert (final['status'], final['phase']) == ('failed', 'materialize')
-    assert not any('install' in c['argv'] for c in fake.calls)
-
-
-@pytest.mark.asyncio
-async def test_zip_entries_with_a_bang_in_the_path_are_refused(monkeypatch, build_store, toolchain):
-    """No app path may contain '!', the bundler's request separator, so a
-    resolved request cannot be forged by a file or folder name.
-    """
-    zip_bytes = _hardening_zip({'apps/brandy-ui/src/x!y/a.ts': 'export {};\n'})
-    rail, fake = await _run_capturing(monkeypatch, zip_bytes)
     final = rail.stamps[-1]
     assert (final['status'], final['phase']) == ('failed', 'materialize')
     assert not any('install' in c['argv'] for c in fake.calls)
@@ -1663,27 +1658,6 @@ def test_win32_trailing_dot_config_names_are_removed(tmp_path):
     assert len(removed) == 1 and removed[0] in ('.npmrc.', '.npmrc')
     assert not any(name.startswith('.npmrc') for name in os.listdir(ws))
     assert (ws / 'node_modules_extra' / 'keep.txt').is_file()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'entry', ['node_modules:$I30:$INDEX_ALLOCATION/x.js', 'apps/a:b/x.js', 'C:/x.js'], ids=['ads', 'segment', 'drive']
-)
-async def test_zip_entry_with_a_colon_in_any_segment_is_refused(monkeypatch, build_store, toolchain, entry):
-    rail, fake = await _run_capturing(monkeypatch, _hardening_zip({entry: '// inert'}))
-    final = rail.stamps[-1]
-    assert (final['status'], final['phase']) == ('failed', 'materialize')
-    assert not any('install' in c['argv'] for c in fake.calls)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('entry', ['packages/lib/package.yaml', 'apps/x/PACKAGE.JSON5'])
-async def test_zip_entry_that_is_a_non_json_manifest_is_refused(monkeypatch, build_store, toolchain, entry):
-    """Package.yaml and package.json5 are refused: pnpm reads them, the spec checks read only package.json."""
-    rail, fake = await _run_capturing(monkeypatch, _hardening_zip({entry: 'name: x'}))
-    final = rail.stamps[-1]
-    assert (final['status'], final['phase']) == ('failed', 'materialize')
-    assert not any('install' in c['argv'] for c in fake.calls)
 
 
 @pytest.mark.asyncio

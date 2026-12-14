@@ -113,10 +113,9 @@ _PHASE_TIMEOUTS = {
     'harvest': int(os.environ.get('RR_BUILD_TIMEOUT_HARVEST_SECONDS', '600') or 600),
 }
 
-# `null`/`false` on the command line reset the tsconfig value: no build-info
-# or trace file is written, and no file list, resolution trace or source line
-# reaches the build log the developer reads. (typescript < 5.6 reports TS5069
-# for tsBuildInfoFile without incremental, hence the reset.)
+# `null`/`false` reset the tsconfig value: no build-info or trace file is
+# written, and no file list, resolution trace or source line reaches the build
+# log. (typescript < 5.6 reports TS5069 for tsBuildInfoFile without incremental.)
 _TSC_FLAGS = (
     '--noEmit --pretty false --incremental false --composite false --tsBuildInfoFile null'
     ' --generateTrace null --listFiles false --explainFiles false --traceResolution false'
@@ -196,11 +195,10 @@ _NEUTRALIZED_CONFIGS = (
 )
 
 # package.json keys REMOVED from every manifest: `postcss` is loader config
-# (plugins by name); `browserslist` steers the transpiler's targets (the
-# platform sets its own); `packageManager` and `devEngines` pin a package
-# manager a Corepack shim would fetch and run. `pnpm` and `resolutions` carry
-# pnpm settings: the root manifest's `resolutions` and _PNPM_SETTING_KEYS move
-# to the scratch workspace yaml, the rest are dropped.
+# (plugins by name); `browserslist` steers the transpiler's targets;
+# `packageManager` and `devEngines` pin a package manager a Corepack shim would
+# fetch and run. Of `pnpm` and `resolutions`, the root manifest's `resolutions`
+# and _PNPM_SETTING_KEYS move to the scratch workspace yaml; the rest is dropped.
 _NEUTRALIZED_PACKAGE_KEYS = ('postcss', 'pnpm', 'resolutions', 'browserslist', 'packageManager', 'devEngines')
 
 # Dependency tables whose specs are checked for link:/file: escapes.
@@ -217,10 +215,10 @@ _DEPENDENCY_TABLES = (
 # browserslist (file or package.json key) is removed.
 _BROWSERSLIST_DEFAULT = ('chrome >= 107', 'edge >= 107', 'firefox >= 104', 'safari >= 16')
 
-# Developer configuration files REMOVED from the tree before install: .npmrc
-# can redirect pnpm's modules/store dirs and name a pnpmfile (code;
-# --ignore-pnpmfile is the second lock); .swcrc loads SWC plugins by path; the
-# browserslist files steer target resolution; Corepack reads .corepack.env.
+# Developer files REMOVED from the tree before install: .npmrc can redirect
+# pnpm's dirs and name a pnpmfile (code; --ignore-pnpmfile is the second lock);
+# .swcrc loads SWC plugins by path; browserslist files steer targets; Corepack
+# reads .corepack.env.
 _REMOVED_CONFIG_FILES = (
     '.npmrc',
     '.pnpmfile.cjs',
@@ -243,10 +241,9 @@ _PNPM_SETTING_KEYS = (
     'ignoredBuiltDependencies',
 )
 
-# The pnpm-workspace.yaml keys that survive into the scratch workspace —
-# workspace layout and resolution only. Everything else (pnpm 10 accepts
-# any setting here: pnpmfile, configDependencies, modulesDir, storeDir,
-# nodeOptions, ...) is dropped.
+# The pnpm-workspace.yaml keys that survive into the scratch workspace: layout
+# and resolution only. Every other setting (pnpm 10 accepts any here: pnpmfile,
+# configDependencies, modulesDir, storeDir, nodeOptions, ...) is dropped.
 _WORKSPACE_YAML_KEYS = (
     'packages',
     'catalog',
@@ -883,12 +880,11 @@ def _under(path: str, roots: Tuple[str, ...]) -> bool:
     return any(real == root or real.startswith(root + os.sep) for root in roots)
 
 
-# The resolved-module guard emitted into the canonical rsbuild config. After
-# the bundler resolves a module, each loader in its chain must be a builtin,
-# the platform css-loader file, or a loader file the compiler's own rule set
-# names, including any a toolchain plugin adds; rule loaders are accepted
-# only for a request that names no loader. The module itself must live in
-# one of the module roots _emit_config passes.
+# The resolved-module guard emitted into the canonical rsbuild config. Each
+# loader in a resolved module's chain must be a builtin, the platform css-loader
+# file, or a loader file the compiler's own rule set names (a toolchain plugin's
+# included); rule loaders are accepted only for a request that names no loader.
+# The module itself must live in one of the module roots _emit_config passes.
 _RESOLVED_GUARD_JS = """// <rr-resolved-module-guard>
 const RR_MODULE_ROOTS = __MODULE_ROOTS__;
 const RR_REQUEST_LOADER = rrReal(__REQUEST_LOADER__);
@@ -1712,13 +1708,11 @@ class AppBuildWorker:
             # Each segment as a store may read it, uppercased and case-folded
             # first as a case-insensitive filesystem compares names.
             segments = _path_segments(name.upper().casefold())
-            # A shipped package tree would be resolved (and its code run)
-            # in place of what pnpm installs — the client never packs one.
+            # A shipped package tree would be resolved, and its code run, in place of pnpm's.
             if any('node_modules' in reads for reads in segments):
                 raise BuildFailure('materialize', f'zip entry {item.filename!r} is inside node_modules')
-            # '!' is the bundler's request separator: no path in the tree may
-            # carry one. (A '!' in a pnpm-made path reads as a loader segment,
-            # which the guard refuses.)
+            # '!' is the bundler's request separator: no path may carry one (in a
+            # pnpm-made path it reads as a loader segment, which the guard refuses).
             if '!' in name:
                 raise BuildFailure('materialize', f"zip entry {item.filename!r} contains '!'")
             # pnpm also reads package.yaml / package.json5 manifests, which the
@@ -1736,9 +1730,8 @@ class AppBuildWorker:
         if not os.path.isfile(os.path.join(app_dir, 'package.json')):
             raise BuildFailure('materialize', f'app package.json missing at {app_root or "."!r} in the source tree')
 
-        # The scratch workspace yaml: allowlisted keys, the root package.json's
-        # pnpm settings, platform overrides forced; a minimal one when the
-        # pack carried none.
+        # The scratch workspace yaml: allowlisted keys, the root package.json's pnpm
+        # settings, platform overrides forced; a minimal one when the pack had none.
         ws_yaml_path = os.path.join(ws_dir, 'pnpm-workspace.yaml')
         source_yaml = None
         if os.path.isfile(ws_yaml_path):
