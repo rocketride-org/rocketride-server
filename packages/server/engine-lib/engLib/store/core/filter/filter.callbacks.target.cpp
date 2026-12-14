@@ -85,7 +85,7 @@ void IServiceFilterInstance::cb_control(std::string &classType,
     Error ccode;
 
     // A control calls the pipe's nodes directly, not through callMethods:
-    // the thread is inside the pipe's chain while they run (R392). Through
+    // the thread is inside the pipe's chain while they run. Through
     // a node's handle the call is counted in flight already (BoundCall) and
     // this mark counts nothing more; through a raw instance it is the only
     // count putPipe can see

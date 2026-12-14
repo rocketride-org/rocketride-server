@@ -47,6 +47,7 @@ import * as glob from 'glob';
 import { Command } from 'commander';
 import { addConnectionOptions, connectClient, runCliCommand } from '../common';
 import { Output } from '../output';
+import { refuseUnsafeIntegers } from '../../client/json-integers';
 
 /** One file's validation outcome. `processed` = the server returned a verdict. */
 export interface FileValidationResult {
@@ -120,6 +121,10 @@ export function loadPipelineFile(file: string): ValidateFileLoad {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(content);
+		// A number JSON.parse cannot read back as written (1e400 becomes Infinity and is sent as null,
+		// 1e-400 becomes 0, a long integer is rounded) is refused here, as the Python CLI refuses
+		// the first two, rather than validating a pipeline other than the file's
+		refuseUnsafeIntegers(content, 'the file');
 	} catch (error) {
 		return { file, error: `Invalid JSON in ${file}: ${error instanceof Error ? error.message : error}` };
 	}
@@ -210,7 +215,7 @@ export async function executeValidate(
 		try {
 			client = await connectClient(options);
 		} catch (err) {
-			console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
+			if (!Output.silenced) console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
 			return 2;
 		}
 	}
@@ -275,12 +280,6 @@ export function registerValidateCommands(program: Command): void {
 		.action(async (files: string[], options) => {
 			await runCliCommand(options, (out) => executeValidate(files, options, out));
 		});
-
-	// Usage errors (e.g. missing <files...>) must exit with code 2 — commander's
-	// default would be 1, which the CI contract reserves for "invalid pipeline".
-	validateCmd.exitOverride((err) => {
-		process.exit(err.exitCode === 0 ? 0 : 2);
-	});
 
 	addConnectionOptions(validateCmd);
 }

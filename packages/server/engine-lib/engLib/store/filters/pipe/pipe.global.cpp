@@ -28,7 +28,7 @@ namespace engine::store::filter::pipe {
 /// @details
 ///     In the PIPELINE mode, loads the Python module 'ai.web.metrics' and
 ///     stores it in `m_metrics`. Importing it hands the engine its metrics
-///     entry points once (engLib._bindMetrics, R389); the node engine has
+///     entry points once (engLib._bindMetrics); the node engine has
 ///     imported it already, at its start (ai.node). The task does not start
 ///     without them: a Python half that does not bind them does not match
 ///     this engine. Then calls the bound `_taskMetricsBegin`.
@@ -107,7 +107,7 @@ Error IFilterGlobal::endObjectMetrics(size_t pipeId, Entry &entry) noexcept {
 /// @details
 ///     Calls one of the bound task hooks with the task ID and an optional
 ///     entry object, in PIPELINE mode. The hook is the one the engine holds
-///     (metricsEntry), never looked up by name (R389).
+///     (metricsEntry), never looked up by name.
 /// @param[in] hook
 ///     The hook: a member of MetricsEntry.
 /// @param[in] pipeId

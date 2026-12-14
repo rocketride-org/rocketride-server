@@ -584,6 +584,7 @@ def _oss_account(monkeypatch, state: Dict[str, Any]):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_oss_desktop_writes_do_not_deadlock_on_the_inventory_walk(monkeypatch, pushes):
     """desktop_add/remove gate on get_apps_for_user, which on OSS decorates
     through desktop_app_ids and takes the per-user lock itself: the walk

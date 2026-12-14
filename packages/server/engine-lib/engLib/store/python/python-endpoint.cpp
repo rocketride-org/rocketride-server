@@ -190,7 +190,7 @@ Error IPythonEndpointBase::endEndpoint() noexcept {
     Error first = m_boundError;
 
     // The calls into the pipes from other threads, and the getPipe() and
-    // putPipe() calls in progress, end first (R351 item 6): a call still in
+    // putPipe() calls in progress, end first: a call still in
     // flight runs the node's code, which reaches the node's IEndpoint, so it
     // ran against an ended one when the node's endEndpoint() came first. One
     // that does not end in time leaves the endpoint whole, the node's

@@ -220,7 +220,7 @@ async def test_an_owner_may_profile_their_own_private_engine(rung):
     response = await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
 
     assert response['body'] == {'status': 'started'}
-    # The engine is ensured for the control alone: no credential goes along (R7 §7.5); only the check of the
+    # The engine is ensured for the control alone: no credential goes along; only the check of the
     # engine that will actually start rides with it
     server.ensure_engine.assert_awaited_once()
     args, kwargs = server.ensure_engine.await_args

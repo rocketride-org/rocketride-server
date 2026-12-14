@@ -36,10 +36,11 @@ whatever the task did; a pod gone before it showed one gets
 
 Nothing of a task is kept in the cluster: the Job's manifest holds neither the
 task file nor a value of the environment. Both travel in one tar stream on the
-attach's stdin, with the run's packaged nodes, which the container's command
-(``BOOTSTRAP``) unpacks before it becomes the engine. What follows the archive on that stdin is the engine's
-own: the launch line, when the launch has one, written after the archive (R293, R294); its staying open is
-what ``--autoterm`` watches.
+attach's stdin, which the container's command (``BOOTSTRAP``) unpacks before it
+becomes the engine. What follows the archive on that stdin is the engine's
+own: the launch line, when the launch has one, written after the archive; its staying open is
+what ``--autoterm`` watches. Nothing copies nodes in: the run downloads the nodes
+its pipeline names from the server over its own channel after it starts.
 """
 
 from __future__ import annotations
@@ -61,15 +62,14 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote
 
-from rocketlib import debug
+from rocketlib import debug, warning
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import Launch, Launcher, LaunchSpec, check_launch_line
+from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
-    CONST_CONTAINER_NODES_PATH,
     CONST_IMAGE_GID,
     CONST_IMAGE_UID,
     CONST_TASK_DATA_PORT_CONTAINER,
@@ -78,9 +78,9 @@ from .docker import (
     CliResult,
     DockerLauncher,
     add_directory,
-    add_nodes,
     engine_version,
     is_host_only,
+    refuse_an_index_offline,
     rewrite_loopback,
     tar_member,
 )
@@ -100,9 +100,6 @@ CONST_MOUNT_DIR = 'mounts'
 
 # The most those directories may take, headers included: they travel in the start stream of every task
 CONST_MOUNT_SIZE_LIMIT = 16 * 1024 * 1024
-
-# Where the run's packaged nodes land, under the data directory, before the bootstrap moves them into the image's
-CONST_NODES_DIR = '.rr-nodes'
 
 # The exit code of a task whose pod is gone before it showed one, as after SIGKILL
 CONST_LOST_EXIT_CODE = -9
@@ -130,11 +127,16 @@ CONST_WATCH_SETTLE = 2.0
 ANNOTATION_TASK = 'rocketride.task-id'
 ANNOTATION_EAS = 'rocketride.eas-instance'
 
-# One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code and waiting reason
+# One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code, waiting reason and why the
+# container ended
 # The task container's status, by name: a sidecar a mesh injects can be listed before it
 TASK_STATUS_PATH = f'.status.containerStatuses[?(@.name=="{CONST_CONTAINER_NAME}")]'
 # Where a pod shows its task's exit code: the watch reads it, and so does the look before a kill
 EXIT_CODE_PATH = f'{TASK_STATUS_PATH}.state.terminated.exitCode'
+# Why the container ended, beside its code: OOMKilled when the kernel killed it for lack of memory, Error for the
+# other non-zero codes, a SIGKILL from outside included (measured on Kubernetes 1.36), and ContainerStatusUnknown,
+# with a code of 137 the kubelet makes up, when it could not locate the container (read in the kubelet's source)
+END_REASON_PATH = f'{TASK_STATUS_PATH}.state.terminated.reason'
 
 # Seconds the look before a kill may take; the engine waits five for the task's end after it
 CONST_LOOK_TIMEOUT = 3.0
@@ -143,7 +145,8 @@ WATCH_FORMAT = (
     '{.type}|{.object.metadata.name}|{.object.metadata.labels.job-name}'
     '|{.object.status.phase}|{.object.status.podIPs[*].ip}'
     f'|{{.object{EXIT_CODE_PATH}}}'
-    f'|{{.object{TASK_STATUS_PATH}.state.waiting.reason}}{{"\\n"}}'
+    f'|{{.object{TASK_STATUS_PATH}.state.waiting.reason}}'
+    f'|{{.object{END_REASON_PATH}}}{{"\\n"}}'
 )
 WATCH_EVENTS = frozenset({'ADDED', 'MODIFIED', 'DELETED'})
 
@@ -162,10 +165,8 @@ ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 # is the engine's and stays open. A stream that ends early (nobody attached within `t`
 # seconds and `timeout` ended the wait, or the attach dropped) fails tar or lacks its last
 # member, the environment file, and the pod fails without starting the engine. What is
-# unpacked is private (umask 077); the engine gets the image's own umask back. The run's
-# packaged nodes then move into the image's nodes folder, each in place of a folder of its
-# name, after the environment file is gone. After `exec` it is tini's child: tini passes
-# SIGTERM on and reaps what the task leaves.
+# unpacked is private (umask 077); the engine gets the image's own umask back. After `exec`
+# it is tini's child: tini passes SIGTERM on and reaps what the task leaves.
 BOOTSTRAP = '\n'.join(
     [
         'set -eu',
@@ -174,14 +175,10 @@ BOOTSTRAP = '\n'.join(
         'timeout "$t" head -c "$n" | tar -xf - -C {data}',
         '[ -f {data}/{env} ] || {{ echo "rr-task: the start stream ended early" >&2; exit 1; }}',
         'set -a; . {data}/{env}; set +a; rm -f {data}/{env}',
-        'if [ -d {data}/{nodes} ]; then for d in {data}/{nodes}/*; do rm -rf {image_nodes}/"${{d##*/}}";'
-        ' mv "$d" {image_nodes}/; done; rmdir {data}/{nodes}; fi',
         'umask 022',
         'exec "$@"',
     ]
-).format(
-    data=CONST_CONTAINER_DATA_PATH, env=CONST_ENV_FILE, nodes=CONST_NODES_DIR, image_nodes=CONST_CONTAINER_NODES_PATH
-)
+).format(data=CONST_CONTAINER_DATA_PATH, env=CONST_ENV_FILE)
 
 # k8s.* settings, their RR_K8S_* variables and defaults ('' = derived, or not set)
 DEFAULT_CONFIG: Dict[str, str] = {
@@ -204,6 +201,11 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'runtime_class': '',
     'start_timeout': '120',
     'ttl': '600',
+    # As docker.uv_offline. 'false': uv consults the package index for a task's packages and takes from the image's
+    # wheel cache what it already holds. 'true' is an operator's choice for an installation with no route to an
+    # index: the task starts with UV_OFFLINE=1 and installs from the cache alone; a step the cache cannot serve is
+    # run again with the network (depends.py), and fails if there is none
+    'uv_offline': 'false',
 }
 
 IMAGE_PULL_POLICIES = {'always': 'Always', 'ifnotpresent': 'IfNotPresent', 'never': 'Never'}
@@ -343,6 +345,11 @@ def k8s_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[st
     merged['reach'] = merged['reach'].lower()
     if merged['reach'] not in ('auto', 'pod', 'forward'):
         raise ValueError(f'k8s.reach must be auto, pod or forward, not {merged["reach"]!r}')
+    merged['uv_offline'] = merged['uv_offline'].lower()
+    if merged['uv_offline'] not in ('true', 'false'):
+        raise ValueError(f'k8s.uv_offline must be true or false, not {merged["uv_offline"]!r}')
+    if merged['uv_offline'] == 'true':
+        refuse_an_index_offline(environ, 'k8s', (config.get('k8s') or {}).get('uv_offline') not in (None, ''))
     if not merged['image']:
         merged['image'] = f'rocketride/node:{engine_version()}'
     # rocketride/node is built and loaded, never published under that name: a pull would
@@ -396,30 +403,25 @@ def env_file(env: Mapping[str, str]) -> bytes:
     return ''.join(lines).encode('utf-8', 'surrogateescape')
 
 
-def payload_tar(
-    task_file: bytes, env: Mapping[str, str], directories: Mapping[str, str], nodes: Sequence[str] = ()
-) -> bytes:
+def payload_tar(task_file: bytes, env: Mapping[str, str], directories: Mapping[str, str]) -> bytes:
     """
     The start stream: what a task's pod reads from stdin before it becomes the engine.
 
     One tar archive with ``task.json``, each directory of ``k8s.mounts`` under
-    ``mounts/<NAME>``, the run's packaged nodes under ``.rr-nodes/<name>``,
-    and last the environment file, which the bootstrap needs before it starts
-    the engine; both files are 0600. It has no member for the root: unpacking
-    one would change ``/opt/data`` itself.
+    ``mounts/<NAME>``, and last the environment file, which the bootstrap needs
+    before it starts the engine; both files are 0600. It has no member for the
+    root: unpacking one would change ``/opt/data`` itself.
 
     Args:
         task_file: The task file.
         env: The task's environment.
         directories: Host directories, by the name of the variable that names each.
-        nodes: The node folders the run loads, on the engine's disk.
 
     Returns:
         The tar archive.
 
     Raises:
         K8sError: If the directories take more than ``CONST_MOUNT_SIZE_LIMIT``, or one cannot be read.
-        ValueError: If the nodes take more than ``CONST_NODES_SIZE_LIMIT``.
     """
     buffer = io.BytesIO()
     # GNU headers: a long path stays one member for any tar
@@ -439,7 +441,6 @@ def payload_tar(
                     f'The directories named in k8s.mounts take more than {CONST_MOUNT_SIZE_LIMIT // 2**20} MiB '
                     f'(at {source}); they are sent to every task as it starts'
                 )
-        add_nodes(tar, nodes, CONST_IMAGE_UID, CONST_IMAGE_GID, f'{CONST_NODES_DIR}/')
         # Last: a stream cut short lacks this file or fails tar, and the bootstrap does not start the engine
         environment = env_file(env)
         tar.addfile(tar_member(CONST_ENV_FILE, 0o600, len(environment)), io.BytesIO(environment))
@@ -551,6 +552,35 @@ async def _discard(stream: asyncio.StreamReader) -> None:
             pass
     except OSError:
         pass
+
+
+async def _tail(stream: asyncio.StreamReader, limit: float) -> str:
+    """
+    A helper's output up to its end, read for at most ``limit`` seconds: its last 4000 characters.
+
+    A process the helper left behind can hold the output open after the helper
+    ended; what came before the deadline or a read error is kept.
+
+    Args:
+        stream: The output.
+        limit: Seconds to read.
+
+    Returns:
+        The tail, stripped.
+    """
+    received = bytearray()
+
+    async def read() -> None:
+        while chunk := await stream.read(4096):
+            received.extend(chunk)
+            # 4000 characters take at most 16000 bytes
+            del received[:-16000]
+
+    try:
+        await asyncio.wait_for(read(), limit)
+    except (asyncio.TimeoutError, OSError):
+        pass
+    return received.decode(errors='replace').strip()[-4000:]
 
 
 class KubectlCli:
@@ -692,6 +722,8 @@ class WatchedPod:
         # Why the container is not running yet: ContainerCreating, ErrImageNeverPull, ...
         self.waiting = ''
         self.exit_code: Optional[int] = None
+        # Why the container ended, shown with its exit code: OOMKilled, Error, ...
+        self.end_reason = ''
         # Gone without ever showing an exit code
         self.vanished = False
         self._changed = asyncio.Event()
@@ -701,7 +733,16 @@ class WatchedPod:
         """Whether the pod is over: it has an exit code, or a phase nothing follows."""
         return self.exit_code is not None or self.phase in ('Succeeded', 'Failed')
 
-    def seen(self, name: str, phase: str, ip: str, waiting: str, exit_code: Optional[int], gone: bool) -> None:
+    def seen(
+        self,
+        name: str,
+        phase: str,
+        ip: str,
+        waiting: str,
+        exit_code: Optional[int],
+        end_reason: str,
+        gone: bool,
+    ) -> None:
         """
         Take one watch event.
 
@@ -711,25 +752,27 @@ class WatchedPod:
             ip: Its IP, or ''.
             waiting: Its container's waiting reason, or ''.
             exit_code: Its container's exit code, or None.
+            end_reason: Why its container ended, or ''; it comes with the exit code.
             gone: The event is the pod's deletion.
         """
         self.name, self.phase, self.waiting = name, phase, waiting
         self.ip = ip or self.ip
         if self.exit_code is None:
-            self.exit_code = exit_code
+            self.exit_code, self.end_reason = exit_code, end_reason
         if gone:
             self.lost()
         self._changed.set()
 
-    def exited(self, exit_code: int) -> None:
+    def exited(self, exit_code: int, end_reason: str) -> None:
         """
         Take the exit code a look at the pod showed before the watch did.
 
         Args:
             exit_code: Its container's exit code.
+            end_reason: Why its container ended, or ''; it comes with the exit code.
         """
         if self.exit_code is None:
-            self.exit_code = exit_code
+            self.exit_code, self.end_reason = exit_code, end_reason
         self._changed.set()
 
     def lost(self) -> None:
@@ -923,16 +966,16 @@ class PodWatcher:
             Whether it was an event.
         """
         fields = line.split('|')
-        if len(fields) != 7 or fields[0] not in WATCH_EVENTS:
+        if len(fields) != 8 or fields[0] not in WATCH_EVENTS:
             return False
-        event, name, job, phase, ips, exit_code, waiting = fields
+        event, name, job, phase, ips, exit_code, waiting, end_reason = fields
         pod = self._pods.get(job)
         if pod is not None:
             code = int(exit_code) if exit_code.lstrip('-').isdigit() else None
             # The task listens on IPv4 only: a dual-stack pod's IPv4 address, else its first, which pod mode refuses
             addresses = ips.split()
             ip = next((a for a in addresses if ':' not in a), addresses[0] if addresses else '')
-            pod.seen(name, phase, ip, waiting, code, gone=event == 'DELETED')
+            pod.seen(name, phase, ip, waiting, code, end_reason, gone=event == 'DELETED')
         return True
 
     async def _resync(self) -> None:
@@ -1028,34 +1071,65 @@ class PodMetrics:
         """
         return self._ends.get(pod)
 
+    async def check(self) -> None:
+        """
+        List the pods once, as a reading does, without keeping what it lists.
+
+        Raises:
+            K8sError: If they cannot be listed: no metrics API, a role without ``list`` on it, no answer in time, or
+                an answer that is no list of pods.
+            OSError: If kubectl cannot be started.
+        """
+        await self._fetch()
+
+    async def _fetch(self) -> List[Any]:
+        """
+        The one request for the pods' metrics, which every reading and the check make.
+
+        Returns:
+            The pods listed; none when ``items`` is missing or null, as for an empty list.
+
+        Raises:
+            K8sError: If kubectl failed or did not end in time, or answered no list of pods.
+            OSError: If kubectl cannot be started.
+        """
+        result = await self._cli.run(['get', '--raw', self._path], timeout=CONST_CLI_TIMEOUT)
+        try:
+            items = json.loads(result.stdout).get('items')
+            if items is None or isinstance(items, list):
+                return items or []
+        except (ValueError, AttributeError):
+            pass
+        raise K8sError('kubectl get --raw answered no list of pods')
+
     async def _list(self) -> None:
         """List the pods once; a list that cannot be read leaves every task without a reading until the next one."""
         usages: Dict[str, List[Dict[str, Any]]] = {}
         ends: Dict[str, float] = {}
         started = time.monotonic()
         try:
-            result = await self._cli.run(['get', '--raw', self._path], check=False)
-            if result.returncode == 0:
-                for item in json.loads(result.stdout).get('items') or []:
-                    try:
-                        containers = item.get('containers') or []
-                        pod = [container.get('usage', {}) for container in containers]
-                        if not all(isinstance(usage, dict) for usage in pod):
-                            continue
-                        name = item['metadata']['name']
-                        usages[name] = pod
-                        # The usage is an average over [timestamp - window, timestamp]
-                        end = parse_time(item.get('timestamp'))
-                        if end is not None:
-                            ends[name] = end
-                    except (AttributeError, KeyError, TypeError):
-                        # One pod that cannot be read does not cost the others their reading
+            for item in await self._fetch():
+                try:
+                    containers = item.get('containers') or []
+                    pod = [container.get('usage', {}) for container in containers]
+                    if not all(isinstance(usage, dict) for usage in pod):
                         continue
-            elif not self._refused:
+                    name = item['metadata']['name']
+                    usages[name] = pod
+                    # The usage is an average over [timestamp - window, timestamp]
+                    end = parse_time(item.get('timestamp'))
+                    if end is not None:
+                        ends[name] = end
+                except (AttributeError, KeyError, TypeError):
+                    # One pod that cannot be read does not cost the others their reading
+                    continue
+        except K8sError as e:
+            usages, ends = {}, {}
+            if not self._refused:
                 # Said once: a cluster without a metrics API, or a role without `list`, answers the same every time
                 self._refused = True
-                debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {result.stderr.strip()}')
-        except (OSError, ValueError, AttributeError, K8sError):
+                debug(f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {e}')
+        except (OSError, ValueError, AttributeError):
             usages, ends = {}, {}
         finally:
             # Whatever happened, the next task that asks starts a new listing. Its age counts from
@@ -1164,16 +1238,24 @@ class K8sLaunch(Launch):
         """The exit code of the pod's container, or None while it runs."""
         return self._pod.exit_code
 
+    async def oom_killed(self) -> bool:
+        """Whether the pod showed its container's end as OOMKilled."""
+        return self._pod.end_reason == 'OOMKilled'
+
     @property
     def lost(self) -> Optional[str]:
         """
         What the launch saw of a pod it lost.
 
         Either the pod showed no exit code although its stream had ended, or it
-        went without an exit code and the engine had not deleted it.
+        went without an exit code and the engine had not deleted it, or its
+        code is the 137 the kubelet gives a container it could not locate.
         """
-        if self._lost is None and self._pod.vanished and not self._deleting:
-            return "the task's pod was removed before it showed an exit code"
+        if self._lost is None and not self._deleting:
+            if self._pod.vanished:
+                return "the task's pod was removed before it showed an exit code"
+            if self._pod.end_reason == 'ContainerStatusUnknown':
+                return "the cluster could not locate the task's container (ContainerStatusUnknown)"
         return self._lost
 
     async def wait(self) -> int:
@@ -1188,13 +1270,16 @@ class K8sLaunch(Launch):
         task = asyncio.ensure_future(sending())
         self._signals.add(task)
         task.add_done_callback(self._signals.discard)
-        # A delete the cluster did not take has no one to tell: the watch reports the end
+        # A delete the cluster did not take is logged by the delete: the watch reports the end
         task.add_done_callback(lambda done: done.cancelled() or done.exception())
 
     async def _delete_pod(self, *how: str) -> None:
-        """Ask the cluster to delete the pod; its end comes with the watch."""
+        """Ask the cluster to delete the pod; its end comes with the watch, and a refusal goes to the log."""
         self._deleting = True
-        await self._cli.run(['delete', 'pod', self._pod.name, *how, '--wait=false'], check=False)
+        try:
+            await self._cli.run(['delete', 'pod', self._pod.name, *how, '--ignore-not-found', '--wait=false'])
+        except (OSError, K8sError) as e:
+            debug(f'[k8s] could not delete pod {self._pod.name}: {e}')
 
     async def _kill(self) -> None:
         """
@@ -1211,7 +1296,7 @@ class K8sLaunch(Launch):
         pod = self._pod
         try:
             shown = await self._cli.run(
-                ['get', 'pod', pod.name, '-o', f'jsonpath={{{EXIT_CODE_PATH}}}'],
+                ['get', 'pod', pod.name, '-o', f'jsonpath={{{EXIT_CODE_PATH}}}|{{{END_REASON_PATH}}}'],
                 check=False,
                 timeout=CONST_LOOK_TIMEOUT,
             )
@@ -1220,8 +1305,9 @@ class K8sLaunch(Launch):
         if pod.exit_code is not None:
             # The watch showed the end while the look was on its way
             return
-        if shown is not None and shown.returncode == 0 and shown.stdout.strip().lstrip('-').isdigit():
-            pod.exited(int(shown.stdout))
+        code, _, reason = shown.stdout.strip().partition('|') if shown is not None else ('', '', '')
+        if shown is not None and shown.returncode == 0 and code.lstrip('-').isdigit():
+            pod.exited(int(code), reason)
             return
         if shown is not None and shown.returncode != 0 and '(NotFound)' in shown.stderr:
             pod.lost()
@@ -1311,6 +1397,8 @@ class K8sLauncher(Launcher):
         self._selector = f'{LABEL_EAS}={label_value(self.config["instance"])}'
         self._watcher = PodWatcher(self._cli, self._selector)
         self.pod_metrics = PodMetrics(self._cli, self.config['namespace'], self._selector)
+        # The background metrics look of an engine that is not hosted, held so it is not collected mid-run
+        self._metrics_look: Optional[asyncio.Future] = None
         # Dial a forwarded port (True) or the pod IP (False)
         self.forwarded = self.forward_mode()
 
@@ -1336,12 +1424,12 @@ class K8sLauncher(Launcher):
 
     async def prepare(self) -> None:
         """
-        The startup sweep and the pod watch, once per process.
+        The startup sweep, the metrics check and the pod watch, once per process.
 
         ``TaskServer`` runs this at start and every ``start()`` waits for it,
         so the sweep happens before the first task and never again. A failure
-        (no kubectl, no cluster) is raised to each caller and retried by the
-        next one.
+        (no kubectl, no cluster, no pod metrics on a hosted engine) is raised
+        to each caller and retried by the next one.
 
         Raises:
             K8sError: If the cluster cannot be used.
@@ -1357,15 +1445,63 @@ class K8sLauncher(Launcher):
             raise
 
     async def _prepare(self) -> None:
-        """Sweep, then start watching the instance's pods."""
+        """Sweep, look whether the pods' CPU and memory can be read, then start watching the instance's pods."""
         try:
             await self._sweep()
+            await self._check_metrics()
             await self._watcher.start()
         except OSError as e:
             raise K8sError(f'No usable kubectl for --runtime=k8s: {e}') from e
         debug(
             f'[k8s] namespace {self.config["namespace"]}, context {self.config["context"] or "(current)"}; '
             f'tasks dialled at {"a forwarded port" if self.forwarded else "the pod IP"}'
+        )
+
+    async def _check_metrics(self) -> None:
+        """
+        Look whether the pods' CPU and memory can be read: a hosted engine bills a task by its CPU.
+
+        A hosted engine waits for the answer; any other engine looks in the
+        background (``_warn_without_metrics``), so a metrics API that does not
+        answer holds up no start there.
+
+        Raises:
+            K8sError: On a hosted engine, if they cannot be read.
+            OSError: On a hosted engine, if kubectl cannot be started.
+        """
+        from ..task_engine import _is_saas_engine
+
+        if not _is_saas_engine():
+            self._metrics_look = asyncio.ensure_future(self._warn_without_metrics())
+            return
+        try:
+            await self.pod_metrics.check()
+        except K8sError as e:
+            raise K8sError(f'A hosted engine bills a task by its CPU, and {self._metrics_unread(e)}') from e
+
+    async def _warn_without_metrics(self) -> None:
+        """Say in a warning when the pods' CPU and memory cannot be read."""
+        try:
+            await self.pod_metrics.check()
+        except K8sError as e:
+            warning(f'[k8s] Tasks read zero CPU and memory: {self._metrics_unread(e)}')
+        except OSError:
+            # Not the metrics' fault: the start that needs kubectl names it
+            pass
+
+    def _metrics_unread(self, error: K8sError) -> str:
+        """
+        Why tasks read no CPU and memory, and how to give them their readings.
+
+        Args:
+            error: What the metrics look failed with.
+
+        Returns:
+            The advice, with what kubectl said.
+        """
+        return (
+            f'the pod metrics (metrics.k8s.io) cannot be read: install metrics-server in the cluster, or grant '
+            f'list on pods.metrics.k8s.io in namespace {self.config["namespace"]} to the account kubectl uses ({error})'
         )
 
     async def _sweep(self) -> None:
@@ -1451,8 +1587,9 @@ class K8sLauncher(Launcher):
         """
         The task's environment as the pod gets it, in the start stream and nowhere else.
 
-        Host-only variables stay out, and the runtime's own values go on top. No database DSN is in it: a task's
-        environment carries none (``TaskEngine._build_subprocess_env``).
+        Host-only variables stay out, and the runtime's own values (the mounted directories, ``UV_OFFLINE`` where
+        ``uv_offline`` is true, and last the launch's own folder, ``RR_ENV_DIR``) go on top. No database DSN is in
+        it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1462,7 +1599,15 @@ class K8sLauncher(Launcher):
             The pod's environment.
         """
         env = {name: value for name, value in spec.env.items() if not is_host_only(name)}
+        # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
+        # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
+        # lists it
+        if self.config['uv_offline'] == 'true':
+            env['UV_OFFLINE'] = '1'
         env.update(overrides)
+        # Last: the launch's folder is the runtime's to name, never the engine's environment's or a mount's
+        if spec.env_dir:
+            env[CONST_ENV_DIR_ENV] = spec.env_dir
         return env
 
     def mounted_directories(self, spec: LaunchSpec) -> Tuple[Dict[str, str], Dict[str, str]]:
@@ -1618,7 +1763,7 @@ class K8sLauncher(Launcher):
             payload: The start stream.
 
         Raises:
-            K8sError: If the CLI does not take it in time.
+            K8sError: If the CLI does not take it in time, or ends before it has taken it; then with what it said.
         """
         timeout = float(self.config['start_timeout'])
         process.stdin.write(payload)
@@ -1626,6 +1771,11 @@ class K8sLauncher(Launcher):
             await asyncio.wait_for(process.stdin.drain(), timeout)
         except asyncio.TimeoutError:
             raise K8sError(f'kubectl attach did not take the task within {timeout:g} s') from None
+        except OSError:
+            # A broken pipe says nothing; the attach's stderr says why, a role without pods/attach for one
+            await _stop(process)
+            said = await _tail(process.stderr, CONST_LOOK_TIMEOUT)
+            raise K8sError(f'kubectl attach ended before it took the task: {said or "no message"}') from None
 
     async def _forward(self, pod: str, port: int) -> asyncio.subprocess.Process:
         """
@@ -1658,7 +1808,8 @@ class K8sLauncher(Launcher):
         except asyncio.TimeoutError:
             await _stop(process)
             raise K8sError(
-                f'kubectl port-forward to pod {pod} did not listen within {CONST_FORWARD_TIMEOUT:g} s'
+                f'kubectl port-forward to pod {pod} did not listen within {CONST_FORWARD_TIMEOUT:g} s: '
+                f'{said.strip() or "no message"}'
             ) from None
         except BaseException:
             await _stop(process)
@@ -1683,7 +1834,6 @@ class K8sLauncher(Launcher):
 
         Raises:
             K8sError: If the cluster or the image cannot be used, or an address of this host has no alias.
-            ValueError: If the run's nodes take more than ``CONST_NODES_SIZE_LIMIT``.
             RuntimeError: If the launch line is over its cap.
         """
         check_launch_line(self, spec.launch_line)
@@ -1693,9 +1843,7 @@ class K8sLauncher(Launcher):
             spec, spec.modelserver and self.host_address(spec.modelserver, '--modelserver')
         )
         directories, overrides = self.mounted_directories(spec)
-        payload = await asyncio.to_thread(
-            payload_tar, spec.task_file, self.task_env(spec, overrides), directories, spec.nodes
-        )
+        payload = await asyncio.to_thread(payload_tar, spec.task_file, self.task_env(spec, overrides), directories)
 
         job = job_name(spec.task_id)
         # Followed before it exists, so no event of its pod is missed

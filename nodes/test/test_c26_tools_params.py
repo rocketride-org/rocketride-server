@@ -122,11 +122,23 @@ SCHEMAS = {
         {},
     ),
     'memory_persistent': (
-        ['max_history', 'auto_summarize', 'memory.session_ttl_hours', 'redis.session_ttl_hours'],
-        ['max_history', 'auto_summarize', 'memory.session_ttl_hours', 'redis.session_ttl_hours'],
+        [
+            'max_history',
+            'auto_summarize',
+            'memory.session_ttl_hours',
+            'redis.session_ttl_hours',
+            'connection.session_ttl_hours',
+        ],
+        [
+            'max_history',
+            'auto_summarize',
+            'memory.session_ttl_hours',
+            'redis.session_ttl_hours',
+            'connection.session_ttl_hours',
+        ],
         {},
     ),
-    'local-text-output': (['exclude'], ['exclude'], {}),
+    'local_text_output': (['exclude'], ['exclude'], {}),
     'extract_data': (['fields'], [], {}),
     'preprocessor_llm': (['numberOfTokens'], [], {}),
     'twelvelabs': (['instructions'], [], {}),
@@ -159,16 +171,10 @@ SCHEMAS = {
         [],
         {'apiKeyId': 'k1', 'apiKeySecret': 'k2', 'owner': 'acme', 'workspace': 'ws'},
     ),
-    'authoritative-overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
+    'authoritative_overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
     'chunker': (
         ['strategy', 'sentence.chunk_size', 'sentence.chunk_overlap']
         + ['token.chunk_size', 'token.chunk_overlap', 'token.encoding_name'],
-        [],
-        {},
-    ),
-    'context_optimizer': (
-        ['mode', 'auto.model_name', 'manual.model_name', 'manual.max_context_tokens']
-        + ['system_prompt_budget_pct', 'query_budget_pct', 'document_budget_pct', 'history_budget_pct'],
         [],
         {},
     ),

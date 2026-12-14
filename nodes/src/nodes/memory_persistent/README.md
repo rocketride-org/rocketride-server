@@ -41,10 +41,13 @@ node's state.
 | --- | --- | --- |
 | `memory` *(default)* | The node's state | Up to seven days after the last write. |
 | `redis` | Redis at `localhost:6379` | 24 hours. |
+| `connection` | The Redis of a connection chosen in Settings > Agent Connections | 24 hours. |
 
 Start with `memory`, then select `redis` when fifteen sessions per caller are
 not enough; change its host and port to reach a Redis instance other than
-the default `localhost:6379`.
+the default `localhost:6379`. Select `connection` to use a Redis connection
+chosen in Settings > Agent Connections instead of the node's own Redis
+settings.
 
 ## Configuration
 
@@ -58,14 +61,14 @@ reference.
 
 ### Backend
 
-`backend` accepts `memory` or `redis` and defaults to `memory`. The memory
+`backend` accepts `memory`, `redis` or `connection` and defaults to `memory`. The memory
 backend keeps each session as one value of the node's state, plus one index
 of the sessions, under the keys `memory_persistent.session:<id>` and
 `memory_persistent.sessions`. A scope holds at most 64 state keys, shared by
 every node of every pipeline that reaches it, so this node keeps at most 15
 sessions per caller (a quarter of them), and the server, not the engine
 process, holds them. Switch to `redis` for more sessions or for a retention
-policy of your own.
+policy of your own; `connection` is the Redis backend on a Redis connection.
 
 ### Whose sessions
 
@@ -76,8 +79,9 @@ answered it: two people calling one team deployment with the same
 a scan) keeps them in the scope of the rung it was started from. The memory
 nodes of one caller's pipelines share the caller's sessions when they use the
 same backend: the same `session_id` sent to two pipelines continues one
-conversation when both nodes use `memory`, or both use `redis` and reach the
-same Redis server. A `memory` node and a `redis` node keep separate stores,
+conversation when both nodes use `memory`, or both use Redis (`redis` or
+`connection`) and reach the same Redis server. A `memory` node and a Redis
+node keep separate stores,
 so the same `session_id` names two conversations there.
 
 ### Redis connection
@@ -87,6 +91,16 @@ backend. The Redis profile uses `localhost` and port `6379`; change the host
 and port to reach a deployed server. A non-empty password is passed to the
 Redis client, while an empty password becomes no password. Keep the memory
 backend selected when no reachable Redis service is available.
+
+The `connection` backend reaches Redis through a Redis connection chosen in
+Settings > Agent Connections. The connection holds the server's host and
+port, with a username, password and TLS switch where the server takes them.
+On that backend the node's own `redis_host`, `redis_port` and
+`redis_password` are not used: it connects with the connection's values only
+and sends the password only to that server, while the session TTL and the
+history settings stay the node's own. The `redis` backend asks for no
+connection and runs as before, an empty password included (a server with no
+authentication).
 
 ### Session TTL (hours)
 
@@ -113,10 +127,13 @@ summarization check.
 
 ## Authentication
 
-For the Redis backend, provide `redis_password` only when the target Redis
+For the `redis` backend, provide `redis_password` only when the target Redis
 server requires a password. The node passes that non-empty value directly to
 the Redis client; the source does not configure any additional authentication
-mechanism.
+mechanism. For a login kept out of the pipeline, select the `connection`
+backend: a Redis connection, chosen in Settings > Agent Connections, holds the
+host, port, username, password and TLS switch, and the node uses it in place
+of its own Redis settings.
 
 ## Notes
 

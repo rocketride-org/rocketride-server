@@ -61,12 +61,46 @@ export interface ServiceInputLane {
 }
 
 /**
- * A service SUMMARY as returned per-entry by the bulk `rrext_services`
- * call: the display fields a client needs to render the canvas / node
- * palette. The node's icon is referenced by id into the response's
- * deduplicated {@link ServicesResponse.icons} table. Configuration
- * schema is NOT included — fetch the full {@link ServiceDefinition} via
- * `getService()` when the user opens the configure panel.
+ * The credential a node runs on: its resolved `credentials` block. A node
+ * with one takes its key from a connection of that credential type, chosen
+ * for the node per pipeline, never from its own config.
+ */
+export interface ServiceCredentials {
+	/** The credential type a connection must be of (e.g. "postgres"). */
+	type: string;
+	/** The type's display name. */
+	label?: string;
+	/**
+	 * What a connection of the type must allow for this node, as the node
+	 * authored it: fixed scope names and `{ field: ... }` entries naming the
+	 * config setting whose value is the target.
+	 */
+	scopes?: Array<string | Record<string, unknown>>;
+}
+
+/**
+ * One setting of a node's own config that holds a secret (a property
+ * flagged `"secret": true`), described by where it is written, never by a
+ * value.
+ */
+export interface ServiceSecretField {
+	/** Where the setting sits in the node's config (the property's resolved `path`). */
+	path: string;
+	/** The setting's title; its name when it has none. */
+	title: string;
+	/** Whether the node needs it. False for a setting inside each row of a list. */
+	required: boolean;
+}
+
+/**
+ * A service SUMMARY as returned per-entry by the list form of
+ * `rrext_services` (`getServices()`): the display fields a client needs to
+ * render the canvas / node palette. The node's icon is referenced by id
+ * into the response's deduplicated {@link ServicesResponse.icons} table.
+ * Configuration schema is NOT included — fetch the full
+ * {@link ServiceDefinition} via `getService()` when the user opens the
+ * configure panel. `credentials` and `secrets` say, for the whole catalog
+ * from the list alone, which nodes need a credential and of which type.
  *
  * @example
  * ```typescript
@@ -115,6 +149,13 @@ export interface ServiceSummary {
 	icon?: string;
 	/** External documentation URL. */
 	documentation?: string;
+	/** The credential the node runs on. Present only on a node with a `credentials` block. */
+	credentials?: ServiceCredentials;
+	/**
+	 * The settings of the node's own config that hold a secret. Present only
+	 * on a node with no `credentials` block that has such settings.
+	 */
+	secrets?: ServiceSecretField[];
 }
 
 /**
@@ -202,19 +243,6 @@ export interface ServicesResponse {
 	version?: number;
 }
 
-/**
- * Response from `getServices({ definitions: true })`: every service's FULL
- * definition (configuration properties and `params` descriptors included).
- * There is no icon table in this form; each definition carries its own
- * `icon`.
- */
-export interface ServiceDefinitionsResponse {
-	/** Map of logical type name to its full definition. */
-	services: Record<string, ServiceDefinition>;
-	/** Engine services version. */
-	version?: number;
-}
-
 // ============================================================================
 // VALIDATION TYPES
 // ============================================================================
@@ -242,7 +270,7 @@ export interface ValidationError {
  * `lists_no_target` (a per-call node's chosen connection lists no target of
  * its own to choose from per call: it comes with `level` and `connection`).
  * Not looked up: `no_project_id`, `single_component`,
- * `signed_out`, `keyring_silent`, `session_changed`, `scope_from_environment`,
+ * `signed_out`, `keyring_silent`, `session_changed`,
  * `pipeline_key_too_long`, `node_error` (the node's own credential settings
  * are refused in `errors`).
  */
@@ -259,7 +287,6 @@ export type CredentialBindingReason =
 	| 'signed_out'
 	| 'keyring_silent'
 	| 'session_changed'
-	| 'scope_from_environment'
 	| 'pipeline_key_too_long'
 	| 'node_error';
 
