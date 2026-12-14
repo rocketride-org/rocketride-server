@@ -47,6 +47,7 @@
 
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from 'd3-force';
 import type { ForceCollide, SimulationLinkDatum, SimulationNodeDatum } from 'd3-force';
+import { NODE_RADIUS } from './gridFallback';
 import type { Point } from './gridFallback';
 
 // =============================================================================
@@ -90,7 +91,7 @@ interface ISimNode extends SimulationNodeDatum {
 type ISimLink = SimulationLinkDatum<ISimNode>;
 
 /** Radius used when the request gives none. */
-const DEFAULT_RADIUS = 28;
+const DEFAULT_RADIUS = NODE_RADIUS;
 
 /** d3's starting spiral: ring spacing and the golden angle. */
 const SPIRAL_RADIUS = 10;
