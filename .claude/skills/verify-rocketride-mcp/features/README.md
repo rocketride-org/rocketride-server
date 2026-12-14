@@ -13,7 +13,8 @@ This folder is the maintained recipe for verifying what the MCP redesign promise
 
 - Drive `/mcp` as an app does: `ctx.as(caller)` gives a recorded MCP session with a bearer key.
 - Use `ctx.sdk(caller, calls)` only for setup no MCP tool covers (seeding a store file, review approval), and say so in the check name.
-- Go through `bin/journeys/ops.mjs` for any operation that exists on both tool surfaces.
+- Call functions through `bin/journeys/ops.mjs` (`opsFor(ctx, session)`): it picks the execute tool from the function's kind in `operations.yaml`, so a journey can't route a function through the wrong tool.
+- Drive anything that must be asked first through `ctx.mrtr(caller, calls)`, the 2026-07-28 client: the TypeScript client can't be asked anything by the stateless server.
 - Name each check as the user-visible outcome, for example `bob cannot monitor alice's run`.
 - Write files a pipe needs under `ctx.scratch`, never in a worktree.
 

@@ -22,6 +22,7 @@ import {
 import { run, startDetached, stopRecord, waitFor, readRecords, isOurs, portOpen, listenerPid } from './proc.mjs';
 import { bootstrapManifest, userSpec } from './fixture.mjs';
 import { probe } from './mcp.mjs';
+import { pruneDeletedMcpFiles } from './prune.mjs';
 
 const SCRIPTS = path.dirname(path.dirname(new URL(import.meta.url).pathname));
 const PY = path.join(SCRIPTS, 'py');
@@ -75,6 +76,7 @@ async function prepareEngine(state) {
 		throw new Error(`${wt}/dist/server/.env exists; the engine would load it. Move it out of the way first.`);
 	await step(state, 'widgets-build', [builder, 'mcp-widgets:build'], wt);
 	await step(state, 'ai-sync', [builder, 'ai:sync'], wt);
+	state.prunedMcpFiles = pruneDeletedMcpFiles(wt);
 	await step(state, 'client-python-sync', [builder, 'client-python:sync-source'], wt);
 	state.engineSource = wt === ENGINE_SOURCE || ownsEngine(wt) ? 'own build' : `clone of ${ENGINE_SOURCE}/dist`;
 }

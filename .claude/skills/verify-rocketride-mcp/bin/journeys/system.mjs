@@ -29,14 +29,16 @@ export async function dropperHost(ctx) {
 	const s = await ctx.as('alice');
 	const tools = await s.tools();
 	const uiOf = (t) => t._meta?.ui?.resourceUri ?? t._meta?.['ui/resourceUri'];
-	const tool = tools.find((t) => uiOf(t) && ['upload_file', 'run_dropper_pipe'].includes(t.name));
+	const tool = tools.find((t) => uiOf(t) && t.name === 'upload_file');
 	if (!ctx.check('a listed tool carries the dropper UI resource', tool, tool ? `${tool.name} -> ${uiOf(tool)}` : 'none')) return;
 
 	const res = await s.client.readResource({ uri: uiOf(tool) });
 	const html = res.contents?.[0]?.text ?? '';
 	if (!ctx.check('resources/read returns the widget HTML', html.includes('<html'), `${html.length} chars, ${res.contents?.[0]?.mimeType}`)) return;
 
-	const toolInput = tool.name === 'run_dropper_pipe' ? { pipeline: echoPipe('rrv dropper') } : { path: 'rrv/dropped.txt' };
+	const started = await opsFor(ctx, s)('run_dropper_pipe', { pipeline: echoPipe('rrv dropper') });
+	if (!ctx.check('execute_write run_dropper_pipe starts a run that takes files', !started.error && started.result?.token, started.result?.token ?? started.message)) return;
+	const toolInput = { token: started.result.token };
 	const toolResult = await s.call(tool.name, toolInput);
 	ctx.check(`${tool.name} succeeds`, !toolResult.isError, JSON.stringify(payload(toolResult)).slice(0, 200));
 
@@ -107,7 +109,7 @@ function psql(container, db, sql) {
 // Index text through a SaaS pipeline: local MiniLM embeddings into rocketride_vector, which
 // reaches the org database through the broker. Then read the rows from that database.
 export async function vectorStore(ctx) {
-	const op = opsFor(ctx, await ctx.as('alice'), ctx.surfaces.saas);
+	const op = opsFor(ctx, await ctx.as('alice'));
 	const collection = `rrv_check_${Date.now()}`;
 	const pipeline = {
 		name: 'rrv vector check',
@@ -122,9 +124,9 @@ export async function vectorStore(ctx) {
 		],
 	};
 	const text = 'RocketRide verification text. The vector door stores this sentence as an embedding in pgvector.';
-	const r = await op('run', { pipeline, inputs: text, ttl: 900 }, { timeoutMs: 15 * 60 * 1000 });
-	const nodeError = r.body?.result?.error?.message;
-	ctx.check('the index pipeline runs through MCP without a node error', !r.error && !nodeError, r.error ? r.message : nodeError ?? `address ${r.body?.address}`);
+	const r = await op('submit', { pipeline, data: text, ttl: 900 }, { timeoutMs: 15 * 60 * 1000 });
+	const nodeError = r.result?.error?.message;
+	ctx.check('the index pipeline runs through MCP (execute_write submit) without a node error', !r.error && !nodeError, r.error ? r.message : nodeError ?? `address ${r.result?.address}`);
 
 	const container = ctx.state.container;
 	let found = null;

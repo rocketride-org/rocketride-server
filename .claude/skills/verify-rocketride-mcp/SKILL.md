@@ -24,7 +24,7 @@ Options: `--instance <name>` (default: the worktree folder name), `--suites none
 `rrv launch` brings the instance up and is safe to rerun; `verify` calls it. It reuses running engines only when they started from the same clean commit and SaaS extension commit; otherwise, a dirty tree included, it restarts them (about 10 s). From nothing it:
 
 1. Clones the integration worktree's engine (`cp -cR <W>/dist/.`, copy-on-write, about 17 MB) if the worktree has no engine in `dist/`. A worktree that configured its own engine (`build/CMakeCache.txt`, piece 3) runs `./builder server:build` instead. Any `./builder` call leaves state in `build/`, so `build/` alone does not count.
-2. Runs `./builder mcp-widgets:build`, `./builder ai:sync` and `./builder client-python:sync-source`, so the engine and the Python SDK run this worktree's code and the dropper widget exists.
+2. Runs `./builder mcp-widgets:build`, `./builder ai:sync` and `./builder client-python:sync-source`, so the engine and the Python SDK run this worktree's code and the dropper widget exists. `ai:sync` never deletes, so launch then removes MCP module `.py` files the worktree no longer has (`bin/lib/prune.mjs`).
 3. Takes the SaaS extension from `git archive` of `origin/feat/named-pipes` (cached by commit in `~/.cache/verify-rocketride-mcp/`), or from `RRV_SAAS_DIR` when you build a SaaS piece.
 4. Starts Docker Desktop if needed, then a `pgvector/pgvector:0.8.0-pg16` container on the instance's own port, with TLS on from the image's snakeoil certificate. The SaaS account adds `sslmode=require` to every broker DSN (`AccountBase._pin_dsn_tls`), so without TLS the vector door cannot log in.
 5. Starts the DB broker stand-in (`bin/py/broker.py`), so `rocketride_vector` gets one database per tenant in that container.
@@ -50,7 +50,7 @@ Read-only. It checks the slot claim, that each process is alive and is ours (by 
 - The client is the official MCP TypeScript SDK 1.30.0 over streamable HTTP (`bin/lib/mcp.mjs`). It records every JSON-RPC message both ways, answers elicitation with whatever the journey sets on `session.onElicit` (decline by default), and exposes `client.experimental.tasks` for MCP tasks.
 - Callers: `ctx.as('alice' | 'bob' | 'carol' | 'root' | 'alice_alpha' | 'oss')`.
 - Setup no MCP tool covers yet goes through `ctx.sdk(caller, calls)` (the Python SDK), recorded as `sdk` lines.
-- Rights journeys call operations through `bin/journeys/ops.mjs`, which maps each one to today's tool or to the execute tool and function name. Piece 2 corrects the redesign column there; refusals are matched on their reason, so a wrong mapping fails rather than passes.
+- Journeys call functions through `bin/journeys/ops.mjs`, which takes the execute tool from the function's kind in `operations.yaml`; refusals are matched on their reason. Calls that must be asked first go through `ctx.mrtr(caller, calls)` (`bin/py/mrtr_call.py`, the official Python client in 2026-07-28 mode, recorded as `mrtr` lines): the TypeScript client speaks 2025-11-25, which the stateless server can't ask anything.
 - `built()` returns the observed reason a feature is missing ("not built"). When it returns null the body runs. A body still marked `unwritten` then fails: the piece that builds the feature writes the body from its feature file in the same change.
 
 Run one journey while iterating: `rrv verify <piece> --suites none --only p13-pipe-by-address --keep`.

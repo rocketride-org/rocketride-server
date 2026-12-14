@@ -22,6 +22,6 @@ Preconditions:
 
 ## Gotchas
 
-- p19 fails today (2026-12-14, 491776ab4) on `dns-rebinding-protection`: the engine answers 200 to a foreign `Host` and a foreign `Origin` on `/mcp` (checked directly, without the proxy). It is not in the baseline and must not be added; piece 2 or Dylan decides the fix.
+- `dns-rebinding-protection` passes from piece 2: an engine bound to loopback refuses a foreign `Host` (421) or `Origin` (403) and accepts loopback names on any port, which is what the proxy forwards. A deployed engine is not checked. It must never be added to the baseline.
 - A scenario that starts passing makes the run fail as a stale baseline entry; remove it from the baseline in the same change.
 - Hosted apps (Claude web, ChatGPT) stay manual checks for Dylan, recorded in each PR with the app and date.
