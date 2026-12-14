@@ -51,7 +51,7 @@
 //
 // A stat calls an object deleted only when the store names the key missing:
 // a HeadObject's bare 404 is asked again of the same key with a GET of its
-// first byte (R335), whose NoSuchKey is a deletion; its 206 or 416 (an
+// first byte, whose NoSuchKey is a deletion; its 206 or 416 (an
 // empty object) is an object that is there; a missing bucket, a refusal,
 // an authorization failure, a 5xx or no response is an error.
 // And a refused call never leaves the pipe without a client for the next one.
@@ -270,7 +270,7 @@ std::vector<test::StandInRequest> requestsWhere(
 }
 
 // The TLS listener and the socket bound live in ../tls_standin.hpp, shared
-// with the azure cases (R357): R333's untrusted listener is its Self form
+// with the azure cases: R333's untrusted listener is its Self form
 using engine::test::boundIo;
 using UntrustedTls = engine::test::TlsStandIn;
 
@@ -1737,7 +1737,7 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     }
 
     // No HeadBucket is asked: a bucket that answers says nothing about the
-    // key (R335)
+    // key
     REQUIRE(headBuckets(provider) == 0);
 
     // Anything else is an error, never a deletion: a bare 404 or 400 from
@@ -1925,7 +1925,6 @@ TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
     // The aws service refuses a character Amazon S3 never took in a bucket's
     // name, and takes every name it ever did, legacy us-east-1 names
     // included; an S3-compatible store (objstore) keeps its looser check
-    // (R333)
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);

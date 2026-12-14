@@ -240,7 +240,7 @@ TEST_CASE("file::Selections") {
         // without its leading separator (addPattern), and the scan asks with
         // its entry stack's relative path (Url::toPath on a pipe). An
         // absolute testPath() matched only on Windows, whose "C:" has no
-        // leading separator to strip; on Linux its "/" never matched (R358)
+        // leading separator to strip; on Linux its "/" never matched
         const file::Path base{"selections"};
         json::Value service;
         service["include"][0] = (Text)(base / "strings/*");

@@ -92,3 +92,13 @@ class TestCliHintFor(unittest.TestCase):
         expected = hint_for(Exception('Invalid API key'), 'http://x')
         self.assertTrue(expected)
         self.assertEqual(hint_for(err, 'http://x'), expected)
+
+    def test_a_refused_connect_gets_the_server_hint(self) -> None:
+        # The SDK re-raises asyncio's error as ConnectionError(str(e)) inside its except block
+        try:
+            try:
+                raise OSError("[Errno 61] Connect call failed ('127.0.0.1', 9)")
+            except OSError as e:
+                raise ConnectionError(f'{e}')
+        except ConnectionError as err:
+            self.assertEqual(hint_for(err, 'http://x'), 'is the server at http://x running?')

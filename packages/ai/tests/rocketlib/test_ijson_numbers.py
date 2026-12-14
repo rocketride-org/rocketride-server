@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-An integer a node reads out of engine JSON is an INTEGER, however big (R569).
+An integer a node reads out of engine JSON is an INTEGER, however big.
 
 ``getPythonValue`` tested ``isInt()`` and then ``isDouble()``. ``isInt()`` is
 int32, and ``isDouble()`` is true for an integral value as well, so every

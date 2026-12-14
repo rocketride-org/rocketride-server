@@ -46,12 +46,12 @@ ENTRY = {'id': APP, 'name': 'Hello', 'version': '1.2.0', 'moduleId': 'rocketride
 def env(tmp_path, monkeypatch):
     store_dir = tmp_path / 'store'
     store_dir.mkdir()
-    bundle = tmp_path / 'static' / 'apps' / APP
+    bundle = tmp_path / 'seed' / 'apps' / APP
     (bundle / 'static' / 'js').mkdir(parents=True)
     (bundle / 'remoteEntry.js').write_text('remote v1')
     (bundle / 'static' / 'js' / 'index.abc.js').write_text('index v1')
     monkeypatch.setenv('RR_STORE_URL', f'filesystem://{store_dir}')
-    monkeypatch.setattr(seed_apps, '_local_bundle_root', lambda app_id: str(tmp_path / 'static' / 'apps' / app_id))
+    monkeypatch.setattr(seed_apps, '_local_bundle_root', lambda app_id: str(tmp_path / 'seed' / 'apps' / app_id))
     monkeypatch.setattr(seed_apps, 'load_manifest_entries', lambda: [dict(ENTRY)])
     yield store_dir, bundle
     Store.reset()
