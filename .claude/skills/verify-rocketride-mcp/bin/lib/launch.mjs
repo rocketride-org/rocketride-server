@@ -19,7 +19,7 @@ import {
 	readState,
 	writeState,
 } from './instance.mjs';
-import { run, startDetached, waitFor, readRecords, isOurs, portOpen, listenerPid } from './proc.mjs';
+import { run, startDetached, stopRecord, waitFor, readRecords, isOurs, portOpen, listenerPid } from './proc.mjs';
 import { bootstrapManifest, userSpec } from './fixture.mjs';
 import { probe } from './mcp.mjs';
 
@@ -131,9 +131,15 @@ async function ensureDocker() {
 async function ensurePostgres(state) {
 	await ensureDocker();
 	const name = containerName(state.name);
-	const running = docker(['ps', '-q', '--filter', `name=^${name}$`, '--filter', `label=${LABEL}=${state.name}`]);
-	if (!running) {
-		docker(['rm', '-f', '-v', name]);
+	const ours = ['--filter', `name=^${name}$`, '--filter', `label=${LABEL}=${state.name}`];
+	if (!docker(['ps', '-q', ...ours])) {
+		const stopped = docker(['ps', '-aq', ...ours]);
+		if (stopped) docker(['rm', '-f', '-v', ...stopped.split('\n')]);
+		// A new container is an empty database: the users and the engine that knew the old one go too.
+		const p = instancePaths(state.name);
+		fs.rmSync(p.fixtures, { force: true });
+		const saas = alive(state, 'saas');
+		if (saas) await stopRecord(saas, p.pids);
 		docker([
 			'run', '-d', '--name', name, '--label', `${LABEL}=${state.name}`,
 			'-p', `127.0.0.1:${state.ports.pg}:5432`,
