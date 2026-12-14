@@ -46,9 +46,8 @@
 //        keeps the whole string.
 //   anything else — the database's own text, shown verbatim.
 //
-// Both node generations are handled at once, on purpose: this app is deployed
-// against whatever node a workspace happens to run, so the older placeholder
-// and the newer prefixed message both have to read correctly.
+// Both node generations are handled: the app runs against whatever node a
+// workspace has, so the old placeholder and the prefixed message both read right.
 //
 // Matching is on a SUBSTRING of each message (the refusal's clause,
 // `max_execute_rows`), never on the whole sentence, so a reworded backend
@@ -157,10 +156,8 @@ export function describeFailure(message: string): FailureNotice {
 	return {
 		headline: `Database reported: ${said}`,
 		verbatim,
-		// No text at all is the same situation as the node's placeholder: there
-		// is nothing real to quote. Calling it generic picks the bound wording
-		// instead of rendering the headline "Database reported:" with nothing
-		// after it. A wrapper with nothing behind it is that same situation.
+		// No text, or a wrapper with nothing behind it, is the placeholder's
+		// situation: nothing real to quote, so the bound wording is used.
 		generic: said === '' || GENERIC_FAILURE.test(verbatim),
 		allowExecuteOff: isExecuteRefusal(verbatim),
 		maxExecuteRows: maxRows ? Number(maxRows[1]) : null,

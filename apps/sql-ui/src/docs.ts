@@ -25,9 +25,8 @@
 // =============================================================================
 //
 // App-owned Documents instance shared between SqlApp and SqlSidebar. Every
-// SQL Explorer document is STATIC (connections landing, connection workbench,
-// and later query/designer/diagram docs) — nothing is VFS-backed, so the
-// instance is created over the shared NOOP_VFS.
+// SQL Explorer document is static (nothing is VFS-backed), so the instance is
+// created over the shared NOOP_VFS.
 // =============================================================================
 
 import { Documents } from 'shell';
@@ -91,11 +90,8 @@ export function closeDocumentByUri(uri: string): void {
 /**
  * What a query document carries as its static content.
  *
- * It lives here, beside the URI builders, because every producer of a query
- * document already imports this module and none of them should have to
- * import a VIEW to describe what they are handing it. Typing the payload at
- * the call site is what stops a generated query from quietly shipping a
- * misspelled field that the reader would never see.
+ * Defined here, beside the URI builders, so producers need not import a view;
+ * typing it at the call site catches a misspelled field.
  */
 export interface QueryDocPayload {
 	/** The connection the document is pinned to for life. */
@@ -133,8 +129,8 @@ export function endpointKeyFromUri(uri: string): string | null {
 }
 
 /**
- * Extract the endpoint key from ANY SQL Explorer document URI, so the sidebar
- * schema tree stays bound while a query/table/design/diagram tab is active.
+ * Extract the endpoint key from ANY SQL Explorer document URI, so the active
+ * connection stays bound while a query/table/design/diagram tab is active.
  * connection:/diagram: carry the key verbatim; query:/table:/design: append
  * one `:segment` (seq, table, or draft name), stripped by the shared URI rule.
  *

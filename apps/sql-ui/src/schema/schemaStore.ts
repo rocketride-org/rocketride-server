@@ -24,11 +24,9 @@
 // SCHEMA STORE — per-connection schema snapshots (App + Sidebar shared state)
 // =============================================================================
 //
-// Module-level store (admin-ui navigation pattern): the shell mounts App and
-// Sidebar as siblings, so snapshots live here for both to subscribe to.
-// All database traffic arrives as an SqlSession (local or controller-backed
-// — this store neither knows nor cares which): callers obtain the session
-// from their SqlEnv and hand it in. No RocketRide client in here.
+// Module-level store: the shell mounts App and Sidebar as siblings, so
+// snapshots live here for both. Callers hand in the SqlSession from their
+// SqlEnv; no RocketRide client in here.
 // =============================================================================
 
 import { useSyncExternalStore } from 'react';
@@ -44,12 +42,11 @@ export type SchemaStatus = 'idle' | 'loading' | 'ready' | 'error';
 /**
  * What this session has learned about the node's `refresh_schema` tool.
  *
- * `unknown` until a fresh refresh is attempted. A fallback is NOT proof that
- * the tool is missing — a restarted task and a timed-out call look exactly
- * like a node too old to have it — so one fallback only makes the tool
- * `suspect` and a SECOND CONSECUTIVE one latches `unavailable`, after which
- * later refreshes skip the doomed call instead of paying for it every time.
- * Any fresh refresh that actually answers clears the suspicion.
+ * `unknown` until a fresh refresh is attempted. A fallback is not proof the
+ * tool is missing (a restarted task or a timed-out call looks the same), so
+ * one fallback makes it `suspect` and a second consecutive one latches
+ * `unavailable`, after which refreshes skip the call. Any fresh refresh that
+ * answers clears the suspicion.
  */
 export type RefreshToolState = 'unknown' | 'available' | 'suspect' | 'unavailable';
 
@@ -113,19 +110,15 @@ const inFlight = new Map<string, { promise: Promise<void>; fresh: boolean }>();
 /**
  * Refresh one connection's schema snapshot (dialect + full reflection).
  *
- * Concurrent refreshes of the same connection are SERIALISED rather than
- * dropped: a caller always gets back a promise that settles when a read at
- * least as strong as the one it asked for has landed. An ordinary read joins
- * whatever is running, but a `fresh` request cannot be answered by a plain
- * re-read, so it queues behind the active refresh and then runs its own —
- * the post-DDL path must never be told "already refreshing" and carry on
- * describing the change against the pre-DDL snapshot.
+ * Concurrent refreshes of one connection are serialised, not dropped: the
+ * promise settles once a read at least as strong as the one asked for has
+ * landed. An ordinary read joins whatever runs; a `fresh` one queues behind it
+ * and runs its own, so the post-DDL path never reads the pre-DDL snapshot.
  *
  * The node reflects once at task start, so an ordinary refresh re-reads that
- * same snapshot: it is a cheap way to recover from a transient failure, not a
- * way to see DDL. Pass `fresh` after applying DDL to make the node re-reflect
- * — the resulting snapshot carries {@link SchemaState.stale} when the call
- * fell back to the task-start reflection.
+ * snapshot (recovery from a transient failure, not a way to see DDL). Pass
+ * `fresh` after DDL; the snapshot carries {@link SchemaState.stale} when the
+ * call fell back.
  *
  * @param session - The connection's session (from the caller's SqlEnv).
  * @param opts - Optional refresh options.
@@ -167,12 +160,8 @@ async function runRefresh(session: SqlSession, fresh: boolean): Promise<void> {
 		// Dialect first (cheap), then the full reflection.
 		const dialect = await session.dialect();
 
-		// A fresh refresh is attempted while the tool might exist. The latch
-		// takes TWO consecutive fallbacks (see RefreshToolState): one is as
-		// likely to be a restarted task or a timed-out call as a missing tool,
-		// and latching on it would make every later Refresh Schema, Reverse
-		// Engineer and post-DDL read serve the task-start snapshot for the
-		// rest of the app session.
+		// A fresh refresh is attempted while the tool might exist; the latch
+		// takes two consecutive fallbacks (see RefreshToolState).
 		const attemptFresh = fresh && current.refreshTool !== 'unavailable';
 		const schema = attemptFresh ? await session.refreshSchema() : await session.getSchema();
 		if (schema.error) {

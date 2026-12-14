@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // =============================================================================
-// DISCOVERY — database nodes by pipe address and node id (plan 3.6)
+// DISCOVERY — database nodes by pipe address and node id
 //
 // A connection needs two facts: the ADDRESS to call and the NODE to call on
 // it. Both come from the shared pipe picker (`shared/components/pipe-picker`),

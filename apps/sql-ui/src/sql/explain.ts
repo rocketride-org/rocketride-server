@@ -31,15 +31,11 @@
 // statement (MySQL/PostgreSQL/ClickHouse all plan without running unless the
 // ANALYZE keyword is used, which this module never emits).
 //
-// SHAPE PROVENANCE — IMPORTANT. Every parser below is written from vendor
-// DOCUMENTATION (MySQL 8.0 `EXPLAIN FORMAT=JSON`, PostgreSQL `EXPLAIN (FORMAT
-// JSON)`, ClickHouse `EXPLAIN`) and from documented column names, NOT from
-// output captured from a live server. No MySQL, PostgreSQL or ClickHouse
-// instance was reachable while this was written, so the fixtures in
-// tests/explain.test.ts are hand-built from those documents. Treat a parse
-// miss as expected behaviour, never as an error: parseExplain reports
-// `{ ok: false, reason }` and the UI falls back to the raw output it already
-// shows by default.
+// Shape provenance: every parser below is written from vendor documentation
+// (MySQL 8.0 `EXPLAIN FORMAT=JSON`, PostgreSQL `EXPLAIN (FORMAT JSON)`,
+// ClickHouse `EXPLAIN`), not from captured server output, so the test
+// fixtures are hand-built. A parse miss is expected, never an error:
+// parseExplain reports `{ ok: false, reason }` and the UI keeps the raw output.
 // =============================================================================
 
 import type { SqlDialect } from '../connect';
@@ -352,9 +348,8 @@ function parseClickhouse(rows: Record<string, unknown>[]): PlanParseResult {
 /**
  * Interpret a plain EXPLAIN result into a normalised plan tree.
  *
- * Shapes are taken from vendor documentation, not from a live server (see the
- * module header). Any shape this does not recognise returns `ok: false` and
- * the caller keeps showing the database's raw output.
+ * An unrecognised shape (see the module header) returns `ok: false`, and the
+ * caller keeps showing the database's raw output.
  *
  * @param dialect - The engine dialect the rows came from.
  * @param rows - The execute result rows, verbatim.

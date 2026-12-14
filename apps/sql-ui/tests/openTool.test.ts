@@ -4,7 +4,7 @@
 // =============================================================================
 
 // =============================================================================
-// OPEN-TOOL DOCUMENT — a database node's Explore button (plan 3.6)
+// OPEN-TOOL DOCUMENT — a database node's Explore button
 // =============================================================================
 //
 // The host opens `tool:rocketride.sql/<address>/<nodeId>`; the frame reads

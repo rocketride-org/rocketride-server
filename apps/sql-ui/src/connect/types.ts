@@ -24,11 +24,9 @@
 // CONNECT — TYPES (the app-facing contract of the connection layer)
 // =============================================================================
 //
-// EVERYTHING that knows how SQL Explorer attaches to a database — node
-// discovery, direct-connection resolution, node binding, tool invocation —
-// lives in this connect/ module and is consumed ONLY through the interfaces
-// below. The attach mechanics are expected to change; when they do, only
-// connect/ changes, never the views, panels, or canvas.
+// Everything that knows how SQL Explorer attaches to a database lives in
+// connect/ and is consumed only through the interfaces below, so a change to
+// the attach mechanics changes connect/ only.
 // =============================================================================
 
 import type { ExplorerEndpoint } from 'shared/explorer';
@@ -50,7 +48,7 @@ export type SqlDialect = 'mysql' | 'postgres' | 'clickhouse' | 'neo4j' | 'unknow
 
 /**
  * One database node of a pipe the caller can reach — the unit a "connection"
- * binds to (plan 3.6). The shared explorer endpoint: a node learned from
+ * binds to. The shared explorer endpoint: a node learned from
  * `interfaces()` is known only by its catalog classType (`database`) until
  * `dialect` answers.
  */
@@ -180,13 +178,10 @@ export interface SqlSession {
 	/**
 	 * Re-reflect the attached database and return the fresh schema.
 	 *
-	 * ANY failure of the refresh tool falls back to `getSchema` — the engine
-	 * gives no reliable way to tell "this node has no such tool" apart from
-	 * any other failure, and matching on error text would break the moment
-	 * the wording changed. The response then carries
-	 * {@link SqlSchemaResponse.stale} so callers can tell the user the
-	 * schema may be out of date rather than showing a post-DDL snapshot as
-	 * if it were current.
+	 * Any failure of the refresh tool falls back to `getSchema`: the engine
+	 * gives no reliable way to tell a missing tool from any other failure.
+	 * The response then carries {@link SqlSchemaResponse.stale}, so callers
+	 * can say the schema may be out of date.
 	 *
 	 * @returns The reflected schema, flagged `stale` when it came from the
 	 *          fallback.

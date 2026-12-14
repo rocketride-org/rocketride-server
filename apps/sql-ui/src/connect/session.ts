@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // =============================================================================
-// SESSION — the database tool surface of one endpoint, by address (plan 3.6)
+// SESSION — the database tool surface of one endpoint, by address
 //
 // The calls are the shared explorer session's: a standalone tool borrow on
 // the endpoint's address. This wrapper names the database tools and passes

@@ -59,9 +59,8 @@ export interface ExplainPanelProps {
 	/** The connection's dialect (drives the EXPLAIN form and the empty state). */
 	dialect: SqlDialect;
 	/**
-	 * The statement to explain, EXACTLY as it would run — the same text Run
-	 * would send, including any LIMIT the results header applied. The panel
-	 * only prefixes the dialect's EXPLAIN form; it never rewrites the body.
+	 * The statement to explain, exactly as Run would send it (applied LIMIT
+	 * included); the panel only prefixes the dialect's EXPLAIN form.
 	 */
 	sql: string;
 	/** Whether the drawer is open. The EXPLAIN runs when this turns true. */
@@ -232,9 +231,7 @@ export const ExplainPanel: React.FC<ExplainPanelProps> = ({ endpoint, dialect, s
 	} else if (notice) {
 		body = (
 			<Banner variant="error">
-				{/* A node that predates the error-text fix returns its own
-				    placeholder. Say the message is missing rather than quoting
-				    the placeholder as if the database had said it. */}
+				{/* An old node's placeholder is reported as a missing message, never quoted. */}
 				<div>{notice.generic ? GENERIC_ERROR_TEXT : notice.headline}</div>
 				{notice.allowExecuteOff && <div>{ALLOW_EXECUTE_OFF_TEXT}</div>}
 				{notice.maxExecuteRows !== null && <div>{maxRowsText(notice.maxExecuteRows)}</div>}
@@ -254,9 +251,8 @@ export const ExplainPanel: React.FC<ExplainPanelProps> = ({ endpoint, dialect, s
 			</Banner>
 		);
 	} else if (!env.ready) {
-		// `run` returns before sending anything when there is no client, so
-		// `running` never becomes true and `result` never arrives: the
-		// "Explaining…" state below would claim work that was never started.
+		// `run` sends nothing without a client, so "Explaining…" would claim
+		// work that was never started.
 		body = <EmptyState icon={<DatabaseIcon />} title="Not connected" description="The plan cannot be read while the shell connection is down." />;
 	} else if (running || !result) {
 		body = <EmptyState icon={<DatabaseIcon />} title="Explaining…" description="Asking the database how it would run this statement." />;
