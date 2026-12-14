@@ -544,6 +544,7 @@ def test_format_db_error_leaves_text_that_resembles_a_clickhouse_echo_alone(base
 
 
 @pytest.mark.parametrize('filler', [' ', ' \n', '\n '])
+@pytest.mark.full
 def test_format_db_error_time_does_not_grow_with_whitespace(base, filler):
     small, large = (
         _wrapped(_FakeDriverError(f'bad{filler * size}value [SQL: SELECT 1]'), 'SELECT 1', {}) for size in (250, 1000)

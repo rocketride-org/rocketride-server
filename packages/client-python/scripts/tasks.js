@@ -27,13 +27,15 @@
  * Commands:
  *   setup - Sync source files to server dist (for server's internal use)
  *   build - Build Python wheel and sdist (for distribution)
- *   test  - Run pytest (starts test server automatically)
+ *   test  - Run pytest (starts test server automatically), without the tests marked full
+ *   test-full - The tests marked full (long-running or real-time-dependent), then test
  *   clean - Remove build artifacts
  */
 const path = require('path');
 const {
 	execCommand,
 	runPytest,
+	namesMarkers,
 	pytestPatternArgs,
 	syncDir,
 	formatSyncStats,
@@ -299,11 +301,15 @@ function makeSetupTestDepsAction() {
 /**
  * Run the Python SDK's tests against the server the test bracket started.
  *
+ * The tests marked `full` (long-running or real-time-dependent) are left out, or are the only
+ * ones run (`full`); a caller who gives `-m` through `--pytest` has made the selection instead.
+ *
  * @param {object} [options]  Builder options: `pytest` (arguments, one per value)
  *                            and `pytestPattern` (a `-k` expression).
+ * @param {boolean} [full]    Run the tests marked `full` instead of the others.
  * @returns {object} The action, its run step.
  */
-function makeRunPytestAction(options = {}) {
+function makeRunPytestAction(options = {}, full = false) {
 	return {
 		run: async (ctx, task) => {
 			// Load .env for test configuration
@@ -328,6 +334,7 @@ function makeRunPytestAction(options = {}) {
 			// Use absolute paths since cwd is dist/server
 			const testsDir = TESTS_DIR;
 			const extraArgs = ['-v', '--rootdir', PACKAGE_DIR];
+			if (!namesMarkers(options.pytest)) extraArgs.push('-m', full ? 'full' : 'not full');
 			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
 				// A worker count given there is held to MAX_TEST_WORKERS (scripts/lib/test-workers.js)
@@ -366,6 +373,7 @@ module.exports = {
 		{ name: 'client-python:stop-server', action: makeStopTestServerAction },
 		{ name: 'client-python:setup-test-deps', action: makeSetupTestDepsAction },
 		{ name: 'client-python:run-pytest', action: makeRunPytestAction },
+		{ name: 'client-python:run-pytest-full', action: (options) => makeRunPytestAction(options, true) },
 
 		// Public actions (have descriptions)
 		{
@@ -402,6 +410,24 @@ module.exports = {
 						teardown: makeStopTestServerAction(),
 						steps: ['client-python:run-pytest'],
 					}),
+				],
+			}),
+		},
+		{
+			name: 'client-python:test-full',
+			action: (options) => ({
+				description: 'Testing client-python, the long-running tests first',
+				steps: [
+					'server:build',
+					parallel(['nodes:build', 'ai:build', 'client-python:build'], 'Build dependencies'),
+					'client-python:setup-test-deps',
+					bracket({
+						name: 'py-test-server',
+						setup: makeStartTestServerAction(options),
+						teardown: makeStopTestServerAction(),
+						steps: ['client-python:run-pytest-full'],
+					}),
+					'client-python:test',
 				],
 			}),
 		},

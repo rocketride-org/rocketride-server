@@ -697,6 +697,7 @@ def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_form
     assert masked_time < 12 * plain_time, (plain_time, masked_time)
 
 
+@pytest.mark.full
 def test_masking_grows_linearly_with_the_line(control):
     """Four times the line must not approach quadratic (16x) growth; 8x allows normal noise."""
     credential_scrub.register_values(control, _connection_forms())
@@ -710,6 +711,7 @@ def test_masking_grows_linearly_with_the_line(control):
     assert large < 8 * small, (small, large)
 
 
+@pytest.mark.full
 def test_a_control_that_holds_nothing_costs_less_than_reading_the_line(control):
     """
     A run with no credential (most runs) pays one quick check per text event, nothing per form: less than the

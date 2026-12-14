@@ -559,13 +559,19 @@ environment as it is.
 
 ### What `test` and `test-full` run
 
-The long-running tests are kept out of `nodes:test` and `ai:test`. Each `test-full`
-task runs its long-running tests first and then everything its `test` task runs:
+The long-running tests are kept out of the `test` tasks, and so are the tests whose
+result depends on real time: a test that compares a measured duration with a bound,
+that sleeps a fixed interval and then expects something to have happened (or not), or
+that gives a real child process, server or socket a fixed number of seconds. Such a
+test fails on a machine that is only busy, so it carries `@pytest.mark.full` and runs
+behind a `test-full` task. Each `test-full` task runs these tests first and then
+everything its `test` task runs:
 
 | Task | Runs first | Then |
 | --- | --- | --- |
-| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the doors' tests of the ai package (`packages/ai/tests/ai/egress/doors`), their `slow` cases each in a process of its own | `nodes:test` |
-| `ai:test-full` | the ai tests marked `full` (the files listed in `packages/ai/tests/conftest.py`), then the ones marked `slow`, each in a process of its own | `ai:test` |
+| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the node tests marked `full` (`nodes/test`, and the static checks in `tests/`), then the doors' tests of the ai package (`packages/ai/tests/ai/egress/doors`), their `slow` cases each in a process of its own | `nodes:test` |
+| `ai:test-full` | the ai tests marked `full` (each one marked in its file, and every test of the files listed in `packages/ai/tests/conftest.py`), then the ones marked `slow`, each in a process of its own | `ai:test` |
+| `client-python:test-full` | the Python client's tests marked `full`, on a test server | `client-python:test` |
 
 The doors' tests are with the nodes because the door nodes (`rocketride_sql`,
 `rocketride_vector`, `rocketride_graph`) are what use the doors. A `nodes:test-full`
@@ -577,7 +583,13 @@ the selection names node tests. To run the doors' tests, or some of them, by the
 ./builder ai:run-pytest-doors --pytest=-k --pytest=test_values
 ```
 
-The hosted CI runs `test`, so it runs none of the long-running tests.
+A run that names its own markers (`--markers`, or `-m` through `--pytest`) is the
+caller's selection: no task adds `not full` to it, and `nodes:test-full` adds no pass of
+its own for the marked tests.
+
+The hosted CI runs `test`, so it runs none of the long-running or real-time-dependent
+tests. Run the `test-full` task of a module before merging a change to what its marked
+tests cover.
 
 ### Full tests (`fulltest`)
 

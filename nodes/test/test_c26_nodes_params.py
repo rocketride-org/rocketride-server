@@ -448,6 +448,7 @@ class _SlowBritishModelClient(_RecordingModelClient):
         super().load_model(model_name, model_type, loader_options)
 
 
+@pytest.mark.full
 def test_audio_tts_a_slow_language_load_never_blocks_a_loaded_language(monkeypatch, tmp_path):
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -535,6 +536,7 @@ class _GatedEmbeddings(_RecordingEmbeddings):
         return super().embed_query(text)
 
 
+@pytest.mark.full
 def test_embedding_openai_probes_a_cold_model_without_holding_up_a_built_one(monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

@@ -51,7 +51,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `builder` | Build system maintenance | inject, update |
 | `check-externals` | 3rd-party interface contract test framework | run, test |
 | `client-mcp` | MCP Protocol client | build, clean, test |
-| `client-python` | Python SDK | build, clean, test |
+| `client-python` | Python SDK | build, clean, test, test-full |
 | `client-typescript` | TypeScript/JavaScript SDK | build, check, clean, freeze, regen, test |
 | `docs` | Documentation site | build, check, clean, dev, export, serve, test |
 | `engine` | C++ engine and C++ nodes: compiled, or downloaded when the same C++ sources were built before | build, test, publish, signature |

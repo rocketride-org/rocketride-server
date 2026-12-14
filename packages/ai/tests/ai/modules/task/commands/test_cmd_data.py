@@ -904,6 +904,7 @@ def _stamp_units(prepare) -> float:
     return stamp / reference
 
 
+@pytest.mark.full
 def test_the_stamp_and_record_cost_stays_within_its_budget():
     """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
     assert _server() is not None
@@ -911,6 +912,7 @@ def test_the_stamp_and_record_cost_stays_within_its_budget():
     assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
 
 
+@pytest.mark.full
 def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
     """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
 

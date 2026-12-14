@@ -2709,6 +2709,7 @@ def test_scrubbing_keeps_the_scheme_and_host_of_every_url(url: str) -> None:
 
 
 @pytest.mark.parametrize('tail', ['', '://', '://user:pw@'], ids=['letters', 'then-scheme-separator', 'then-user'])
+@pytest.mark.full
 def test_scrubbing_a_long_run_of_letters_takes_one_pass(tail: str) -> None:
     """A remote's long message is scrubbed in one pass: no regular expression, and no time to speak of.
 

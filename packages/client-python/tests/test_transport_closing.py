@@ -8,6 +8,8 @@ binds ``on_closing``, which fires as soon as the receive loop stops.
 
 import asyncio
 
+import pytest
+
 from rocketride.core.transport_websocket import TransportWebSocket
 
 
@@ -33,6 +35,7 @@ class _Socket:
         """Nothing to release."""
 
 
+@pytest.mark.full
 async def test_on_closing_fires_before_a_running_handler_is_waited_for():
     order = []
     released = asyncio.Event()

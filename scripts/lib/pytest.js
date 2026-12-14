@@ -100,6 +100,19 @@ function splitPytestOpts(opts) {
 }
 
 /**
+ * Whether the caller's `--pytest` values select tests by marker (`-m`).
+ *
+ * A target that leaves marked tests out by default (`-m "not full"`) adds no
+ * marker expression of its own to such a run: the selection is the caller's.
+ *
+ * @param {string|string[]|undefined} opts  The `--pytest` values.
+ * @returns {boolean}
+ */
+function namesMarkers(opts) {
+	return splitPytestOpts(opts).some((token) => token === '-m' || (token.startsWith('-m') && !token.startsWith('--')));
+}
+
+/**
  * The pytest arguments of `--pytest-pattern`: its expression as one `-k`, or none.
  *
  * Every pytest target appends these after its own `--pytest` arguments, so the
@@ -199,6 +212,7 @@ async function collectPytestReport(ctx, run) {
 module.exports = {
 	runPytest,
 	splitPytestOpts,
+	namesMarkers,
 	pytestPatternArgs,
 	withoutXdistArgs,
 	requestsXdistWorkers,

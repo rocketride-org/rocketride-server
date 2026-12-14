@@ -272,6 +272,7 @@ class TestOtelConfig:
 
 
 class TestRunBridge:
+    @pytest.mark.full
     async def test_subscribes_wildcard_and_routes_events(self):
         client = FakeClient(connected=True)
         task, stop_event, mapper, metrics = _start_bridge(client)
@@ -328,6 +329,7 @@ class TestRunBridge:
         assert exit_code == 2
         assert 'monitor subscription failed' in capsys.readouterr().err
 
+    @pytest.mark.full
     async def test_reconnects_with_backoff_without_resubscribing(self):
         client = FakeClient(connected=True)
         task, stop_event, mapper, metrics = _start_bridge(client, initial_backoff=0.01, max_backoff=0.02)
@@ -347,6 +349,7 @@ class TestRunBridge:
         # reconnect); the bridge must not hand-roll a second add_monitor.
         assert len(client.monitor_calls) == 1
 
+    @pytest.mark.full
     async def test_shutdown_closes_spans_before_flushing_exporters(self):
         order = []
         client = FakeClient(connected=True)
@@ -358,6 +361,7 @@ class TestRunBridge:
         assert await task == 0
         assert order == ['close_all', 'shutdown']
 
+    @pytest.mark.full
     async def test_no_metrics_never_builds_metrics_and_drops_status(self):
         invoked = []
         client = FakeClient(connected=True)
@@ -388,6 +392,7 @@ class TestRunBridge:
         assert invoked == []  # metrics factory must not be called
         assert [name for name, _ in mapper.events] == ['apaevt_flow']
 
+    @pytest.mark.full
     async def test_mapper_exception_is_logged_not_fatal(self, capsys):
         class ExplodingMapper(FakeMapper):
             def handle_event(self, event_name, body):
@@ -410,6 +415,7 @@ class TestRunBridge:
         assert metrics.statuses == [{'state': 3}]
         assert 'mapper boom' in capsys.readouterr().err
 
+    @pytest.mark.full
     async def test_chains_and_restores_previous_event_handler(self):
         client = FakeClient(connected=True)
         seen = []
@@ -430,6 +436,7 @@ class TestRunBridge:
         # ...and is restored once the bridge exits
         assert client._caller_on_event is previous_handler
 
+    @pytest.mark.full
     async def test_fixture_replay_routes_all_recorded_events(self):
         records = json.loads(FIXTURE_PATH.read_text(encoding='utf-8'))
         assert len(records) == 24
@@ -567,6 +574,7 @@ class TestSignalOwnership:
         sys.platform == 'win32',
         reason='asyncio loop signal handlers are not supported on Windows (ProactorEventLoop)',
     )
+    @pytest.mark.full
     async def test_pre_existing_loop_signal_handler_is_not_stolen(self):
         import signal as signal_module
 
@@ -596,6 +604,7 @@ class TestSignalOwnership:
         finally:
             loop.remove_signal_handler(signal_module.SIGTERM)
 
+    @pytest.mark.full
     async def test_install_signal_handlers_false_registers_nothing(self):
         import signal as signal_module
 
@@ -681,6 +690,7 @@ class TestProviderOwnership:
     always shut down — including when the caller brings its own shutdown_fn.
     """
 
+    @pytest.mark.full
     async def test_caller_shutdown_fn_does_not_orphan_the_providers(self, monkeypatch):
         """The regression: a caller-supplied shutdown_fn used to REPLACE the providers'."""
         order = []
@@ -697,6 +707,7 @@ class TestProviderOwnership:
         # Caller first (it may want to flush what it owns), providers after.
         assert order == ['caller', 'provider']
 
+    @pytest.mark.full
     async def test_provider_shutdown_runs_when_caller_shutdown_raises(self, monkeypatch, capsys):
         """try/finally: a raising caller must not strand the bridge's own providers."""
         order = []
@@ -717,6 +728,7 @@ class TestProviderOwnership:
         # The caller's failure is reported, not swallowed silently.
         assert 'caller shutdown boom' in capsys.readouterr().err
 
+    @pytest.mark.full
     async def test_provider_shutdown_is_adopted_when_no_caller_shutdown(self, monkeypatch):
         order = []
         _stub_provider_build(monkeypatch, [], lambda: order.append('provider'))
@@ -729,6 +741,7 @@ class TestProviderOwnership:
         assert code == 0
         assert order == ['provider']
 
+    @pytest.mark.full
     async def test_only_the_metric_half_is_built_when_a_span_mapper_is_supplied(self, monkeypatch):
         """A supplied mapper_factory must not cost a TracerProvider + export thread."""
         build_calls = []
@@ -742,6 +755,7 @@ class TestProviderOwnership:
         assert code == 0
         assert build_calls == [{'with_tracer': False, 'with_meter': True}]
 
+    @pytest.mark.full
     async def test_only_the_trace_half_is_built_when_a_metrics_mapper_is_supplied(self, monkeypatch):
         build_calls = []
         _stub_provider_build(monkeypatch, build_calls, lambda: None)
@@ -754,6 +768,7 @@ class TestProviderOwnership:
         assert code == 0
         assert build_calls == [{'with_tracer': True, 'with_meter': False}]
 
+    @pytest.mark.full
     async def test_no_metrics_builds_the_trace_half_only(self, monkeypatch):
         """--no-metrics: nothing needs a meter, so none is requested."""
         build_calls = []
@@ -764,6 +779,7 @@ class TestProviderOwnership:
         assert code == 0
         assert build_calls == [{'with_tracer': True, 'with_meter': False}]
 
+    @pytest.mark.full
     async def test_both_factories_supplied_builds_no_providers(self, monkeypatch):
         build_calls = []
         _stub_provider_build(monkeypatch, build_calls, lambda: None)

@@ -462,6 +462,7 @@ def test_a_refused_message_post_keeps_only_the_start_of_its_body():
     assert raised.value.body == page[: streamable.ERROR_BODY_LIMIT]
 
 
+@pytest.mark.full
 def test_a_long_line_in_small_chunks_is_read_whole_in_linear_time():
     """An 8 MiB SSE line in 1 KiB chunks comes back whole, split on LF only, with the unterminated tail last."""
     import importlib

@@ -5450,6 +5450,7 @@ def test_a_walrus_in_a_nested_functions_default_binds_in_the_enclosing_scope_not
     assert _instance_shared(node) == ['IInstance.py:10']
 
 
+@pytest.mark.full
 def test_a_chain_of_lambda_defaults_is_read_once_per_scope(tmp_path):
     # Failing first: a lambda in a default was listed by every enclosing walk and processed again for each, so a chain
     # of lambda defaults cost twice as much per level; each scope is now processed once, and the rule still runs
