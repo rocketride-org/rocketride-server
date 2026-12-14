@@ -299,7 +299,7 @@ _STATUS_KEYS = (
 
 
 class RunSignals:
-    """Our runner's signal, by run token: set once a request it started on that run finishes.
+    """Our runner's signal, by run token: set once the last request it started on that run finishes.
 
     Bounded: the oldest tokens are forgotten first.
     """
@@ -317,6 +317,10 @@ class RunSignals:
             while len(self._events) > self._cap:
                 self._events.popitem(last=False)
         return event
+
+    def started(self, token: str) -> None:
+        """Signal that the runner started a request on ``token``."""
+        self.event(token).clear()
 
     def finished(self, token: str) -> None:
         """Signal that the runner's request on ``token`` finished."""
@@ -362,23 +366,22 @@ async def monitor(
         ``done``; ``reason`` (``ended``, ``finished``, ``idle``, ``gone`` or ``timeout``); the run's
         ``state``; and its last ``status``.
     """
-    runner = run_signals.event(token)
-    if runner.is_set():
-        return _monitor_answer(token, True, 'finished', None)
+    from rocketride.core.exceptions import CommandException
 
+    runner = run_signals.event(token)
     changed = asyncio.Event()
     heard: Dict[str, Any] = {}
 
     def hear(message: Dict[str, Any]) -> None:
         body = message.get('body') or {}
-        if message.get('event') == 'apaevt_status_update' and body.get('controlId') == token:
+        if body.get('controlId') != token:
+            return
+        if message.get('event') == 'apaevt_status_update':
             heard['status'] = body
-            heard['address'] = body.get('address') or body.get('__id')
             changed.set()
         elif message.get('event') == 'apaevt_task' and body.get('action') == 'end':
-            if heard.get('address') and any(task.get('id') == heard['address'] for task in body.get('tasks') or []):
-                heard['end'] = True
-                changed.set()
+            heard['end'] = True
+            changed.set()
 
     stop_hearing = client.subscribe_events(hear)
     key = {'token': token}
@@ -388,7 +391,7 @@ async def monitor(
             await client.add_monitor(key, ['summary', 'task'])
             subscribed = True
             status = await client.get_task_status(token) or {}
-        except Exception:
+        except CommandException:
             return _monitor_answer(token, True, 'gone', None)
         if status.get('state') in (5, 6) or status.get('completed'):
             return _monitor_answer(token, True, 'ended', status)
@@ -559,7 +562,7 @@ async def wait_for_app_build(
     app_id: str,
     registry_version: int,
     timeout: Annotated[float, Field(ge=0, le=APP_BUILD_MAX_WAIT_SECONDS)] = MONITOR_DEFAULT_SECONDS,
-) -> Any:
+) -> Optional[Dict[str, Any]]:
     """Wait for one app version's server build to finish, up to ``timeout`` seconds.
 
     Args:
@@ -568,9 +571,14 @@ async def wait_for_app_build(
         timeout: Seconds to wait (default 30, at most 45). Call again if the build is still going.
 
     Returns:
-        The build's state.
+        The version's entry in the app's version list: ``buildStatus`` is ``ok`` once built, or
+        still ``queued`` or ``building`` when the time ran out. A failed build raises.
     """
-    return await client.wait_for_app_build(app_id, registry_version, timeout=timeout)
+    try:
+        return await asyncio.wait_for(client.wait_for_app_build(app_id, registry_version), timeout)
+    except asyncio.TimeoutError:
+        rows = await client.list_deployments(app_id)
+        return next((row for row in rows if row.get('registryVersion') == registry_version), None)
 
 
 # ==== Deploying from the store =====================================================================
@@ -834,7 +842,7 @@ async def deploy_add_app(
             project_id = json.loads(contents.get(f'{slug}.rrapp', b'{}')).get('projectId')
         except (ValueError, AttributeError):
             project_id = None
-    merged = {**(metadata or {}), **({'projectId': project_id} if isinstance(project_id, str) and project_id else {})}
+    merged = {**({'projectId': project_id} if isinstance(project_id, str) and project_id else {}), **(metadata or {})}
     return await client.deploy.add(kind='app', data=data, metadata=merged or None, comment=comment)
 
 
@@ -969,7 +977,7 @@ async def deploy_verify_app(client: Any, app_root: str) -> Any:
     Returns:
         ``ok``, the ``checks`` (``id``, ``ok``, ``note``), ``file_count`` and ``uncompressed_bytes``.
     """
-    from ai.account.app_deploy import _ZIP_MAX_FILES, _ZIP_MAX_UNPACKED
+    from ai.account.app_deploy import _ZIP_MAX_UNPACKED
     from rocketride._app_pack import _APP_SLUG_RE, app_slug_of, env_file_refusal, is_env_file, is_npmrc_file
     from rocketride._app_pack import npmrc_holds_token, npmrc_token_refusal
     from rocketride.types.deploy import AppVerifyCheck, AppVerifyReport
@@ -1022,13 +1030,13 @@ async def deploy_verify_app(client: Any, app_root: str) -> Any:
             )
         )
     total = sum(sizes.values())
-    pack_ok = 0 < len(sizes) <= _ZIP_MAX_FILES and total <= _ZIP_MAX_UNPACKED
+    pack_ok = 0 < len(sizes) and total <= _ZIP_MAX_UNPACKED
     checks.append(
         AppVerifyCheck(
             'pack',
             pack_ok,
             f'{len(sizes)} files, {total} bytes'
-            + ('' if pack_ok else f' (needs 1 to {_ZIP_MAX_FILES} files and at most {_ZIP_MAX_UNPACKED} bytes)'),
+            + ('' if pack_ok else f' (needs at least 1 file and at most {_ZIP_MAX_UNPACKED} bytes)'),
         )
     )
     return AppVerifyReport(
@@ -1036,8 +1044,19 @@ async def deploy_verify_app(client: Any, app_root: str) -> Any:
     )
 
 
+def get_account_info(client: Any) -> Dict[str, Any]:
+    """Who you are signed in as: your profile, org, teams and team order.
+
+    Returns:
+        The sign-in identity, without ``userToken``: that is a durable key, and a tool result
+        lands in the chat.
+    """
+    return {key: value for key, value in (client.get_account_info() or {}).items() if key != 'userToken'}
+
+
 # The functions that are ours, by the name the model calls. Each takes the caller's SDK client first.
-HELPERS: Dict[str, Callable[..., Awaitable[Any]]] = {
+HELPERS: Dict[str, Callable[..., Any]] = {
+    'get_account_info': get_account_info,
     'monitor': monitor,
     'fs_read': fs_read,
     'fs_write': fs_write,

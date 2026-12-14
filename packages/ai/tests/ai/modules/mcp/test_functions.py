@@ -9,6 +9,7 @@ import zipfile
 import pytest
 import yaml
 from pydantic import ValidationError
+from rocketride.core.exceptions import CommandException
 
 from ai.modules.mcp import functions
 
@@ -107,7 +108,13 @@ class FakeSdk(FakeStore):
         return kwargs
 
     def get_account_info(self):
-        return {'devTeam': '', 'organization': {'teams': []}}
+        return {'userToken': 'rr_durable_key', 'devTeam': '', 'organization': {'teams': []}}
+
+    async def list_deployments(self, app_id):
+        return [{'registryVersion': 1, 'buildStatus': 'building'}]
+
+    async def wait_for_app_build(self, app_id, registry_version):
+        await asyncio.sleep(60)
 
     def subscribe_events(self, listener):
         self.listened.append(listener)
@@ -115,7 +122,7 @@ class FakeSdk(FakeStore):
 
     async def add_monitor(self, key, types):
         if self.refuse_monitor:
-            raise RuntimeError('Access denied: not your control, or it no longer exists')
+            raise CommandException({'message': 'Access denied: not your control, or it no longer exists'})
         for message in self.on_subscribe:
             asyncio.get_running_loop().call_later(0.01, self.emit, message)
 
@@ -175,6 +182,20 @@ async def test_a_call_checks_its_arguments_then_runs_on_the_callers_sdk():
     assert started == {'pipeline': pipeline, 'ttl': 60}
     with pytest.raises(ValidationError):
         await table['fs_list_dir'].run(FakeEngine(sdk), None, {'path': 'notes', 'recursive': True})
+
+
+@pytest.mark.asyncio
+async def test_get_account_info_leaves_out_the_durable_sign_in_key():
+    info = await functions.load_functions()['get_account_info'].run(FakeEngine(FakeSdk()), None, {})
+
+    assert 'userToken' not in info and info['devTeam'] == ''
+
+
+@pytest.mark.asyncio
+async def test_wait_for_app_build_answers_with_the_build_still_going_at_its_limit():
+    row = await functions.wait_for_app_build(FakeSdk(), 'notes', 1, timeout=0.05)
+
+    assert row == {'registryVersion': 1, 'buildStatus': 'building'}
 
 
 # ---- files and database, one call each -------------------------------------------------------------
@@ -306,13 +327,20 @@ async def test_an_app_with_an_env_file_is_refused():
 
 
 @pytest.mark.asyncio
-async def test_monitor_reports_a_run_that_ends_from_its_events():
+@pytest.mark.parametrize(
+    'end',
+    [
+        status_event('run-1', state=5, completed=True),
+        {'event': 'apaevt_task', 'body': {'action': 'end', 'controlId': 'run-1'}},
+    ],
+)
+async def test_monitor_reports_a_run_that_ends_from_its_events(end):
     sdk = FakeSdk()
-    sdk.on_subscribe = [status_event('run-1', state=5, completed=True)]
+    sdk.on_subscribe = [{'event': 'apaevt_task', 'body': {'action': 'end', 'controlId': 'another-run'}}, end]
 
     answer = await functions.monitor(sdk, 'run-1', timeout=5)
 
-    assert (answer['done'], answer['reason'], answer['state']) == (True, 'ended', 'completed')
+    assert (answer['done'], answer['reason']) == (True, 'ended')
     assert sdk.listened == []
 
 
@@ -332,10 +360,14 @@ async def test_monitor_counts_nothing_in_progress_as_done():
 @pytest.mark.asyncio
 async def test_monitor_waits_on_the_runner_and_knows_a_run_that_is_gone():
     sdk = FakeSdk()
+    functions.run_signals.started('run-3')
     asyncio.get_running_loop().call_later(0.01, functions.run_signals.finished, 'run-3')
 
+    answer = await functions.monitor(sdk, 'run-3', timeout=5)
+    assert (answer['reason'], answer['state']) == ('finished', 'running')
     assert (await functions.monitor(sdk, 'run-3', timeout=5))['reason'] == 'finished'
-    assert (await functions.monitor(sdk, 'run-3', timeout=5))['reason'] == 'finished'
+    functions.run_signals.started('run-3')
+    assert (await functions.monitor(sdk, 'run-3', timeout=0.05))['reason'] == 'timeout'
 
     sdk.refuse_monitor = True
     assert (await functions.monitor(sdk, 'run-4', timeout=5))['reason'] == 'gone'
