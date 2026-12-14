@@ -281,7 +281,7 @@ export function createAgentConnectionsStore(options: IAgentConnectionsStoreOptio
 	 * read for. A host with a session hook starts a newer load on the change,
 	 * which the sequence check already catches; a host without one changes
 	 * the identity silently, so the load's answer, success or failure, is
-	 * another person's and is read again for whom it is now (R225). An
+	 * another person's and is read again for whom it is now. An
 	 * identity not known yet (null) is not a change: as at the start of a
 	 * load, the data read stays until the host names someone.
 	 *

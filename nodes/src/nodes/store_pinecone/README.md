@@ -82,7 +82,7 @@ Retrieval Score (`score`, default `0.7`) is the minimum converted score a semant
 The API key is trimmed before the Pinecone client is created, and a key of
 blank spaces stops the node at start with "Pinecone: no API key: set the node's
 API key." Saving the node never contacts Pinecone: a save checks the settings'
-shape, the collection name and that the key is not an unfilled reference, and
+shape and the collection name, and
 warns about a key of blank spaces in the same words. The key is first used by
 the store's first call, which names a refused key as "Pinecone: Pinecone refused
 the key: check the node's API key" and a service it cannot reach as "Pinecone:

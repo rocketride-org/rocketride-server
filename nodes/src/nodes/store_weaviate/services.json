@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "Weaviate",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
@@ -153,7 +154,6 @@
 		},
 		"weaviate.apikey": {
 			"base": "vector.apikey",
-			"env": "ROCKETRIDE_WEAVIATE_APIKEY",
 			"required": true
 		},
 		"weaviate.serverName": {

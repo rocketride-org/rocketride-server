@@ -27,7 +27,7 @@
 
 // An app's sidebar and status-bar nodes render in the shell chrome, outside the
 // app outlet's TelemetryProvider; AppLayout carries the app's reporter onto them
-// (withReporter), so a component there reports as the app does (R262).
+// (withReporter), so a component there reports as the app does.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';

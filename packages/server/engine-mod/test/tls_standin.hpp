@@ -59,7 +59,7 @@ namespace engine::test {
 ///		Bounds a socket's reads and writes to five seconds, so a peer that
 ///		sends nothing (no TLS bytes after connecting, no reply) fails the
 ///		call that waits for it, and never hangs the worker or the test's
-///		teardown (R333)
+///		teardown
 //-------------------------------------------------------------------------
 inline void boundIo(StandInProxy::Socket socket) noexcept {
 #if ROCKETRIDE_PLAT_WIN

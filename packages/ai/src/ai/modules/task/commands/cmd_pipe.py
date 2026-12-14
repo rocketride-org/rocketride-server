@@ -256,10 +256,16 @@ class DeployPipeCommands(_DeployBase):
                     'a scheduled or run-now run has no session to resolve a name, so declare each as =team/<tid>/...'
                 )
 
-        # Step 4: what fires it must be something its kind of source takes
+        # Step 4: what fires it must be something its kind of source takes, its node read as the rail serves
+        # it with no caller: a scheduled or run-now run has none, and the scheduler judges each firing by
+        # that same read, so the version the caller's own rungs serve them is not the one that will run
         if fires is not None:
             refusal = await schedule_refusal(
-                pipeline, source_id, services_catalog.get_service, run_now=fires == 'run', window=window
+                pipeline,
+                source_id,
+                services_catalog.lookup_for(None),
+                run_now=fires == 'run',
+                window=window,
             )
             if refusal:
                 raise ValueError(refusal)
@@ -283,9 +289,10 @@ class DeployPipeCommands(_DeployBase):
             return
         window = ((dep.get('schedules') or {}).get(source_id) or {}).get('ttl')
 
-        # Step 2: the version it points at, its source judged by the one rule
+        # Step 2: the version it points at, its source judged by the one rule, its node read with no caller
+        # as the firing reads it
         pipeline = await account.deployments_artifact(org_id, project_id, dep['version'])
-        refusal = await schedule_refusal(pipeline, source_id, services_catalog.get_service, window=window)
+        refusal = await schedule_refusal(pipeline, source_id, services_catalog.lookup_for(None), window=window)
         if refusal:
             raise ValueError(refusal)
 
@@ -300,18 +307,23 @@ class DeployPipeCommands(_DeployBase):
         if not isinstance(version, int):
             raise ValueError('version is required and must be an integer')
 
-        team_id = self._require_team(args, 'task.control')
+        # The org and the actor of one session, read before the first await:
+        # the pointer must never carry this session's org beside the next
+        # session's dev team or actor. The check after the awaits
+        # (_require_same_session) refuses the write when a second `auth`
+        # replaced the session meanwhile
         org_id = self._org_id()
+        standing, actor = self._session_snapshot()
+
+        # The target, with the publish permission of the artifact's own kind:
+        # a pipeline's or a node's, which only the registry tells apart
+        team_id = await self._require_publish_target(args, org_id, project_id)
 
         # The billing decision happens HERE, at pointer time (absolute):
         # team audiences bill themselves; @me stamps the publisher's dev
         # team or refuses; @org and @public bill no team. Runs read the stamp
-        # and never resolve. Read with the org and the actor, one session's,
-        # before the first await (R314): the store gate below awaits, and the
-        # pointer must never carry this session's org beside the next
-        # session's dev team or actor
+        # and never resolve
         billing_team = self._billing_team_of(team_id)
-        standing, actor = self._session_snapshot()
 
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
@@ -348,7 +360,7 @@ class DeployPipeCommands(_DeployBase):
         """
         org_id = self._org_id()
         # The org and the visible slice are one session's, read before the
-        # first await, and the rows go back only to that session (R314): a
+        # first await, and the rows go back only to that session: a
         # second `auth` during the query never filters this org's rows by the
         # next session's teams, nor receives them
         standing = session_standing(getattr(self, '_account_info', None))
@@ -407,10 +419,13 @@ class DeployPipeCommands(_DeployBase):
     ) -> Dict[str, Any]:
         """Shared body of enable/disable/remove: flip state, resync, audit."""
         project_id = self._registry_id(args.get('projectId'))
-        team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
-        # One session's org and actor (R314): the audit row names who flipped it
+        # One session's org and actor: the audit row names who flipped it
         standing, actor = self._session_snapshot()
+        # Enabling, disabling and removing a publication are publishing: the
+        # publish permission of the artifact's own kind, on the target
+        team_id = await self._require_publish_target(args, org_id, project_id)
+        self._require_same_session(standing)
 
         dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
         self._scheduler.sync(org_id, dep)
@@ -462,7 +477,7 @@ class DeployPipeCommands(_DeployBase):
 
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
-        # One session's org and actor, before the artifact check awaits (R314)
+        # One session's org and actor, before the artifact check awaits
         standing, actor = self._session_snapshot()
 
         # The source must exist in the deployed artifact — a schedule for a
@@ -511,7 +526,7 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError('sourceId is required')
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
-        # One session's org and actor, before the resumable check awaits (R314)
+        # One session's org and actor, before the resumable check awaits
         standing, actor = self._session_snapshot()
 
         # A schedule its source no longer takes stays paused
@@ -552,7 +567,7 @@ class DeployPipeCommands(_DeployBase):
         team_id = self._require_team(args, 'task.control')
         org_id = self._org_id()
 
-        # One session's org and actor, before the artifact check awaits (R314)
+        # One session's org and actor, before the artifact check awaits
         standing, actor = self._session_snapshot()
 
         # Same artifact-membership guard as schedule_set (shared argument).
@@ -609,7 +624,7 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError('sourceId is required')
         team_id = self._require_team(args, 'task.control', unattended=True)
         org_id = self._org_id()
-        # One session's org and actor, before the first await (R314): the run
+        # One session's org and actor, before the first await: the run
         # starts only while that session is the connection's, and its audit
         # row names who fired it
         standing, actor = self._session_snapshot()
@@ -781,7 +796,7 @@ class DeployPipeCommands(_DeployBase):
         ``version`` is None), as it does for ``submit()``; nothing has to be
         running on any rung.
         """
-        from .. import services_catalog
+        from .. import node_store, services_catalog
         from ..address import build_address, refuse_team_option
         from ai.common.parameters import describe_parameters
 
@@ -796,7 +811,7 @@ class DeployPipeCommands(_DeployBase):
         if account_info is None:
             raise PermissionError('Not authenticated')
         # The resolution is for this session: one replaced while it awaits
-        # (a second `auth`) gets no permission check and no map (R314)
+        # (a second `auth`) gets no permission check and no map
         standing = session_standing(getattr(self, '_account_info', None))
         refuse_team_option(args)
 
@@ -824,13 +839,15 @@ class DeployPipeCommands(_DeployBase):
             # request on it needs; @me is the caller's own, @public is anyone's
             self.verify_team_permission(deployment.team, 'task.data')
 
-        # Step 3: the pinned artifact the decision read, projected through the catalog
-        interfaces = await pipe_interfaces(
-            resolution.artifact, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
-        )
-        sources = await pipe_sources(
-            resolution.artifact, parsed.developer_id, parsed.pipe_id, services_catalog.get_service
-        )
+        # Step 3: the pinned artifact the decision read, projected through the catalog: its nodes resolved
+        # once, as the rail serves them to the caller (one it is not served describes nothing), for the
+        # interfaces, the sources and the parameters alike
+        nodes = await node_store.resolve(account_info, resolution.artifact, strict=False)
+        self._require_same_session(standing)
+        node_store.use(nodes)
+        lookup = services_catalog.lookup_in(nodes)
+        interfaces = await pipe_interfaces(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
+        sources = await pipe_sources(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
         body: Dict[str, Any] = {
             'address': pipe_address,
             'rung': pin.rung,
@@ -858,7 +875,7 @@ class DeployPipeCommands(_DeployBase):
             ``{address, rung, version: None, name?, teamId?, interfaces, sources,
             parameters}`` — a live run has no registry version to report.
         """
-        from .. import services_catalog
+        from .. import node_store, services_catalog
         from ..address import build_address, parse_address
         from ai.common.parameters import describe_parameters
 
@@ -873,9 +890,13 @@ class DeployPipeCommands(_DeployBase):
         pipeline = control.pipeline
         rung = control.rung
         owner_id = control.owner_id
+        # The spec's nodes as the control resolved them at its start, read with the spec
+        nodes = {**control.platform_nodes, **control.nodes}
+        node_store.use(nodes)
+        lookup = services_catalog.lookup_in(nodes)
 
-        interfaces = await pipe_interfaces(pipeline, parsed.developer_id, parsed.pipe_id, services_catalog.get_service)
-        sources = await pipe_sources(pipeline or {}, parsed.developer_id, parsed.pipe_id, services_catalog.get_service)
+        interfaces = await pipe_interfaces(pipeline, parsed.developer_id, parsed.pipe_id, lookup)
+        sources = await pipe_sources(pipeline or {}, parsed.developer_id, parsed.pipe_id, lookup)
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
             'rung': rung,

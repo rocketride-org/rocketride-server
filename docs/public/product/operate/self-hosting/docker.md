@@ -57,8 +57,9 @@ itself. Widen it only behind TLS and with a strong key (see
 - **Platform:** `linux/amd64` only. On Apple Silicon add
   `--platform linux/amd64` (Docker runs it under emulation — fine for
   development; the VS Code extension does the same).
-- **Carries the node archive** in `/opt/nodes`, so runs get their nodes without
-  internet access.
+- **Carries every node** in `/opt/rocketride/seed`: the server publishes them at
+  start, and a run downloads the ones its pipeline names from the server, so runs
+  get their nodes without internet access.
 - **Runs as non-root** (user `rocketride`, uid 1000), listens on **5565**, and starts
   the engine bound to all container interfaces — the port mapping above is
   what controls actual exposure.
@@ -77,8 +78,8 @@ The engine reads configuration from its environment — pass variables with
 `-e`/`--env-file`:
 
 - **Provider credentials** for your pipelines (OpenAI, Anthropic, database
-  DSNs, …): set them in the engine's environment and reference them from
-  node config as `${VAR}` — see
+  DSNs, …) do not go here: a node's key is its connection, and nothing
+  fills a `${...}` placeholder in a pipeline — see
   [Self-hosting](/operate/self-hosting#provider-credentials).
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see
