@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-14T20:01:47.040Z
-// Source commit: 9c4db234c3b5f33951d4683cfc3450cd317dccc2
+// Generated:     2026-12-14T20:57:23.993Z
+// Source commit: 959f191c152a0956c8580a86aad1d6335b65b75b
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -17478,6 +17478,14 @@ export interface IDataGridProps<Row extends Record<string, unknown>> {
     emptyDescription?: string;
     /** Row click (ignored for clicks on action buttons inside the row). */
     onRowClick?: (row: Row) => void;
+    /**
+     * Enter on the focused row. Setting this turns on
+     * keyboard rows: Arrow Up/Down, Page Up/Down and Home/End (also with
+     * Ctrl) move focus between the displayed rows, a click focuses its row,
+     * and tabbing back into the grid resumes from the row focused last. Pass
+     * the `onRowClick` handler too when Enter should do what a click does.
+     */
+    onRowActivate?: (row: Row) => void;
     /** Remote load failure (prior rows are kept; an overlay shows briefly). */
     onLoadError?: (error: Error) => void;
     /**
