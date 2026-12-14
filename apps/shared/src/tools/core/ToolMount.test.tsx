@@ -36,10 +36,10 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { usePrefs } from 'shell';
-import type { IPrefsApi } from 'shell';
-import { prefsTopic } from 'shell/src/components/workspace/prefsStore';
-import type { IPrefsBus } from 'shell/src/components/workspace/prefsStore';
-import { WorkspaceStore } from 'shell/src/workspace/workspaceStore';
+import type { IPrefsApi, IPrefsBus } from 'shell';
+// The test drives the full app's real store; the barrel does not export it, and nothing here is bundled
+// eslint-disable-next-line no-restricted-imports
+import { prefsTopic, WorkspaceStore } from 'shell/core';
 import { registerBuiltinTool } from './registry';
 import { ToolMount } from './ToolMount';
 
