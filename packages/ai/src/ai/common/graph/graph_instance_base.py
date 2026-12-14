@@ -50,12 +50,13 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from rocketlib import IInstanceBase, error, tool_function, warning
+from rocketlib import IInstanceBase, debug, error, monitorUser, tool_function, warning
 from rocketlib.types import IInvokeLLM
 
 from ai.common.schema import Answer, Question, QuestionType
 from ai.common.table import Table
 from ai.common.utils import json_number, normalize_tool_input, parse_bool, require_str
+from ai.common.utils.open_tool import announce_open_tool
 
 from .cypher_safety import CYPHER_SYNTAX_REFUSALS, check_read_cypher
 from .graph_global_base import (
@@ -108,6 +109,18 @@ class GraphInstanceBase(IInstanceBase, ABC):
         if refused in CYPHER_SYNTAX_REFUSALS:
             return f'Generated query is not valid Cypher: {refused}'
         return f'Generated query contains write or admin clauses: {refused}'
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def beginInstance(self) -> None:
+        """Announce this node's front end once per control, as the database base does."""
+        self._announceOpenTool()
+
+    def _announceOpenTool(self) -> None:
+        """Publish the Graph Explorer ``open-tool`` note (``announce_open_tool``)."""
+        announce_open_tool(self.IGlobal, 'rocketride.graph', monitorUser, debug)
 
     # ------------------------------------------------------------------
     # The session the IGlobal's hooks run on, and the refusals of a door
