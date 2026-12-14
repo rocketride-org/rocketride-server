@@ -1,36 +1,47 @@
 """
 Unit tests for ai.modules.task.services_catalog.
 
-The catalog is a build-once cache over the engine's bulk service
-definitions: the master view keeps full entries, the summary view keeps
-display fields plus a deduplicated icon table (service ``icon`` fields are
-opaque ids into ``summary['icons']``), and the absolute icon path the
-engine resolves at load time never appears in either view.
+The catalogue answers two questions: the list of the nodes a caller is
+served, as summaries (the rail's rows, and the engine's own nodes of a
+server started --nodes), with a deduplicated icon table (each summary's
+``icon`` an opaque id into ``icons``); and one node's full entry, as the rail
+serves it to the caller. The absolute icon path the engine resolves never
+appears in either answer.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from ai.account import node_deploy
 from ai.modules.task import services_catalog
+
+INTERNAL = services_catalog.PROTOCOL_CAPS.INTERNAL
 
 
 @pytest.fixture(autouse=True)
-def cold_cache():
-    """Every test starts and ends with an empty catalog cache."""
-    services_catalog.invalidate()
-    yield
-    services_catalog.invalidate()
+def fresh(monkeypatch):
+    """Every test starts with the engine's own nodes unread, and the rail serving nothing."""
+    monkeypatch.setattr(services_catalog, '_engine_listing', None)
+    rail = {}
+
+    async def list_nodes(account_info):
+        rail.setdefault('asked', []).append(account_info)
+        return rail.get('nodes', {})
+
+    monkeypatch.setattr(node_deploy, 'list_nodes', list_nodes)
+    return rail
 
 
-def _fake_definitions(tmp_path):
+def _engine(monkeypatch, tmp_path, calls=None):
     """
-    Build a raw engine response exercising the icon corner cases:
+    The engine's own nodes (a server started --nodes), exercising the icon corner cases:
 
     - ``ocr`` / ``ocr_twin``   — two services, same icon FILE (shared path)
     - ``copycat``              — different file, byte-identical CONTENT
     - ``clash``                — same FILENAME as ocr's, different content
     - ``noicon``               — icon path that does not exist on disk
+    - ``hidden``               — an internal node
     """
     (tmp_path / 'a').mkdir()
     (tmp_path / 'b').mkdir()
@@ -42,26 +53,41 @@ def _fake_definitions(tmp_path):
     clash.write_text('<svg>different</svg>', encoding='utf-8')
 
     def entry(icon_path, **extra):
-        return {'title': 'T', 'protocol': 'p', 'icon': str(icon_path), **extra}
+        return {'title': 'T', 'protocol': 'p', 'capabilities': 0, 'icon': str(icon_path), **extra}
 
-    return {
+    raw = {
         'services': {
-            'ocr': entry(shared, General={'fields': [{'name': 'language'}]}),
+            'ocr': entry(shared, properties=[{'name': 'language', 'path': 'language'}]),
             'ocr_twin': entry(shared),
             'copycat': entry(copy),
             'clash': entry(clash),
             'noicon': entry(tmp_path / 'missing.svg'),
+            'hidden': entry(shared, capabilities=INTERNAL),
         },
         'version': 42,
     }
 
+    def listing(custom, internal):
+        assert custom == [] and internal is True
+        if calls is not None:
+            calls.append(1)
+        return raw
+
+    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', listing)
+    monkeypatch.setattr(
+        services_catalog, 'getServiceDefinition', lambda name: {} if name.lower() in raw['services'] else None
+    )
+    return raw
+
+
+# ==== The list ===========================================================================
+
 
 @pytest.mark.asyncio
-async def test_summary_dedups_icons_by_content(monkeypatch, tmp_path):
-    raw = _fake_definitions(tmp_path)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
+async def test_the_list_dedups_icons_by_content(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
 
-    summary = await services_catalog.get_summary()
+    summary = await services_catalog.get_summary(None)
     svcs, icons = summary['services'], summary['icons']
 
     assert summary['version'] == 42
@@ -76,100 +102,161 @@ async def test_summary_dedups_icons_by_content(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_summary_drops_schema_and_paths(monkeypatch, tmp_path):
-    raw = _fake_definitions(tmp_path)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
+async def test_the_list_drops_the_schema_the_paths_and_the_internal_nodes(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
 
-    summary = await services_catalog.get_summary()
+    summary = await services_catalog.get_summary(None)
     ocr = summary['services']['ocr']
 
     assert ocr['title'] == 'T'
-    # No config schema sections in the summary
-    assert 'General' not in ocr
-    # icon is an id into the table, never a filesystem path
-    assert ocr['icon'] in summary['icons']
+    # No config schema in the summary
+    assert 'properties' not in ocr
+    # icon is an id into the table, never a filesystem path, and the SVG rides the table alone
+    assert ocr['icon'] in summary['icons'] and 'iconSvg' not in ocr
+    assert 'icon' not in summary['services']['noicon']
+    assert 'hidden' not in summary['services']
 
 
 @pytest.mark.asyncio
-async def test_summary_carries_a_sources_kind_and_a_nodes_door_probe(monkeypatch, tmp_path):
-    """How work reaches a source and a node's on-demand door Test ride the summary; none declared, none carried."""
-    raw = _fake_definitions(tmp_path)
+async def test_the_list_carries_a_sources_kind_and_a_nodes_door_probe(monkeypatch, tmp_path):
+    raw = _engine(monkeypatch, tmp_path)
     raw['services']['ocr']['sourceKind'] = 'request'
     raw['services']['ocr']['probe'] = {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
 
-    summary = await services_catalog.get_summary()
+    services = (await services_catalog.get_summary(None))['services']
 
-    assert summary['services']['ocr']['sourceKind'] == 'request'
-    assert summary['services']['ocr']['probe'] == {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
-    assert 'sourceKind' not in summary['services']['ocr_twin']
-    assert 'probe' not in summary['services']['ocr_twin']
+    assert services['ocr']['sourceKind'] == 'request'
+    assert services['ocr']['probe'] == {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
+    assert 'sourceKind' not in services['ocr_twin'] and 'probe' not in services['ocr_twin']
 
 
 @pytest.mark.asyncio
-async def test_get_service_returns_full_entry_without_icon(monkeypatch, tmp_path):
-    raw = _fake_definitions(tmp_path)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-
-    entry = await services_catalog.get_service('ocr')
-
-    assert entry is not None
-    # Full entry keeps the config schema...
-    assert entry['General'] == {'fields': [{'name': 'language'}]}
-    # ...and carries no icon at all (path or otherwise)
-    assert 'icon' not in entry
-    assert 'iconSvg' not in entry
-
-
-@pytest.mark.asyncio
-async def test_missing_icon_file_is_tolerated(monkeypatch, tmp_path):
-    raw = _fake_definitions(tmp_path)
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: raw)
-
-    summary = await services_catalog.get_summary()
-
-    assert 'icon' not in summary['services']['noicon']
-
-
-@pytest.mark.asyncio
-async def test_build_runs_once_until_invalidated(monkeypatch, tmp_path):
-    raw = _fake_definitions(tmp_path)
-    calls = {'n': 0}
-
-    def counting(custom):
-        calls['n'] += 1
-        return raw
-
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', counting)
-
-    await services_catalog.get_summary()
-    await services_catalog.get_service('ocr')
-    await services_catalog.get_summary()
-    assert calls['n'] == 1
-
-    services_catalog.invalidate()
-    await services_catalog.get_summary()
-    assert calls['n'] == 2
-
-
-@pytest.mark.asyncio
-async def test_the_nodes_eaas_serves_join_the_catalogue_with_their_inline_icon(monkeypatch, tmp_path):
-    served = [{'protocol': 'provider_x://'}]
-    monkeypatch.setattr(services_catalog.node_store, 'custom', lambda: served)
-    raw = _fake_definitions(tmp_path)
-    raw['services']['provider_x'] = {
-        'title': 'X',
-        'protocol': 'p',
-        'icon': 'data:image/svg+xml;base64,PHN2ZyBpZD0ieCIvPg==',
+async def test_the_rails_nodes_are_listed_for_the_caller_from_their_summaries(monkeypatch, tmp_path, fresh):
+    _engine(monkeypatch, tmp_path)
+    caller = object()
+    fresh['nodes'] = {
+        'llm_x': {
+            'summary': {
+                'title': 'X',
+                'protocol': 'llm_x://',
+                'capabilities': 0,
+                'iconSvg': '<svg>shared</svg>',
+                'credentials': {'type': 'xkey', 'label': 'X key'},
+            }
+        },
+        'acme.echo': {
+            'summary': {
+                'title': 'Echo',
+                'protocol': 'acme.echo://',
+                'secrets': [{'path': 'apikey', 'title': 'API key', 'required': True}],
+            }
+        },
+        'rail_hidden': {'summary': {'title': 'H', 'protocol': 'rail_hidden://', 'capabilities': INTERNAL}},
     }
+
+    summary = await services_catalog.get_summary(caller)
+    services = summary['services']
+
+    assert fresh['asked'] == [caller]
+    # The rail's icon shares the table entry of the engine's byte-identical one
+    assert services['llm_x']['icon'] == services['ocr']['icon']
+    assert services['llm_x']['credentials'] == {'type': 'xkey', 'label': 'X key'}
+    assert services['acme.echo']['secrets'] == [{'path': 'apikey', 'title': 'API key', 'required': True}]
+    assert 'icon' not in services['acme.echo'] and 'iconSvg' not in services['llm_x']
+    assert 'rail_hidden' not in services
+
+
+@pytest.mark.asyncio
+async def test_an_engines_own_node_wins_over_the_rails_of_the_same_name(monkeypatch, tmp_path, fresh):
+    _engine(monkeypatch, tmp_path)
+    fresh['nodes'] = {'ocr': {'summary': {'title': 'Rail OCR', 'protocol': 'ocr://'}}}
+
+    services = (await services_catalog.get_summary(None))['services']
+
+    assert services['ocr']['title'] == 'T'
+
+
+@pytest.mark.asyncio
+async def test_the_engines_own_nodes_are_read_once_per_process(monkeypatch, tmp_path):
+    calls = []
+    _engine(monkeypatch, tmp_path, calls)
+
+    await services_catalog.get_summary(None)
+    await services_catalog.get_service('ocr', None)
+    await services_catalog.get_summary(None)
+
+    assert calls == [1]
+
+
+# ==== One node ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_an_engines_own_node_is_its_full_entry_without_icon(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
+
+    entry = await services_catalog.get_service('OCR', None)
+
+    # The full entry keeps the config schema, and carries no icon at all (path or otherwise)
+    assert entry['properties'] == [{'name': 'language', 'path': 'language'}]
+    assert 'icon' not in entry and 'iconSvg' not in entry
+
+
+@pytest.mark.asyncio
+async def test_a_rail_node_is_resolved_for_the_caller_alone_and_answered_without_its_icon(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
+    caller = object()
     asked = []
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', lambda custom: asked.append(custom) or raw)
+    entry = {'title': 'X', 'protocol': 'llm_x://', 'icon': 'data:image/svg+xml;base64,PHN2Zy8+', 'properties': []}
 
-    summary = await services_catalog.get_summary()
+    async def resolve(account_info, pipeline, *, strict=True):
+        asked.append((account_info, pipeline, strict))
+        return {'llm_x': {'definition': {}, 'entry': entry, 'schema': {}}}
 
-    assert asked == [served]
-    assert summary['icons'][summary['services']['provider_x']['icon']] == '<svg id="x"/>'
+    monkeypatch.setattr(services_catalog.node_store, 'resolve', resolve)
+
+    found = await services_catalog.get_service('rocketride.llm_x', caller)
+
+    assert found == {'title': 'X', 'protocol': 'llm_x://', 'properties': []}
+    # One node by name, the one the caller asked for, described as far as it can be
+    assert asked == [(caller, {'component': {'provider': 'rocketride.llm_x'}}, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_node_the_rail_does_not_serve_the_caller_is_none(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        return {}
+
+    monkeypatch.setattr(services_catalog.node_store, 'resolve', resolve)
+
+    assert await services_catalog.get_service('nope', None) is None
+    assert await services_catalog.get_service('', None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_over_a_controls_own_nodes_reads_no_rail(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        raise AssertionError('a control answers from its own nodes')
+
+    monkeypatch.setattr(services_catalog.node_store, 'resolve', resolve)
+    lookup = services_catalog.lookup_in({'llm_x': {'entry': {'title': 'X', 'icon': 'data:,x'}}})
+
+    assert await lookup('llm_x') == {'title': 'X'}
+    assert (await lookup('ocr'))['title'] == 'T'
+    assert await lookup('llm_y') is None
 
 
 def test_an_inline_icon_that_is_not_base64_is_read_too():
     assert services_catalog._read_icon('data:image/svg+xml;utf8,%3Csvg%20id%3D%22x%22%2F%3E') == '<svg id="x"/>'
+
+
+def test_an_icon_file_that_is_not_utf8_text_is_no_icon_and_never_raises(tmp_path):
+    # Raised, it would fail the engine's whole listing, and every list after it
+    broken = tmp_path / 'broken.svg'
+    broken.write_bytes(b'<svg>\xff\xfe</svg>')
+
+    assert services_catalog._read_icon(str(broken)) is None

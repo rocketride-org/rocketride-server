@@ -1889,6 +1889,19 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                                 }
                             }};
 
+        // The reader has read once before any pipe is taken. Nothing else
+        // made this thread wait for it: on a loaded machine the new thread
+        // first ran after all of the work below, read nothing while the
+        // stacks moved, and the count below was 0
+        {
+            const auto until =
+                std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (reads.load() == 0 &&
+                   std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(reads.load() > 0);
+
         // The controls span the growth: one has run before the first pipe
         // is built, and one after the last, before they are stopped (the
         // loop runs at least 300, as a stress)

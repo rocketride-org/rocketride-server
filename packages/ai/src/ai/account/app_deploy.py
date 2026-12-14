@@ -85,7 +85,13 @@ from ai.account.app_rows import (
 )
 from pydantic import ValidationError
 
-from ai.account.models import APP_ENTRY_ADAPTER, resolve_org_permissions, team_id_of_name
+from ai.account.models import (
+    APP_ENTRY_ADAPTER,
+    PUBLISH_PERMISSIONS,
+    resolve_org_permissions,
+    resolve_task_permissions,
+    team_id_of_name,
+)
 from ai.account.pipe_deploy import pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
@@ -420,6 +426,11 @@ def _resolve_target(conn: Any, target: str) -> Dict[str, str]:
         team_id = team_id_of_name(info, decoded.ref)
     if not team_id:
         raise ValueError(f'Unknown team: {target!r} (you are not a member, or it does not exist)')
+    # A team's rung is published, disabled and removed by the members who hold the app publish permission
+    # on that team (an org admin holds it on every team). The caller's own space needs none
+    permission = PUBLISH_PERMISSIONS['app']
+    if permission not in resolve_task_permissions(info, team_id):
+        raise ValueError(f"Publishing an app to a team needs the '{permission}' permission on that team")
     return _enrich_audience(conn, {'type': 'team', 'id': team_id})
 
 

@@ -214,7 +214,7 @@ class FakeEngineClient:
         self.sent.append({'token': token, 'data': data, 'objinfo': objinfo, 'mimetype': mimetype})
         return self._result
 
-    async def get_services(self, *, definitions=False):
+    async def get_services(self):
         self.get_services_calls += 1
         return self._services
 

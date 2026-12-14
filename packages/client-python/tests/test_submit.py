@@ -101,7 +101,36 @@ def test_small_data_travels_inline_in_one_request():
     assert client.sent == []
 
 
-def test_on_sse_always_streams_even_for_a_tiny_payload():
+def test_on_sse_goes_inline_to_a_server_that_names_one_frame_requests():
+    """The callback is registered under the request's number while it runs, and gone once it is answered."""
+
+    class _Numbered(_Client):
+        registered = None
+
+        def build_request(self, command, arguments=None, token=None):
+            return {**super().build_request(command, arguments, token), 'seq': 17}
+
+        def _register_sse_request(self, seq, callback):
+            self.registered = [('in', seq, callback)]
+
+        def _unregister_sse_request(self, seq):
+            self.registered.append(('out', seq))
+
+    client = _Numbered()
+    client._connect_result = {'serverFeatures': ['process']}
+
+    async def on_sse(kind, body):
+        return None
+
+    result = _run(client.submit(name='acme.docBrain', data=b'0123456789', on_sse=on_sse))
+
+    assert client.calls[0][1]['data'] == b'0123456789' and client.sent == []
+    assert client.registered == [('in', 17, on_sse), ('out', 17)]
+    assert result['answers'] == ['inline']
+
+
+def test_on_sse_streams_to_a_server_that_names_no_such_feature():
+    """An older server would send the inline request's events under no number this client knows."""
     client = _Client()
 
     async def on_sse(kind, body):

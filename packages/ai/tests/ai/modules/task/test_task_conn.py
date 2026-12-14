@@ -266,7 +266,9 @@ async def test_on_auth_success_sets_account_and_releases_unauthed_slot():
     server.release_unauthed_slot.assert_called_once_with(conn._client_ip)
     assert conn._client_info == {'name': 'rocketride-py', 'version': '1.2.3'}
     server.broadcast_server_event.assert_awaited_once()
-    assert response == {'type': 'response', 'body': {'session': 'abc'}}
+    # The answer names what this server does beyond the protocol's base: an SDK sends a one-frame request, and
+    # drops its per-pipe SSE subscription, only to a server that says so
+    assert response == {'type': 'response', 'body': {'session': 'abc', 'serverFeatures': ['process']}}
 
 
 # ---------------------------------------------------------------------------

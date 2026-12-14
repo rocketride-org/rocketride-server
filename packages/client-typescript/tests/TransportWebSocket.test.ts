@@ -150,6 +150,8 @@ interface WebSocketHarness {
 	uri(label: string): string;
 	waitForAttempts(label: string, count?: number): Promise<void>;
 	attemptCount(label: string): number;
+	/** The socket of the label's latest attempt, whether or not the transport still holds it. */
+	attemptSocket(label: string): TestSocket;
 	currentSocket(transport: TransportWebSocket): TestSocket;
 	captureHandlers(socket: TestSocket): CapturedSocketHandlers;
 	open(label: string, socket: TestSocket): Promise<void>;
@@ -179,6 +181,12 @@ class NodeHarness implements WebSocketHarness {
 
 	attemptCount(label: string): number {
 		return FakeNodeWebSocket.instances.filter(({ url }) => url === this.uri(label)).length;
+	}
+
+	attemptSocket(label: string): FakeNodeWebSocket {
+		const socket = FakeNodeWebSocket.instances.filter(({ url }) => url === this.uri(label)).pop();
+		if (!socket) throw new Error(`No Node WebSocket attempt for ${label}`);
+		return socket;
 	}
 
 	currentSocket(transport: TransportWebSocket): FakeNodeWebSocket {
@@ -253,6 +261,12 @@ class BrowserHarness implements WebSocketHarness {
 
 	attemptCount(label: string): number {
 		return FakeBrowserWebSocket.instances.filter(({ url }) => url === this.uri(label)).length;
+	}
+
+	attemptSocket(label: string): FakeBrowserWebSocket {
+		const socket = FakeBrowserWebSocket.instances.filter(({ url }) => url === this.uri(label)).pop();
+		if (!socket) throw new Error(`No browser WebSocket attempt for ${label}`);
+		return socket;
 	}
 
 	currentSocket(transport: TransportWebSocket): FakeBrowserWebSocket {
@@ -623,7 +637,9 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		const transport = new TransportWebSocket(harness.uri('pre-open-timeout'));
 		const connected = outcome(transport.connect(10));
 		await harness.waitForAttempts('pre-open-timeout');
-		const socket = harness.currentSocket(transport);
+		// By its attempt, not from the transport: after the 10 ms, which a busy host can pass before this
+		// line runs, the transport has let the socket go
+		const socket = harness.attemptSocket('pre-open-timeout');
 
 		await expect(connected).resolves.toMatchObject({
 			status: 'rejected',

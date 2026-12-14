@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Every `nodes` root gets its baseline installed: `nodes` is a namespace package.
+"""A run installs the baseline every node assumes: the engine's own `requirements.txt`, beside the engine.
 
 The install is run-path work: `node.py` calls `ai.install_node_baseline()` before
 the pipeline loads, and importing `ai` installs nothing for the nodes.
@@ -11,47 +11,34 @@ the pipeline loads, and importing `ai` installs nothing for the nodes.
 
 import importlib
 import os
-from types import SimpleNamespace
 
 import ai
 
 
-def _root(tmp_path, name, with_requirements=True):
-    """Create a `nodes` root under `tmp_path`, with or without a requirements file."""
-    root = tmp_path / name / 'nodes'
-    root.mkdir(parents=True)
+def _engine(monkeypatch, tmp_path, with_requirements=True):
+    """Stand an engine executable in `tmp_path`, with or without the baseline beside it."""
+    monkeypatch.setattr(ai.sys, 'executable', str(tmp_path / 'engine'))
     if with_requirements:
-        (root / 'requirements.txt').write_text('requests\n')
-    return str(root)
+        (tmp_path / 'requirements.txt').write_text('requests\n')
+    return str(tmp_path / 'requirements.txt')
 
 
-def test_each_nodes_root_installs_its_baseline(monkeypatch, tmp_path):
+def test_a_run_installs_the_baseline_beside_the_engine(monkeypatch, tmp_path):
     installed = []
-    roots = [_root(tmp_path, 'server'), _root(tmp_path, 'run')]
-    spec = SimpleNamespace(submodule_search_locations=roots)
-    monkeypatch.setattr(ai.importlib.util, 'find_spec', lambda name: spec if name == 'nodes' else None)
+    baseline = _engine(monkeypatch, tmp_path)
     monkeypatch.setattr(ai, 'depends', installed.append)
 
     ai.install_node_baseline()
 
-    assert installed == [os.path.join(root, 'requirements.txt') for root in roots]
+    assert installed == [baseline]
 
 
-def test_a_root_without_requirements_is_skipped(monkeypatch, tmp_path):
+def test_a_requirements_file_in_a_nodes_folder_is_not_the_baseline(monkeypatch, tmp_path):
+    # The baseline is the engine's, not a node folder's: one left in nodes/ is no baseline
     installed = []
-    roots = [_root(tmp_path, 'server'), _root(tmp_path, 'run', with_requirements=False)]
-    spec = SimpleNamespace(submodule_search_locations=roots)
-    monkeypatch.setattr(ai.importlib.util, 'find_spec', lambda name: spec if name == 'nodes' else None)
-    monkeypatch.setattr(ai, 'depends', installed.append)
-
-    ai.install_node_baseline()
-
-    assert installed == [os.path.join(roots[0], 'requirements.txt')]
-
-
-def test_no_nodes_package_installs_nothing(monkeypatch):
-    installed = []
-    monkeypatch.setattr(ai.importlib.util, 'find_spec', lambda name: None)
+    _engine(monkeypatch, tmp_path, with_requirements=False)
+    (tmp_path / 'nodes').mkdir()
+    (tmp_path / 'nodes' / 'requirements.txt').write_text('requests\n')
     monkeypatch.setattr(ai, 'depends', installed.append)
 
     ai.install_node_baseline()
@@ -59,16 +46,28 @@ def test_no_nodes_package_installs_nothing(monkeypatch):
     assert installed == []
 
 
-def test_importing_ai_installs_no_node_baseline(monkeypatch):
+def test_an_engine_without_the_baseline_installs_nothing(monkeypatch, tmp_path):
+    installed = []
+    _engine(monkeypatch, tmp_path, with_requirements=False)
+    monkeypatch.setattr(ai, 'depends', installed.append)
+
+    ai.install_node_baseline()
+
+    assert installed == []
+
+
+def test_importing_ai_installs_no_node_baseline(monkeypatch, tmp_path):
     """`import ai` resolves ai's own requirements only; the node baseline waits for the run path."""
     import depends as depends_module
 
+    baseline = _engine(monkeypatch, tmp_path)
     installed = []
     with monkeypatch.context() as patch:
         patch.setattr(depends_module, 'depends', installed.append)
         importlib.reload(ai)
     try:
-        assert installed == [ai.CONST_AI_REQUIREMENTS]
+        assert installed == [ai.CONST_AI_REQUIREMENTS] and baseline not in installed
+        assert os.path.exists(baseline)
     finally:
         # Put the real `depends` back on the module for every later test.
         importlib.reload(ai)

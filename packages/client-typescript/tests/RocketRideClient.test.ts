@@ -913,8 +913,25 @@ describe('RocketRideClient SSE dispatch', () => {
 		body: { pipeId, traceId, type, data: {} },
 	});
 
-	it('routes by traceId, so a late event of a closed pipe never reaches the next pipe on its slot', async () => {
+	/** A client logged in to a server that names one-frame requests, or to one that does not. */
+	const loggedIn = (oneFrame: boolean): RocketRideClient => {
 		const client = new RocketRideClient({ auth: 'test-key', uri: 'http://localhost:5565' });
+		(client as unknown as { _connectResult: Record<string, unknown> })._connectResult = oneFrame ? { serverFeatures: ['process'] } : {};
+		return client;
+	};
+
+	it.each([
+		[true, []],
+		[
+			false,
+			[
+				['=control/1234abcd', ['SSE'], 7],
+				['=control/1234abcd', [], 7],
+				['=control/1234abcd', ['SSE'], 7],
+			],
+		],
+	])('routes by traceId, so a late event of a closed pipe never reaches the next pipe on its slot (one-frame server: %s)', async (oneFrame, subscriptions) => {
+		const client = loggedIn(oneFrame);
 		// open A, close A, then open B on the SAME slot 7 (the engine reuses it)
 		const bodies: Record<string, unknown>[] = [{ pipeId: 7, traceId: 'n.e.1' }, {}, { pipeId: 7, traceId: 'n.e.2' }];
 		jest.spyOn(client, 'request').mockImplementation(async () => ({ type: 'response', seq: 0, success: true, body: bodies.shift() }));
@@ -938,12 +955,68 @@ describe('RocketRideClient SSE dispatch', () => {
 		expect(seen).toEqual(['second:chunk']);
 		expect(Array.from(client._ssePipeCallbacks.keys())).toEqual([7]);
 		expect(Array.from(client._sseTraceCallbacks.keys())).toEqual(['n.e.2']);
-		// The server still narrows each subscription by slot
-		expect(setEvents.mock.calls).toEqual([
-			['=control/1234abcd', ['SSE'], 7],
-			['=control/1234abcd', [], 7],
-			['=control/1234abcd', ['SSE'], 7],
-		]);
+		// A server that names one-frame requests sends a request's events to the connection that
+		// opened it; any other narrows a subscription by slot, taken at the open and given back at the close
+		expect(setEvents.mock.calls).toEqual(subscriptions);
+	});
+
+	it("routes a one-frame request's events by the number the frame went out under", async () => {
+		const client = loggedIn(true);
+		const seen: string[] = [];
+		const frames: DAPMessage[] = [];
+		jest.spyOn(client, 'request').mockImplementation(async (request: DAPMessage) => {
+			// As request() does: the frame is numbered when it is sent, not when it is built
+			request.seq = 4242;
+			frames.push(request);
+			// ... and its answer and events come off the socket, never in the turn that sent it
+			await Promise.resolve();
+			// The request's events arrive while it runs, before its answer names the tree
+			const body = { pipeId: 3, traceId: 'n.e.9', requestSeq: 4242, data: {} };
+			await client.onEvent({ type: 'event', seq: 1, event: 'apaevt_sse', body: { ...body, type: 'first' } });
+			await client.onEvent({ type: 'event', seq: 2, event: 'apaevt_sse', body: { ...body, type: 'second' } });
+			return { type: 'response', seq: 0, success: true, body: { answer: 'ok', traceId: 'n.e.9' } };
+		});
+
+		const result = await client.send('=control/1234abcd', 'hello', {}, 'text/plain', async (type) => {
+			seen.push(type);
+		});
+
+		expect(frames.map((frame) => (frame.arguments as Record<string, unknown>).subcommand)).toEqual(['process']);
+		expect(result).toEqual({ answer: 'ok', traceId: 'n.e.9' });
+		expect(seen).toEqual(['first', 'second']);
+
+		// The callback is gone once the request is answered: a late event reaches nobody
+		await client.onEvent({ type: 'event', seq: 3, event: 'apaevt_sse', body: { traceId: 'n.e.9', requestSeq: 4242, type: 'late', data: {} } });
+		expect(seen).toEqual(['first', 'second']);
+	});
+
+	it('never sends the one-frame request to a server that does not name it', async () => {
+		// An older server would refuse the frame, or resolve its token as no open is: the payload streams
+		const client = loggedIn(false);
+		const sent: string[] = [];
+		jest.spyOn(client, 'request').mockImplementation(async (request: DAPMessage) => {
+			sent.push(String((request.arguments as Record<string, unknown>).subcommand));
+			return { type: 'response', seq: 0, success: true, body: { pipeId: 7 } };
+		});
+
+		await client.send('acme.docBrain', 'one');
+
+		expect(sent).toEqual(['open', 'write', 'close']);
+	});
+
+	it('keeps what the server named at login when the account is refreshed', async () => {
+		const client = loggedIn(true);
+
+		await client.onEvent({ type: 'event', seq: 1, event: 'apaext_account', body: { userId: 'u' } });
+
+		expect(client._oneFrame).toBe(true);
+	});
+
+	it('fails a one-frame request the server refuses', async () => {
+		const client = loggedIn(true);
+		jest.spyOn(client, 'request').mockImplementation(async () => ({ type: 'response', seq: 0, success: false, message: 'the parser refused it' }));
+
+		await expect(client.send('=control/1234abcd', 'one')).rejects.toThrow('the parser refused it');
 	});
 });
 

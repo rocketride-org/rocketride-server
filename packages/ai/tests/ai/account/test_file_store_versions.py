@@ -31,15 +31,21 @@ write is the unconditional one it always was. ``delete`` takes the same
 version. A refusal names the caller's path and no version.
 """
 
+import asyncio
+import errno
+import os
 import shutil
+import sys
 import tempfile
+import threading
+import time
 
 import pytest
 
 from ai.account.file_store import FileStore, MAX_CHUNK_SIZE
 from ai.account.models import RequestContext
 from ai.account.store import Store, StorageError, StorageNotFoundError, VersionMismatchError
-from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.filesystem import FilesystemStore, filesystem
 from ai.account.store_providers.memory import MemoryStore
 
 PATH = '.staging/app/manifest.json'
@@ -502,4 +508,76 @@ async def test_a_conditional_write_a_reader_holds_off_fails_and_leaves_the_file_
         assert (await istore.read_file_with_metadata('m.json'))[0] == '{"n": 2}'
     finally:
         monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _open_lock(path: str) -> int:
+    """Open a lock file as the store does."""
+    return os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
+
+
+def test_readers_hold_a_files_lock_together_and_a_writer_waits_for_them(tmp_path):
+    """A shared lock is shared on every platform: two readers hold it at once, and a writer gets it when they let go."""
+    lock = str(tmp_path / 'm.lock')
+    first, second, writer = _open_lock(lock), _open_lock(lock), _open_lock(lock)
+    granted = []
+    try:
+        started = time.monotonic()
+        filesystem._lock_blocking(first, shared=True)
+        filesystem._lock_blocking(second, shared=True)
+        assert time.monotonic() - started < 1.0, 'the second reader did not wait for the first'
+
+        def write() -> None:
+            filesystem._lock_blocking(writer, shared=False)
+            granted.append(time.monotonic())
+            filesystem._unlock_blocking(writer)
+
+        thread = threading.Thread(target=write)
+        thread.start()
+        time.sleep(0.3)
+        assert granted == [], 'a writer does not get the lock while readers hold it'
+        filesystem._unlock_blocking(first)
+        filesystem._unlock_blocking(second)
+        released = time.monotonic()
+        thread.join(timeout=5)
+        assert len(granted) == 1 and granted[0] >= released - 0.1
+    finally:
+        for fd in (first, second, writer):
+            os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only the Windows lock has a bounded wait')
+def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_path, monkeypatch):
+    """A reader that never gets the lock reports the wait; releasing the lock it never took is no error of its own."""
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 0.2)
+    lock = str(tmp_path / 'm.lock')
+    holder, waiter = _open_lock(lock), _open_lock(lock)
+    try:
+        filesystem._lock_blocking(holder, shared=False)
+        with pytest.raises(OSError, match='was not granted') as refused:
+            filesystem._lock_blocking(waiter, shared=True)
+        assert refused.value.errno == errno.EDEADLOCK
+        filesystem._unlock_blocking(waiter)
+        filesystem._unlock_blocking(holder)
+
+        # Free again: the reader gets it at once
+        filesystem._lock_blocking(waiter, shared=True)
+        filesystem._unlock_blocking(waiter)
+    finally:
+        os.close(holder)
+        os.close(waiter)
+
+
+@pytest.mark.asyncio
+async def test_many_reads_of_one_file_at_once_all_answer_promptly():
+    """Readers do not queue behind each other: 64 reads of one file at once finish well inside one lock wait."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        await istore.write_object('m.json', b'{"n": 1}')
+        started = time.monotonic()
+        answers = await asyncio.gather(*(istore.read_file('m.json') for _ in range(64)))
+        assert answers == ['{"n": 1}'] * 64
+        assert time.monotonic() - started < 5.0
+    finally:
         shutil.rmtree(root, ignore_errors=True)

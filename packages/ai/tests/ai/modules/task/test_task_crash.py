@@ -328,6 +328,19 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
             dump.unlink()
 
 
+@pytest.mark.asyncio
+async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
+    """A log file that cannot be opened ends the engine before its monitor starts: the start fails, but no crash."""
+    client = await _connect(server['uri'], None)
+    try:
+        # A folder the engine's own folder lacks; no space, which the server would split on
+        with pytest.raises(RuntimeError) as stopped:
+            await client.use(pipeline=_pipeline(server['provider']), args=['--log.file=missing/task.log'])
+        assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
+    finally:
+        await client.disconnect()
+
+
 #: The tests below end no run with a crash: on the --dumps server their "no dump" checks can fail, on the other
 #: server they cannot, so they run on the --dumps server only
 _DUMPS_SERVER = pytest.mark.parametrize('server', [True], ids=['dumps'], indirect=True)

@@ -116,16 +116,19 @@ def test_validate_rejects_when_missing_required_plan(patch_service_definitions):
     assert validator.validate(_account(['pro']), pipeline) is False
 
 
-def test_validate_reads_the_plans_of_a_node_that_only_eaas_serves(patch_service_definitions, monkeypatch):
-    """A node EaaS serves is not in the engine's registry; its plans still count."""
+def test_validate_reads_the_plans_of_a_node_the_request_resolved_from_the_rail(patch_service_definitions):
+    """A node the rail serves is not in the engine's registry; its plans count once the request resolved it."""
     from ai.modules.task import node_store
 
-    monkeypatch.setattr(node_store, '_definitions', {'providers': {'plans': ['enterprise']}})
+    resolved = {'providers': {'definition': {'plans': ['enterprise']}, 'entry': {}, 'schema': {}}}
     pipeline = {'schema': 2, 'source': 'a', 'components': [{'id': 'a', 'provider': 'providerS', 'input': []}]}
 
     validator = pv.AccountPipelineValidation()
-    assert validator.validate(_account(['pro']), pipeline) is False
-    assert validator.validate(_account(['enterprise']), pipeline) is True
+    with node_store.using(resolved):
+        assert validator.validate(_account(['pro']), pipeline) is False
+        assert validator.validate(_account(['enterprise']), pipeline) is True
+    # Outside a request that resolved it, the node is unknown and asks no plan
+    assert validator.validate(_account(['pro']), pipeline) is True
 
 
 # ---------------------------------------------------------------------------

@@ -216,6 +216,14 @@ def test_a_stored_config_the_schema_no_longer_accepts_does_not_change_the_kind_o
     assert TaskServer._drives_itself(components, 'src_1') is drives_itself
 
 
+@pytest.mark.parametrize(('provider', 'drives_itself'), [('webhook', False), (LISTENER, True)])
+def test_a_platform_source_named_by_its_rail_id_is_the_same_kind_of_source(catalog, sources, provider, drives_itself):
+    """``rocketride.webhook`` is ``webhook``: read under the rail id, it was an unknown node and so drove itself."""
+    components = [{'id': 'src_1', 'provider': f'rocketride.{provider}', 'config': {}}]
+
+    assert TaskServer._drives_itself(components, 'src_1') is drives_itself
+
+
 def test_an_unknown_provider_or_a_missing_source_counts_as_driving_itself(catalog):
     """Where the kind cannot be read, the start asks the stricter permission."""
     assert TaskServer._drives_itself([{'id': 'src_1', 'provider': 'no_such_node', 'config': {}}], 'src_1') is True

@@ -889,6 +889,56 @@ async def test_a_scheduled_recompute_never_holds_its_caller_and_still_runs(world
     assert not served._tasks
 
 
+# ==== A served version's nodes, as the rail serves them to no caller =================
+
+
+@pytest.mark.asyncio
+async def test_a_version_whose_platform_nodes_definition_cannot_be_read_is_unknown_and_its_rows_are_kept(
+    world, monkeypatch
+):
+    # CodeRabbit on #4363: left out of the resolved nodes, the node's needs read as none and the rows were cleared
+    import rocketlib
+
+    from ai.account import node_deploy
+    from ai.modules.task import node_store
+
+    ring, registry = world
+    registry.artifacts[1] = {'schema': 2, 'components': [{'id': 'store_1', 'provider': 'seeded_store'}]}
+    _serve(registry, 1, _row(1, TEAM))
+    ring.needs[(ORG, PIPE, None)] = [_need('store_1')]
+
+    async def rows_served(account_info, providers):
+        return {provider: {'nodeId': f'rocketride.{provider}', 'sha256': 'd1'} for provider in providers}
+
+    async def unreadable(node):
+        raise OSError('the store is down')
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None)
+    monkeypatch.setattr(node_deploy, 'resolve_platform_nodes', rows_served)
+    monkeypatch.setattr(node_store, 'expanded', unreadable)
+
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+
+    assert ring.rows(PIPE) == [_need('store_1')]
+    assert ring.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_version_that_names_an_uploaded_node_is_still_read(world):
+    # No one's uploaded node is served to no caller: it is left out, and the version's other needs are written
+    ring, registry = world
+    registry.artifacts[1] = {
+        'schema': 2,
+        'components': [{'id': 'echo_1', 'provider': 'acme.echo'}],
+        'needs': [_need('store_1')],
+    }
+    _serve(registry, 1, _row(1, TEAM))
+
+    await served.on_serve_change(ORG, PIPE, 'deploy')
+
+    assert ring.rows(PIPE) == [_need('store_1')]
+
+
 # ==== The real extraction, from a stored pipeline ===================================
 
 

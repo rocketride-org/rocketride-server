@@ -65,7 +65,14 @@ def _account_info(*, teams=None, dev_team='team-1', user_id='user-1'):
             'permissions': [],
             'teams': teams
             if teams is not None
-            else [{'id': 'team-1', 'name': 'Development', 'permissions': ['task.control', 'task.monitor']}],
+            else [
+                {
+                    'id': 'team-1',
+                    'name': 'Development',
+                    # Runs and their monitoring, and publishing pipelines to the team's rung
+                    'permissions': ['task.control', 'task.monitor', 'pipeline.publish'],
+                }
+            ],
         },
         sysPermissions=[],
     )
@@ -1344,6 +1351,46 @@ class TestPublicDeploy:
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_version_whose_recorded_build_did_not_end_ok_is_refused_the_store(self, account_stub):
+        # A seeded version is born 'ready' and its build says whether its files were stored: one whose
+        # seed stopped ('seeding') or failed has no package for a run to download
+        conn = _make_conn(_account_info())
+        for status in ('seeding', 'failed'):
+            account_stub.deployments_versions.return_value = [
+                {'version': 1, 'state': 'ready', 'metadata': {'build': {'status': status, 'seeded': True}}}
+            ]
+            with pytest.raises(ValueError, match='is not complete'):
+                await conn._deploy_deploy({}, dict(self._DEPLOY))
+        account_stub.deployments_deploy.assert_not_awaited()
+        account_stub.deployments_versions.return_value = [
+            {'version': 1, 'state': 'ready', 'metadata': {'build': {'status': 'ok', 'seeded': True}}}
+        ]
+        await conn._deploy_deploy({}, dict(self._DEPLOY))
+        assert account_stub.deployments_deploy.await_args.args[1] == '@public'
+
+    @pytest.mark.asyncio
+    async def test_only_a_moved_public_binding_reads_the_declarations_again(self, account_stub, monkeypatch):
+        import ai.modules.task.node_store as node_store
+
+        changed = AsyncMock()
+        monkeypatch.setattr(node_store, 'public_binding_changed', changed)
+        monkeypatch.setattr(cmd_mod, 'release_deployment_holds', AsyncMock())
+        monkeypatch.setattr(cmd_mod, 'broadcast_deploy_changed', AsyncMock())
+        conn = _make_conn(_account_info())
+
+        # A schedule, a source's configuration and a run are a pipeline's: no binding moved
+        for action in ('schedule', 'schedule_pause', 'schedule_resume', 'source_config', 'run'):
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+        changed.assert_not_awaited()
+        # A team's binding is not the public one
+        await conn._notify_deploy_changed('org-1', '=team/team-1', 'acme.proj-1', 'deploy')
+        changed.assert_not_awaited()
+
+        for action in ('deploy', 'enabled', 'disabled', 'removed'):
+            await conn._notify_deploy_changed('org-1', PUBLIC_AUDIENCE, 'acme.proj-1', action)
+        assert [call.args for call in changed.await_args_list] == [('org-1',)] * 4
+
+    @pytest.mark.asyncio
     async def test_a_version_not_on_the_rail_is_refused_by_name(self, account_stub):
         account_stub.deployments_versions.return_value = []
         with pytest.raises(ValueError, match='version 1 is not published for acme.proj-1'):
@@ -1602,7 +1649,7 @@ def kinds(monkeypatch, account_stub):
     """The deployed version holds one source of each kind; the catalog answers their declared kinds."""
     import ai.modules.task.services_catalog as services_catalog
 
-    async def get_service(name):
+    async def get_service(name, account_info=None):
         """The catalog entry of ``name``: its declared kind, or nothing for a provider it does not know."""
         # A provider the catalog does not know answers None
         return {'sourceKind': SOURCE_KINDS[name]} if name in SOURCE_KINDS else None
@@ -1702,6 +1749,31 @@ class TestWhatTakesASchedule:
         }
         await conn._deploy_schedule_resume({}, {**resume, 'sourceId': 'telegram_1'})
         assert account_stub.deployments_schedule_set_paused.await_args.args[3:5] == ('telegram_1', False)
+
+    @pytest.mark.asyncio
+    async def test_the_source_is_judged_as_the_rail_serves_it_with_no_caller(self, account_stub, monkeypatch):
+        """A scheduled or run-now run has no caller, and each firing is judged with none: a version only the
+        caller's own rungs serve them decides nothing.
+        """
+        import ai.modules.task.services_catalog as services_catalog
+
+        async def get_service(name, account_info=None):
+            """The caller's own rung serves a version that reads by itself; the public binding's takes requests."""
+            return {'sourceKind': 'scan' if account_info is not None else 'request'}
+
+        account_stub.deployments_artifact.return_value = KINDS_ARTIFACT
+        monkeypatch.setattr(services_catalog, 'get_service', get_service)
+        conn = _make_conn(_account_info())
+        target = {'projectId': 'proj-1', 'teamId': '=team/team-1', 'sourceId': 'files_1'}
+
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_schedule_set({}, _schedule('files_1'))
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_schedule_resume({}, target)
+        with pytest.raises(ValueError, match='is a request source'):
+            await conn._deploy_run({}, target)
+        account_stub.deployments_schedule_set.assert_not_awaited()
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
 
 
 # ============================================================================
@@ -1815,8 +1887,10 @@ def _pin(rung='team', team_id='=team/team-1', version=2, org='org-1', project='d
 
 
 def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat'):
-    """A registered control holding the spec it submitted."""
-    return SimpleNamespace(rung=rung, owner_id=owner_id, address=address, pipeline=ARTIFACT)
+    """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail)."""
+    return SimpleNamespace(
+        rung=rung, owner_id=owner_id, address=address, pipeline=ARTIFACT, nodes={}, platform_nodes={}
+    )
 
 
 def _answers(conn, *candidates, address='acme.docBrain'):
@@ -1875,15 +1949,17 @@ ARTIFACT = {
 
 @pytest.fixture
 def interfaces_stub(monkeypatch, account_stub):
-    """The artifact above behind the registry, the catalog above behind the lookup."""
+    """The artifact above behind the registry, the catalog above behind the lookup, and no node on the rail."""
+    import ai.modules.task.node_store as node_store
     import ai.modules.task.services_catalog as services_catalog
 
     account_stub.deployments_artifact = AsyncMock(return_value=ARTIFACT)
 
-    async def get_service(name):
+    async def entry_in(name, nodes):
         return CATALOG.get(name)
 
-    monkeypatch.setattr(services_catalog, 'get_service', get_service)
+    monkeypatch.setattr(services_catalog, 'entry_in', entry_in)
+    monkeypatch.setattr(node_store, 'resolve', AsyncMock(return_value={}))
 
 
 def _data_account():

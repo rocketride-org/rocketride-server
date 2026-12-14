@@ -91,24 +91,30 @@ class TestUseMethod:
         with pytest.raises(ValueError, match='not allowed'):
             server.use('malicious_module')
 
+    def test_use_refuses_the_services_module_which_is_removed(self):
+        # The HTTP /services endpoint returned every node's full definition to anyone; no module serves it
+        server = _make_server()
+        with pytest.raises(ValueError, match='not allowed'):
+            server.use('services')
+
     @patch('ai.web.server.importlib.import_module')
     def test_use_accepts_valid_allowlisted_module(self, mock_import):
         mock_module = MagicMock()
         mock_import.return_value = mock_module
 
         server = _make_server()
-        server.use('services')
+        server.use('clients')
 
-        mock_import.assert_called_once_with('ai.modules.services')
+        mock_import.assert_called_once_with('ai.modules.clients')
         mock_module.initModule.assert_called_once_with(server, {})
 
     @patch('ai.web.server.importlib.import_module')
     def test_use_does_not_reload_already_loaded_module(self, mock_import):
         server = _make_server()
         cached_module = MagicMock(initModule=MagicMock())
-        server.app.state.modules['services'] = cached_module
+        server.app.state.modules['clients'] = cached_module
 
-        server.use('services')
+        server.use('clients')
 
         mock_import.assert_not_called()
         cached_module.initModule.assert_not_called()

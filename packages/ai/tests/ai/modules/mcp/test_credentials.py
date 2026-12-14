@@ -669,3 +669,98 @@ def test_connection_kinds_name_only_the_connection_nodes():
     assert sorted(catalog) == ['llm_openai', 'store_qdrant']
     assert creds.connection_kinds(catalog.values()) == ['openai']
     assert creds.connection_kinds([catalog['store_qdrant']]) == []
+
+
+# ==== The catalog from the services list (summaries) =========================
+
+#: The summaries the services list carries for DEFINITIONS' Qdrant and
+#: CONNECTION_DEFINITIONS' OpenAI: no properties, the credentials block for a
+#: connection node and the secret settings for a node with no block.
+SUMMARIES = {
+    'store_qdrant': {
+        'title': 'Qdrant',
+        'documentation': 'https://qdrant.tech/documentation/',
+        'secrets': [{'path': 'apikey', 'title': 'API key', 'required': True}],
+    },
+    'llm_openai': {
+        'title': 'OpenAI',
+        'documentation': 'https://platform.openai.com/docs',
+        'credentials': {'type': 'openai', 'label': 'OpenAI'},
+    },
+}
+
+
+def test_a_summary_with_a_credentials_block_is_the_connection_node_its_definition_is():
+    catalog = creds.catalog_from_summaries({'llm_openai': SUMMARIES['llm_openai']})
+
+    assert catalog == {'llm_openai': _connection_spec()}
+
+
+def test_a_summary_block_gives_its_type_label_and_scopes_as_the_definition_reading_does():
+    block = {'type': 'postgres', 'label': 'PostgreSQL', 'scopes': ['write', {'field': 'database'}]}
+
+    spec = creds.catalog_from_summaries({'db_postgres': {'title': 'PostgreSQL', 'credentials': block}})['db_postgres']
+
+    assert (spec.connection, spec.connection_label, spec.scopes, spec.fields) == (
+        'postgres',
+        'PostgreSQL',
+        ('write', {'field': 'database'}),
+        (),
+    )
+    definition = {'title': 'PostgreSQL', 'credentials': block}
+    assert spec == creds.catalog_from_definitions({'db_postgres': definition})['db_postgres']
+
+
+def test_a_summary_with_secret_settings_is_the_set_on_the_node_entry_its_definition_is():
+    spec = creds.catalog_from_summaries({'store_qdrant': SUMMARIES['store_qdrant']})['store_qdrant']
+
+    assert spec == _spec()
+    assert creds.evaluate(spec)['status'] == creds.SET_ON_NODE
+    assert creds.setup_block(spec)['settings'] == [{'title': 'API key', 'path': 'apikey', 'required': True}]
+
+
+def test_a_summary_secret_keeps_its_required_flag_and_falls_back_to_its_path_for_a_title():
+    summary = {'title': 'Rows', 'secrets': [{'path': 'rows.token', 'title': '', 'required': False}]}
+
+    spec = creds.catalog_from_summaries({'tool_rows': summary})['tool_rows']
+
+    assert spec.fields == (creds.CredField(path='rows.token', title='rows.token', required=False),)
+
+
+def test_a_summary_with_neither_credentials_nor_secrets_is_not_listed():
+    catalog = creds.catalog_from_summaries(
+        {'ocr': {'title': 'OCR'}, 'parse': {'title': 'Parse', 'secrets': []}, **SUMMARIES}
+    )
+
+    assert sorted(catalog) == ['llm_openai', 'store_qdrant']
+
+
+def test_a_summary_with_a_block_ignores_its_secrets():
+    summary = {**SUMMARIES['llm_openai'], 'secrets': [{'path': 'apikey', 'title': 'API key', 'required': True}]}
+
+    spec = creds.catalog_from_summaries({'llm_openai': summary})['llm_openai']
+
+    assert spec.connection == 'openai'
+    assert spec.fields == ()
+
+
+@pytest.mark.parametrize('services', [None, [], 'services'])
+def test_a_services_map_that_is_not_an_object_lists_nothing(services):
+    assert creds.catalog_from_summaries(services) == {}
+
+
+def test_a_malformed_summary_is_skipped_and_the_rest_are_listed():
+    catalog = creds.catalog_from_summaries({'bad': 'not a summary', 'none': None, 'listed': ['x'], **SUMMARIES})
+
+    assert sorted(catalog) == ['llm_openai', 'store_qdrant']
+
+
+def test_a_malformed_secret_entry_is_left_out_and_a_malformed_secrets_member_holds_none():
+    entries = ['apikey', None, {'title': 'No path'}, {'path': ''}, {'path': 7}, {'path': 'token', 'title': 'Token'}]
+
+    catalog = creds.catalog_from_summaries(
+        {'tool_x': {'title': 'X', 'secrets': entries}, 'tool_y': {'title': 'Y', 'secrets': {'path': 'token'}}}
+    )
+
+    assert sorted(catalog) == ['tool_x']
+    assert catalog['tool_x'].fields == (creds.CredField(path='token', title='Token', required=True),)

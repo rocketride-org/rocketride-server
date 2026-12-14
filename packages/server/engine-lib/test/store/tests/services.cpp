@@ -857,11 +857,10 @@ Text formNode(const char *protocol, const char *title, const char *block) {
                block, " }");
 }
 
-// Loads a fixture directory as init() loads the nodes tree: what it
-// registers has its schema built, so a definition is never left raw for
-// another case (store::Services checks every loaded service's params)
-void loadFixture(const file::Path &root) {
-    REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+// Builds the schema of every registered definition that has none yet, so a
+// definition a case registered is never left raw for another case
+// (store::Services checks every loaded service's params)
+void buildLoadedSchemas() {
     auto schemas = IServices::getServiceSchemas(true);
     REQUIRE_NO_ERROR(schemas);
     for (const auto &name : (*schemas)["services"].getMemberNames()) {
@@ -870,6 +869,13 @@ void loadFixture(const file::Path &root) {
         if (!(*def)->serviceSchema.isMember("params"))
             REQUIRE_NO_ERROR(IServices::buildSchema(**def));
     }
+}
+
+// Loads a fixture directory as a load of the nodes tree does: what it
+// registers has its schema built
+void loadFixture(const file::Path &root) {
+    REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+    buildLoadedSchemas();
 }
 
 // The registered types, as the server reads them
@@ -1415,126 +1421,41 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
-    SECTION("a node unpacked from this build's release is walked as the server's own; one from another release is not loaded and the start goes on") {
-        // The build's index names each node's digest; the node store writes
-        // the digest it unpacked into the folder
-        const auto own = R"js({ "type": "fxrel", "label": "Fx Rel", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
-        const auto root = writeFixture(
-            "credential-forms-release",
-            {{"index.json", R"js({ "contract": 1, "nodes": {
-                  "fx_relsame": { "sha256": "aaaa" }, "fx_relold": { "sha256": "bbbb" } } })js"},
-             {"fx_relown/services.json", formNode("fxrelown", "Fx Rel", own)},
-             // This release: its form is the one the server's own node of the type declares
-             {"fx_relsame/services.json",
-              formNode("fxrelsame", "Fx Rel Same", own)},
-             {"fx_relsame/.rrnode.sha256", "aaaa\n"},
-             // An earlier release: its key is not secret, which would refuse the start were it walked
-             {"fx_relold/services.json",
-              formNode("fxrelold", "Fx Rel Old", R"js({ "type": "fxrel", "properties": ["fxf.url", "fxf.key"] })js")},
-             {"fx_relold/.rrnode.sha256", "cccc"},
-             // One the index does not name at all
-             {"fx_relgone/services.json",
-              formNode("fxrelgone", "Fx Rel Gone", R"js({ "type": "fxrel", "properties": ["fxf.url"] })js")},
-             {"fx_relgone/.rrnode.sha256", "dddd"},
-             // A folder a release before the forms unpacked: its block only references a
-             // type, which no node declares now, so walking it would refuse the start
-             {"fx_relref/services.json",
-              R"js({ "protocol": "fxrelref://", "properties": [], "credentials": { "type": "fxprecut" } })js"},
-             {"fx_relref/.rrnode.sha256", "eeee"}});
-        loadFixture(root);
-
-        CHECK(IServices::getServiceDefinition((Text) "fxrelown"));
-        CHECK(IServices::getServiceDefinition((Text) "fxrelsame"));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelold"));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelgone"));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelref"));
-        CHECK_FALSE(credentialTypes().isMember("fxprecut"));
-        const auto rel = credentialTypes()["fxrel"];
-        REQUIRE(rel["properties"].size() == 2u);
-        CHECK(rel["properties"][1]["secret"] == true);
-    }
-
-    SECTION("a published node the run resolved loads at the digest the server names; it never changes a release node's") {
-        const auto pub = [](const char *protocol) {
-            return formNode(protocol, "Fx Pub", R"js({ "type": "fxpubtype", "properties": ["fxf.url"] })js");
+    SECTION("a load of named folders walks the core and those folders, and no other folder beside them") {
+        const auto node = [](const char *protocol, const char *block) {
+            return formNode(protocol, "Fx Named", block);
         };
-        // What EaaS sets for a run with published nodes: folder -> the sha256 it resolved for the caller
-        plat::setEnv("RR_PUBLISHED_NODES",
-                     R"js({ "acme__pub": "pppp", "acme__other": "pppp", "fx_pubsame": "zzzz", "fx_pubold": "cccc" })js");
+        const auto secret = R"js({ "type": "fxnamed", "label": "Fx Named", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         const auto root = writeFixture(
-            "published-nodes",
-            {{"index.json", R"js({ "contract": 2, "nodes": {
-                  "fx_pubsame": { "sha256": "aaaa" }, "fx_pubold": { "sha256": "bbbb" } } })js"},
-             // The version the run resolved
-             {"acme__pub/services.json", pub("fxpub")},
-             {"acme__pub/.rrnode.sha256", "pppp\n"},
-             // Another version left on disk by an earlier run
-             {"acme__other/services.json", pub("fxpubother")},
-             {"acme__other/.rrnode.sha256", "qqqq"},
-             // A published node this run does not name
-             {"acme__unnamed/services.json", pub("fxpubunnamed")},
-             {"acme__unnamed/.rrnode.sha256", "pppp"},
-             // Release nodes: the list cannot replace the digest the index names
-             {"fx_pubsame/services.json", pub("fxpubsame")},
-             {"fx_pubsame/.rrnode.sha256", "aaaa"},
-             {"fx_pubold/services.json", pub("fxpubold")},
-             {"fx_pubold/.rrnode.sha256", "cccc"}});
-        loadFixture(root);
-        plat::setEnv("RR_PUBLISHED_NODES", "");
+            "named-folders",
+            {{"fx_mine/services.json", node("fxnamedmine", secret)},
+             // Another run's folder: its key is not secret, which would refuse the walk were it read
+             {"fx_other/services.json",
+              node("fxnamedother", R"js({ "type": "fxnamed", "properties": ["fxf.url", "fxf.key"] })js")},
+             // And one whose definition is not JSON at all
+             {"fx_broken/services.json", "{ not json"}});
 
-        CHECK(IServices::getServiceDefinition((Text) "fxpub"));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubother"));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubunnamed"));
-        CHECK(IServices::getServiceDefinition((Text) "fxpubsame"));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubold"));
+        // The folder named, one that is not there, and none of the others
+        REQUIRE_NO_ERROR(IServices::loadNodeFolders(root, {(Text) "fx_mine", (Text) "fx_absent"}));
+        buildLoadedSchemas();
+        CHECK(IServices::getServiceDefinition((Text) "fxnamedmine"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxnamedother"));
+        CHECK(credentialTypes()["fxnamed"]["properties"][1]["secret"] == true);
 
-        // A list that is not a JSON object loads no published node, and the start goes on
-        for (const char *list : {"[]", "pppp", R"js({ "acme__bad": 5 })js"}) {
-            INFO(list);
-            plat::setEnv("RR_PUBLISHED_NODES", list);
-            const auto bad = writeFixture(
-                _ts("published-nodes-bad-", list[0] == '[' ? 0 : list[0] == 'p' ? 1 : 2).c_str(),
-                {{"index.json", R"js({ "nodes": {} })js"},
-                 {"acme__bad/services.json", pub("fxpubbad")},
-                 {"acme__bad/.rrnode.sha256", "pppp"}});
-            REQUIRE_NO_ERROR(IServices::loadServices(bad, (Text) "*"));
-            plat::setEnv("RR_PUBLISHED_NODES", "");
-            CHECK_FALSE(IServices::getServiceDefinition((Text) "fxpubbad"));
+        // No folder named: nothing of the directory is read but its core
+        const auto none = writeFixture(
+            "named-folders-none",
+            {{"fx_unnamed/services.json", node("fxnamedunnamed", secret)}});
+        REQUIRE_NO_ERROR(IServices::loadNodeFolders(none, {}));
+        buildLoadedSchemas();
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxnamedunnamed"));
+
+        // A name is a folder name, never a path out of the directory
+        for (const auto *name : {"../fx_mine", "a/b", "a\\b", "..", ".", ""}) {
+            INFO(name);
+            REQUIRE_ERROR(IServices::loadNodeFolders(root, {(Text)name}), Ec::InvalidParam,
+                          "Not a node folder name");
         }
-    }
-
-    SECTION("an index that cannot be read, or is not shaped as one, loads no unpacked folder and the start goes on") {
-        // Each holds one folder the node store unpacked, whose digest a good
-        // index would name; none of these indexes names it
-        const char *indexes[] = {
-            "[]", "5", "\"text\"", "", "{\"nodes\": {\"fx_ix\": {\"sha",
-            R"js({ "nodes": [] })js", R"js({ "nodes": "x" })js", R"js({ "other": {} })js",
-            R"js({ "nodes": { "fx_ix": "aaaa" } })js", R"js({ "nodes": { "fx_ix": 5 } })js",
-            R"js({ "nodes": { "fx_ix": ["aaaa"] } })js", R"js({ "nodes": { "fx_ix": { "sha256": 5 } } })js",
-            R"js({ "nodes": { "fx_ix": { "sha256": ["aaaa"] } } })js"};
-        int at = 0;
-        for (const auto *index : indexes) {
-            INFO(index);
-            const auto node = _ts("fxix", at);
-            const auto root = writeFixture(
-                _ts("credential-forms-index-", at++).c_str(),
-                {{"index.json", index},
-                 {"fx_ix/services.json",
-                  formNode(node.c_str(), "Fx Ix", R"js({ "type": "fxixtype", "properties": ["fxf.url"] })js")},
-                 {"fx_ix/.rrnode.sha256", "aaaa"}});
-            REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
-            CHECK_FALSE(IServices::getServiceDefinition((Text) node));
-        }
-
-        // A marker that is a folder, not a file: not this release's, not loaded
-        const auto folder = writeFixture(
-            "credential-forms-index-marker-dir",
-            {{"index.json", R"js({ "nodes": { "fx_ixd": { "sha256": "aaaa" } } })js"},
-             {"fx_ixd/services.json",
-              formNode("fxixdir", "Fx Ix Dir", R"js({ "type": "fxixtype", "properties": ["fxf.url"] })js")},
-             {"fx_ixd/.rrnode.sha256/inside.txt", "aaaa"}});
-        REQUIRE_NO_ERROR(IServices::loadServices(folder, (Text) "*"));
-        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxixdir"));
     }
 
     SECTION("a leftover shared types file is ignored by its name, even truncated or in an older format") {
@@ -1597,6 +1518,11 @@ json::Value blockNode(const char *block) {
 }  // namespace
 
 TEST_CASE("store::Services::credentialBlocks") {
+    // The blocks below reference qdrant, a type a node declares. Building a
+    // schema does not load the nodes; reading the registry does, so this case
+    // passes whether or not an earlier one has read it
+    REQUIRE(credentialTypes().isMember("qdrant"));
+
     SECTION("a block names a type of 1 to 64 lowercase letters, digits or _") {
         for (const auto *block : {R"js({ "scopes": [] })js", R"js({ "type": "Qdrant" })js",
                                   R"js({ "type": 7 })js", R"js({ "type": "" })js"}) {
@@ -2476,12 +2402,12 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
         "mcp_client sse.bearer",
         "mcp_client streamable-http.bearer",
         "memory_persistent redis.redis_password",
-        "mongodb+srv host",
-        "ms-sharepointcpp parameters.clientSecret",
+        "mongodb host",
+        "ms_sharepointcpp parameters.clientSecret",
         "opensearch basic.password",
         "pinecone apikey",
         "telegram parameters.botToken",
-        "text-output parameters.password",
+        "text_output parameters.password",
         "tool_butterbase bearer",
         "tool_daytona apikey",
         "tool_git ssh.sshKey",
@@ -2540,45 +2466,50 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
 }  // namespace
 
 //-----------------------------------------------------------------------------
-// The nodes tree init() serves (IServices::nodesRoot). A dev build serves the
-// server's own source tree's nodes: in a project that holds the server as its
-// rocketride-server submodule, the submodule's, as python/init.cpp takes the
-// submodule's Python paths. A packaged engine (no project directory) serves
-// the nodes beside the executable, as before. Each layout is a fixture
-// folder under the test path
+// The installed nodes an engine scans (IServices::installedNodesRoot): the
+// nodes folder beside the executable, in a packaged engine and in a dev
+// build alike. A dev build no longer scans its source tree by itself: the
+// node sources are the folder the engine is started with (--nodes=<folder>,
+// application::nodesSourceDir), scanned first
 //-----------------------------------------------------------------------------
-TEST_CASE("store::Services::nodesRoot") {
+TEST_CASE("store::Services::installedNodesRoot") {
     const auto root = testPath() / "services-nodes-root";
+    const auto execDir = root / "packaged" / "bin";
+    const auto devExecDir = root / "server" / "dist" / "server";
 
-    SECTION("a project holding the server as a submodule serves its nodes") {
-        const auto project = root / "superproject";
-        const auto execDir = project / "dist" / "server";
-        const auto nodes = project / "rocketride-server/nodes/src/nodes";
-        REQUIRE_NO_ERROR(file::mkdir(nodes));
+    CHECK(IServices::installedNodesRoot(execDir) == execDir / "nodes");
+    CHECK(IServices::installedNodesRoot(devExecDir) == devExecDir / "nodes");
+}
 
-        CHECK(IServices::nodesRoot(project, execDir) == nodes);
-    }
+//-----------------------------------------------------------------------------
+// The scan of a second root adds to the registry and never replaces: a node
+// type the first root registered keeps its definition (the node sources win
+// over an installed copy), and a type only the second root holds is added
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::loadServices keeps what is registered") {
+    // The two roots, written the way the credential-form fixtures are
+    const auto sources = writeFixture(
+        "two-roots-sources",
+        {{"fx_tworoots/services.json",
+          R"js({ "title": "From the sources", "protocol": "fxtworoots://", "properties": [] })js"}});
+    const auto installed = writeFixture(
+        "two-roots-installed",
+        {{"fx_tworoots/services.json",
+          R"js({ "title": "Installed", "protocol": "fxtworoots://", "properties": [] })js"},
+         {"fx_tworoots_only/services.json",
+          R"js({ "title": "Only installed", "protocol": "fxtworootsonly://", "properties": [] })js"}});
 
-    SECTION("the server's own project serves its nodes") {
-        const auto project = root / "server";
-        const auto execDir = project / "dist" / "server";
-        const auto nodes = project / "nodes/src/nodes";
-        REQUIRE_NO_ERROR(file::mkdir(nodes));
+    REQUIRE_NO_ERROR(IServices::loadServices(sources, (Text) "*"));
+    REQUIRE_NO_ERROR(IServices::loadServices(installed, (Text) "*", true));
+    // Registered here after the registry's schemas were built: build theirs
+    // too, or a later case that reads every service finds two without params
+    buildLoadedSchemas();
 
-        CHECK(IServices::nodesRoot(project, execDir) == nodes);
-    }
-
-    SECTION("a dev build with no source nodes serves the packaged nodes") {
-        const auto project = root / "empty";
-        const auto execDir = project / "dist" / "server";
-        REQUIRE_NO_ERROR(file::mkdir(project / "rocketride-server"));
-
-        CHECK(IServices::nodesRoot(project, execDir) == execDir / "nodes");
-    }
-
-    SECTION("a packaged engine serves the nodes beside its executable") {
-        const auto execDir = root / "packaged" / "bin";
-
-        CHECK(IServices::nodesRoot({}, execDir) == execDir / "nodes");
-    }
+    auto kept = IServices::getServiceDefinition((Text) "fxtworoots");
+    REQUIRE(kept);
+    CHECK((*kept)->serviceDefinition["title"].asString() ==
+          "From the sources");
+    auto added = IServices::getServiceDefinition((Text) "fxtworootsonly");
+    REQUIRE(added);
+    CHECK((*added)->serviceDefinition["title"].asString() == "Only installed");
 }

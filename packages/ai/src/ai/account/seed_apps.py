@@ -32,7 +32,7 @@
 #
 # A seeded version also records its PIPES, the way a deploy does:
 # the app build copies each app's *.pipe files into the folder BESIDE its
-# bundle (static/apps/<app_id>.source/, never served), and the seed lists
+# bundle (seed/apps/<app_id>.source/, never served), and the seed lists
 # them as metadata.pipes and writes their bytes into the version's source/
 # tree, so the app can run its own pipes by reference.
 #
@@ -55,7 +55,7 @@ import sys
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from rocketlib import debug
+from rocketlib import debug, warning
 
 # Display-semver FALLBACK for an apps.json entry that carries no version of
 # its own — seeded rows normally show the app's real semver (the desktop
@@ -74,8 +74,12 @@ SYSTEM_ACTOR = {'userId': None, 'display': 'Platform', 'email': ''}
 PUBLIC_AUDIENCE = {'type': 'public', 'id': ''}
 
 # The suffix of the folder beside an app's bundle that holds its pipes
-# (scripts/lib/registerApp.js writes it): static/apps/<app_id>.source/.
+# (scripts/lib/registerApp.js writes it): seed/apps/<app_id>.source/.
 SOURCE_SUFFIX = '.source'
+
+# The folder, beside the engine executable, that a build fills with what the
+# server seeds onto the rail (scripts/lib/paths.js SEED_DIR names the same one).
+SEED_FOLDER = 'seed'
 
 # How a pipe's path enters the bundle digest. A bundle file's relative path
 # never starts with '..', so a pipe never digests the same as a bundle file
@@ -88,12 +92,26 @@ _SOURCE_DIGEST_PREFIX = '../source/'
 # =============================================================================
 
 
+def seed_root() -> str:
+    """
+    The seed root: the folder ``seed`` beside the engine executable.
+
+    A build writes each kind of seed under it (``seed/apps.json`` and
+    ``seed/apps/``, ``seed/nodes.json`` and ``seed/nodes/``). Only the seed
+    step reads it; nothing is served or loaded from it.
+
+    Returns:
+        The folder's path (``dist/server/seed`` in a build, ``/opt/rocketride/seed`` in an image).
+    """
+    return os.path.join(os.path.dirname(sys.executable), SEED_FOLDER)
+
+
 def find_apps_json() -> str:
     """
     Locate apps.json on disk.
 
-    Checks the server's static directory first (production layout:
-    ``<engine_dir>/static/apps.json``), then falls back to the build
+    Checks the server's seed root first (production layout:
+    ``<engine_dir>/seed/apps.json``), then falls back to the build
     directory used during development.
 
     Returns:
@@ -102,10 +120,10 @@ def find_apps_json() -> str:
     Raises:
         FileNotFoundError: If apps.json cannot be found in any known location.
     """
-    # Production: static dir next to the engine executable
+    # Production: the seed root next to the engine executable
     engine_dir = os.path.dirname(sys.executable)
     candidates = [
-        os.path.join(engine_dir, 'static', 'apps.json'),
+        os.path.join(seed_root(), 'apps.json'),
         # Development: build output at repo root
         os.path.join(engine_dir, '..', '..', 'build', 'apps.json'),
     ]
@@ -138,13 +156,13 @@ def load_manifest_entries() -> List[Dict[str, Any]]:
 
 
 def _local_bundle_root(app_id: str) -> str:
-    """Where the app build emits an app's bundle: ``<engine_dir>/static/apps/<app_id>/``."""
-    return os.path.join(os.path.dirname(sys.executable), 'static', 'apps', app_id)
+    """Where the app build emits an app's bundle: ``<engine_dir>/seed/apps/<app_id>/``."""
+    return os.path.join(seed_root(), 'apps', app_id)
 
 
 def _local_source_root(app_id: str) -> str:
     """
-    Where the app build puts an app's pipes: ``<engine_dir>/static/apps/<app_id>.source/``.
+    Where the app build puts an app's pipes: ``<engine_dir>/seed/apps/<app_id>.source/``.
 
     BESIDE the bundle folder, never inside it: the bundle folder is what the
     seed copies into the version's servable ``dist/``, and a pipe is source,
@@ -374,7 +392,7 @@ def seed_is_current(entry: Dict[str, Any], latest_row: Dict[str, Any]) -> bool:
 
 
 async def copy_bundle_to_store(app_id: str, artifact_path: str) -> int:
-    """Copy an app's built bundle from the local static tree INTO the file
+    """Copy an app's built bundle from the local seed tree INTO the file
     store, at the version's ``dist/`` serving tree.
 
     The registry JSON is ``.deployments/<app_id>/v<N>-<sha8>.json``; the
@@ -384,11 +402,11 @@ async def copy_bundle_to_store(app_id: str, artifact_path: str) -> int:
     entry token from ever granting a deployed version's ``source/`` or
     ``bundle/``, and gives every seeded VERSION its own servable bytes.
 
-    Source: ``<engine_dir>/static/apps/<app_id>/`` (what the app build
-    emits). Best-effort per app: a missing local tree (apps not rebuilt) logs
-    and returns 0 rather than aborting the seed — but with the static-entry
-    short-circuit retired the caller treats 0 as "cannot serve". Returns the
-    file count copied. Writes go through the raw store's ``write_bytes`` (a
+    Source: ``<engine_dir>/seed/apps/<app_id>/`` (what the app build
+    emits). Best-effort per app: a missing or empty local tree (apps not
+    rebuilt) warns and returns 0 rather than aborting the seed — but with the
+    static-entry short-circuit retired the caller treats 0 as "cannot serve",
+    so it is a warning and not a debug line. Returns the file count copied. Writes go through the raw store's ``write_bytes`` (a
     server-side bulk copy, not a user operation).
     """
     from ai.account.deployment_backend import artifact_content_dir
@@ -396,7 +414,7 @@ async def copy_bundle_to_store(app_id: str, artifact_path: str) -> int:
 
     local_root = _local_bundle_root(app_id)
     if not os.path.isdir(local_root):
-        debug(f'[seed_apps] no local bundle at {local_root} — store copy skipped for {app_id} (rebuild the app)')
+        warning(f'[seed_apps] no local bundle at {local_root} — store copy skipped for {app_id} (rebuild the app)')
         return 0
     if not artifact_path:
         debug(f'[seed_apps] no artifactPath for {app_id} — store copy skipped')
@@ -415,6 +433,10 @@ async def copy_bundle_to_store(app_id: str, artifact_path: str) -> int:
                 data = handle.read()
             await store.write_bytes(f'{dest_root}/{rel}', data)
             count += 1
+    if not count:
+        # A bundle folder with nothing in it: the version cannot be served
+        warning(f'[seed_apps] no files found under {local_root} — nothing copied for {app_id} (rebuild the app)')
+        return 0
     debug(f'[seed_apps] copied {count} bundle file(s) for {app_id} -> {dest_root}')
     return count
 
@@ -465,7 +487,7 @@ async def seed_app(account: Any, org_id: str, entry: Dict[str, Any], actor: Dict
     edition records visibility its own way.
 
     The version records its pipes as a deploy does: the app's source
-    folder (``static/apps/<app_id>.source/``) is read once, listed as
+    folder (``seed/apps/<app_id>.source/``) is read once, listed as
     ``metadata.pipes`` through ``app_deploy.pipe_record`` and written into
     the version's ``source/`` tree, so ``resolve_app_pipe`` loads a seeded
     app's pipe by reference. Whoever the public binding serves the app to

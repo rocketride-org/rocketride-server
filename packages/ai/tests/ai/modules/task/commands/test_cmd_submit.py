@@ -34,9 +34,7 @@ server adds no deadline; the probe advertises ``submit``.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import time
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock
 
@@ -68,16 +66,21 @@ serving = sharing.serving
 
 @pytest.fixture
 def data_path(monkeypatch):
-    """The engine's data path, in memory: every open/write/close is logged."""
+    """
+    The engine's data path, in memory: every frame is logged.
+
+    A process frame (the whole request: open, write and close) is answered as
+    the engine answers it: the close body, the tree under the number the
+    server's ``_caller`` named, in the wire form ``_send_data`` returns.
+    """
     calls: List[tuple] = []
 
     async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
         arguments = request['arguments']
         calls.append((self, arguments['subcommand'], dict(arguments)))
-        if arguments['subcommand'] == 'open':
-            return {'body': {'pipeId': 1, 'traceId': 99}}
-        if arguments['subcommand'] == 'close':
-            return {'body': {'objects': 1, 'answer': 'ok'}}
+        if arguments['subcommand'] == 'process':
+            tree = self.trace_ref(arguments['_caller']['traceId'])
+            return {'body': {'objects': 1, 'answer': 'ok', 'traceId': tree}}
         return {'body': {}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
@@ -148,8 +151,9 @@ async def test_a_name_call_starts_the_publication_and_ignores_server_controlled_
     assert body['engineKey'] == control.task.engine_key
     assert control.task._threads == CONST_DEFAULT_MAX_THREADS
 
-    # open -> write -> close, the open with a server-minted correlationId
-    assert [sub for _, sub, _ in data_path] == ['open', 'write', 'close']
+    # One process frame (open, write and close on the engine), with a server-minted correlationId
+    assert [sub for _, sub, _ in data_path] == ['process']
+    assert data_path[0][2]['data'] == b'hello'
     assert data_path[0][2]['correlationId'] and data_path[0][2]['object'] == {'name': 'q', 'size': 5}
 
     # The hold stays: the next call attaches
@@ -177,9 +181,12 @@ async def test_an_inline_submit_claims_its_request_tree_for_the_control(catalog,
     ts.trace_owners.claim = claim
     await _submit(conn, name=ADDRESS, data=b'hello')
     control = await _attach(ts, ADDRESS, caller, 'task.data')
-    assert claims == [('99', control.key, conn._connection_id)]
+    # Claimed once, under the number the server gave the tree before the frame went out
+    engine, _subcommand, opened = data_path[0]
+    tree = engine.trace_ref(opened['_caller']['traceId'])
+    assert claims == [(tree, control.key, conn._connection_id)]
     # Released at the close: the owner lingers for the grace, stamped late
-    owner = ts.trace_owners.owner('99')
+    owner = ts.trace_owners.owner(tree)
     assert owner is not None and owner.control_key == control.key and owner.late is True
     # The tree is paid by the CALLER's control (plan 8.3): their org and user, and the team whose publication served
     assert (owner.billing.org_id, owner.billing.user_id, owner.billing.team_id) == ('org-1', 'user-a', 'team-1')
@@ -191,14 +198,10 @@ async def test_an_inline_submit_claims_its_request_tree_for_the_control(catalog,
 async def test_a_close_that_carries_the_objects_error_counts_the_binding_failed(
     catalog, engines, deployments, monkeypatch
 ):
-    """The pipeline failed the object: the close answers normally with its error, and the control counts a failure."""
+    """The pipeline failed the object: the frame answers normally with its error, and the control counts a failure."""
 
     async def send(self, request):
-        if request['arguments']['subcommand'] == 'open':
-            return {'body': {'pipe_id': 1, 'traceId': 99}}
-        if request['arguments']['subcommand'] == 'close':
-            return {'body': {'objects': 1, 'error': 'the parser refused it'}}
-        return {'body': {}}
+        return {'body': {'objects': 1, 'error': 'the parser refused it'}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
     ts = _server()
@@ -212,7 +215,7 @@ async def test_a_close_that_carries_the_objects_error_counts_the_binding_failed(
 
 @pytest.mark.asyncio
 async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(catalog, engines, deployments, monkeypatch):
-    """R190: billing's busy is a request in flight: an inline submit is in flight on its engine from its open to its close.
+    """R190: billing's busy is a request in flight: an inline submit is in flight on its engine while its frame runs.
 
     On the code before, nothing bracketed it (busy meant a binding open).
     """
@@ -229,8 +232,6 @@ async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(cata
 
     async def send(self, request):
         sent.append((request['arguments']['subcommand'], list(in_flight)))
-        if request['arguments']['subcommand'] == 'open':
-            return {'body': {'pipeId': 1, 'traceId': 99}}
         return {'body': {}}
 
     monkeypatch.setattr(TaskEngine, 'request_in_flight', bracket)
@@ -240,7 +241,7 @@ async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(cata
     await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'hello')
     control = await _attach(ts, ADDRESS, _caller(), 'task.data')
 
-    assert sent == [(subcommand, [control.key]) for subcommand in ('open', 'write', 'close')]
+    assert sent == [('process', [control.key])]
     assert in_flight == []
 
 
@@ -258,7 +259,9 @@ async def test_a_submits_tree_is_bound_to_its_binding(catalog, engines, deployme
     deployments.deploy('=team/team-1')
     await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'hello')
 
-    assert bound == [(data_path[0][2]['correlationId'], '99')]
+    # Bound once, before the frame goes out, under the number the server gave the tree
+    engine, _subcommand, opened = data_path[0]
+    assert bound == [(opened['correlationId'], engine.trace_ref(opened['_caller']['traceId']))]
 
 
 @pytest.mark.asyncio
@@ -355,32 +358,40 @@ async def test_a_version_is_served_on_the_rung_the_ladder_picks(catalog, engines
 
 
 @pytest.mark.asyncio
-async def test_a_failed_write_still_closes_its_pipe_and_the_failure_is_what_the_caller_sees(
+async def test_a_request_the_engine_refuses_is_what_the_caller_sees_and_counts_failed(
     catalog, engines, deployments, monkeypatch
 ):
-    """The server adds no deadline: a write fails only when the engine says so, and the pipe is then closed."""
+    """The server adds no deadline: a request fails only when the engine says so.
+
+    The engine has put its own pipe back (DataConn._process), so the server sends nothing after it: the failure
+    propagates, the binding counts failed and ends, and its tree is released.
+    """
     ts = _server()
     deployments.deploy('=team/team-1')
-    closed: List[int] = []
+    sent: List[str] = []
+    seen = {}
 
     async def send(self, request):
-        sub = request['arguments']['subcommand']
-        if sub == 'write':
-            raise TaskError(TaskError.CANCELLED, 'Pipe 1: the request was cancelled')
-        if sub == 'close':
-            closed.append(request['arguments']['pipeId'])
-        return {'body': {'pipeId': 1}}
+        arguments = request['arguments']
+        sent.append(arguments['subcommand'])
+        seen['engine'], seen['cid'] = self, arguments['_caller']['correlationId']
+        seen['tree'] = self.trace_ref(arguments['_caller']['traceId'])
+        raise TaskError(TaskError.CANCELLED, 'the request was cancelled')
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
     with pytest.raises(TaskError) as err:
         await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'x')
     assert err.value.code == TaskError.CANCELLED
-    assert closed == [1]
+    assert sent == ['process']
+    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 0, 1)
+    assert seen['engine'].binding_control(seen['cid']) is None
+    assert ts.trace_owners.owner(seen['tree']).late is True
 
 
 @pytest.mark.asyncio
-async def test_params_ride_the_inline_open_and_an_unknown_name_is_refused(catalog, engines, deployments, data_path):
-    """Per-call params enter by the open (one door); a name the map does not expose is param_rejected."""
+async def test_params_ride_the_inline_frame_and_an_unknown_name_is_refused(catalog, engines, deployments, data_path):
+    """Per-call params enter by the frame that takes the pipe (one door); a name the map does not expose is refused."""
     ts = _server()
     exposed = {'tone': 'prompt_1.instructions'}
     deployments.deploy('=team/team-1', pipeline=_pipeline(parameters=exposed))
@@ -388,17 +399,17 @@ async def test_params_ride_the_inline_open_and_an_unknown_name_is_refused(catalo
 
     body = await _submit(conn, name=ADDRESS, data=b'x', params={'tone': 'dry'})
     assert body['answer'] == 'ok'
-    opens = [arguments for _engine, sub, arguments in data_path if sub == 'open']
-    assert [o['_caller']['params'] for o in opens] == [{'prompt_1': {'instructions': 'dry'}}]
-    assert all('params' not in o for o in opens)
-    # Every frame of the request carries the same server-minted request id
-    assert len({a['_caller']['correlationId'] for _e, _s, a in data_path}) == 1
+    frames = [arguments for _engine, sub, arguments in data_path if sub == 'process']
+    assert [o['_caller']['params'] for o in frames] == [{'prompt_1': {'instructions': 'dry'}}]
+    assert all('params' not in o for o in frames)
+    # The frame carries its server-minted request id in its _caller and in the clear
+    assert [a['_caller']['correlationId'] for _e, _s, a in data_path] == [frames[0]['correlationId']]
 
     with pytest.raises(TaskError) as err:
         await _submit(conn, name=ADDRESS, data=b'x', params={'tone': 'dry', 'nope': 1})
     assert err.value.code == TaskError.PARAM_REJECTED
     assert err.value.errors == [{'name': 'nope', 'reason': 'not a parameter of this pipeline'}]
-    assert len([1 for _engine, sub, _args in data_path if sub == 'open']) == 1, 'nothing reached the engine'
+    assert len([1 for _engine, sub, _args in data_path if sub == 'process']) == 1, 'nothing reached the engine'
 
 
 @pytest.mark.asyncio
@@ -509,8 +520,8 @@ async def test_five_submits_of_three_configs_are_one_engine_and_three_controls(
     controls = [ts._task_control[token] for token in (tokens[0], tokens[1], tokens[4])]
     assert {c.task for c in controls} == set(ts._engines.values())
     assert len({c.config_hash for c in controls}) == 3
-    # Each open carried ITS control's config: three IGlobal sets for the engine to build (plan 5.3)
-    opens = [arguments for _engine, sub, arguments in data_path if sub == 'open']
+    # Each frame carried ITS control's config: three IGlobal sets for the engine to build (plan 5.3)
+    opens = [arguments for _engine, sub, arguments in data_path if sub == 'process']
     assert [o['_caller']['controlId'] for o in opens] == [tokens[0], tokens[1], tokens[0], tokens[1], tokens[4]]
     prompt = controls[0].index_map.to_index('prompt_1')
     assert [o['_caller']['config'][prompt]['instructions'] for o in opens] == [['p1'], ['p2'], ['p1'], ['p2'], ['p3']]
@@ -585,69 +596,6 @@ async def test_the_probe_advertises_process():
     assert 'submit' in response['body']['features']
 
 
-@pytest.mark.asyncio
-async def test_the_cleanup_close_after_a_failed_write_is_bounded(catalog, engines, deployments, monkeypatch):
-    """An engine that stops answering the cleanup close cannot hold the failed request open; the write's failure is what propagates."""
-    ts = _server()
-    deployments.deploy('=team/team-1')
-    monkeypatch.setattr(cmd_submit, 'CONST_SUBMIT_CLOSE_SECONDS', 0.05)
-
-    async def send(self, request):
-        sub = request['arguments']['subcommand']
-        if sub == 'write':
-            raise TaskError(TaskError.CANCELLED, 'Pipe 1: the request was cancelled')
-        if sub == 'close':
-            await asyncio.sleep(10)
-        return {'body': {'pipeId': 1}}
-
-    monkeypatch.setattr(TaskEngine, '_send_data', send)
-    started = time.monotonic()
-    with pytest.raises(TaskError) as err:
-        await _submit(_conn(ts, _caller()), name=ADDRESS, data=b'x')
-    assert err.value.code == TaskError.CANCELLED
-    assert time.monotonic() - started < 2.0
-
-
-@pytest.mark.asyncio
-async def test_a_cleanup_close_the_wait_gave_up_on_keeps_its_binding_until_it_finishes(
-    catalog, engines, deployments, monkeypatch
-):
-    """The bounded wait does not end the binding: the node's doors serve the close still running on the engine."""
-    ts = _server()
-    deployments.deploy('=team/team-1')
-    monkeypatch.setattr(cmd_submit, 'CONST_SUBMIT_CLOSE_SECONDS', 0.05)
-    release = asyncio.Event()
-    seen = {}
-
-    async def send(self, request):
-        arguments = request['arguments']
-        sub = arguments['subcommand']
-        if sub == 'write':
-            raise TaskError(TaskError.CANCELLED, 'Pipe 1: the request was cancelled')
-        if sub == 'close':
-            seen['engine'], seen['cid'] = self, arguments['_caller']['correlationId']
-            await release.wait()
-            # The node's flush runs here: its doors still name the control and the caller
-            seen['during'] = self.binding_control(seen['cid'])
-            seen['caller'] = self.binding_caller(seen['cid'])
-        return {'body': {'pipeId': 1}}
-
-    monkeypatch.setattr(TaskEngine, '_send_data', send)
-    conn = _conn(ts, _caller())
-    with pytest.raises(TaskError):
-        await _submit(conn, name=ADDRESS, data=b'x')
-    # The request returned; the close still runs and its binding is still admitted
-    assert seen['engine'].binding_control(seen['cid']) is not None
-    release.set()
-    for _ in range(50):
-        if 'during' in seen and seen['engine'].binding_control(seen['cid']) is None:
-            break
-        await asyncio.sleep(0.01)
-    assert seen['during'] is not None
-    assert seen['caller'] is conn._account_info
-    assert seen['engine'].binding_control(seen['cid']) is None
-
-
 # =============================================================================
 # R314: A SESSION REPLACED WHILE THE SUBMIT AWAITS
 # =============================================================================
@@ -703,10 +651,10 @@ async def test_a_session_replaced_while_the_name_resolves_reaches_no_engine_unde
 
 
 @pytest.mark.asyncio
-async def test_a_session_replaced_between_frames_keeps_one_caller_and_gets_no_answer(
+async def test_a_session_replaced_while_the_frame_runs_keeps_its_caller_and_gets_no_answer(
     catalog, engines, deployments, monkeypatch
 ):
-    """Every frame of the round trip carries the snapshot's caller; the answer is not returned to the next session."""
+    """The frame carries the snapshot's caller; the answer is not returned to the next session."""
     from ai.modules.task.types import SessionChanged
 
     ts = _server()
@@ -721,14 +669,11 @@ async def test_a_session_replaced_between_frames_keeps_one_caller_and_gets_no_an
         callers.append(
             (sub, arguments['_caller']['userId'], self.binding_caller(arguments['_caller']['correlationId']))
         )
-        if sub == 'open':
-            return {'body': {'pipeId': 1, 'traceId': 99}}
-        if sub == 'write':
-            _replace_session(conn)
+        _replace_session(conn)
         return {'body': {'objects': 1}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
     with pytest.raises(SessionChanged, match='session changed'):
         await _submit(conn, name=ADDRESS, data=b'hello')
-    assert [(sub, user) for sub, user, _ in callers] == [('open', 'user-a'), ('write', 'user-a'), ('close', 'user-a')]
+    assert [(sub, user) for sub, user, _ in callers] == [('process', 'user-a')]
     assert all(binding is first for _, _, binding in callers)

@@ -493,7 +493,8 @@ def credential_decl(
         ValueError: The block breaks a rule: not one object (a node has at
             most one credential), a type the server does not know (with
             the reason, for a declared type it cannot read, and with the
-            node store's, while it serves no nodes), a name that
+            node store's, while its credential declarations could not be
+            read), a name that
             cannot travel in a label, a fixed name or map value the type's
             scopes field does not take (rule 3), a scope field on a type
             with no scopes field (its targets could never be allowed), or a
@@ -520,11 +521,11 @@ def credential_decl(
         refusal = table.refusal(kind)
         if refusal is not None:
             raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the server cannot read: {refusal}')
-        # A type only a served node declares is unknown while the node store serves nothing: say why
+        # A type only a node of the rail declares is unknown while its declarations could not be read: say why
         from . import node_store
 
         unserved = node_store.unavailable()
-        why = f'; the node store serves no nodes in this process: {unserved}' if unserved else ''
+        why = f"; the server's node credential types are not known: {unserved}" if unserved else ''
         raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows{why}')
     rule = scope_rule((schemas if schemas is not None else load_credential_types()).get(kind), kind)
 
@@ -858,8 +859,8 @@ def service_credential(provider: str) -> Optional[CredentialDecl]:
     Raises:
         ValueError: The service's block breaks a loader rule.
     """
-    # Imported here: tests and a custom-services scope replace these, and the
-    # node store is loaded only in a process that started it
+    # Imported here: tests and a custom-services scope replace these. A node the
+    # engine does not have is one the request being served resolved (node_store.use)
     from rocketlib import getServiceDefinition
 
     from . import node_store

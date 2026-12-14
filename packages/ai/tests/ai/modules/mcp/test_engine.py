@@ -145,7 +145,6 @@ class _FakeUnderlyingClient:
         self.connect_gate = None  # optional asyncio.Event: connect() suspends until set
         self.disconnect_calls = 0
         self.request_calls = 0
-        self.get_services_definitions = []
         self.validate_calls = []
         self.send_calls = []
         self.send_files_calls = []
@@ -181,8 +180,7 @@ class _FakeUnderlyingClient:
         )
         return {'ok': True}
 
-    async def get_services(self, *, definitions: bool = False) -> dict:
-        self.get_services_definitions.append(definitions)
+    async def get_services(self) -> dict:
         return {'services': {'ocr': {}}, 'version': 'x'}
 
     async def validate(self, pipeline, *, source=None) -> dict:
@@ -250,12 +248,18 @@ async def test_close_is_noop_when_never_connected():
     assert client._connected is False
 
 
-async def test_get_services_forwards_definitions():
-    client, fake = _make_client_with_fake()
+def test_get_services_takes_no_argument_on_the_seam_the_fake_and_the_sdk():
+    """The services list is the only form ``get_services`` asks for: the bulk
+    ``definitions`` form is gone from the seam, its protocol, the tool tests'
+    fake and the SDK, so no caller can ask for it.
+    """
+    from ai.modules.mcp.engine import EngineClient, WsEngineClient
+    from rocketride import RocketRideClient
 
-    await client.get_services(definitions=True)
+    from .conftest import FakeEngineClient
 
-    assert fake.get_services_definitions == [True]
+    for owner in (EngineClient, WsEngineClient, FakeEngineClient, RocketRideClient):
+        assert _param_shape(owner.get_services) == [], owner.__name__
 
 
 async def test_validate_calls_sdk_with_pipeline_and_source():

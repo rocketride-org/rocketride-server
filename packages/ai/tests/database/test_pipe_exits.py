@@ -613,3 +613,158 @@ async def test_two_pipes_on_one_connection_end_independently(glb, monkeypatch):
     assert engine.put == [first, second]
     assert committed(glb) == ['second']
     assert glb.connections.open == 0
+
+
+# =============================================================================
+# ONE-FRAME REQUESTS: THE SAME EXITS, WITH NO STEP STOOD IN FOR
+# =============================================================================
+
+
+def _one_frame_connection(engine, monkeypatch, write=None):
+    """Return a DataConn for one-frame requests on the text lane, its pipe heads taking text.
+
+    Args:
+        engine: The engine stand-in.
+        monkeypatch: pytest's monkeypatch.
+        write: What a head's writeText does with the text; the default records it on the head.
+
+    Returns:
+        The DataConn.
+    """
+
+    def record(head, text):
+        head.written = getattr(head, 'written', []) + [text]
+
+    monkeypatch.setattr(_PipeHead, 'writeText', write or record, raising=False)
+    conn = _connection(engine, monkeypatch)
+    conn._processing = set()
+    conn._determine_lane = lambda mime_type, pipe: 'text'
+    return conn
+
+
+async def _process(conn, correlation_id=None):
+    """Send one whole request in one frame, the way the server forwards it.
+
+    Args:
+        conn: The DataConn.
+        correlation_id: The request's id, or None.
+
+    Returns:
+        The close body.
+    """
+    arguments = {'object': {'name': 'q'}, 'mimeType': 'text/plain', 'data': b'hello', '_caller': {}}
+    if correlation_id is not None:
+        arguments['correlationId'] = correlation_id
+    return await conn._process({}, arguments)
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_closes_its_object_whole_and_puts_its_pipe_back(glb, monkeypatch):
+    """Open, write and close on a real chain: the close hooks see a whole object, and the pipe is back when it answers."""
+    engine = _Engine(glb)
+    conn = _one_frame_connection(engine, monkeypatch)
+
+    body = await _process(conn)
+
+    head = engine.heads[0]
+    assert head.written == ['hello']
+    assert head.closed_failed == [False] and head.flushed == [True]
+    assert engine.put == [1]
+    assert (body['objectId'], body['traceId']) == ('obj-1', 1)
+    # No later frame can name the pipe, and its slot is free
+    assert conn._pipe_map == {} and conn._open_by_correlation == {} and conn._pipe_sem._value == 4
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_whose_write_fails_fails_the_object_before_its_close_hooks_run(glb, monkeypatch):
+    """A node that refuses the data: nothing commits the half-written object, and the pipe still goes back."""
+
+    def refuse(head, text):
+        raise RuntimeError('the node refused the text')
+
+    engine = _Engine(glb)
+    conn = _one_frame_connection(engine, monkeypatch, write=refuse)
+
+    with pytest.raises(RuntimeError, match='the node refused the text'):
+        await _process(conn)
+
+    head = engine.heads[0]
+    assert head.closed_failed == [True]
+    assert engine.put == [1]
+    assert conn._pipe_sem._value == 4 and conn._processing == set()
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_whose_open_fails_returns_the_pipe(glb, monkeypatch):
+    engine = _Engine(glb, fail_open=True)
+    conn = _one_frame_connection(engine, monkeypatch)
+
+    with pytest.raises(RuntimeError, match='the object was refused'):
+        await _process(conn)
+
+    assert engine.put == [1]
+    assert conn._pipe_sem._value == 4 and conn._processing == set()
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_keeps_its_slot_and_its_id_until_its_worker_job_has_put_the_pipe_back(
+    glb, monkeypatch
+):
+    """
+    The request ends when its one worker job returns, never before.
+
+    While the node still works, the slot is taken, the pipe is out, and a second frame for the same request,
+    one that arrives while the first runs and one that would queue for a slot, is refused and never run.
+    """
+    import threading
+
+    working = threading.Event()
+    release = threading.Event()
+
+    def work(head, text):
+        working.set()
+        release.wait(10)
+        head.written = [text]
+
+    engine = _Engine(glb)
+    conn = _one_frame_connection(engine, monkeypatch, write=work)
+    request_id = 'f' * 32
+    try:
+        first = asyncio.ensure_future(_process(conn, request_id))
+        await asyncio.to_thread(working.wait, 10)
+
+        assert conn._pipe_sem._value == 3 and engine.put == [] and conn._processing == {request_id}
+        with pytest.raises(ValueError, match='already running'):
+            await _process(conn, request_id)
+
+        release.set()
+        await first
+    finally:
+        release.set()
+
+    assert engine.handed == 1 and engine.put == [1]
+    assert conn._pipe_sem._value == 4 and conn._processing == set()
+
+
+@pytest.mark.asyncio
+async def test_a_second_frame_that_arrives_while_the_first_waits_for_a_slot_is_refused(glb, monkeypatch):
+    """The id is taken before the wait for a slot, so two frames of one request never both queue and both run."""
+    engine = _Engine(glb)
+    conn = _one_frame_connection(engine, monkeypatch)
+    request_id = 'a' * 32
+
+    # Every slot is taken: the first frame waits
+    for _ in range(4):
+        await conn._pipe_sem.acquire()
+    first = asyncio.ensure_future(_process(conn, request_id))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not first.done() and engine.handed == 0
+
+    with pytest.raises(ValueError, match='already running'):
+        await _process(conn, request_id)
+
+    # A slot frees: the one request runs, once
+    conn._pipe_sem.release()
+    await first
+    assert engine.handed == 1 and engine.put == [1] and conn._processing == set()

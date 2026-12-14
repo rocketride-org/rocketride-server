@@ -31,6 +31,7 @@ import asyncio
 import hashlib
 import itertools
 import json
+import os
 import re
 import sys
 import tempfile
@@ -43,6 +44,8 @@ from rocketride import TASK_STATE
 
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task.launcher import SubprocessLauncher
+from ai.modules.task.launcher.docker import DockerLauncher
+from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
 from ai.modules.task.task_engine import (
     CONST_ENGINE_ENV_REFUSALS,
@@ -104,6 +107,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
+    # No node of its pipeline has a requirement file, as __init__ leaves an engine given none
+    t.node_requirements = {}
     # Refused output lines' reports, as __init__ starts them (the teardown cancels any due)
     t._refusal_reports = {}
     t._is_terminating = False
@@ -315,6 +320,38 @@ def test_build_task_supplies_pipeline_version_default(monkeypatch, tmp_path):
     t = _task(pipeline=pipeline)
     config = TaskEngine._build_task(t, pipeline)
     assert config['config']['pipeline']['version'] == 1
+
+
+def test_the_task_file_carries_its_nodes_requirement_files_by_folder_unchanged():
+    """A top-level ``nodeRequirements``: {node folder: {path: text}}, each text as the server read it."""
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    t = _task(pipeline=pipeline)
+    # Line ends, a character outside ASCII and a nested path: nothing is rewritten on the way
+    requirements = {
+        'store_chroma': {'requirements.txt': 'chromadb>=0.5\r\nhttpx  # café\r\n', 'gpu/overrides.txt': 'numpy<2\n'},
+        'acme__echo': {'requirements-extra.txt': 'requests\n'},
+    }
+    t.node_requirements = requirements
+
+    task = TaskEngine._build_task(t, pipeline)
+    written = json.loads(TaskEngine._task_file_bytes(t, pipeline, '/data').decode('utf-8'))
+
+    assert task['nodeRequirements'] == requirements
+    assert written['nodeRequirements'] == requirements
+    # Beside the other top-level members, never inside the engine's config or the pipeline
+    assert 'nodeRequirements' not in written['config'] and 'nodeRequirements' not in written['config']['pipeline']
+    # The task's copy: writing it changes nothing the engine keeps for its next launch
+    task['nodeRequirements']['store_chroma']['requirements.txt'] = 'changed'
+    assert t.node_requirements['store_chroma']['requirements.txt'] == 'chromadb>=0.5\r\nhttpx  # café\r\n'
+
+
+def test_a_task_file_whose_nodes_have_no_requirement_file_has_no_such_member():
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    t = _task(pipeline=pipeline)
+    t.node_requirements = {}
+
+    assert 'nodeRequirements' not in TaskEngine._build_task(t, pipeline)
+    assert b'nodeRequirements' not in TaskEngine._task_file_bytes(t, pipeline, '/data')
 
 
 # ---------------------------------------------------------------------------
@@ -841,7 +878,7 @@ async def test_a_start_asks_the_account_nothing_about_databases(monkeypatch, com
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -953,7 +990,7 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': user}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1009,7 +1046,7 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': ['--trace=debugOut', option]}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1043,7 +1080,7 @@ def _flag_task(engine, monkeypatch):
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': []}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1133,7 +1170,7 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': list(user)}
-    t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {})
+    t._server = MagicMock(_config={'modelserver': modelserver} if modelserver else {}, next_engine_id=lambda: 1)
     t._server.assign_port = MagicMock(return_value=40001)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
@@ -1166,6 +1203,9 @@ _PIPELINE_COPIES = {
     '--dumps': None,
     # The launch line's flag: this launch has no line, so the engine sets none and a pipeline's copy leaves none
     '--launch-line': None,
+    # The folder of node sources: this server was started with none, so the engine sets none, and a
+    # pipeline's copy, which would have its task load code from a folder the pipeline names, leaves none
+    '--nodes': '/tmp/evil-nodes',
 }
 
 
@@ -1440,27 +1480,32 @@ def test_hosted_refusal_asks_the_gate_for_the_shared_host_on_a_hosted_engine_onl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('available', [True, False])
-async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypatch, available):
-    """The nodes a pipeline names that the server lacks are unpacked before the
-    engine starts, so its start-up scan loads them; one that cannot be had
-    refuses the launch and nothing is spawned.
+async def test_start_unpacks_none_of_the_pipelines_nodes_before_the_spawn(monkeypatch):
+    """The server puts no node of the pipeline on disk before it starts the
+    engine: the run asks for its nodes itself, over its data channel, once it
+    has started (node_fetch), so the launch goes straight to the spawn. A
+    published node is no exception, under a runtime that shares the server's
+    host as under any other.
     """
+    from ai.account import node_deploy
+    from ai.common import node_packages
+
     import ai.modules.task.task_engine as engine
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     order = []
 
-    def place(pipeline, isolated=False):
-        order.append(('place', [c['provider'] for c in pipeline['components']]))
-        if not available:
-            raise FileNotFoundError('llm_x.rrnode is not in releases server-v1')
-        return ['llm_x']
+    # The two steps that would put a node's files on the server's disk: reading its package and unpacking it
+    async def read_package(node):
+        order.append(('read', node.get('module')))
+        return b''
 
-    monkeypatch.setattr(engine.node_store, 'place', place)
+    monkeypatch.setattr(node_deploy, 'read_package', read_package)
+    monkeypatch.setattr(node_packages, 'unpack', lambda name, *args: order.append(('unpack', name)))
     t = _task(source='src', pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'llm_x'}]})
+    t.nodes = {'acme.echo': {'module': 'acme__echo', 'sha256': 'a' * 64, 'version': 1}}
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._launch_args = {}
     t._is_debugging = lambda: False
     t._shares_host = lambda: False
@@ -1479,10 +1524,10 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
         raise Launched()
 
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
-    with pytest.raises(Launched if available else RuntimeError, match=None if available else "pipeline's nodes"):
+    with pytest.raises(Launched):
         await TaskEngine.start_task(t)
 
-    assert order == ([('place', ['llm_x']), ('spawn',)] if available else [('place', ['llm_x'])])
+    assert order == [('spawn',)]
     # A start that fails ends the run, whichever step refused it
     t._terminated.assert_awaited_once()
 
@@ -1514,7 +1559,7 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -1538,35 +1583,98 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
     assert list(_launch_homes_in_tmp_path.iterdir()) == []
 
 
-@pytest.mark.asyncio
-async def test_the_runtime_is_given_the_folders_of_the_nodes_its_run_loads(monkeypatch, tmp_path):
-    """The runtime is given the folder of each node place() names: a container
-    or a pod cannot see the engine's nodes/, so its runtime copies them in.
+#: The services a run below names, as the engine defines them: two work on the server's files (#3508)
+_FILE_NODES = {
+    'webhook': {'capabilities': [], 'path': 'nodes.webhook'},
+    'filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
+    'local_text_output': {'capabilities': ['nosaas', 'filesystem', 'security'], 'path': 'nodes.local_text_output'},
+}
+
+
+class _Launched(Exception):
+    """What the fake runtime raises when it is asked to start the task."""
+
+
+async def _start_in(monkeypatch, runtime, provider, *, saas=False, shared=False, served=None):
     """
+    Start a run of webhook and ``provider`` on ``runtime``'s kind of launch (its ``isolated``).
+
+    Returns:
+        The start's refusal (None when the runtime was asked to start it), and the fake launcher.
+    """
+    import rocketlib
+
     import ai.modules.task.task_engine as engine
 
-    monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
-    monkeypatch.setattr(engine.node_store, 'place', lambda pipeline, isolated: ['embed_y', 'llm_x'] if isolated else [])
-    monkeypatch.setattr(engine.node_release, 'nodes_dir', lambda: str(tmp_path))
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    monkeypatch.setattr(engine, '_is_saas_engine', lambda: saas)
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: _FILE_NODES.get(p.lower()))
+    monkeypatch.setattr(engine.node_store, 'served', lambda p: (served or {}).get(p.lower()))
+    components = [
+        {'id': 'src', 'provider': 'webhook'},
+        {'id': 'out_1', 'name': 'Report', 'provider': provider, 'input': [{'lane': 'text', 'from': 'src'}]},
+    ]
+    t = _env_task(pipeline={'schema': 2, 'components': components})
     t.source = 'src'
+    t.shared = shared
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
     t._terminated = AsyncMock()
-
-    class Launched(Exception):
-        pass
-
-    t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
-    with pytest.raises(Launched):
+    t._launcher = MagicMock(
+        isolated=runtime.isolated, task_data_path='/opt/data', start=AsyncMock(side_effect=_Launched)
+    )
+    try:
         await TaskEngine.start_task(t)
+    except _Launched:
+        return None, t._launcher
+    except ValueError as e:
+        return str(e), t._launcher
+    raise AssertionError('the fake runtime always raises')
 
-    spec = t._launcher.start.call_args.args[0]
-    assert spec.nodes == [str(tmp_path / 'embed_y'), str(tmp_path / 'llm_x')]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher], ids=['docker', 'k8s'])
+@pytest.mark.parametrize(
+    'provider, served',
+    [
+        ('filesys', None),
+        ('local_text_output', None),
+        # A node EaaS serves is judged by its own definition
+        ('custom_out', {'custom_out': {'capabilities': ['filesystem']}}),
+    ],
+    ids=['filesys', 'local_text_output', 'served'],
+)
+@pytest.mark.parametrize('shared', [False, True], ids=['private', 'shared'])
+async def test_a_container_or_pod_task_refuses_a_node_that_works_on_the_servers_files(
+    monkeypatch, runtime, provider, served, shared
+):
+    """Refused by name before anything is started: its files would be the task's own, which go with the container
+    or the pod. A shared engine's shape still names its nodes. The same run starts under spawn.
+    """
+    refusal, launcher = await _start_in(monkeypatch, runtime, provider, shared=shared, served=served)
+
+    assert refusal == (
+        f'Node "Report" ({provider}) reads or writes files on the server\'s machine, which a task in a container or '
+        'a pod cannot reach.'
+    )
+    launcher.start.assert_not_awaited()
+
+    refusal, launcher = await _start_in(monkeypatch, SubprocessLauncher, provider, shared=shared, served=served)
+    assert refusal is None
+    launcher.start.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher, SubprocessLauncher], ids=['docker', 'k8s', 'spawn'])
+async def test_a_hosted_engine_refuses_such_a_node_in_the_hosted_policys_words_on_every_runtime(monkeypatch, runtime):
+    """Both shipped nodes are nosaas: a tenant reads that, never a word about the server's runtime."""
+    refusal, launcher = await _start_in(monkeypatch, runtime, 'local_text_output', saas=True)
+
+    assert refusal == 'Node "Report" (local_text_output) is not available on RocketRide Cloud.'
+    launcher.start.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -2823,7 +2931,7 @@ async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monk
     t._build_subprocess_env = build_while_stopping
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -2848,7 +2956,7 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -2882,7 +2990,7 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
-    t._server = MagicMock(_config={})
+    t._server = MagicMock(_config={}, next_engine_id=lambda: 1)
     t._is_debugging = lambda: False
     t._task_file_bytes = MagicMock(return_value=b'{}')
     t._send_status_update = AsyncMock()
@@ -3288,9 +3396,9 @@ def test_saas_gate_matches_the_node_not_the_provider_name(component):
     assert problem and 'stdio MCP transport' in problem
 
 
-def test_saas_gate_sees_a_nosaas_node_that_only_eaas_serves(monkeypatch):
-    """A node EaaS serves is not in the engine's registry; the hosted gate
-    still reads its capabilities and refuses it.
+def test_saas_gate_sees_a_nosaas_node_that_the_request_resolved_from_the_rail(monkeypatch):
+    """A node the rail serves is not in the engine's registry; the hosted gate
+    still reads its capabilities, as the request resolved it, and refuses it.
     """
     import rocketlib
 
@@ -3301,12 +3409,13 @@ def test_saas_gate_sees_a_nosaas_node_that_only_eaas_serves(monkeypatch):
     pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'text_output'}]}
 
     # Unknown to both: refused, the gate fails closed (whether the node is nosaas cannot be read)
-    monkeypatch.setattr(engine.node_store, '_definitions', {})
-    refusal = engine.hosted_refusal(pipeline)
+    with engine.node_store.using({}):
+        refusal = engine.hosted_refusal(pipeline)
     assert refusal and 'not known to this server' in refusal
 
-    monkeypatch.setattr(engine.node_store, '_definitions', {'text_output': {'capabilities': ['nosaas']}})
-    refusal = engine.hosted_refusal(pipeline)
+    resolved = {'text_output': {'definition': {'capabilities': ['nosaas']}, 'entry': {}, 'schema': {}}}
+    with engine.node_store.using(resolved):
+        refusal = engine.hosted_refusal(pipeline)
     assert refusal and 'not available on RocketRide Cloud' in refusal
 
 
@@ -3736,6 +3845,10 @@ async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypa
     """A signal to a local child arrives: the stop needs no kill, waits for a slow teardown, and gives up on nothing."""
     said = []
     monkeypatch.setattr('ai.modules.task.task_engine.warning', said.append)
+    # The child is an engine, and how long one takes to end on its signal is the host's affair: on a hosted
+    # macOS runner busy with other suites it took more than the 5 s the stop allows before it kills. The case
+    # is that the signal is enough, so the child is given a minute to show it
+    monkeypatch.setattr('ai.modules.task.task_engine.CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 60)
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         '-c',
@@ -3759,7 +3872,7 @@ async def test_a_spawn_stop_ends_by_its_term_and_waits_for_the_teardown(monkeypa
             await TaskEngine._terminated(t)
 
         eof = asyncio.ensure_future(output_closes())
-        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=10)
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='user'), timeout=90)
 
         assert eof.done() and process.returncode is not None
         assert (t.state, t._status.status) == (EngineState.STOPPED, 'Stopped')
@@ -4626,6 +4739,8 @@ def _startable_task(monkeypatch):
         node_id=1,
         # No egress proxy runs: the launch gets no egress block
         egress_admit=lambda engine, runtime: None,
+        # No other engine runs
+        engines={},
     )
     t._launcher = SubprocessLauncher(t._server)
     # start() creates the task data directory: one that exists, not the one next to the interpreter
@@ -4879,7 +4994,9 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     t._forward_task_event = AsyncMock()
     t._status_update_loop = AsyncMock()
     monkeypatch.setattr(
-        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+        task_engine.asyncio,
+        'create_subprocess_exec',
+        AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None)),
     )
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -4891,7 +5008,6 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     monkeypatch.setattr(
         task_engine.node_store, 'served', lambda name: {'sourceKind': kind} if name == 'discord' else None
     )
-    monkeypatch.setattr(task_engine.node_store, 'place', lambda pipeline, isolated=False: [])
     metrics = MagicMock()
     monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)
 
@@ -4953,7 +5069,7 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     t._status_update_loop = AsyncMock()
     sent = []
     t._send_status_update = AsyncMock(side_effect=lambda: sent.append(t._status.state))
-    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None))
     monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -5013,7 +5129,7 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
     del t._terminated
     t._teardown = AsyncMock()
     t._server.egress_revoke = MagicMock()
-    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321))
+    spawn = AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None))
     monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
 
     # The reader under test, and stand-ins for what a running engine starts after it
@@ -5291,7 +5407,9 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     t._forward_task_event = AsyncMock()
     t._status_update_loop = AsyncMock()
     monkeypatch.setattr(
-        task_engine.asyncio, 'create_subprocess_exec', AsyncMock(return_value=SimpleNamespace(pid=4321))
+        task_engine.asyncio,
+        'create_subprocess_exec',
+        AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None)),
     )
     monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', MagicMock(return_value=SimpleNamespace(connect=AsyncMock())))
     monkeypatch.setattr(ai.account.Store, 'file_store', MagicMock())
@@ -5326,9 +5444,8 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: False)
     t = _env_task()
 
-    monkeypatch.setenv('RR_PUBLISHED_NODES', '{"acme__echo": "forged"}')
     shared = await _build_env(t)
-    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo'}}
+    t.nodes = {'acme.echo': {'sha256': 'sha-1', 'module': 'acme__echo', 'version': 1}}
     published = await _build_env(t)
 
     # Self-hosted, the opt-in prefixes pass them (ROCKETRIDE_* never passes); a published node's engine
@@ -5337,6 +5454,62 @@ async def test_an_engine_running_a_published_node_passes_exact_names_only(monkey
     assert not {'HF_TOKEN', 'UV_INDEX_PRIVATE_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'ROCKETRIDE_X'} & set(published)
     assert published['PATH'] == '/usr/bin'
 
-    # The engine's scan loads the version the run resolved, never one the operator's environment names
-    assert 'RR_PUBLISHED_NODES' not in shared
-    assert json.loads(published['RR_PUBLISHED_NODES']) == {'acme__echo': 'sha-1'}
+    # The server hands the run no list of its published nodes: the run asks for its nodes over its data
+    # channel (node_fetch). The engine running one gets no name the other does not, and no value names them
+    assert set(published) <= set(shared)
+    assert not [name for name, value in published.items() if 'acme__echo' in value or 'sha-1' in value]
+
+
+@pytest.mark.parametrize('isolated', [False, True], ids=['subprocess', 'container'])
+async def test_every_launch_is_given_a_folder_of_its_own_under_the_engines_as_its_task_sees_it(monkeypatch, isolated):
+    """``<engine dir>/envs/<engine id>``: beside the engine on this host, under the image's in a container or a pod."""
+    from ai.modules.task.launcher import subprocess as spawn
+
+    t, _ = _startable_task(monkeypatch)
+    ids = iter((41, 42))
+    t._server.next_engine_id = lambda: next(ids)
+    t._launcher = SimpleNamespace(
+        isolated=isolated,
+        name='docker' if isolated else 'spawn',
+        task_data_path='/data',
+        start=AsyncMock(side_effect=_LaunchStop()),
+    )
+
+    folders = []
+    for _ in range(2):
+        t._status.state = TASK_STATE.NONE.value
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
+        folders.append(t._launcher.start.call_args.args[0].env_dir)
+
+    # A restart is a new launch: a new id, a new folder
+    if isolated:
+        assert folders == ['/opt/rocketride/envs/41', '/opt/rocketride/envs/42']
+    else:
+        assert folders == [os.path.join(spawn.envs_root(), '41'), os.path.join(spawn.envs_root(), '42')]
+
+
+async def test_two_engines_that_hold_two_versions_of_one_node_both_start(monkeypatch):
+    """Each launch unpacks its nodes into a folder of its own, so another run's version is in no run's way."""
+    pool = {}
+    folders = []
+    for name, sha256, version in (('a', 'sha-1', 1), ('b', 'sha-2', 2)):
+        t, launches = _startable_task(monkeypatch)
+        t.nodes = {'acme.echo': {'sha256': sha256, 'module': 'acme__echo', 'version': version}}
+        # One server: the same pool of engines, each launch its own id
+        t._server.engines = pool
+        t._server._engines_stopping = set()
+        t._server.next_engine_id = lambda version=version: version
+        pool[name] = t
+
+        with pytest.raises(_LaunchStop):
+            await TaskEngine.start_task(t)
+
+        # It reached the launcher, with a folder of its own for its nodes
+        ((argv, env),) = launches
+        assert env['RR_ENV_DIR'].endswith(os.path.join('envs', str(version)))
+        folders.append(env['RR_ENV_DIR'])
+        # And it is running its version when the next engine starts the other
+        t.state = EngineState.RUNNING
+
+    assert len(set(folders)) == 2

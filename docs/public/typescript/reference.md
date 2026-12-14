@@ -60,9 +60,7 @@ supports `await using` (`Symbol.asyncDispose`).
 
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
-| `getServices` | `getServices(): Promise<ServicesResponse>` | `Promise<ServicesResponse>` | Lightweight **summaries** of every service, plus a deduplicated `icons` table and the server `version`. Full definitions come from `getService` or the `definitions` overload. |
-| `getServices` | `getServices(options: { definitions: true }): Promise<ServiceDefinitionsResponse>` | `Promise<ServiceDefinitionsResponse>` | Every service's **full** definition (resolved `properties` and `params` included); no `icons` table in this form, each definition carries its own `icon`. |
-| `getServices` | `getServices(options?: { definitions?: boolean }): Promise<ServicesResponse \| ServiceDefinitionsResponse>` | `Promise<ServicesResponse \| ServiceDefinitionsResponse>` | The general overload, for an option decided at run time: summaries unless `definitions` is `true`. |
+| `getServices` | `getServices(): Promise<ServicesResponse>` | `Promise<ServicesResponse>` | Lightweight **summaries** of every service, plus a deduplicated `icons` table and the server `version`. A summary carries `credentials` or `secrets` where they apply, so the list alone says which nodes need a credential, and of which type. One service's full definition comes from `getService`. |
 | `getService` | `getService(service: string): Promise<ServiceDefinition>` | `Promise<ServiceDefinition>` | One service's full definition (resolved `properties` and `params` included). **Throws** on failure — it never resolves to `undefined`. |
 | `ping` | `ping(token?: string): Promise<void>` | - | Liveness check; throws on failure. Optional `token` for task-scoped ping. |
 
@@ -373,8 +371,10 @@ constructor(expectJson?: boolean)  // default false
 - **normalizeSignupProperties(value, now?)**: Validates untrusted context and returns a copy or `null`; the account service validates its experiment/catalog separately. <!-- language-specific -->
 - **PkceCredential**: PKCE code, verifier and redirect URI, plus optional consent-aware `signupProperties` [signup attribution](/clients/typescript/connection#optional-signup-attribution).
 - **ConnectResult**: Identity payload returned by `connect()`/`login()` — user, organizations, apps, teams. `endpoints?: string[] \| null` is the API key's task-address scope (`developerId.pipelineId.source` or `developerId.pipelineId.*` patterns the key may reach); `null`/absent means an unscoped key. Not to be confused with `ServerInfoResult.endpoints`, the server's `{ api, ui }` URLs.
-- **ServicesResponse**: `{ services: Record<string, ServiceSummary>, icons?, version? }` — the summary form of `getServices()`.
-- **ServiceDefinitionsResponse**: `{ services: Record<string, ServiceDefinition>, version? }` — `getServices({ definitions: true })`; no icon table. <!-- language-specific -->
+- **ServicesResponse**: `{ services: Record<string, ServiceSummary>, icons?, version? }` — the result of `getServices()`.
+- **ServiceSummary**: A service's display fields (`title`, `protocol`, `classType`, `capabilities`, `description`, `lanes`, `input`, `invoke`, `tile`, `icon`, `documentation`, ...), plus `credentials?: ServiceCredentials` (present only on a node with a `credentials` block) or `secrets?: ServiceSecretField[]` (present only on a node with no `credentials` block whose own settings hold a secret).
+- **ServiceCredentials**: `{ type: string, label?: string, scopes?: Array<string \| Record<string, unknown>> }` — the credential type the node runs on (its resolved `credentials` block): it takes its key from a connection of that type, chosen per pipeline. `scopes` is what the connection must allow, as the node authored it (scope names and `{ field: ... }` entries).
+- **ServiceSecretField**: `{ path: string, title: string, required: boolean }` — one setting of the node's own config that holds a secret, by where it is written, never its value; `required` is `false` for a setting inside each row of a list.
 - **ServiceDefinition**: A `ServiceSummary` plus `properties?: ServiceProperty[]` (the resolved configuration properties, every leaf with its `path`) and `params?: ServiceParamDescriptor[]` (the `param`-flagged properties, in schema order).
 - **ServiceProperty**: `{ name, path?, ...authored members }` — `path` is the dotted key the leaf's value is stored under (`access`, `service.customerId`); a property every branch of a selector references identically is hoisted to the parent path; absent on a grouped subsection. <!-- language-specific -->
 - **ServiceParamValue**: `string \| number \| boolean` — the value space of a pipeline parameter. <!-- language-specific -->

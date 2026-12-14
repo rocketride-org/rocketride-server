@@ -39,6 +39,7 @@ share.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import re
@@ -480,22 +481,22 @@ def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
         credential_decl(service, SCHEMA)
 
 
-def test_an_unknown_type_names_why_the_node_store_serves_nothing_when_it_does(monkeypatch):
-    # A type only a served node declares is unknown while the store serves none: the refusal says why, so an
-    # operator reads the store's reason, not only a services.json that is right
+def test_an_unknown_type_names_why_the_declarations_are_not_known_when_they_are_not(monkeypatch):
+    # A type only a rail node declares is unknown while the declarations could not be read: the refusal says
+    # why, so an operator reads the store's reason, not only a services.json that is right
     from ai.modules.task import node_store
 
-    monkeypatch.setattr(node_store, '_unavailable', None)
+    monkeypatch.setattr(node_store, '_declarations_unreadable', False)
     with pytest.raises(ValueError, match='no credential type the server knows') as plain:
         credential_decl(_breaking(type='nosuch'), SCHEMA)
-    assert 'node store' not in str(plain.value)
+    assert 'not known' not in str(plain.value)
 
-    reason = node_store.VERSION_MISMATCH
-    monkeypatch.setattr(node_store, '_unavailable', reason)
+    monkeypatch.setattr(node_store, '_declarations_unreadable', True)
     with pytest.raises(ValueError) as named:
         credential_decl(_breaking(type='nosuch'), SCHEMA)
     assert str(named.value).endswith(
-        f'no credential type the server knows; the node store serves no nodes in this process: {reason}'
+        "no credential type the server knows; the server's node credential types are not known: "
+        f'{node_store.DECLARATIONS_UNREADABLE}'
     )
 
 
@@ -1382,7 +1383,9 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         credentials={
             'same_1': NodeCredential(connection('http://127.0.0.1:9000'), NodeScopes((), ('photos',)), {'url': 'x'}),
             'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), NodeScopes((), ('photos',)), {'url': 'x'}),
-        }
+        },
+        # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
+        own_nodes=contextlib.nullcontext,
     )
     components = [{'id': i, 'provider': 'objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
     entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]

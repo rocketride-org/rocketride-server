@@ -3,915 +3,879 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""EaaS keeps the nodes the server does not carry: their definitions for the engine's calls, their packages for a run."""
+"""The node store: one request's nodes resolved from the rail, a version expanded once, the credential declarations."""
 
 import base64
-import json
-import os
+import contextvars
+from collections import OrderedDict
 
 import pytest
+import rocketlib
 
-from ai.constants import CONST_NODES_CONTRACT
+from ai.account import node_deploy
+from ai.common import node_packages
 from ai.modules.task import node_store
 
-ON_DISK = {'protocol': 'webhook://', 'icon': 'webhook.svg'}
-PACKAGED = {'protocol': 'provider_x://', 'icon': 'x.svg', 'maximum': 1.0}
-X_ICON = 'data:image/svg+xml;base64,' + base64.b64encode(b'<svg id="x"/>').decode()
+X_SVG = '<svg id="x"/>'
+X_ICON = 'data:image/svg+xml;base64,' + base64.b64encode(X_SVG.encode()).decode()
 
+# An authored definition, as a seeded node's dist/ file and an uploaded node's row hold it
+SEEDED_DEFINITION = {'protocol': 'provider_x://', 'title': 'X', 'icon': 'x.svg', 'maximum': 1.0}
+UPLOADED_DEFINITION = {'protocol': 'acme.echo://', 'title': 'Echo', 'icon': 'echo.svg', 'path': 'nodes.acme__echo'}
 
-def _index(contract=CONST_NODES_CONTRACT):
-    return {
-        'contract': contract,
-        'nodes': {
-            'webhook': {
-                'sha256': 'w',
-                'services': {'services.json': json.dumps(ON_DISK)},
-                'icons': {'webhook.svg': '<svg/>'},
-            },
-            'llm_x': {
-                'sha256': 'x',
-                'services': {'services.json': json.dumps(PACKAGED)},
-                'icons': {'x.svg': '<svg id="x"/>'},
-            },
-        },
-    }
-
-
-@pytest.fixture
-def server(tmp_path, monkeypatch):
-    calls = {'parsed': [], 'unpacked': [], 'warnings': [], 'nodes': str(tmp_path)}
-    monkeypatch.setattr(node_store, '_nodes', {})
-    monkeypatch.setattr(node_store, '_providers', {})
-    monkeypatch.setattr(node_store, '_definitions', {})
-    monkeypatch.setattr(node_store, '_schemas', {})
-    # start() marks the process as having read its index: restored after each test, so no other test sees it
-    monkeypatch.setattr(node_store, '_started', False)
-    # raising=False: absent on a store older than the reason it keeps, so only the tests of the reason fail there
-    monkeypatch.setattr(node_store, '_unavailable', None, raising=False)
-    monkeypatch.setattr(node_store, '_index', {})
-    monkeypatch.setattr(node_store, '_on_disk', {})
-    monkeypatch.setattr(node_store, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'webhook' else None)
-    # The second argument asks the engine for its internal services too (see the schema tests below)
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: calls['parsed'].append(custom))
-    monkeypatch.setattr(node_store, 'warning', calls['warnings'].append)
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: _index())
-    monkeypatch.setattr(node_store.account, 'node_package', lambda name, sha256: f'{name}:{sha256}'.encode())
-    monkeypatch.setattr(node_store.node_release, 'nodes_dir', lambda: str(tmp_path))
-    monkeypatch.setattr(
-        node_store.node_packages, 'unpack', lambda *args: calls['unpacked'].append(args) or f'{args[3]}/{args[0]}'
-    )
-    return calls
-
-
-def test_only_the_nodes_not_on_disk_are_kept_with_their_icon_inline(server):
-    node_store.start()
-
-    expected = {**PACKAGED, 'icon': X_ICON}
-    assert node_store.custom() == [expected]
-    assert isinstance(node_store.custom()[0]['maximum'], float)
-    # The engine parsed them once, at start
-    assert server['parsed'] == [[expected]]
-    assert server['warnings'] == []
-
-
-def test_only_a_node_eaas_serves_has_a_served_definition(server):
-    node_store.start()
-
-    assert node_store.served('provider_x') == {**PACKAGED, 'icon': X_ICON}
-    assert node_store.served('webhook') is None and node_store.served('filesys') is None
-
-
-def test_an_icon_the_index_does_not_hold_is_dropped(server, monkeypatch):
-    index = _index()
-    index['nodes']['llm_x']['icons'] = {}
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-
-    node_store.start()
-
-    assert node_store.custom() == [{'protocol': 'provider_x://', 'maximum': 1.0}]
-
-
-@pytest.mark.parametrize('broken', ['malformed', 'refused', 'no-sha256'])
-def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
-    if broken == 'malformed':
-        index = _index()
-        del index['nodes']['llm_x']['services']
-        monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    elif broken == 'no-sha256':
-        # Next to a copy an earlier release unpacked, the entry is read when it is replaced
-        index = _index()
-        del index['nodes']['webhook']['sha256']
-        monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-        _unpacked_before(server, 'webhook', 'older')
-    else:
-
-        def refuse(definitions, internal):
-            raise RuntimeError('The icon of provider_x must be inline (a data: URL)')
-
-        monkeypatch.setattr(node_store, 'getServiceDefinitions', refuse)
-
-    node_store.start()
-
-    assert (
-        node_store.custom() == [] and node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == []
-    )
-    assert len(server['warnings']) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_services_catalogue_built_before_the_store_read_its_index_is_dropped_by_start(server, monkeypatch):
-    # An installed server's Python nodes are its served nodes: a catalogue built before the store has
-    # read its index (a schedule due during start-up) lists the C++ nodes alone, so start() drops it
-    from ai.modules.task import services_catalog
-
-    built = []
-
-    def definitions(custom):
-        built.append(custom)
-        return {'services': {}, 'version': 1}
-
-    services_catalog.invalidate()
-    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', definitions)
-    try:
-        await services_catalog.get_summary()
-        await services_catalog.get_summary()
-        assert built == [[]]
-
-        node_store.start()
-
-        await services_catalog.get_summary()
-        assert len(built) == 2 and built[-1] == node_store.custom() != []
-    finally:
-        services_catalog.invalidate()
-
-
-@pytest.mark.parametrize('broken', ['contract', 'unavailable'])
-def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_are_dropped_anyway(
-    server, monkeypatch, broken
-):
-    # start() runs once per process: what an unusable index leaves (only the nodes the server carries) stands
-    # until the server is restarted, and nothing built before the store read its index is kept on that path either
-    from ai.egress import credential_types
-    from ai.modules.task import services_catalog
-
-    dropped = []
-    monkeypatch.setattr(credential_types, 'forget_credential_types', lambda: dropped.append('types'))
-    monkeypatch.setattr(services_catalog, 'invalidate', lambda: dropped.append('catalogue'))
-    if broken == 'contract':
-        monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
-    else:
-
-        def unavailable():
-            raise OSError('offline')
-
-        monkeypatch.setattr(node_store.account, 'node_index', unavailable)
-
-    node_store.start()
-
-    assert node_store.started() and node_store.custom() == [] and sorted(dropped) == ['catalogue', 'types']
-    (said,) = server['warnings']
-    prefix = 'NODE_VERSION_MISMATCH: ' if broken == 'contract' else 'NODE_REGISTRY_UNAVAILABLE: '
-    assert said.startswith(prefix) and 'until the server is restarted' in said
-    # A caller is told the case's fixed sentence, never the logged text
-    assert (
-        node_store.unavailable()
-        == {'contract': node_store.VERSION_MISMATCH, 'unavailable': node_store.INDEX_UNREADABLE}[broken]
-    )
-
-
-def test_the_store_says_it_has_read_its_index_once_start_has_run(server, monkeypatch):
-    # Until then, nothing built from the engine's answer for this process's served nodes may be kept
-    monkeypatch.setattr(node_store, '_started', False)
-    assert node_store.started() is False
-
-    node_store.start()
-
-    assert node_store.started() is True
-    # Only an index the store cannot use leaves a reason; a usable one leaves none
-    assert node_store.unavailable() is None
-
-
-def test_a_node_the_engine_refuses_is_left_out_named_and_the_others_are_served(server, monkeypatch):
-    # A second served node, whose connection form the engine refuses (it differs from the server's own)
-    index = _index()
-    bad = {'protocol': 'provider_y://', 'icon': 'y.svg'}
-    index['nodes']['llm_y'] = {
-        'sha256': 'y',
-        'services': {'services.json': json.dumps(bad)},
-        'icons': {'y.svg': '<svg/>'},
-    }
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    sentence = 'The credential type openai defines the field "apikey" one way in nodes/llm_openai and another in llm_y'
-
-    def engine(custom, internal):
-        server['parsed'].append([definition['protocol'] for definition in custom])
-        if any(definition['protocol'] == 'provider_y://' for definition in custom):
-            raise RuntimeError(sentence)
-
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
-
-    node_store.start()
-
-    # llm_x is served; llm_y is not, and the warning names it with the engine's sentence
-    assert node_store.custom() == [{**PACKAGED, 'icon': X_ICON}]
-    assert node_store.served('provider_x') is not None and node_store.served('provider_y') is None
-    assert server['warnings'] == [f'NODE_REFUSED: llm_y is not served: {sentence}']
-    # Together first; then the set built a node at a time in name order (llm_x, then llm_x with llm_y);
-    # llm_y is asked again against the grown set, and once a pass takes none it is dropped
-    assert server['parsed'] == [
-        ['provider_x://', 'provider_y://'],
-        ['provider_x://'],
-        ['provider_x://', 'provider_y://'],
-        ['provider_x://', 'provider_y://'],
-    ]
-
-
-def test_a_run_gets_on_disk_only_the_nodes_its_pipeline_names_that_the_server_lacks(server):
-    node_store.start()
-
-    placed = node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]})
-
-    assert placed == ['llm_x']
-    assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
-
-
-def test_a_node_already_unpacked_is_placed_without_reading_its_package(server, monkeypatch):
-    os.makedirs(os.path.join(server['nodes'], 'llm_x'))
-    with open(os.path.join(server['nodes'], 'llm_x', node_store.node_packages.DIGEST_FILE), 'w') as file:
-        file.write('x')
-
-    def offline(name, sha256):
-        raise OSError('the node archive is not read')
-
-    monkeypatch.setattr(node_store.account, 'node_package', offline)
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x']
-    assert server['unpacked'] == []
-
-
-def test_a_served_node_is_found_whatever_the_case_of_its_name(server):
-    node_store.start()
-
-    assert node_store.served('Provider_X') == {**PACKAGED, 'icon': X_ICON}
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'Provider_X'}]}) == ['llm_x']
-    # A provider is read where a component names it, nowhere else: no node inserts another
-    assert (
-        node_store.place(
-            # old shape on purpose: a provider nested in a config, which placement must not read
-            {'schema': 2, 'components': [{'provider': 'webhook', 'config': {'llm': {'provider': 'provider_x'}}}]}
-        )
-        == []
-    )
-
-
-def test_a_served_node_the_index_names_in_capitals_is_found_in_lower_case(server, monkeypatch):
-    index = _index()
-    index['nodes']['llm_x']['services'] = {'services.json': json.dumps({**PACKAGED, 'protocol': 'Provider_X://'})}
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-
-    node_store.start()
-
-    assert node_store.served('provider_x') is not None
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x']
-
-
-def test_a_served_node_comes_with_the_served_nodes_it_imports(server, monkeypatch):
-    index = _index()
-    index['nodes']['llm_x']['requires'] = ['embed_y']
-    for name, requires in (('embed_y', ['embed_z']), ('embed_z', ['webhook'])):
-        protocol = f'{name}_p://'
-        index['nodes'][name] = {
-            'sha256': name,
-            'services': {'services.json': json.dumps({'protocol': protocol})},
-            'icons': {},
-            'requires': requires,
-        }
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    node_store.start()
-
-    # Each after the nodes it imports
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == [
-        'embed_z',
-        'embed_y',
-        'llm_x',
-    ]
-    assert [args[0] for args in server['unpacked']] == ['embed_z', 'embed_y', 'llm_x']
-
-
-def test_a_node_whose_import_fails_to_unpack_is_not_unpacked(server, monkeypatch):
-    # Named to sort after llm_x, so path order alone would unpack llm_x first
-    index = _index()
-    index['nodes']['llm_x']['requires'] = ['zeta_y']
-    index['nodes']['zeta_y'] = {
-        'sha256': 'z',
-        'services': {'services.json': json.dumps({'protocol': 'zeta_y_p://'})},
-        'icons': {},
-    }
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    node_store.start()
-
-    def unpack(*args):
-        server['unpacked'].append(args)
-        if args[0] == 'zeta_y':
-            raise OSError('disk full')
-
-    monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
-
-    with pytest.raises(OSError):
-        node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]})
-    assert [args[0] for args in server['unpacked']] == ['zeta_y']
-
-
-def test_a_served_library_with_no_service_is_placed_with_the_node_that_imports_it(server, monkeypatch):
-    index = _index()
-    index['nodes']['llm_x']['requires'] = ['helper_x']
-    index['nodes']['helper_x'] = {'sha256': 'h', 'services': {}, 'icons': {}}
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['helper_x', 'llm_x']
-    assert [args[0] for args in server['unpacked']] == ['helper_x', 'llm_x']
-
-
-def test_a_package_that_cannot_be_read_fails_the_launch(server, monkeypatch):
-    node_store.start()
-
-    def offline(name, sha256):
-        raise FileNotFoundError('llm_x.rrnode is not in releases server-v1')
-
-    monkeypatch.setattr(node_store.account, 'node_package', offline)
-
-    with pytest.raises(FileNotFoundError):
-        node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]})
-
-
-def test_a_provider_two_nodes_claim_is_served_by_the_first_and_warned_about(server, monkeypatch):
-    index = _index()
-    index['nodes']['llm_y'] = {**index['nodes']['llm_x'], 'sha256': 'y'}
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-
-    node_store.start()
-
-    assert node_store._providers['provider_x'] == 'llm_x'
-    assert node_store.custom() == [{**PACKAGED, 'icon': X_ICON}]
-    assert len(server['warnings']) == 1 and 'provider_x' in server['warnings'][0]
-
-
-def test_a_read_only_install_serves_nothing_and_says_so_once(server, monkeypatch):
-    def read_only(dir=None, **kwargs):
-        # What a read-only mount answers; a chmod cannot make a folder read-only on Windows
-        raise OSError(30, 'Read-only file system', dir)
-
-    monkeypatch.setattr(node_store.tempfile, 'NamedTemporaryFile', read_only)
-
-    node_store.start()
-
-    assert (
-        node_store.custom() == [] and node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == []
-    )
-    assert len(server['warnings']) == 1
-    assert 'not writable' in server['warnings'][0] and 'llm_x' in server['warnings'][0]
-    assert node_store.unavailable() == node_store.NODES_READ_ONLY
-
-
-def test_what_a_caller_is_told_holds_no_server_detail_the_log_keeps(server, monkeypatch):
-    # The exception's text can name a store URL, a path or a bucket: the log keeps it, the caller's sentence does not
-    leaky = 'GET https://store.internal.example/bucket-7/nodes/index.json failed reading C:/srv/rocketride/nodes'
-
-    def unreadable():
-        raise OSError(leaky)
-
-    monkeypatch.setattr(node_store.account, 'node_index', unreadable)
-    node_store.start()
-
-    (logged,) = server['warnings']
-    assert leaky in logged
-    said = node_store.unavailable()
-    assert said == node_store.INDEX_UNREADABLE and 'store.internal.example' not in said and 'C:/srv' not in said
-
-
-def test_a_read_only_install_still_names_the_copies_on_disk(server, monkeypatch):
-    """Nothing more can be unpacked, but the copies an earlier run left load in every run."""
-    _unpacked_before(server, 'webhook', 'w')
-
-    def read_only(dir=None, **kwargs):
-        raise OSError(30, 'Read-only file system', dir)
-
-    monkeypatch.setattr(node_store.tempfile, 'NamedTemporaryFile', read_only)
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == [
-        'webhook'
-    ]
-
-
-def _unpacked_before(server, name, digest):
-    """A folder an earlier EaaS unpacked into nodes/, with the digest of the package it came from."""
-    os.makedirs(os.path.join(server['nodes'], name))
-    with open(os.path.join(server['nodes'], name, node_store.node_packages.DIGEST_FILE), 'w') as file:
-        file.write(digest)
-
-
-def test_a_pipeline_naming_a_node_whose_folder_is_another_releases_gets_this_releases_copy(server):
-    # place() replaces a folder whose digest is not this release's (behaviour older than the engine rule
-    # that does not load such a folder; that rule is the engine's own test). Pinned here because the
-    # rule relies on it: a served node whose stale folder the engine left out gets this release's code
-    node_store.start()
-    _unpacked_before(server, 'llm_x', 'older')
-
-    placed = node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]})
-
-    assert placed == ['llm_x']
-    assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
-
-
-def _refusing(server, monkeypatch, bad: str) -> None:
-    """The engine refuses every call naming ``bad``'s protocol, and takes every other."""
-
-    def engine(custom, internal):
-        server['parsed'].append([definition['protocol'] for definition in custom])
-        if any(definition['protocol'] == bad for definition in custom):
-            raise RuntimeError(f'{bad} is refused')
-
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
-
-
-def test_a_refused_nodes_package_never_replaces_its_copy_on_disk(server, monkeypatch):
-    # An earlier release's copy of llm_x is on disk; this release's llm_x is refused: written over the old
-    # copy, it would be the folder the next start loads as this release's
-    _unpacked_before(server, 'llm_x', 'older')
-    _refusing(server, monkeypatch, 'provider_x://')
-
-    node_store.start()
-
-    assert node_store.served('provider_x') is None and server['unpacked'] == []
-    assert any(said.startswith('NODE_REFUSED: llm_x ') for said in server['warnings'])
-
-
-def test_a_node_importing_a_refused_node_is_left_out_naming_it(server, monkeypatch):
-    index = _index()
-    index['nodes']['llm_x']['requires'] = ['tool_z']
-    index['nodes']['tool_z'] = {
-        'sha256': 'z',
-        'services': {'services.json': json.dumps({'protocol': 'provider_z://'})},
-        'icons': {},
-    }
-    index['nodes']['llm_w'] = {
-        'sha256': 'w2',
-        'services': {'services.json': json.dumps({'protocol': 'provider_w://'})},
-        'icons': {},
-        'requires': ['llm_x'],
-    }
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    _refusing(server, monkeypatch, 'provider_z://')
-
-    node_store.start()
-
-    # tool_z is refused; llm_x imports it, and llm_w imports llm_x: both left out, each naming why
-    assert [node_store.served(p) is None for p in ('provider_z', 'provider_x', 'provider_w')] == [True, True, True]
-    assert 'NODE_REFUSED: llm_x is not served: it imports tool_z, which is not served' in server['warnings']
-    assert 'NODE_REFUSED: llm_w is not served: it imports llm_x, which is not served' in server['warnings']
-
-
-def test_the_set_left_after_importers_are_dropped_is_asked_again_until_the_engine_takes_it(server, monkeypatch):
-    # tool_z is refused; llm_x imports it and is left out; embed_e is taken only beside llm_x, so the set
-    # left without llm_x is one the engine refuses: it is asked again, and embed_e is left out with its sentence
-    index = _index()
-    index['nodes']['llm_x']['requires'] = ['tool_z']
-    for name, protocol in (('tool_z', 'provider_z'), ('embed_e', 'provider_e')):
-        index['nodes'][name] = {
-            'sha256': name,
-            'services': {'services.json': json.dumps({'protocol': f'{protocol}://'})},
-            'icons': {},
-        }
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-
-    def engine(custom, internal):
-        protocols = [definition['protocol'] for definition in custom]
-        server['parsed'].append(protocols)
-        if 'provider_z://' in protocols:
-            raise RuntimeError('provider_z is refused')
-        if 'provider_e://' in protocols and 'provider_x://' not in protocols:
-            raise RuntimeError('provider_e needs provider_x')
-
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
-
-    node_store.start()
-
-    assert node_store.custom() == []
-    assert 'NODE_REFUSED: llm_x is not served: it imports tool_z, which is not served' in server['warnings']
-    assert 'NODE_REFUSED: embed_e is not served: provider_e needs provider_x' in server['warnings']
-
-
-def test_a_copy_an_earlier_release_unpacked_is_replaced_at_start(server):
-    # webhook's folder on disk holds an earlier release's copy, which the engine does not load: not this index's
-    _unpacked_before(server, 'webhook', 'older')
-
-    node_store.start()
-
-    assert server['unpacked'] == [('webhook', b'webhook:w', 'w', server['nodes'])]
-    assert len(server['warnings']) == 1 and 'webhook' in server['warnings'][0] and 'replaced' in server['warnings'][0]
-
-
-def test_a_copy_replaced_at_start_comes_with_the_nodes_it_now_imports(server, monkeypatch):
-    # Release N unpacked llm_x, so the scan registered it; this release's llm_x imports embed_y, not on disk
-    index = _index()
-    index['nodes']['llm_x']['requires'] = ['embed_y', 'webhook']
-    index['nodes']['embed_y'] = {'sha256': 'e', 'services': {}, 'icons': {}}
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    monkeypatch.setattr(
-        node_store, 'getServiceDefinition', lambda p: {'on': 'disk'} if p in ('webhook', 'provider_x') else None
-    )
-    _unpacked_before(server, 'llm_x', 'older')
-    # The server's own folder, which it imports too, stays as it is
-    os.makedirs(os.path.join(server['nodes'], 'webhook'))
-
-    node_store.start()
-
-    # What it imports first; a pipeline naming llm_x places nothing, as the engine has it, but names
-    # the copy its run loads (webhook is the server's own; this fake unpack leaves no embed_y folder)
-    assert [args[0] for args in server['unpacked']] == ['embed_y', 'llm_x']
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x']
-    assert [args[0] for args in server['unpacked']] == ['embed_y', 'llm_x']
-
-
-def test_a_copy_with_this_releases_digest_is_left_alone(server):
-    _unpacked_before(server, 'webhook', 'w')
-
-    node_store.start()
-
-    assert server['unpacked'] == [] and server['warnings'] == []
-
-
-def test_a_node_folder_the_server_carries_is_left_alone(server):
-    os.makedirs(os.path.join(server['nodes'], 'webhook'))
-
-    node_store.start()
-
-    assert server['unpacked'] == [] and server['warnings'] == []
-
-
-def test_a_copy_an_earlier_run_unpacked_is_named_after_the_nodes_placed(server):
-    # After a restart the scan loaded webhook from the copy an earlier run unpacked, so EaaS no longer
-    # serves it; a run in a container of its own still needs that folder
-    _unpacked_before(server, 'webhook', 'w')
-    node_store.start()
-
-    placed = node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]})
-
-    assert placed == ['llm_x', 'webhook']
-    assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
-
-
-def test_a_node_folder_the_server_carries_is_not_named(server):
-    os.makedirs(os.path.join(server['nodes'], 'webhook'))
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}) == [
-        'llm_x'
-    ]
-
-
-def test_a_placed_node_comes_with_the_copy_an_earlier_run_unpacked_of_what_it_imports(server, monkeypatch):
-    index = _index()
-    index['nodes']['llm_x']['requires'] = ['webhook']
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    _unpacked_before(server, 'webhook', 'w')
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'provider_x'}]}) == ['llm_x', 'webhook']
-    assert [args[0] for args in server['unpacked']] == ['llm_x']
-
-
-def test_an_earlier_copy_that_cannot_be_replaced_names_its_folder(server, monkeypatch):
-    _unpacked_before(server, 'webhook', 'older')
-
-    def refused(*args):
-        raise OSError('read-only')
-
-    monkeypatch.setattr(node_store.node_packages, 'unpack', refused)
-
-    node_store.start()
-
-    assert len(server['warnings']) == 1
-    assert os.path.join(server['nodes'], 'webhook') in server['warnings'][0] and 'delete it' in server['warnings'][0]
-    # The nodes it serves are still served
-    assert node_store.served('provider_x') is not None
-
-
-def test_a_copy_an_earlier_release_unpacked_that_this_release_does_not_list_is_named(server):
-    _unpacked_before(server, 'llm_gone', 'older')
-    # The server's own folder, which no index lists, is not EaaS's to name
-    os.makedirs(os.path.join(server['nodes'], 'filesys'))
-
-    node_store.start()
-
-    assert len(server['warnings']) == 1
-    assert os.path.join(server['nodes'], 'llm_gone') in server['warnings'][0] and 'delete it' in server['warnings'][0]
-    assert server['unpacked'] == [] and node_store.served('provider_x') is not None
-
-
-def test_an_install_writable_only_in_nodes_serves_its_nodes(server, monkeypatch):
-    named = node_store.tempfile.NamedTemporaryFile
-
-    def only_in_nodes(dir=None, **kwargs):
-        if dir != server['nodes']:
-            raise OSError(30, 'Read-only file system', dir)
-        return named(dir=dir, **kwargs)
-
-    monkeypatch.setattr(node_store.tempfile, 'NamedTemporaryFile', only_in_nodes)
-
-    node_store.start()
-
-    assert server['warnings'] == [] and node_store.served('provider_x') is not None
-
-
-# The engine's listing for the served node: what it resolved from the definition, with the rest it lists
+# What the engine lists for a definition: the display fields and the resolved schema
 X_SCHEMA = {'properties': [{'name': 'model', 'path': 'model'}], 'params': [], 'capabilities': 0}
 
 
-def test_the_schema_the_engine_resolved_for_a_served_node_is_kept(server, monkeypatch):
-    """A server-side lookup needs the resolved schema before the node is unpacked; the engine made it at start."""
-    listed = {'version': 1, 'services': {'Provider_X': {**X_SCHEMA, 'title': 'X', 'protocol': 'provider_x://'}}}
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: listed)
-
-    node_store.start()
-
-    assert node_store.schema('provider_x') == X_SCHEMA, 'only what resolveConfig consumes'
-    assert node_store.schema('PROVIDER_X') == X_SCHEMA
-    assert node_store.schema('webhook') is None, "a node the server carries is the engine's to answer"
-
-
-def test_the_engine_is_asked_for_the_internal_services_too(server, monkeypatch):
-    """A pipeline names an internal node like any other, and the listing a UI gets leaves it out."""
-    asked = []
-
-    def listing(custom, internal):
-        asked.append(internal)
-        # What the engine lists: the internal service only when asked for it
-        return {'version': 1, 'services': {'provider_x': X_SCHEMA} if internal else {}}
-
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', listing)
-
-    node_store.start()
-
-    assert asked == [True]
-    assert node_store.schema('provider_x') == X_SCHEMA
-
-
-def test_node_config_falls_back_to_the_schema_of_a_served_node(server, monkeypatch):
-    """One fallback serves every server-side resolution: the engine first, then the node store."""
-    from ai.common import node_config
-
-    monkeypatch.setattr(node_store, '_schemas', {'provider_x': X_SCHEMA})
-    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
-    assert node_config.node_schema('Provider_X') == X_SCHEMA
-    assert node_config.node_schema('unknown') is None
-
-    # A node the engine knows is the engine's, whatever the store holds
-    own = {'properties': [], 'params': [], 'capabilities': 1}
-    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: own)
-    assert node_config.node_schema('provider_x') == own
-
-
-def test_a_node_the_engine_refuses_keeps_no_schema(server, monkeypatch):
-    def refuse(custom, internal):
-        raise RuntimeError('InvalidParam: the definition is in the old node format')
-
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', refuse)
-
-    node_store.start()
-
-    # The one served node is refused alone and named; nothing is served and no schema is kept
-    assert node_store.custom() == [] and node_store.schema('provider_x') is None
-    assert server['warnings'] == [
-        'NODE_REFUSED: llm_x is not served: InvalidParam: the definition is in the old node format'
-    ]
-
-
-def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_once_at_start(server, monkeypatch):
-    """A block the engine took (it checks the shape) but whose when names no setting of the node: said at start."""
-    from ai.modules.task import task_credentials
-
-    from ...egress.types_fixture import fixture_schemas, fixture_types
-
-    # The credential types from the fixture, not the live egress catalogue: with no catalogue the check
-    # skips the block (no warning), and one without openai would warn of the type instead of the when
-    schemas, table = fixture_schemas(), fixture_types()
-    assert 'openai' in table
-    monkeypatch.setattr(task_credentials, 'credential_types', lambda: table)
-    monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
-    # A served node declares the form of its type (a label is enough here: the engine is mocked)
-    service = {**PACKAGED, 'credentials': {'type': 'openai', 'label': 'OpenAI', 'when': {'nope': ['x']}}}
-    index = _index()
-    index['nodes']['llm_x']['services'] = {'services.json': json.dumps(service)}
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-    listed = {'version': 1, 'services': {'provider_x': X_SCHEMA}}
-    monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: listed)
-
-    node_store.start()
-
-    # The node is still served: the engine took it, and a run that uses it is refused there
-    assert node_store.schema('provider_x') == X_SCHEMA
-    (said,) = server['warnings']
-    assert said.startswith('NODE_CREDENTIALS_INVALID: ') and 'provider_x' in said and '"nope"' in said
-
-
-def test_an_isolated_run_gets_the_nodes_a_source_tree_engine_loads(server, monkeypatch):
-    # A development engine loads webhook from nodes/src/nodes, so nodes/ has no folder of it; a task in
-    # a container or a pod sees only nodes/
-    def unpack(name, data, sha256, nodes_dir):
-        server['unpacked'].append(name)
-        _unpacked_before(server, name, sha256)
-
-    monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
-    node_store.start()
-    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}, {'provider': 'provider_x'}]}
-
-    assert node_store.place(pipeline) == ['llm_x']
-    assert node_store.place(pipeline, isolated=True) == ['llm_x', 'webhook']
-    assert server['unpacked'] == ['llm_x', 'webhook']
-
-
-def test_an_isolated_run_leaves_the_server_s_own_folder_alone(server):
-    os.makedirs(os.path.join(server['nodes'], 'webhook'))
-    node_store.start()
-
-    assert node_store.place({'schema': 2, 'components': [{'provider': 'webhook'}]}, isolated=True) == []
-    assert server['unpacked'] == []
-
-
-@pytest.mark.parametrize('why', ['engine', 'reference-only', 'imports-refused', 'older-copy'])
-def test_an_isolated_run_gets_no_node_the_start_refused_that_a_copy_on_disk_imports(server, monkeypatch, why):
-    # webhook is on disk (a source tree's: nodes/ has no folder of it) and this index's webhook imports tool_z,
-    # which the start refuses. A run never places tool_z, so a task in a container or a pod gets no copy of it
-    # either, and its package is never written into nodes/, where every engine started later would load it
-    index = _index()
-    index['nodes']['webhook']['requires'] = ['tool_z']
-    service = {'protocol': 'provider_z://'}
-    if why == 'reference-only':
-        service['credentials'] = {'type': 'z_type'}
-    index['nodes']['tool_z'] = {'sha256': 'z', 'services': {'services.json': json.dumps(service)}, 'icons': {}}
-    if why == 'imports-refused':
-        index['nodes']['tool_z']['requires'] = ['tool_q']
-        index['nodes']['tool_q'] = {
-            'sha256': 'q',
-            'services': {'services.json': json.dumps({'protocol': 'provider_q://'})},
-            'icons': {},
-        }
-        _refusing(server, monkeypatch, 'provider_q://')
-    elif why != 'reference-only':
-        _refusing(server, monkeypatch, 'provider_z://')
-    if why == 'older-copy':
-        # The engine does not load an earlier release's folder, and the start does not replace a refused node's
-        _unpacked_before(server, 'tool_z', 'older')
-    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-
-    def unpack(name, data, sha256, nodes_dir):
-        server['unpacked'].append(name)
-        _unpacked_before(server, name, sha256)
-
-    monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
-    node_store.start()
-    pipeline = {'schema': 2, 'components': [{'provider': 'webhook'}]}
-
-    assert node_store.served('provider_z') is None
-    assert node_store.place(pipeline) == []
-    assert node_store.place(pipeline, isolated=True) == ['webhook']
-    assert server['unpacked'] == ['webhook']
-
-
-# ==== An installed server, through the real engine =====================================
-
-
-def _served_node(name: str, kind: str = 'servedonly', declares: bool = True, key: object = None) -> dict:
-    """A served node of a type no node the engine carries declares: it declares the form, or only references it."""
-    definition = key if key is not None else {'type': 'string', 'title': 'Key', 'secret': True}
-    credentials = {'type': kind}
-    if declares:
-        credentials.update({'label': 'Served only', 'properties': [f'{name}.apikey']})
+def _entry(definition):
+    """The entry the stand-in engine lists for ``definition``: its title and protocol with the schema."""
     return {
-        'title': 'Served Only',
-        'protocol': f'{name}://',
-        'path': f'nodes.{name}',
-        'prefix': name,
-        'register': 'filter',
-        'node': 'python',
-        'classType': ['text'],
-        'capabilities': [],
-        'lanes': {'text': ['text']},
-        'propertyDefinitions': {f'{name}.apikey': definition},
-        'properties': [],
-        'icon': 'x.svg',
-        'credentials': credentials,
+        'title': definition.get('title'),
+        'protocol': definition['protocol'],
+        'icon': definition.get('icon'),
+        **X_SCHEMA,
     }
 
 
+def _seeded(provider='provider_x', sha='sha-x', version=3):
+    """A seeded node's row as ``resolve_platform_nodes`` hands it: its definition is a file of the version's dist/."""
+    return {
+        'nodeId': f'rocketride.{provider}',
+        'module': provider,
+        'sha256': sha,
+        'definition': 'services.json',
+        'summary': {'title': 'X', 'iconSvg': X_SVG},
+        'manifest': {},
+        'version': version,
+        'orgId': 'local',
+        'artifactPath': f'orgs/local/files/.deployments/rocketride.{provider}/v{version}-abcd1234.json',
+    }
+
+
+def _uploaded(sha='sha-echo', version=2):
+    """An uploaded node's row as ``resolve_nodes`` hands it: its definitions and icons are in the row."""
+    return {
+        'nodeId': 'acme.echo',
+        'module': 'acme__echo',
+        'sha256': sha,
+        'services': {'services.json': dict(UPLOADED_DEFINITION)},
+        'icons': {'echo.svg': '<svg id="echo"/>'},
+        'version': version,
+        'orgId': 'org-1',
+        'artifactPath': f'orgs/org-1/files/.deployments/acme.echo/v{version}-abcd1234.json',
+    }
+
+
+class _Files:
+    """The store's raw layer: the files a version's dist/ holds, and every path read."""
+
+    def __init__(self, files):
+        self.files = dict(files)
+        self.read = []
+        self.listed = []
+
+    async def read_bytes(self, path):
+        self.read.append(path)
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return self.files[path]
+
+    async def list_files(self, prefix=''):
+        """Every file under the prefix, by its path in the store, as the real stores list them."""
+        self.listed.append(prefix)
+        return sorted(path for path in self.files if path.startswith(prefix))
+
+
 @pytest.fixture
-def real_store(tmp_path, monkeypatch):
-    """Serve the given definitions through the real engine's bindings; yields (serve, warnings)."""
-    pytest.importorskip('engLib')
-    from ai.egress import credential_types as types_module
+def store(monkeypatch):
+    """A fresh process: no expansion kept, no declarations read, no request's nodes; the engine stands in."""
+    from ai.account.store import Store
 
-    warnings = []
-    for state in ('_nodes', '_providers', '_definitions', '_schemas', '_index', '_on_disk'):
-        monkeypatch.setattr(node_store, state, {})
-    monkeypatch.setattr(node_store, '_started', False)
-    # raising=False: absent on a store older than the reason it keeps, so only the tests of the reason fail there
-    monkeypatch.setattr(node_store, '_unavailable', None, raising=False)
-    monkeypatch.setattr(node_store, 'warning', warnings.append)
-    monkeypatch.setattr(node_store.node_release, 'nodes_dir', lambda: str(tmp_path))
-    monkeypatch.setattr(types_module, '_answer', None)
-    monkeypatch.setattr(types_module, '_built', None)
+    calls = {'engine': [], 'warnings': []}
+    monkeypatch.setattr(node_store, '_expanded', OrderedDict())
+    monkeypatch.setattr(node_store, '_requirements', OrderedDict())
+    monkeypatch.setattr(node_store, '_source_modules', {})
+    monkeypatch.setattr(node_store, '_source_definitions', {})
+    # A server started with no node sources, unless a test gives it some
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
+    monkeypatch.setattr(node_store, '_declarations', None)
+    monkeypatch.setattr(node_store, '_declarations_unreadable', False)
+    monkeypatch.setattr(node_store, 'warning', calls['warnings'].append)
 
-    def serve(served: dict) -> None:
-        index = {
-            'contract': CONST_NODES_CONTRACT,
-            'nodes': {
-                name: {
-                    'sha256': name,
-                    'services': {'services.json': json.dumps(definition)},
-                    'icons': {'x.svg': '<svg/>'},
-                }
-                for name, definition in served.items()
+    def engine(definition):
+        calls['engine'].append(definition)
+        return _entry(definition)
+
+    monkeypatch.setattr(node_store, 'engine_entry', engine)
+    # The engine has webhook itself (a server started --nodes=<folder>), nothing else
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'webhook' else None)
+    seeded_path = f'{_seeded()["artifactPath"][:-5]}/dist/services.json'
+    files = _Files({seeded_path: b'// a definition may carry comments\n' + str(SEEDED_DEFINITION).encode()})
+
+    class _FakeStore:
+        _store = files
+
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: _FakeStore()))
+    calls['files'] = files
+    # Each test reads the request's nodes in a context of its own
+    token = node_store._resolved.set({})
+    yield calls
+    node_store._resolved.reset(token)
+
+
+# ==== One node version ==================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_nodes_definition_is_read_from_its_versions_dist_file(store):
+    definition = await node_store.definition_of(_seeded())
+
+    assert definition == SEEDED_DEFINITION
+    assert store['files'].read == [f'{_seeded()["artifactPath"][:-5]}/dist/services.json']
+
+
+@pytest.mark.asyncio
+async def test_an_uploaded_nodes_definition_is_its_own_service_in_its_row_and_no_file_is_read(store):
+    node = _uploaded()
+    node['services']['services.other.json'] = {'protocol': 'other://'}
+
+    assert await node_store.definition_of(node) == UPLOADED_DEFINITION
+    assert store['files'].read == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_names_no_definition_is_refused(store):
+    with pytest.raises(ValueError, match='names no definition file'):
+        await node_store.definition_of({**_seeded(), 'definition': ''})
+
+
+@pytest.mark.asyncio
+async def test_a_version_is_expanded_once_with_its_icon_inline_and_kept_by_its_digest(store):
+    first = await node_store.expanded(_seeded())
+    second = await node_store.expanded(_seeded())
+
+    # One read, one engine call: the second answer is the one kept
+    assert second is first
+    assert len(store['engine']) == 1 and len(store['files'].read) == 1
+    assert store['engine'][0] == {**SEEDED_DEFINITION, 'icon': X_ICON}
+    assert first['definition']['icon'] == X_ICON
+    assert first['schema'] == X_SCHEMA
+    assert first['entry']['title'] == 'X'
+
+
+@pytest.mark.asyncio
+async def test_two_ids_of_one_folder_share_a_digest_and_are_expanded_apart(store):
+    # A folder that defines several nodes gives each of its ids the folder's digest
+    await node_store.expanded(_uploaded(sha='shared'))
+    calendar = {**_uploaded(sha='shared'), 'nodeId': 'acme.calendar'}
+    calendar['services'] = {'services.json': {**UPLOADED_DEFINITION, 'protocol': 'acme.calendar://'}}
+
+    expanded = await node_store.expanded(calendar)
+
+    assert expanded['definition']['protocol'] == 'acme.calendar://'
+    assert len(store['engine']) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_least_recently_used_expansion_goes_first_past_the_bound(store, monkeypatch):
+    monkeypatch.setattr(node_store, 'EXPANDED_CACHE_SIZE', 2)
+    a, b, c = (_uploaded(sha=sha) for sha in ('a', 'b', 'c'))
+
+    await node_store.expanded(a)
+    await node_store.expanded(b)
+    await node_store.expanded(a)  # a is used again: b is now the least recent
+    await node_store.expanded(c)
+
+    assert list(node_store._expanded) == [('a', 'acme.echo'), ('c', 'acme.echo')]
+    await node_store.expanded(b)
+    assert len(store['engine']) == 4
+
+
+@pytest.mark.asyncio
+async def test_requests_that_need_one_version_at_once_share_one_read_and_one_expansion(store, monkeypatch):
+    import asyncio
+
+    reads = []
+    real = node_store.definition_of
+
+    async def definition_of(node):
+        reads.append(node['sha256'])
+        # Every waiter is asking before the first read answers
+        await asyncio.sleep(0.05)
+        return await real(node)
+
+    monkeypatch.setattr(node_store, 'definition_of', definition_of)
+    monkeypatch.setattr(node_store, '_expanding', {})
+
+    results = await asyncio.gather(*(node_store.expanded(_uploaded(sha='once')) for _ in range(16)))
+
+    assert reads == ['once'] and len(store['engine']) == 1
+    assert all(result is results[0] for result in results)
+    assert node_store._expanding == {}
+
+    # A read that fails fails every request waiting on it, keeps nothing, and the next one reads again
+    async def unreadable(node):
+        reads.append(node['sha256'])
+        await asyncio.sleep(0.05)
+        raise OSError('the store did not answer')
+
+    monkeypatch.setattr(node_store, 'definition_of', unreadable)
+    failed = await asyncio.gather(
+        *(node_store.expanded(_uploaded(sha='lost')) for _ in range(4)), return_exceptions=True
+    )
+    assert [type(error) for error in failed] == [OSError] * 4
+    assert reads == ['once', 'lost'] and node_store._expanding == {}
+    assert ('lost', 'acme.echo') not in node_store._expanded
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_while_a_version_expands_takes_no_other_requests_answer(store, monkeypatch):
+    import asyncio
+
+    reading = asyncio.Event()
+    real = node_store.definition_of
+
+    async def definition_of(node):
+        await reading.wait()
+        return await real(node)
+
+    monkeypatch.setattr(node_store, 'definition_of', definition_of)
+    monkeypatch.setattr(node_store, '_expanding', {})
+    first = asyncio.ensure_future(node_store.expanded(_uploaded(sha='shared')))
+    second = asyncio.ensure_future(node_store.expanded(_uploaded(sha='shared')))
+    # Both wait on the one expansion; the request that began it goes away
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.sleep(0)
+    reading.set()
+
+    gone, answer = await asyncio.gather(first, second, return_exceptions=True)
+
+    assert isinstance(gone, asyncio.CancelledError)
+    assert not isinstance(answer, BaseException) and answer['definition']['protocol'] == 'acme.echo://'
+    # The expansion ended and was kept: the next request reads nothing
+    assert await node_store.expanded(_uploaded(sha='shared')) is answer
+    assert len(store['engine']) == 1 and node_store._expanding == {}
+
+
+@pytest.mark.asyncio
+async def test_a_definition_the_engine_refuses_raises_and_nothing_is_kept(store, monkeypatch):
+    def refuse(definition):
+        raise RuntimeError('InvalidParam: the definition is in the old node format')
+
+    monkeypatch.setattr(node_store, 'engine_entry', refuse)
+
+    with pytest.raises(RuntimeError, match='old node format'):
+        await node_store.expanded(_uploaded())
+    assert node_store._expanded == OrderedDict()
+
+
+# ==== A request's nodes =================================================================
+
+
+# ==== One node version's requirement files ==============================================
+
+
+def _dist(node, rel):
+    """The store path of a file of a version's dist/ folder."""
+    return f'{node["artifactPath"][:-5]}/dist/{rel}'
+
+
+def _packages(monkeypatch, packages):
+    """Serve ``packages`` ({node id: package bytes}) as the stored packages, and count each read."""
+    reads = []
+
+    async def read_package(node):
+        reads.append(node['nodeId'])
+        if node['nodeId'] not in packages:
+            raise AssertionError(f'the package of {node["nodeId"]} was read')
+        return packages[node['nodeId']]
+
+    monkeypatch.setattr(node_deploy, 'read_package', read_package)
+    return reads
+
+
+@pytest.mark.asyncio
+async def test_a_versions_requirement_files_are_read_from_its_dist_folder_as_stored(store, monkeypatch):
+    node = _seeded()
+    # Line ends and a character outside ASCII: the text is the file's, unchanged
+    stored = {
+        'requirements.txt': 'requests>=2\r\nhttpx  # café\r\n',
+        'overrides.txt': 'numpy<2\n',
+        'gpu/requirements-gpu.txt': 'torch\n',
+    }
+    for rel, text in stored.items():
+        store['files'].files[_dist(node, rel)] = text.encode('utf-8')
+    # What else a dist/ folder holds is no requirement file, nor is another version's
+    store['files'].files[_dist(node, 'README.md')] = b'# X\n'
+    store['files'].files[_dist(_seeded(version=4), 'requirements.txt')] = b'other-version\n'
+    package_reads = _packages(monkeypatch, {})
+
+    assert await node_store.requirement_files(node) == stored
+    assert package_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_version_with_no_requirement_file_in_dist_is_read_from_its_package(store, monkeypatch):
+    """A version stored before the files were kept apart has them in its package alone."""
+    node = _seeded()
+    files = {
+        'services.json': b'{}',
+        'IGlobal.py': b'class IGlobal: pass\n',
+        'requirements.txt': b'requests\r\n',
+        'sub/overrides.txt': b'numpy<2\n',
+    }
+    package_reads = _packages(monkeypatch, {node['nodeId']: node_packages.pack(node['module'], files)})
+
+    found = await node_store.requirement_files(node)
+
+    assert found == {'requirements.txt': 'requests\r\n', 'sub/overrides.txt': 'numpy<2\n'}
+    assert package_reads == [node['nodeId']]
+
+
+@pytest.mark.asyncio
+async def test_a_node_with_no_requirement_file_has_none(store, monkeypatch):
+    node = _seeded()
+    package = node_packages.pack(node['module'], {'services.json': b'{}', 'notes.txt': b'requests\n'})
+    _packages(monkeypatch, {node['nodeId']: package})
+
+    assert await node_store.requirement_files(node) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_versions_requirement_files_are_read_once(store, monkeypatch):
+    seeded, uploaded = _seeded(), _uploaded()
+    store['files'].files[_dist(seeded, 'requirements.txt')] = b'requests\n'
+    package = node_packages.pack(uploaded['module'], {'services.json': b'{}', 'requirements.txt': b'httpx\n'})
+    package_reads = _packages(monkeypatch, {uploaded['nodeId']: package})
+
+    first = [await node_store.requirement_files(seeded), await node_store.requirement_files(uploaded)]
+    reads = (list(store['files'].listed), list(store['files'].read), list(package_reads))
+    assert len(reads[0]) == 2 and reads[1] == [_dist(seeded, 'requirements.txt')] and reads[2] == ['acme.echo']
+    # What a caller does to its answer is not the next caller's
+    first[0]['requirements.txt'] = 'changed'
+
+    again = [await node_store.requirement_files(seeded), await node_store.requirement_files(uploaded)]
+
+    assert again == [{'requirements.txt': 'requests\n'}, {'requirements.txt': 'httpx\n'}]
+    assert (store['files'].listed, store['files'].read, package_reads) == reads
+    # Another version of the node is another read
+    newer = _seeded(sha='sha-x2', version=4)
+    store['files'].files[_dist(newer, 'requirements.txt')] = b'requests>=3\n'
+    assert await node_store.requirement_files(newer) == {'requirements.txt': 'requests>=3\n'}
+
+
+@pytest.mark.asyncio
+async def test_a_requirement_file_that_is_not_utf8_raises_and_nothing_is_kept(store, monkeypatch):
+    node = _seeded()
+    store['files'].files[_dist(node, 'requirements.txt')] = b'caf\xe9\n'
+
+    with pytest.raises(UnicodeDecodeError):
+        await node_store.requirement_files(node)
+
+    assert node_store._requirements == {}
+
+
+# ==== The requirement files a run is handed =============================================
+
+
+def _sources(tmp_path, monkeypatch, folders):
+    """Start the server with node sources: ``folders`` is {folder: {file: bytes}}."""
+    sources = tmp_path / 'sources'
+    for folder, files in folders.items():
+        for rel, data in files.items():
+            path = sources / folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: str(sources), raising=False)
+    return sources
+
+
+def _in_dist(store, node, text):
+    """Put a requirements.txt in a version's dist/ folder."""
+    store['files'].files[_dist(node, 'requirements.txt')] = text.encode('utf-8')
+
+
+CHROMA_PIPELINE = {'schema': 2, 'components': [{'id': 'c', 'provider': 'chroma'}]}
+
+
+@pytest.mark.asyncio
+async def test_a_run_is_handed_its_nodes_rail_versions_files_by_folder_on_a_server_with_no_sources(store, monkeypatch):
+    seeded, uploaded, bare = _seeded(), _uploaded(), _seeded('provider_y', sha='sha-y')
+    _in_dist(store, seeded, 'requests\n')
+    _in_dist(store, uploaded, 'httpx\n')
+    # A second definition of the seeded node's folder: another id, the same folder, one entry
+    twin = {**_seeded('provider_x2'), 'module': 'provider_x'}
+    _packages(monkeypatch, {bare['nodeId']: node_packages.pack('provider_y', {'services.json': b'{}'})})
+
+    found = await node_store.run_requirements(CHROMA_PIPELINE, [seeded, twin, bare, uploaded])
+
+    # By folder name; the node with no requirement file has no entry
+    assert found == {'provider_x': {'requirements.txt': 'requests\n'}, 'acme__echo': {'requirements.txt': 'httpx\n'}}
+
+
+@pytest.mark.asyncio
+async def test_a_node_the_sources_define_is_handed_the_sources_files_not_its_rail_versions(
+    store, monkeypatch, tmp_path
+):
+    """The pipeline names `chroma`; the sources define it in the folder `store_chroma`."""
+    rail = {**_seeded('chroma', sha='sha-chroma'), 'module': 'store_chroma'}
+    _in_dist(store, rail, 'chromadb==0.1  # the rail version\n')
+    _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            'store_chroma': {
+                # A definition carries comments, as every services.json does
+                'services.json': b'{\n\t// chroma\n\t"protocol": "chroma://", "path": "nodes.store_chroma"\n}',
+                'requirements.txt': b'chromadb==0.2  # the sources\r\n',
+                'sub/overrides.txt': b'numpy<2\n',
+                '__pycache__/x.pyc': b'\x00',
+                'IGlobal.py': b'',
+            }
+        },
+    )
+
+    found = await node_store.run_requirements(CHROMA_PIPELINE, [rail])
+
+    assert found == {
+        'store_chroma': {'requirements.txt': 'chromadb==0.2  # the sources\r\n', 'sub/overrides.txt': 'numpy<2\n'}
+    }
+    # The rail's version of a folder the sources define is not read
+    assert store['files'].listed == []
+
+
+@pytest.mark.asyncio
+async def test_a_source_node_with_no_requirement_file_is_not_handed_its_rail_versions(store, monkeypatch, tmp_path):
+    rail = {**_seeded('chroma', sha='sha-chroma'), 'module': 'store_chroma'}
+    _in_dist(store, rail, 'chromadb==0.1\n')
+    _sources(tmp_path, monkeypatch, {'store_chroma': {'services.json': b'{"protocol": "chroma://"}'}})
+
+    assert await node_store.run_requirements(CHROMA_PIPELINE, [rail]) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_node_only_the_sources_define_is_carried_and_one_the_pipeline_does_not_name_is_not(
+    store, monkeypatch, tmp_path
+):
+    """A test node is on no rail: the run learns its folder, and its files, from the sources."""
+    _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            'test_probe': {'services.probe.json': b'{"protocol": "Probe://"}', 'requirements.txt': b'pytest\n'},
+            'unnamed': {'services.json': b'{"protocol": "unnamed://"}', 'requirements.txt': b'never\n'},
+            # No node: a folder with no definition, one whose definition cannot be read, and one whose
+            # definition only mentions the protocol in a comment
+            'core': {'requirements.txt': b'core-only\n'},
+            'broken': {'services.json': b'{"protocol": "broken://", not json', 'requirements.txt': b'broken\n'},
+            'aaa_old_probe': {
+                'services.json': b'{\n\t// "protocol": "probe://",\n\t"protocol": "old_probe://"\n}',
+                'requirements.txt': b'commented-out\n',
             },
-        }
-        monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
-        node_store.start()
-
-    yield serve, warnings
-    types_module.forget_credential_types()
-
-
-def test_an_installed_servers_served_nodes_reach_the_real_engine_and_the_servers_types(real_store):
-    """
-    An installed server walks only the nodes it carries; its build's Python nodes are served, through the real engine.
-
-    Two served nodes of a type only they declare: the store serves both, the server's credential types hold the
-    type, and nothing built before the store read its index is kept.
-    """
-    import rocketlib
-
-    from ai.egress import credential_types as types_module
-
-    serve, warnings = real_store
-    assert 'servedonly' not in types_module.load_credential_types()
-    assert types_module._answer is None
-
-    serve({'served_only_a': _served_node('served_only_a'), 'served_only_b': _served_node('served_only_b')})
-
-    assert node_store.started() and warnings == []
-    assert len(node_store.custom()) == 2
-    listed = rocketlib.IJson.toDict(rocketlib.getServiceDefinitions(node_store.custom(), True))['services']
-    assert {'served_only_a', 'served_only_b'} <= set(listed)
-    types = types_module.load_credential_types()
-    assert 'servedonly' in types and types['servedonly']['label'] == 'Served only'
-    assert 'servedonly' in types_module.credential_types()
-
-
-def test_of_two_served_nodes_defining_a_field_otherwise_the_later_by_name_is_dropped_and_the_rest_served(real_store):
-    serve, warnings = real_store
-    plain = {'type': 'string', 'title': 'Key'}
-    serve(
-        {
-            'served_conflict_a': _served_node('served_conflict_a', 'servedpair'),
-            'served_conflict_b': _served_node('served_conflict_b', 'servedpair', key=plain),
-            'served_other': _served_node('served_other'),
-        }
+        },
     )
-    assert node_store.served('served_conflict_a') is not None and node_store.served('served_other') is not None
-    assert node_store.served('served_conflict_b') is None
-    (said,) = warnings
-    assert said.startswith('NODE_REFUSED: served_conflict_b is not served: ') and '"apikey"' in said
+    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'probe'}, {'id': 'b', 'provider': 'broken'}]}
+    rail = _seeded()
+    _in_dist(store, rail, 'requests\n')
+
+    found = await node_store.run_requirements(pipeline, [rail])
+
+    # The source-only node, and the rail's version of the node the sources do not define
+    assert found == {'test_probe': {'requirements.txt': 'pytest\n'}, 'provider_x': {'requirements.txt': 'requests\n'}}
 
 
-def test_a_served_node_that_only_references_a_type_is_refused_and_its_declarer_served(real_store):
-    # Placed by a run, its folder would be walked with no declarer of the type on disk, and no engine would start
-    serve, warnings = real_store
-    serve(
+@pytest.mark.asyncio
+async def test_only_the_files_the_engine_reads_as_definitions_name_a_source_node(store, monkeypatch, tmp_path):
+    """The engine's scan reads ``services.json`` and ``services.<name>.json``: a file kept beside them defines no node."""
+    _sources(
+        tmp_path,
+        monkeypatch,
         {
-            'served_a_ref': _served_node('served_a_ref', 'servedref', declares=False),
-            'served_b_decl': _served_node('served_b_decl', 'servedref'),
-        }
+            # Sorts first, and names the same protocol in a file the engine does not read
+            'aa_kept': {'services_old.json': b'{"protocol": "probe://"}', 'requirements.txt': b'old\n'},
+            'zz_probe': {'services.probe.json': b'{"protocol": "probe://"}', 'requirements.txt': b'new\n'},
+        },
     )
-    assert node_store.served('served_a_ref') is None and node_store.served('served_b_decl') is not None
-    assert warnings == [
-        'NODE_REFUSED: served_a_ref is not served: its credentials block declares no form for the type it uses '
-        '(servedref)'
+    pipeline = {'schema': 2, 'components': [{'id': 'p', 'provider': 'probe'}]}
+
+    assert await node_store.run_requirements(pipeline, []) == {'zz_probe': {'requirements.txt': 'new\n'}}
+
+
+@pytest.mark.asyncio
+async def test_a_compiled_node_of_the_sources_keeps_its_rail_versions_files(store, monkeypatch, tmp_path):
+    """What runs of a compiled node is the library its package carries: its files are the rail version's."""
+    rail = {**_seeded('hash', sha='sha-hash'), 'module': 'hash'}
+    _in_dist(store, rail, 'xxhash  # the rail version\n')
+    sources = _sources(
+        tmp_path,
+        monkeypatch,
+        {
+            'hash': {
+                'services.json': b'{"protocol": "hash://"}',
+                'CMakeLists.txt': b'add_library(hash)\n',
+                'requirements.txt': b'xxhash  # the sources\n',
+            }
+        },
+    )
+    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'hash'}]}
+
+    assert await node_store.run_requirements(pipeline, [rail]) == {
+        'hash': {'requirements.txt': 'xxhash  # the rail version\n'}
+    }
+    # The same folder without its CMakeLists.txt is a Python node, and the sources' files are its own
+    (sources / 'hash' / 'CMakeLists.txt').unlink()
+    # As a server started afterwards reads the sources
+    monkeypatch.setattr(node_store, '_source_modules', {})
+    monkeypatch.setattr(node_store, '_source_definitions', {})
+    assert await node_store.run_requirements(pipeline, [rail]) == {
+        'hash': {'requirements.txt': 'xxhash  # the sources\n'}
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_sources_definitions_are_read_once_and_their_requirement_files_at_every_start(
+    store, monkeypatch, tmp_path
+):
+    sources = _sources(
+        tmp_path,
+        monkeypatch,
+        {'store_chroma': {'services.json': b'{"protocol": "chroma://"}', 'requirements.txt': b'chromadb==0.2\n'}},
+    )
+    scans = []
+    real_scan = node_store._scan_source_definitions
+    monkeypatch.setattr(
+        node_store, '_scan_source_definitions', lambda folder: scans.append(folder) or real_scan(folder)
+    )
+
+    first = await node_store.run_requirements(CHROMA_PIPELINE, [])
+    (sources / 'store_chroma' / 'requirements.txt').write_bytes(b'chromadb==0.3\n')
+    second = await node_store.run_requirements(CHROMA_PIPELINE, [])
+
+    assert first == {'store_chroma': {'requirements.txt': 'chromadb==0.2\n'}}
+    assert second == {'store_chroma': {'requirements.txt': 'chromadb==0.3\n'}}
+    assert scans == [str(sources)]
+
+
+def _rail(monkeypatch, *, published=None, seeded=None, asked=None):
+    """The rail answers ``published`` and ``seeded`` rows; ``asked`` records the providers each was asked for."""
+
+    async def resolve_nodes(account_info, providers):
+        providers = list(providers)
+        if asked is not None:
+            asked.setdefault('published', []).append(providers)
+        out = {}
+        for provider in providers:
+            if provider not in (published or {}):
+                raise PermissionError(f'Node {provider} is not published to you')
+            out[provider] = dict(published[provider])
+        return out
+
+    async def resolve_platform_nodes(account_info, providers):
+        providers = sorted(p for p in providers if '.' not in p)
+        if asked is not None:
+            asked.setdefault('seeded', []).append(providers)
+        return {p: dict(seeded[p]) for p in providers if p in (seeded or {})}
+
+    monkeypatch.setattr(node_deploy, 'resolve_nodes', resolve_nodes)
+    monkeypatch.setattr(node_deploy, 'resolve_platform_nodes', resolve_platform_nodes)
+
+
+PIPELINE = {
+    'schema': 2,
+    'components': [
+        {'id': 'hook', 'provider': 'webhook'},
+        {'id': 'x', 'provider': 'rocketride.provider_x'},
+        {'id': 'echo', 'provider': 'Acme.Echo'},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_pipelines_seeded_and_published_nodes_are_resolved_and_the_engines_own_left_to_it(store, monkeypatch):
+    asked = {}
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()}, asked=asked)
+
+    nodes = await node_store.resolve(None, PIPELINE)
+
+    assert sorted(nodes) == ['acme.echo', 'provider_x']
+    assert nodes['provider_x']['definition']['icon'] == X_ICON and nodes['provider_x']['version'] == 3
+    assert nodes['acme.echo']['schema'] == X_SCHEMA and nodes['acme.echo']['sha256'] == 'sha-echo'
+    # The engine has webhook: its row is not even read
+    assert asked == {'published': [['acme.echo']], 'seeded': [['provider_x']]}
+
+
+@pytest.mark.asyncio
+async def test_a_runs_resolution_keeps_the_engines_own_rows_unexpanded_for_the_run(store, monkeypatch):
+    hook = {**_seeded('webhook', sha='sha-hook'), 'nodeId': 'rocketride.webhook'}
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded(), 'webhook': hook})
+
+    published, seeded = await node_store.resolve_kinds(None, PIPELINE)
+
+    assert sorted(published) == ['acme.echo'] and sorted(seeded) == ['provider_x', 'webhook']
+    assert 'entry' in seeded['provider_x'] and 'entry' not in seeded['webhook']
+    assert seeded['webhook']['definition'] == 'services.json'
+
+
+@pytest.mark.asyncio
+async def test_a_published_node_no_rung_serves_refuses_a_run_and_is_left_out_of_a_description(store, monkeypatch):
+    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})
+
+    with pytest.raises(PermissionError, match='acme.echo is not published to you'):
+        await node_store.resolve(None, PIPELINE)
+    assert sorted(await node_store.resolve(None, PIPELINE, strict=False)) == ['provider_x']
+
+
+@pytest.mark.asyncio
+async def test_a_published_named_node_the_engine_has_itself_runs_whether_or_not_a_rung_serves_it(store, monkeypatch):
+    # A server started --nodes=<folder> whose folder holds acme.echo: the node sources' copy is the one that runs
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'acme.echo' else None)
+    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})
+
+    published, seeded = await node_store.resolve_kinds(None, PIPELINE)
+
+    # No rung serves it: the run is not refused, and is handed no row of it
+    assert published == {} and sorted(seeded) == ['provider_x']
+
+    # A rung serves it: its row is kept for the run, unexpanded, as a seeded node's of the engine's own is
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={})
+    published, _ = await node_store.resolve_kinds(None, PIPELINE)
+    assert published['acme.echo']['sha256'] == 'sha-echo' and 'entry' not in published['acme.echo']
+
+
+@pytest.mark.asyncio
+async def test_a_definition_the_engine_refuses_refuses_a_run_and_is_left_out_named_of_a_description(store, monkeypatch):
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()})
+
+    def engine(definition):
+        if definition['protocol'] == 'acme.echo://':
+            raise RuntimeError('the credentials block of acme.echo is refused')
+        return _entry(definition)
+
+    monkeypatch.setattr(node_store, 'engine_entry', engine)
+
+    with pytest.raises(RuntimeError, match='is refused'):
+        await node_store.resolve(None, PIPELINE)
+    assert sorted(await node_store.resolve(None, PIPELINE, strict=False)) == ['provider_x']
+    assert store['warnings'] == [
+        'NODE_REFUSED: acme.echo v2 is not served: the credentials block of acme.echo is refused'
     ]
 
 
-def test_one_malformed_served_node_among_good_ones_is_the_only_one_dropped(real_store):
-    serve, warnings = real_store
-    serve(
-        {
-            'served_good_a': _served_node('served_good_a'),
-            'served_malformed': _served_node('served_malformed', 'servedbroken', key=5),
-            'served_good_b': _served_node('served_good_b'),
-        }
+@pytest.mark.asyncio
+async def test_one_component_is_resolved_alone(store, monkeypatch):
+    asked = {}
+    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()}, asked=asked)
+
+    nodes = await node_store.resolve(None, {'component': {'provider': 'Provider_X'}})
+
+    assert sorted(nodes) == ['provider_x'] and asked['seeded'] == [['provider_x']]
+
+
+@pytest.mark.asyncio
+async def test_the_nodes_a_request_uses_are_its_lookups_and_no_other_requests(store, monkeypatch):
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()})
+    nodes = await node_store.resolve(None, PIPELINE)
+
+    node_store.use(nodes)
+
+    # Each name in its one form, whatever its case
+    assert node_store.served('rocketride.provider_x') == nodes['provider_x']['definition']
+    assert node_store.schema('PROVIDER_X') == X_SCHEMA
+    assert node_store.served('acme.echo')['protocol'] == 'acme.echo://'
+    assert sorted(d['protocol'] for d in node_store.custom()) == ['acme.echo://', 'provider_x://']
+    # The engine's own node is the engine's to answer
+    assert node_store.served('webhook') is None and node_store.schema('webhook') is None
+    # Another request (another context) sees none of them
+    other = contextvars.Context().run(lambda: (node_store.custom(), node_store.served('provider_x')))
+    assert other == ([], None)
+
+
+@pytest.mark.asyncio
+async def test_a_block_that_serves_other_nodes_gives_the_requests_own_back_after_it(store, monkeypatch):
+    _rail(monkeypatch, published={'acme.echo': _uploaded()}, seeded={'provider_x': _seeded()})
+    nodes = await node_store.resolve(None, PIPELINE)
+    node_store.use({'provider_x': nodes['provider_x']})
+
+    with node_store.using({'acme.echo': nodes['acme.echo']}):
+        assert node_store.served('provider_x') is None and node_store.served('acme.echo') is not None
+
+    assert node_store.served('provider_x') is not None and node_store.served('acme.echo') is None
+
+
+def test_a_row_left_to_the_engine_serves_no_definition():
+    # A resolved run keeps the engine's own node's row (no expansion): it is no custom service
+    row = {**_seeded('webhook'), 'nodeId': 'rocketride.webhook'}
+
+    assert node_store.published_definitions({'webhook': row}) == {}
+
+
+def test_a_provider_is_read_where_a_component_names_it_and_nowhere_else():
+    # No node inserts another: a provider nested in a config is not one the pipeline names
+    components = [
+        # old shape on purpose: a provider nested in a config, which must not be read as a provider
+        {'provider': 'Webhook', 'config': {'llm': {'provider': 'provider_y'}}},
+        {'provider': 'Provider_X'},
+        {'provider': 'rocketride.llm_z'},
+        'not a component',
+    ]
+
+    assert node_store._providers_of(components) == {'webhook', 'provider_x', 'llm_z'}
+
+
+def test_node_config_falls_back_to_the_schema_of_a_node_the_request_resolved(store, monkeypatch):
+    """One fallback serves every server-side resolution: the engine first, then the request's nodes."""
+    from ai.common import node_config
+
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
+    node = {**_seeded(), 'definition': SEEDED_DEFINITION, 'entry': {}, 'schema': X_SCHEMA}
+    with node_store.using({'provider_x': node}):
+        assert node_config.node_schema('Provider_X') == X_SCHEMA
+        assert node_config.node_schema('unknown') is None
+    assert node_config.node_schema('provider_x') is None
+
+    # A node the engine knows is the engine's, whatever the request holds
+    own = {'properties': [], 'params': [], 'capabilities': 1}
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: own)
+    with node_store.using({'provider_x': node}):
+        assert node_config.node_schema('provider_x') == own
+
+
+# ==== The credential declarations ======================================================
+
+DECLARATION = {
+    'protocol': 'provider_x://',
+    'title': 'X',
+    'properties': [],
+    'credentials': {'type': 'xkey', 'label': 'X'},
+}
+
+
+def _public_rows(monkeypatch, rows, error=None):
+    """The platform's public node rows, each carrying its version's node record; ``error`` fails the read."""
+    asked = []
+
+    async def publish_list(org_id, kind, audiences):
+        asked.append((org_id, kind, audiences))
+        if error is not None:
+            raise error
+        return rows
+
+    monkeypatch.setattr(node_store.account, 'publish_list', publish_list)
+    monkeypatch.setattr(node_store.account, 'platform_org_id', lambda: 'platform')
+    return asked
+
+
+def _row(node_id, declaration, *, org='platform', state='enabled', review='ready'):
+    return {
+        'projectId': node_id,
+        'orgId': org,
+        'state': state,
+        'artifactState': review,
+        'version': 1,
+        'node': {'nodeId': node_id, 'declaration': declaration},
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_declarations_are_the_serving_public_platform_rows_ones_and_the_types_are_dropped(store, monkeypatch):
+    from ai.egress import credential_types
+
+    dropped = []
+    monkeypatch.setattr(credential_types, 'forget_credential_types', lambda: dropped.append(True))
+    other = {**DECLARATION, 'protocol': 'provider_y://'}
+    asked = _public_rows(
+        monkeypatch,
+        [
+            _row('rocketride.provider_x', DECLARATION),
+            _row('rocketride.provider_x', other),  # a second row of one id: the first one counts
+            _row('acme.thing', other, org='acme-org'),  # another org's public row
+            _row('rocketride.disabled', other, state='disabled'),
+            _row('rocketride.pending', other, review='submit'),
+            _row('rocketride.plain', None),  # no credentials block declares a form
+            _row('rocketride.webhook', {**other, 'protocol': 'webhook://'}),  # the engine has it itself
+        ],
     )
-    assert node_store.served('served_good_a') is not None and node_store.served('served_good_b') is not None
-    assert node_store.served('served_malformed') is None
-    (said,) = warnings
-    assert said.startswith('NODE_REFUSED: served_malformed is not served: ') and 'is not an object' in said
+
+    assert node_store.declarations() == (False, [])
+    await node_store.refresh_declarations()
+
+    assert node_store.declarations() == (True, [DECLARATION])
+    assert node_store.unavailable() is None
+    assert dropped == [True]
+    assert asked == [('platform', 'node', [{'type': 'public', 'id': ''}])]
+
+
+@pytest.mark.asyncio
+async def test_declarations_that_cannot_be_read_are_unknown_and_the_caller_is_told_no_server_detail(store, monkeypatch):
+    leaky = 'GET https://store.internal.example/bucket-7/orgs/local/files/.deployments failed reading C:/srv/rocketride'
+    _public_rows(monkeypatch, [], error=OSError(leaky))
+
+    await node_store.refresh_declarations()
+
+    assert node_store.declarations() == (False, [])
+    (logged,) = store['warnings']
+    assert leaky in logged
+    said = node_store.unavailable()
+    assert said == node_store.DECLARATIONS_UNREADABLE and 'store.internal.example' not in said and 'C:/srv' not in said
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_fails_on_a_running_server_keeps_the_declarations_read_before(store, monkeypatch):
+    """Nothing reads the rail again until a public binding moves, so one failed read drops no node's type."""
+    _public_rows(monkeypatch, [_row('rocketride.provider_x', DECLARATION)])
+    await node_store.refresh_declarations()
+    assert node_store.declarations() == (True, [DECLARATION])
+
+    _public_rows(monkeypatch, [], error=OSError('the rail is away'))
+    await node_store.refresh_declarations()
+
+    # What was read stays known; the failed read is still reported
+    assert node_store.declarations() == (True, [DECLARATION])
+    assert node_store.unavailable() == node_store.DECLARATIONS_UNREADABLE
+
+    # The next read that succeeds replaces them and clears the report
+    _public_rows(monkeypatch, [])
+    await node_store.refresh_declarations()
+    assert node_store.declarations() == (True, []) and node_store.unavailable() is None
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_the_declarations_that_ends_after_a_later_one_changes_nothing(store, monkeypatch):
+    import asyncio
+
+    answered = asyncio.Event()
+    reads = []
+
+    async def publish_list(org_id, kind, audiences):
+        reads.append(kind)
+        if len(reads) == 1:
+            # The older read saw the node enabled, and answers only after the later one
+            await answered.wait()
+            return [_row('rocketride.provider_x', DECLARATION)]
+        return [_row('rocketride.provider_x', DECLARATION, state='disabled')]
+
+    monkeypatch.setattr(node_store.account, 'publish_list', publish_list)
+    monkeypatch.setattr(node_store.account, 'platform_org_id', lambda: 'platform')
+
+    older = asyncio.ensure_future(node_store.refresh_declarations())
+    await asyncio.sleep(0)
+    await node_store.refresh_declarations()
+    assert len(reads) == 2 and node_store.declarations() == (True, [])
+
+    answered.set()
+    await older
+
+    # The disabled node's type is not put back
+    assert node_store.declarations() == (True, [])
+
+
+@pytest.mark.asyncio
+async def test_a_public_binding_moved_on_the_platforms_org_alone_reads_the_declarations_again(store, monkeypatch):
+    asked = _public_rows(monkeypatch, [_row('rocketride.provider_x', DECLARATION)])
+
+    await node_store.public_binding_changed('acme-org')
+    assert asked == [] and node_store.declarations() == (False, [])
+
+    await node_store.public_binding_changed('platform')
+    assert len(asked) == 1 and node_store.declarations() == (True, [DECLARATION])

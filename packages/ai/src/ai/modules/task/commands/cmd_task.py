@@ -60,8 +60,10 @@ from ai.account.base import AccountBase
 from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions, run_view
+from ai.account.node_deploy import begin_rail_reads, end_rail_reads
 from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
 from ..address import in_endpoint_scope, validate_app_id
+from .. import node_store
 from .cmd_monitor import MonitorCommands
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
@@ -166,6 +168,9 @@ class TaskCommands(DAPConn):
                 loaded)
             Exception: If task creation or execution startup fails
         """
+        # One start asks the rail for its nodes more than once (its plans check here, then its spec):
+        # within this request each node's rows are read once
+        rail_reads = begin_rail_reads()
         try:
             args = request.get('arguments') or {}
 
@@ -196,7 +201,10 @@ class TaskCommands(DAPConn):
             # to pass instead of failing here with an AttributeError.
             pipeline = args.get('pipeline')
             if isinstance(pipeline, dict):
-                # Check that the pipeline's required plan is available for this account.
+                # Check that the pipeline's required plan is available for this account: each node's plans are
+                # read from its definition, as the rail serves it to the caller (a node it is not served is
+                # refused by the start, by name)
+                node_store.use(await node_store.resolve(info, pipeline, strict=False))
                 self.verify_plans(info, pipeline)
 
             if trusted is not None:
@@ -264,6 +272,8 @@ class TaskCommands(DAPConn):
                 require_session(self, epoch, "The session changed while the app's pipe was loaded: run it again")
                 request = with_loaded_pipeline(request, pipeline)
                 args = request['arguments']
+                node_store.use(await node_store.resolve(info, pipeline, strict=False))
+                require_session(self, epoch, "The session changed while the app's pipe was loaded: run it again")
                 self.verify_plans(info, pipeline)
 
             # The app the spec is run for, when the call names one:
@@ -319,6 +329,9 @@ class TaskCommands(DAPConn):
             # Log execution failure and re-raise
             self.debug_message(f'Failed to execute task: {str(e)}')
             raise
+
+        finally:
+            end_rail_reads(rail_reads)
 
     async def on_terminate(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

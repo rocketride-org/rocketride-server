@@ -1,5 +1,6 @@
 {
 	"title": "Google Sheets",
+	"version": "1.0.0",
 	"protocol": "tool_sheets://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

@@ -763,13 +763,23 @@ both('a key in a result, error, prepare error, refusal, late return or user mess
 		message: [`sk-ant-api03-${'k'.repeat(24)}`, 'use this key instead: [redacted]'],
 	};
 	const key = (kind: keyof typeof leaks): string => leaks[kind][0];
+	// Settled when the slow call ends: the second reply waits for that, not for a time that a busy host stretches.
+	let slowEnded: () => void = () => {};
+	const slowHasEnded = new Promise<void>((resolve) => {
+		slowEnded = resolve;
+	});
 	const tools = [
 		stub('leaky', () => `connected with ${key('result')}`),
 		stub('failing', () => Promise.reject(new Error(`auth rejected for ${key('error')}`))),
 		prepared('unreadable', () => Promise.reject(new Error(`Cannot read 'pipelines/x.pipe': the store said ${key('prepare')}`))),
 		prepared('refused', async () => ({ act: { name: 'refused', params: [] }, run: async () => 'refused ran' })),
 		// times out (limit 10 ms), then ends with its key while the next wave plans
-		stub('slow', () => sleep(30).then(() => `late with ${key('late')}`)),
+		stub('slow', () =>
+			sleep(30).then(() => {
+				slowEnded();
+				return `late with ${key('late')}`;
+			})
+		),
 	];
 	// The card's title, and so the refusal, is built from names the server holds.
 	const approve: LoopOptions['approve'] = async (act, run) => {
@@ -781,8 +791,12 @@ both('a key in a result, error, prepare error, refusal, late return or user mess
 	const model = scripted([plan(['leaky'], ['failing'], ['unreadable'], ['refused'], ['slow']), done('too soon'), new Error('The model provider failed'), raw('best effort')], native, async (step) => {
 		// A mid-run message skips AgentSession.execute and its pasted-key check.
 		if (step === 0) inbox.push(`use this key instead: ${key('message')}`);
-		// The second reply waits until the slow call has ended, so the finish rule hears its late return.
-		if (step === 1) await sleep(50);
+		// The second reply waits until the slow call has ended, so the finish rule hears its late return:
+		// for the call itself, then one turn of the timers, by which the loop has taken its result.
+		if (step === 1) {
+			await slowHasEnded;
+			await sleep(0);
+		}
 	});
 	const heard: RanCall[] = [];
 	const status: string[] = [];

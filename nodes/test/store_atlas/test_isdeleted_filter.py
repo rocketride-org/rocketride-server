@@ -105,7 +105,7 @@ def store():
     mock_client.__getitem__ = MagicMock(return_value=mock_db)
     mock_db.__getitem__ = MagicMock(return_value=mock_collection)
 
-    s = Store('mongodb+srv', config, {}, mock_client)
+    s = Store('mongodb', config, {}, mock_client)
     s.collection = mock_collection
     s.database = mock_db
     s.doesCollectionExist = lambda *_a, **_kw: True

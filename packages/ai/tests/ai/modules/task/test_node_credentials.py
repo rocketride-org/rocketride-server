@@ -29,6 +29,7 @@ stand-in through the real ``keyring_backend``, and another caller's row comes fr
 node's declaration is stood in except where a case reads a real service's.
 """
 
+import contextlib
 import socket
 import threading
 import uuid
@@ -167,6 +168,8 @@ def _control(row_id, *, caller_id='user-a', provider='store_qdrant', type_name='
         run_kind='dev',
         project_id='proj-1',
         developer_id='',
+        # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
+        own_nodes=contextlib.nullcontext,
     )
 
 

@@ -27,13 +27,13 @@ The docker runtime: each task runs in its own container from ``rocketride/node``
 The ``docker`` CLI drives it through ``asyncio.create_subprocess_exec``, never a
 library: ``docker start -a -i`` is a real process whose stdout, stderr and stdin
 are the container's, so the stdio reader and ``--autoterm`` work as they do for
-a subprocess. A run is five commands — ``create -i``, ``cp -`` (twice when the
-run has packaged nodes), ``start -a -i``, ``wait``, ``rm -f`` — and the exit code
-comes from ``docker wait``, not from the
+a subprocess. A run is five commands — ``create -i``, ``cp -``, ``start -a -i``,
+``wait``, ``rm -f`` — and the exit code comes from ``docker wait``, not from the
 CLI, which can die before the container does; the CLI's code stands only when
 the daemon cannot say (see ``_wait_for_exit``). The launch line, when the
 launch has one, goes to the attached stdin once the container has started, as
-a child's goes to its own.
+a child's goes to its own. Nothing copies nodes in: the run downloads the
+nodes its pipeline names from the server over its own channel after it starts.
 """
 
 from __future__ import annotations
@@ -53,10 +53,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
-from rocketlib import debug
+from rocketlib import debug, nodesSourceDir
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
+from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
 from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv
 from .subprocess import write_launch_line
 
@@ -79,13 +80,6 @@ ENGINE_ON_LINUX = sys.platform.startswith('linux')
 
 # The engine's data directory inside the image (engine-base: mkdir /opt/data)
 CONST_CONTAINER_DATA_PATH = '/opt/data'
-
-# The folder the task's start-up scan loads nodes from (WORKDIR /opt/rocketride)
-CONST_CONTAINER_NODES_PATH = '/opt/rocketride/nodes'
-
-# The most a run's packaged nodes may take, headers included: they are read into memory at every start.
-# Today's largest node is about 6 MiB, all of them together about 16 MiB
-CONST_NODES_SIZE_LIMIT = 64 * 1024 * 1024
 
 # Where the host directories named in docker.mounts are mounted inside a container
 CONST_CONTAINER_MOUNT_ROOT = '/opt/mounts'
@@ -278,13 +272,16 @@ DEFAULT_CONFIG: Dict[str, str] = {
     'mounts': '',
     'log_driver': 'none',
     'instance': '',
-    # 'true': a task installs its nodes' packages from the image's wheel cache only, with no package index
-    'uv_offline': 'true',
+    # 'false': uv consults the package index for a task's packages and takes from the image's wheel cache what it
+    # already holds. 'true' is an operator's choice for an installation with no route to an index: the task starts
+    # with UV_OFFLINE=1 and installs from the cache alone; a step the cache cannot serve is run again with the
+    # network (depends.py), and fails if there is none
+    'uv_offline': 'false',
 }
 
-# Names that put another package index in PyPI's place. Offline, uv reads only the cache of the index it uses, and
-# the image's was filled from PyPI: a task finds nothing. An index added to PyPI's (UV_EXTRA_INDEX_URL, UV_INDEX)
-# or UV_FIND_LINKS leaves that cache in reach
+# Names that put another package index in PyPI's place. With uv_offline true, uv reads only the cache of the index
+# it uses, and the image's was filled from PyPI: a task finds nothing. An index added to PyPI's (UV_EXTRA_INDEX_URL,
+# UV_INDEX) or UV_FIND_LINKS leaves that cache in reach
 UV_OFFLINE_INDEX_NAMES = ('UV_INDEX_URL', 'UV_DEFAULT_INDEX')
 # PyPI's own index, spelled as uv spells it: the cache was filed under it. With a trailing slash it is another
 # cache key, and a task finds nothing
@@ -294,6 +291,8 @@ PYPI_INDEX_URL = 'https://pypi.org/simple'
 def refuse_an_index_offline(environ: Mapping[str, str], runtime: str, configured: bool) -> None:
     """
     Refuse a package index in PyPI's place while tasks install offline from the image's wheel cache.
+
+    Called only when ``uv_offline`` is true, which it is not by default.
 
     Args:
         environ: The engine's environment.
@@ -478,20 +477,38 @@ def remote_daemon(endpoint: str) -> bool:
     return not is_loopback(parts.hostname or '')
 
 
+#: The characters of an IPv4 address in the spellings inet_aton reads besides the dotted four (127.1, 0x7f000001)
+_INET_ATON_SPELLING = re.compile(r'[0-9a-fA-FxX.]+')
+
+
 def is_loopback(host: str) -> bool:
     """
-    Whether a host names this machine's loopback: ``localhost``, 127/8 or ``::1``.
+    Whether a host names the machine that dials it, read as a task's C library reads it.
+
+    ``localhost`` and the names under it, 127/8 in any spelling ``inet_aton`` reads (``127.1``, ``0x7f000001``,
+    ``2130706433``), ``::1``, the unspecified ``0.0.0.0`` and ``::``, and each of these IPv4 ones written as IPv6
+    (``::ffff:127.0.0.1``); one trailing dot (the DNS root) is dropped first. Any other name is not resolved.
 
     Args:
         host: A host name or address, without brackets or port.
 
     Returns:
-        True for a loopback address or ``localhost``.
+        True for such a host.
     """
+    name = host[:-1] if host.endswith('.') else host
+    if name.lower() == 'localhost' or name.lower().endswith('.localhost'):
+        return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        address = ipaddress.ip_address(name)
     except ValueError:
-        return host.lower() == 'localhost'
+        if not _INET_ATON_SPELLING.fullmatch(name):
+            return False
+        try:
+            address = ipaddress.IPv4Address(socket.inet_aton(name))
+        except OSError:
+            return False
+    address = getattr(address, 'ipv4_mapped', None) or address
+    return address.is_loopback or address.is_unspecified
 
 
 def _swap_loopback_host(netloc: str, gateway: str = HOST_GATEWAY) -> str:
@@ -660,52 +677,6 @@ def add_directory(
     return end - tar.offset
 
 
-def add_nodes(tar: tarfile.TarFile, folders: Sequence[str], uid: int, gid: int, under: str = '') -> None:
-    """
-    Put the run's node folders into a tar stream for a task.
-
-    Each folder goes in under its own name with its digest file, so the task's
-    scan loads it and ``depends()`` keeps it out of the lock's hash, as on the
-    engine's disk.
-
-    Args:
-        tar: The archive being written.
-        folders: The node folders on the engine's disk.
-        uid: The task's uid.
-        gid: The task's gid.
-        under: The archive path the folders go under, with its trailing slash.
-
-    Raises:
-        ValueError: If they take more than ``CONST_NODES_SIZE_LIMIT``.
-        OSError: If one of them cannot be read.
-    """
-    budget = CONST_NODES_SIZE_LIMIT
-    for folder in folders:
-        budget = add_directory(tar, folder, under + os.path.basename(folder), budget, uid, gid)
-        if budget < 0:
-            raise ValueError(
-                f"The run's nodes take more than {CONST_NODES_SIZE_LIMIT // 2**20} MiB; they are copied in as it starts"
-            )
-
-
-def nodes_tar(folders: Sequence[str], uid: int, gid: int) -> bytes:
-    """
-    The run's node folders as a tar stream for ``docker cp -`` into the image's nodes folder (see ``add_nodes``).
-
-    Args:
-        folders: The node folders on the engine's disk.
-        uid: The task's uid.
-        gid: The task's gid.
-
-    Returns:
-        The tar archive.
-    """
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode='w') as tar:
-        add_nodes(tar, folders, uid, gid)
-    return buffer.getvalue()
-
-
 _SIZE_UNITS = {
     '': 1,
     'b': 1,
@@ -863,13 +834,14 @@ class DockerStatsSampler:
         """
         self._cli = cli
         self._container_id = container_id
+        self._said = False
 
     async def sample(self) -> Optional[Tuple[float, int]]:
         """
         One reading.
 
         Returns:
-            ``(cpu_percent, memory_bytes)``, or None when stats are unavailable.
+            ``(cpu_percent, memory_bytes)``, or None when stats are unavailable; the first time, the log says why.
         """
         try:
             result = await self._cli.run(
@@ -877,15 +849,34 @@ class DockerStatsSampler:
                 check=False,
             )
             if result.returncode != 0:
+                # --rm: the last sample comes after the task ended, and the container is gone
+                if 'no such container' not in result.stderr.lower():
+                    self._unavailable(result.stderr.strip())
                 return None
             row = json.loads(result.stdout.strip().splitlines()[0])
-        except (OSError, ValueError, IndexError, DockerError):
+        except (OSError, ValueError, IndexError, DockerError) as e:
+            self._unavailable(f'{type(e).__name__}: {e}')
             return None
         cpu = parse_percent(row.get('CPUPerc', ''))
         memory = parse_size(str(row.get('MemUsage', '')).split('/')[0])
         if cpu is None or memory is None:
+            self._unavailable(f'CPU {row.get("CPUPerc")!r}, memory {row.get("MemUsage")!r}')
             return None
         return cpu, memory
+
+    def _unavailable(self, reason: str) -> None:
+        """
+        Say once why the task reads no CPU or memory: a daemon that cannot serve stats answers the same every time.
+
+        Args:
+            reason: What the daemon said, or what could not be read.
+        """
+        if not self._said:
+            self._said = True
+            debug(
+                f'[docker] the stats of {self._container_id[:12]} cannot be read, '
+                f'the task reads no CPU or memory: {reason}'
+            )
 
 
 class DockerLaunch(Launch):
@@ -1252,6 +1243,10 @@ class DockerLauncher(Launcher):
         The data port is fixed and bound on every interface of the container's
         own network namespace.
 
+        A server started with no node sources has the task look for its nodes in the launch's own nodes
+        folder (``<env dir>/nodes``), which the task makes. A server started with node sources passes no
+        folder, as before: a container cannot see the server's.
+
         Args:
             spec: What to launch.
             modelserver: The model server address as the container dials it, if any.
@@ -1259,6 +1254,9 @@ class DockerLauncher(Launcher):
         Returns:
             The argv after the image name.
         """
+        nodes_source = None
+        if spec.env_dir and not nodesSourceDir():
+            nodes_source = f'{spec.env_dir}/{CONST_ENV_NODES_DIR}'
         return [
             CONST_CONTAINER_ENGINE,
             *task_argv(
@@ -1268,6 +1266,7 @@ class DockerLauncher(Launcher):
                 CONST_TASK_DATA_PORT_CONTAINER,
                 '0.0.0.0',
                 modelserver,
+                nodes_source,
             ),
         ]
 
@@ -1276,8 +1275,8 @@ class DockerLauncher(Launcher):
         The task's environment as the container gets it.
 
         Host-only variables stay out, and the runtime's own values (the mounted directories, the model cache,
-        ``UV_OFFLINE``) go on top. No database DSN is in it: a task's environment carries none
-        (``TaskEngine._build_subprocess_env``).
+        ``UV_OFFLINE`` where ``uv_offline`` is true, and last the launch's own folder, ``RR_ENV_DIR``) go on top.
+        No database DSN is in it: a task's environment carries none (``TaskEngine._build_subprocess_env``).
 
         Args:
             spec: What to launch.
@@ -1290,10 +1289,15 @@ class DockerLauncher(Launcher):
         env = {name: value for name, value in spec.env.items() if not is_host_only(name) and not is_cli_name(name)}
         if self.config['models']:
             env['HF_HOME'] = '/models'
-        # Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV lists it
+        # Only where the operator turned it on; by default the task keeps the engine's own UV_OFFLINE, if it passes
+        # one. Set here: a run that names a published node passes the task no UV_* name unless RR_SUBPROCESS_ENV
+        # lists it
         if self.config['uv_offline'] == 'true':
             env['UV_OFFLINE'] = '1'
         env.update(overrides)
+        # Last: the launch's folder is the runtime's to name, never the engine's environment's or a mount's
+        if spec.env_dir:
+            env[CONST_ENV_DIR_ENV] = spec.env_dir
         return env
 
     def cli_env(self, container_env: Mapping[str, str]) -> Dict[str, str]:
@@ -1469,18 +1473,27 @@ class DockerLauncher(Launcher):
             process: The attached CLI, to stop polling if it already died.
 
         Raises:
-            DockerError: If the container does not start.
+            DockerError: If the container does not start; with the daemon's reason when the CLI gave up.
         """
         for _ in range(200):
             result = await self._cli.run(['inspect', '--format', '{{.State.Status}}', container_id], check=False)
             status = result.stdout.strip()
+            # --rm removes a task that ran and ended and a start the daemon refused alike: the CLI's exit tells which
+            if (result.returncode == 0 and status == 'removing') or (
+                result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower()
+            ):
+                await process.wait()
+                refusal = await _start_refusal(process)
+                if refusal:
+                    raise DockerError(f'Container {container_id[:12]} did not start: {refusal}')
+                return
             if result.returncode == 0 and status and status != 'created':
                 return
-            # Already run and removed (--rm): the CLI carries its exit code
-            if result.returncode != 0 and 'no such' in (result.stderr + result.stdout).lower():
-                return
             if process.returncode is not None:
-                break
+                # The daemon's reason, a port already allocated for one, is on the CLI's stderr
+                _, said = await process.communicate()
+                detail = said.decode(errors='replace').strip()[-4000:]
+                raise DockerError(f'Container {container_id[:12]} did not start: {detail or "no message"}')
             await asyncio.sleep(0.05)
         raise DockerError(f'Container {container_id[:12]} did not start')
 
@@ -1520,7 +1533,7 @@ class DockerLauncher(Launcher):
 
     async def start(self, spec: LaunchSpec) -> DockerLaunch:
         """
-        ``create -i``, ``cp -`` (task file, then nodes), ``start -a -i``; on any failure remove what was made and raise.
+        ``create -i``, ``cp -`` (the task file), ``start -a -i``; on any failure remove what was made and raise.
 
         The launch line is checked before anything is taken (``check_launch_line``)
         and written once the container has started, by a task of its own
@@ -1534,7 +1547,6 @@ class DockerLauncher(Launcher):
 
         Raises:
             DockerError: If the daemon or the image cannot be used.
-            ValueError: If the run's nodes take more than ``CONST_NODES_SIZE_LIMIT``.
             RuntimeError: If the launch line is over its cap.
         """
         check_launch_line(self, spec.launch_line)
@@ -1561,12 +1573,6 @@ class DockerLauncher(Launcher):
                 ['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'],
                 stdin=task_tar(spec.task_file, *owner),
             )
-            # The image holds only the server's own nodes: the packaged ones the run loads go in before it starts
-            if spec.nodes:
-                await self._cli.run(
-                    ['cp', '-', f'{container_id}:{CONST_CONTAINER_NODES_PATH}'],
-                    stdin=await asyncio.to_thread(nodes_tar, spec.nodes, *owner),
-                )
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             try:
                 # Counted looks that each answer slowly would stretch a start without end
@@ -1627,6 +1633,29 @@ class DockerLauncher(Launcher):
         except Exception as e:
             debug(f'[docker] could not remove {container_id[:12]} after a failed start: {e}')
         return False
+
+
+async def _start_refusal(process: asyncio.subprocess.Process) -> str:
+    """
+    The daemon's refusal to start the container, read from the CLI that has exited; '' when the task ran.
+
+    A refused start leaves only the CLI's own error on its stderr, with exit
+    code 1. Otherwise that stderr is the task's, which the engine reads next,
+    so it is put back as it was.
+
+    Args:
+        process: The attached CLI, exited.
+
+    Returns:
+        The refusal's last 4000 characters, or ''.
+    """
+    said = await process.stderr.read()
+    if process.returncode == 1 and said.startswith(b'Error response from daemon:'):
+        return said.decode(errors='replace').strip()[-4000:]
+    process.stderr = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
+    process.stderr.feed_data(said)
+    process.stderr.feed_eof()
+    return ''
 
 
 def _network_ip(networks_json: str, network: str) -> str:

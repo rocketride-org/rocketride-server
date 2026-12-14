@@ -396,7 +396,8 @@ def quiet_push(monkeypatch):
 
 
 # Standard team roster used across tests: caller is in team t1 ('Development')
-_TEAMS = [{'id': 't1', 'name': 'Development'}]
+# The caller's team, on which they may publish apps (a team rung needs app.publish on that team)
+_TEAMS = [{'id': 't1', 'name': 'Development', 'permissions': ['app.publish']}]
 
 AUD_USER = {'type': 'user', 'id': 'u1'}
 AUD_TEAM = {'type': 'team', 'id': 't1'}
@@ -1367,6 +1368,20 @@ async def test_publish_user_allowed_for_deployer(registry, quiet_push):
     assert sent == {'type': 'user', 'id': 'u1', 'name': 'User One'}
     # The acting user's manifest is refreshed (data + signal)
     assert quiet_push == [{'user_id': 'u1', 'source': 'app-publish'}]
+
+
+@pytest.mark.asyncio
+async def test_publish_team_membership_without_app_publish_is_refused(registry, quiet_push):
+    """Membership alone does not publish to a team: the member must hold app.publish on it."""
+    registry.add_version(1, '1.0.0', publisher_id='someone-else', state='private')
+
+    # The same team as _TEAMS, the caller a member of it with no permission
+    conn = _FakeConn(teams=[{'id': 't1', 'name': 'Development', 'permissions': []}])
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@Development'))
+
+    assert result['success'] is False
+    assert "'app.publish'" in result['message']
+    assert registry.set_calls == []
 
 
 @pytest.mark.asyncio

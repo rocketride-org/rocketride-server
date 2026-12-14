@@ -1,5 +1,6 @@
 {
 	"title": "CrewAI Manager",
+	"version": "1.0.0",
 	"protocol": "agent_crewai_manager://",
 	"classType": ["agent", "tool"],
 	"capabilities": ["invoke"],

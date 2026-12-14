@@ -1,5 +1,6 @@
 {
 	"title": "Telegram Bot",
+	"version": "1.0.0",
 	"protocol": "telegram://",
 	"classType": ["source"],
 	"sourceKind": "listener",

@@ -281,7 +281,7 @@
     }
   },
   {
-    "name": "authoritative-overlay",
+    "name": "authoritative_overlay",
     "classType": [
       "guard"
     ],
@@ -351,17 +351,6 @@
     "lanes": {
       "documents": [
         "documents"
-      ]
-    }
-  },
-  {
-    "name": "context_optimizer",
-    "classType": [
-      "text"
-    ],
-    "lanes": {
-      "questions": [
-        "questions"
       ]
     }
   },
@@ -1140,7 +1129,7 @@
     }
   },
   {
-    "name": "local-text-output",
+    "name": "local_text_output",
     "classType": [
       "target"
     ],
@@ -1210,7 +1199,7 @@
     }
   },
   {
-    "name": "mongodb+srv",
+    "name": "mongodb",
     "classType": [
       "store",
       "tool"
@@ -1686,7 +1675,7 @@
     }
   },
   {
-    "name": "text-output",
+    "name": "text_output",
     "classType": [
       "target"
     ],

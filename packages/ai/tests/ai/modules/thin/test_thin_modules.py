@@ -5,7 +5,6 @@ These modules are mostly registry / CLI / facade glue:
 
 - ``ai.modules.pipe.pipe_validate`` — source-resolution wrapper around
   ``validatePipeline``
-- ``ai.modules.services.services`` — list / lookup a service definition
 - ``ai.modules.clients.clients`` — find-latest-file helper + download
   endpoints (Python wheel, TypeScript tgz, VSCode vsix)
 
@@ -27,6 +26,38 @@ import pytest
 
 
 import ai.modules.pipe.pipe_validate as pipe_validate_mod
+
+
+@pytest.fixture(autouse=True)
+def rail(monkeypatch):
+    """The rail serves no node to the route's validations; each resolution is recorded."""
+    from ai.modules.task import node_store
+
+    asked = []
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        asked.append((account_info, pipeline, strict))
+        return {}
+
+    monkeypatch.setattr(node_store, 'resolve', resolve)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_pipe_validate_resolves_the_nodes_the_rail_serves_with_no_caller(monkeypatch, rail):
+    """The route authenticates no caller: it validates with the nodes the rail serves no one in particular."""
+    from ai.modules.task import node_store
+
+    served = [{'protocol': 'provider_x://'}]
+    seen = []
+    monkeypatch.setattr(node_store, 'custom', lambda: served)
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(custom) or {})
+
+    pipeline = {'schema': 2, 'components': [{'id': 'a', 'provider': 'provider_x', 'config': {}}], 'source': 'a'}
+    await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+
+    assert rail == [(None, pipeline, False)]
+    assert seen == [served]
 
 
 @pytest.mark.asyncio
@@ -253,65 +284,6 @@ async def test_pipe_validate_wraps_validate_pipeline_errors(monkeypatch):
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'Error' in body
     assert 'bad config' in body
-
-
-# ---------------------------------------------------------------------------
-# services_get
-# ---------------------------------------------------------------------------
-
-
-import ai.modules.services.services as services_mod
-
-
-@pytest.mark.asyncio
-async def test_services_get_returns_all_when_no_filter(monkeypatch):
-    """No ``service`` query param -> getServiceDefinitions() is called for the full list."""
-    all_defs = {'svc-a': {'name': 'A'}, 'svc-b': {'name': 'B'}}
-    monkeypatch.setattr(services_mod, 'getServiceDefinitions', lambda custom: all_defs)
-
-    # Pass service=None explicitly — outside FastAPI, the Query(None) default
-    # is the Query *object*, which is truthy. Inside FastAPI the resolver
-    # extracts the None default.
-    result = await services_mod.services_get(service=None)
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
-    assert 'svc-a' in body
-
-
-@pytest.mark.asyncio
-async def test_services_get_returns_one_when_filter_matches(monkeypatch):
-    """A specific service name returns just that schema."""
-    monkeypatch.setattr(services_mod, 'getServiceDefinition', lambda name: {'name': name})
-
-    result = await services_mod.services_get(service='svc-x')
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
-    assert 'svc-x' in body
-
-
-@pytest.mark.asyncio
-async def test_services_get_returns_error_when_filter_misses(monkeypatch):
-    """If the requested service is unknown, the function returns an error envelope."""
-    monkeypatch.setattr(services_mod, 'getServiceDefinition', lambda name: None)
-
-    result = await services_mod.services_get(service='ghost')
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'Error' in body
-    assert 'ghost' in body
-
-
-@pytest.mark.asyncio
-async def test_services_get_answers_a_node_that_only_eaas_serves(monkeypatch):
-    """A node EaaS serves is not in the engine's registry; its definition still answers."""
-    from ai.modules.task import node_store
-
-    monkeypatch.setattr(services_mod, 'getServiceDefinition', lambda name: None)
-    monkeypatch.setattr(node_store, '_definitions', {'svc-served': {'protocol': 'svc-served://'}})
-
-    result = await services_mod.services_get(service='svc-served')
-    body = result.body.decode() if hasattr(result, 'body') else str(result)
-    assert 'OK' in body
-    assert 'svc-served://' in body
 
 
 # ---------------------------------------------------------------------------
