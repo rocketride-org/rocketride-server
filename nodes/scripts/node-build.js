@@ -45,6 +45,7 @@ const {
 	execCommand,
 	getBuildBaseEnv,
 	formatSyncStats,
+	whenNot,
 	PROJECT_ROOT,
 	BUILD_ROOT,
 	SEED_DIR,
@@ -96,13 +97,19 @@ function makeNodeModule({ name, srcDir, description, extraSteps = [] }) {
 			// Public actions (have descriptions)
 			{
 				name: `${name}:build`,
-				action: () => ({
+				action: (options = {}) => ({
 					description: `Build node ${name}`,
 					steps: [
-						'engine:setup-tools',
-						'vcpkg:submodule-build',
-						'java:setup-jdk',
 						'engine:build-core',
+						// The compiler, vcpkg and the JDK are what a compile needs. A library
+						// that is already to hand (this tree built it, or it came in the engine
+						// bundle from these sources) needs none of them, and on a tree whose
+						// engine was downloaded they would be set up for nothing
+						whenNot({
+							name: 'built',
+							condition: async () => (await nodeBuildState({ name, srcDir }, options)).upToDate,
+							then: ['engine:setup-tools', 'vcpkg:submodule-build', 'java:setup-jdk'],
+						}),
 						`${name}:compile`,
 						`${name}:stage`,
 						...extraSteps,
@@ -117,6 +124,29 @@ function makeNodeModule({ name, srcDir, description, extraSteps = [] }) {
 // Action Factories
 // =============================================================================
 
+/**
+ * Where a node's build stands: what it would be built from and for, and whether
+ * a library built from exactly that is already to hand. One reading for the
+ * compile step and for the build's decision to set up the tools a compile needs.
+ *
+ * @param {{name: string, srcDir: string}} node - The node and the folder its own folder is in
+ * @param {Object} [options] - Build options (cmakeConfig, force, arch)
+ * @returns {Promise<Object>} {nodeDir, nodeBuildDir, cmakeConfig, triplet, srcHash, configured, upToDate}
+ */
+async function nodeBuildState(node, options = {}) {
+	const { name, srcDir } = node;
+	const nodeDir = path.join(srcDir, name);
+	const cmakeConfig = options.cmakeConfig || 'Release';
+	const nodeBuildDir = path.join(BUILD_NODES_DIR, name);
+	const triplet = vcpkg.getVcpkgTriplet(options);
+
+	const srcHash = await nodeSourceHash(name, nodeDir, triplet);
+	const configured = await isNodeConfigured(nodeBuildDir, cmakeConfig, triplet);
+	const upToDate = !options.force && (await builtAlready(name, nodeDir, srcHash, cmakeConfig, configured));
+
+	return { nodeDir, nodeBuildDir, cmakeConfig, triplet, srcHash, configured, upToDate };
+}
+
 /** Configures the node's own CMake project and builds its library */
 function makeCompileNodeAction(node, options = {}) {
 	return {
@@ -125,18 +155,15 @@ function makeCompileNodeAction(node, options = {}) {
 			// The manifest, the ports and the triplets defined by the server
 			const { VCPKG_DIRS } = require('../../packages/server/scripts/tasks');
 
-			const { name, srcDir } = node;
-			const nodeDir = path.join(srcDir, name);
-			const cmakeConfig = options.cmakeConfig || 'Release';
-			const nodeBuildDir = path.join(BUILD_NODES_DIR, name);
-
-			const triplet = vcpkg.getVcpkgTriplet(options);
+			const { name } = node;
 
 			task.output = `Computing ${name} source hash...`;
-			const srcHash = await nodeSourceHash(name, nodeDir, triplet);
-			const configured = await isNodeConfigured(nodeBuildDir, cmakeConfig, triplet);
+			const { nodeDir, nodeBuildDir, cmakeConfig, srcHash, configured, upToDate } = await nodeBuildState(
+				node,
+				options
+			);
 
-			if (!options.force && (await builtAlready(name, nodeDir, srcHash, cmakeConfig, configured))) {
+			if (upToDate) {
 				task.output = 'Up to date';
 				return;
 			}
