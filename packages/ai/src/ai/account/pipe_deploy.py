@@ -919,6 +919,31 @@ async def _version_entry(account: Any, org_id: str, pipe_name: str, version: int
     return None
 
 
+async def version_readme_refusal(account: Any, org_id: str, pipe_name: str, version: int) -> Optional[str]:
+    """
+    Why pointing an audience at a stored pipe version would put it live without a real README, or None (plan 5).
+
+    The README rule (``pipe_bundle.readme_refusal``) for a version already in
+    the registry, read from its stored content. A node's version, or one the
+    registry doesn't hold, is left to the deploy's own checks.
+
+    Args:
+        account: The account singleton.
+        org_id: The publisher's org.
+        pipe_name: The registry name ``developerId.pipeId``.
+        version: The version being pointed at.
+
+    Returns:
+        The refusal, or None.
+    """
+    from ai.account.pipe_bundle import readme_refusal, stored_readme
+
+    entry = await _version_entry(account, org_id, pipe_name, version)
+    if entry is None or str(entry.get('kind') or 'pipe') != 'pipe':
+        return None
+    return readme_refusal(*await stored_readme(org_id, entry))
+
+
 async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', address: str) -> Optional[Dict[str, Any]]:
     """
     The Catalog entry of ``address`` as it serves this caller now, or None when nothing serves it to them.
