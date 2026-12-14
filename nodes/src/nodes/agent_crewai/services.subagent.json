@@ -1,5 +1,6 @@
 {
 	"title": "CrewAI Subagent",
+	"version": "1.0.0",
 	"protocol": "agent_crewai_subagent://",
 	"classType": ["crewai"],
 	"capabilities": ["invoke"],

@@ -15,6 +15,10 @@ builds the connection pool from the control's ``CONNECTION_KEYS`` and reads
 the namespace and the write gate (``CONTROL_KEYS``) from the control's config,
 and ``IInstance`` builds each call's store from those and the call's settings,
 which add the ``CALL_KEYS`` parameters.
+
+Signing in with a Redis connection (``authMode`` "connection"), the
+``CONNECTION_FIELDS`` are the connection's, which only a start fetches: the
+save-time check leaves the node's own out and does not judge TLS there.
 """
 
 from __future__ import annotations
@@ -38,6 +42,15 @@ CONNECTION_KEYS = (
     'socket_timeout',
     'max_connections',
 )
+
+#: The connection leaves a Redis connection holds in place of the node's own, named alike on both.
+CONNECTION_FIELDS = ('host', 'port', 'username', 'password', 'use_tls')
+
+#: The root setting that says where the host and login come from (services.json "credentials" "when").
+AUTH_MODE = 'authMode'
+
+#: The ``AUTH_MODE`` value whose host and login are the node's Redis connection's.
+CONNECTION_MODE = 'connection'
 
 #: The namespace and the write gate: the control's configuration, never a call's, so a call cannot widen them.
 CONTROL_KEYS = ('key_prefix', 'allow_writes')
@@ -69,12 +82,31 @@ def redis_settings(
     return Settings.from_config(cfg)
 
 
+def on_connection(view: Mapping[str, Any]) -> bool:
+    """
+    Whether the node signs in with its Redis connection: ``authMode`` "connection", and nothing else.
+
+    The services.json "when" says the same, so the server holds a connection for exactly the nodes that ask for
+    one. The settings mode, the default, never asks: a stored pipeline with no ``authMode``, or with an empty
+    password (a server with no authentication), runs on its own settings as before.
+
+    Args:
+        view: The control's ``config``, or the full resolved view.
+
+    Returns:
+        bool: True when the host and login are the connection's.
+    """
+    return view.get(AUTH_MODE) == CONNECTION_MODE
+
+
 class IValidator(IValidatorBase):
     """Schema check through the resolver, then the node's offline checks."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
         Validate the stored config, then warn about a value the node would refuse or a hosted engine without TLS.
+
+        On a Redis connection the node's own host and login are not checked, nor its TLS: they are the connection's.
 
         Args:
             syntaxOnly (bool): True checks the shape only.
@@ -87,8 +119,14 @@ class IValidator(IValidatorBase):
             return
         try:
             # The call's leaves are parameters, which self.config refuses: their stored values are in the full view
-            settings = redis_settings(self._resolved())
-            if (is_hosted() or is_shared_host()) and not settings.use_tls:
+            view = self._resolved()
+            keys = CONNECTION_KEYS + CONTROL_KEYS + CALL_KEYS
+            connected = on_connection(view)
+            if connected:
+                # The host and login are the connection's, which only a start fetches and checks
+                keys = tuple(key for key in keys if key not in CONNECTION_FIELDS)
+            settings = redis_settings(view, keys)
+            if not connected and (is_hosted() or is_shared_host()) and not settings.use_tls:
                 warning(HOSTED_TLS_REQUIRED)
         except RedisNodeError as exc:
             warning(str(exc))

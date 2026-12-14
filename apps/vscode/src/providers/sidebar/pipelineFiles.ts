@@ -35,10 +35,8 @@ import type { ConnectionManager } from '../../connection/connection';
 // compile must never see. parse.ts is the pure parsing contract.
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import type { ParsedPipelineFile, ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
-import { checkMissingEnvVars } from '../../shared/util/envVarCheck';
-import { offerRestartOnEnvChanged } from '../../shared/util/envChangedRestart';
 import { offerConnectionsOnAuthRequired } from '../../shared/util/authRequiredOffer';
-import { playedSource, restartSource } from 'shared/tools/pipelines/envChanged';
+import { restartSource } from 'shared/tools/pipelines/restartSource';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { PipelineConfig } from 'rocketride';
@@ -433,22 +431,17 @@ export class PipelineFiles {
 
 	/** Reads the pipeline JSON from disk and sends it to the engine via client.use(). */
 	async runPipeline(fsPath: string, sourceId?: string): Promise<void> {
-		// The pipeline and its name, kept for the restart offer a refused Play makes
-		let pipelineJson: Record<string, unknown> | undefined;
+		// The pipeline's name, kept for the messages a refused Play shows
 		const pipeName = path.basename(fsPath).replace(/\.pipe$/, '');
-		const client = this.connectionManager.getClient();
 		try {
 			// Step 1: the pipeline as saved on disk
 			const uri = this.resolveFileUri(fsPath);
 			const fileContent = await vscode.workspace.fs.readFile(uri);
-			pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8')) as Record<string, unknown>;
+			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8')) as Record<string, unknown>;
+			const client = this.connectionManager.getClient();
 			if (!client) throw new Error('Not connected to server');
 
-			// Gate: check for missing ROCKETRIDE_* env vars
-			const missing = await checkMissingEnvVars(client, pipelineJson);
-			if (missing.length > 0) return;
-
-			// Same per-task settings as editor launches (PipelineProvider.runPipeline)
+			// Step 2: same per-task settings as editor launches (PipelineProvider.runPipeline)
 			// — a pipeline must run identically regardless of where it is started.
 			const cfg = ConfigManager.getInstance().getConfig();
 			await client.use({
@@ -460,15 +453,6 @@ export class PipelineFiles {
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),
 			});
 		} catch (error) {
-			// A Play refused because the live control runs with other
-			// environment values offers the restart that applies them, on the
-			// source that Play ran (resolved as the server resolved it when the
-			// Play named none)
-			const source = pipelineJson ? playedSource(pipelineJson, sourceId) : undefined;
-			if (client && pipelineJson && source) {
-				const projectId = typeof pipelineJson.project_id === 'string' ? pipelineJson.project_id : '';
-				if (await offerRestartOnEnvChanged(client, error, { projectId, source, pipeline: pipelineJson, name: pipeName })) return;
-			}
 			// Nodes with no connection to use offer Settings where the connections are chosen
 			if (offerConnectionsOnAuthRequired(error, pipeName)) return;
 			// Any other failure is reported as it always was

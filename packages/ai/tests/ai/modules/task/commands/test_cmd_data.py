@@ -792,9 +792,8 @@ async def test_params_are_admitted_by_name_and_by_descriptor_and_ride_the_stamp(
 async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, engine_log, monkeypatch):
     """The resolved view is cached on the control for the pipeline's life and dropped with it.
 
-    The start builds the open's config once (the typed-placeholder pass) and
-    caches every component's view; the params of each open read that view,
-    so no open resolves a schema again.
+    The first open's params resolve the view of each component a parameter reaches once and cache it on the
+    control; the params of every later open read that view, so no later open resolves a schema again.
     """
     from ai.common import node_config
 
@@ -804,7 +803,10 @@ async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, en
     ts = _server()
     control = await _start(ts, _pipeline(parameters=EXPOSED))
     conn = _data_conn(ts, control)
-    assert set(control.param_views) == {'prompt_1', 'webhook_1'}
+
+    await _opened(ts, conn, params={'tone': 'first'})
+    # The one component the exposed parameter reaches (EXPOSED: prompt_1.instructions)
+    assert set(control.param_views) == {'prompt_1'}
     before = len(calls)
 
     for value in ('a', 'b', 'c'):
@@ -902,6 +904,7 @@ def _stamp_units(prepare) -> float:
     return stamp / reference
 
 
+@pytest.mark.full
 def test_the_stamp_and_record_cost_stays_within_its_budget():
     """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
     assert _server() is not None
@@ -909,6 +912,7 @@ def test_the_stamp_and_record_cost_stays_within_its_budget():
     assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
 
 
+@pytest.mark.full
 def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
     """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
 
@@ -1065,6 +1069,29 @@ def _signing_in_during(monkeypatch, conn, info, subcommand, error=None):
         return answer
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
+
+
+@pytest.mark.asyncio
+async def test_an_open_answered_after_its_run_moved_version_keeps_the_version_it_went_out_on(
+    catalog, engines, engine_log, monkeypatch
+):
+    """A repoint while the engine answers an open moves the control; the open's usage stays on its own version."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    control.version = 1
+    conn = _data_conn(ts, control)
+    record = TaskEngine._send_data
+
+    async def repointed_while_answering(self, request):
+        answer = await record(self, request)
+        if request['arguments'].get('subcommand') == 'open':
+            control.version = 2
+        return answer
+
+    monkeypatch.setattr(TaskEngine, '_send_data', repointed_while_answering)
+    await _opened(ts, conn)
+
+    assert ts.trace_owners.owner('1.1.7').version == 1
 
 
 @pytest.mark.asyncio

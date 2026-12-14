@@ -367,7 +367,7 @@ def test_a_failed_snapshot_read_is_served_uncached_and_warned(shell_root, monkey
 def test_every_page_response_carries_vary_user_agent(shell_root, monkeypatch):
     # Plan section 7: a rendered snapshot is public, so every answer for the same
     # URL must say it varies by User-Agent, or a shared cache in front could
-    # hand people a crawler's snapshot (D7).
+    # hand people a crawler's snapshot.
     _seed()
     _serve(_page(), _page('/plain', snapshot=''), _page('/hidden', listed=False))
     client = _client()
@@ -481,6 +481,7 @@ def test_a_store_that_does_not_answer_in_time_falls_back_uncached(shell_root, mo
     assert 'Pricing plans' in _crawl(client).text
 
 
+@pytest.mark.full
 def test_concurrent_crawler_misses_on_one_path_share_one_store_read(shell_root, monkeypatch, reads):
     # A crawler burst on a cold cache: one stat and one download, not one per request.
     _seed()
@@ -613,6 +614,7 @@ def test_a_shared_read_that_fails_after_its_waiters_left_is_logged_and_backs_off
     assert stats == [path, path]
 
 
+@pytest.mark.full
 def test_reads_of_distinct_paths_hold_at_most_the_read_slots(shell_root, monkeypatch):
     # A crawl across many snapshot pages while the store hangs holds at most
     # _SNAPSHOT_READ_SLOTS worker threads in all, not one per page; the

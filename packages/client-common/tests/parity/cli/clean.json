@@ -1,0 +1,26 @@
+[
+	{
+		"name": "stop-server-error-json",
+		"why": "A server error exits 1 with the error envelope on stdout and one line on stderr.",
+		"argv": ["stop", "--token", "T1", "--uri", "{URI}", "--apikey", "k", "--json"],
+		"server": { "terminate": { "$error": "Task not found" } },
+		"expect": {
+			"exit": 1,
+			"stdout": "{\n  \"error\": {\n    \"message\": \"Task not found\"\n  }\n}\n",
+			"stderr": "Error: Task not found\n",
+			"sent": [{ "command": "terminate", "arguments": { "token": "T1" } }]
+		}
+	},
+	{
+		"name": "deploy-dev-pair-is-never-a-fallback",
+		"why": "With only the development key set, deploy refuses and never connects.",
+		"argv": ["deploy", "list", "--json"],
+		"env": { "ROCKETRIDE_APIKEY": "devkey" },
+		"no_connect": true,
+		"expect": {
+			"exit": 1,
+			"json": { "error": { "message": "No deployment target configured. Set ROCKETRIDE_DEPLOY_URI / ROCKETRIDE_DEPLOY_APIKEY (or pass --uri/--apikey) - the development connection is never a deploy fallback." } },
+			"sent": []
+		}
+	}
+]

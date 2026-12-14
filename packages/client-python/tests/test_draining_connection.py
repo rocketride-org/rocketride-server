@@ -110,6 +110,7 @@ def test_a_transport_still_reports_connected_while_draining():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_request_during_the_drain_is_refused_by_name():
     """Refused at once, rather than waiting for a reply the receive loop has already discarded."""
     from rocketride.core.dap_client import DAPClient
@@ -247,6 +248,7 @@ async def test_a_second_disconnect_returns_the_drain_already_running():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_cancelling_the_waiter_does_not_cancel_the_shared_drain():
     """The drain closes the socket for everyone, so the caller that happens to wait is not its owner.
 
@@ -282,6 +284,7 @@ async def test_cancelling_the_waiter_does_not_cancel_the_shared_drain():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_handler_the_drain_is_waiting_for_does_not_wait_for_the_drain():
     """Otherwise the handler waits for the drain, the drain waits for the handler, and both stop.
 
@@ -319,6 +322,7 @@ async def test_a_handler_the_drain_is_waiting_for_does_not_wait_for_the_drain():
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_task_a_handler_delegated_to_does_not_wait_for_the_drain_either():
     """The handler's own task is not the only one that must not wait: its children must not either.
 

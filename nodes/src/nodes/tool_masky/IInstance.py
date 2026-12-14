@@ -414,11 +414,23 @@ class IInstance(IInstanceBase):
         media.update(details)
         name = f'{str(job).replace(":", "-")}.{_EXTENSIONS.get(mime, "bin")}'
 
-        from ai.common.avi.descriptor import forward_enriched_audio, forward_enriched_image, forward_enriched_video
+        from ai.common.avi.descriptor import (
+            forward_enriched_audio,
+            forward_enriched_image,
+            forward_enriched_video,
+            next_stream_index,
+        )
 
         if mime.startswith('audio/'):
             forward_enriched_audio(
-                self.instance, None, mime, data, duration=details.get('duration_sec'), format='mp3', name=name
+                self.instance,
+                None,
+                mime,
+                data,
+                duration=details.get('duration_sec'),
+                format='mp3',
+                name=name,
+                stream_index=next_stream_index(self, 'audio'),
             )
         elif mime.startswith('video/'):
             forward_enriched_video(
@@ -430,6 +442,7 @@ class IInstance(IInstanceBase):
                 width=details.get('width'),
                 height=details.get('height'),
                 name=name,
+                stream_index=next_stream_index(self, 'video'),
             )
         else:
             forward_enriched_image(
@@ -440,6 +453,7 @@ class IInstance(IInstanceBase):
                 width=details.get('width'),
                 height=details.get('height'),
                 origin='generated',
+                stream_index=next_stream_index(self, 'image'),
             )
 
         self.instance.writeText(json.dumps(receipt))

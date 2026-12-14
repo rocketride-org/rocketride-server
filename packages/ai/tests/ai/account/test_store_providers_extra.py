@@ -511,6 +511,7 @@ async def _discard_during_close(store, fs, handle_id, entered, release):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_azure_a_discard_during_a_commit_never_strips_its_blocks(azure_store, azure_mocks):
     """The commit began first: the discard waits, and the block list committed names every block, never the last alone."""
     _, mock_blob = azure_mocks
@@ -526,6 +527,7 @@ async def test_azure_a_discard_during_a_commit_never_strips_its_blocks(azure_sto
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_s3_a_discard_during_a_commit_never_aborts_it(s3_store, s3_mock):
     """The multipart's completion began first: the discard waits, and no abort races the completion."""
     s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}
@@ -543,6 +545,7 @@ async def test_s3_a_discard_during_a_commit_never_aborts_it(s3_store, s3_mock):
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_s3_a_close_during_a_discard_is_refused_and_completes_nothing(s3_store, s3_mock):
     """The abort began first: the node's close waits, then is refused, and the upload is never completed."""
     s3_mock.create_multipart_upload.return_value = {'UploadId': 'upload-1'}
@@ -667,7 +670,7 @@ def _fail_once(sdk_method, error: Exception, value) -> None:
     sdk_method.side_effect = answer
 
 
-#: Each retried AzureBlobStore method (R463), the SDK call it makes first (on the blob or the container client),
+#: Each retried AzureBlobStore method, the SDK call it makes first (on the blob or the container client),
 #: what that call answers when it succeeds, and the method's arguments.
 _RETRIED = [
     ('write_object', 'blob', 'upload_blob', None, ('a.bin', b'x')),
@@ -702,7 +705,7 @@ _RETRIED = [
 async def test_every_retried_azure_method_retries_the_sdks_transport_error(
     azure_store, azure_mocks, monkeypatch, method, client, call, value, args
 ):
-    """A ServiceRequestError (it derives from neither ConnectionError nor TimeoutError) is retried, never the store's error (R463)."""
+    """A ServiceRequestError (it derives from neither ConnectionError nor TimeoutError) is retried, never the store's error."""
     import types
 
     from tenacity import wait_none

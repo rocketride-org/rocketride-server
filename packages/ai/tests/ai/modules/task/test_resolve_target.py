@@ -527,8 +527,8 @@ async def test_an_ambiguous_team_rung_that_answers_first_needs_a_source(catalog,
 
 async def test_a_version_call_passes_over_another_versions_live_sources(catalog, engines, deployments):
     """A source-less ``:2`` on the rung's published version: version 1's two live sources are passed over before
-    a source is chosen, and never answer it. While version 1 still runs under the address the start is refused,
-    naming it (a promotion does not repoint, plan 7.2); once it is gone version 2 starts.
+    a source is chosen, and never answer it; once they are gone version 2 starts. (A live run of version 1 under
+    the address is repointed by the call: the repoint cases below.)
     """
     deployments.deploy('=team/team-1', version=2)
     ts = _server()
@@ -542,11 +542,6 @@ async def test_a_version_call_passes_over_another_versions_live_sources(catalog,
 
     resolution = await ts.resolve_target(reader, 'acme.docBrain:2', 'task.data', mode=RESOLVE_READ)
     assert resolution.control is None and resolution.pin.version == 2
-
-    with pytest.raises(TaskError) as excinfo:
-        await _resolve(ts, 'acme.docBrain:2', reader, 'task.data')
-    assert excinfo.value.code == TaskError.ENGINE_UNAVAILABLE and excinfo.value.reason == 'superseded'
-    assert str(excinfo.value).startswith(f'Version 1 of {ADDRESS!r} still runs on the team rung')
 
     # Without a version the rung's two live sources stand
     with pytest.raises(TaskError) as excinfo:
@@ -577,3 +572,262 @@ async def test_an_ambiguous_later_rung_never_blocks_an_earlier_publication(catal
     with pytest.raises(TaskError) as excinfo:
         await ts.resolve_target(_caller(), '=team/team-1/acme.docBrain', 'task.data', mode=RESOLVE_READ)
     assert excinfo.value.code == TaskError.SOURCE_REQUIRED
+
+
+# =============================================================================
+# A PROMOTION REPOINTS THE CALLER'S RUN ON ITS NEXT CALL (plan 7.2)
+# =============================================================================
+
+
+def _promote(deployments, version, instructions):
+    """The publisher moves team-1's rung of acme.docBrain to ``version``, whose prompt says ``instructions``."""
+    deployments.deploy('=team/team-1', version=version, pipeline=_pipeline(instructions=[instructions]))
+
+
+def _claimed(ts, control, trace_id):
+    """A request tree claimed for ``control`` as the data door claims one; its recorded owner."""
+    from types import SimpleNamespace
+
+    from ai.modules.task.commands.cmd_data import DataCommands
+
+    DataCommands._claim(SimpleNamespace(_server=ts, _connection_id=1), control, trace_id, control.publication())
+    return ts.trace_owners.owner(trace_id)
+
+
+def _instructions(control):
+    prompt = next(c for c in control.pipeline['components'] if c['id'] == 'prompt_1')
+    return prompt['config'].get('instructions')
+
+
+async def test_a_promotion_repoints_the_callers_run_on_its_next_call(catalog, engines, deployments):
+    """Before: refused as superseded until version 1's run stopped. Now the same control answers on version 2."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    first = await _resolve(ts, ADDRESS, reader, 'task.data')
+    assert first.version == 1 and _instructions(first) == ['v1']
+
+    _promote(deployments, 2, 'v2')
+    again = await _resolve(ts, ADDRESS, reader, 'task.data')
+
+    assert again is first and first.control_id == again.control_id
+    assert (first.version, first.pinned) == (2, False) and _instructions(first) == ['v2']
+    assert list(ts._task_control) == [first.key]
+    # Recorded as a restart is: who, which control, from and to which version
+    lines = [call.args[0] for call in ts.debug_message.call_args_list]
+    # (the move is "globals" on the same engine or "engine" when the new version's shape is another one)
+    said = f'Task "{first.id}" repointed from version 1 to version 2 by user-a ('
+    assert [line for line in lines if line.startswith(said)] in (
+        [said + 'globals)'],
+        [said + 'engine)'],
+    )
+
+
+async def test_a_repointed_runs_new_spec_is_never_seen_under_its_old_version(
+    monkeypatch, catalog, engines, deployments
+):
+    """The version and listing go on with the spec: the swap's teardown awaits never show version 2's spec as 1."""
+    from ai.modules.task.task_control import TaskControl
+
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    control = await _resolve(ts, ADDRESS, reader, 'task.data')
+
+    put_spec = TaskControl.put_spec
+    seen = []
+
+    def observed(self, spec):
+        put_spec(self, spec)
+        # What a concurrent task list reads at the swap's first await
+        if self is control:
+            seen.append((self.version, _instructions(self)))
+
+    monkeypatch.setattr(TaskControl, 'put_spec', observed)
+    _promote(deployments, 2, 'v2')
+    assert await _resolve(ts, ADDRESS, reader, 'task.data') is control
+
+    assert seen == [(2, ['v2'])]
+
+
+async def test_a_repointed_runs_usage_follows_the_version_that_answered(catalog, engines, deployments):
+    """A request open on version 1 keeps version 1 on its usage; one opened after is version 2's; same payer, app."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    control = await _resolve(ts, ADDRESS, reader, 'task.data')
+    open_on_v1 = _claimed(ts, control, 'trace-v1')
+    billing, app_id = control.billing, control.app_id
+
+    _promote(deployments, 2, 'v2')
+    assert await _resolve(ts, ADDRESS, reader, 'task.data') is control
+    opened_after = _claimed(ts, control, 'trace-v2')
+
+    assert ts.trace_owners.owner('trace-v1').version == open_on_v1.version == 1
+    assert opened_after.version == 2
+    assert (opened_after.billing, opened_after.app_id) == (open_on_v1.billing, open_on_v1.app_id) == (billing, app_id)
+    assert opened_after.team == open_on_v1.team
+
+
+async def test_a_call_that_read_the_pointer_before_it_moved_again_repoints_nothing(catalog, engines, deployments):
+    """The rung is read again under the start lock: a stale version is refused as superseded, never run backwards."""
+    from ai.account.pipe_deploy import resolve_pins
+    from ai.modules.task.address import Address
+
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    control = await _resolve(ts, ADDRESS, reader, 'task.data')
+    _promote(deployments, 2, 'v2')
+    # The rung's publication as a call read it, before the pointer moved again
+    [stale] = (await resolve_pins('pipe', reader, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
+    assert stale.version == 2
+    _promote(deployments, 3, 'v3')
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts._start_from_pin(stale, Address('acme', 'docBrain', 'webhook_1'), reader, 'task.data')
+    assert excinfo.value.reason == 'superseded' and control.version == 1 and _instructions(control) == ['v1']
+
+    # The next call reads the pointer as it is
+    assert await _resolve(ts, ADDRESS, reader, 'task.data') is control and control.version == 3
+
+
+async def test_a_version_whose_spec_is_refused_leaves_the_run_on_its_version(catalog, engines, deployments):
+    """The new version's checks run on a copy: a refusal reaches the caller and the control is untouched."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    control = await _resolve(ts, ADDRESS, reader, 'task.data')
+    unmarked = _pipeline(instructions=['v2'])
+    del unmarked['schema']
+    deployments.deploy('=team/team-1', version=2, pipeline=unmarked)
+
+    with pytest.raises(TaskError) as excinfo:
+        await _resolve(ts, ADDRESS, reader, 'task.data')
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert control.version == 1 and _instructions(control) == ['v1'] and control.restarting is None
+
+
+async def test_a_source_that_drives_itself_is_not_repointed_and_the_refusal_says_what_to_do(
+    catalog, engines, deployments
+):
+    """A listener, a poller or a scan keeps its version: the call is refused, telling the person to stop it."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    controller = _team_reader(['task.data', 'task.control'])
+    listener = await _resolve(ts, 'acme.docBrain.prompt_1', controller, 'task.data')
+    assert listener.version == 1
+
+    _promote(deployments, 2, 'v2')
+    with pytest.raises(TaskError) as excinfo:
+        await _resolve(ts, 'acme.docBrain.prompt_1', controller, 'task.data')
+
+    assert excinfo.value.code == TaskError.ENGINE_UNAVAILABLE and excinfo.value.reason == 'superseded'
+    assert str(excinfo.value).endswith('stop it and call it again to run the new version')
+    assert listener.version == 1 and _instructions(listener) == ['v1']
+
+
+async def test_a_run_that_drives_itself_is_not_repointed_to_a_version_where_its_source_takes_requests(
+    catalog, engines, deployments
+):
+    """The run is read as well as the new version: a listener whose next version answers requests keeps running."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    controller = _team_reader(['task.data', 'task.control'])
+    listener = await _resolve(ts, 'acme.docBrain.prompt_1', controller, 'task.data')
+
+    # Version 2 keeps the id prompt_1, its provider now one that takes requests
+    answers_requests = _pipeline(instructions=['v2'])
+    answers_requests['components'][1]['provider'] = 'webhook'
+    answers_requests['components'][1].pop('input')
+    deployments.deploy('=team/team-1', version=2, pipeline=answers_requests)
+    with pytest.raises(TaskError) as excinfo:
+        await _resolve(ts, 'acme.docBrain.prompt_1', controller, 'task.data')
+
+    assert excinfo.value.reason == 'superseded'
+    assert listener.version == 1 and _instructions(listener) == ['v1']
+
+
+async def test_a_call_naming_the_version_it_read_keeps_the_run_on_it(monkeypatch, catalog, engines, deployments):
+    """A ``:1`` call that read version 1 as published, the rung promoted before it walked: the run stays on 1."""
+    from ai.modules.task import task_server as task_server_module
+
+    deployments.deploy('=user/user-a', version=1, pipeline=_pipeline(instructions=['v1']))
+    ts = _server()
+    control = await _resolve(ts, f'@me/{ADDRESS}', _caller(), 'task.data')
+    assert control.version == 1
+
+    read = task_server_module.resolve_pins
+    reads = []
+
+    async def promoted_after_the_first_read(*args, **kwargs):
+        pins = await read(*args, **kwargs)
+        reads.append(pins.first.version if pins.first else None)
+        if len(reads) == 1:
+            deployments.deploy('=user/user-a', version=2, pipeline=_pipeline(instructions=['v2']))
+        return pins
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', promoted_after_the_first_read)
+    answered = await _resolve(ts, f'@me/{ADDRESS}:1', _caller(), 'task.data')
+
+    assert reads[0] == 1
+    assert answered is control and control.version == 1 and _instructions(control) == ['v1']
+
+
+async def test_a_read_describes_the_version_a_start_would_move_the_run_to(catalog, engines, deployments):
+    """Interface discovery reads what the next start runs: the promoted publication, the run itself not moved."""
+    _promote(deployments, 1, 'v1')
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    control = await _resolve(ts, ADDRESS, reader, 'task.data')
+    _promote(deployments, 2, 'v2')
+
+    resolution = await ts.resolve_target(reader, ADDRESS, 'task.data', mode=RESOLVE_READ)
+
+    assert resolution.control is None and resolution.pin.version == 2
+    assert resolution.artifact['components'][1]['config'] == {'instructions': ['v2']}
+    assert control.version == 1 and _instructions(control) == ['v1']
+
+
+@pytest.mark.parametrize(
+    ('deployment', 'pinned', 'version', 'reads'),
+    [
+        (None, False, None, 0),
+        ('published', True, 1, 0),
+        ('published', False, None, 0),
+        ('published', False, 1, 1),
+    ],
+    ids=['dev-run', 'named-version', 'no-version', 'published-me-run'],
+)
+async def test_only_a_published_me_run_reads_its_rung_once_per_call(monkeypatch, deployment, pinned, version, reads):
+    """The @me rung is read (one publish-row read) only for a run of its published version: never a dev run's or a
+    call naming :N, whose run keeps its version by name.
+    """
+    from types import SimpleNamespace
+
+    from ai.account.pipe_deploy import Pin
+    from ai.modules.task import task_server as task_server_module
+    from ai.modules.task.task_control import DeploymentRef
+
+    ref = DeploymentRef('org-1', '=user/user-a', 'docBrain')
+    calls = []
+
+    async def resolve_pins(kind, account_info, address, *, rungs, teams=None):
+        calls.append((address, tuple(rungs)))
+        return SimpleNamespace(pins=(Pin(rung='me', deployment=ref, version=2),))
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', resolve_pins)
+    control = SimpleNamespace(
+        deployment=ref if deployment else None,
+        pinned=pinned,
+        version=version,
+        rung='me',
+        developer_id='acme',
+        project_id='docBrain',
+    )
+
+    promoted = await _server()._promoted_pin(control, [], _caller())
+
+    assert len(calls) == reads
+    assert calls == ([('acme.docBrain', ('me',))] if reads else [])
+    assert (promoted.version if promoted else None) == (2 if reads else None)

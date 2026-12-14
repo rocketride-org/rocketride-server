@@ -112,7 +112,7 @@ const LLM_KINDS: ReadonlyArray<[string, string]> = [
 ];
 
 /**
- * The measured usage a status carries (`advisoryUsage`), grouped into the rows the pane shows (R520).
+ * The measured usage a status carries (`advisoryUsage`), grouped into the rows the pane shows.
  *
  * The server sends the LLM tokens each request's model calls reported, named
  * `llm.<kind>:<provider>:<model>`, or `llm.<kind>:<provider>` with the model
