@@ -21,7 +21,7 @@ Options: `--instance <name>` (default: the worktree folder name), `--suites none
 
 ## Launch
 
-`rrv launch` brings the instance up and is safe to rerun; `verify` calls it. From nothing it:
+`rrv launch` brings the instance up and is safe to rerun; `verify` calls it. It reuses running engines only when they started from the same clean commit and SaaS extension commit; otherwise, a dirty tree included, it restarts them (about 10 s). From nothing it:
 
 1. Clones the integration worktree's engine (`cp -cR <W>/dist/.`, copy-on-write, about 17 MB) if the worktree has no engine in `dist/`. A worktree that configured its own engine (`build/CMakeCache.txt`, piece 3) runs `./builder server:build` instead. Any `./builder` call leaves state in `build/`, so `build/` alone does not count.
 2. Runs `./builder mcp-widgets:build`, `./builder ai:sync` and `./builder client-python:sync-source`, so the engine and the Python SDK run this worktree's code and the dropper widget exists.

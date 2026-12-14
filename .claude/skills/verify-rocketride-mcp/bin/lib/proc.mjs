@@ -4,13 +4,13 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 
-export function startDetached({ name, cmd, args, cwd, env, logFile, pidDir, marker }) {
+export function startDetached({ name, cmd, args, cwd, env, logFile, pidDir, marker, code }) {
 	fs.mkdirSync(path.dirname(logFile), { recursive: true });
 	fs.mkdirSync(pidDir, { recursive: true });
 	const out = fs.openSync(logFile, 'a');
 	const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', out, out] });
 	child.unref();
-	const record = { name, pid: child.pid, marker: marker ?? args[0], cmd, args, cwd, logFile, startedAt: new Date().toISOString() };
+	const record = { name, pid: child.pid, marker: marker ?? args[0], code, cmd, args, cwd, logFile, startedAt: new Date().toISOString() };
 	fs.writeFileSync(path.join(pidDir, `${name}.json`), JSON.stringify(record, null, 2));
 	return record;
 }

@@ -173,6 +173,14 @@ function alive(state, name) {
 	return rec && isOurs(rec) ? rec : null;
 }
 
+// A live engine that loaded other code is stopped, so proof at a commit comes from that commit.
+async function current(state, name) {
+	const rec = alive(state, name);
+	if (rec && state.code && rec.code === state.code) return rec;
+	if (rec) await stopRecord(rec, instancePaths(state.name).pids);
+	return null;
+}
+
 async function startBroker(state) {
 	const p = instancePaths(state.name);
 	if (!alive(state, 'broker')) {
@@ -223,6 +231,7 @@ export async function startEngine(state, { name, args, env, port, tasks }) {
 		cmd: engineOf(state.worktree),
 		args: [...args, '--host=127.0.0.1', `--port=${port}`, `--base_port=${tasks}`, `--port_window=${TASK_WINDOW}`],
 		marker: `--port=${port}`,
+		code: state.code,
 		cwd: path.join(state.worktree, 'dist', 'server'),
 		env,
 		logFile: path.join(p.logs, `${name}.log`),
@@ -247,7 +256,7 @@ async function startSaas(state) {
 	const p = instancePaths(state.name);
 	fs.writeFileSync(p.bootstrap, JSON.stringify(bootstrapManifest(), null, 2));
 	await step(state, 'saas-migrate', [engineOf(state.worktree), path.join(PY, 'saas_tool.py'), 'extension.saas.tools.migrate', '--url', pgUrls(state).platform], p.tmp, saasEnv(state));
-	const rec = alive(state, 'saas') || (await startEngine(state, { name: 'saas', args: [path.join(PY, 'boot_saas.py'), '--saas'], env: saasEnv(state), port: state.ports.saas, tasks: state.ports.saasTasks }));
+	const rec = (await current(state, 'saas')) || (await startEngine(state, { name: 'saas', args: [path.join(PY, 'boot_saas.py'), '--saas'], env: saasEnv(state), port: state.ports.saas, tasks: state.ports.saasTasks }));
 	await waitFor('saas engine port', async () => (await fetch(`http://127.0.0.1:${state.ports.saas}/`).catch(() => null)) !== null, { timeoutMs: 240000, intervalMs: 1000, record: rec });
 	if (!fs.existsSync(p.fixtures)) {
 		const spec = path.join(p.tmp, 'user-spec.json');
@@ -260,7 +269,7 @@ async function startSaas(state) {
 
 async function startOss(state) {
 	const p = instancePaths(state.name);
-	const rec = alive(state, 'oss') || (await startEngine(state, { name: 'oss', args: ['ai/eaas.py'], env: ossEnv(state, p.storeOss), port: state.ports.oss, tasks: state.ports.ossTasks }));
+	const rec = (await current(state, 'oss')) || (await startEngine(state, { name: 'oss', args: ['ai/eaas.py'], env: ossEnv(state, p.storeOss), port: state.ports.oss, tasks: state.ports.ossTasks }));
 	await waitMcp('oss engine', `http://127.0.0.1:${state.ports.oss}/mcp`, OSS_KEY, rec);
 }
 
@@ -289,6 +298,10 @@ export async function launch({ name, worktree }) {
 	log(`instance ${name}: slot ${slot}, ports ${JSON.stringify(state.ports)}`);
 	await prepareEngine(state);
 	state.saas = await saasSource(state);
+	// The code the engines load: this clean commit and the SaaS extension's commit. A dirty
+	// tree has no name for its code, so its engines are never reused.
+	const git = (...args) => execFileSync('git', ['-C', worktree, ...args], { encoding: 'utf8' }).trim();
+	state.code = git('status', '--porcelain') ? null : `${git('rev-parse', 'HEAD')} saas ${state.saas.commit}`;
 	writeState(name, state);
 	await ensurePostgres(state);
 	await startBroker(state);
