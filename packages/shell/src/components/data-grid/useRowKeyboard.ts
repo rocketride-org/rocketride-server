@@ -4,7 +4,7 @@
 // =============================================================================
 
 /**
- * useRowKeyboard — the DataGrid's keyboard rows and row selection, wired to
+ * useRowKeyboard — the DataGrid's keyboard rows, wired to
  * its Tabulator instance and container element.
  *
  * DataGrid calls the hook once per render and uses what it returns at three
@@ -19,7 +19,7 @@ import { useEffect, useRef, type FocusEvent as ReactFocusEvent, type KeyboardEve
 import type { RowComponent, RowRangeLookup, Tabulator } from 'tabulator-tables';
 import { keyboardGridAttributes, pageStep } from './rowKeyboard';
 import type { IKeyboardGridAttributes } from './rowKeyboard';
-import { createRowFocusKeeper, createSelectionSync, focusRow, rowFocusOf, runRowKey, selectableRowFormatter } from './rowKeyboardWiring';
+import { createRowFocusKeeper, focusRow, rowFocusOf, runRowKey } from './rowKeyboardWiring';
 import type { IRowKeyContext, RememberedRowFocus } from './rowKeyboardWiring';
 
 /** What the hook reads from the DataGrid. */
@@ -35,17 +35,15 @@ export interface IRowKeyboardOptions<Row> {
 	/** The grid's title, its accessible name. */
 	title?: string;
 	onRowActivate?: (row: Row) => void;
-	selectable: boolean;
-	onSelectionChange?: (rows: Row[]) => void;
 }
 
 /** What the DataGrid uses from the hook. */
 export interface IRowKeyboard {
 	/** Attributes and handlers for the grid element (none for a plain grid). */
 	containerProps: IKeyboardGridAttributes & { onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void; onFocus?: (e: ReactFocusEvent<HTMLDivElement>) => void };
-	/** Wire a newly built Tabulator instance; reads `selectable` as of this render. */
+	/** Wire a newly built Tabulator instance. */
 	wire(table: Tabulator): void;
-	/** A row click outside action buttons: toggle selection and focus the row. */
+	/** A row click outside action buttons: focus the row. */
 	rowClicked(row: RowComponent): void;
 }
 
@@ -67,52 +65,34 @@ function displayRows(table: Tabulator): RowComponent[] {
  * @param container - The grid element.
  * @param target - The element the key was pressed on.
  * @param remembered - The row that last took focus.
- * @param opts - Whether Enter activates and Space toggles.
+ * @param activatable - Whether Enter activates.
  * @returns The context, or null when the target is neither a row nor the row holder.
  */
-function rowKeyContext(table: Tabulator, container: HTMLElement, target: HTMLElement, remembered: RememberedRowFocus | null, opts: { activatable: boolean; selectable: boolean }): IRowKeyContext<RowComponent> | null {
+function rowKeyContext(table: Tabulator, container: HTMLElement, target: HTMLElement, remembered: RememberedRowFocus | null, activatable: boolean): IRowKeyContext<RowComponent> | null {
 	const holder = container.querySelector<HTMLElement>(':scope > .tabulator-tableholder');
 	const isRow = target.classList.contains('tabulator-row');
 	if (!isRow && target !== holder) return null;
 	const rows = displayRows(table);
 	const rowHeight = (isRow ? target : rows[0]?.getElement())?.offsetHeight ?? 0;
-	return { rows, target, isRow, isHolder: !isRow, remembered, ...opts, step: pageStep(holder?.clientHeight ?? 0, rowHeight) };
+	return { rows, target, isRow, isHolder: !isRow, remembered, activatable, step: pageStep(holder?.clientHeight ?? 0, rowHeight) };
 }
 
 /**
- * The Tabulator options a grid needs for selection, spread after the
- * caller's `options`: selectable rows carry aria-selected from their first
- * render (the rowSelected / rowDeselected handlers keep it current), and a
- * caller's rowFormatter still runs.
- *
- * @param selectable - Whether rows are selectable.
- * @param callerFormatter - The rowFormatter from `options`, if any.
- * @returns The options to spread (empty for a grid without selection).
- */
-export function rowSelectionOptions(selectable: boolean, callerFormatter: ((row: RowComponent) => unknown) | undefined): { rowFormatter?: (row: RowComponent) => void } {
-	return selectable ? { rowFormatter: selectableRowFormatter<RowComponent>(callerFormatter) } : {};
-}
-
-/**
- * Keyboard rows and row selection for a DataGrid. Opt-in: a grid with
- * neither `onRowActivate` nor `selectable` gets no attributes or handlers.
+ * Keyboard rows for a DataGrid. Opt-in: a grid without `onRowActivate`
+ * gets no attributes or handlers.
  *
  * @param opts - The grid's refs and keyboard props.
  * @returns The container props, the instance wiring and the row-click step.
  */
 export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboard {
-	const { containerRef, tableRef, builtRef, epoch, title, onRowActivate, selectable, onSelectionChange } = opts;
+	const { containerRef, tableRef, builtRef, epoch, title, onRowActivate } = opts;
 	const rowActivateRef = useRef(onRowActivate);
 	rowActivateRef.current = onRowActivate;
-	const selectionChangeRef = useRef(onSelectionChange);
-	selectionChangeRef.current = onSelectionChange;
-	// `selectable` as the current instance was built with it.
-	const selectableBuiltRef = useRef(selectable);
 	// The row that last took focus.
 	const rowFocusRef = useRef<RememberedRowFocus | null>(null);
-	const keyboardRows = onRowActivate !== undefined || selectable;
+	const keyboardRows = onRowActivate !== undefined;
 
-	// Focus ring and selected-row styles, via classList: the grid element's
+	// Focus ring styles, via classList: the grid element's
 	// className prop stays constant (Tabulator owns its classes).
 	useEffect(() => {
 		containerRef.current?.classList.toggle('rr-grid--keyboard', keyboardRows);
@@ -131,18 +111,16 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 		const table = tableRef.current;
 		const container = containerRef.current;
 		if (!table || !container || !builtRef.current) return;
-		const ctx = rowKeyContext(table, container, e.target as HTMLElement, rowFocusRef.current, { activatable: rowActivateRef.current !== undefined, selectable: selectableBuiltRef.current });
+		const ctx = rowKeyContext(table, container, e.target as HTMLElement, rowFocusRef.current, rowActivateRef.current !== undefined);
 		if (ctx) runRowKey<RowComponent>(e, ctx, { focus: (row) => focusRow(row), activate: (row) => rowActivateRef.current?.(row.getData() as Row) });
 	};
 
 	/**
-	 * Refocus the focused row (or its neighbour) after a redraw detaches it,
-	 * and keep and report the selection across data replaces.
+	 * Refocus the focused row (or its neighbour) after a redraw detaches it.
 	 *
 	 * @param table - The newly built instance.
 	 */
 	const wire = (table: Tabulator): void => {
-		selectableBuiltRef.current = selectable;
 		rowFocusRef.current = null;
 		const focusKeeper = createRowFocusKeeper<RowComponent>({
 			remembered: () => rowFocusRef.current,
@@ -156,36 +134,22 @@ export function useRowKeyboard<Row>(opts: IRowKeyboardOptions<Row>): IRowKeyboar
 		table.on('dataProcessing', focusKeeper.capture);
 		table.on('renderStarted', focusKeeper.renderStarted);
 		table.on('renderComplete', focusKeeper.renderComplete);
-		if (!selectable) return;
-		const selection = createSelectionSync<RowComponent>({
-			selectedRows: () => table.getSelectedRows(),
-			allRows: () => table.getRows(),
-			select: (rows) => table.selectRow(rows),
-			report: (rows) => selectionChangeRef.current?.(rows.map((r) => r.getData() as Row)),
-		});
-		table.on('rowSelectionChanged', selection.selectionChanged);
-		table.on('dataProcessing', selection.dataProcessing);
-		table.on('dataProcessed', selection.dataProcessed);
-		table.on('rowDeleted', selection.rowDeleted);
-		table.on('rowSelected', (row) => row.getElement().setAttribute('aria-selected', 'true'));
-		table.on('rowDeselected', (row) => row.getElement().setAttribute('aria-selected', 'false'));
 	};
 
 	/**
-	 * Toggle the clicked row's selection, and make it the focused row unless
-	 * the click focused a control inside it.
+	 * Make the clicked row the focused row unless the click focused a
+	 * control inside it.
 	 *
 	 * @param row - The clicked row.
 	 */
 	const rowClicked = (row: RowComponent): void => {
-		if (selectableBuiltRef.current) row.toggleSelect();
 		const rowEl = row.getElement();
-		if ((selectableBuiltRef.current || rowActivateRef.current) && !rowEl.contains(document.activeElement)) {
+		if (rowActivateRef.current && !rowEl.contains(document.activeElement)) {
 			rowEl.tabIndex = -1;
 			rowEl.focus({ preventScroll: true });
 		}
 	};
 
-	const containerProps = keyboardRows ? { ...keyboardGridAttributes({ activatable: onRowActivate !== undefined, selectable, label: title }), onKeyDown: handleRowKeyDown, onFocus: handleRowFocus } : {};
+	const containerProps = keyboardRows ? { ...keyboardGridAttributes({ activatable: true, label: title }), onKeyDown: handleRowKeyDown, onFocus: handleRowFocus } : {};
 	return { containerProps, wire, rowClicked };
 }
