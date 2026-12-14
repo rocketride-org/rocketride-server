@@ -1,7 +1,7 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
 """The dropper widget's upload door: ``POST /mcp/upload/{nonce}`` (plan 3.7).
 
-``run_dropper_pipe`` mints a one-time nonce bound to the task it started and
+``run_dropper_pipe`` (through ``execute_write``) mints a one-time nonce bound to the task it started and
 to the caller identity the tool call ran under; the route redeems it once and
 forwards the bytes into the task over the CALLER's engine client, with no
 credential on the widget's request. These tests drive the real ASGI mount
@@ -59,10 +59,12 @@ def _tool_result(resp):
 
 
 def _recording_factory(built):
-    from .conftest import FakeEngineClient
+    from .conftest import FakeEngineClient, FakeRuns
+
+    runs = FakeRuns()
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'), runs=runs)
         built.append(client)
         return client
 
@@ -83,20 +85,25 @@ async def _mcp_app(monkeypatch, built):
         for handler in srv.app.router.on_startup:
             await handler()
         transport = httpx.ASGITransport(app=srv.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:5565') as client:
             yield client
     finally:
         for handler in srv.app.router.on_shutdown:
             await handler()
 
 
+def _execute(tool, name, args):
+    return _tools_call(tool, {'kind': 'function', 'name': name, 'args': args})
+
+
 async def _start_dropper(app, headers=_HEADERS):
-    headers = {**headers, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'run_dropper_pipe'}
+    """Start a dropper run through execute_write; return the function's result."""
+    headers = {**headers, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'execute_write'}
     result = _tool_result(
-        await app.post('/mcp', json=_tools_call('run_dropper_pipe', {'pipeline': PIPE}), headers=headers)
+        await app.post('/mcp', json=_execute('execute_write', 'run_dropper_pipe', {'pipeline': PIPE}), headers=headers)
     )
     assert result['ok'] is True, result
-    return result
+    return result['result']
 
 
 async def _upload(app, upload_url, **kwargs):
@@ -278,7 +285,7 @@ async def test_nonce_upload_is_accepted_once_and_the_bytes_land_in_the_task_as_t
     assert uploader.auth == 'rr_e2e_key'
     assert uploader.sent == [
         {
-            'token': started['address'],
+            'token': started['token'],
             'data': b'hello',
             'objinfo': {'name': 'a.txt', 'size': 5},
             'mimetype': 'text/plain',
@@ -324,7 +331,7 @@ async def test_a_nonce_from_another_session_is_refused(monkeypatch):
         # ...and the right session still accepts it
         assert (await _upload(app_a, started['upload_url'])).status_code == 200
 
-    assert [c.sent[0]['token'] for c in built if c.sent] == [started['address']]
+    assert [c.sent[0]['token'] for c in built if c.sent] == [started['token']]
 
 
 @pytest.mark.asyncio
@@ -332,11 +339,13 @@ async def test_a_nonce_is_refused_after_terminate(monkeypatch):
     built = []
     async with _mcp_app(monkeypatch, built) as app:
         started = await _start_dropper(app)
-        headers = {**_HEADERS, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'terminate'}
+        headers = {**_HEADERS, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'execute_write'}
         result = _tool_result(
-            await app.post('/mcp', json=_tools_call('terminate', {'address': started['address']}), headers=headers)
+            await app.post(
+                '/mcp', json=_execute('execute_write', 'terminate', {'token': started['token']}), headers=headers
+            )
         )
-        assert result == {'ok': True, 'terminated': started['address']}
+        assert result == {'ok': True, 'result': None}
 
         resp = await _upload(app, started['upload_url'])
 
@@ -394,7 +403,9 @@ async def test_a_failed_part_is_reported_per_object_and_the_rest_still_land(monk
     for handler in srv.app.router.on_startup:
         await handler()
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=srv.app), base_url='http://testserver') as app:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=srv.app), base_url='http://127.0.0.1:5565'
+        ) as app:
             started = await _start_dropper(app)
             resp = await app.post(
                 urlsplit(started['upload_url']).path,
@@ -431,7 +442,7 @@ async def test_raw_body_upload_is_one_object_named_by_content_disposition(monkey
     assert resp.json()['data']['objects']['content']['status'] == 'OK'
     assert built[-1].sent == [
         {
-            'token': started['address'],
+            'token': started['token'],
             'data': b'%PDF-1.4',
             'objinfo': {'name': 'doc.pdf', 'size': 8},
             'mimetype': 'application/pdf',
@@ -475,7 +486,9 @@ def _web_server(monkeypatch, tmp_path, built):
 async def _serve(server):
     await server._user_startup()
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url='http://testserver') as c:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server.app), base_url='http://127.0.0.1:5565'
+        ) as c:
             yield c
     finally:
         await server._user_shutdown()
@@ -506,7 +519,7 @@ async def test_credential_less_upload_passes_auth_middleware_and_lands_as_the_ca
     assert resp.status_code == 200, resp.text[:300]
     assert resp.json()['status'] == 'OK'
     assert built[-1].auth == 'rr_e2e_key'
-    assert built[-1].sent[0]['token'] == started['address'] and built[-1].sent[0]['data'] == b'hello'
+    assert built[-1].sent[0]['token'] == started['token'] and built[-1].sent[0]['data'] == b'hello'
 
 
 # --- CodeRabbit round 1: origin, byte cap, key collisions, task instance ---
@@ -519,11 +532,11 @@ async def test_links_point_at_the_mcp_server_not_the_engine(monkeypatch):
     holder of the nonce; dropper_url stays the engine's shell app.
     """
     built = []
+    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'wss://engine-host:5565')
     async with _mcp_app(monkeypatch, built) as app:
         started = await _start_dropper(app)
-        # The fake engine client answers base_url 'http://localhost:5565' whatever
-        # the configured URI; this server's own origin resolves to 127.0.0.1.
-        engine_origin = built[0].base_url
+        # The configured engine is another host; this server's own origin resolves to 127.0.0.1.
+        engine_origin = 'https://engine-host:5565'
         assert started['dropper_url'].startswith(f'{engine_origin}/')
         assert started['upload_url'].startswith('http://127.0.0.1:')
         assert not started['upload_url'].startswith(engine_origin)
@@ -663,16 +676,18 @@ async def test_a_new_run_at_the_same_address_refuses_the_old_nonce_and_use_exist
     for handler in srv.app.router.on_startup:
         await handler()
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=srv.app), base_url='http://testserver') as app:
-            headers = {**_HEADERS, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'run_dropper_pipe'}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=srv.app), base_url='http://127.0.0.1:5565'
+        ) as app:
+            headers = {**_HEADERS, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'execute_write'}
 
             async def start(**extra):
                 args = {'pipeline': PIPE, **extra}
                 result = _tool_result(
-                    await app.post('/mcp', json=_tools_call('run_dropper_pipe', args), headers=headers)
+                    await app.post('/mcp', json=_execute('execute_write', 'run_dropper_pipe', args), headers=headers)
                 )
-                assert result['ok'] is True and result['address'] == runs['live']
-                return result['upload_url']
+                assert result['ok'] is True and result['result']['token'] == runs['live']
+                return result['result']['upload_url']
 
             first = await start()
             attached = await start(use_existing=True)  # the same live run (same control id): both links stay good
@@ -996,4 +1011,4 @@ async def test_the_route_looks_up_the_runs_control_id_end_to_end(monkeypatch):
         started = await _start_dropper(app)
         resp = await _upload(app, started['upload_url'])
     assert resp.status_code == 200, resp.text
-    assert built[-1].get_task_status_calls == [started['address']]
+    assert built[-1].get_task_status_calls == [started['token']]

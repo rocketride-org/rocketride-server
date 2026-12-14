@@ -65,13 +65,24 @@ def _init(monkeypatch, fake_web_server, *, host=_UNSET, port=_UNSET, config=None
     return captured
 
 
+def _connects_to(client):
+    """Where the factory's client connects: its own Python SDK client's address."""
+    return client._client.get_connection_info()['uri']
+
+
+def _sdk_address(uri):
+    """The address the Python SDK connects to for a configured ``uri`` (it adds its own path)."""
+    from rocketride import RocketRideClient
+
+    return RocketRideClient(uri=uri, auth='k', env={}).get_connection_info()['uri']
+
+
 def _assert_wiring(captured, uri, origin):
     """Shared client, per-caller client and CSP origin all carry the resolution."""
     from ai.modules.mcp import identity
 
     shared = captured['factory']()
-    assert shared._uri == uri
-    assert shared.base_url == origin
+    assert _connects_to(shared) == _sdk_address(uri)
 
     token = identity.CALLER_AUTH.set('rr_caller')
     try:
@@ -79,8 +90,7 @@ def _assert_wiring(captured, uri, origin):
     finally:
         identity.CALLER_AUTH.reset(token)
     assert per_caller is not shared
-    assert per_caller._uri == uri
-    assert per_caller.base_url == origin
+    assert _connects_to(per_caller) == _sdk_address(uri)
 
     assert captured['engine_origin'] == origin
 
@@ -419,39 +429,41 @@ async def test_widget_csp_uses_resolved_public_origin(monkeypatch, fake_web_serv
         ('0.0.0.0', None, 'https://mcp.example/mcp', 'https://mcp.example', 'https://mcp.example'),
     ],
 )
-async def test_dropper_links_use_resolved_origin(
-    monkeypatch, fake_web_server, fake_engine, host, env_uri, resource, origin, own
-):
+async def test_dropper_links_use_resolved_origin(monkeypatch, fake_web_server, host, env_uri, resource, origin, own):
+    from types import SimpleNamespace
+
+    from ai.modules.mcp import functions
     from ai.modules.mcp.registry import TaskRegistry
-    from ai.modules.mcp.tooling import ToolRegistry
-    from ai.modules.mcp.tools import execution
 
     if env_uri:
         monkeypatch.setenv('RR_MCP_ENGINE_URI', env_uri)
     if resource:
         monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', resource)
     captured = _init(monkeypatch, fake_web_server, host=host, port=5565)
-    # The real client the factory builds decides base_url; the fake only
-    # stands in for the engine round-trip.
-    fake_engine.base_url = captured['factory']().base_url
 
     import ai.modules.mcp as mcp_module
     from ai.modules.mcp import identity
 
-    # handle_mcp binds the server's OWN origin per request; the handler is
-    # driven directly here, so bind what initModule resolved for this bind.
+    # handle_mcp binds the server's OWN origin and the engine's configured origin per request;
+    # the helper is driven directly here, so bind what initModule resolved for this bind.
+    assert captured['factory']
+
+    async def _use(**kwargs):
+        return {'token': 'tok-1', 'address': FAKE_ADDRESS, 'projectId': 'p', 'source': 's'}
+
+    sdk = SimpleNamespace(use=_use)
     mcp_origin, _rule = mcp_module._resolve_mcp_origin(host, 5565)
-    registry = ToolRegistry()
-    execution.register(registry)
+    engine_uri, _rule = mcp_module._resolve_engine_uri({}, host, 5565)
     origin_token = identity.MCP_ORIGIN.set(mcp_origin)
+    engine_token = identity.ENGINE_ORIGIN.set(mcp_module._base_url_from_uri(engine_uri))
     try:
-        result = await registry.handler('run_dropper_pipe')(
-            fake_engine, TaskRegistry(), {'pipeline': {'schema': 2, 'components': [], 'source': 'x'}}
+        result = await functions.run_dropper_pipe(
+            sdk, pipeline={'schema': 2, 'components': [], 'source': 'x'}, tasks=TaskRegistry()
         )
     finally:
+        identity.ENGINE_ORIGIN.reset(engine_token)
         identity.MCP_ORIGIN.reset(origin_token)
 
-    assert result['ok'] is True, result
     # The upload door is the MCP module's own nonce route on THIS server's
     # origin (plan 3.7) -- a loopback bind is reached at 127.0.0.1, any other
     # at the resource identifier's origin when one is set and on this machine
@@ -462,7 +474,7 @@ async def test_dropper_links_use_resolved_origin(
     assert 'rocketride.ai' not in result['upload_url']
     assert result['upload_url'].startswith(f'{mcp_origin}/mcp/upload/')
     assert '?' not in result['upload_url']
-    assert result['address'] not in result['upload_url']
+    assert result['token'] not in result['upload_url']
     # The dropper UI is the shell app's deep link (plan 3.6): the address, no credential
     assert result['dropper_url'] == f'{origin}/?appid=rocketride.playground&pipe={FAKE_ADDRESS}'
     assert 'auth=' not in result['dropper_url']
@@ -616,7 +628,7 @@ def test_cleartext_loopback_resource_identifier_is_kept_on_a_public_bind(monkeyp
     """The derived case follows the same rule: the target decides."""
     monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', 'http://localhost:8080/mcp')
     captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    assert captured['factory']()._uri == 'ws://localhost:8080'
+    assert _connects_to(captured['factory']()) == _sdk_address('ws://localhost:8080')
 
 
 def test_a_non_loopback_target_is_still_refused_on_a_public_bind(monkeypatch, fake_web_server):
@@ -695,7 +707,7 @@ def test_hosts_that_only_look_loopback_are_still_refused(monkeypatch, fake_web_s
 def test_https_staging_and_prod_defaults_still_resolve(monkeypatch, fake_web_server, resource, uri):
     monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', resource)
     captured = _init(monkeypatch, fake_web_server, host='0.0.0.0', port=5565)
-    assert captured['factory']()._uri == uri
+    assert _connects_to(captured['factory']()) == _sdk_address(uri)
 
 
 # ---------------------------------------------------------------------------

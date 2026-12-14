@@ -6,24 +6,28 @@ import json
 import pytest
 from mcp.client import Client
 
+from pydantic import BaseModel
+
 from ai.modules.mcp import apps
-from ai.modules.mcp.tooling import ToolRegistry
+from ai.modules.mcp.tooling import ToolHints, ToolRegistry
+
+_HINTS = ToolHints(read_only=True, destructive=False, open_world=False, reason='test tool')
 
 
-def _dummy_schema():
-    return {'type': 'object', 'properties': {}}
+class _NoArgs(BaseModel):
+    pass
 
 
 def test_registry_emits_ui_meta_only_when_linked():
     registry = ToolRegistry()
 
-    @registry.register('plain_tool', 'no ui', _dummy_schema())
-    async def _plain(client, tasks, args):
-        return {}
+    @registry.register('plain_tool', 'no ui', _NoArgs, hints=_HINTS)
+    async def _plain(call):
+        return None
 
-    @registry.register('ui_tool', 'has ui', _dummy_schema(), ui_resource_uri='ui://rocketride/x.html')
-    async def _ui(client, tasks, args):
-        return {}
+    @registry.register('ui_tool', 'has ui', _NoArgs, hints=_HINTS, ui_resource_uri='ui://rocketride/x.html')
+    async def _ui(call):
+        return None
 
     tools = {t.name: t for t in registry.tools()}
     assert tools['plain_tool'].meta is None
@@ -76,23 +80,12 @@ def test_extension_capability_declared_when_widget_exists(fake_engine, apps_dir)
 
 
 @pytest.mark.asyncio
-async def test_list_running_pipelines_links_widget(fake_engine, apps_dir):
-    import ai.modules.mcp.handlers as handlers_mod
-
-    server = handlers_mod.build_mcp_server(lambda: fake_engine, apps_dir=apps_dir)
-    async with Client(server) as client:
-        tools = await client.list_tools()
-        tool = next(t for t in tools.tools if t.name == 'list_running_pipelines')
-        assert tool.meta == {'ui': {'resourceUri': apps.PIPELINES_TABLE_URI}}
-
-
-@pytest.mark.asyncio
 async def test_tool_results_carry_structured_content(fake_engine):
     import ai.modules.mcp.handlers as handlers_mod
 
     server = handlers_mod.build_mcp_server(lambda: fake_engine)
     async with Client(server) as client:
-        result = await client.call_tool('list_running_pipelines', {})
+        result = await client.call_tool('search', {'group': 'files'})
     assert result.structured_content is not None
     assert result.structured_content['ok'] is True
     assert json.loads(result.content[0].text) == result.structured_content
@@ -168,15 +161,15 @@ async def test_list_and_read_carry_the_same_meta(fake_engine, all_apps_dir, ui_d
 
 
 @pytest.mark.asyncio
-async def test_run_dropper_pipe_links_dropper_widget(fake_engine, tmp_path):
+async def test_upload_file_links_dropper_widget(fake_engine, tmp_path):
     import ai.modules.mcp.handlers as handlers_mod
 
     (tmp_path / 'dropper.html').write_text('<!doctype html><html><body>d</body></html>', encoding='utf-8')
     server = handlers_mod.build_mcp_server(lambda: fake_engine, apps_dir=tmp_path)
     async with Client(server) as client:
         tools = await client.list_tools()
-        tool = next(t for t in tools.tools if t.name == 'run_dropper_pipe')
-        assert tool.meta == {'ui': {'resourceUri': apps.DROPPER_URI}}
+        tool = next(t for t in tools.tools if t.name == 'upload_file')
+        assert tool.meta['ui'] == {'resourceUri': apps.DROPPER_URI}
         listed = await client.list_resources()
         assert apps.DROPPER_URI in [str(r.uri) for r in listed.resources]
 

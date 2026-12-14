@@ -3,6 +3,7 @@
 
 import asyncio
 import base64
+import dataclasses
 import io
 import zipfile
 
@@ -12,6 +13,24 @@ from pydantic import ValidationError
 from rocketride.core.exceptions import CommandException
 
 from ai.modules.mcp import functions
+
+ASKS_ON_TARGET = {
+    'deploy.add',
+    'deploy.add_pipe',
+    'deploy.deploy',
+    'deploy.run',
+    'deploy.enable',
+    'deploy.disable',
+    'deploy.remove',
+    'deploy.set_schedule',
+    'deploy.pause_schedule',
+    'deploy.resume_schedule',
+    'publish_app',
+    'remove_app_publish',
+    'disable_app_publish',
+    'credentials.choose',
+    'terminate',
+}
 
 ALWAYS_ASK = {
     'delete_template',
@@ -145,6 +164,12 @@ class FakeEngine:
         return await call(self.sdk)
 
 
+async def call(name, sdk, args, table=None):
+    """Check ``args`` against the function's schema, then run it on ``sdk`` as the execute tools do."""
+    function = (table or functions.load_functions())[name]
+    return await function.run(FakeEngine(sdk), None, function.check(args))
+
+
 def status_event(token, **body):
     return {'event': 'apaevt_status_update', 'body': {'controlId': token, 'state': 3, **body}}
 
@@ -167,6 +192,16 @@ def test_every_entry_loads_with_a_schema():
         assert function.schema['type'] == 'object', function.name
     assert {name for name, f in table.items() if f.kind == 'delete'} == ALWAYS_ASK
     assert {name for name, f in table.items() if f.local_engine_only} == {'send_files'}
+    assert {name for name, f in table.items() if f.target} == ASKS_ON_TARGET
+    assert all(f.target in f.schema['properties'] for f in table.values() if f.target)
+
+
+def test_a_target_that_is_not_an_argument_is_refused(tmp_path):
+    table = tmp_path / 'operations.yaml'
+    table.write_text('fs_stat:\n  description: d\n  group: files\n  kind: read\n  target: deploy_to\n')
+
+    with pytest.raises(ValueError, match='target'):
+        functions.load_functions(table)
 
 
 @pytest.mark.asyncio
@@ -175,18 +210,18 @@ async def test_a_call_checks_its_arguments_then_runs_on_the_callers_sdk():
     table = functions.load_functions()
     pipeline = {'name': 'echo', 'project_id': 'p', 'components': []}
 
-    listing = await table['fs_list_dir'].run(FakeEngine(sdk), None, {'path': 'notes'})
-    started = await table['use'].run(FakeEngine(sdk), None, {'pipeline': pipeline, 'ttl': 60})
+    listing = await call('fs_list_dir', sdk, {'path': 'notes'}, table)
+    started = await call('use', sdk, {'pipeline': pipeline, 'ttl': 60}, table)
 
     assert [entry['name'] for entry in listing['entries']] == ['a.txt']
     assert started == {'pipeline': pipeline, 'ttl': 60}
     with pytest.raises(ValidationError):
-        await table['fs_list_dir'].run(FakeEngine(sdk), None, {'path': 'notes', 'recursive': True})
+        table['fs_list_dir'].check({'path': 'notes', 'recursive': True})
 
 
 @pytest.mark.asyncio
 async def test_get_account_info_leaves_out_the_durable_sign_in_key():
-    info = await functions.load_functions()['get_account_info'].run(FakeEngine(FakeSdk()), None, {})
+    info = await call('get_account_info', FakeSdk(), {})
 
     assert 'userToken' not in info and info['devTeam'] == ''
 
@@ -257,14 +292,12 @@ async def test_database_transaction_commits_all_or_rolls_back():
         return FakeTransaction(log, fail_on='BAD')
 
     sdk.database = type('Db', (), {'transaction': staticmethod(transaction)})()
-    run = functions.load_functions()['database.transaction'].run
-
-    result = await run(FakeEngine(sdk), None, {'token': 't', 'statements': [{'sql': 'A'}, {'sql': 'B'}]})
+    result = await call('database.transaction', sdk, {'token': 't', 'statements': [{'sql': 'A'}, {'sql': 'B'}]})
     assert result['committed'] and log == ['A', 'B', 'commit']
 
     log.clear()
     with pytest.raises(RuntimeError, match='statement 2 failed'):
-        await run(FakeEngine(sdk), None, {'token': 't', 'statements': [{'sql': 'A'}, {'sql': 'BAD'}]})
+        await call('database.transaction', sdk, {'token': 't', 'statements': [{'sql': 'A'}, {'sql': 'BAD'}]})
     assert log == ['A', 'rollback']
 
 
@@ -378,3 +411,99 @@ async def test_monitor_answers_still_running_when_its_time_is_up():
     answer = await functions.monitor(FakeSdk(), 'run-5', timeout=0.05)
 
     assert (answer['done'], answer['reason']) == (False, 'timeout')
+
+
+# ---- the helpers moved from today's tools ---------------------------------------------------------
+
+
+class FakeTraceSession:
+    def __init__(self):
+        self.seeks = []
+        self.closed = 0
+
+    async def seek(self, position):
+        self.seeks.append(position)
+
+    async def get_traces(self, n):
+        return {'open': [{'beginSeq': 9}], 'closed': [{'beginSeq': 1}][:n]}
+
+    async def get_trace(self, begin_seq):
+        if begin_seq != 1:
+            raise KeyError(begin_seq)
+        return {'summary': {'beginSeq': 1}, 'events': [{'seq': 1}]}
+
+    def close_event_stream(self):
+        self.closed += 1
+
+
+class FakeLog:
+    def __init__(self):
+        self.session = FakeTraceSession()
+
+    def open_event_stream(self, project_id, source, *, team_id=''):
+        return self.session
+
+    async def chapters(self, project_id, source, *, team_id=''):
+        return {'chapters': [{'beginSeq': 5, 'endTime': 1700000000}, {'beginSeq': 6}]}
+
+
+@pytest.mark.asyncio
+async def test_log_traces_reads_a_past_run_at_its_end_and_always_closes_the_stream():
+    sdk = FakeSdk()
+    sdk.log = FakeLog()
+
+    latest = await call('log_traces', sdk, {'project_id': 'p', 'source': 's'})
+    past = await call('log_traces', sdk, {'project_id': 'p', 'source': 's', 'chapter_begin_seq': 5})
+
+    assert latest == {'traces': [{'beginSeq': 1}], 'open': [{'beginSeq': 9}]}
+    assert past['traces'] == [{'beginSeq': 1}]
+    assert sdk.log.session.seeks == ['live', 1700000000] and sdk.log.session.closed == 2
+
+
+@pytest.mark.asyncio
+async def test_a_trace_or_run_that_is_gone_is_not_found_with_a_hint():
+    from ai.modules.mcp.errors import ToolError
+
+    sdk = FakeSdk()
+    sdk.log = FakeLog()
+
+    assert (await call('log_trace', sdk, {'project_id': 'p', 'source': 's', 'begin_seq': 1}))['events'] == [{'seq': 1}]
+    for name, args in (('log_trace', {'begin_seq': 2}), ('log_traces', {'chapter_begin_seq': 7})):
+        with pytest.raises(ToolError) as caught:
+            await call(name, sdk, {'project_id': 'p', 'source': 's', **args})
+        assert caught.value.error_type == 'NotFound' and caught.value.hint
+    assert sdk.log.session.closed == 3
+
+
+@pytest.mark.asyncio
+async def test_scaffold_node_renders_files_checked_against_the_catalog():
+    from ai.modules.mcp.errors import ToolError
+
+    sdk = FakeSdk()
+
+    async def get_services():
+        return {'services': {'parse': {'classType': ['text'], 'lanes': {'text': ['text']}}}}
+
+    sdk.get_services = get_services
+    result = await call('scaffold_node', sdk, {'name': 'my_node'})
+
+    assert sorted(result['files']) == [
+        'nodes/my_node/IGlobal.py',
+        'nodes/my_node/IInstance.py',
+        'nodes/my_node/__init__.py',
+        'nodes/my_node/requirements.txt',
+        'nodes/my_node/services.json',
+    ]
+    with pytest.raises(ToolError, match='class_type'):
+        await call('scaffold_node', sdk, {'name': 'my_node', 'class_type': 'nope'})
+
+
+def test_encode_turns_bytes_and_records_into_json():
+    @dataclasses.dataclass
+    class Check:
+        id: str
+        ok: bool
+
+    encoded = functions.encode({'data': b'\x00\xff', 'checks': [Check('a', True)], 'when': {1, 2}})
+
+    assert encoded == {'data': {'base64': 'AP8='}, 'checks': [{'id': 'a', 'ok': True}], 'when': [1, 2]}

@@ -168,7 +168,7 @@ async def _e2e_mcp_app(monkeypatch, make_engine_client_fn, *, wrap_app=None):
             await handler()
         transport = httpx.ASGITransport(app=wrap_app(srv.app) if wrap_app else srv.app)
         async with httpx.AsyncClient(
-            transport=transport, base_url='http://testserver', follow_redirects=True
+            transport=transport, base_url='http://127.0.0.1:5565', follow_redirects=True
         ) as client:
             yield client
     finally:
@@ -458,7 +458,7 @@ async def _webserver_mcp_app(monkeypatch, make_engine_client_fn):
     await server._user_startup()
     try:
         transport = httpx.ASGITransport(app=server.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:5565') as client:
             yield client, accepted
     finally:
         await server._user_shutdown()

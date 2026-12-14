@@ -1,28 +1,21 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
-"""Tool dispatch registry for the MCP tool surface.
+"""The tool registry and what a tool handler takes and gives back.
 
-``ToolRegistry.register(name, description, schema)`` is a decorator that
-records a handler under ``name``. ``tools/__init__.register_all(registry)``
-calls each tool module's ``register(registry)`` to populate one shared
-registry; ``server.py`` builds the MCP ``list_tools``/``call_tool`` handlers
-from it (``tools()`` for listing, ``handler(name)`` for dispatch).
+``ToolRegistry.register(name, description, model, hints=...)`` is a decorator that records a
+handler. ``model`` is the pydantic model of the tool's arguments: the listed input schema is built
+from it, and the dispatcher (``handlers.py``) checks every call against it before the handler
+runs. A handler takes a :class:`ToolCall` and returns an :class:`Outcome`, or an
+``InputRequiredResult`` when it must ask the user first.
 
-A registry knows whether it serves a *local* engine (one bound to loopback,
-so the engine host is the caller's own machine). Tools registered with
-``local_engine_only=True`` act on the engine host itself; a registry for a
-deployed engine neither lists them nor dispatches to them -- ``handler(name)``
-returns a refusal that never touches the engine or its arguments.
-
-Each production tool also passes ``hints=ToolHints(...)``, the three annotation
-booleans plus the reason for them (``tests/test_tool_contract.py`` enforces it
-over ``register_all``), and may pass ``always_load=True`` to ask Claude Code to
-load it upfront under tool search.
+Each tool passes ``hints=ToolHints(...)``, the three annotation booleans plus the reason for them,
+and may pass ``always_load=True`` to ask Claude Code to load it upfront under tool search.
 """
 
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import mcp.types as types
+from pydantic import BaseModel
 
 # Claude Code reads this tool _meta key to load a tool upfront under tool search.
 ALWAYS_LOAD_META_KEY = 'anthropic/alwaysLoad'
@@ -49,11 +42,6 @@ class ToolHints:
         if not self.reason.strip():
             raise ValueError('reason is required')
 
-    @classmethod
-    def reads(cls, reason: str) -> 'ToolHints':
-        """Build the hints for a tool that retrieves or computes and changes nothing."""
-        return cls(read_only=True, destructive=False, open_world=False, reason=reason)
-
     def to_annotations(self) -> types.ToolAnnotations:
         """Return the wire form: the three booleans, nothing else."""
         return types.ToolAnnotations(
@@ -63,120 +51,111 @@ class ToolHints:
         )
 
 
-class _ToolEntry(NamedTuple):
-    description: str
-    schema: dict
-    handler: Callable
-    ui_resource_uri: Optional[str] = None
-    local_engine_only: bool = False
-    hints: Optional[ToolHints] = None
-    always_load: Optional[bool] = None
+@dataclass
+class ToolCall:
+    """One ``tools/call`` as a handler sees it.
 
-
-def _local_engine_only_refusal(name: str) -> Callable:
-    """Build the handler dispatched for a local-engine-only tool on a deployed engine.
-
-    It ignores its client and arguments entirely: nothing about the request
-    (e.g. whether a path exists on the engine host) can shape the answer.
+    Attributes:
+        args: The tool's arguments, already checked against its model.
+        engine: The caller's ``EngineClient``.
+        tasks: The run tracker, which holds upload links.
+        request: The MCP request context: protocol version and the client's capabilities.
+        params: The raw call, with any answers to a question the server asked.
+        function: The function an execute tool ran, set by the handler for the call log.
     """
 
-    async def _refuse(client: Any, tasks: Any, args: Dict[str, Any]) -> dict:
-        return {
-            'ok': False,
-            'error_type': 'Unavailable',
-            'message': f'{name} is only available on a local engine (one bound to loopback).',
-            'hint': 'Call list_tools to see the tools this engine offers.',
-        }
+    args: Any
+    engine: Any
+    tasks: Any
+    request: Any
+    params: types.CallToolRequestParams
+    function: str = ''
 
-    return _refuse
+
+@dataclass
+class Outcome:
+    """What a tool call answers.
+
+    Attributes:
+        payload: ``{ok: true, ...}``, or the error envelope.
+        untrusted: The payload carries text someone else may have written.
+        more: How to get the rest of a result too long to send whole.
+    """
+
+    payload: Dict[str, Any]
+    untrusted: bool = False
+    more: str = ''
+
+
+class Tool(NamedTuple):
+    name: str
+    description: str
+    model: type[BaseModel]
+    handler: Callable
+    hints: ToolHints
+    ui_resource_uri: Optional[str] = None
+    always_load: Optional[bool] = None
+
+    @property
+    def schema(self) -> Dict[str, Any]:
+        """The input schema listed for this tool."""
+        return self.model.model_json_schema()
 
 
 class ToolRegistry:
-    """Registry of named tools: description, JSON input schema, and handler."""
+    """Registry of named tools: description, arguments model, hints and handler."""
 
-    def __init__(self, *, local_engine: bool = False) -> None:
-        """Create an empty registry.
-
-        Args:
-            local_engine: True when the engine is bound to loopback. Defaults
-                to False so a caller that does not decide gets the deployed
-                (fail-closed) surface, without ``local_engine_only`` tools.
-        """
-        self._entries: Dict[str, _ToolEntry] = {}
-        self._local_engine = local_engine
-
-    def _offered(self, entry: _ToolEntry) -> bool:
-        return self._local_engine or not entry.local_engine_only
+    def __init__(self) -> None:
+        self._tools: Dict[str, Tool] = {}
 
     def register(
         self,
         name: str,
         description: str,
-        schema: dict,
+        model: type[BaseModel],
         *,
+        hints: ToolHints,
         ui_resource_uri: Optional[str] = None,
-        local_engine_only: bool = False,
-        hints: Optional[ToolHints] = None,
         always_load: Optional[bool] = None,
     ) -> Callable[[Callable], Callable]:
         """Return a decorator that registers ``fn`` as the handler for ``name``.
 
         ``ui_resource_uri`` links the tool to an MCP Apps widget (emitted as
-        ``_meta.ui.resourceUri``; see apps.py). Hosts without the UI extension
-        ignore it. ``local_engine_only`` hides the tool, and refuses calls to
-        it, unless this registry serves a local engine. ``hints`` becomes the
-        tool's ``annotations``; it must hold for every input form the tool
-        accepts. ``always_load`` is emitted as ``_meta["anthropic/alwaysLoad"]``.
+        ``_meta.ui.resourceUri``; see apps.py). ``hints`` become the tool's annotations and must
+        hold for every input it accepts. ``always_load`` is emitted as
+        ``_meta["anthropic/alwaysLoad"]``.
         """
 
         def _decorator(fn: Callable) -> Callable:
-            if name in self._entries:
-                # A silent overwrite makes the first tool vanish from list_tools
-                # with nothing pointing at the cause; fail at import time.
+            if name in self._tools:
                 raise ValueError(f'Duplicate tool registration: {name}')
-            self._entries[name] = _ToolEntry(
-                description=description,
-                schema=schema,
-                handler=fn,
-                ui_resource_uri=ui_resource_uri,
-                local_engine_only=local_engine_only,
-                hints=hints,
-                always_load=always_load,
-            )
+            self._tools[name] = Tool(name, description, model, fn, hints, ui_resource_uri, always_load)
             return fn
 
         return _decorator
 
     def tools(self) -> List[types.Tool]:
         """Return the registered tools as MCP ``types.Tool`` descriptors."""
-        return [self._descriptor(name, entry) for name, entry in self._entries.items() if self._offered(entry)]
+        return [self._descriptor(tool) for tool in self._tools.values()]
 
-    def _descriptor(self, name: str, entry: _ToolEntry) -> types.Tool:
+    def _descriptor(self, tool: Tool) -> types.Tool:
         meta: Dict[str, Any] = {}
-        if entry.ui_resource_uri:
-            meta['ui'] = {'resourceUri': entry.ui_resource_uri}
-        if entry.always_load is not None:
-            meta[ALWAYS_LOAD_META_KEY] = entry.always_load
+        if tool.ui_resource_uri:
+            meta['ui'] = {'resourceUri': tool.ui_resource_uri}
+        if tool.always_load is not None:
+            meta[ALWAYS_LOAD_META_KEY] = tool.always_load
         return types.Tool(
-            name=name,
-            description=entry.description,
-            input_schema=entry.schema,
-            annotations=entry.hints.to_annotations() if entry.hints else None,
+            name=tool.name,
+            description=tool.description,
+            input_schema=tool.schema,
+            annotations=tool.hints.to_annotations(),
             meta=meta or None,
         )
 
-    def hints(self, name: str) -> Optional[ToolHints]:
-        """Return the hints registered for ``name`` (offered or not), or ``None``."""
-        entry = self._entries.get(name)
-        return entry.hints if entry else None
-
-    def handler(self, name: str) -> Optional[Callable]:
-        """Return the handler registered for ``name``, or ``None``."""
-        entry = self._entries.get(name)
-        if entry is None:
-            return None
-        return entry.handler if self._offered(entry) else _local_engine_only_refusal(name)
+    def get(self, name: str) -> Optional[Tool]:
+        """Return the tool registered as ``name``, or ``None``."""
+        return self._tools.get(name)
 
     def names(self) -> List[str]:
-        """Return the names of the tools this registry offers."""
-        return [name for name, entry in self._entries.items() if self._offered(entry)]
+        """Return the names of the registered tools, in order."""
+        return list(self._tools)

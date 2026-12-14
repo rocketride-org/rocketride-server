@@ -105,7 +105,7 @@ async def _serve(server):
     await server._user_startup()
     try:
         transport = httpx.ASGITransport(app=server.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:5565') as client:
             yield client
     finally:
         await server._user_shutdown()

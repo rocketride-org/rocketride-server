@@ -1,5 +1,6 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -53,7 +54,7 @@ async def test_build_mcp_server_lists_tools_from_real_registry(fake_engine):
     cache-hint assertions this test intentionally does not duplicate.
 
     Covers: tool discovery (count + full set + order pin), one call_tool
-    round trip (`list_running_pipelines` against `fake_engine`), one
+    round trip (`execute_read get_tasks` against `fake_engine`), one
     read_resource round trip (`rocketride://status`), and -- new in v2 --
     that the auto-mode `Client` actually discovered the server (protocol
     version negotiated via `server/discover`) and that capabilities are
@@ -77,12 +78,11 @@ async def test_build_mcp_server_lists_tools_from_real_registry(fake_engine):
         # Count + full set + order in one ordered comparison.
         assert names == list(EXPECTED_TOOL_NAMES)
 
-        call_result = await client.call_tool('list_running_pipelines', {})
+        call_result = await client.call_tool('execute_read', {'kind': 'function', 'name': 'get_tasks', 'args': {}})
         assert call_result.is_error is False
         payload = json.loads(call_result.content[0].text)
         assert payload['ok'] is True
-        assert payload['count'] == len(payload['tasks'])
-        assert payload['tasks'][0]['token']
+        assert payload['result'][0]['token'] == 'live-tok'
 
         resource_result = await client.read_resource('rocketride://status')
         resource_payload = json.loads(resource_result.contents[0].text)
@@ -135,6 +135,10 @@ async def test_shutdown_without_client_does_not_raise(monkeypatch, fake_engine, 
         await handler()
 
 
+async def _no_tasks():
+    return []
+
+
 @pytest.mark.asyncio
 async def test_shutdown_closes_engine_client_after_session_manager(monkeypatch, fake_web_server):
     """When a request has already lazily created the engine client, shutdown
@@ -159,11 +163,8 @@ async def test_shutdown_closes_engine_client_after_session_manager(monkeypatch, 
     close_events = []
 
     class FakeClosableEngine:
-        async def list_tasks(self):
-            return []
-
-        async def deploy_list(self):
-            return []
+        async def with_sdk(self, call):
+            return await call(SimpleNamespace(get_tasks=_no_tasks))
 
         async def close(self):
             close_events.append('closed')
@@ -274,11 +275,8 @@ async def test_shutdown_failure_leaves_lifecycle_retryable(monkeypatch, fake_web
     close_calls = []
 
     class FlakyCloseEngine:
-        async def list_tasks(self):
-            return []
-
-        async def deploy_list(self):
-            return []
+        async def with_sdk(self, call):
+            return await call(SimpleNamespace(get_tasks=_no_tasks))
 
         async def close(self):
             close_calls.append('close')
