@@ -59,13 +59,14 @@ describe('runCliCommand exit', () => {
 	it('should not force the exit while stdout has output pending', async () => {
 		await runCliCommand({}, async () => 0);
 
+		// The forced exit is due, but stdout has not taken the result yet
 		jest.advanceTimersByTime(10_000);
+		expect(flushed).toBeDefined();
 		expect(exit).not.toHaveBeenCalled();
 		expect(process.exitCode).toBe(0);
 
 		// Once stdout has taken it all, a leaked handle still cannot hold the process
 		flushed?.();
-		jest.advanceTimersByTime(2_000);
 		expect(exit).toHaveBeenCalledWith(0);
 	});
 });
