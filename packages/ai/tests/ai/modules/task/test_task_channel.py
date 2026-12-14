@@ -19,7 +19,7 @@ import tenacity
 
 from ai.modules.task import task_engine
 from ai.modules.task.task_engine import TaskEngine
-from ai.modules.task.types import EngineState
+from ai.modules.task.types import EngineState, TaskError
 
 
 def _engine(client=None):
@@ -452,6 +452,51 @@ async def test_send_data_waiting_during_a_reconnect_gets_the_new_client():
     asyncio.ensure_future(connect_later())
     response = await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}})
     assert response == {'success': True}
+
+
+async def test_send_data_to_a_terminating_task_is_refused_with_task_stopped():
+    t = _engine()
+    t._is_terminating = True
+
+    with pytest.raises(TaskError) as err:
+        await TaskEngine._send_data(t, {'command': 'x', 'arguments': {}})
+
+    # The code is new; the RuntimeError type and the text stay for older callers
+    assert err.value.code == TaskError.STOPPED
+    assert isinstance(err.value, RuntimeError)
+    assert str(err.value) == 'Task is terminating, cannot process data requests'
+
+
+@pytest.mark.parametrize(
+    'torn_down, message',
+    [
+        (False, 'Task is terminating, cannot process data requests'),
+        # Teardown cleared the client: the text this path always had
+        (True, 'Task is not running, cannot open the data channel'),
+    ],
+)
+async def test_send_data_that_waited_for_the_lock_while_a_stop_began_gets_task_stopped(torn_down, message):
+    client = _client('c1')
+    client.dap_request = AsyncMock(return_value={'success': True})
+    t = _engine(client)
+    t._dial = AsyncMock()
+
+    # The request passes the entry check, then waits for the lock; the stop
+    # begins meanwhile (with or without the client already cleared)
+    async with t._data_lock:
+        request = asyncio.ensure_future(TaskEngine._send_data(t, {'command': 'x', 'arguments': {}}))
+        await _settle()
+        t._is_terminating = True
+        if torn_down:
+            t._data_client = None
+            t._data_token = None
+
+    with pytest.raises(TaskError) as err:
+        await request
+    assert err.value.code == TaskError.STOPPED
+    assert str(err.value) == message
+    client.dap_request.assert_not_awaited()
+    t._dial.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
