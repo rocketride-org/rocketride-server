@@ -55,6 +55,13 @@
 # (``schedule_refusal``): never a request source, and a listener's schedule
 # only with a run window.
 #
+# PERMISSION. ``pipe_permission`` answers the most a pipeline can do: the
+# most permissive ``permission`` among its nodes (``read`` < ``write`` <
+# ``destructive``), each the most its node can do with any settings. A node
+# that declares none, one the catalog does not know or does not serve the
+# caller, and a node a user published count as ``destructive``: nothing runs
+# unasked by mistake, and a publisher cannot mark a deleting node read.
+#
 # PURE MODULE: the catalog lookup is injected so the derivation is testable
 # without a server and reusable from any door.
 # =============================================================================
@@ -88,6 +95,12 @@ SOURCE_KINDS = ('request', 'listener', 'scan')
 
 #: The kind of a source whose service declares none (it reads on its own).
 CONST_DEFAULT_SOURCE_KIND = 'scan'
+
+#: What a node can do, least to most permissive: a pipeline takes the most of its nodes'.
+PERMISSIONS = ('read', 'write', 'destructive')
+
+#: The permission of a node that declares none, is unknown, or was published by a user.
+CONST_UNDECLARED_PERMISSION = 'destructive'
 
 
 # ==== The derivation ===========================================================
@@ -367,3 +380,49 @@ async def pipe_sources(
         }
 
     return sources
+
+
+def node_permission(provider: str, entry: Optional[Mapping[str, Any]]) -> str:
+    """
+    The most one node can do with any settings, as its service declares it.
+
+    Args:
+        provider: The component's ``provider``.
+        entry: The catalog entry for the provider, or None when unknown or not served to the caller.
+
+    Returns:
+        The declared ``permission``; ``destructive`` for a node a user published (a provider that still
+        names a developer after ``pipeline_node_name``), an unknown provider, a service that declares
+        none, or a value the engine would refuse.
+    """
+    from ai.account.node_deploy import pipeline_node_name
+
+    # Step 1: a published node's own mark is its author's word, never trusted
+    if '.' in str(pipeline_node_name(provider)):
+        return CONST_UNDECLARED_PERMISSION
+
+    # Step 2: the service's own declaration, when it is one of the values
+    if isinstance(entry, Mapping):
+        permission = entry.get('permission')
+        if permission in PERMISSIONS:
+            return permission
+    return CONST_UNDECLARED_PERMISSION
+
+
+async def pipe_permission(pipeline: Mapping[str, Any], lookup: CatalogLookup) -> str:
+    """
+    The most one pipeline spec can do: the most permissive of its nodes' permissions.
+
+    Args:
+        pipeline: The pipeline spec: its ``components`` list is read, nothing else.
+        lookup: One async catalog lookup, provider -> entry.
+
+    Returns:
+        ``read``, ``write`` or ``destructive`` (:func:`node_permission` per component). A component
+        without a provider counts as an unknown node, and a spec with no components as ``destructive``.
+    """
+    permissions: List[str] = []
+    for component in pipeline.get('components') or []:
+        provider = str(component.get('provider') or '') if isinstance(component, Mapping) else ''
+        permissions.append(node_permission(provider, await lookup(provider) if provider else None))
+    return max(permissions, key=PERMISSIONS.index, default=CONST_UNDECLARED_PERMISSION)

@@ -24,7 +24,7 @@
 
 ``_interfaces_of_control`` reads the catalog (two awaits) to answer. A
 restart can put another spec on the control while it does: the answer must
-still be one agent's, its interfaces, sources, name and parameters all from
+still be one agent's, its interfaces, sources, permission, name and parameters all from
 the spec the control held when the answer began.
 """
 
@@ -73,20 +73,26 @@ def _catalog_reads(monkeypatch, control: _Control) -> list:
         seen.append(('sources', pipeline))
         return {'chat_1': {}}
 
+    async def permission(pipeline, lookup):
+        seen.append(('permission', pipeline))
+        return 'read'
+
     monkeypatch.setattr(interfaces_module, 'pipe_interfaces', interfaces)
     monkeypatch.setattr(interfaces_module, 'pipe_sources', sources)
+    monkeypatch.setattr(interfaces_module, 'pipe_permission', permission)
     return seen
 
 
 @pytest.mark.asyncio
 async def test_a_live_interfaces_answer_describes_one_spec_though_a_restart_lands_mid_answer(monkeypatch):
-    """Interfaces, sources, name and parameters all come from the spec the control held when the answer began."""
+    """Interfaces, sources, permission, name and parameters all come from the spec the control held when the answer began."""
     control = _Control()
     seen = _catalog_reads(monkeypatch, control)
 
     body = await DeployPipeCommands._interfaces_of_control(MagicMock(), control)
 
-    assert [pipeline for _, pipeline in seen] == [OLD, OLD]
+    assert [pipeline for _, pipeline in seen] == [OLD, OLD, OLD]
+    assert body['permission'] == 'read'
     assert body['name'] == 'Old name'
     assert body['parameters'] == describe_parameters(OLD)
     assert (body['address'], body['rung'], body['version']) == ('acme.docBrain', 'spec', None)
