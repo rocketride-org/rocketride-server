@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { PROOF_ROOT, instancePaths, readState } from './instance.mjs';
+import { PROOF_ROOT, instancePaths, lockInstance, readState } from './instance.mjs';
 import { launch, OSS_KEY } from './launch.mjs';
 import { doctor, surfaceOf } from './doctor.mjs';
 import { cleanup } from './cleanup.mjs';
@@ -61,6 +61,17 @@ function copyLogs(name, proofDir, secrets) {
 	for (const f of fs.existsSync(src) ? fs.readdirSync(src) : []) {
 		const text = fs.readFileSync(path.join(src, f), 'utf8');
 		fs.writeFileSync(path.join(dst, f), redact(text.length > 5e6 ? text.slice(-5e6) : text, secrets));
+	}
+}
+
+// Every text file in the proof, whoever wrote it, loses the instance's keys and passwords.
+function redactTree(dir, secrets) {
+	for (const rel of filesUnder(dir, dir)) {
+		if (!/\.(json|jsonl|log|txt|md|yaml)$/.test(rel)) continue;
+		const file = path.join(dir, rel);
+		const text = fs.readFileSync(file, 'utf8');
+		const clean = redact(text, secrets);
+		if (clean !== text) fs.writeFileSync(file, clean);
 	}
 }
 
@@ -122,12 +133,19 @@ export async function runJourneys(state, proofDir, suites, only) {
 }
 
 export async function verify({ piece, instance, worktree, suites: suiteMode, only, keep }) {
-	const proof = proofDirFor(piece, worktree, instance);
+	const unlock = lockInstance(instance);
+	let proof;
+	try {
+		proof = proofDirFor(piece, worktree, instance);
+	} catch (error) {
+		unlock();
+		throw error;
+	}
 	const started = new Date().toISOString();
 	const meta = { piece, sha: proof.sha, dirty: proof.dirty, worktree, branch: git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD'), instance, started };
 	const record = { meta, launch: null, doctor: null, suites: [], journeys: [], cleanup: null, errors: [] };
-	const save = () => fs.writeFileSync(path.join(proof.dir, 'run.json'), JSON.stringify(record, null, 2));
 	let secrets = [];
+	const save = () => fs.writeFileSync(path.join(proof.dir, 'run.json'), redact(JSON.stringify(record, null, 2), secrets));
 	try {
 		try {
 			const state = await launch({ name: instance, worktree });
@@ -158,12 +176,14 @@ export async function verify({ piece, instance, worktree, suites: suiteMode, onl
 		record.meta.finished = new Date().toISOString();
 		if (!keep) record.cleanup = await cleanup(instance);
 		save();
-		writeReport(proof.dir, record, { kept: keep });
+		writeReport(proof.dir, record, { kept: keep, redact: (text) => redact(text, secrets) });
+		redactTree(proof.dir, secrets);
 		fs.rmSync(proof.lock, { recursive: true, force: true });
+		unlock();
 	}
 	const survived = ['report.md', 'run.json'].every((f) => fs.existsSync(path.join(proof.dir, f)));
 	const count = (v) => record.journeys.filter((r) => r.kind === 'promise' && r.verdict === v).length;
 	const ok = record.errors.length === 0 && record.suites.every((s) => s.ok) && record.journeys.every((r) => r.verdict !== 'fail') && survived;
-	const summary = `promises: ${count('pass')} pass, ${count('fail')} fail, ${count('not built')} not built; suites: ${record.suites.filter((s) => s.ok).length}/${record.suites.length} ok; system checks: ${record.journeys.filter((r) => r.kind === 'system' && r.verdict === 'pass').length}/${SYSTEM_CHECKS.length} pass; proof survived cleanup: ${survived}${record.errors.length ? `\nerrors: ${record.errors.join('; ')}` : ''}`;
+	const summary = `promises: ${count('pass')} pass, ${count('fail')} fail, ${count('not built')} not built; suites: ${record.suites.filter((s) => s.ok).length}/${record.suites.length} ok; system checks: ${record.journeys.filter((r) => r.kind === 'system' && r.verdict === 'pass').length}/${record.journeys.filter((r) => r.kind === 'system').length} pass; proof survived cleanup: ${survived}${record.errors.length ? `\nerrors: ${record.errors.join('; ')}` : ''}`;
 	return { ok, proofDir: proof.dir, summary };
 }

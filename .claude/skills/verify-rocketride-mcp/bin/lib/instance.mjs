@@ -119,6 +119,25 @@ export function writeState(name, state) {
 	fs.renameSync(`${p}.tmp`, p);
 }
 
+// One verify per instance at a time: a second one would stop the first one's test engine.
+// The lock holds its pid, so a lock left by a run that died is taken over.
+export function lockInstance(name) {
+	const dir = path.join(ROOT, 'locks');
+	fs.mkdirSync(dir, { recursive: true });
+	const file = path.join(dir, `${name}.pid`);
+	const holder = Number(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 0);
+	if (holder && holder !== process.pid) {
+		try {
+			process.kill(holder, 0);
+			throw new Error(`instance ${name} is being verified by pid ${holder}; wait for it or use another --instance`);
+		} catch (error) {
+			if (error.code !== 'ESRCH') throw error;
+		}
+	}
+	fs.writeFileSync(file, String(process.pid));
+	return () => fs.rmSync(file, { force: true });
+}
+
 export function listInstances() {
 	try {
 		return fs.readdirSync(path.join(ROOT, 'instances'));

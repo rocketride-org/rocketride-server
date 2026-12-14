@@ -33,7 +33,7 @@ Options: `--instance <name>` (default: the worktree folder name), `--suites none
 
 Ready means an MCP client lists tools on both engines, not just that a port answers.
 
-Isolation: an instance claims one of three slots (`~/.rocketlib/verify-rocketride-mcp/slots/`). Slot n owns ports `48000 + 350n` to `+306`: three 100-port task windows (SaaS, OSS, test engine), then SaaS, OSS and test-engine HTTP, pgvector, broker, host page and conformance proxy. It keeps its stores, temp dir, logs and keys in `~/.rocketlib/verify-rocketride-mcp/instances/<name>/`, its databases in its own container, and nothing in the local MySQL or Postgres. Engines start from a clean environment with every inherited `RR_*`, `ROCKETRIDE_*` and `MCP_*` variable removed. Two or three builders run at once.
+Isolation: an instance claims one of three slots (`~/.rocketlib/verify-rocketride-mcp/slots/`). Slot n owns ports `48000 + 350n` to `+306`: three 100-port task windows (SaaS, OSS, test engine), then SaaS, OSS and test-engine HTTP, pgvector, broker, host page and conformance proxy. It keeps its stores, temp dir, logs and keys in `~/.rocketlib/verify-rocketride-mcp/instances/<name>/`, its databases in its own container, and nothing in the local MySQL or Postgres. Engines start from a clean environment with every inherited `RR_*`, `ROCKETRIDE_*` and `MCP_*` variable removed. Two or three builders run at once. One instance runs one verify at a time (`locks/<name>.pid`); a second on the same instance is refused, because its end would stop the first one's test engine.
 
 ## Doctor
 

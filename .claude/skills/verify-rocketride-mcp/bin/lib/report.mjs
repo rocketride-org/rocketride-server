@@ -14,7 +14,7 @@ export const STAND_INS = [
 	'SaaS: the extension runs from a git archive of the saas ref (or RRV_SAAS_DIR) inside this engine; no Redis, Stripe or Zitadel; credits come from the .bootstrap manifest.',
 ];
 
-export function writeReport(dir, record, { kept }) {
+export function writeReport(dir, record, { kept, redact = (t) => t }) {
 	const m = record.meta;
 	const promises = record.journeys.filter((r) => r.kind === 'promise');
 	const system = record.journeys.filter((r) => r.kind === 'system');
@@ -56,5 +56,5 @@ export function writeReport(dir, record, { kept }) {
 	lines.push('## Doctor', '');
 	for (const c of record.doctor?.checks ?? []) lines.push(`- ${c.ok ? 'PASS' : 'FAIL'} ${cell(c.check)}: ${cell(c.detail)}`);
 	lines.push('', '## Cleanup', '', kept ? 'Kept running (--keep). Run `rrv cleanup` when done.' : '```json\n' + JSON.stringify(record.cleanup, null, 2) + '\n```', '');
-	fs.writeFileSync(path.join(dir, 'report.md'), lines.join('\n'));
+	fs.writeFileSync(path.join(dir, 'report.md'), redact(lines.join('\n')));
 }
