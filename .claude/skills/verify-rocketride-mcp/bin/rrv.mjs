@@ -34,6 +34,8 @@ const instance = opts.instance || defaultInstanceName(worktree);
 const print = (o) => console.log(JSON.stringify(o, null, 2));
 
 try {
+	// The name becomes a path that cleanup deletes, so `..`, `.` or `/` must never reach it.
+	if (!/^[a-z0-9-]+$/.test(instance)) throw new Error(`--instance must match [a-z0-9-]+, got ${JSON.stringify(instance)}`);
 	if (command === 'launch') {
 		const s = await launch({ name: instance, worktree });
 		print({ instance, ports: s.ports, ready: s.readyAt });
