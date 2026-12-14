@@ -203,7 +203,9 @@ export function hintFor(err: unknown, uri?: string): string {
  * that websocket transports are closing trips libuv's Windows
  * `async.c` assertion (exit 0xC0000409) at teardown. An unref'd timer
  * force-exits only if something leaks a handle and the process would
- * otherwise hang.
+ * otherwise hang. It is armed once stdout has taken everything written
+ * to it: a slow reader leaves writes pending, and exiting then drops
+ * them (a `--json` result cut at a 64 KB boundary, still exit 0).
  *
  * @param options - Parsed command options (carries `--json` and `--uri`).
  * @param fn - The command body; returns its exit code.
@@ -220,8 +222,11 @@ export async function runCliCommand(options: ConnectionOptions, fn: (out: Output
 		out.finish();
 	}
 	process.exitCode = code;
-	const forceExit = setTimeout(() => process.exit(code), 2000);
-	forceExit.unref();
+	// The empty write's callback runs after every earlier write has left the process
+	process.stdout.write('', () => {
+		const forceExit = setTimeout(() => process.exit(code), 2000);
+		forceExit.unref();
+	});
 }
 
 /**

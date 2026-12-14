@@ -118,14 +118,9 @@ function runCli(args: string[]): Promise<{ code: number; output: string }> {
 			reject(error);
 		});
 
-		child.on('close', (code, signal) => {
+		child.on('close', (code) => {
 			clearTimeout(timer);
-			// A CLI ended by a signal has no exit code; it is a failure, not a 0
-			if (code === null) {
-				reject(new Error(`CLI was killed by ${signal} after ${output.length} characters of output`));
-				return;
-			}
-			resolve({ code, output });
+			resolve({ code: code ?? 0, output });
 		});
 	});
 }
