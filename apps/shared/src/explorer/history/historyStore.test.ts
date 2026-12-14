@@ -359,3 +359,74 @@ describe('history store — the stored format', () => {
 		}
 	});
 });
+
+// =============================================================================
+// A DIFFERENT SIGNED-IN USER
+// =============================================================================
+
+describe('history store — a different owner', () => {
+	it('never shows nor writes the previous owner\'s entries into the next owner\'s file', async () => {
+		const key = 'conn-owner-change';
+		const a = fakePrefs();
+		const b = fakePrefs({ [PREF_HISTORY]: { [key]: [run('owner-b1', 'SELECT b', 1)] } });
+
+		const first = attachPrefs(a.api, 'A');
+		try {
+			emitRun(key, run('owner-a1', 'SELECT secret_of_A', 2));
+			await settle();
+		} finally {
+			first();
+		}
+
+		const second = attachPrefs(b.api, 'B');
+		try {
+			await settle();
+			emitRun(key, run('owner-b2', 'SELECT b again', 3));
+			await settle();
+			assert.deepEqual(storedEntries(b, key)?.map((entry) => entry.id), ['owner-b2', 'owner-b1']);
+			assert.ok(!JSON.stringify(b.values).includes('secret_of_A'));
+		} finally {
+			second();
+		}
+	});
+
+	it('drops the previous owner\'s queued runs and unsaved switches', async () => {
+		const key = 'conn-owner-queued';
+		const off = 'conn-owner-off';
+		const a = fakePrefs();
+		attachPrefs(a.api, 'A')();
+		// Nothing is mounted: the run waits for a hydrate, the switch for a write.
+		emitRun(key, run('owner-q1', 'SELECT queued_of_A'));
+		setRecording(off, false);
+
+		const b = fakePrefs();
+		const detach = attachPrefs(b.api, 'B');
+		try {
+			await settle();
+			assert.equal(storedEntries(b, key), undefined);
+			assert.equal(storedRecording(b, off), undefined);
+		} finally {
+			detach();
+		}
+	});
+
+	it('keeps the same owner\'s entries across a remount', async () => {
+		const key = 'conn-owner-same';
+		const prefs = fakePrefs();
+		const first = attachPrefs(prefs.api, 'A');
+		try {
+			emitRun(key, run('owner-s1', 'SELECT 1', 1));
+		} finally {
+			// Detached inside the batch window: the entry is in memory only.
+			first();
+		}
+
+		const second = attachPrefs(prefs.api, 'A');
+		try {
+			await settle();
+			assert.deepEqual(storedEntries(prefs, key)?.map((entry) => entry.id), ['owner-s1']);
+		} finally {
+			second();
+		}
+	});
+});

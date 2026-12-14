@@ -96,6 +96,17 @@ function hasStoreApi(client: RocketRideClient): boolean {
 	return typeof (client as unknown as { fsReadJson?: unknown }).fsReadJson === 'function';
 }
 
+/**
+ * The signed-in user the client speaks for; null when anonymous (or a stub
+ * client with no account API).
+ *
+ * @param client - The client to inspect.
+ * @returns The user id, or null.
+ */
+function accountUserId(client: RocketRideClient): string | null {
+	return typeof client.getAccountInfo === 'function' ? (client.getAccountInfo()?.userId ?? null) : null;
+}
+
 // =============================================================================
 // PARTITIONS
 // =============================================================================
@@ -150,6 +161,23 @@ export interface WorkspaceSnapshot {
 	/** Setting OVERRIDES (deltas only) — the MERGED view across the shell
 	 *  partition and every loaded partition's own `settings` section. */
 	settings: Record<string, SettingValue>;
+	/** The writers the view is handed. See {@link ViewWriters}. */
+	writers: ViewWriters;
+}
+
+/**
+ * The active-app writers the view is handed, bound to the signed-in user they
+ * were handed out under. One handed out before a user change refuses every
+ * write after it: whatever the view built from the previous user's state
+ * (Documents' open tabs) is that user's, and never reaches the next user's
+ * file. One handed out to the new user's view refuses writes until their
+ * workspace has loaded: until then the view shows the defaults (or the
+ * previous user's last app), so what it writes is built from those (a grid
+ * spreading the default layouts) and would replace the new user's saved values.
+ */
+export interface ViewWriters {
+	updatePrefs: (patch: Partial<WorkspacePrefs>) => void;
+	updateAppState: (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
 }
 
 /** Construction options. */
@@ -203,6 +231,12 @@ export class WorkspaceStore {
 	private seeded = false;
 	private preAuthSeeded = false;
 	private diskLoaded = false;
+	/** The user the in-memory state belongs to (undefined before the first load). */
+	private loadedUserId: string | null | undefined = undefined;
+	/** Bumped on a user change: a read started for the previous user is discarded. */
+	private userEpoch = 0;
+	/** The writers handed to the view under the current user. */
+	private viewWriters: ViewWriters = this.bindViewWriters();
 
 	/** ONE debounce timer PER PARTITION. A single shared timer would drop a
 	 *  write to partition A when B changed inside the same window — which the
@@ -297,6 +331,7 @@ export class WorkspaceStore {
 			prefs: slice.prefs,
 			appState: slice.appState,
 			settings: this.mergedSettings(),
+			writers: this.viewWriters,
 		};
 	}
 
@@ -333,9 +368,109 @@ export class WorkspaceStore {
 			return;
 		}
 
+		const userId = accountUserId(client);
+		if (this.diskLoaded && userId !== this.loadedUserId) this.resetForUserChange();
 		if (this.diskLoaded) return;
 		this.diskLoaded = true;
+		this.loadedUserId = userId;
 		void this.load();
+	}
+
+	/**
+	 * Drops everything held for the previous user so the next load reads the
+	 * new user's files. Pending writes are discarded, not flushed: the
+	 * connection is already the new user's, so a flush would write the old
+	 * user's state into the new user's workspace.
+	 */
+	private resetForUserChange(): void {
+		this.userEpoch++;
+		for (const timer of this.appSaveTimers.values()) clearTimeout(timer);
+		this.appSaveTimers.clear();
+		clearTimeout(this.globalSaveTimer);
+		this.globalSaveTimer = undefined;
+		// An attach still reading for the previous user counts as attached.
+		const dropped = [...new Set([...Object.keys(this.partitions), ...this.partitionLoads.keys()])];
+		this.partitionLoads.clear();
+		this.partitions = {};
+		this.shellPrefs = {};
+		this.shellSettings = {};
+		this.requestedAppId = null;
+		this.loaded = false;
+		this.diskLoaded = false;
+		this.viewWriters = this.bindViewWriters();
+		// Republish so mirrored topics stop carrying the previous user's bags.
+		this.notifyPrefs(SHELL_PARTITION);
+		for (const partition of dropped) this.notifyPrefs(partition);
+		this.commit();
+		// step: read every other attached partition again, now as the new
+		// user — nothing re-attaches them, so a mounted realm would hold {}
+		// and a headless host's next write would seed defaults over the new
+		// user's file. The partition load() reads (or a headless host's
+		// placeholder, never read) is left to load().
+		const loadOwned = this.loadOwnedPartition();
+		for (const partition of dropped) if (partition !== loadOwned) void this.ensurePartition(partition);
+	}
+
+	/** The app partition {@link load} reads (a headless host's placeholder, never read). */
+	private loadOwnedPartition(): Partition {
+		return appPartition(this.startupAppId ?? this.defaultAppId, this.preview);
+	}
+
+	/** True between a user change and the new user's load. */
+	private awaitingUserLoad(): boolean {
+		return this.userEpoch > 0 && !this.loaded;
+	}
+
+	/**
+	 * Whether a direct write must be dropped: it targets a partition the new
+	 * user's {@link load} is still reading (global.json, the startup app). The
+	 * chrome and the view writing those are still the previous user's, and a
+	 * direct write cannot say whose it is, so it is dropped rather than held
+	 * (held, it would land the previous user's value on the new user's file).
+	 * A realm's bus write first awaits the read, so it lands once it is done.
+	 *
+	 * @param partition - The partition about to be written.
+	 * @returns True when the write is dropped.
+	 */
+	private refusedDuringUserLoad(partition: Partition): boolean {
+		return this.awaitingUserLoad() && (partition === SHELL_PARTITION || partition === this.loadOwnedPartition());
+	}
+
+	/**
+	 * Mints the writers for the current user (see {@link ViewWriters}).
+	 *
+	 * @returns Writers bound to the current user epoch.
+	 */
+	private bindViewWriters(): ViewWriters {
+		const epoch = this.userEpoch;
+		// The write itself refuses until the new user's workspace has loaded.
+		const run = (write: () => void): void => {
+			if (epoch === this.userEpoch) write();
+		};
+		return {
+			updatePrefs: (patch) => run(() => this.updatePrefs(patch)),
+			updateAppState: (updater) => run(() => this.updateAppState(updater)),
+		};
+	}
+
+	/**
+	 * The read a write must wait for: a partition not in memory whose
+	 * {@link ensurePartition} read is in flight. Writing now would seed it from
+	 * defaults, and the read would then keep that seed over the saved file.
+	 *
+	 * @param partition - The partition about to be written.
+	 * @param write - Re-runs the write once the read has landed.
+	 * @returns True when the write was deferred.
+	 */
+	private deferWhileLoading(partition: Partition, write: () => void): boolean {
+		const loading = this.partitions[partition] ? undefined : this.partitionLoads.get(partition);
+		if (!loading) return false;
+		const epoch = this.userEpoch;
+		// A write made for one user never lands in the next user's files.
+		void loading.then(() => {
+			if (epoch === this.userEpoch) write();
+		});
+		return true;
 	}
 
 	/** Whether writes are safe: a live client that exposes the store API. */
@@ -363,8 +498,19 @@ export class WorkspaceStore {
 			return;
 		}
 
+		const epoch = this.userEpoch;
+		// step: register the startup partition's read, so an attach shares it
+		// and a write to that partition waits for it (deferWhileLoading)
+		// instead of seeding defaults the read would then keep
+		const owned = this.headless ? undefined : this.loadOwnedPartition();
+		let landed!: () => void;
+		const reading = new Promise<void>((resolve) => (landed = resolve));
+		if (owned && !this.partitions[owned]) this.partitionLoads.set(owned, reading);
+		// A realm's shell write waits for the new user's global.json the same way
+		if (epoch > 0) this.userShellRead = reading;
 		try {
 			const globalFile = await client.fsReadJson<GlobalFile>(partitionPath(this.workspaceDir, SHELL_PARTITION)).catch(() => null);
+			if (epoch !== this.userEpoch) return;
 
 			// Active app: URL deep-link or built-in default.
 			this.activeAppId = this.startupAppId ?? this.defaultAppId;
@@ -384,6 +530,7 @@ export class WorkspaceStore {
 					/* no saved state */
 				}
 			}
+			if (epoch !== this.userEpoch) return;
 
 			// step: merge, never replace — a partition that entered memory
 			// during the awaits above (a realm's attach, an early write) must
@@ -397,11 +544,16 @@ export class WorkspaceStore {
 			this.commit();
 		} catch {
 			// Best-effort: a missing or corrupt workspace must not block the shell.
+			if (epoch !== this.userEpoch) return;
 			this.activeAppId = this.defaultAppId;
 			this.partitions = { ...this.partitions, [this.activePartition]: this.partitions[this.activePartition] ?? makeDefaultAppState() };
 			this.seeded = true;
 			this.loaded = true;
 			this.commit();
+		} finally {
+			if (owned && this.partitionLoads.get(owned) === reading) this.partitionLoads.delete(owned);
+			if (this.userShellRead === reading) this.userShellRead = undefined;
+			landed();
 		}
 	}
 
@@ -500,6 +652,7 @@ export class WorkspaceStore {
 	 * @param newAppId - The app to switch to.
 	 */
 	private async switchTo(newAppId: string): Promise<void> {
+		const epoch = this.userEpoch;
 		// 1. Flush the outgoing partition now — no in-flight debounce is lost.
 		clearTimeout(this.appSaveTimers.get(this.activePartition));
 		this.appSaveTimers.delete(this.activePartition);
@@ -526,6 +679,7 @@ export class WorkspaceStore {
 				/* no saved state for this app */
 			}
 		}
+		if (epoch !== this.userEpoch) return;
 
 		// Superseded by a request for another app: that one commits, this one
 		// never shows. (A request for the outgoing app still commits here; see
@@ -539,8 +693,19 @@ export class WorkspaceStore {
 		this.scheduleGlobalWrite();
 	}
 
-	/** Applies an updater to the active partition's slice and schedules a write. */
-	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState): void {
+	/**
+	 * Applies an updater to the active partition's slice and schedules a write.
+	 *
+	 * Refused between a user change and the new user's load: the view still
+	 * shows the previous user's state, so a write then (Documents' teardown
+	 * flush, an edit in the old view) carries that state into the new user's
+	 * file, or seeds defaults over it. The {@link ViewWriters} refuse it too.
+	 *
+	 * @param updater - Functional updater over the active slice.
+	 * @returns False when the write was refused.
+	 */
+	private updateActive(updater: (prev: AppWorkspaceState) => AppWorkspaceState): boolean {
+		if (this.userEpoch > 0 && !this.loaded) return false;
 		const partition = this.activePartition;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		this.partitions = { ...this.partitions, [partition]: updater(current) };
@@ -549,6 +714,7 @@ export class WorkspaceStore {
 		// The mirror must see shell-driven changes too (a theme toggle in the
 		// chrome is the same fact as a realm's setPref).
 		this.notifyPrefs(partition);
+		return true;
 	}
 
 	/**
@@ -557,7 +723,7 @@ export class WorkspaceStore {
 	 * @param patch - Partial prefs to merge.
 	 */
 	public updatePrefs = (patch: Partial<WorkspacePrefs>): void => {
-		this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...patch } }));
+		if (!this.updateActive((s) => ({ ...s, prefs: { ...s.prefs, ...patch } }))) return;
 		// theme and sidePanelOpen ALSO live in the shell partition so they
 		// survive app switches — mirror them there.
 		const shellPatch: Record<string, unknown> = {};
@@ -593,6 +759,7 @@ export class WorkspaceStore {
 	 * @param value - The override, or undefined to delete it.
 	 */
 	public updateSetting = (partition: Partition, key: string, value: SettingValue | undefined): void => {
+		if (this.refusedDuringUserLoad(partition)) return;
 		if (partition === SHELL_PARTITION) {
 			const next = { ...this.shellSettings };
 			if (value === undefined) delete next[key];
@@ -600,6 +767,7 @@ export class WorkspaceStore {
 			this.shellSettings = next;
 			this.scheduleGlobalWrite();
 		} else {
+			if (this.deferWhileLoading(partition, () => this.updateSetting(partition, key, value))) return;
 			const current = this.partitions[partition] ?? makeDefaultAppState();
 			const next = { ...(current.settings ?? {}) };
 			if (value === undefined) delete next[key];
@@ -665,6 +833,7 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim.
 	 */
 	public setPref(partition: Partition, key: string, value: unknown): void {
+		if (this.refusedDuringUserLoad(partition)) return;
 		if (partition === SHELL_PARTITION) {
 			this.shellPrefs = { ...this.shellPrefs, [key]: value };
 			this.scheduleGlobalWrite();
@@ -672,6 +841,7 @@ export class WorkspaceStore {
 			// so the React view re-renders with them.
 			if (key === 'theme' || key === 'sidePanelOpen') this.commit();
 		} else {
+			if (this.deferWhileLoading(partition, () => this.setPref(partition, key, value))) return;
 			const current = this.partitions[partition] ?? makeDefaultAppState();
 			this.partitions = { ...this.partitions, [partition]: { ...current, prefs: { ...current.prefs, [key]: value } } };
 			this.scheduleAppWrite(partition);
@@ -705,6 +875,8 @@ export class WorkspaceStore {
 	 * @param value - The value, stored verbatim. `undefined` DELETES it.
 	 */
 	public setAppStateKey(partition: Partition, key: string, value: unknown): void {
+		if (this.refusedDuringUserLoad(partition)) return;
+		if (this.deferWhileLoading(partition, () => this.setAppStateKey(partition, key, value))) return;
 		const current = this.partitions[partition] ?? makeDefaultAppState();
 		const appState = { ...current.appState };
 		if (value === undefined) delete appState[key];
@@ -722,24 +894,47 @@ export class WorkspaceStore {
 	 * @param partition - The partition to load.
 	 */
 	public ensurePartition(partition: Partition): Promise<void> {
-		if (partition === SHELL_PARTITION || this.partitions[partition]) return Promise.resolve();
+		// The shell partition is always in memory; after a user change its
+		// writes are refused until the new user's global.json is read, so a
+		// realm's write (prefsHost awaits this first) waits for that read.
+		if (partition === SHELL_PARTITION) return this.userShellRead ?? Promise.resolve();
+		if (this.partitions[partition]) return Promise.resolve();
 		// step: concurrent callers share ONE in-flight read — two reads of the
 		// same file race, and the later assignment would drop a write that
 		// landed between them
 		let pending = this.partitionLoads.get(partition);
 		if (!pending) {
 			pending = this.loadPartition(partition).finally(() => {
-				this.partitionLoads.delete(partition);
+				// A user change may have replaced this entry with the new user's read
+				if (this.partitionLoads.get(partition) === pending) this.partitionLoads.delete(partition);
 			});
 			this.partitionLoads.set(partition, pending);
 		}
 		return pending;
 	}
 
+	/**
+	 * Runs a realm's write once its partition is loaded (see
+	 * {@link ensurePartition}), unless the signed-in user changed meanwhile:
+	 * a write started for one user never lands in the next user's files.
+	 *
+	 * @param partition - The partition the write targets.
+	 * @param write - The write, e.g. a {@link setPref} call.
+	 */
+	public async writeWhenLoaded(partition: Partition, write: () => void): Promise<void> {
+		const epoch = this.userEpoch;
+		await this.ensurePartition(partition);
+		if (epoch === this.userEpoch) write();
+	}
+
 	/** In-flight {@link ensurePartition} reads, one per partition. */
 	private partitionLoads = new Map<Partition, Promise<void>>();
 
+	/** The new user's global.json read, while it is in flight (see {@link ensurePartition}). */
+	private userShellRead: Promise<void> | undefined;
+
 	private async loadPartition(partition: Partition): Promise<void> {
+		const epoch = this.userEpoch;
 		let slice: AppWorkspaceState | undefined;
 		if (this.canSave()) {
 			try {
@@ -749,6 +944,7 @@ export class WorkspaceStore {
 				/* no saved state for this partition */
 			}
 		}
+		if (epoch !== this.userEpoch) return;
 		// A partition that appeared during the read holds a NEWER write than
 		// the file — keep it.
 		if (this.partitions[partition]) return;
