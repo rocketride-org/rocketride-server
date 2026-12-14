@@ -11,15 +11,15 @@
  * Page Up/Down and Home/End, and its arrow bindings dispatch events that no
  * registered module consumes. The DataGrid therefore moves focus between
  * row elements itself, using these rules: the keys of the ARIA grid pattern
- * at row level (Arrow Up/Down, Page Up/Down, Home/End, Ctrl+Home/End), Enter
- * to activate and Space to toggle selection.
+ * at row level (Arrow Up/Down, Page Up/Down, Home/End, Ctrl+Home/End) and Enter
+ * to activate.
  */
 
 /** A key that moves the focused row. */
 export type RowMoveKey = 'ArrowUp' | 'ArrowDown' | 'PageUp' | 'PageDown' | 'Home' | 'End';
 
 /** What a key does on a focused row; null leaves the key to the browser. */
-export type RowKeyAction = { kind: 'move'; key: RowMoveKey } | { kind: 'activate' } | { kind: 'toggle' } | null;
+export type RowKeyAction = { kind: 'move'; key: RowMoveKey } | { kind: 'activate' } | null;
 
 /** The parts of a keyboard event the rules read. */
 export interface IRowKeyEvent {
@@ -47,25 +47,20 @@ export interface IRowFocus {
  */
 export interface IKeyboardGridAttributes {
 	'aria-label'?: string;
-	'aria-multiselectable'?: true;
 }
 
 const MOVE_KEYS: readonly string[] = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
 
 /**
  * The grid container's ARIA attributes beyond Tabulator's role="grid".
- * Keyboard rows are opt-in: a grid with neither an activate handler nor
- * selection gets none.
+ * Keyboard rows are opt-in: a grid without an activate handler gets none.
  *
- * @param opts - Whether Enter activates, whether rows are selectable, and the grid's title.
+ * @param opts - Whether Enter activates, and the grid's title.
  * @returns The attributes to spread on the container (empty for a plain grid).
  */
-export function keyboardGridAttributes(opts: { activatable: boolean; selectable: boolean; label?: string }): IKeyboardGridAttributes {
-	if (!opts.activatable && !opts.selectable) return {};
-	return {
-		...(opts.label !== undefined ? { 'aria-label': opts.label } : {}),
-		...(opts.selectable ? { 'aria-multiselectable': true } : {}),
-	};
+export function keyboardGridAttributes(opts: { activatable: boolean; label?: string }): IKeyboardGridAttributes {
+	if (!opts.activatable || opts.label === undefined) return {};
+	return { 'aria-label': opts.label };
 }
 
 /**
@@ -75,10 +70,10 @@ export function keyboardGridAttributes(opts: { activatable: boolean; selectable:
  * supported); Ctrl is accepted only with Home and End.
  *
  * @param event - The key and its modifiers.
- * @param opts - Whether Enter activates and Space toggles on this grid.
+ * @param opts - Whether Enter activates on this grid.
  * @returns The row action, or null.
  */
-export function classifyRowKey(event: IRowKeyEvent, opts: { activatable: boolean; selectable: boolean }): RowKeyAction {
+export function classifyRowKey(event: IRowKeyEvent, opts: { activatable: boolean }): RowKeyAction {
 	if (event.altKey || event.metaKey || event.shiftKey) return null;
 	if (MOVE_KEYS.includes(event.key)) {
 		if (event.ctrlKey && event.key !== 'Home' && event.key !== 'End') return null;
@@ -86,7 +81,6 @@ export function classifyRowKey(event: IRowKeyEvent, opts: { activatable: boolean
 	}
 	if (event.ctrlKey) return null;
 	if (event.key === 'Enter') return opts.activatable ? { kind: 'activate' } : null;
-	if (event.key === ' ') return opts.selectable ? { kind: 'toggle' } : null;
 	return null;
 }
 
@@ -190,19 +184,3 @@ export function resolveRefocus(prev: IRowFocus, shownKeys: readonly unknown[], a
 	return focusAfterRemoval(prev.index, shownKeys.length);
 }
 
-/**
- * The rows that stay selected after a data replace: those whose key was
- * selected before. Rows without a key cannot be matched and are dropped.
- *
- * @param selectedKeys - Keys of the rows selected before the replace.
- * @param keys - Keys of every row after it.
- * @returns Indexes into `keys`, in row order.
- */
-export function retainedRowIndexes(selectedKeys: readonly unknown[], keys: readonly unknown[]): number[] {
-	const wanted = new Set(selectedKeys.filter((key) => key != null));
-	const kept: number[] = [];
-	keys.forEach((key, index) => {
-		if (key != null && wanted.has(key)) kept.push(index);
-	});
-	return kept;
-}
