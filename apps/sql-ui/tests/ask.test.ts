@@ -46,7 +46,8 @@ describe('askOutcome', () => {
 			{ kind: 'refused', text: 'Generated query contains unsafe SQL' },
 		);
 		assert.deepEqual(askOutcome({ answer: 'There is no such table.', valid: false }), { kind: 'answer', text: 'There is no such table.' });
-		assert.equal(askOutcome({ valid: false }).kind, 'refused');
+		assert.deepEqual(askOutcome({ valid: false }), { kind: 'refused', text: 'The node returned no SQL and no answer.' });
+		assert.deepEqual(askOutcome({ sql: 'SELECT 1', valid: false }), { kind: 'refused', text: 'The node marked its SQL invalid and gave no reason.' });
 	});
 });
 
