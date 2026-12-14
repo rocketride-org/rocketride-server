@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-14T20:04:39.681Z
-// Source commit: 18664cee597a9427d01cc253c9170b3839b1facc
+// Generated:     2026-12-14T20:58:33.889Z
+// Source commit: e137482c0d20d140ff0386d19d55e30c1ac522c4
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -17492,27 +17492,13 @@ export interface IDataGridProps<Row extends Record<string, unknown>> {
     /** Row click (ignored for clicks on action buttons inside the row). */
     onRowClick?: (row: Row) => void;
     /**
-     * Enter on the focused row. Setting this or `selectable` turns on
+     * Enter on the focused row. Setting this turns on
      * keyboard rows: Arrow Up/Down, Page Up/Down and Home/End (also with
      * Ctrl) move focus between the displayed rows, a click focuses its row,
      * and tabbing back into the grid resumes from the row focused last. Pass
      * the `onRowClick` handler too when Enter should do what a click does.
      */
     onRowActivate?: (row: Row) => void;
-    /**
-     * Row selection: a click outside action buttons, or Space on the focused
-     * row, toggles the row. Read when the grid is built. Also turns on
-     * keyboard rows.
-     */
-    selectable?: boolean;
-    /**
-     * The selected rows after each change. A data replace keeps the rows
-     * whose Tabulator index value (`id` unless `options.index` names another
-     * field) is still present, and reports only when the set changed. A
-     * local page turn keeps the selection; a remote (`fetchPage`) page turn
-     * replaces the rows, so it reports the selection empty.
-     */
-    onSelectionChange?: (rows: Row[]) => void;
     /** Remote load failure (prior rows are kept; an overlay shows briefly). */
     onLoadError?: (error: Error) => void;
     /**
