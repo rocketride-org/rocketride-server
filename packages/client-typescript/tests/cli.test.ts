@@ -97,7 +97,7 @@ function serverArgs(): string[] {
 }
 
 /** Run the built CLI as a separate process and collect its output. */
-function runCli(args: string[]): Promise<{ code: number; output: string; stdout: string }> {
+function runCli(args: string[]): Promise<{ code: number; output: string; stdout: string; stderr: string }> {
 	return new Promise((resolve, reject) => {
 		const env = { ...process.env };
 		for (const name of CLI_ENV_VARS) delete env[name];
@@ -109,11 +109,15 @@ function runCli(args: string[]): Promise<{ code: number; output: string; stdout:
 		// stderr can land between two stdout chunks, so --json output is parsed from stdout alone
 		let output = '';
 		let stdout = '';
+		let stderr = '';
 		child.stdout.on('data', (chunk: string) => {
 			output += chunk;
 			stdout += chunk;
 		});
-		child.stderr.on('data', (chunk: string) => (output += chunk));
+		child.stderr.on('data', (chunk: string) => {
+			output += chunk;
+			stderr += chunk;
+		});
 
 		const timer = setTimeout(() => {
 			child.kill('SIGKILL');
@@ -127,7 +131,7 @@ function runCli(args: string[]): Promise<{ code: number; output: string; stdout:
 
 		child.on('close', (code) => {
 			clearTimeout(timer);
-			resolve({ code: code ?? 0, output, stdout });
+			resolve({ code: code ?? 0, output, stdout, stderr });
 		});
 	});
 }
@@ -439,6 +443,8 @@ describe('CLI profile Integration Tests', () => {
 		const thread = ['--thread', String(busiest.id), '--min-pct', '0'];
 		result = await runCli(['profile', 'tree', ...tokenArgs, ...thread, '--json', ...serverArgs()]);
 		expect(result.code).toBe(0);
+		// What reached stderr during a --json run, if anything, so the CI log shows its source
+		if (result.stderr) console.warn(`profile tree --json wrote to stderr:\n${result.stderr}`);
 		// Only that thread's calls, so the total is the one listed for it
 		expect(JSON.parse(result.stdout).total_calls).toBe(busiest.calls);
 
