@@ -29,8 +29,8 @@
 // passes through (`cell.h`). DOMPurify's default config keeps <img src>,
 // <picture>/<source srcset>, <video poster> and the like, so opening such a
 // file loaded a remote URL with no click: a way to tell a third party who
-// opened it, or to carry what a prompt-injected pipeline saw out in the URL
-// (R267). The table is the whole content, so only table markup and inline text
+// opened it, or to carry what a prompt-injected pipeline saw out in the URL.
+// The table is the whole content, so only table markup and inline text
 // formatting survive, and a link only to http(s) or mailto.
 // =============================================================================
 

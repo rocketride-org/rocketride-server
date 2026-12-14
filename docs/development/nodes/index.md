@@ -109,8 +109,10 @@ release only what is left.
 Producers are the other half of the contract: **declare the stream's byte count
 on `BEGIN`**, because that is the only signal telling a complete stream from a
 truncated one. Use the helpers in `ai.common.avi.descriptor` —
-`image_begin_payload`, `audio_begin_payload`, `video_begin_payload`, or the
-`forward_enriched_*` wrappers when you hold the whole payload in memory. A stream
+`description_to_payload(size=..., source_mime=..., ...)`, which writes whatever keys
+you pass it as one flat JSON object, or the `forward_enriched_*` wrappers when you
+hold the whole payload in memory. Nothing requires a key of you but the byte count is
+worth sending, and whatever you do send belongs in your node's README. A stream
 that declares nothing still completes on its own `END`, and several of them in a
 row are fine as long as each one ends. What the base cannot rescue is the one whose
 `END` never comes: with no byte count to check it against, it stays open until the
@@ -914,6 +916,44 @@ standalone catalog nodes.
    [Node Testing](testing.md)).
 
 ---
+
+## Publishing a node
+
+A server takes nodes from its developers: anyone who holds the `node.publish`
+permission on one of their teams may upload one. A published node runs under whichever runtime the operator
+chose with `--runtime` (a subprocess, a container or a pod): a subprocess runs
+the node's code on the server's own host, so whoever operates a server that
+takes nodes from developers it does not trust runs it with `--runtime=docker`
+or `--runtime=k8s`. A run downloads the version the server resolved for its
+owner, over its own channel to the server, once it has started, unpacks it
+into its `nodes/` folder, and loads the shared core and the nodes its pipeline
+names, and no other folder beside them. Two versions of one node do not run at
+once on runs that share a `nodes/` folder: the second starts once the run using
+the first has stopped.
+
+- **Upload.** `rocketride deploy add <node>.rrnode --kind node` stores the
+  package as the next version of `<developerId>.<name>`, the folder inside it
+  named `<developerId>__<name>`. The upload is refused if the package holds a
+  symlink, a C++ node, a `_depends_hooks.py`, a folder named `services.*`, a
+  name Windows rewrites on extraction (`\ : < > " | ? *`, a trailing dot or
+  space), two paths that differ only in case, a requirements or `overrides.txt`
+  file below the node's top folder, a requirement line that names an index, a
+  URL, a direct reference (`name @ ...`) or a local path, or an icon that is
+  not a plain SVG drawing.
+- **Publish.** `--deploy-to @me` or a team on the upload, or
+  `rocketride deploy` later, points a rung at a version, as for a pipe.
+  `@public` takes a version only once its review is approved (on a server
+  without reviewers, any version that did not fail).
+- **Catalogue.** The node catalogue and pipeline validation list a published
+  node, at the version its rungs serve, only to the people it is published to;
+  a node on `@public`, to everyone.
+- **Run.** A pipeline names the node by its id (`acme.echo`). Each run
+  resolves the version its caller's rungs serve, and refuses a node no rung
+  serves them. Two versions of one node never share an engine, and while one
+  runs, a run that needs another version of that node is refused. Before the
+  node loads, the run solves its requirements against the server's pins
+  (`uv pip compile -c`) and refuses, naming them, nodes that cannot be
+  installed together. The run's environment holds exact names only.
 
 ## Converting a Custom Node from 1.x
 

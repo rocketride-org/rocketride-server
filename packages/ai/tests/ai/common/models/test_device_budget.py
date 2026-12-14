@@ -333,6 +333,7 @@ def test_first_call_enters_whatever_it_costs():
 
 
 @pytest.mark.parametrize('extra, fits', [(0, True), (1, False)])
+@pytest.mark.full
 def test_second_call_enters_only_if_it_fits(extra, fits):
     """A second call enters only if it fits beside the first, margin included.
 
@@ -376,6 +377,7 @@ def test_memory_a_call_already_holds_is_not_counted_twice():
     second.leave()
 
 
+@pytest.mark.full
 def test_memory_held_while_the_device_was_idle_is_not_a_calls_progress():
     """What the process held when the device was last idle (loaded models) does not count against a call's cost."""
     budget = _gpu(_Probe(free=3000, allocated=3000))
@@ -386,6 +388,7 @@ def test_memory_held_while_the_device_was_idle_is_not_a_calls_progress():
     _leave_all([first, second])
 
 
+@pytest.mark.full
 def test_memory_freed_elsewhere_is_seen_without_a_release():
     """A waiter sees memory another process frees, without a call leaving."""
     probe = _Probe(free=1000)
@@ -401,6 +404,7 @@ def test_memory_freed_elsewhere_is_seen_without_a_release():
     waiter.leave()
 
 
+@pytest.mark.full
 def test_at_most_four_calls_on_a_gpu():
     """No more than ``MAX_CONCURRENT`` calls are inside a GPU, whatever memory is left."""
     budget = _gpu(_Probe(free=1e6))
@@ -409,6 +413,7 @@ def test_at_most_four_calls_on_a_gpu():
     _leave_all(calls)
 
 
+@pytest.mark.full
 def test_calls_enter_in_arrival_order():
     """A large waiting call is not overtaken by smaller ones that would fit."""
     budget = _gpu(_Probe(free=2000))
@@ -425,6 +430,7 @@ def test_calls_enter_in_arrival_order():
     small.leave()
 
 
+@pytest.mark.full
 def test_unknown_cost_runs_alone():
     """A call of unknown cost waits for the device to empty and keeps others out."""
     budget = _gpu(_Probe(free=1e6))
@@ -442,6 +448,7 @@ def test_unknown_cost_runs_alone():
     after.leave()
 
 
+@pytest.mark.full
 def test_cpu_slots():
     """A CPU guard admits ``CPU_SLOTS`` calls."""
     budget = _watched(DeviceBudget('cpu'))
@@ -497,6 +504,7 @@ def test_the_cache_is_released_once_the_device_stays_idle(monkeypatch):
     assert release.count == 1
 
 
+@pytest.mark.full
 def test_the_cache_is_kept_for_a_waiting_call(monkeypatch):
     """A call that leaves while another waits keeps the cache for it."""
     clock = _Clock(monkeypatch)
@@ -549,6 +557,7 @@ def test_a_call_inside_when_the_idle_spell_ends_keeps_the_cache(monkeypatch):
     assert release.inside_at == [0]
 
 
+@pytest.mark.full
 def test_a_call_in_the_idle_spell_keeps_the_cache_for_the_call_queued_behind_it(monkeypatch):
     """A call that enters during an idle spell ends it, so the cache stays when it hands over to a queued call."""
     clock = _Clock(monkeypatch)
@@ -902,6 +911,7 @@ def test_the_process_list_is_reused_for_a_while(monkeypatch):
     assert len(reads) == 1
 
 
+@pytest.mark.full
 def test_a_neighbour_means_one_call_at_a_time():
     """With a neighbour listed, a second call waits for the first."""
     budget = _gpu(_Probe(free=1e6), _Neighbours(present=True))
@@ -914,6 +924,7 @@ def test_a_neighbour_means_one_call_at_a_time():
     second.leave()
 
 
+@pytest.mark.full
 def test_calls_inside_finish_when_a_neighbour_appears():
     """Calls inside keep running when a neighbour appears; new ones wait."""
     neighbours = _Neighbours()
@@ -931,6 +942,7 @@ def test_calls_inside_finish_when_a_neighbour_appears():
     third.leave()
 
 
+@pytest.mark.full
 def test_a_lone_call_waits_for_memory_while_the_neighbour_drains():
     """Right after a neighbour appears, a lone call waits until its cost fits."""
     probe = _Probe(free=1000)
@@ -960,6 +972,7 @@ def test_a_lone_call_of_unknown_cost_enters_beside_a_neighbour():
     lone.leave()
 
 
+@pytest.mark.full
 def test_the_budget_returns_when_the_neighbour_leaves():
     """Once the neighbour leaves, calls share the device again."""
     neighbours = _Neighbours(present=True)
@@ -1425,6 +1438,7 @@ def test_weights_loaded_beside_a_call_join_the_base_and_its_memory_stays_its_own
     _leave_all([b, c])
 
 
+@pytest.mark.full
 def test_a_call_that_leaves_during_the_load_does_not_hide_the_weights(loads):
     """A call that frees its memory during the load does not make the weights look smaller (#3064, scenario S3)."""
     probe = _Probe(free=6000)
@@ -1543,6 +1557,7 @@ def test_after_the_load_an_idle_device_takes_its_base_again(loads):
     first.leave()
 
 
+@pytest.mark.full
 def test_an_idle_guard_takes_its_base_when_a_load_starts(loads):
     """What the device took while its guard sat idle is no call's progress: a load starting then takes the base."""
     probe = _Probe(free=8000)

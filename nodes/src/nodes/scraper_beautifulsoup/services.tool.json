@@ -1,5 +1,6 @@
 {
 	"title": "Web Scraper",
+	"version": "1.0.0",
 	"protocol": "scraper_beautifulsoup://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

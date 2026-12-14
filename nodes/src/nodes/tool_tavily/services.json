@@ -1,5 +1,6 @@
 {
 	"title": "Tavily",
+	"version": "1.0.0",
 	"protocol": "tool_tavily://",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],

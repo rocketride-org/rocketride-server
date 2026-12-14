@@ -383,10 +383,6 @@ export const Settings: React.FC = () => {
 	// the nav without a remount (an unsaved draft survives).
 	const [initialSection, setInitialSection] = useState<string | undefined>(undefined);
 
-	// The pre-run env gate's missing keys (from the open args) — seeded as
-	// empty required rows in the DEVELOPMENT env section's user scope.
-	const [envPrefill, setEnvPrefill] = useState<string[]>([]);
-
 	// Env connection slots (shared vs distinct + per-slot state) — drives how
 	// many Environment Variables sections the nav shows.
 	const [envSlots, setEnvSlots] = useState<EnvSlotsPayload | null>(null);
@@ -487,9 +483,6 @@ export const Settings: React.FC = () => {
 		const section = focus && Object.prototype.hasOwnProperty.call(FOCUS_TO_SECTION, focus) ? FOCUS_TO_SECTION[focus] : focus;
 		if (section) setInitialSection(section);
 		if (args.authError) setAuthError(args.authError);
-		// The env gate's keys REPLACE on every open — an argless open clears
-		// any previous gate (the old page's stale-prefill bug, fixed here).
-		setEnvPrefill(Array.isArray(args.envPrefill) ? args.envPrefill : []);
 	}, []);
 
 	useEffect(() => {
@@ -990,8 +983,7 @@ export const Settings: React.FC = () => {
 	// Environment Variables sections — one flat entry when dev and deploy
 	// share a connection, else an accordion with the two slots as children
 	// (the nav IS the server selector). The dev section always carries the
-	// id 'environment' (the deep-link vocabulary) and receives the gate's
-	// prefill keys; runs execute against the dev connection.
+	// id 'environment' (the deep-link vocabulary).
 	const envSections = useMemo<SettingsRichSection[]>(() => {
 		if (!envSlots) return [];
 		const bySlot = new Map(envSlots.slots.map((s) => [s.slot, s]));
@@ -999,13 +991,13 @@ export const Settings: React.FC = () => {
 		if (!dev) return [];
 		const deploy = envSlots.shared ? undefined : bySlot.get('deployment');
 		if (!deploy) {
-			return [{ id: 'environment', title: 'Environment Variables', order: 20, render: () => <EnvironmentSection slot={dev} label="Environment" requiredKeys={envPrefill} /> }];
+			return [{ id: 'environment', title: 'Environment Variables', order: 20, render: () => <EnvironmentSection slot={dev} label="Environment" /> }];
 		}
 		return [
-			{ id: 'environment', title: 'Development', group: ENVIRONMENT_GROUP, order: 20, render: () => <EnvironmentSection slot={dev} label="Development" requiredKeys={envPrefill} /> },
+			{ id: 'environment', title: 'Development', group: ENVIRONMENT_GROUP, order: 20, render: () => <EnvironmentSection slot={dev} label="Development" /> },
 			{ id: 'environment:deployment', title: 'Deployment', group: ENVIRONMENT_GROUP, order: 20, render: () => <EnvironmentSection slot={deploy} label="Deployment" /> },
 		];
-	}, [envSlots, envPrefill]);
+	}, [envSlots]);
 
 	// Account group — Profile (identity + workspace master card, absorbing the
 	// old Organization/Teams/Members tabs), Billing, API Keys. Only with a

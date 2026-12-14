@@ -15,9 +15,9 @@
 // =============================================================================
 
 import * as vscode from 'vscode';
-// Deep imports on purpose — ext-host-safe .ts leaves (see busHost.ts).
-import { registerOpHandlers } from 'shell/src/ops/busOps';
-import type { IOpBus, OpImplTable, ShellOpMap, ShellOpSpec } from 'shell/src/ops/busOps';
+// The shell's DOM-free entry (see busHost.ts).
+import { registerOpHandlers } from 'shell/core';
+import type { IOpBus, OpImplTable, ShellOpMap, ShellOpSpec } from 'shell/core';
 import type { HostOpMap } from 'shared/ops/hostOps';
 import type { DevToolStore } from '../providers/DevToolStore';
 

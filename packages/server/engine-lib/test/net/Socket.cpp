@@ -50,6 +50,7 @@ using RawSocket = SOCKET;
 _const RawSocket BadSocket = INVALID_SOCKET;
 _const int ErrAddrInUse = WSAEADDRINUSE;
 _const int ErrConnRefused = WSAECONNREFUSED;
+_const int ErrTimedOut = WSAETIMEDOUT;
 
 inline void closeRaw(RawSocket s) noexcept { ::closesocket(s); }
 
@@ -65,6 +66,7 @@ using RawSocket = int;
 _const RawSocket BadSocket = -1;
 _const int ErrAddrInUse = EADDRINUSE;
 _const int ErrConnRefused = ECONNREFUSED;
+_const int ErrTimedOut = ETIMEDOUT;
 
 inline void closeRaw(RawSocket s) noexcept { ::close(s); }
 
@@ -86,7 +88,7 @@ TEST_CASE("net::Socket connect tries each resolved address") {
     auto logScope = enableTestLogging(Lvl::Socket);
 
     // Listen on 127.0.0.1 only, on an ephemeral port. Hold [::1] on the same
-    // port bound but not listening, so a connect to ::1 is refused for certain
+    // port bound but not listening, so a connect to ::1 fails for certain
     // (nothing else can listen there) and only the IPv4 listener can answer
     RawSocket listener = BadSocket;
     RawSocket blocker = BadSocket;
@@ -184,7 +186,9 @@ TEST_CASE("net::Socket connect tries each resolved address") {
             closeRaw(probe);
             REQUIRE(probeResult != 0);
             if (haveIpv6) {
-                CHECK(probeError == ErrConnRefused);
+                // Refused on Linux and Windows, timed out on macOS CI (#4233)
+                CHECK((probeError == ErrConnRefused ||
+                       probeError == ErrTimedOut));
             }
         }
         LOG(Test,

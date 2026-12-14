@@ -81,7 +81,7 @@ def store():
     """Create a Store on a mock client whose collection is a mock."""
     config = {'database': 'testdb', 'collection': 'testcol', 'score': 0.5}
     client = MagicMock()
-    s = atlas_mod.Store('mongodb+srv', config, {}, client)
+    s = atlas_mod.Store('mongodb', config, {}, client)
     s.collection = MagicMock()
     s.database = MagicMock()
     s.doesCollectionExist = lambda *_a, **_kw: True

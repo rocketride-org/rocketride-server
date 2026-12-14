@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""An app runs its own pipe BY REFERENCE (R252, plan Appendix S).
+"""An app runs its own pipe BY REFERENCE.
 
 ``app: {appId, pipe, version}`` on ``execute`` and ``rrext_submit``: the
 server loads the pipe from a version it serves the caller, checks it is one
@@ -130,14 +130,18 @@ def app_version(monkeypatch):
 
 @pytest.fixture
 def data_path(monkeypatch):
-    """The engine's data path, in memory."""
+    """
+    The engine's data path, in memory.
+
+    An inline submit's process frame is answered as the engine answers it: the close body, the tree under the
+    number the server's ``_caller`` named, in the wire form ``_send_data`` returns.
+    """
 
     async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        subcommand = request['arguments']['subcommand']
-        if subcommand == 'open':
-            return {'body': {'pipeId': 1, 'traceId': 99}}
-        if subcommand == 'close':
-            return {'body': {'objects': 1, 'answer': 'ok'}}
+        arguments = request['arguments']
+        if arguments['subcommand'] == 'process':
+            tree = self.trace_ref(arguments['_caller']['traceId'])
+            return {'body': {'objects': 1, 'answer': 'ok', 'traceId': tree}}
         return {'body': {}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)

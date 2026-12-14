@@ -204,6 +204,7 @@ def test_a_lost_connection_is_reported_and_replaced(glb):
     assert glb.connections.open == 0
 
 
+@pytest.mark.full
 def test_end_instance_waits_for_a_statement_in_flight(glb, monkeypatch):
     """The pipe's close waits for its connection's statement in flight instead of closing it underneath."""
     pipe = _pipe(glb)

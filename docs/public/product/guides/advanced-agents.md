@@ -79,9 +79,7 @@ application and send it with each question; see
 carry chat history yet.
 
 Send only the history the agent needs: every message in it is sent to the LLM
-on every planning step. If a [`context_optimizer`](/nodes/context_optimizer)
-node runs before the agent, the agent gets the history that node leaves, which
-can be shorter.
+on every planning step.
 
 ## Guardrails in agent pipelines
 

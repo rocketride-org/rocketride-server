@@ -37,7 +37,7 @@ class EngineClient(Protocol):
         mimetype: Optional[str] = None,
         on_sse: Optional[Any] = None,
     ) -> Any: ...
-    async def get_services(self, *, definitions: bool = False) -> Dict[str, Any]: ...
+    async def get_services(self) -> Dict[str, Any]: ...
     async def get_service(self, name: str) -> Optional[Dict[str, Any]]: ...
     async def validate(self, pipeline: dict, source: Optional[str] = None) -> Dict[str, Any]: ...
     async def resolve_config(self, provider: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
@@ -127,10 +127,10 @@ class WsEngineClient:
         Args:
             uri: Engine address.
             auth: Credential the SDK connects with.
-            env: Passed to the SDK as-is. ``None`` keeps the SDK default --
-                ``os.environ`` plus ``./.env``, whose ``ROCKETRIDE_*`` vars
-                ``use()`` forwards to the engine as the run's env; ``{}``
-                forwards none.
+            env: Passed to the SDK as-is, which reads it only for its own
+                connection (``ROCKETRIDE_URI``, ``ROCKETRIDE_APIKEY``) and
+                sends none of it with a run. ``None`` keeps the SDK default
+                (``os.environ`` plus ``./.env``); ``{}`` reads none.
         """
         from rocketride import RocketRideClient  # deferred import; SDK on the engine env
 
@@ -225,10 +225,10 @@ class WsEngineClient:
             lambda: self._client.send(token, data, objinfo=objinfo, mimetype=mimetype, on_sse=on_sse)
         )
 
-    async def get_services(self, *, definitions: bool = False) -> Dict[str, Any]:
-        # definitions=True asks for every service's FULL definition (properties
-        # included), the form list_integrations / list_components read
-        return await self._guarded(lambda: self._client.get_services(definitions=definitions))
+    async def get_services(self) -> Dict[str, Any]:
+        # The services list: each node's summary (its credential needs
+        # included); one node's full definition comes from get_service()
+        return await self._guarded(lambda: self._client.get_services())
 
     async def get_service(self, name: str) -> Optional[Dict[str, Any]]:
         return await self._guarded(lambda: self._client.get_service(name))
@@ -469,10 +469,9 @@ def make_engine_client(config: Dict[str, Any]) -> EngineClient:
 
     ``local_engine`` (injected by ``ai.modules.mcp.initModule``, true only on a
     loopback bind) keeps the SDK's default env. Otherwise the client is built
-    with ``env={}``: the SDK would forward this process's ``ROCKETRIDE_*`` vars
-    on every ``use()``, and the engine applies a caller's env over the org,
-    team and user secrets -- so on a deployed engine the server's own vars
-    would override a customer's same-named secrets.
+    with ``env={}``, so this process's ``ROCKETRIDE_URI`` and key never stand
+    in for the connection the caller configured. The SDK sends no env with a
+    run on either bind.
     """
     config = config or {}
     uri = config.get('rocketride_uri') or os.environ.get('RR_MCP_ENGINE_URI') or ''

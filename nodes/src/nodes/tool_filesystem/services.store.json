@@ -1,5 +1,6 @@
 {
 	"title": "File Store",
+	"version": "1.0.0",
 	"protocol": "filestore://",
 	"classType": ["store"],
 	"capabilities": [],

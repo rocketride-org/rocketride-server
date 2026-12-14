@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "HTTP Results",
+	"version": "1.0.0",
 	//
 	// Required:
 	//		The protocol is the endpoint protocol
@@ -116,6 +117,10 @@
 		"lanes": {
 			"title": "Lanes",
 			"type": "array",
+			// One entry per lane: the node reads the LAST entry naming both a laneId and a result key
+			// (configured_keys) and ignores an incomplete one, so a rule on the items (the reserved
+			// result keys) judges the same entries
+			"itemKey": "laneId",
 			"item": {
 				"name": "lane",
 				"properties": ["laneId", "laneName"]
