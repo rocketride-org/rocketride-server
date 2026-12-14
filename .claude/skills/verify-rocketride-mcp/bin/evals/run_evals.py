@@ -118,9 +118,13 @@ async def judge(task: str, criteria: str, answer: str, steps: list[dict], usage:
         f'Final answer:\n<answer>\n{answer}\n</answer>\n'
         'Reply with only a JSON object: {"score": <0 to 1>, "reason": "<one sentence>"}.'
     )
-    reply = await llm.ainvoke([HumanMessage(content=prompt)])
-    match = re.search(r'\{.*\}', text_of(reply.content), re.S)
-    return json.loads(match.group(0)) if match else {'score': 0, 'reason': 'judge reply was not JSON'}
+    try:
+        reply = await llm.ainvoke([HumanMessage(content=prompt)])
+        match = re.search(r'\{.*\}', text_of(reply.content), re.S)
+        verdict = json.loads(match.group(0)) if match else {'score': 0, 'reason': 'judge reply was not JSON'}
+        return {'score': float(verdict['score']), 'reason': verdict.get('reason')}
+    except Exception as exc:
+        return {'score': 0.0, 'reason': f'judge failed: {exc!r}'}
 
 
 async def run_one(target: dict, caller: str, suite: dict, model_id: str) -> dict:
