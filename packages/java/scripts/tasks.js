@@ -50,6 +50,7 @@ const {
 	execCommand,
 	syncDir,
 	syncFile,
+	isListed,
 	formatSyncStats,
 	parallel,
 } = require('../../../scripts/lib');
@@ -302,12 +303,15 @@ function makeSyncOutputsAction(options = {}) {
 	return {
 		locks: ['java-src'],
 		run: async (ctx, task) => {
-			// Skip if already copied
+			// Skip if already copied, and still listed for the engine bundle: a compile that
+			// follows a downloaded engine drops the bundle's lists and leaves the jars in dist,
+			// and jars that are there but unlisted would be left out of the next bundle
 			if (
 				!options.force &&
 				!ctx.javaSourceChanged &&
 				(await exists(distCoreJar)) &&
-				(await exists(distDbgconnJar))
+				(await exists(distDbgconnJar)) &&
+				(await isListed(path.join(buildCoreDir, 'rocketride-core-1.0.jar'), { engine: true }))
 			) {
 				task.output = 'Already copied';
 				return;

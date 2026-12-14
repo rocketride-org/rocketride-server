@@ -112,10 +112,12 @@ const SEED_NODES_DIR = path.join(SEED_DIR, 'nodes');
 const ENGINE_INPUT_DIRS = ['engine', 'engine-core', 'engine-lib', 'engine-mod', 'cmake'];
 const ENGINE_INPUT_FILES = ['CMakeLists.txt', 'vcpkg.json'];
 
-// Never an input: the version files a configure generates, and the test trees
-// (engine-core/test, engine-lib/test, engine-mod/test), which build the test
-// binaries and no part of the engine
-const ENGINE_INPUT_EXCLUDE = ['version.h', 'version.rc', 'test'];
+// Never an input: the version files a configure generates. The test trees
+// (engine-core/test, engine-lib/test, engine-mod/test) ARE inputs, though they
+// build no part of the engine: a cached engine is taken as tested, so the
+// signature has to change when the tests do, or an edit to a test alone would
+// reuse the proof of the tests as they were
+const ENGINE_INPUT_EXCLUDE = ['version.h', 'version.rc'];
 
 // The vcpkg.json a node installs from too, and our ports and triplets
 const VCPKG_DIRS = {
@@ -181,10 +183,11 @@ const ENGINE_CACHE_PREFIX = `${ENGINE_CACHE_TAG}_rocketride-engine-`;
  * The signature of the C++ build: one hash over everything the engine and the
  * C++ node libraries are compiled from, and nothing else.
  *
- * The engine's sources and CMake files without their test trees, the vcpkg
- * manifest, ports, triplets and version, the Java sources behind the JRE and
- * the jars, and the whole folder of every C++ node (a folder under the node
- * sources with a CMakeLists.txt: found, not listed). Python is no part of it,
+ * The engine's sources and CMake files with their test trees (the tests a
+ * cached engine is taken to have passed), the vcpkg manifest, ports, triplets
+ * and version, the Java sources behind the jars and the Java version the JRE
+ * is downloaded by, and the whole folder of every C++ node (a folder under the
+ * node sources with a CMakeLists.txt: found, not listed). Python is no part of it,
  * so a change to rocketlib, ai or a Python node keeps the signature, and the
  * engine built from it.
  *
@@ -212,6 +215,11 @@ async function engineSignature(task) {
 		parts.push(`server/${file}=${crypto.createHash('sha256').update(text).digest('hex')}`);
 	}
 	parts.push(`java=${await cachedContentHash(JAVA_DIR, 'engine.inputs.java', { task, exclude: ['target'] })}`);
+	// The JRE in the bundle is downloaded by the Java version the root package.json
+	// names (packages/java reads it there, 17 when it names none): another version
+	// is another bundle
+	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
+	parts.push(`jdk=${rootPackage.java?.jdkVersion || '17'}`);
 	parts.push(`vcpkg=${await vcpkg.getVcpkgVersion()}`);
 
 	// Read when called: the nodes module reads this one's exports as it loads
@@ -680,6 +688,16 @@ function makeFetchAction(options = {}) {
 		run: async (ctx, task) => {
 			// Read from the fingerprint cache unless something moved - reading
 			// every tree takes ~10s
+			// --suffix named the release a whole server was downloaded from. The engine now
+			// comes from one cache, by the signature of its sources, so the option selects
+			// nothing: refused, rather than read and ignored
+			if (options.suffix) {
+				throw new Error(
+					`--suffix=${options.suffix} is retired: the engine is taken from the ${ENGINE_CACHE_TAG} ` +
+						'release by the signature of its C++ sources, whatever release a build is for. ' +
+						'Drop the option; pass --nodownload to compile instead of downloading'
+				);
+			}
 			task.output = 'Computing the engine signature...';
 			const signature = await engineSignature(task);
 			ctx.engineSignature = signature;
@@ -1480,8 +1498,31 @@ function makeRunAptestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
+			await recordSuitePassed(ctx, 'aptest', options);
 		},
 	};
+}
+
+/** The two suites an engine has to pass, whole, before its bundle is released (engine:mark-tested). */
+const ENGINE_SUITES = ['aptest', 'engtest'];
+
+/**
+ * Notes that one of the engine's suites passed in this invocation, on the engine
+ * that is in dist/server now.
+ *
+ * Only a whole run counts: with --catch the suite ran the tests the filter
+ * names, and a pass of those says nothing about the rest. The note lives in the
+ * invocation's context and nowhere else, so engine:mark-tested can tell a pass
+ * it has just seen from one it is only told about.
+ *
+ * @param {object} ctx - The invocation's shared context.
+ * @param {string} suite - 'aptest' or 'engtest'.
+ * @param {object} options - Builder options (catch).
+ */
+async function recordSuitePassed(ctx, suite, options = {}) {
+	if (options.catch?.length) return;
+	ctx._engineSuitesPassed = ctx._engineSuitesPassed ?? {};
+	ctx._engineSuitesPassed[suite] = await getState('server.buildHash');
 }
 
 function makeRunEngtestAction(options = {}) {
@@ -1500,6 +1541,7 @@ function makeRunEngtestAction(options = {}) {
 			// The tests build pipelines over the nodes of this build: its seeds, each C++ node with its library
 			args.push(`--nodes=${SEED_NODES_DIR}`);
 			await execCommand(exe, args, { task, cwd: DIST_DIR });
+			await recordSuitePassed(ctx, 'engtest', options);
 		},
 	};
 }
@@ -1845,14 +1887,18 @@ function makePackageAction(options = {}) {
  */
 function makeEnginePackageAction(options = {}) {
 	return {
-		run: async (_ctx, task) => {
+		run: async (ctx, task) => {
 			const signature = await getState('server.buildHash');
 			if (!signature) {
 				throw new Error('No engine built here — run engine:build first');
 			}
-			// Whatever an earlier run packed is gone before anything else is decided: a
-			// bundle left by a run that failed must never be the one a later run releases
-			await removeDirs([ENGINE_UNTESTED_DIR, ENGINE_BUNDLE_DIR]);
+			// Whatever an earlier run packed and did not release is gone before anything
+			// else is decided: a bundle left by a run that failed must never be the one a
+			// later run releases. The bundle that passed before stays where it is until
+			// another passes (engine:mark-tested replaces it): removing it here would leave
+			// an engine recorded as tested with nothing to publish
+			await removeDirs([ENGINE_UNTESTED_DIR]);
+			ctx._enginePacked = null;
 			if ((await getState('server.downloadHash')) === signature) {
 				task.output = 'The engine came from the cache: nothing to pack';
 				return;
@@ -1881,23 +1927,49 @@ function makeEnginePackageAction(options = {}) {
 			const state = await readJson(STATE_FILE);
 			delete state.server.releases;
 			await writeJson(path.join(ENGINE_UNTESTED_DIR, manifestFilename), state);
+			// The bundle this invocation packed: the only one its own test run may release
+			ctx._enginePacked = signature;
 			task.output = `Packaged ${distFilename} (${entries.length} files)`;
 		},
 	};
 }
 
-/** Records that aptest and engtest passed on this engine, and releases its bundle (engine:mark-tested). */
+/**
+ * Records that aptest and engtest passed on this engine, and releases its bundle (engine:mark-tested).
+ *
+ * It records what this invocation saw, never what it is told: both suites have to
+ * have run whole and passed here, on the engine that is in dist/server now
+ * (recordSuitePassed). Asked for by itself it is refused. After a filtered run
+ * (--catch) it records nothing and releases nothing, and says so: such a run is
+ * for debugging, and the next engine:test runs the suites whole.
+ */
 function makeEngineMarkTestedAction(options = {}) {
 	return {
-		run: async (_ctx, task) => {
+		run: async (ctx, task) => {
 			const signature = await getState('server.buildHash');
 			if (!signature) throw new Error('No engine built here — run engine:build first');
 
+			if (options.catch?.length) {
+				task.output =
+					'A filtered run (--catch) proves nothing of the whole suites: no pass recorded, no bundle released';
+				return;
+			}
+			const passed = ctx._engineSuitesPassed ?? {};
+			const missing = ENGINE_SUITES.filter((suite) => passed[suite] !== signature);
+			if (missing.length) {
+				throw new Error(
+					`engine:mark-tested records a pass this invocation saw, and ${missing.join(' and ')} did not ` +
+						'run whole and pass here on this engine: run engine:test'
+				);
+			}
+
 			// Only the bundle of the engine that was tested: a Release engine of this
-			// signature, packed by engine:package. A Sanitize engine has the same
-			// signature and no bundle
+			// signature, packed by engine:package in this invocation. A Sanitize engine
+			// has the same signature and no bundle, and a bundle another run left is
+			// not this run's to release
 			const { manifestFilename } = engineBundleInfo(signature, options);
 			const packed =
+				ctx._enginePacked === signature &&
 				(await distEngineType()) === 'Release' &&
 				(await exists(path.join(ENGINE_UNTESTED_DIR, manifestFilename)));
 			if (packed) {
@@ -1955,9 +2027,16 @@ function makeEnginePublishAction(options = {}) {
 	return {
 		description: 'Publishing engine bundle',
 		run: async (_ctx, task) => {
-			if (!(await exists(ENGINE_BUNDLE_DIR))) {
+			// The bundle of the engine in dist/server, and only once that engine passed:
+			// the folder can still hold the bundle of an engine that passed before
+			const signature = await getState('server.buildHash');
+			const tested = signature && (await getState('engine.tested')) === signature;
+			const manifest =
+				signature && path.join(ENGINE_BUNDLE_DIR, engineBundleInfo(signature, options).manifestFilename);
+			if (!tested || !(await exists(manifest))) {
 				throw new Error(
-					'No tested engine bundle here — run engine:test on an engine compiled as Release first'
+					'No tested bundle of the engine in dist/server here — ' +
+						'run engine:test on an engine compiled as Release first'
 				);
 			}
 			const publisher = path.join(PROJECT_ROOT, 'scripts', 'release', 'engine-cache-publish.mjs');

@@ -36,6 +36,7 @@ const {
 	DIST_ROOT,
 	exists,
 	syncFile,
+	isListed,
 	setState,
 	getState,
 	saveSourceHash,
@@ -117,8 +118,15 @@ function makeCopyOutputsAction(options = {}) {
 	return {
 		locks: ['parse'],
 		run: async (ctx, task) => {
-			// Skip if already copied
-			if (!options.force && !ctx.parseSourceChanged && (await exists(distParseJar))) {
+			// Skip if already copied, and still listed for the engine bundle: a compile that
+			// follows a downloaded engine drops the bundle's lists and leaves the jars in dist,
+			// and jars that are there but unlisted would be left out of the next bundle
+			if (
+				!options.force &&
+				!ctx.parseSourceChanged &&
+				(await exists(distParseJar)) &&
+				(await isListed(path.join(BUILD_DIR, 'rocketride-parse.jar'), { engine: true }))
+			) {
 				task.output = 'Already copied';
 				return;
 			}

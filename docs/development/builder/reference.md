@@ -157,8 +157,12 @@ whether the engine was compiled or downloaded.
 made from and nothing else:
 
 - `packages/server/engine`, `engine-core`, `engine-lib`, `engine-mod` and
-  `cmake`, without their `test` trees; `CMakeLists.txt` and `vcpkg.json`
-- the vcpkg version, and `packages/java`
+  `cmake`, their `test` trees included (a cached engine is taken as tested, so
+  an edit to a test alone has to be another signature); `CMakeLists.txt` and
+  `vcpkg.json`
+- the vcpkg version, `packages/java`, and the Java version the root
+  `package.json` names (`java.jdkVersion`), which the bundle's JRE is
+  downloaded by
 - the whole folder of every node under the node sources that has a
   `CMakeLists.txt` (found by that file, not listed anywhere)
 
@@ -179,9 +183,16 @@ registered, so nothing a build adds to `dist/server` afterwards is in it. It
 then stages what the two test binaries need around the engine (`engtest` builds
 pipelines, which import rocketlib, the ai modules and the nodes: the
 `server:build` steps) and runs `aptest` and `engtest`. A bundle that passes is
-moved to `dist/artifacts/engine`. An engine that came from the cache is not
-tested again: only bundles that passed are published. Neither is one that
-already passed here at this signature.
+moved to `dist/artifacts/engine`, where the one that passed before stays until
+then. An engine that came from the cache is not tested again: only bundles that
+passed are published. Neither is one that already passed here at this
+signature.
+
+A pass is recorded, and a bundle released, only by a run of `engine:test` in
+which both suites ran whole and passed, for the bundle that run packed. A run
+with `--catch` runs the tests it names and records nothing; `engine:mark-tested`
+asked for by itself is refused. `engine:publish` publishes only the bundle of
+the engine in `dist/server`, and only when that engine passed.
 
 In CI the build job uploads each bundle that passed, and the `engine-cache` job
 of `ci.yml` publishes them. `engine:publish` does the same from a machine with
@@ -220,7 +231,6 @@ of `ci.yml` publishes them. `engine:publish` does the same from a machine with
 ./builder build --sequential                # Run modules sequentially
 ./builder build --autoinstall               # Install missing tools automatically
 ./builder build --arch=arm                  # Target architecture (macOS cross-compile)
-./builder build --suffix=cpp-nodes          # Take the server from the server-v<version>-cpp-nodes release
 
 # Show help
 ./builder --help

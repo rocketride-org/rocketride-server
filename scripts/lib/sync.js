@@ -120,7 +120,7 @@ async function syncDir(
 	}
 
 	// Update list of dest files from this source for packaging
-	if (options.package && !dryRun && (changed || !(await isListed(src, options)))) {
+	if (options.package && !dryRun) {
 		const relPaths = Array.from(srcFiles, (name) => {
 			const destPath = path.join(dest, name);
 			const relPath = path.relative(SERVER_DIR, destPath);
@@ -129,29 +129,59 @@ async function syncDir(
 			}
 			return relPath;
 		});
-		await setState(['package', src], relPaths);
-		// A compiled output of the engine is listed for its bundle too (engine:package)
-		if (options.engine) await setState(['enginePackage', src], relPaths);
+		if (changed || !(await isListed(src, options, relPaths))) await listForPackaging(src, options, relPaths);
 	}
 
 	return stats;
 }
 
+/** Whether two lists of paths hold the same paths, in any order. */
+function samePaths(recorded, current) {
+	if (!Array.isArray(recorded) || recorded.length !== current.length) return false;
+	const held = new Set(recorded);
+	return current.every((entry) => held.has(entry));
+}
+
 /**
- * Whether a source is on the packaging lists it belongs to.
+ * Whether a source is on the packaging lists it belongs to, with the files it has now.
  *
- * A sync that copies nothing still has to list its files when they are not
- * listed: the lists can be dropped while the files stay in dist (a compile
- * after a downloaded engine drops the bundle's), and files a sync finds
- * identical would otherwise be left out of the next archive.
+ * A sync that copies nothing still has to list its files when the lists do not
+ * say what is in dist: the lists can be dropped while the files stay (a compile
+ * after a downloaded engine drops the bundle's), and a run that stopped between
+ * the two lists leaves one of them without a file the other names. Either way
+ * the next archive would leave files out, so the lists are compared with the
+ * files, not only looked for.
+ *
+ * @param {string} src - Source path the files are listed under
+ * @param {Object} [options] - The sync's options (engine)
+ * @param {string[]} [relPaths] - The files this source has in dist now; without
+ *        them only the lists' presence is checked (a caller that syncs nothing)
+ * @returns {Promise<boolean>}
+ */
+async function isListed(src, options = {}, relPaths) {
+	const packaged = await getState(['package', src]);
+	if (packaged === undefined || packaged === null) return false;
+	if (relPaths && !samePaths(packaged, relPaths)) return false;
+	if (!options.engine) return true;
+	const bundled = await getState(['enginePackage', src]);
+	if (bundled === undefined || bundled === null) return false;
+	return !relPaths || samePaths(bundled, relPaths);
+}
+
+/**
+ * Lists a source's files for packaging: on the engine bundle's list first where
+ * they belong to it, then on the server archive's. A run that stops between the
+ * two leaves the pair unequal to the files, which the next sync sees (isListed)
+ * and writes again.
  *
  * @param {string} src - Source path the files are listed under
  * @param {Object} options - The sync's options (engine)
- * @returns {Promise<boolean>}
+ * @param {string[]} relPaths - The files, relative to dist/server
  */
-async function isListed(src, options) {
-	if ((await getState(['package', src])) === undefined) return false;
-	return !options.engine || (await getState(['enginePackage', src])) !== undefined;
+async function listForPackaging(src, options, relPaths) {
+	// A compiled output of the engine is listed for its bundle too (engine:package)
+	if (options.engine) await setState(['enginePackage', src], relPaths);
+	await setState(['package', src], relPaths);
 }
 
 /**
@@ -216,14 +246,12 @@ async function syncFile(
 	}
 
 	// Update list of dest files from this source for packaging
-	if (options.package && !dryRun && (changed || !(await isListed(src, options)))) {
+	if (options.package && !dryRun) {
 		const relPath = path.relative(SERVER_DIR, dest);
 		if (relPath.startsWith('..')) {
 			throw new Error(`Destination path ${dest} is not a subdirectory of ${SERVER_DIR}`);
 		}
-		await setState(['package', src], [relPath]);
-		// A compiled output of the engine is listed for its bundle too (engine:package)
-		if (options.engine) await setState(['enginePackage', src], [relPath]);
+		if (changed || !(await isListed(src, options, [relPath]))) await listForPackaging(src, options, [relPath]);
 	}
 
 	return stats;
@@ -252,5 +280,6 @@ function formatSyncStats(stats, options = {}) {
 module.exports = {
 	syncDir,
 	syncFile,
+	isListed,
 	formatSyncStats,
 };
