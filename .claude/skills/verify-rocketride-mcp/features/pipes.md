@@ -1,0 +1,34 @@
+# Pipes
+
+A user's app runs any pipe it can see by its address, through the execute tool that matches the pipe's permission (the most permissive of its nodes'), with text, stored files and the parameters its author exposed. Long runs finish as an MCP task or through `monitor` and the store.
+
+## Sub-features
+
+- `p03-pipe-permission`: a pipe runs only through the tool for its permission; a node with no permission counts as destructive; the wrong tool names the right one; a destructive pipe asks first. Body unwritten (pieces 3 and 5).
+- `p04-node-permission`: every node shipped with the engine declares `permission`. Body written.
+- `p11-monitor-events`: `monitor` reports a finished run from events. Body unwritten (pieces 1 and 2).
+- `p13-pipe-by-address`: a pipe runs by address with text, stored files and its exposed parameters. Body unwritten (piece 5).
+- `p14-long-run`: a run over 45 seconds finishes as a task and through `monitor` plus `fs_read`. Body unwritten (piece 5).
+
+## How to get to it (user POV)
+
+- The model finds a pipe with `search`, which names its execute tool and parameters, then calls that tool with `{kind: "pipe", name: "<developerId>.<pipelineId>", args: {text, files, params}}`.
+
+## Driving it with rrv
+
+Preconditions:
+
+- The redesign surface is listed and `packages/ai/src/ai/modules/mcp/runs.py` exists.
+- alice has published test pipes to `@Alpha` through `ctx.sdk('alice', [{method: 'deploy.add_pipe', ...}])` from files under `ctx.scratch`.
+
+- **Node permission.** `nodes/test/test_permission.py` passes on the worktree's engine, and every `nodes/src/nodes/*/services*.json` has a top-level `permission` of `read`, `write` or `destructive` (`nodes-without-permission.json`).
+- **Permission routing (p03, to write).** Publish three pipes: echo (read nodes only), one with a write node, one with a node whose `services.json` lacks `permission` (a copy under `ctx.scratch` on the OSS engine, or a user-published node). Each runs through its tool; the other two tools answer an error naming it; the destructive one sends `elicitation/create` and a decline stops it.
+- **By address (p13, to write).** Seed `rrv/in.txt` in alice's store. Run the published pipe by address with `text`, `files: ["rrv/in.txt"]` and one exposed param. The output reflects all three. A param the node marks `"tool": false` is refused by name.
+- **Long run (p14, to write).** Publish a pipe that takes over 45 seconds (for example a node that sleeps; record which). Path 1: call with the SDK's task support (`client.experimental.tasks.callToolStream`) and wait for the task result. Path 2: call without tasks; the answer is "still running" with a token and an output path inside 45 seconds; `monitor` on the token returns done; `fs_read` on the output path returns the output.
+- **Monitor (p11, to write).** `monitor` on a finished run returns at once, on a running one returns when it ends, and on a token with nothing in progress counts as done.
+
+## Gotchas
+
+- The TypeScript SDK's tasks API targets the 2025-11-25 tasks types; the server's tasks extension is 2026-07-28. If they don't meet, record the raw JSON-RPC the server expects and drive it directly through `session.client.request`.
+- The SDK's default request timeout is 60 seconds; pass `{ timeoutMs }` to `ctx.call` for anything longer.
+- A first run that uses `embedding_transformer` downloads MiniLM (about 90 MB) into `~/.cache/huggingface`.

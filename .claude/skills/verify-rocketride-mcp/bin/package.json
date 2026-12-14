@@ -1,0 +1,15 @@
+{
+	"name": "verify-rocketride-mcp-tools",
+	"private": true,
+	"type": "module",
+	"description": "Pinned tools for verify-rocketride-mcp. Installed once per content hash into ~/.cache/verify-rocketride-mcp/, never into the worktree.",
+	"dependencies": {
+		"@cfworker/json-schema": "4.1.1",
+		"@modelcontextprotocol/conformance": "0.1.16",
+		"@modelcontextprotocol/ext-apps": "1.7.5",
+		"@modelcontextprotocol/sdk": "1.30.0",
+		"esbuild": "0.25.12",
+		"playwright-core": "1.66.0",
+		"zod": "4.4.3"
+	}
+}

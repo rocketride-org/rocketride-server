@@ -1,0 +1,41 @@
+# Scenarios of @modelcontextprotocol/conformance 0.1.16 that test the suite's reference
+# server rather than the protocol: they call its test tools (test_image_content,
+# test_elicitation, ...), read its test:// resources, or use capabilities RocketRide does not
+# declare, where "method not found" is the spec-correct answer. Checked on 2026-12-14 at
+# 491776ab4 against both the OSS and the SaaS engine.
+#
+# The suite fails the run when a listed scenario starts passing (a stale entry) or when an
+# unlisted one fails. Only add a scenario here with its reason. Never add one because the
+# server got it wrong: dns-rebinding-protection is not listed, on purpose.
+server:
+  # No logging capability is declared, so logging/setLevel is method-not-found.
+  - logging-set-level
+  # The server is stateless and issues no session id (optional in the spec), so the
+  # multiple-streams scenario only warns that it has no session to test.
+  - server-sse-multiple-streams
+  # No completions capability is declared.
+  - completion-complete
+  # These call the reference server's test tools, which RocketRide does not define.
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - tools-call-with-logging
+  - tools-call-with-progress
+  - tools-call-sampling
+  - tools-call-elicitation
+  - elicitation-sep1034-defaults
+  - elicitation-sep1330-enums
+  # These read the reference server's test:// resources.
+  - resources-read-text
+  - resources-read-binary
+  - resources-templates-read
+  # resources.subscribe is declared false, so subscribe and unsubscribe are method-not-found.
+  - resources-subscribe
+  - resources-unsubscribe
+  # No prompts capability is declared.
+  - prompts-list
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image
