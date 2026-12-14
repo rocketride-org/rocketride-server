@@ -96,7 +96,7 @@ All under `bin/`, run with the `rrv` entry point, which installs the pinned tool
 
 - `rrv verify|launch|doctor|cleanup|status|evals` (`rrv.mjs`).
 - `evals/run_evals.py` runs the suites; `rrv evals` calls it.
-- `py/boot_saas.py`, `py/saas_tool.py <module> [args]`, `py/saas_users.py <spec> <out>`, `py/broker.py <port>`, `py/sdk_call.py <uri> <key>` run on the worktree's engine Python (`dist/server/engine`); launch and journeys call them, so you rarely do.
+- `py/boot_saas.py`, `py/saas_tool.py <module> [args]`, `py/saas_users.py <spec> <out>`, `py/broker.py <port>`, `py/sdk_call.py <uri> <key>`, `py/publish_before_rule.py <spec>` run on the worktree's engine Python (`dist/server/engine`); launch and journeys call them, so you rarely do.
 - `conformance-baseline.yaml`: the conformance scenarios that need the suite's reference server. Add one only with its reason.
 
 ## Gotchas

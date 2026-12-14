@@ -70,7 +70,7 @@ from ai.account import account
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.file_store import normalize_path, parse_scope
 from ai.account.roots import KIND_TEAM
-from ai.account.pipe_deploy import listing_of
+from ai.account.pipe_deploy import listing_of, version_readme_refusal
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
@@ -330,6 +330,11 @@ class DeployPipeCommands(_DeployBase):
         # any version that did not fail. The internal rungs keep their rule.
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
+
+        # A pipe version goes live on any audience only with a real README (plan 5)
+        refusal = await version_readme_refusal(account, org_id, project_id, version)
+        if refusal:
+            raise ValueError(refusal)
 
         self._require_same_session(standing)
         dep = await account.deployments_deploy(org_id, team_id, project_id, version, actor, billing_team)

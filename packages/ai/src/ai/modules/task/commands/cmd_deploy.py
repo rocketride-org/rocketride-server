@@ -58,7 +58,7 @@
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import debug
 
@@ -80,9 +80,11 @@ from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
 from ai.account.pipe_bundle import (
+    bundle_readme,
     default_store_block,
     pipe_manifest,
     read_pipe_bundle,
+    readme_refusal,
     validate_store_block,
     write_pipe_content,
 )
@@ -891,7 +893,15 @@ class DeployCommands(_DeployBase):
             standing,
             "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
         )
-        return await self._add_version(request, args, project_id, pipeline, metadata, write_content)
+        return await self._add_version(
+            request,
+            args,
+            project_id,
+            pipeline,
+            metadata,
+            write_content,
+            go_live_refusal=readme_refusal(*bundle_readme(store_block, bundle)),
+        )
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
@@ -949,11 +959,15 @@ class DeployCommands(_DeployBase):
         artifact: Dict[str, Any],
         metadata: Dict[str, Any],
         write_content: Callable[[str, str, Dict[str, Any]], Awaitable[None]],
+        go_live_refusal: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Store ``artifact`` as the next version of ``project_id``, then point ``deployTo`` at it when asked.
 
         Shared by the pipe and node doors; each passes the content writer for
         its kind, called with the snapshot's org and user id and the new entry.
+        ``go_live_refusal`` says why the version may not be pointed at any
+        audience (a pipe's README rule): a ``deployTo`` is then refused once
+        its target is authorized, before anything is written.
         """
         full_name = project_id
 
@@ -987,6 +1001,8 @@ class DeployCommands(_DeployBase):
                 {'teamId': str(args['deployTo'])}, PUBLISH_PERMISSIONS[str(artifact.get('kind') or 'pipe')]
             )
             billing_team = self._billing_team_of(deploy_team)
+            if go_live_refusal:
+                raise ValueError(go_live_refusal)
 
         org_id = self._org_id()
         # Born state (plan S8): every version is born 'private' (team and
