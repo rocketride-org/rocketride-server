@@ -504,6 +504,26 @@ is kept, but two edits at the same instant can still overwrite each other.
 Two browser windows or tabs each keep their own copy of your preferences, so,
 as with history, a save in one can overwrite a save made in the other.
 
+## Ask
+
+The Ask line above the editor sends a question in plain words to the
+database node's `get_sql` tool. The node's LLM writes SQL from the question
+and the node's schema (table and column names and types, keys; no rows), and
+the node checks it with `EXPLAIN` without running it. The SQL opens in a new
+query marked `Generated preview: review, then Run`, with the question as a
+comment above it. The comment is sent with the statement when you Run it, so the
+question can appear in the database's query log; delete it first if that
+matters.
+
+**Ask never runs anything.** Run in that query is the editor's own Run, so
+the connection's safety level and the execute gate apply exactly as they do
+to a statement you typed. SQL the node marks invalid is never opened; the
+node's message is shown instead, as is its answer when it replies in words.
+If the call fails (no LLM is connected to the node, or the node has no
+`get_sql` tool), Ask shows the node's message. A direct connection's
+pipeline is the database node alone, with no LLM, so Ask is off there and
+says why.
+
 ## Relationships
 
 The table record drawer shows the table's columns, primary key and declared
