@@ -20,6 +20,9 @@ The registry is also the one issuer of upload links (plan 4.4): every route
 transfers) sends its bytes to ``/mcp/upload/{nonce}`` with a link from here.
 A link is single use, valid for one hour, tied to the caller it was issued to
 and to one store path, and capped at 500 MB.
+
+It also keeps the records of pipe runs (``runs.py``) by their random run id, which is the MCP
+task id; a finished one is kept ``RUN_KEEP_SECONDS``.
 """
 
 import os
@@ -43,6 +46,11 @@ MAX_UPLOAD_BYTES = 500_000_000
 # Bound on live links per caller: each ``upload_file`` call issues one, so a
 # caller who never uploads would otherwise grow the map. The oldest goes first.
 MAX_UPLOAD_LINKS_PER_CALLER = 32
+
+# Pipe runs (runs.py): a finished run's record is kept this long, and at most this many records
+# are kept, the oldest finished ones going first. A run still working is never dropped.
+RUN_KEEP_SECONDS = 24 * 60 * 60
+MAX_RUNS = 1024
 
 _now = time.time
 
@@ -90,6 +98,8 @@ class TaskRegistry:
         # retry after a transfer. Both drop a link once it expires.
         self._upload_links: Dict[str, UploadLink] = {}
         self._stored_uploads: Dict[str, UploadLink] = {}
+        # run id -> runs.Run
+        self._runs: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # Tasks
@@ -198,3 +208,32 @@ class TaskRegistry:
         for links in (self._upload_links, self._stored_uploads):
             for nonce in [nonce for nonce, link in links.items() if link.expires_at <= now]:
                 links.pop(nonce)
+
+    # ------------------------------------------------------------------
+    # Pipe run records (runs.py)
+    # ------------------------------------------------------------------
+
+    def add_run(self, run: Any) -> None:
+        """Keep the record of a pipe run under its ``id``, dropping the oldest finished ones over ``MAX_RUNS``."""
+        self._forget_runs()
+        for old in [old for old in self._runs.values() if old.finished_at is not None]:
+            if len(self._runs) < MAX_RUNS:
+                break
+            self._runs.pop(old.id, None)
+        self._runs[run.id] = run
+
+    def run(self, run_id: str) -> Optional[Any]:
+        """The record of the pipe run ``run_id``, or ``None`` when unknown or forgotten."""
+        self._forget_runs()
+        return self._runs.get(run_id)
+
+    def working_runs(self, owner: str) -> int:
+        """How many of ``owner``'s pipe runs are still working."""
+        return sum(1 for run in self._runs.values() if run.owner == owner and run.finished_at is None)
+
+    def _forget_runs(self) -> None:
+        """Drop finished runs older than ``RUN_KEEP_SECONDS``."""
+        now = time.time()
+        for run in [run for run in self._runs.values() if run.finished_at is not None]:
+            if now - run.finished_at > RUN_KEEP_SECONDS:
+                self._runs.pop(run.id, None)

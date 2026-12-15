@@ -91,10 +91,20 @@ export class JourneyContext {
 	// Tool calls through a 2026-07-28 client (bin/py/mrtr_call.py, the official Python client) that
 	// answers each question the server asks with the call's `answer`. Recorded as mrtr lines.
 	mrtr(caller, calls, engine = 'saas') {
+		return this.#python('mrtr_call.py', 'mrtr', caller, calls, engine);
+	}
+
+	// Tool calls through a 2026-07-28 client that follows MCP tasks (bin/py/tasks_call.py): it polls
+	// tasks/get until each task ends. With `other`, that caller tries to read and cancel each task too.
+	tasks(caller, calls, other) {
+		return this.#python('tasks_call.py', 'tasks', caller, calls, 'saas', other ? [this.token(other)] : []);
+	}
+
+	#python(script, label, caller, calls, engine, extra = []) {
 		const who = engine === 'oss' ? 'oss' : caller;
-		this.transcript.write(who, 'mrtr->', calls);
+		this.transcript.write(who, `${label}->`, calls);
 		return new Promise((resolve, reject) => {
-			const child = spawn(engineOf(this.worktree), ['-I', path.join(PY, 'mrtr_call.py'), this.url(engine), this.token(caller)], {
+			const child = spawn(engineOf(this.worktree), ['-I', path.join(PY, script), this.url(engine), this.token(caller), ...extra], {
 				cwd: this.scratch,
 				env: cleanEnv({}),
 			});
@@ -105,12 +115,12 @@ export class JourneyContext {
 			child.on('close', (code) => {
 				try {
 					const { results, wire } = JSON.parse(out.trim().split('\n').pop());
-					for (const line of wire) this.transcript.write(who, `mrtr ${line.dir}`, line);
-					this.transcript.write(who, '<-mrtr', results);
+					for (const line of wire) this.transcript.write(who, `${label} ${line.dir}`, line);
+					this.transcript.write(who, `<-${label}`, results);
 					resolve(results.map((r) => ({ ...r, body: r.structured ?? null, error: Boolean(r.isError || r.error) })));
 				} catch {
-					this.transcript.write(who, '!!', { mrtrExit: code, stderr: err.slice(-2000) });
-					reject(new Error(`mrtr_call exited ${code}: ${err.slice(-400)}`));
+					this.transcript.write(who, '!!', { [`${label}Exit`]: code, stderr: err.slice(-2000) });
+					reject(new Error(`${script} exited ${code}: ${err.slice(-400)}`));
 				}
 			});
 			child.stdin.end(JSON.stringify(calls));

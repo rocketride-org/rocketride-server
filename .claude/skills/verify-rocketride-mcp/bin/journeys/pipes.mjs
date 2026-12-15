@@ -1,0 +1,192 @@
+// Journeys for running published pipes through the execute tools: permission routing (p03), a run
+// by address with text, store files and parameters (p13), and a run past 45 seconds as an MCP task
+// and through monitor and fs_read (p14). alice publishes every pipe to her @me with a README.
+import fs from 'node:fs';
+import path from 'node:path';
+import { run } from '../lib/proc.mjs';
+import { cleanEnv, engineOf } from '../lib/launch.mjs';
+import { opsFor } from './ops.mjs';
+
+const PY = path.join(path.dirname(path.dirname(new URL(import.meta.url).pathname)), 'py');
+const EXECUTE = ['execute_read', 'execute_write', 'execute_destructive'];
+const TOOL = { read: 'execute_read', write: 'execute_write', destructive: 'execute_destructive' };
+const NOT_YOURS = /unknown, expired, or not yours/;
+
+const pipeCall = (name, args) => ({ kind: 'pipe', name, args });
+const text = (r) => JSON.stringify(r?.body ?? r ?? '').slice(0, 400);
+const hook = () => ({ id: 'webhook_1', provider: 'webhook', config: { hideForm: true, mode: 'Source', type: 'webhook' } });
+const step = (id, provider, from, lane = 'text', config = {}) => ({ id, provider, config, input: [{ lane, from }] });
+const echo = (from) => step('response_1', 'response', from, 'text', { lanes: [] });
+const said = (output) => JSON.stringify(output?.result?.text ?? '');
+
+// alice publishes a pipe with a README to her @me (SDK setup); its address.
+async function publish(ctx, slug, title, components, parameters) {
+	const dir = path.join(ctx.scratch, slug);
+	fs.mkdirSync(dir, { recursive: true });
+	const pipe = { name: title, schema: 2, source: 'webhook_1', project_id: crypto.randomUUID(), components, ...(parameters ? { parameters } : {}) };
+	const file = path.join(dir, `${slug}.pipe`);
+	fs.writeFileSync(file, JSON.stringify(pipe, null, 2));
+	fs.writeFileSync(path.join(dir, 'README.md'), `# ${title}\n\nA pipe the pipe journeys run by its address. Published by verify-rocketride-mcp.\n`);
+	const [r] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [file], kwargs: { deploy_to: '@me', comment: `rrv ${slug}` } }]);
+	ctx.check(`alice publishes "${title}" to her @me (SDK setup)`, r.ok, r.error ?? `version ${r.result?.artifact?.version}`);
+	return `${ctx.fixtures.orgs.A.developerId}.${pipe.project_id}`;
+}
+
+// A node alice publishes herself (bin/py/sleep_node.py): no permission in its services.json, and it
+// sleeps the seconds its text starts with ("sleep N ..."). A fresh name per journey, so no run of
+// one version holds the node while another needs a second.
+async function sleepNode(ctx) {
+	const name = `rrvsleep${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+	const logFile = path.join(ctx.dir, 'sleep-node.log');
+	const r = await run({
+		cmd: engineOf(ctx.worktree),
+		args: ['-I', path.join(PY, 'sleep_node.py'), `http://127.0.0.1:${ctx.state.ports.saas}`, ctx.fixtures.orgs.A.developerId, name],
+		cwd: ctx.scratch,
+		env: cleanEnv({ RRV_KEY: ctx.token('alice') }),
+		logFile,
+	});
+	const node = JSON.parse(fs.readFileSync(logFile, 'utf8').match(/^RRV_NODE (.*)$/m)?.[1] ?? '{}');
+	ctx.check('alice publishes her own node, whose services.json declares no permission, to her @me (SDK setup)', r.code === 0 && node.ok, node.error ?? `${node.node} v${node.version}`);
+	return node.node;
+}
+
+async function stop(ctx, op, tokens) {
+	for (const token of new Set(tokens.filter(Boolean))) {
+		const r = await op('terminate', { token });
+		ctx.note(`terminate ${token}: ${r.error ? r.message : 'stopped'}`);
+	}
+}
+
+// A pipe runs only through the tool for its permission, the most of its nodes'; a node with no
+// permission counts as destructive; the wrong tool names the right one; a destructive pipe asks.
+export async function pipePermission(ctx) {
+	const s = await ctx.as('alice');
+	const op = opsFor(ctx, s);
+	const node = await sleepNode(ctx);
+	const pipes = {
+		read: await publish(ctx, 'echo', 'RRV read echo', [hook(), echo('webhook_1')]),
+		write: await publish(ctx, 'store', 'RRV write to the store', [hook(), step('store_1', 'filestore', 'webhook_1'), step('response_1', 'response_json', 'store_1', 'json')]),
+		destructive: await publish(ctx, 'unmarked', 'RRV unmarked node', [hook(), step('sleep_1', node, 'webhook_1'), echo('sleep_1')]),
+	};
+	const why = { read: 'webhook and response read', write: 'filestore writes', destructive: `${node} declares no permission and alice published it` };
+	for (const [permission, address] of Object.entries(pipes)) {
+		const seen = await op('interfaces', { address });
+		ctx.check(`interfaces() names the pipe's permission ${permission} (${why[permission]})`, !seen.error && seen.result?.permission === permission, seen.error ? seen.message : `permission ${seen.result?.permission}`);
+	}
+
+	const tokens = [];
+	for (const [permission, address] of Object.entries(pipes)) {
+		const right = TOOL[permission];
+		for (const tool of EXECUTE.filter((t) => t !== right)) {
+			const r = await ctx.call(s, tool, pipeCall(address, { text: `rrv ${permission} via ${tool}` }));
+			ctx.check(`the ${permission} pipe through ${tool} is refused, naming ${right}`, r.error && r.body?.error_type === 'WrongTool' && r.body?.tool === right && r.body?.message?.includes(right), text(r));
+		}
+		if (permission === 'destructive') continue;
+		const r = await ctx.call(s, right, pipeCall(address, { text: `rrv ${permission} ran` }));
+		const out = r.body?.result?.outputs?.[0];
+		tokens.push(r.body?.result?.token);
+		ctx.check(`the ${permission} pipe runs through ${right}`, !r.error && r.body?.result?.status === 'completed' && out?.input === 'text', text(r));
+		if (permission === 'read') ctx.check('its answer echoes the text', said(out).includes('rrv read ran'), said(out));
+		if (permission === 'write') {
+			const written = out?.result?.json?.[0]?.path;
+			const back = written ? await op('fs_read', { path: `.node-storage/${written}` }) : null;
+			ctx.check('the write landed: the file the filestore node wrote holds the text (execute_read fs_read)', back && !back.error && back.result?.content?.includes('rrv write ran'), back ? (back.error ? back.message : back.result?.content) : text(r));
+		}
+	}
+
+	const runs = async () => ((await op('get_tasks', {})).result ?? []).map((t) => t.address ?? '').filter((a) => a.startsWith(pipes.destructive));
+	const chat = await op('chat', { token: pipes.destructive, question: { questions: [{ text: 'rrv chat' }] } });
+	ctx.check('chat (execute_write) cannot reach the destructive pipe by its address: it points to kind "pipe"', chat.error && chat.body?.error_type === 'UsePipe', text(chat));
+	const call = (answer) => ({ tool: 'execute_destructive', arguments: pipeCall(pipes.destructive, { text: `rrv ${answer}` }), answer });
+	const [no] = await ctx.mrtr('alice', [call('decline')]);
+	ctx.check('the destructive pipe asks first (2026-07-28 client), naming the pipe', no.asked?.length === 1 && no.asked[0].message.includes(pipes.destructive), no.asked?.[0]?.message ?? 'not asked');
+	ctx.check('declining stops it with error_type Declined', no.body?.error_type === 'Declined', text(no));
+	const after = await runs();
+	ctx.check('no run of it started after the decline (execute_read get_tasks)', after.length === 0, JSON.stringify(after));
+	const [yes] = await ctx.mrtr('alice', [call('accept')]);
+	tokens.push(yes.body?.result?.token);
+	ctx.check('accepting runs it, and its answer echoes the text', yes.asked?.length === 1 && yes.body?.ok === true && said(yes.body?.result?.outputs?.[0]).includes('rrv accept'), text(yes));
+	await stop(ctx, op, tokens);
+}
+
+// A pipe runs by address with text, a stored file and the parameter its author exposed; the
+// parameter its node marks "tool": false is refused by name; the answer is also in the store.
+export async function pipeByAddress(ctx) {
+	const s = await ctx.as('alice');
+	const op = opsFor(ctx, s);
+	const address = await publish(
+		ctx,
+		'split',
+		'RRV split',
+		[hook(), step('split_1', 'preprocessor_langchain', 'webhook_1'), step('response_1', 'response_documents', 'split_1', 'documents')],
+		{ chunk: 'split_1.strlen', key: 'response_1.laneName' }
+	);
+	const seen = await op('interfaces', { address });
+	const flags = Object.fromEntries((seen.result?.parameters ?? []).map((p) => [p.name, p.tool]));
+	ctx.check('interfaces() lists chunk (tool: true) and key (the response node marks it "tool": false)', flags.chunk === true && flags.key === false, JSON.stringify(flags));
+
+	const words = (prefix) => Array.from({ length: 40 }, (_, i) => `${prefix}${i}`).join(' ');
+	const seeded = await op('fs_write', { path: 'rrv/in.txt', content: words('stored') });
+	ctx.check('alice puts rrv/in.txt in her store (execute_write fs_write)', !seeded.error, seeded.message || 'written');
+
+	const pieces = (output) => (output?.result?.documents ?? []).map((d) => d.page_content);
+	const r = await ctx.call(s, 'execute_read', pipeCall(address, { text: words('typed'), files: ['rrv/in.txt'], params: { chunk: 60 } }));
+	const [typed, stored] = r.body?.result?.outputs ?? [];
+	const cut = (list, prefix) => list.length > 1 && list.every((p) => p.length <= 60) && list.join(' ').includes(`${prefix}0`) && list.join(' ').includes(`${prefix}39`);
+	ctx.check('the pipe runs by address through execute_read, one input for the text and one for the file', !r.error && typed?.input === 'text' && stored?.input === 'rrv/in.txt', text(r));
+	ctx.check('the text came through, cut at the chunk size the call set (60)', cut(pieces(typed), 'typed'), JSON.stringify(pieces(typed)).slice(0, 300));
+	ctx.check('the stored file came through, cut at 60 too', cut(pieces(stored), 'stored'), JSON.stringify(pieces(stored)).slice(0, 300));
+	const plain = await ctx.call(s, 'execute_read', pipeCall(address, { text: words('typed') }));
+	ctx.check("without the parameter the pipe keeps its own chunk size (512): one piece", pieces(plain.body?.result?.outputs?.[0]).length === 1, JSON.stringify(pieces(plain.body?.result?.outputs?.[0])).slice(0, 200));
+
+	const kept = await op('fs_read', { path: r.body?.result?.output_path ?? '', length: 1000000 });
+	let saved = null;
+	try {
+		saved = JSON.parse(kept.result?.content ?? '');
+	} catch {}
+	ctx.check('the whole answer is in her store at output_path (execute_read fs_read)', JSON.stringify(saved?.result?.outputs) === JSON.stringify(r.body?.result?.outputs), kept.error ? kept.message : r.body?.result?.output_path);
+
+	const refused = await ctx.call(s, 'execute_read', pipeCall(address, { text: 'x', params: { key: 'mine' } }));
+	ctx.check('a parameter the model may not set (key) is refused by name, listing the ones it may', refused.error && refused.body?.error_type === 'InvalidArguments' && /\bkey\b/.test(refused.body?.message) && JSON.stringify(refused.body?.parameters) === '["chunk"]', text(refused));
+	await stop(ctx, op, [r.body?.result?.token]);
+}
+
+// A run over 45 seconds finishes as an MCP task, and in an app without tasks through "still
+// running", monitor and fs_read. The slow pipe uses alice's own sleep node, so it is destructive.
+export async function longRun(ctx) {
+	const node = await sleepNode(ctx);
+	const address = await publish(ctx, 'slow', 'RRV slow', [hook(), step('sleep_1', node, 'webhook_1'), echo('sleep_1')]);
+	ctx.note(`The slow pipe runs ${node}, which sleeps the seconds its text names. A node alice published counts as destructive, so the pipe runs through execute_destructive.`);
+
+	const s = await ctx.as('alice');
+	const op = opsFor(ctx, s);
+	const started = Date.now();
+	const first = await ctx.call(s, 'execute_destructive', pipeCall(address, { text: 'sleep 55 rrv without tasks' }), { timeoutMs: 120000 });
+	const answeredIn = (Date.now() - started) / 1000;
+	const running = first.body?.result ?? {};
+	ctx.check(
+		'an app without tasks (2025-11-25 client) gets "still running" with a token and an output path after about 45 seconds',
+		!first.error && running.status === 'running' && running.token && running.output_path && answeredIn >= 44 && answeredIn < 60,
+		`${answeredIn}s: ${text(first)}`
+	);
+	const waited = await op('monitor', { token: running.token, timeout: 45 }, { timeoutMs: 60000 });
+	const doneIn = (Date.now() - started) / 1000;
+	ctx.check('monitor on the token answers done once the run finished, past 55 seconds', waited.result?.done === true && waited.result?.reason === 'finished' && doneIn >= 55, `${waited.result?.reason} at ${doneIn}s`);
+	const read = await op('fs_read', { path: running.output_path ?? '' });
+	let saved = null;
+	try {
+		saved = JSON.parse(read.result?.content ?? '');
+	} catch {}
+	ctx.check('fs_read on the output path returns the pipe\'s answer', saved?.ok === true && said(saved?.result?.outputs?.[0]).includes('rrv without tasks'), read.error ? read.message : (read.result?.content ?? '').slice(0, 300));
+
+	const [task] = await ctx.tasks('alice', [{ tool: 'execute_destructive', arguments: pipeCall(address, { text: 'sleep 50 rrv as a task' }), answer: 'accept' }], 'carol');
+	const polls = task.task?.polls ?? [];
+	const last = polls[polls.length - 1];
+	ctx.write('task.json', task.task ?? task);
+	ctx.check('an app with MCP tasks (2026-07-28 client) is asked first, then handed a task at once', task.asked?.length === 1 && task.task?.handed?.resultType === 'task' && task.task?.handed?.status === 'working' && (task.task?.handed?.taskId ?? '').length >= 32, JSON.stringify(task.task?.handed ?? task.error));
+	ctx.check('tasks/get reports it working, then completed past 45 seconds', polls.some((p) => p.status === 'working') && last?.status === 'completed' && last.s >= 45, JSON.stringify(polls.map((p) => `${p.s}s ${p.status}`)));
+	ctx.check("the task's result is the pipe's answer", !task.error && said(task.body?.result?.outputs?.[0]).includes('rrv as a task'), text(task));
+	ctx.check("carol (another org) can neither read nor cancel alice's task", NOT_YOURS.test(task.task?.other?.get?.error ?? '') && NOT_YOURS.test(task.task?.other?.cancel?.error ?? ''), JSON.stringify(task.task?.other));
+	ctx.uncovered = 'Claude web and ChatGPT themselves: hosted apps need a public address and sign-in (build.md, Proof), so the task path ran on the official Python client with a tasks extension and the other path on the TypeScript client';
+	await stop(ctx, op, [running.token, task.body?.result?.token]);
+}

@@ -50,7 +50,7 @@ Read-only. It checks the slot claim, that each process is alive and is ours (by 
 - The client is the official MCP TypeScript SDK 1.30.0 over streamable HTTP (`bin/lib/mcp.mjs`). It records every JSON-RPC message both ways, answers elicitation with whatever the journey sets on `session.onElicit` (decline by default), and exposes `client.experimental.tasks` for MCP tasks.
 - Callers: `ctx.as('alice' | 'bob' | 'carol' | 'root' | 'alice_alpha' | 'oss')`.
 - Setup no MCP tool covers yet goes through `ctx.sdk(caller, calls)` (the Python SDK), recorded as `sdk` lines.
-- Journeys call functions through `bin/journeys/ops.mjs`, which takes the execute tool from the function's kind in `operations.yaml`; refusals are matched on their reason. Calls that must be asked first go through `ctx.mrtr(caller, calls)` (`bin/py/mrtr_call.py`, the official Python client in 2026-07-28 mode, recorded as `mrtr` lines): the TypeScript client speaks 2025-11-25, which the stateless server can't ask anything.
+- Journeys call functions through `bin/journeys/ops.mjs`, which takes the execute tool from the function's kind in `operations.yaml`; refusals are matched on their reason. Calls that must be asked first go through `ctx.mrtr(caller, calls)` (`bin/py/mrtr_call.py`, the official Python client in 2026-07-28 mode, recorded as `mrtr` lines): the TypeScript client speaks 2025-11-25, which the stateless server can't ask anything. Calls that should come back as MCP tasks go through `ctx.tasks(caller, calls, other)` (`bin/py/tasks_call.py`, the same client with a tasks extension that polls `tasks/get`, recorded as `tasks` lines); `other` is a caller who then tries to read and cancel each task.
 - `built()` returns the observed reason a feature is missing ("not built"). When it returns null the body runs. A body still marked `unwritten` then fails: the piece that builds the feature writes the body from its feature file in the same change.
 
 Run one journey while iterating: `rrv verify <piece> --suites none --only p13-pipe-by-address --keep`.
@@ -96,7 +96,7 @@ All under `bin/`, run with the `rrv` entry point, which installs the pinned tool
 
 - `rrv verify|launch|doctor|cleanup|status|evals` (`rrv.mjs`).
 - `evals/run_evals.py` runs the suites; `rrv evals` calls it.
-- `py/boot_saas.py`, `py/saas_tool.py <module> [args]`, `py/saas_users.py <spec> <out>`, `py/broker.py <port>`, `py/sdk_call.py <uri> <key>`, `py/publish_before_rule.py <spec>` run on the worktree's engine Python (`dist/server/engine`); launch and journeys call them, so you rarely do.
+- `py/boot_saas.py`, `py/saas_tool.py <module> [args]`, `py/saas_users.py <spec> <out>`, `py/broker.py <port>`, `py/sdk_call.py <uri> <key>`, `py/publish_before_rule.py <spec>`, `py/mrtr_call.py`, `py/tasks_call.py` and `py/sleep_node.py` run on the worktree's engine Python (`dist/server/engine`); launch and journeys call them, so you rarely do.
 - `conformance-baseline.yaml`: the conformance scenarios that need the suite's reference server. Add one only with its reason.
 
 ## Gotchas

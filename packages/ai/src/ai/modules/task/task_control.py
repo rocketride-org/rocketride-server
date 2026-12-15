@@ -617,6 +617,11 @@ class ControlStats:
     completedSize: int = 0
     failedSize: int = 0
 
+    @property
+    def in_flight(self) -> int:
+        """Bindings opened and not yet closed: the control's requests still in progress."""
+        return max(0, self.totalCount - self.completedCount - self.failedCount)
+
 
 # ==== The open-pipe record =======================================================
 
@@ -1676,8 +1681,9 @@ class TaskControl:
         the body names this control, and no holder count rides anywhere
         (``pipeflow`` is empty).
 
-        On every engine, private or shared, ``advisoryUsage`` is this
-        control's own measured counts (R520): the engine keeps no engine-wide
+        On every engine, private or shared, ``inFlightCount`` is how many of
+        this control's own requests are still open (``ControlStats.in_flight``),
+        and ``advisoryUsage`` is this control's own measured counts (R520): the engine keeps no engine-wide
         map, because a shared engine serves callers of other orgs and nothing
         crosses an org. On a shared engine, where the holder does not own the
         pipe, the counts are per provider (``llm.<kind>:<provider>``), the
@@ -1698,6 +1704,9 @@ class TaskControl:
         body = dict(status)
         # Step 1: the availability projection every holder is entitled to
         body['engine'] = {'availability': self.engine_state}
+        # Step 1e: this control's own requests still open on its engine, so a holder can tell a run
+        # with nothing in progress from one that is working, on a shared engine too
+        body['inFlightCount'] = self.stats.in_flight
         # Step 1c: this control's own measured counts, never another's (R520)
         body['advisoryUsage'] = dict(advisory) if isinstance(advisory, dict) else {}
         # Step 1a: the engine aggregates by STACK INDEX; this control's user

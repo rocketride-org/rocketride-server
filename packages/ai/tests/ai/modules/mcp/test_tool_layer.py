@@ -1,6 +1,6 @@
 # Copyright 2026 Aparavi Software AG. MIT License.
-"""The tool layer as an app sees it: the five tools, the execute split, the asks, result shapes,
-the call log, search, upload links and the ``Host`` and ``Origin`` check.
+"""The tool layer as an app sees it: the five tools, the execute split, the asks, pipe runs and
+long runs, result shapes, the call log, search, upload links and the ``Host`` and ``Origin`` check.
 
 Every call goes through the real server with the official MCP Python client, in process. The
 caller's SDK client is a fake, so nothing real runs.
@@ -10,12 +10,16 @@ import asyncio
 import json
 import logging
 
+from typing import Literal
+
 import httpx
 import mcp.types as types
 import pytest
 from mcp.client import Client
+from mcp.client.extension import ClientExtension, ResultClaim
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.shared.exceptions import MCPError
+from pydantic import TypeAdapter
 
 from ai.modules.mcp import _transport_security
 from ai.modules.mcp.functions import GROUPS, load_functions
@@ -71,10 +75,16 @@ class FakeSDK(_Anything):
         return {'exists': path in self.files}
 
     async def fs_open(self, path, mode='r'):
+        if mode == 'w':
+            self.files[path] = b''
         return {'handle': path, 'size': len(self.files[path])}
 
     async def fs_read(self, handle, offset=0, length=0):
         return self.files[handle][offset : offset + length]
+
+    async def fs_write(self, handle, data):
+        self.files[handle] += data
+        return len(data)
 
     async def fs_close(self, handle, mode='r'):
         pass
@@ -100,6 +110,9 @@ class FakeEngine:
 
     async def with_sdk(self, call):
         return await call(self.sdk)
+
+    async def close(self):
+        pass
 
 
 def _server(sdk, local_engine=True):
@@ -166,14 +179,6 @@ async def test_a_deployed_engine_does_not_offer_the_self_hosted_function():
         )
 
     assert payload['error_type'] == 'UnknownFunction' and 'search' in payload['hint']
-
-
-@pytest.mark.asyncio
-async def test_a_pipe_is_refused_as_not_available_yet():
-    async with Client(_server(FakeSDK())) as client:
-        payload = _payload(await client.call_tool('execute_read', {'kind': 'pipe', 'name': 'dev.echo', 'args': {}}))
-
-    assert payload['error_type'] == 'NotAvailable' and payload['hint']
 
 
 # ---- asking first ---------------------------------------------------------------------------------
@@ -297,6 +302,247 @@ async def test_an_answer_counts_only_for_the_call_it_was_asked_about():
         )
 
     assert not done.is_error and sdk.ran == [('fs_delete', 'a.txt')]
+
+
+# ---- pipes ----------------------------------------------------------------------------------------
+
+RUN = '=control/' + '0' * 32
+
+
+class FakePipe:
+    """A request the runner opened: what it was given, and the pipe's answer once ``gate`` opens."""
+
+    def __init__(self, sdk, token, objinfo, mimetype, params):
+        self.sdk, self.token, self.objinfo, self.mimetype, self.params = sdk, token, objinfo, mimetype, params
+        self.data, self.cancelled = b'', False
+
+    async def open(self):
+        self.sdk.pipes.append(self)
+
+    async def write(self, data):
+        self.data += data
+
+    async def close(self):
+        if self.cancelled:
+            raise RuntimeError('TASK_CANCELLED')
+        await self.sdk.gate.wait()
+        return {'answers': [self.data.decode().upper()]}
+
+    async def cancel(self):
+        self.cancelled = True
+
+
+class PipeSDK(FakeSDK):
+    """A caller who can see one published pipe at ``dev.echo``, served from their ``@me`` at version 3."""
+
+    def __init__(self, permission='read', files=None, user='user-1'):
+        super().__init__(files)
+        self.permission, self.user = permission, user
+        self.pipes, self.submitted = [], []
+        self.gate = asyncio.Event()
+        self.gate.set()
+
+    def get_account_info(self):
+        return {**super().get_account_info(), 'userId': self.user}
+
+    async def fs_stat(self, path):
+        return {'exists': path in self.files, 'type': 'file'}
+
+    async def interfaces(self, address):
+        parameters = [{'name': 'shout', 'type': 'boolean', 'tool': True}, {'name': 'budget', 'tool': False}]
+        return {
+            'address': 'dev.echo',
+            'rung': 'me',
+            'version': 3,
+            'permission': self.permission,
+            'parameters': parameters,
+        }
+
+    async def submit(self, name=None, **kwargs):
+        self.submitted.append(name)
+        return {'token': RUN, 'address': 'dev.echo', 'resolved': '@me', 'version': 3}
+
+    async def pipe(self, token, objinfo=None, mimetype=None, params=None):
+        return FakePipe(self, token, objinfo, mimetype, params)
+
+
+def _pipe(args):
+    return {'kind': 'pipe', 'name': 'dev.echo', 'args': args}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('permission', ['read', 'write', 'destructive'])
+async def test_a_pipe_runs_only_through_the_tool_for_its_permission(permission):
+    sdk = PipeSDK(permission)
+    right = {'read': 'execute_read', 'write': 'execute_write', 'destructive': 'execute_destructive'}[permission]
+    async with Client(_server(sdk), mode='legacy') as client:
+        answers = {tool: await client.call_tool(tool, _pipe({'text': 'hi'})) for tool in sorted(set(TOOL_FOR.values()))}
+
+    for tool, result in answers.items():
+        payload = _payload(result)
+        if tool == right:
+            assert not result.is_error and payload['result']['outputs'] == [
+                {'input': 'text', 'result': {'answers': ['HI']}}
+            ]
+        else:
+            assert payload['error_type'] == 'WrongTool' and payload['tool'] == right and right in payload['message']
+    assert sdk.submitted == ['@me/dev.echo:3']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('action', 'ran'), [('decline', False), ('accept', True)])
+async def test_a_destructive_pipe_asks_first(action, ran):
+    sdk = PipeSDK('destructive')
+    answer = _Answer(action)
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=answer) as client:
+        result = await client.call_tool('execute_destructive', _pipe({'text': 'hi'}))
+
+    assert len(answer.asked) == 1 and '@me/dev.echo:3' in answer.asked[0]
+    assert bool(sdk.submitted) is ran and result.is_error is not ran
+    if not ran:
+        assert _payload(result)['error_type'] == 'Declined'
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_model_may_set():
+    sdk = PipeSDK(files={'in/a.txt': b'from the store'})
+    async with Client(_server(sdk)) as client:
+        ran = await client.call_tool(
+            'execute_read', _pipe({'text': 'hi', 'files': ['in/a.txt'], 'params': {'shout': True}})
+        )
+        refused = _payload(await client.call_tool('execute_read', _pipe({'text': 'hi', 'params': {'budget': 9}})))
+        missing = _payload(await client.call_tool('execute_read', _pipe({'files': ['in/none.txt']})))
+        by_name = _payload(
+            await client.call_tool('execute_write', _function('submit', {'name': 'dev.echo', 'data': 'x'}))
+        )
+        chat = _payload(
+            await client.call_tool(
+                'execute_write', _function('chat', {'token': 'dev.echo', 'question': {'questions': []}})
+            )
+        )
+
+    result = _payload(ran)['result']
+    assert [(p.data, p.mimetype, p.params, p.objinfo.get('name')) for p in sdk.pipes] == [
+        (b'hi', 'text/plain', {'shout': True}, None),
+        (b'from the store', 'text/plain', {'shout': True}, 'a.txt'),
+    ]
+    assert [o['result']['answers'] for o in result['outputs']] == [['HI'], ['FROM THE STORE']]
+    assert ran.content[-1].text == UNTRUSTED_NOTICE
+    assert json.loads(sdk.files[result['output_path']])['result']['outputs'] == result['outputs']
+    assert (
+        refused['error_type'] == 'InvalidArguments'
+        and 'budget' in refused['message']
+        and refused['parameters'] == ['shout']
+    )
+    assert missing['error_type'] == 'NotFound' and 'in/none.txt' in missing['message']
+    assert by_name['error_type'] == 'UsePipe' and 'kind: "pipe"' in by_name['hint']
+    assert chat['error_type'] == 'UsePipe'
+    assert sdk.submitted == ['@me/dev.echo:3']
+
+
+@pytest.mark.asyncio
+async def test_a_run_past_the_answer_time_says_still_running_and_monitor_waits_for_its_output(monkeypatch):
+    from ai.modules.mcp import functions, runs
+
+    monkeypatch.setattr(runs, 'ANSWER_SECONDS', 0.05)
+    monkeypatch.setattr(runs, 'MAX_WORKING_RUNS', 1)
+    sdk = PipeSDK()
+    sdk.gate.clear()
+    sdk.get_task_status = _status
+    sdk.subscribe_events = lambda listener: lambda: None
+    sdk.add_monitor = sdk.remove_monitor = _nothing
+    async with Client(_server(sdk)) as client:
+        running = _payload(await client.call_tool('execute_read', _pipe({'text': 'slow'})))['result']
+        second = _payload(await client.call_tool('execute_read', _pipe({'text': 'one too many'})))
+        asyncio.get_running_loop().call_later(0.05, sdk.gate.set)
+        waited = _payload(
+            await client.call_tool('execute_read', _function('monitor', {'token': running['token'], 'timeout': 5}))
+        )
+
+    assert running['status'] == 'running' and running['token'] == RUN and 'monitor' in running['next']
+    assert second['error_type'] == 'TooManyRuns' and len(sdk.pipes) == 1
+    assert waited['result']['done'] and waited['result']['reason'] == 'finished'
+    assert json.loads(sdk.files[running['output_path']])['result']['outputs'][0]['result'] == {'answers': ['SLOW']}
+    assert functions.run_signals.open(RUN) == 0
+
+
+async def _status(token):
+    return {'state': 3, 'totalCount': 1, 'completedCount': 0, 'inFlightCount': 1}
+
+
+async def _nothing(*args):
+    pass
+
+
+class _TaskState(types.Result):
+    result_type: Literal['task']
+    task_id: str
+    status: str
+
+
+class _TaskParams(types.RequestParams):
+    task_id: str
+
+
+class _GetTask(types.Request[_TaskParams, Literal['tasks/get']]):
+    method: Literal['tasks/get'] = 'tasks/get'
+    params: _TaskParams
+
+
+class _CancelTask(types.Request[_TaskParams, Literal['tasks/cancel']]):
+    method: Literal['tasks/cancel'] = 'tasks/cancel'
+    params: _TaskParams
+
+
+class _Tasks(ClientExtension):
+    """An app that follows tasks: it keeps each task it is handed and polls ``tasks/get`` until it ends."""
+
+    identifier = 'io.modelcontextprotocol/tasks'
+
+    def __init__(self):
+        self.handed = []
+
+    def claims(self):
+        return [ResultClaim(result_type='task', model=_TaskState, resolve=self._follow)]
+
+    async def _follow(self, task, ctx):
+        self.handed.append(task)
+        while True:
+            state = await _get(ctx.session, task.task_id)
+            if state['status'] != 'working':
+                return types.CallToolResult.model_validate(state.get('result') or {'content': [], 'isError': True})
+            await asyncio.sleep(0.01)
+
+
+async def _get(session, task_id, request=_GetTask):
+    return await session.send_request(request(params=_TaskParams(task_id=task_id)), TypeAdapter(dict))
+
+
+@pytest.mark.asyncio
+async def test_a_tasks_app_gets_a_task_only_its_caller_can_read_or_cancel():
+    alice, bob = PipeSDK(), PipeSDK(user='user-2')
+    caller = {'sdk': alice}
+    server = build_mcp_server(lambda: FakeEngine(caller['sdk']), local_engine=True)
+    tasks = _Tasks()
+    async with Client(server, mode=MODERN, extensions=[tasks]) as client:
+        done = await client.call_tool('execute_read', _pipe({'text': 'hi'}))
+        task_id = tasks.handed[0].task_id
+
+        alice.gate.clear()
+        stopped = await client.session.call_tool('execute_read', _pipe({'text': 'stop me'}), allow_claimed=True)
+        caller['sdk'] = bob
+        with pytest.raises(MCPError, match='not yours'):
+            await _get(client.session, task_id)
+        with pytest.raises(MCPError, match='not yours'):
+            await _get(client.session, stopped.task_id, _CancelTask)
+        caller['sdk'] = alice
+        await _get(client.session, stopped.task_id, _CancelTask)
+        await asyncio.sleep(0.05)
+        cancelled = await _get(client.session, stopped.task_id)
+
+    assert tasks.handed[0].status == 'working' and len(task_id) >= 32
+    assert not done.is_error and _payload(done)['result']['outputs'][0]['result'] == {'answers': ['HI']}
+    assert cancelled['status'] == 'cancelled' and alice.pipes[-1].cancelled
 
 
 # ---- result and error shapes ----------------------------------------------------------------------

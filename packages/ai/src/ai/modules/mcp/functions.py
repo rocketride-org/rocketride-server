@@ -310,6 +310,7 @@ _STATUS_KEYS = (
     'totalCount',
     'completedCount',
     'failedCount',
+    'inFlightCount',
     'errors',
     'warnings',
     'exitCode',
@@ -318,31 +319,43 @@ _STATUS_KEYS = (
 
 
 class RunSignals:
-    """Our runner's signal, by run token: set once the last request it started on that run finishes.
+    """Our runner's pipe runs, by run token: how many are open, and a signal once none is.
 
-    Bounded: the oldest tokens are forgotten first.
+    Two runs can share one token (the same caller running the same pipe twice), so the signal is
+    set only when the last of them finishes. Bounded: the oldest idle tokens are forgotten first.
     """
 
     def __init__(self, cap: int = 1024) -> None:
         """Hold up to ``cap`` tokens."""
         self._events: 'OrderedDict[str, asyncio.Event]' = OrderedDict()
+        self._open: Dict[str, int] = {}
         self._cap = cap
 
     def event(self, token: str) -> asyncio.Event:
-        """The token's event, made on first use."""
+        """The token's signal, made on first use: set once a run of ours finished there and none is open."""
         event = self._events.get(token)
         if event is None:
             event = self._events[token] = asyncio.Event()
-            while len(self._events) > self._cap:
-                self._events.popitem(last=False)
+            for old in [old for old in self._events if old not in self._open][: max(0, len(self._events) - self._cap)]:
+                self._events.pop(old)
         return event
 
+    def open(self, token: str) -> int:
+        """How many of our runs on ``token`` are still going."""
+        return self._open.get(token, 0)
+
     def started(self, token: str) -> None:
-        """Signal that the runner started a request on ``token``."""
+        """Signal that the runner started a run on ``token``."""
+        self._open[token] = self.open(token) + 1
         self.event(token).clear()
 
     def finished(self, token: str) -> None:
-        """Signal that the runner's request on ``token`` finished."""
+        """Signal that one of the runner's runs on ``token`` finished, its output written."""
+        left = self.open(token) - 1
+        if left > 0:
+            self._open[token] = left
+            return
+        self._open.pop(token, None)
         self.event(token).set()
 
 
@@ -351,6 +364,21 @@ run_signals = RunSignals()
 
 def _finished_requests(status: Dict[str, Any]) -> int:
     return int(status.get('completedCount') or 0) + int(status.get('failedCount') or 0)
+
+
+def _verdict(token: str, status: Dict[str, Any], ended: bool) -> str:
+    """Why the run is done now, or '' while it is not."""
+    if ended or status.get('state') in (5, 6) or status.get('completed'):
+        return 'ended'
+    if run_signals.open(token):
+        # Our runner writes the output to the store after the last request: wait for its signal
+        return ''
+    if int(status.get('inFlightCount') or 0) == 0:
+        if run_signals.event(token).is_set():
+            return 'finished'
+        if _finished_requests(status) > 0:
+            return 'idle'
+    return ''
 
 
 def _monitor_answer(token: str, done: bool, reason: str, status: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -371,11 +399,10 @@ async def monitor(
 ) -> Dict[str, Any]:
     """Wait until a run is done, or until ``timeout`` seconds pass, and return its status.
 
-    A run is done when it ends (completed or cancelled), when our runner says the request it
-    started has finished, when a request finishes and none is left open (nothing in progress), or
-    when the engine no longer has the run. The wait is on the engine's events for this run, never
-    a polling loop. The engine does not publish requests still in flight, so a run that was
-    already idle when ``monitor`` was called is done only by our runner's signal or its end.
+    A run is done when it ends (completed or cancelled), when the engine no longer has it, or when
+    nothing is in progress: none of its requests is open and at least one has finished. A pipe run
+    an execute tool started is done once its output is in your store. The wait is on the engine's
+    events for this run and on the runner's signal, never a polling loop.
 
     Args:
         token: The run's token, from use, submit or a "still running" answer.
@@ -412,33 +439,31 @@ async def monitor(
             status = await client.get_task_status(token) or {}
         except CommandException:
             return _monitor_answer(token, True, 'gone', None)
-        if status.get('state') in (5, 6) or status.get('completed'):
-            return _monitor_answer(token, True, 'ended', status)
-        baseline = _finished_requests(status)
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while True:
+            reason = _verdict(token, status, bool(heard.get('end')))
+            if reason:
+                return _monitor_answer(token, True, reason, status)
             remaining = deadline - loop.time()
             if remaining <= 0:
                 return _monitor_answer(token, False, 'timeout', status)
-            waits = [asyncio.ensure_future(changed.wait()), asyncio.ensure_future(runner.wait())]
+            ours = run_signals.open(token) > 0
+            waits = [asyncio.ensure_future(changed.wait())] + ([asyncio.ensure_future(runner.wait())] if ours else [])
             try:
                 await asyncio.wait(waits, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for wait in waits:
                     wait.cancel()
-            if runner.is_set():
+            if ours and runner.is_set():
+                try:
+                    status = await client.get_task_status(token) or status
+                except CommandException:
+                    pass
                 return _monitor_answer(token, True, 'finished', status)
-            if not changed.is_set():
-                continue
             changed.clear()
             status = heard.get('status', status)
-            if heard.get('end') or status.get('state') in (5, 6) or status.get('completed'):
-                return _monitor_answer(token, True, 'ended', status)
-            finished = _finished_requests(status)
-            if finished > baseline and int(status.get('totalCount') or 0) <= finished:
-                return _monitor_answer(token, True, 'idle', status)
     finally:
         stop_hearing()
         if subscribed:

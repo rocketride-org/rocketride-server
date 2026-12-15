@@ -296,6 +296,9 @@ class DataCommands(DAPConn):
                 seq = request.get('seq') if subcommand == 'process' else None
                 self._claim(control, claimed, publication, seq if isinstance(seq, int) else None)
                 frame.engine.bind_tree(frame.correlation_id, claimed)
+            if subcommand == 'process':
+                # A one-frame request is in flight from its send to its answer (ControlStats.in_flight)
+                control.stats.totalCount += 1
             try:
                 try:
                     body = await self._forward(control, frame, request, arguments)
@@ -693,7 +696,9 @@ class DataCommands(DAPConn):
     @staticmethod
     def _note_processed(control: 'TaskControl', arguments: Dict[str, Any], succeeded: bool) -> None:
         """
-        Count a one-frame request in the control's own totals (plan 7.5): one binding, completed or failed.
+        Count a one-frame request's end in the control's own totals (plan 7.5): completed or failed.
+
+        Its binding was counted when the frame went out, so it shows in flight until now.
 
         Args:
             control: The caller's control.
@@ -701,7 +706,6 @@ class DataCommands(DAPConn):
             succeeded: Whether the engine answered and the object did not fail.
         """
         size = len(arguments.get('data') or b'')
-        control.stats.totalCount += 1
         if succeeded:
             control.stats.completedCount += 1
             control.stats.completedSize += size
