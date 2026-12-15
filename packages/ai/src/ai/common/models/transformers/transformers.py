@@ -10,6 +10,7 @@ This module provides:
 
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -228,6 +229,12 @@ class TransformersLoader(BaseLoader):
                 pipe = hf_pipeline(task=task, model=model_name, device=device, **kwargs)
             gpu_index = device if device >= 0 else -1
             memory_gb = TransformersLoader._estimate_memory(model_name, task=task)
+
+        # A base checkpoint gets a new, untrained head whose labels are only the library's LABEL_<n> placeholders
+        if task in ('ner', 'token-classification'):
+            labels = getattr(getattr(getattr(pipe, 'model', None), 'config', None), 'id2label', None) or {}
+            if labels and all(re.fullmatch(r'LABEL_\d+', str(label)) for label in labels.values()):
+                raise ValueError(f'The model {model_name} has no trained {task} head, so its entities would be random')
 
         if hasattr(pipe, 'model'):
             pipe.model.eval()

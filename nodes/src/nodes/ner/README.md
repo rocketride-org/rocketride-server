@@ -28,7 +28,7 @@ Default: **BERT Large (English) - High accuracy for English text** (`bertLarge`)
 | `distilbert` | `Davlan/distilbert-base-multilingual-cased-ner-hrl` | Multilingual profile; `min_confidence` defaults to `0.9`. |
 | `xlmRoberta` | `Davlan/xlm-roberta-base-ner-hrl` | Multilingual profile; `min_confidence` defaults to `0.9`. |
 | `deberta` | `dslim/distilbert-NER` | English profile; `min_confidence` defaults to `0.9`. |
-| `biomedical` | `dmis-lab/biobert-base-cased-v1.1` | Biomedical profile; `min_confidence` defaults to `0.85`. |
+| `biomedical` | `d4data/biomedical-ner-all` | Clinical English profile; `min_confidence` defaults to `0.85`. |
 | `custom` | _(your own token-classification model)_ | `min_confidence` defaults to `0.9`. |
 
 ## Configuration
@@ -37,7 +37,7 @@ Start with the profile that matches the language or domain of the input, then ad
 
 ### Model
 
-The profile selector defaults to `bertLarge`. A named profile pins only the model identifier; the aggregation strategy, confidence threshold and metadata flag are the shared settings below (`biomedical` starts its threshold at `0.85`). Select `custom` to enter a model name yourself; the field is required, there is no fallback model. A custom model must work with the NER pipeline and the selected aggregation strategy. A custom model whose config names classes of its own (`auto_map`) is refused when it loads: its repository's code would run. A self-hosted operator can allow it by its exact id in `RR_TRUSTED_MODEL_CODE`; a hosted engine never runs it.
+The profile selector defaults to `bertLarge`. A named profile pins only the model identifier; the aggregation strategy, confidence threshold and metadata flag are the shared settings below (`biomedical` starts its threshold at `0.85`). Select `custom` to enter a model name yourself; the field is required, there is no fallback model. A custom model must work with the NER pipeline and the selected aggregation strategy. A model with no trained token-classification head (a base checkpoint, whose labels are only `LABEL_0`, `LABEL_1`, ...) is refused when it loads. A custom model whose config names classes of its own (`auto_map`) is refused when it loads: its repository's code would run. A self-hosted operator can allow it by its exact id in `RR_TRUSTED_MODEL_CODE`; a hosted engine never runs it.
 
 ### Entity aggregation strategy
 
