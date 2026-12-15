@@ -7,7 +7,7 @@ of its own that outlives the MCP request. It starts the run on the rung and vers
 ``interfaces()`` named (``submit`` of that target with no data, which starts or joins the run and
 returns its token), sends each input as one request carrying the call's ``params`` (the text, then
 each store file, streamed through ``pipe()``), writes what the pipe answered to the caller's store
-and keeps a run record (``TaskRegistry``).
+and keeps a run record (``TaskRegistry``). A run with no token after ``START_SECONDS`` is given up.
 
 What the app gets back:
 
@@ -23,6 +23,7 @@ A finished run's record is kept ``RUN_KEEP_SECONDS``. Records live in memory: a 
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import mimetypes
@@ -47,6 +48,9 @@ TASKS_EXTENSION = 'io.modelcontextprotocol/tasks'
 
 # How long an app without tasks waits for a pipe's answer before it gets "still running".
 ANSWER_SECONDS = 45.0
+
+# How long a run may take to start and name its token; then the runner gives it up and frees its slot.
+START_SECONDS = 2 * ANSWER_SECONDS
 
 # How many pipe runs one caller may have working at once; each holds an engine client of its own.
 MAX_WORKING_RUNS = 16
@@ -196,14 +200,8 @@ class Runs:
         try:
             await asyncio.wait_for(asyncio.shield(run.worker), ANSWER_SECONDS)
         except TimeoutError:
-            try:
-                await asyncio.wait_for(run.started.wait(), ANSWER_SECONDS)
-            except TimeoutError:
-                raise ToolError(
-                    'Timeout',
-                    f'The pipe {run.target} has not started after {2 * ANSWER_SECONDS:g} seconds. It may still start.',
-                    'Check execute_read get_tasks before running it again.',
-                ) from None
+            # The runner names the token, or gives the run up, within START_SECONDS
+            await run.started.wait()
         if run.status == 'failed':
             raise HardError((run.error or {}).get('message', run.message))
         if run.outcome is not None:
@@ -231,7 +229,8 @@ class Runs:
         own = identity.CALLER_AUTH.get() is not None
         engine = self._factory()
         try:
-            payload = await engine.with_sdk(lambda sdk: self._drive(sdk, run, text, files, params))
+            started = await _start(engine, run)
+            payload = await engine.with_sdk(lambda sdk: self._drive(sdk, run, started, text, files, params))
             more = (
                 f'The whole answer is in your store at {run.output_path}: read it with execute_read fs_read, '
                 'which takes offset and length.'
@@ -243,6 +242,8 @@ class Runs:
             )
         except asyncio.CancelledError:
             run.note('cancelled', 'Cancelled. Work a node finished before the cancel stays done.')
+        except ToolError as exc:
+            run.note('completed', exc.message, outcome=Outcome(exc.envelope()))
         except Exception as exc:  # noqa: BLE001 - every way a run ends is recorded
             try:
                 if isinstance(exc, HardError):
@@ -262,14 +263,15 @@ class Runs:
                     pass
 
     async def _drive(
-        self, sdk: Any, run: Run, text: Optional[str], files: List[str], params: Dict[str, Any]
+        self,
+        sdk: Any,
+        run: Run,
+        started: Dict[str, Any],
+        text: Optional[str],
+        files: List[str],
+        params: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Start the run, send each input, save what the pipe answered to the store, and return it."""
-        started = await sdk.submit(name=run.target)
-        run.token = started['token']
-        run_signals.started(run.token)
-        run.note('working', 'Running.')
-        run.started.set()
+        """Send each input to the started run, save what the pipe answered to the store, and return it."""
         outputs: List[Dict[str, Any]] = []
         result = {
             'pipe': run.target,
@@ -313,13 +315,44 @@ class Runs:
 
     async def _on_cancel(self, ctx: Any, params: TaskParams) -> Dict[str, Any]:
         run = await self._owned(params.task_id)
-        if run.status == 'working' and run.worker is not None:
+        if run.status == 'working' and run.worker is not None and not run.worker.cancelling():
             run.worker.cancel()
         return {}
 
 
 def _iso(stamp: float) -> str:
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+async def _start(engine: Any, run: Run) -> Dict[str, Any]:
+    """Start or join the run of ``run.target`` within ``START_SECONDS``, record its token, and return the start.
+
+    ``submit`` of the target with no data starts the run, or joins one already going. A cancel while
+    it starts waits for that answer and stops the run if this start made it, so no run is left going
+    whose token nobody holds.
+    """
+    submit = asyncio.ensure_future(
+        asyncio.wait_for(engine.with_sdk(lambda sdk: sdk.submit(name=run.target)), START_SECONDS)
+    )
+    try:
+        started = await asyncio.shield(submit)
+    except TimeoutError:
+        raise ToolError(
+            'Timeout',
+            f'The pipe {run.target} did not start within {START_SECONDS:g} seconds, so the run was given up.',
+            'It may still start: check execute_read get_tasks before running it again.',
+        ) from None
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            made = await submit
+            if made.get('converged') == 'started':
+                await engine.with_sdk(lambda sdk: sdk.terminate(made['token']))
+        raise
+    run.token = started['token']
+    run_signals.started(run.token)
+    run.note('working', 'Running.')
+    run.started.set()
+    return started
 
 
 async def _once(data: bytes) -> AsyncIterator[bytes]:
