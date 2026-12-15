@@ -1374,9 +1374,11 @@ def execute_sandboxed(
     timed_out = False
     stderr = ''
     exit_code = 0
+    # The run's result as plain data, copied in the run's thread (see _plain); unset if the run never got that far
+    plain_result: Any = _UNRECORDED
 
     def _run() -> None:
-        nonlocal stderr, exit_code
+        nonlocal stderr, exit_code, plain_result
         try:
             exec(compiled, sandbox_globals)  # noqa: S102
         except SystemExit as e:
@@ -1390,6 +1392,13 @@ def execute_sandboxed(
         except Exception:
             stderr = traceback.format_exc()
             exit_code = 1
+        # Copy the result here, under the run's timeout: the script's own methods run in this thread or not at all
+        try:
+            plain_result = _plain(sandbox_globals.get('result'))
+        except BaseException:
+            # A copy cut short (a SystemExit from a __repr__, a RecursionError) hands back no result
+            stderr = stderr or traceback.format_exc()
+            exit_code = exit_code or 1
 
     effective_timeout = timeout if timeout is not None else _TIMEOUT
     thread = threading.Thread(target=_run, daemon=True)
@@ -1408,7 +1417,6 @@ def execute_sandboxed(
     stdout = _truncate(_print_collector() if callable(_print_collector) else '')
     stderr = _truncate(stderr)
 
-    result_val = sandbox_globals.get('result')
     response: Dict[str, Any] = {
         'stdout': stdout,
         'stderr': stderr,
@@ -1416,17 +1424,82 @@ def execute_sandboxed(
         'timed_out': timed_out,
     }
 
-    if result_val is not None:
-        try:
-            response['result'] = (
-                result_val
-                if isinstance(result_val, (str, int, float, bool, list, dict, type(None)))
-                else repr(result_val)
-            )
-        except Exception:
-            response['result'] = repr(result_val)
+    # Only the copy the run made: never the script's own object, which the caller would run the methods of
+    result_val = plain_result
+    if result_val is not _UNRECORDED and result_val is not None:
+        response['result'] = result_val
 
     return response
+
+
+_PLAIN_SCALARS = (str, int, float, bool, type(None))
+
+
+def _plain(value: Any, active: Set[int] | None = None) -> Any:
+    """Copy a script's ``result`` into plain data, in the run's own thread.
+
+    Returns ``str``, ``int``, ``float``, ``bool``, ``None`` and lists, dicts
+    and tuples of these, all of exact built-in types. A subclass of one of
+    them (a script's own, ``Counter``, a named tuple) becomes its base type,
+    read with the base type's own methods; anything else becomes its
+    ``repr``. Called in the run's thread, under its timeout, so a method the
+    script defined runs there or nowhere: the caller never holds one of the
+    script's objects, and serializing what it gets calls none of its code
+    (rocketride-org/rocketride-server#4266).
+
+    Args:
+        value: The script's ``result``, or an item inside it.
+        active: Ids of the containers being copied above this one, so a
+            container that holds itself is cut off as ``repr`` does.
+
+    Returns:
+        The plain copy.
+    """
+    # type(), not isinstance(): a script's class can claim any __class__, but not another type
+    kind = type(value)
+    if kind in _PLAIN_SCALARS:
+        return value
+    # bool cannot be subclassed, so a subclass of int is never a bool
+    if issubclass(kind, int):
+        return int.__int__(value)
+    if issubclass(kind, float):
+        return float.__float__(value)
+    if issubclass(kind, str):
+        return str.__str__(value)
+    if issubclass(kind, (list, tuple, dict)):
+        active = set() if active is None else active
+        if id(value) in active:
+            return '[...]' if issubclass(kind, list) else '(...)' if issubclass(kind, tuple) else '{...}'
+        active.add(id(value))
+        try:
+            if issubclass(kind, dict):
+                return {_plain_key(key, active): _plain(item, active) for key, item in dict.items(value)}
+            if issubclass(kind, list):
+                return [_plain(item, active) for item in list.__iter__(value)]
+            return tuple(_plain(item, active) for item in tuple.__iter__(value))
+        finally:
+            active.discard(id(value))
+    return _repr(value)
+
+
+def _plain_key(key: Any, active: Set[int]) -> Any:
+    """Copy a dict key into plain data that is still hashable (a hashable list subclass becomes its repr)."""
+    plain = _plain(key, active)
+    try:
+        hash(plain)
+    except TypeError:
+        return _repr(key)
+    return plain
+
+
+def _repr(value: Any) -> str:
+    """The ``repr`` of a script's object as an exact ``str``, or a placeholder when it fails."""
+    try:
+        text = repr(value)
+    except Exception as exc:
+        return f'<{type(value).__name__} object: repr failed: {type(exc).__name__}>'
+    # A __repr__ may return a str subclass of the script's own
+    return text if type(text) is str else str.__str__(text)
 
 
 def _pip_install(package: str) -> None:
