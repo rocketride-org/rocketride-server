@@ -186,6 +186,18 @@ class FilterByProperty:
         return f
 
 
+class Sort:
+    """Mock sort for fetch_objects."""
+
+    def __init__(self, name: str, ascending: bool = True):
+        self.name = name
+        self.ascending = ascending
+
+    @classmethod
+    def by_property(cls, name: str, ascending: bool = True) -> 'Sort':
+        return cls(name, ascending)
+
+
 # =============================================================================
 # MetadataQuery for return_metadata parameter
 # =============================================================================
@@ -285,7 +297,9 @@ class MockQuery:
 
         return QueryResult(objects=results[:limit])
 
-    def fetch_objects(self, filters: Optional[Filter] = None, limit: int = 100, offset: int = 0) -> QueryResult:
+    def fetch_objects(
+        self, filters: Optional[Filter] = None, limit: int = 100, offset: int = 0, sort: Optional[Sort] = None
+    ) -> QueryResult:
         """Fetch objects matching filters."""
         results = []
 
@@ -305,6 +319,8 @@ class MockQuery:
                 )
             )
 
+        if sort is not None:
+            results.sort(key=lambda obj: obj.properties.get(sort.name), reverse=not sort.ascending)
         return QueryResult(objects=results[offset : offset + limit])
 
     def _cosine_distance(self, v1: List[float], v2: List[float]) -> float:

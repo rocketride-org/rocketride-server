@@ -41,7 +41,7 @@ import time
 import weaviate
 from weaviate.client import WeaviateClient
 from weaviate.classes.init import AdditionalConfig, GrpcConfig, Timeout, Auth
-from weaviate.classes.query import Filter, MetadataQuery
+from weaviate.classes.query import Filter, MetadataQuery, Sort
 from weaviate.collections.collection import Collection
 from weaviate.classes.config import VectorDistances
 from weaviate.util import generate_uuid5
@@ -475,6 +475,7 @@ class Store(DocumentStoreBase):
     collection: str = ''
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
+    renderPageSize: int = 1000
     similarity: str = 'Cosine'
     client: WeaviateClient | None = None
     collectionObj: Collection | None = None
@@ -941,6 +942,27 @@ class Store(DocumentStoreBase):
         """Restore every soft-deleted chunk of the named documents."""
         self._setDeleted(objectIds, False)
 
+    def _renderObjects(self, objectId: str, start: int, end: int):
+        """Yield the object's chunks with start <= chunkId < end, a page at a time in chunkId order.
+
+        A fetch without a limit gets the server's default page (10), and one fetch is capped at
+        QUERY_MAXIMUM_RESULTS (10000), so each page starts after the last chunkId read.
+        """
+        while True:
+            page = self.collectionObj.query.fetch_objects(
+                filters=(
+                    Filter.by_property('objectId').equal(objectId)
+                    & Filter.by_property('chunkId').greater_or_equal(start)
+                    & Filter.by_property('chunkId').less_than(end)
+                ),
+                limit=self.renderPageSize,
+                sort=Sort.by_property('chunkId'),
+            ).objects
+            yield from page
+            if len(page) < self.renderPageSize:
+                return
+            start = page[-1].properties.get('chunkId') + 1
+
     def render(self, objectId: str, callback: Callable[[str], None]) -> None:
         """
         Given an object id, render the complete document.
@@ -958,23 +980,11 @@ class Store(DocumentStoreBase):
         # join them and call the callback
         offset = 0
         while True:
-            # Build filter for getting a set of chunks within the offset range
-            points = self.collectionObj.query.fetch_objects(
-                filters=(
-                    Filter.by_property('objectId').equal(objectId)
-                    & Filter.by_property('chunkId').greater_or_equal(offset)
-                    & Filter.by_property('chunkId').less_than(offset + self.renderChunkSize)
-                )
-            )
-
-            # Create a renderChunkSize array with empty
-            # entries. This will allow us to join even when
-            # a chunk doesn't come back
-            # Process the results
-            text = [''] * self.renderChunkSize
+            # Chunks by their place in the group: one entry per chunk read, a missing one is skipped
+            text: Dict[int, str] = {}
             lastIndex = -1
 
-            for point in points.objects:
+            for point in self._renderObjects(objectId, offset, offset + self.renderChunkSize):
                 content = point.properties.get('content')
                 chunk = point.properties.get('chunkId')
                 index = chunk - offset
@@ -995,7 +1005,7 @@ class Store(DocumentStoreBase):
                 break
 
             # Join it together
-            fullText = ''.join(text[0:numberOfItems])
+            fullText = ''.join(text[index] for index in sorted(text))
 
             # Call the output function
             callback(fullText)

@@ -373,3 +373,20 @@ def test_trash_round_trip_removes_paths_and_keeps_parent_filter():
     store.markActive(['a'])
     assert store.getPaths(parent='/a') == {'/a': 'a'}
     assert store.getPaths(offset=1, limit=1) == {'/b': 'b'}
+
+
+def test_render_reads_every_chunk_past_the_servers_default_page(monkeypatch):
+    """A 25-chunk document renders whole, though a fetch with no limit gets the server's page of 10."""
+    store, collection = _make_store(_make_obj_records('a', 25, is_deleted=False))
+    store.renderPageSize = 4
+    fetch = collection.query.fetch_objects
+
+    def server_fetch(limit=10, **kwargs):
+        assert limit <= 10000, 'Weaviate refuses a fetch above QUERY_MAXIMUM_RESULTS'
+        return fetch(limit=limit, **kwargs)
+
+    monkeypatch.setattr(collection.query, 'fetch_objects', server_fetch)
+    out = []
+    store.render('a', out.append)
+
+    assert out == [''.join(f'chunk {index}' for index in range(25))]
