@@ -205,3 +205,37 @@ def test_an_image_lane_warning_shows_the_error_sanitized(monkeypatch):
     assert written == [], 'a failed frame wrote an answer'
     assert len(warned) == 1 and 'may not use this model' in warned[0], warned
     assert _shown(warned[0]) == [], warned[0]
+
+
+def test_documents_lane_first_each_frame_gets_its_own_answer(monkeypatch):
+    """Documents lane before image lane, as frame_grabber sends: each frame's answer names that frame, one call each."""
+    import base64
+
+    module = importlib.import_module(f'{_package(monkeypatch)}.IInstance')
+    asked = []
+
+    def question(q):
+        """The model: answers with the frame its data URL carries."""
+        asked.append(base64.b64decode(q.context[0].split(',', 1)[1]).decode())
+        return SimpleNamespace(getText=lambda: f'about {asked[-1]}')
+
+    node_class = type(
+        'Node',
+        (module.IInstance,),
+        {'settings': SimpleNamespace(prompt='Describe'), 'preventDefault': lambda self: None},
+    )
+    node = node_class.__new__(node_class)
+    texts, docs = [], []
+    node.instance = SimpleNamespace(writeText=texts.append, writeDocuments=docs.extend)
+    node._question = question
+    node.open(None)
+
+    frames = ['frame-1', 'frame-2']
+    for frame in frames:
+        node.writeDocuments([Doc(type='Image', page_content=base64.b64encode(frame.encode()).decode())])
+        node.writeImage(module.AVI_ACTION.BEGIN, 'image/png', b'')
+        node.writeImage(module.AVI_ACTION.WRITE, 'image/png', frame.encode())
+        node.writeImage(module.AVI_ACTION.END, 'image/png', b'')
+
+    assert [doc.page_content for doc in docs] == texts == ['about frame-1', 'about frame-2']
+    assert asked == frames
