@@ -674,7 +674,7 @@ class ScheduledSDK(DeployedSDK):
 
             async def artifact(self, project_id, version):
                 sdk.read.append(f'artifact {version}')
-                return {'components': [{'provider': 'scan'}, {'provider': 'files'}]}
+                return {'schema': 2, 'components': [{'provider': 'scan'}, {'provider': 'files'}]}
 
             def __getattr__(self, name):
                 async def change(*args, **kwargs):
