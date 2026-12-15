@@ -10,6 +10,7 @@ This module provides:
 
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -240,6 +241,16 @@ class TransformersLoader(BaseLoader):
                 pipe = hf_pipeline(task=task, model=model_name, device=device, **kwargs)
             gpu_index = device if device >= 0 else -1
             memory_gb = TransformersLoader._estimate_memory(model_name, task=task)
+
+        # Labels that are all the library's LABEL_<n> placeholders name no entity: a base checkpoint's new head has
+        # them, and so does a model trained without label names
+        if task in ('ner', 'token-classification'):
+            labels = getattr(getattr(getattr(pipe, 'model', None), 'config', None), 'id2label', None) or {}
+            if labels and all(re.fullmatch(r'LABEL_\d+', str(label)) for label in labels.values()):
+                raise ValueError(
+                    f'The model {model_name} has only placeholder labels (LABEL_0, LABEL_1, ...), as a base checkpoint '
+                    'with an untrained head does; give its config an id2label with the entity names'
+                )
 
         if hasattr(pipe, 'model'):
             pipe.model.eval()

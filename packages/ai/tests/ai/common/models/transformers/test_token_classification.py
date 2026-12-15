@@ -23,6 +23,8 @@
 
 """Keep complete HF pipeline results: every task's own fields, one result per input."""
 
+import sys
+import types
 from types import SimpleNamespace
 
 import numpy as np
@@ -99,3 +101,22 @@ def test_one_recording_gives_one_transcript():
     assert TransformersLoader.postprocess(pipe, pipe(ready['inputs']), ready['batch_size'], ['text']) == [
         {'text': 'hi'}
     ]
+
+
+def test_a_model_with_only_placeholder_labels_is_refused_at_load(monkeypatch):
+    """Before: a base model loaded with a random head and returned LABEL_<n> entities."""
+    model = SimpleNamespace(
+        config=SimpleNamespace(id2label={0: 'LABEL_0', 1: 'LABEL_1'}), eval=lambda: None, parameters=lambda: []
+    )
+    transformers = types.ModuleType('transformers')
+    transformers.pipeline = lambda **kwargs: SimpleNamespace(model=model)
+    torch = types.ModuleType('ai.common.torch')
+    torch.torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setitem(sys.modules, 'transformers', transformers)
+    monkeypatch.setitem(sys.modules, 'ai.common.torch', torch)
+    monkeypatch.delenv('RR_TRUSTED_MODEL_CODE', raising=False)
+
+    with pytest.raises(
+        ValueError, match=r'^The model org/base-model has only placeholder labels \(LABEL_0, LABEL_1, \.\.\.\)'
+    ):
+        TransformersLoader._load_pipeline('ner', 'org/base-model', 'cpu', None, [])
