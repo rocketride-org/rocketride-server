@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from rocketride import TASK_STATE
 
 from ai.modules.task_http.task_data import (
     DataResult,
@@ -448,6 +449,77 @@ async def test_task_data_unstorable_project_id_returns_404(monkeypatch):
     assert result.status_code == 404
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'PROJECT_NOT_FOUND' in body
+
+
+def _resolved_control(state, complete, terminating=False):
+    """Build a control stand-in whose run reports the given state and completion flag."""
+    task = MagicMock()
+    task.is_task_complete = MagicMock(return_value=complete)
+    task.get_status = MagicMock(return_value=SimpleNamespace(state=state))
+    task._is_terminating = terminating
+    return SimpleNamespace(token='tk_live', task=task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'state,complete,terminating',
+    [
+        (TASK_STATE.COMPLETED.value, True, False),
+        (TASK_STATE.CANCELLED.value, True, False),
+        (TASK_STATE.STOPPING.value, False, False),
+        (TASK_STATE.RUNNING.value, False, True),
+    ],
+)
+async def test_task_data_completed_control_returns_503(monkeypatch, state, complete, terminating):
+    """A resolved control on a finished/stopping run → 503 without opening a client."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    req = _project_request(monkeypatch, versions=[{'version': 1, 'kind': 'pipe'}])
+    req.app.state.task.get_task_control_by_project = MagicMock(
+        return_value=_resolved_control(state, complete, terminating)
+    )
+
+    result = await task_Data(req, token=None, authorization='Bearer ak_x')
+    assert result.status_code == 503
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'TASK_NOT_REGISTERED' in body
+    task_data_mod.RocketRideClient.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_task_data_running_control_reaches_processing(monkeypatch):
+    """A RUNNING resolved control proceeds to RequestProcessing with the control's token."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    req = _project_request(monkeypatch, versions=[{'version': 1, 'kind': 'pipe'}])
+    req.app.state.task.get_task_control_by_project = MagicMock(
+        return_value=_resolved_control(TASK_STATE.RUNNING.value, False)
+    )
+
+    proc_cls = MagicMock()
+    proc_cls.return_value.process = AsyncMock(return_value='processed')
+    monkeypatch.setattr(task_data_mod, 'RequestProcessing', proc_cls)
+
+    result = await task_Data(req, token=None, authorization='Bearer ak_x')
+    assert result == 'processed'
+    proc_cls.assert_called_once_with(task_data_mod.RocketRideClient.return_value, 'tk_live')
+
+
+@pytest.mark.asyncio
+async def test_task_data_control_without_task_reaches_processing(monkeypatch):
+    """A resolved control whose task is None still reaches processing."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    req = _project_request(monkeypatch, versions=[{'version': 1, 'kind': 'pipe'}])
+    req.app.state.task.get_task_control_by_project = MagicMock(return_value=SimpleNamespace(token='tk_live', task=None))
+
+    proc_cls = MagicMock()
+    proc_cls.return_value.process = AsyncMock(return_value='processed')
+    monkeypatch.setattr(task_data_mod, 'RequestProcessing', proc_cls)
+
+    result = await task_Data(req, token=None, authorization='Bearer ak_x')
+    assert result == 'processed'
+    proc_cls.assert_called_once_with(task_data_mod.RocketRideClient.return_value, 'tk_live')
 
 
 # ---------------------------------------------------------------------------

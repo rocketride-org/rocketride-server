@@ -8,7 +8,7 @@ from ai.constants import CONST_HTTP_CHUNK_SIZE
 from ai.web import WebServer, error, exception, response, Request, Query, Header, formatException
 from fastapi.responses import Response
 from starlette.datastructures import UploadFile
-from rocketride import RocketRideClient
+from rocketride import RocketRideClient, TASK_STATE
 
 
 class DataResult(BaseModel):
@@ -457,6 +457,26 @@ async def _project_registered(request: Request, account: Any, project_id: str) -
     return any(isinstance(v, dict) and (v.get('kind') or 'pipe') == 'pipe' for v in versions)
 
 
+def _run_not_accepting(control: Any) -> bool:
+    """
+    Whether a resolved run can no longer take data.
+
+    Finished runs stay in the task registry for a grace period, so a
+    lookup can return a stopped pipeline; opening a pipe on it fails
+    later with TASK_STOPPED/TASK_COMPLETED. STOPPING ends the same way.
+    A stop request sets the task's terminating flag before the state
+    leaves RUNNING.
+    """
+    task = getattr(control, 'task', None)
+    if task is None:
+        return False
+    if getattr(task, '_is_terminating', False):
+        return True
+    if task.is_task_complete():
+        return True
+    return task.get_status().state == TASK_STATE.STOPPING.value
+
+
 async def task_Data(
     request: Request,
     token: Optional[str] = Query(None, description='Token returned from task execute'),
@@ -547,6 +567,8 @@ async def task_Data(
                             team_id=teamId or '',
                             run_kind=runKind or '',
                         )
+                        if _run_not_accepting(control):
+                            return error('TASK_NOT_REGISTERED: Your pipeline is not running', httpStatus=503)
                         token = control.token
                     except RuntimeError as e:
                         # Only the documented missing-task code maps to
