@@ -19,10 +19,11 @@ its nodes') and its parameters. It refuses the wrong tool with the same error a 
 any parameter the pipe does not let a model set (``tool: false``), and asks first when the pipe is
 destructive. Then the runner (``runs.py``) runs that rung and version, so the check and the run see
 the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
-``submit``, ``send``, ``chat`` and ``send_files`` take an inline pipeline or the run token of one,
-never a pipe's address or a published pipe's run, so none of them runs a published pipe or feeds
-its run past that check. No function here takes an app's own pipe (``app``), and those four take
-no run of one either: running published apps isn't part of this server.
+The functions in ``_ADDRESS_ARGS`` (``submit``, the ones that feed a run, ``tool``, ``database.*``
+and ``restart``) take an inline pipeline or the run token of one, never a pipe's address or a
+published pipe's run, so none of them runs a published pipe or reaches its run past that check.
+No function here takes an app's own pipe (``app``), and those take no run of one either: running
+published apps isn't part of this server.
 """
 
 import asyncio
@@ -46,8 +47,19 @@ TOOL_FOR_KIND = {'read': 'execute_read', 'write': 'execute_write', 'delete': 'ex
 # A pipe's permission, the most any of its nodes can do, names its tool the way a function's kind does.
 TOOL_FOR_PERMISSION = {'read': 'execute_read', 'write': 'execute_write', 'destructive': 'execute_destructive'}
 
-# Arguments through which a function would run a published pipe: by its address, or by a run's token.
-_ADDRESS_ARGS = {'submit': 'name', 'send': 'token', 'chat': 'token', 'send_files': 'token'}
+# Arguments through which a function would run a published pipe or reach its run: by its address, or
+# by a run's token. submit's name is only ever an address here; the others also take a run's token.
+_ADDRESS_ARGS = {
+    'submit': ('name',),
+    'send': ('token',),
+    'chat': ('token',),
+    'send_files': ('token',),
+    'tool': ('address', 'token'),
+    'database.query': ('token',),
+    'database.transaction': ('token',),
+    'database.dialect': ('token',),
+    'restart': ('token',),
+}
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
 CALL_SECONDS = 120
@@ -228,19 +240,19 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
     """
     from ai.modules.task.task_control import is_control_id
 
-    arg = _ADDRESS_ARGS.get(name)
-    value = kwargs.get(arg) if arg else None
-    if not isinstance(value, str) or not value:
-        return
-    if not (arg == 'token' and is_control_id(value)):
-        raise _use_pipe(name, f'the address {value}', value)
-    run = await engine.with_sdk(lambda sdk: sdk.interfaces(value))
-    app = run.get('app')
-    if app:
-        raise _no_app_pipes(name, f"{value}, a run of the app {app.get('appId')}'s own pipe")
-    if run.get('rung') != 'spec':
-        address = _pinned(run.get('address', ''), run)
-        raise _use_pipe(name, f'{value}, a run of the published pipe {address}', address)
+    for arg in _ADDRESS_ARGS.get(name, ()):
+        value = kwargs.get(arg)
+        if not isinstance(value, str) or not value:
+            continue
+        if arg == 'name' or not is_control_id(value):
+            raise _use_pipe(name, f'the address {value}', value)
+        run = await engine.with_sdk(lambda sdk: sdk.interfaces(value))
+        app = run.get('app')
+        if app:
+            raise _no_app_pipes(name, f"{value}, a run of the app {app.get('appId')}'s own pipe")
+        if run.get('rung') != 'spec':
+            address = _pinned(run.get('address', ''), run)
+            raise _use_pipe(name, f'{value}, a run of the published pipe {address}', address)
 
 
 def _use_pipe(name: str, given: str, address: str) -> ToolError:

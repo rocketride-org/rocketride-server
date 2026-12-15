@@ -388,6 +388,10 @@ class PipeSDK(FakeSDK):
         self.ran.append(('send', token))
         return {'answers': [data.upper()]}
 
+    async def tool(self, *, tool, address=None, token=None, **kwargs):
+        self.ran.append(('tool', address or token))
+        return {'tool': tool}
+
     async def pipe(self, token, objinfo=None, mimetype=None, params=None):
         return FakePipe(self, token, objinfo, mimetype, params)
 
@@ -466,26 +470,50 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
     assert sdk.submitted == ['@me/dev.echo:3']
 
 
+def _reaching(token):
+    """Every function that feeds or acts on a run, given ``token``, with the execute tool that runs it."""
+    return {
+        'send': ('execute_write', {'token': token, 'data': 'more'}),
+        'chat': ('execute_write', {'token': token, 'question': {'questions': []}}),
+        'send_files': ('execute_write', {'token': token, 'files': ['/tmp/a.txt']}),
+        'tool': ('execute_destructive', {'token': token, 'tool': 'execute', 'input': {'sql': 'DROP TABLE t'}}),
+        'database.query': ('execute_destructive', {'token': token, 'sql': 'DROP TABLE t'}),
+        'database.transaction': ('execute_destructive', {'token': token, 'statements': [{'sql': 'DROP TABLE t'}]}),
+        'database.dialect': ('execute_read', {'token': token}),
+        'restart': (
+            'execute_write',
+            {'token': token, 'project_id': 'p', 'source': 'webhook_1', 'pipeline': {'components': []}},
+        ),
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline_run_still_does():
     sdk = PipeSDK('destructive')
-    feeds = {
-        'send': {'token': RUN, 'data': 'more'},
-        'chat': {'token': RUN, 'question': {'questions': []}},
-        'send_files': {'token': RUN, 'files': ['/tmp/a.txt']},
-    }
     async with Client(_server(sdk)) as client:
         refused = {
-            name: _payload(await client.call_tool('execute_write', _function(name, args)))
-            for name, args in feeds.items()
+            name: _payload(await client.call_tool(tool, _function(name, args)))
+            for name, (tool, args) in _reaching(RUN).items()
+        }
+        tool_address = {
+            given: _payload(
+                await client.call_tool('execute_destructive', _function('tool', {'address': given, 'tool': 'x'}))
+            )
+            for given in (RUN, 'dev.echo')
         }
         inline = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'mine'}))
+        inline_tool = await client.call_tool('execute_destructive', _function('tool', {'address': INLINE, 'tool': 'x'}))
 
-    for name, payload in refused.items():
+    for name, payload in [*refused.items(), ('tool address', tool_address[RUN])]:
         assert payload['error_type'] == 'UsePipe' and 'dev.echo' in payload['message'], name
         assert '{kind: "pipe", name: "@me/dev.echo"' in payload['hint'] and 'joins its run' in payload['hint'], name
+    assert (
+        tool_address['dev.echo']['error_type'] == 'UsePipe'
+        and 'the address dev.echo' in tool_address['dev.echo']['message']
+    )
     assert not inline.is_error and _payload(inline)['result'] == {'answers': ['MINE']}
-    assert sdk.ran == [('send', INLINE)]
+    assert not inline_tool.is_error and _payload(inline_tool)['result'] == {'tool': 'x'}
+    assert sdk.ran == [('send', INLINE), ('tool', INLINE)]
 
 
 @pytest.mark.asyncio
@@ -495,9 +523,7 @@ async def test_an_apps_own_pipe_neither_starts_nor_takes_input_here():
         'use': ('execute_write', {'app': APP}),
         'submit': ('execute_write', {'app': APP, 'data': 'x'}),
         'validate': ('execute_read', {'app': APP}),
-        'send': ('execute_write', {'token': APP_RUN, 'data': 'more'}),
-        'chat': ('execute_write', {'token': APP_RUN, 'question': {'questions': []}}),
-        'send_files': ('execute_write', {'token': APP_RUN, 'files': ['/tmp/a.txt']}),
+        **_reaching(APP_RUN),
     }
     async with Client(_server(sdk)) as client:
         refused = {

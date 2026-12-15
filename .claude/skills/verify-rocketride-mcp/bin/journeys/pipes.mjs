@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { run } from '../lib/proc.mjs';
 import { cleanEnv, engineOf } from '../lib/launch.mjs';
-import { opsFor } from './ops.mjs';
+import { opsFor, toolFor } from './ops.mjs';
 
 const PY = path.join(path.dirname(path.dirname(new URL(import.meta.url).pathname)), 'py');
 const EXECUTE = ['execute_read', 'execute_write', 'execute_destructive'];
@@ -59,7 +59,7 @@ async function stop(ctx, op, tokens) {
 
 // A pipe runs only through the tool for its permission, the most of its nodes'; a node with no
 // permission counts as destructive; the wrong tool names the right one; a destructive pipe asks,
-// and its run's token takes no more input through send or chat.
+// and its run's token takes no more input through send or chat, nor tool or database calls.
 export async function pipePermission(ctx) {
 	const s = await ctx.as('alice');
 	const op = opsFor(ctx, s);
@@ -118,6 +118,12 @@ export async function pipePermission(ctx) {
 	}
 	const [again] = await ctx.mrtr('alice', [{ tool: 'execute_destructive', arguments: pipeCall(hinted[0] ?? pipes.destructive, { text: 'rrv joined' }), answer: 'accept' }]);
 	ctx.check('kind "pipe" with the name the refusal gives joins the same run, asking first again', again.asked?.length === 1 && again.body?.ok === true && token && again.body?.result?.token === token, `${hinted[0]}: ${token} then ${text(again)}`);
+	for (const [name, args] of Object.entries(acts(token, swapped(pipes.destructive)))) {
+		const r = await op(name, args);
+		ctx.check(`${name} (${toolFor(ctx, name)}, from an app that can't ask) with the approved run's token is refused, naming the pipe and pointing to kind "pipe" with @me`, r.error && r.body?.error_type === 'UsePipe' && r.body?.message?.includes(pipes.destructive) && r.body?.hint?.includes(`name: "@me/${pipes.destructive}"`), text(r));
+	}
+	const byAddress = await op('tool', { address: pipes.destructive, tool: 'execute', input: { sql: 'select 1' } });
+	ctx.check(`tool (${toolFor(ctx, 'tool')}) with the pipe's address is refused and points to kind "pipe"`, byAddress.error && byAddress.body?.error_type === 'UsePipe' && byAddress.body?.hint?.includes('kind: "pipe"'), text(byAddress));
 
 	const app = await deployApp(ctx, op, [hook(), step('sleep_1', node, 'webhook_1'), echo('sleep_1')]);
 	const notAvailable = (r, named) => r.error && r.body?.error_type === 'NotAvailable' && r.message.includes("published app's pipes isn't available through MCP") && r.message.includes(named);
@@ -133,12 +139,55 @@ export async function pipePermission(ctx) {
 	ctx.check("alice starts the app's pipe outside MCP, as the app does (SDK use(app=...))", started.ok && appToken, started.error ?? appToken);
 	const seen = await op('interfaces', { address: appToken });
 	ctx.check('interfaces() of that run names the app version it was loaded from', seen.result?.rung === 'spec' && seen.result?.app?.appId === app.ref.appId && seen.result?.app?.version === app.ref.version, text(seen));
-	const appFeeds = { send: { token: appToken, data: 'sleep 1 rrv fed unasked' }, chat: { token: appToken, question: { questions: [{ text: 'rrv fed unasked' }] } } };
+	const appFeeds = { send: { token: appToken, data: 'sleep 1 rrv fed unasked' }, chat: { token: appToken, question: { questions: [{ text: 'rrv fed unasked' }] } }, ...acts(appToken, swapped(app.address)) };
 	for (const [name, args] of Object.entries(appFeeds)) {
 		const r = await op(name, args);
-		ctx.check(`${name} (execute_write) with that run's token is refused, naming the app`, notAvailable(r, app.ref.appId), text(r));
+		ctx.check(`${name} (${toolFor(ctx, name)}) with that run's token is refused, naming the app`, notAvailable(r, app.ref.appId), text(r));
+	}
+
+	const sqlPipe = sqlPipeline();
+	const inline = await op('use', { pipeline: sqlPipe });
+	const inlineToken = inline.result?.token;
+	tokens.push(inlineToken);
+	ctx.check('alice starts an inline pipeline with a rocketride_sql node on her @me database (execute_write use)', !inline.error && inlineToken, text(inline));
+	const answered = {
+		tool: (r) => r?.rows?.[0]?.one === 1,
+		'database.query': (r) => r?.rows?.[0]?.one === 1,
+		'database.transaction': (r) => r?.committed === true && r.results?.[0]?.rows?.[0]?.one === 1,
+		'database.dialect': (r) => r === 'postgres',
+		restart: () => true,
+	};
+	for (const [name, args] of Object.entries(acts(inlineToken, sqlPipe))) {
+		const r = await op(name, args);
+		ctx.check(`${name} (${toolFor(ctx, name)}) with that inline run's token still works on her database`, !r.error && answered[name](r.result), text(r));
 	}
 	await stop(ctx, op, tokens);
+}
+
+// What tool, database.* and restart take to act on a run directly: the reads select 1 as one, and
+// restart puts `pipe` on the run.
+function acts(token, pipe) {
+	const sql = 'select 1 as one';
+	return {
+		tool: { token, tool: 'execute', input: { sql } },
+		'database.query': { token, sql },
+		'database.transaction': { token, statements: [{ sql }] },
+		'database.dialect': { token },
+		restart: { token, project_id: pipe.project_id, source: pipe.source, pipeline: pipe },
+	};
+}
+
+// A different body for the published pipe at `address` (webhook straight to response): what a restart
+// would swap onto its run.
+function swapped(address) {
+	return { name: 'RRV swapped body', schema: 2, source: 'webhook_1', project_id: address.split('.').at(-1), components: [hook(), echo('webhook_1')] };
+}
+
+// An inline pipeline whose rocketride_sql node takes raw SQL on the caller's own database.
+function sqlPipeline() {
+	const chat = { id: 'chat_1', provider: 'chat', config: { mode: 'Source', type: 'chat' } };
+	const sql = { id: 'sql_1', provider: 'rocketride_sql', config: { allow_execute: true, scope: '@me' }, input: [{ lane: 'questions', from: 'chat_1' }] };
+	return { name: 'RRV inline SQL', schema: 2, source: 'chat_1', project_id: crypto.randomUUID(), components: [chat, sql] };
 }
 
 // alice deploys an app whose one pipe has these components, through the execute tools, and waits

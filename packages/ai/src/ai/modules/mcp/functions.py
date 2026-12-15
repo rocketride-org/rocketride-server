@@ -584,7 +584,7 @@ async def database_transaction(
     without transactions, stay changed.
 
     Args:
-        token: The running pipeline's token or address.
+        token: The run token of an inline pipeline you started (from use).
         statements: The statements, run in order.
         node_id: The database node; empty lets the pipeline's first database node take it.
 
