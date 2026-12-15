@@ -25,6 +25,9 @@ const VECTOR_NODE = 'rocketride_vector_1';
 // Above the index's row count (120 functions and the seeded pipes), so the catalog command's
 // index call returns every row of both lists with its ranks (the door reads 4 x limit per list).
 const INDEX_LIMIT = 400;
+// How deep the search tool's merge reads each list at `count: 10` (catalog_search reads 5 rows per
+// hit; the door reads 4 x that per list). Longer lists would make the index orders differ from it.
+const TOOL_DEPTH = 200;
 const INDEX_WAIT_MS = 300000;
 export const MODES = {
 	keyword: 'keyword only (index)',
@@ -117,7 +120,7 @@ const pct = (v) => (v == null ? '-' : `${(v * 100).toFixed(0)}%`);
 const num = (v) => (v == null ? '-' : v.toFixed(2));
 
 export function table(sets) {
-	const lines = ['| Set | Mode | Questions | Hit@3 | Recall@10 | MRR | nDCG@10 | No-answer empty |', '|---|---|---|---|---|---|---|---|'];
+	const lines = ['| Set | Mode | Questions | Hit@3 | Recall@10 | MRR@10 | nDCG@10 | No-answer empty |', '|---|---|---|---|---|---|---|---|'];
 	for (const [set, modes] of Object.entries(sets))
 		for (const [mode, a] of Object.entries(modes))
 			lines.push(`| ${set} | ${MODES[mode]} | ${a.questions} (+${a.noAnswer} none) | ${pct(a.hit3)} | ${pct(a.recall10)} | ${num(a.mrr)} | ${num(a.ndcg10)} | ${pct(a.empty)} |`);
@@ -195,6 +198,8 @@ export async function scores({ instance, worktree, keep }) {
 		const indexed = await python(state, [path.join(PY, 'scores_index.py'), saasUri], { pipe: pipes.search, audiences: [audience, '@functions'], queries: questions.map((q) => q.q), limit: INDEX_LIMIT }, { RRV_KEY: fixtures.users.rocketride.key });
 		transcript.write('rocketride', '<-index', indexed.map((r) => ({ query: r.query, rows: r.rows.length, top: r.rows.slice(0, K) })));
 		if (indexed.some((r) => r.rows.length >= INDEX_LIMIT)) throw new Error(`a search returned ${INDEX_LIMIT} rows, so the lists may be cut; raise INDEX_LIMIT`);
+		if (indexed.some((r) => r.rows.some((row) => row.keywordRank > TOOL_DEPTH || row.meaningRank > TOOL_DEPTH)))
+			throw new Error(`a list ran past the ${TOOL_DEPTH} rows the search tool merges, so the index orders would not match it`);
 		lap('index-queries', t);
 
 		const truncated = { tool: 0, selfHosted: 0 };
@@ -263,7 +268,7 @@ function report(record) {
 	const out = [`# Retrieval scores, local (p08-local)`, '', `Commit ${record.meta.sha}${record.meta.dirty ? ' (dirty)' : ''}, instance ${record.meta.instance}, ${record.meta.started}. Seconds: ${JSON.stringify(record.meta.seconds)}.`, ''];
 	if (record.sets) out.push(table(record.sets), '');
 	out.push(
-		'Hit@3, recall@10, MRR and nDCG@10 average the answerable questions; "No-answer empty" is the share of no-answer questions that got nothing back. `also` labels count only toward nDCG, at half gain.',
+		'Hit@3, recall@10, MRR@10 and nDCG@10 average the answerable questions; "No-answer empty" is the share of no-answer questions that got nothing back. `also` labels count only toward nDCG, at half gain.',
 		'',
 		'Index modes are one catalog-command index call per question (`py/scores_index.py`) within alice\'s `@me` and `@functions`, ordered by the merged score, the keyword rank or the meaning rank. The search tool modes are `search` with `count: 10` over MCP, as alice on SaaS and with the OSS key on the OSS engine.',
 		''

@@ -5,9 +5,11 @@
 # Hosted search reads the README only; self-hosted search reads the name, the description
 # and the tagline. Near-duplicates are on purpose: two summarizers, three document
 # extractors, two transcribers, two translators, two redaction pipes, two Q&A bots, three
-# contract pipes, two image pipes and two ticket labellers. `meetings` and `dataroom`
-# have long READMEs whose deciding detail sits past the first 512 word pieces, the part
-# meaning search reads (build.md, 4b).
+# contract pipes, two image pipes and two ticket labellers; each side of a pair has a
+# question. `meetings` and `dataroom` have long READMEs whose deciding detail (the
+# languages, the buyer questions) sits past the first 512 word pieces, the part meaning
+# search reads (build.md, 4b). Only `dataroom`'s topic is past it too; `meetings` is
+# found by its topic either way.
 #
 # Questions follow functions.yaml's rules, with pipe keys as answers.
 pipes:
@@ -680,15 +682,14 @@ questions:
   - q: I have a pile of supplier bills as PDFs and need their totals and line items in a spreadsheet
     answers: [invoices]
     also: [forms]
-  - q: turn photos of my lunch and taxi receipts into expense entries
+  - q: I snapped pictures of what I paid for on my work trip, get them into my reimbursement claim
     answers: [receipts]
-    also: [expense-policy]
   - q: what does this lease say about getting out of it early
     answers: [contract-summary]
   - q: boil this 80 page report down to a few bullet points
     answers: [pdf-summary]
     also: [slides-outline]
-  - q: the other side sent back our supplier agreement with edits, what did they change
+  - q: our supplier returned the agreement full of redlines, show me what's different from the draft we sent
     answers: [contract-diff]
   - q: is this confidentiality agreement safe to sign
     answers: [nda-check]
@@ -700,10 +701,11 @@ questions:
     answers: [subtitles]
   - q: translate our user manual into German without breaking the formatting
     answers: [doc-translate]
-  - q: black out social security numbers and names in these case files before we send them out
+  - q: strip anything that identifies a person from these case files before they go to outside counsel
     answers: [pii-redact]
   - q: which files on our shared drive hold customers' personal information
     answers: [pii-audit]
+    also: [pii-redact]
   - q: which applicants best fit our senior data engineer opening
     answers: [resumes]
   - q: let staff ask how much vacation and parental leave they get
@@ -714,11 +716,11 @@ questions:
     also: [support-replies]
   - q: describe the pictures on our website for blind visitors
     answers: [alt-text]
-  - q: how many orders did we ship last month, just ask the database in English
+  - q: I don't know SQL, I just want to know which region sold the most last quarter
     answers: [text-to-sql]
   - q: warn me when a rival cuts their prices
     answers: [price-watch]
-  - q: write LinkedIn posts from our latest blog article
+  - q: promote last week's article on our company's social accounts
     answers: [social-posts]
   - q: chapters and timestamps for each episode of my show
     answers: [podcast-notes]
@@ -728,8 +730,7 @@ questions:
     answers: [code-review]
   - q: tag new bug reports in our open source repo
     answers: [issue-labels]
-    also: [ticket-triage]
-  - q: group the comments from our NPS survey into themes
+  - q: what are people complaining about in the free-text answers of our customer questionnaire
     answers: [survey-themes]
     also: [review-sentiment]
   - q: assign diagnosis codes to doctors' notes
@@ -741,15 +742,25 @@ questions:
     answers: [moderation]
   - q: the same customer is in our CRM export several times with different spellings
     answers: [dedupe]
-    also: [lead-enrich]
   - q: what were the revenue and margins in Apple's latest annual report
     answers: [earnings]
-  - q: minutes for meetings we hold in Japanese
+  - q: our Osaka office needs the takeaways and to-dos from their weekly sync, written in Japanese
     answers: [meetings]
-  - q: draft answers to the buyer's due diligence questions from our documents
+    also: [zoom-recap]
+  - q: the acquirer sent a long list of questions about our company, can something prepare responses from the files we shared
     answers: [dataroom]
   - q: which urgent customer complaints should the on-call engineer see first
     answers: [ticket-triage]
+  - q: what did this arXiv preprint find and where is it weak
+    answers: [paper-digest]
+    also: [pdf-summary]
+  - q: type up this interview recording word for word with who said what
+    answers: [transcribe]
+    also: [zoom-recap]
+  - q: get what people wrote in each box of these paper intake sheets as data
+    answers: [forms]
+  - q: label our catalogue pictures by colour and garment type
+    answers: [photo-tags]
 
   # nothing does these
   - q: turn my sketch into a 3D model I can print
