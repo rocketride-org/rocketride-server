@@ -52,6 +52,8 @@ the vector store makes it searchable by meaning rather than filename.
 | Lane in     | Lane out | Description                       |
 | ----------- | -------- | --------------------------------- |
 | `documents` | `text`   | Extract text from image documents |
+| `documents` | `documents` | Image documents as text documents |
+| `documents` | `table`  | Extract tables from image documents |
 | `image`     | `text`   | Extract text from a raw image     |
 | `image`     | `table`  | Extract tables from a raw image   |
 

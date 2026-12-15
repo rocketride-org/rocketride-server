@@ -1256,7 +1256,9 @@
     ],
     "lanes": {
       "documents": [
-        "text"
+        "text",
+        "table",
+        "documents"
       ],
       "image": [
         "text",
