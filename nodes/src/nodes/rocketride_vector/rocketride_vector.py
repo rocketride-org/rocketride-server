@@ -140,6 +140,10 @@ _METADATA_KEYS = frozenset(
         'modelName',
         'vectorSize',
         'id',
+        # A hybrid search's rank in its keyword and meaning lists (None: not in that list), so the
+        # retrieval scores can compare each list alone with the merge; absent on any other search
+        'keywordRank',
+        'meaningRank',
     }
 )
 

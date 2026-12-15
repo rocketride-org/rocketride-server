@@ -315,7 +315,10 @@ class FakeVector:
             with_embeddings=with_embeddings,
         )
         found = [row for row in reversed(self._rows(collection)) if self._match(row, filter)][:limit]
-        return [self._out(row, with_embeddings, score=1 / (61 + rank)) for rank, row in enumerate(found)]
+        return [
+            dict(self._out(row, with_embeddings, score=1 / (61 + rank)), keywordRank=rank + 1, meaningRank=None)
+            for rank, row in enumerate(found)
+        ]
 
     def keyword(self, collection, text, *, limit=10, filter=None, with_embeddings=False):
         self._log('keyword', collection, text, limit=limit, filter=filter, with_embeddings=with_embeddings)
@@ -1526,6 +1529,13 @@ def test_hybrid_search_makes_the_table_with_keywords_and_answers_in_the_doors_me
     # Merged scores order the list and sit far below the threshold, which the server already applied
     (answer,) = answers
     assert [doc['metadata']['objectId'] for doc in json.loads(answer.getText())] == ['b', 'a']
+    # Each hit keeps its rank in both lists, for the retrieval scores (p08-local)
+    assert [
+        (doc['metadata']['keywordRank'], doc['metadata'].get('meaningRank')) for doc in json.loads(answer.getText())
+    ] == [
+        (1, None),
+        (2, None),
+    ]
 
 
 def test_the_tools_round_trip_over_the_door(door):
