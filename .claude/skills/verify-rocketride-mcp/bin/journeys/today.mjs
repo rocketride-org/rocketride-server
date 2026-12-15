@@ -248,5 +248,5 @@ export async function readmeRule(ctx) {
 	ctx.check('it still runs by address (SDK submit)', ran.ok && JSON.stringify(ran.result).includes('still live'), ran.error ?? JSON.stringify(ran.result).slice(0, 300));
 	const repoint = await op('deploy.deploy', { project_id: oldName, version: 1, team_id: '@me' });
 	ctx.check('pointing a new audience at it is refused, saying how to fix it (MCP deploy.deploy)', repoint.error && fixes(repoint.message), repoint.message || 'went live');
-	ctx.note('Not covered here: "out of search". Search is pieces 4c to 4e, whose journeys (p07, p09) check it.');
+	ctx.note('Not covered here: "out of search". p10 checks that re-indexing leaves a pipe live without a README out of the index.');
 }
