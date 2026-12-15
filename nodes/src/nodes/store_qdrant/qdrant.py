@@ -673,10 +673,8 @@ class Store(DocumentStoreBase):
                 with_payload=True,
             )
 
-            # Create a renderChunkSize array with empty
-            # entries. This will allow us to join even when
-            # a chunk doesn't come back
-            text: List[str] = [''] * self.renderChunkSize
+            # Chunks by their place in the group: one entry per chunk read, a missing one is skipped
+            text: Dict[int, str] = {}
             lastIndex = -1
 
             # Now, add the documents to the results
@@ -717,7 +715,7 @@ class Store(DocumentStoreBase):
                 break
 
             # Join it together
-            fullText = ''.join(text[0:numberOfItems])
+            fullText = ''.join(text[index] for index in sorted(text))
 
             # Call the output function
             callback(fullText)

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 
+from ..render_memory import render_with_peak
 from .test_convert_filter_explicit_none import _load_store_class
 
 
@@ -99,3 +100,14 @@ def test_render_of_an_unknown_document_calls_back_nothing(store):
     store.render('never-stored', out.append)
 
     assert out == []
+
+
+def test_render_holds_only_the_chunks_it_read(store):
+    """A three-chunk render at the real renderChunkSize holds memory for three chunks, not 32M slots."""
+    store.collectionObj = _FakeCollection(_chunks('c', ['one ', 'two ', 'three']))
+    store.renderChunkSize = type(store).renderChunkSize
+
+    out, peak = render_with_peak(store, 'c')
+
+    assert out == ['one two three']
+    assert peak < 1024 * 1024

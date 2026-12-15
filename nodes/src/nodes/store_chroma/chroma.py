@@ -702,10 +702,8 @@ class Store(DocumentStoreBase):
             results = self.collectionObj.get(
                 where=filter, include=['metadatas', 'documents'], limit=self.renderChunkSize
             )
-            # Create a renderChunkSize array with empty
-            # entries. This will allow us to join even when
-            # a chunk doesn't come back
-            text: List[str] = [''] * self.renderChunkSize
+            # Chunks by their place in the group: one entry per chunk read, a missing one is skipped
+            text: Dict[int, str] = {}
             lastIndex = -1
             for i in range(len(results['ids'])):
                 # Get the info
@@ -739,7 +737,7 @@ class Store(DocumentStoreBase):
                 break
 
             # Join it together
-            fullText = ''.join(text[0:numberOfItems])
+            fullText = ''.join(text[index] for index in sorted(text))
 
             # Call the output function
             callback(fullText)

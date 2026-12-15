@@ -30,11 +30,13 @@ from unittest.mock import MagicMock, create_autospec
 import httpx
 import pytest
 import rocketlib
+from ai.common.schema import Doc, DocMetadata
 from rocketlib.config import ConfigError, resolveConfig
 
 import nodes.store_pinecone.IValidator as pinecone_validator
 from nodes.store_pinecone.IGlobal import IGlobal
 
+from ..render_memory import render_with_peak
 from .test_record_updates import _store_module
 
 _LOGICAL_TYPE = 'rocketride.pinecone'
@@ -527,3 +529,20 @@ def test_one_client_serves_every_store_and_each_store_s_index_closes_at_the_end(
         index.close.assert_called_once_with()
     client.close.assert_called_once_with()
     assert glb.client is None
+
+
+def test_render_holds_only_the_chunks_it_read():
+    """A three-chunk render at the real renderChunkSize holds memory for three chunks, not 32M slots."""
+    store = _store()
+    store.doesCollectionExist = lambda *_args, **_kwargs: True
+    store.renderChunkSize = type(store).renderChunkSize
+    chunks = [
+        Doc(page_content=content, metadata=DocMetadata(objectId='a', chunkId=chunk_id))
+        for chunk_id, content in ((2, 'three'), (0, 'one '), (1, 'two '))
+    ]
+    store.get = lambda _docFilter: chunks
+
+    out, peak = render_with_peak(store, 'a')
+
+    assert out == ['one two three']
+    assert peak < 1024 * 1024
