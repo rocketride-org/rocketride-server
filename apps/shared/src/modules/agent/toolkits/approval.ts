@@ -305,6 +305,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	getApiKey: never('the client is already signed in as the user, so you never need the key'),
 	call: never(RAW),
 	request: never(RAW),
+	_sendFrame: never(RAW),
 	onEvent: never(PLUMBING),
 	onConnected: never(PLUMBING),
 	onConnectError: never(PLUMBING),
