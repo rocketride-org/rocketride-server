@@ -167,7 +167,11 @@ _JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl'
         ('Password=p@ss w0rd;Server=x', 'Password=[redacted];Server=x'),
         ('lost postgresql://bob:p@ss@db/app', 'lost postgresql://[redacted]@db/app'),
         ('GET /f?code=abc&state=xyz failed', 'GET /f?code=[redacted]&state=[redacted] failed'),
+        ('Server=x;Password=p@ss w0rd', 'Server=x;Password=[redacted]'),
+        (f'bad token-{_JWT}', 'bad token-[redacted]'),
         # Prose and argument paths are left alone.
+        ('task token=abc is not running; call use first', 'task token=[redacted] is not running; call use first'),
+        ('GET /f?api_key=abc&q=1 failed; retry later', 'GET /f?api_key=[redacted]&q=1 failed; retry later'),
         ('status code=404; state=failed exit code=1', 'status code=404; state=failed exit code=1'),
         ("auth='oauth' is not supported; key='chat_1'", "auth='oauth' is not supported; key='chat_1'"),
         ('send needs a token: call use first', 'send needs a token: call use first'),
@@ -206,7 +210,7 @@ def test_cleaning_stays_linear_on_long_hostile_text():
 
     from ai.modules.mcp.redact import clean_text
 
-    for text in ('There is no tool named ' + 'a.' * 20000, 'a=' * 20000, 'eyJ-' * 10000, 'password=x ' * 4000):
+    for text in ('There is no tool named ' + 'a.' * 20000, 'a=' * 20000, 'eyJ-' * 10000, ';password=x ' * 3500):
         started = time.monotonic()
         clean_text(text)
         assert time.monotonic() - started < 2, text[:20]

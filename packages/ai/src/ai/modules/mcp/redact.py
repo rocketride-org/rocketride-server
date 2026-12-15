@@ -42,6 +42,7 @@ _PAIR = re.compile(
     rf'(?=(?P<value>["\'{{(\[<]|{_UNQUOTED}))'
 )
 _QUOTED_END = {'"': re.compile(r'"(?:[^"\\\n]|\\.)*"'), "'": re.compile(r"'(?:[^'\\\n]|\\.)*'")}
+_NEXT_ELEMENT = re.compile(r'[ \t]*(?:$|\n|[\w .-]{1,64}=)')
 _WORDS = re.compile(rf'(?i:(?:bearer|basic|token)[ \t]+)?{_UNQUOTED}+')
 # Up to the last ``@`` before the path, since a password may hold an ``@``.
 _USERINFO = re.compile(r'(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*(?::|%3a)//)[^/?#\s]*(?:@|%40)')
@@ -50,13 +51,14 @@ _BEARER = re.compile(r'(?i)(?<![A-Za-z0-9_-])(bearer)[ \t]+[A-Za-z0-9._~+/=-]{16
 _SHAPES = re.compile(
     '|'.join(
         (
-            r'(?<![A-Za-z0-9_-])rrr?_[A-Za-z0-9_-]{20,}',
-            r'(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}',
-            r'(?<![A-Za-z0-9_-])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])',
-            r'(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,})',
-            r'(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}',
-            r'(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}',
-            r'(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*',
+            r'(?<![A-Za-z0-9])rrr?_[A-Za-z0-9_-]{20,}',
+            r'(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}',
+            r'(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])',
+            r'(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,})',
+            r'(?<![A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}',
+            r'(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{30,}',
+            # Bounded, so a long run that is not a JWT is not rescanned from each eyJ in it.
+            r'(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{1,16384}\.[A-Za-z0-9_-]*',
             r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)',
         )
     )
@@ -72,8 +74,11 @@ def _sensitive(name: str, before: str) -> bool:
     )
 
 
-def _value_end(text: str, start: int) -> int:
-    """Where the credential value starting at ``start`` ends."""
+def _value_end(text: str, start: int, in_conn: bool) -> int:
+    """Where the credential value starting at ``start`` ends.
+
+    ``in_conn``: the name follows a ``;``, so it is one element of a connection string.
+    """
     first = text[start]
     newline = text.find('\n', start, start + _BRACKETED)
     line_end = newline if newline != -1 else min(len(text), start + _BRACKETED)
@@ -83,11 +88,13 @@ def _value_end(text: str, start: int) -> int:
     if first in _CLOSERS:
         close = text.find(_CLOSERS[first], start, line_end)
         return close + 1 if close != -1 else line_end
-    # In a connection string (a ``;`` later on the line), the value runs to the ``;``.
-    limit = start + _BRACKETED
-    semi = text.find(';', start, newline if newline != -1 else limit)
-    if semi != -1:
+    # In a connection string the value runs to the ``;`` that ends it: one followed by the end of
+    # the line or the next ``name=``. Its last element runs to the end of the line.
+    semi = text.find(';', start, line_end)
+    if semi != -1 and _NEXT_ELEMENT.match(text, semi + 1):
         return semi
+    if in_conn:
+        return line_end
     return _WORDS.match(text, start).end()
 
 
@@ -103,7 +110,7 @@ def _drop_pairs(text: str) -> str:
             if not quoted and not match['name'].lower().endswith('authorization'):
                 continue
         kept.append(text[pos : match.end()] + REDACTED)
-        pos = _value_end(text, match.end())
+        pos = _value_end(text, match.end(), text[start - 1 : start] == ';')
     kept.append(text[pos:])
     return ''.join(kept)
 
