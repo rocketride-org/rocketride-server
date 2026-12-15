@@ -227,7 +227,7 @@ class Store(DocumentStoreBase):
 
         # If a parent was specified
         if docFilter.parent is not None:
-            must.append(models.FieldCondition(key='meta.parent', match=models.MatchText(text=docFilter.parent)))
+            must.append(models.FieldCondition(key='meta.parent', match=models.MatchValue(value=docFilter.parent)))
 
         # If a permissionId list was specified
         if docFilter.permissions is not None:
@@ -451,7 +451,7 @@ class Store(DocumentStoreBase):
 
         # If parent specified, match on it
         if parent is not None:
-            must.append(FieldCondition(key='meta.parent', match=models.MatchText(text=parent)))
+            must.append(FieldCondition(key='meta.parent', match=models.MatchValue(value=parent)))
 
         # Build filter excluding schema docs
         filter = Filter(must=must, must_not=must_not)
