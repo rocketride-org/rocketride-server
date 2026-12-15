@@ -160,6 +160,12 @@ class TestConvertFilterIsDeleted:
         assert result['meta.objectId'] == {'$in': ['schema']}
         assert 'meta.isDeleted' not in result
 
+    def test_parent_matches_the_folder_exactly(self, store):
+        """A parent is compared for equality in search and listing, never as a case-folded regex."""
+        assert store._convertFilter(DocFilter(parent='/a(1)'))['meta.parent'] == '/a(1)'
+        store.getPaths(parent='/a(1)')
+        assert store.collection.find.call_args.args[0]['meta.parent'] == '/a(1)'
+
 
 # ============================================================================
 # Empty-list guard tests
@@ -274,5 +280,5 @@ def test_trash_round_trip_filters_paths_before_paging(store):
     assert store.getPaths(parent='/a') == {}
     assert store.getPaths(offset=1, limit=1) == {}
     store.markActive(['a'])
-    assert store.getPaths(parent='/A') == {'/a': 'a'}
+    assert store.getPaths(parent='/a') == {'/a': 'a'}
     assert store.getPaths() == {'/a': 'a', '/b': 'b'}
