@@ -18,7 +18,7 @@ tier's write/read-only label.
 | Tool | Graph call | Purpose |
 | --- | --- | --- |
 | `outlook_mail_list_messages` | `GET /mailFolders/{folder}/messages` | List a folder's messages (inbox by default), search or OData filter. |
-| `outlook_mail_get_message` | `GET /messages/{id}` | Get one message with its full body (HTML converted to readable text). |
+| `outlook_mail_get_message` | `GET /messages/{id}` | Get one message with its full body (HTML converted to readable text), capped at 50,000 characters. |
 | `outlook_mail_send_message` | `POST /sendMail` | Send an email immediately (send/modify tier). |
 | `outlook_mail_create_draft` | `POST /messages` | Create a draft message (modify tier). |
 | `outlook_mail_reply` | `POST /messages/{id}/reply` | Reply to the sender only (send/modify tier). |
@@ -32,7 +32,7 @@ tier's write/read-only label.
 | `outlook_mail_list_folders` | `GET /mailFolders` | List the mailbox's mail folders. |
 | `outlook_mail_create_folder` | `POST /mailFolders[/{parent}/childFolders]` | Create a mail folder (modify tier). |
 | `outlook_mail_list_attachments` | `GET /messages/{id}/attachments` | List attachment metadata on a message. |
-| `outlook_mail_get_attachment` | `GET /messages/{id}/attachments/{id}` | Download an attachment's content (base64). |
+| `outlook_mail_get_attachment` | `GET /messages/{id}/attachments/{id}` | Download an attachment's content (base64), capped at 10 MiB. |
 | `outlook_mail_add_attachment` | `POST /messages/{id}/attachments` | Attach a file to a draft message (modify tier). |
 | `outlook_mail_check_connection` | `GET /mailFolders/inbox` + scope report | Diagnostics — connection and scope coverage. |
 
