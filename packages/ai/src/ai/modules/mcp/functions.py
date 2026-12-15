@@ -47,6 +47,7 @@ from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Opt
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
+from . import identity
 from .scaffold import scaffold_node
 
 Kind = Literal['read', 'write', 'delete']
@@ -1202,26 +1203,6 @@ async def log_trace(client: Any, project_id: str, source: str, begin_seq: int, t
     return {'summary': found.get('summary'), 'events': found.get('events') or []}
 
 
-def upload_link(client: Any, tasks: Any, token: str, address: str) -> Dict[str, Any]:
-    """A one-time link that uploads files into the run ``token`` at ``address``, as this caller.
-
-    The run is tracked so the upload route can check the link against it; a link dies with its run.
-    """
-    from . import identity
-    from .apps import upload_url
-
-    origin, engine = identity.MCP_ORIGIN.get(), identity.ENGINE_ORIGIN.get()
-    if not origin or not engine:
-        raise RuntimeError('MCP and engine origins are not bound: upload links are made only under handle_mcp')
-    tasks.add(address, instance=token)
-    nonce = tasks.issue_upload_nonce(address, identity.CALLER_AUTH.get())
-    return {
-        'token': token,
-        'upload_url': upload_url(origin, nonce),
-        'dropper_url': f'{engine}/?appid=rocketride.playground&pipe={address}',
-    }
-
-
 async def run_dropper_pipe(
     client: Any,
     pipeline: Dict[str, Any],
@@ -1230,10 +1211,8 @@ async def run_dropper_pipe(
     source: Optional[str] = None,
     threads: Optional[int] = None,
     pipelineTraceLevel: Literal['none', 'metadata', 'summary', 'full'] = 'summary',
-    *,
-    tasks: Any,
 ) -> Dict[str, Any]:
-    """Start a pipeline that takes files over HTTP and return its upload link.
+    """Start a pipeline that takes files over HTTP and return a page where a signed-in user drops files into it.
 
     Args:
         pipeline: The pipeline definition, inline.
@@ -1244,9 +1223,8 @@ async def run_dropper_pipe(
         pipelineTraceLevel: The trace detail to record (default summary, which log_traces reads).
 
     Returns:
-        ``token`` (the run), ``upload_url`` (a one-time link for one multipart POST; each answer
-        carries the next link), ``dropper_url`` (a page where a person drops files),
-        ``projectId`` and ``source``.
+        ``token`` (the run), ``dropper_url`` (a page in RocketRide where a signed-in user drops
+        files into the run), ``projectId`` and ``source``.
     """
     options = {'ttl': ttl, 'use_existing': use_existing, 'source': source, 'threads': threads}
     started = await client.use(
@@ -1257,8 +1235,12 @@ async def run_dropper_pipe(
     started = started or {}
     if not started.get('token') or not started.get('address'):
         raise RuntimeError('The engine did not return a run token and address, so there is no run to upload into')
+    engine = identity.ENGINE_ORIGIN.get()
+    if not engine:
+        raise RuntimeError('The engine origin is not bound: dropper pages are made only under handle_mcp')
     return {
-        **upload_link(client, tasks, started['token'], started['address']),
+        'token': started['token'],
+        'dropper_url': f'{engine}/?appid=rocketride.playground&pipe={started["address"]}',
         'projectId': started.get('projectId'),
         'source': started.get('source'),
     }

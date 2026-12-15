@@ -4,26 +4,34 @@ Users put files of up to 500 MB into their store through Claude's file transfers
 
 ## Sub-features
 
-- `p15-uploads`: each route reaches the store, the link is single use, one hour, one path and capped at 500 MB, and the dropper shows the saved path when the app already sent the file. Body unwritten (piece 6).
-- `s1-dropper-host`: system check. The dropper renders in an MCP Apps host from a real tool result, with screenshots.
+- `p15-uploads` (`bin/journeys/uploads.mjs`): each route reaches the store, the link is single use, one hour, one path and capped at 500 MB, and the dropper shows the saved path when the app already sent the file.
+- `s1-dropper-host` (`bin/journeys/system.mjs`): system check. The dropper renders in an MCP Apps host from a real `upload_file` result, with screenshots. It starts no run, and fails if a run of alice's appears while it works and can't be stopped.
 
 ## How to get to it (user POV)
 
-- The model calls `upload_file`; the app shows the dropper, or uploads the file itself, or the user runs the `curl` line the result gives.
+- The model calls `upload_file {path}`. The app sends the file itself (Claude, ChatGPT), or the result gives `upload_url` for the dropper or `curl -T <file> "<upload_url>"`.
 
 ## Driving it with rrv
 
 Preconditions:
 
-- For p15: the redesign surface is listed, `tools/upload.py` exists and the upload route writes into the store (`open_write` in `apps.py`); until then p15 reports not built. The widget origin the host uses (`http://rrv-widget.localhost:<host port>`) is allowed on the upload route by however piece 6 configures widget origins; record the setting here.
+- p15 is built once the redesign surface is listed, `tools/upload.py` exists and the upload route writes into the store (`open_write` in `apps.py`).
+- Launch sets `RR_CORS_WIDGET_ORIGINS=http://rrv-widget.localhost:<host port>` on both engines, so the widget's upload from the host stand-in passes CORS on the upload route only, as deployed engines allow Claude's and ChatGPT's widget origins.
+- Launch sets `MCP_UPLOAD_LINK_SECONDS=10` on the OSS engine only (`OSS_LINK_SECONDS` in `bin/lib/launch.mjs`), so p15 sees a link expire without waiting an hour. The SaaS engine keeps the hour, which p15 checks from `expires_at`.
 
-- **Host (s1).** `bin/journeys/system.mjs` reads the tool's `ui://` resource, serves it on its own origin, connects ext-apps `AppBridge` in headless Chromium, sends the tool input and result, and screenshots `dropper-ready.png`. Choosing a file then shows the widget's answer (`dropper-after-upload.png`, `upload-observation.txt`, `host-events.json`).
-- **curl link (p15, to write).** Call `upload_file` for `rrv/up.bin`; `curl -F file=@<1 MB file> <link>` returns success and `fs_read`/`fs_stat` shows the file; the same link again is refused; a link for another path is refused; a link older than an hour is refused (shorten the hour only through a setting piece 6 adds, never by editing code).
-- **Size (p15, to write).** A 500 MB file (sparse file under `ctx.scratch`, deleted after) is stored; 500 MB plus one byte is refused with the cap.
-- **Dropper (p15, to write).** Through the s1 host: the drop zone uploads a file that then appears in the store; when the tool result says the app already sent the file, the widget shows the saved path and no drop zone.
+What p15 drives, all as alice on the SaaS engine unless said:
+
+- **curl link.** `upload_file` for `rrv/p15/curl.bin` gives a link that expires in an hour and caps at 500,000,000 bytes. `curl -T` of a 1 MB file stores it at that path, `fs_read` reads it back, the same link again is 404, and bob's `fs_stat` doesn't see it.
+- **One path.** The link with `?path=` is refused (400), then stores only at its own path.
+- **One hour.** On the OSS engine, a link used after `expires_at` is 404.
+- **Size.** A sparse 500,000,000-byte file is stored and deleted. 500,000,001 bytes is 413 with the cap, and nothing is stored. The scratch file is deleted right after.
+- **Dropper.** Through the host stand-in, the drop zone stores the chosen file (`p15-dropzone-*.png`), and the widget says where.
+- **ChatGPT's file parameter.** `chatgpt_file.download_url` points at a local server the journey runs. The server downloads it into the store (a loopback-bound engine allows a local link; a deployed one takes https to public addresses only), and the dropper shows the saved path with no drop zone (`p15-saved-*.png`).
+- **Claude's file transfers.** The files extension's round trip, sent by hand as Claude sends it: the call declares `io.modelcontextprotocol/files` upload, gets `upload_required` with a single-use PUT target, sends the bytes there, and the retry with `requestState` answers the saved path.
+
+Not driven: the real Claude and ChatGPT apps. Claude transfers files only for directory-listed connectors with approved hosts, and the host stand-in doesn't enforce a widget's CSP. They stay manual checks for Dylan.
 
 ## Gotchas
 
-- Today (491776ab4) the widget's upload from a non-local origin is blocked by CORS (`RR_CORS_ORIGINS` allows only localhost), which is the plan's unconfirmed claude.ai problem reproduced locally. s1 records it as an observation; p15 owns the fix.
-- The host stand-in does not enforce the resource's CSP the way Claude and ChatGPT do. Hosted apps stay manual checks for Dylan.
-- Until piece 6, `upload_file` takes the token of a run the caller can see and its link feeds that run. s1 starts one with `execute_write run_dropper_pipe` (the echo pipe is enough), then calls `upload_file {token}`.
+- The host stand-in does not enforce the resource's CSP the way Claude and ChatGPT do.
+- A widget upload is a `PUT` of the raw file, so the browser sends a CORS preflight. Without `RR_CORS_WIDGET_ORIGINS` the engine allows only localhost origins, and the widget's upload fails from a host sandbox origin.

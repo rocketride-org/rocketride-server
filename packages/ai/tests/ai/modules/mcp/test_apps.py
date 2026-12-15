@@ -39,8 +39,7 @@ def test_registry_emits_ui_meta_only_when_linked():
 
 @pytest.fixture
 def apps_dir(tmp_path):
-    (tmp_path / 'pipelines-table.html').write_text('<!doctype html><html><body>widget</body></html>', encoding='utf-8')
-    (tmp_path / 'trace-viewer.html').write_text('<!doctype html><html><body>trace</body></html>', encoding='utf-8')
+    (tmp_path / 'dropper.html').write_text('<!doctype html><html><body>widget</body></html>', encoding='utf-8')
     return tmp_path
 
 
@@ -52,11 +51,11 @@ async def test_ui_resource_listed_and_served(fake_engine, apps_dir):
     async with Client(server) as client:
         listed = await client.list_resources()
         uris = [str(r.uri) for r in listed.resources]
-        assert apps.PIPELINES_TABLE_URI in uris
-        ui_res = next(r for r in listed.resources if str(r.uri) == apps.PIPELINES_TABLE_URI)
+        assert apps.DROPPER_URI in uris
+        ui_res = next(r for r in listed.resources if str(r.uri) == apps.DROPPER_URI)
         assert ui_res.mime_type == apps.UI_MIME_TYPE
 
-        read = await client.read_resource(apps.PIPELINES_TABLE_URI)
+        read = await client.read_resource(apps.DROPPER_URI)
         assert read.contents[0].mime_type == apps.UI_MIME_TYPE
         assert 'widget' in read.contents[0].text
 
@@ -69,7 +68,7 @@ async def test_no_widget_bundle_means_no_ui_surface(fake_engine, tmp_path):
     assert apps.UI_EXTENSION_ID not in server.extensions
     async with Client(server) as client:
         listed = await client.list_resources()
-        assert apps.PIPELINES_TABLE_URI not in [str(r.uri) for r in listed.resources]
+        assert apps.DROPPER_URI not in [str(r.uri) for r in listed.resources]
 
 
 def test_extension_capability_declared_when_widget_exists(fake_engine, apps_dir):
@@ -108,7 +107,7 @@ def _csp(*connect):
 def test_ui_resource_csp_stamped_when_origin_known(apps_dir, monkeypatch):
     spec = apps.AppSpec(
         uri='ui://rocketride/x.html',
-        filename='pipelines-table.html',
+        filename='dropper.html',
         title='X',
         needs_engine_origin=True,
     )
@@ -179,7 +178,7 @@ def test_read_ui_resource_unknown_uri_returns_none(apps_dir):
 
 
 def test_read_ui_resource_missing_bundle_returns_none(tmp_path):
-    assert apps.read_ui_resource(apps.PIPELINES_TABLE_URI, tmp_path) is None
+    assert apps.read_ui_resource(apps.DROPPER_URI, tmp_path) is None
 
 
 @pytest.mark.asyncio
@@ -205,8 +204,5 @@ async def test_list_resources_stamps_csp_from_engine_origin_without_building_cli
     assert dropper.meta == _csp('http://localhost:5565')
 
 
-def test_trace_viewer_spec_registered():
-    spec = next(s for s in apps.APPS if s.uri == apps.TRACE_VIEWER_URI)
-    assert spec.filename == 'trace-viewer.html'
-    # All data flows over the tool bridge — no engine-origin CSP needed.
-    assert spec.needs_engine_origin is False
+def test_the_dropper_is_the_only_widget():
+    assert [spec.uri for spec in apps.APPS] == [apps.DROPPER_URI]

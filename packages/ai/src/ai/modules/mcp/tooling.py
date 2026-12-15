@@ -95,6 +95,7 @@ class Tool(NamedTuple):
     hints: ToolHints
     ui_resource_uri: Optional[str] = None
     always_load: Optional[bool] = None
+    meta: Optional[Dict[str, Any]] = None
 
     @property
     def schema(self) -> Dict[str, Any]:
@@ -117,19 +118,20 @@ class ToolRegistry:
         hints: ToolHints,
         ui_resource_uri: Optional[str] = None,
         always_load: Optional[bool] = None,
+        meta: Optional[Dict[str, Any]] = None,
     ) -> Callable[[Callable], Callable]:
         """Return a decorator that registers ``fn`` as the handler for ``name``.
 
         ``ui_resource_uri`` links the tool to an MCP Apps widget (emitted as
         ``_meta.ui.resourceUri``; see apps.py). ``hints`` become the tool's annotations and must
         hold for every input it accepts. ``always_load`` is emitted as
-        ``_meta["anthropic/alwaysLoad"]``.
+        ``_meta["anthropic/alwaysLoad"]``. ``meta`` adds other keys to the tool's ``_meta``.
         """
 
         def _decorator(fn: Callable) -> Callable:
             if name in self._tools:
                 raise ValueError(f'Duplicate tool registration: {name}')
-            self._tools[name] = Tool(name, description, model, fn, hints, ui_resource_uri, always_load)
+            self._tools[name] = Tool(name, description, model, fn, hints, ui_resource_uri, always_load, meta)
             return fn
 
         return _decorator
@@ -139,7 +141,7 @@ class ToolRegistry:
         return [self._descriptor(tool) for tool in self._tools.values()]
 
     def _descriptor(self, tool: Tool) -> types.Tool:
-        meta: Dict[str, Any] = {}
+        meta: Dict[str, Any] = dict(tool.meta or {})
         if tool.ui_resource_uri:
             meta['ui'] = {'resourceUri': tool.ui_resource_uri}
         if tool.always_load is not None:

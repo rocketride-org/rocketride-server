@@ -443,6 +443,8 @@ class StoreCommands(DAPConn):
         Args:
             request: Original DAP request.
             args:    Must contain ``handle``.  Optional ``mode`` ('r' or 'w', default 'r').
+                     Optional ``discard`` (write handles): end the write without
+                     committing it, so the file keeps what it had.
 
         Returns:
             Empty success DAP response.
@@ -452,7 +454,7 @@ class StoreCommands(DAPConn):
         mode = args.get('mode', 'r')
 
         if mode == 'w':
-            await fs.close_write(handle)
+            await (fs.discard_write if args.get('discard') else fs.close_write)(handle)
         else:
             await fs.close_read(handle)
         return self.build_response(request)

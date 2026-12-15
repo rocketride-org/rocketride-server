@@ -220,14 +220,23 @@ export function saasEnv(state) {
 	});
 }
 
+// Upload links on the OSS engine live seconds, not an hour, so p15 sees one expire. The SaaS
+// engine keeps the hour.
+export const OSS_LINK_SECONDS = 10;
+
 export function ossEnv(state, store) {
 	return cleanEnv({
 		RR_APIKEY: OSS_KEY,
 		RR_STORE_URL: `filesystem://${store}`,
 		RR_NODES: path.join(state.worktree, 'nodes', 'src', 'nodes'),
+		MCP_UPLOAD_LINK_SECONDS: String(OSS_LINK_SECONDS),
 		TMPDIR: instancePaths(state.name).tmp,
 	});
 }
+
+// The origin the dropper renders on in the MCP Apps host stand-in (journeys/system.mjs). Engines
+// allow it on the upload route, as deployed engines allow Claude's and ChatGPT's widget origins.
+export const WIDGET_HOST = 'rrv-widget.localhost';
 
 export async function startEngine(state, { name, args, env, port, tasks }) {
 	const p = instancePaths(state.name);
@@ -241,7 +250,12 @@ export async function startEngine(state, { name, args, env, port, tasks }) {
 		cwd: path.join(state.worktree, 'dist', 'server'),
 		// Unset, these default to production, and an OAuth client that reads the engine's
 		// metadata registers itself at auth.rocketride.ai. Nothing listens on the local issuer.
-		env: { ...env, MCP_RESOURCE_IDENTIFIER: `http://127.0.0.1:${port}/mcp`, MCP_AUTHORIZATION_SERVER: NO_AUTH_SERVER },
+		env: {
+			...env,
+			MCP_RESOURCE_IDENTIFIER: `http://127.0.0.1:${port}/mcp`,
+			MCP_AUTHORIZATION_SERVER: NO_AUTH_SERVER,
+			RR_CORS_WIDGET_ORIGINS: `http://${WIDGET_HOST}:${state.ports.host}`,
+		},
 		logFile: path.join(p.logs, `${name}.log`),
 		pidDir: p.pids,
 	});

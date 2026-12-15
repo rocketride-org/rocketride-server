@@ -433,7 +433,6 @@ async def test_dropper_links_use_resolved_origin(monkeypatch, fake_web_server, h
     from types import SimpleNamespace
 
     from ai.modules.mcp import functions
-    from ai.modules.mcp.registry import TaskRegistry
 
     if env_uri:
         monkeypatch.setenv('RR_MCP_ENGINE_URI', env_uri)
@@ -457,24 +456,16 @@ async def test_dropper_links_use_resolved_origin(monkeypatch, fake_web_server, h
     origin_token = identity.MCP_ORIGIN.set(mcp_origin)
     engine_token = identity.ENGINE_ORIGIN.set(mcp_module._base_url_from_uri(engine_uri))
     try:
-        result = await functions.run_dropper_pipe(
-            sdk, pipeline={'schema': 2, 'components': [], 'source': 'x'}, tasks=TaskRegistry()
-        )
+        result = await functions.run_dropper_pipe(sdk, pipeline={'schema': 2, 'components': [], 'source': 'x'})
     finally:
         identity.ENGINE_ORIGIN.reset(engine_token)
         identity.MCP_ORIGIN.reset(origin_token)
 
-    # The upload door is the MCP module's own nonce route on THIS server's
-    # origin (plan 3.7) -- a loopback bind is reached at 127.0.0.1, any other
-    # at the resource identifier's origin when one is set and on this machine
-    # when none is -- never on the engine origin, which does not hold the
-    # nonce, and never on RocketRide Cloud, the built-in identifier. Only the
-    # one-time nonce rides the URL.
+    # Upload links name THIS server's origin (plan 4.4) -- a loopback bind is
+    # reached at 127.0.0.1, any other at the resource identifier's origin when
+    # one is set and on this machine when none is -- never the engine origin,
+    # which does not hold the links, and never RocketRide Cloud, the built-in identifier.
     assert mcp_origin == own
-    assert 'rocketride.ai' not in result['upload_url']
-    assert result['upload_url'].startswith(f'{mcp_origin}/mcp/upload/')
-    assert '?' not in result['upload_url']
-    assert result['token'] not in result['upload_url']
     # The dropper UI is the shell app's deep link (plan 3.6): the address, no credential
     assert result['dropper_url'] == f'{origin}/?appid=rocketride.playground&pipe={FAKE_ADDRESS}'
     assert 'auth=' not in result['dropper_url']

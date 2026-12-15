@@ -1118,6 +1118,22 @@ async def test_store_fs_open_write_returns_handle_id(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_store_fs_close_with_discard_ends_a_write_without_committing_it(monkeypatch):
+    """fs_close commits a write handle; with discard it ends the write and the file keeps what it had."""
+    fs = MagicMock()
+    fs.close_write = AsyncMock()
+    fs.discard_write = AsyncMock()
+    _patch_store_file_store(monkeypatch, fs)
+    conn = _make_conn(account_info=_account_info())
+
+    await StoreCommands._store_fs_close(conn, {}, {'handle': 'h-1', 'mode': 'w', 'discard': True})
+    await StoreCommands._store_fs_close(conn, {}, {'handle': 'h-2', 'mode': 'w'})
+
+    fs.discard_write.assert_awaited_once_with('h-1')
+    fs.close_write.assert_awaited_once_with('h-2')
+
+
+@pytest.mark.asyncio
 async def test_store_fs_open_read_returns_metadata(monkeypatch):
     """fs_open default mode opens for reading and returns the metadata dict."""
     server = MagicMock()

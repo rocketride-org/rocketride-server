@@ -17,7 +17,7 @@ from mcp.client import Client
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.shared.exceptions import MCPError
 
-from ai.modules.mcp import _transport_security, identity
+from ai.modules.mcp import _transport_security
 from ai.modules.mcp.functions import GROUPS, load_functions
 from ai.modules.mcp.handlers import RESULT_CHARS, UNTRUSTED_NOTICE, _result, build_mcp_server
 from ai.modules.mcp.tooling import Outcome
@@ -351,7 +351,7 @@ async def test_every_call_is_logged_with_user_team_tool_function_and_outcome(cap
     assert all(line['user'] == 'user-1' and line['team'] == 'team-1' and line['org'] == 'org-1' for line in lines)
 
 
-# ---- search and upload_file -----------------------------------------------------------------------
+# ---- search -----------------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -369,24 +369,6 @@ async def test_search_maps_groups_lists_a_group_and_ranks_matches_with_how_to_ca
     assert (top['name'], top['tool'], top['asks_first']) == ('fs_delete', 'execute_destructive', 'always')
     assert top['schema'] == TABLE['fs_delete'].schema and top['kind'] == 'function'
     assert too_many['error_type'] == 'InvalidArguments'
-
-
-@pytest.mark.asyncio
-async def test_upload_file_gives_a_one_time_link_into_a_run_the_caller_can_see():
-    sdk = FakeSDK(runs=[{'token': 'c1', 'address': 'dev.pipe.src', 'audience': ''}])
-    token = identity.MCP_ORIGIN.set('http://127.0.0.1:5565')
-    engine_token = identity.ENGINE_ORIGIN.set('http://127.0.0.1:5565')
-    try:
-        async with Client(_server(sdk)) as client:
-            linked = _payload(await client.call_tool('upload_file', {'token': 'c1'}))
-            missing = _payload(await client.call_tool('upload_file', {'token': 'c9'}))
-    finally:
-        identity.ENGINE_ORIGIN.reset(engine_token)
-        identity.MCP_ORIGIN.reset(token)
-
-    assert linked['ok'] and linked['token'] == 'c1'
-    assert linked['upload_url'].startswith('http://127.0.0.1:5565/mcp/upload/')
-    assert missing['error_type'] == 'NotFound' and 'run_dropper_pipe' in missing['hint']
 
 
 # ---- Host and Origin ------------------------------------------------------------------------------
