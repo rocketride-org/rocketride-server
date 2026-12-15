@@ -221,7 +221,7 @@ class TASK_METRICS(BaseModel):
     )
     gpu_percent: Optional[float] = Field(
         default=None,
-        description='Deprecated: the server no longer samples the GPU, so this is always absent. GPU usage is billed from the model timers, not from this field',
+        description='Deprecated: the server no longer samples the GPU, so this is always None. GPU usage is billed from the model timers, not from this field',
     )
 
     # Peak values

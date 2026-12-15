@@ -468,7 +468,7 @@ export interface TASK_METRICS {
 	gpu_memory_mb: number;
 
 	/**
-	 * @deprecated The server no longer samples the GPU, so this is always absent. GPU usage is
+	 * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
 	 * billed from the model timers, not from this field.
 	 */
 	gpu_percent?: number | null;

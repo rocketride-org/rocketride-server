@@ -183,6 +183,25 @@ class DataMixin(DAPClient):
             self._on_sse = on_sse
             # The next frame's place in this pipe's stream (write_streamed)
             self._stream_seq = 0
+            # One write of the pipe at a time (_one_write); made on first use, in the loop that writes
+            self._write_lock: Optional[asyncio.Lock] = None
+
+        def _one_write(self) -> 'asyncio.Lock':
+            """
+            The lock a whole write of this pipe holds, from its first frame to its last answer.
+
+            A pipe's writes reach the pipeline in the order they were called.
+            Two calls that overlap (``asyncio.gather`` over one pipe) would
+            otherwise interleave: the frames of two streamed writes share the
+            pipe's numbering, so the frame that ends one would end a value
+            holding frames of both.
+
+            Returns:
+                The pipe's write lock.
+            """
+            if self._write_lock is None:
+                self._write_lock = asyncio.Lock()
+            return self._write_lock
 
         @property
         def is_opened(self) -> bool:
@@ -364,7 +383,9 @@ class DataMixin(DAPClient):
                 token=self._token,
             )
 
-            response = await self._client.request(request)
+            # After the pipe's earlier writes: a streamed write still sending its frames ends first
+            async with self._one_write():
+                response = await self._client.request(request)
 
             if self._client.did_fail(response):
                 msg = response.get('message') or 'Failed to write to a data pipe.'
@@ -396,13 +417,16 @@ class DataMixin(DAPClient):
 
             Only for a server that names ``FEATURE_STREAM`` in its ``serverFeatures``.
 
+            One write of a pipe runs at a time: a call made while another write of
+            the pipe is still out starts when that one has ended, so two streamed
+            writes never mix their frames.
+
             A stream that does not finish (a refused frame, a timeout, the caller's own
-            cancellation) cancels the pipe's request before the error is raised, so the
-            ``close()`` that releases the pipe finishes nothing: the frames that did
-            arrive are never taken for the whole object. When the caller's own task
-            is cancelled the cancel is sent without being waited for, and a ``close()``
-            that reaches the task first fails too: the task finishes no object whose
-            streamed write did not end.
+            cancellation) leaves frames that are part of an object, not the object. The
+            server finishes no such object: a ``close()`` on a streamed write it did not
+            take whole fails. The SDK also asks it to cancel the pipe's request, as a
+            best effort: a refusal of the cancel is ignored, and when the caller's own
+            task is cancelled the cancel is sent without being waited for.
 
             Args:
                 buffer: Data to send (bytes).
@@ -432,6 +456,9 @@ class DataMixin(DAPClient):
             view = memoryview(buffer)
             total = len(view)
             acks: List['asyncio.Future'] = []
+            # After the pipe's earlier writes, and held until this one's last answer is in
+            lock = self._one_write()
+            await lock.acquire()
             try:
                 since_ack = 0
                 for offset in range(0, max(total, 1), chunk):
@@ -477,6 +504,8 @@ class DataMixin(DAPClient):
                 else:
                     await self._cancel_interrupted()
                 raise
+            finally:
+                lock.release()
 
         async def _cancel_interrupted(self) -> None:
             """Cancel the pipe's request after a stream that did not finish; a refusal changes nothing."""

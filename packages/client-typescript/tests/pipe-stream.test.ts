@@ -116,6 +116,39 @@ describe('DataPipe.writeStreamed()', () => {
 		expect(sent.slice(1).map((f) => fields(f).streamEnd === true)).toEqual([false, true, true]);
 	});
 
+	it('runs overlapping writes of one pipe one at a time', async () => {
+		const { client, sent } = stubClient();
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		// Two streamed writes of two frames each and an ordinary one, started together. The frames
+		// of a pipe share one numbering, so interleaved frames would put parts of two writes into
+		// one value at the first streamEnd
+		const a = new Uint8Array(STREAM_CHUNK + 1).fill(1);
+		const b = new Uint8Array(STREAM_CHUNK + 1).fill(2);
+		await Promise.all([pipe.writeStreamed(a), pipe.writeStreamed(b), pipe.write(new Uint8Array([3]))]);
+
+		const stream = sent.slice(1);
+		expect(stream.map((f) => (fields(f).data as Uint8Array)[0])).toEqual([1, 1, 2, 2, 3]);
+		expect(stream.map((f) => fields(f).streamSeq)).toEqual([0, 1, 2, 3, undefined]);
+		expect(stream.map((f) => fields(f).streamEnd === true)).toEqual([false, true, false, true, false]);
+	});
+
+	it('lets the next write of the pipe run after one that failed', async () => {
+		const { client, sent } = stubClient((request) => {
+			const refused = (request.arguments as Packet).streamSeq === 0;
+			return refused ? { success: false, message: 'refused' } : { success: true, body: {} };
+		});
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		const results = await Promise.allSettled([pipe.writeStreamed(new Uint8Array(1)), pipe.write(new Uint8Array(1))]);
+
+		expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
+		const subcommands = sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand);
+		expect(subcommands).toEqual(['open', 'write', 'cancel', 'write']);
+	});
+
 	it('cancels the request of the pipe when an acknowledged write is refused, and throws the refusal', async () => {
 		const { client, sent } = stubClient((request) => {
 			const subcommand = (request.arguments as Packet).subcommand;

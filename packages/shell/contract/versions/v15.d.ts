@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-15T17:42:55.581Z
-// Source commit: e44c3c34c888668c44ed40f836eeab45f3dc645d
+// Generated:     2026-12-15T18:21:39.462Z
+// Source commit: 797bba6501a42c6a59897867a0a61f065a6c951a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -4848,7 +4848,7 @@ export interface TASK_METRICS {
      */
     gpu_memory_mb: number;
     /**
-     * @deprecated The server no longer samples the GPU, so this is always absent. GPU usage is
+     * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
      * billed from the model timers, not from this field.
      */
     gpu_percent?: number | null;
@@ -7376,10 +7376,15 @@ export declare class DataPipe {
      *
      * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
      *
-     * A stream that does not finish (a refused frame, a timeout) cancels the
-     * pipe's request before the error is thrown, so the `close()` that releases
-     * the pipe finishes nothing: the frames that did arrive are never taken for
-     * the whole object.
+     * One write of a pipe runs at a time: a call made while another write of the
+     * pipe is still out starts when that one has settled, so two streamed writes
+     * never mix their frames.
+     *
+     * A stream that does not finish (a refused frame, a timeout) leaves frames
+     * that are part of an object, not the object. The server finishes no such
+     * object: a `close()` on a streamed write it did not take whole fails. The
+     * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+     * of the cancel is ignored.
      *
      * @param buffer - Data to send, must be a Uint8Array
      * @throws Error if the pipe is not opened or buffer is invalid

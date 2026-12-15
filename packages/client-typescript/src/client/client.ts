@@ -200,6 +200,8 @@ export class DataPipe {
 	private _subscribed = false;
 	/** The next frame's place in this pipe's stream (writeStreamed). */
 	private _streamSeq = 0;
+	/** The pipe's last write, settled or not: the next one starts after it (_oneWrite). */
+	private _writes: Promise<void> = Promise.resolve();
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -387,7 +389,8 @@ export class DataPipe {
 			token: this._token,
 		});
 
-		const response = await this._client.request(request);
+		// After the pipe's earlier writes: a streamed write still sending its frames ends first
+		const response = await this._oneWrite(() => this._client.request(request));
 
 		if (this._client.didFail(response)) {
 			const msg = response.message || 'Failed to write to a data pipe.';
@@ -415,10 +418,15 @@ export class DataPipe {
 	 *
 	 * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
 	 *
-	 * A stream that does not finish (a refused frame, a timeout) cancels the
-	 * pipe's request before the error is thrown, so the `close()` that releases
-	 * the pipe finishes nothing: the frames that did arrive are never taken for
-	 * the whole object.
+	 * One write of a pipe runs at a time: a call made while another write of the
+	 * pipe is still out starts when that one has settled, so two streamed writes
+	 * never mix their frames.
+	 *
+	 * A stream that does not finish (a refused frame, a timeout) leaves frames
+	 * that are part of an object, not the object. The server finishes no such
+	 * object: a `close()` on a streamed write it did not take whole fails. The
+	 * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+	 * of the cancel is ignored.
 	 *
 	 * @param buffer - Data to send, must be a Uint8Array
 	 * @throws Error if the pipe is not opened or buffer is invalid
@@ -435,6 +443,37 @@ export class DataPipe {
 			throw new Error('Pipe is closed');
 		}
 
+		return this._oneWrite(() => this._streamFrames(buffer));
+	}
+
+	/**
+	 * Run one write of the pipe after the writes called before it have settled.
+	 *
+	 * A pipe's writes reach the pipeline in the order they were called. Two
+	 * calls that overlap (`Promise.all` over one pipe) would otherwise
+	 * interleave: the frames of two streamed writes share the pipe's numbering,
+	 * so the frame that ends one would end a value holding frames of both.
+	 *
+	 * @param work - The write: its frames, and their answers
+	 * @returns What the write resolves to
+	 */
+	private _oneWrite<T>(work: () => Promise<T>): Promise<T> {
+		const run = this._writes.then(work);
+		// The next write waits for this one whether it resolved or rejected
+		this._writes = run.then(
+			() => undefined,
+			() => undefined
+		);
+		return run;
+	}
+
+	/**
+	 * Send one buffer as the frames of a streamed write (`writeStreamed`, in its turn).
+	 *
+	 * @param buffer - Data to send
+	 * @throws PipeException if the server reports a write failure, for any frame
+	 */
+	private async _streamFrames(buffer: Uint8Array): Promise<void> {
 		const chunk = Math.max(1, STREAM_CHUNK);
 		const window = Math.max(0, STREAM_WINDOW);
 		const outstanding = Math.max(1, STREAM_ACKS_OUTSTANDING);

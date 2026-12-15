@@ -255,20 +255,30 @@ the frame's bytes, as a request's payload is:
 }
 ```
 
-**Errors are reported late.** Nothing answers an event, so a frame the server
-refuses, or one the pipeline fails on, fails the stream: the first error is the
-answer to every acknowledged write from then on, and to the pipe's `close`. A
-`streamSeq` sent twice fails the stream. An acknowledged write that waits on a
-frame before it which never arrives fails as incomplete after 30 seconds with
-nothing of the stream being written. The task keeps at most 250 MB of frames it
-has not written yet for one pipe (frames that arrived ahead of a missing one, or
-faster than the pipeline takes them), the size one ordinary write may be; a
-frame past that fails the stream.
+**Errors are reported late.** Nothing answers an event, so an error on one
+shows on a later acknowledged write:
+
+- A frame the task takes and the pipeline fails on, or a `streamSeq` sent twice,
+  fails the stream. That first error is the answer to every acknowledged write
+  from then on, and to the pipe's `close`.
+- A frame the server refuses before it reaches the task (a wrong `traceId`, a
+  pipe that is not yours) is dropped, and its refusal is not kept. The next
+  acknowledged write is usually refused for the same reason. When it is not, it
+  waits on the frame that never arrived and fails as incomplete, with that
+  error and not the original refusal.
+- An acknowledged write that waits on a missing frame fails as incomplete once
+  30 seconds pass in which the stream does not move. The frames in order before
+  the gap have already reached the pipeline; the failure does not undo them, it
+  keeps the object from being finished.
+- The task keeps at most 250 MB of frames it has not written yet for one pipe
+  (frames that arrived ahead of a missing one, or faster than the pipeline takes
+  them), the size one ordinary write may be. A frame past that fails the stream.
 
 **A close finishes only a whole stream.** A `close` on a pipe with a frame
-missing, or with a streamed write begun and no `streamEnd` frame written, fails
-and commits nothing: what arrived is part of the object, not the object. A sender
-that cannot finish a stream sends `cancel`, then `close` to release the pipe.
+missing, or with a streamed write begun and no `streamEnd` frame written, fails,
+and the object is failed, not finished: what arrived is part of the object, not
+the object. A sender that cannot finish a stream sends `cancel`, then `close` to
+release the pipe.
 
 ### Validation (`rrext_validate`)
 

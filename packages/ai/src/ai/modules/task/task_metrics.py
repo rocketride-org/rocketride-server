@@ -2755,7 +2755,14 @@ class TaskMetrics:
                 tree = None
                 if self._sampler is None:
                     busy = self._take_busy()
-                    tree = await asyncio.to_thread(self._read_process_tree)
+                    try:
+                        tree = await asyncio.to_thread(self._read_process_tree)
+                    except asyncio.CancelledError:
+                        # The stop cancelled the loop during the read: what was taken for this
+                        # sample goes back, for the final sample that covers its interval
+                        if busy:
+                            self._in_flight_seen = True
+                        raise
 
                 async with self._metrics_lock:
                     # Sample current metrics

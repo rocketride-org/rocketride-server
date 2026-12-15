@@ -743,7 +743,11 @@ class DataConn(DAPConn):
         if conn_pipe.stream_error is None:
             conn_pipe.stream_error = error
         waiting, conn_pipe.stream_pending, conn_pipe.stream_pending_bytes = conn_pipe.stream_pending, {}, 0
-        conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
+        # The value being put together belongs to the worker thread while one writes
+        # (_stream_write_sync): it sees the failure and drops the value itself, and the writer
+        # drops it once the worker has returned. Emptied here only when nothing is writing
+        if conn_pipe.stream_task is None or conn_pipe.stream_task.done():
+            conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
         for _data, _end, answer in waiting.values():
             if answer is not None and not answer.done():
                 answer.set_exception(conn_pipe.stream_error)
@@ -804,8 +808,10 @@ class DataConn(DAPConn):
                 else:
                     answer.set_exception(conn_pipe.stream_error)
 
-            # A failed stream takes no more: what arrived after this batch is dropped and answered
+            # A failed stream takes no more: what arrived after this batch is dropped and answered,
+            # and so is a value still being put together (no worker holds it now)
             if conn_pipe.stream_error is not None:
+                conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
                 self._stream_fail(conn_pipe, conn_pipe.stream_error)
                 return
 
@@ -831,7 +837,11 @@ class DataConn(DAPConn):
                 self._write_sync(conn_pipe, data)
                 continue
             # A lane that takes one write as one value: the frames are kept until the one that ends
-            # the streamed write, then written as one write, as an unstreamed send makes it
+            # the streamed write, then written as one write, as an unstreamed send makes it. Only
+            # this thread touches the value while it runs. A stream that failed meanwhile (a
+            # duplicate frame, a cancel) writes no value: a whole one or none, never its last frames
+            if conn_pipe.stream_error is not None:
+                raise conn_pipe.stream_error
             conn_pipe.stream_held.append(data)
             conn_pipe.stream_held_bytes += len(data)
             if conn_pipe.stream_held_bytes > STREAM_VALUE_MAX_BYTES:

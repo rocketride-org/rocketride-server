@@ -5177,6 +5177,41 @@ async def test_a_sample_whose_tree_could_not_be_read_keeps_its_request_for_the_n
     assert tm._in_flight_seen is True
 
 
+async def test_a_stop_that_cancels_the_loop_during_the_read_keeps_the_request_for_the_final_sample(fake_psutil):
+    """The stop may cancel the loop while the tree is read: what was taken for that sample goes back.
+
+    The final sample covers the cancelled sample's interval. With the busy
+    state dropped, a request that had come and gone left that interval idle
+    and its CPU unbilled.
+    """
+    import threading
+
+    tm, _ = _make_metrics(fake_psutil, sample_interval=0.01)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_ended('a')
+    reading, release = threading.Event(), threading.Event()
+
+    def read():
+        """A read of the tree that is still out when the loop is cancelled."""
+        reading.set()
+        release.wait(5)
+        return None
+
+    tm._read_process_tree = read
+    tm.start_monitoring()
+    await asyncio.to_thread(reading.wait, 5)
+    assert tm._in_flight_seen is False, 'taken for the sample being read'
+    tm._monitoring_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tm._monitoring_task
+    release.set()
+
+    assert tm._in_flight_seen is True
+
+
 def test_what_was_taken_for_a_sample_is_not_changed_by_a_request_after_its_end(fake_psutil):
     """``_take_busy`` decides the sample and starts the next one's flag; a later request is the next sample's."""
     tm, _ = _make_metrics(fake_psutil)

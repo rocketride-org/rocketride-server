@@ -238,6 +238,48 @@ def test_the_senders_own_cancellation_sends_the_cancel_without_waiting_for_it(sm
     assert _requests(transport) == ['open', 'write', 'cancel']
 
 
+def test_overlapping_writes_of_one_pipe_run_one_at_a_time(small_frames):
+    """Two streamed writes and an ordinary one, started together: each sends all its frames before the next starts.
+
+    The frames of a pipe share one numbering, so interleaved frames would put
+    parts of two writes into one value at the first ``streamEnd``.
+    """
+    pipe, _client, transport = _make_pipe()
+
+    async def run():
+        await pipe.open()
+        await asyncio.gather(pipe.write_streamed(b'AAAAAA'), pipe.write_streamed(b'BBBBBB'), pipe.write(b'CC'))
+
+    _run(run())
+    sent = [(bytes(_fields(frame)['data']), _fields(frame).get('streamSeq')) for frame in transport.sent[1:]]
+    assert sent == [(b'AAAA', 0), (b'AA', 1), (b'BBBB', 2), (b'BB', 3), (b'CC', None)]
+    assert [_fields(frame).get('streamEnd') is True for frame in transport.sent[1:]] == [
+        False,
+        True,
+        False,
+        True,
+        False,
+    ]
+
+
+def test_a_write_that_fails_lets_the_pipes_next_write_run(small_frames):
+    """The pipe's writes wait for each other, not for each other's success."""
+
+    def answer(message):
+        refused = message['arguments'].get('streamSeq') == 0
+        return ('error', 'refused') if refused else ('ok', {})
+
+    pipe, _client, transport = _make_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        results = await asyncio.gather(pipe.write_streamed(b'A'), pipe.write(b'B'), return_exceptions=True)
+        assert isinstance(results[0], PipeException) and results[1] is None
+
+    _run(run())
+    assert _requests(transport) == ['open', 'write', 'cancel', 'write']
+
+
 def test_a_pipe_that_is_not_open_and_a_buffer_that_is_not_bytes_are_refused():
     """Refused locally: no frame is sent."""
     pipe, _client, transport = _make_pipe()

@@ -243,6 +243,41 @@ async def test_a_frame_that_arrives_within_the_gap_keeps_the_stream_going(monkey
     assert _raw_written(conn_pipe) == [b'a', b'b', b'c']
 
 
+async def test_a_stream_that_fails_while_a_value_is_put_together_writes_no_part_of_it(monkeypatch):
+    """A value is written whole or not at all: a failure during its assembly never leaves its last frames as the value.
+
+    The frames ``1`` and ``2`` are one JSON value, 12. A duplicate arrives
+    after the worker kept the first frame. Emptying the kept frames from the
+    event loop then let the worker go on and write ``2`` alone.
+    """
+    conn, conn_pipe = _make_stream_conn(monkeypatch, lane='json')
+    kept_first, release = threading.Event(), threading.Event()
+
+    class Held(list):
+        """The value's frames; the worker stops after keeping the first one."""
+
+        def append(self, data):
+            super().append(data)
+            if len(self) == 1:
+                kept_first.set()
+                release.wait(5)
+
+    conn_pipe.stream_held = Held()
+
+    # Both frames are in before the writer runs, so one worker takes them as one run
+    ack = _ack(conn, 1, b'2', streamEnd=True)
+    await asyncio.sleep(0)
+    _event(conn, 0, b'1')
+    await asyncio.to_thread(kept_first.wait, 5)
+    _event(conn, 0, b'1 again')
+    release.set()
+
+    with pytest.raises(ValueError, match='stream frame 0 was sent twice'):
+        await ack
+    conn_pipe.pipe.writeJson.assert_not_called()
+    assert conn_pipe.stream_held == [] and conn_pipe.stream_held_bytes == 0
+
+
 async def test_the_first_failure_stays_the_streams_when_a_write_fails_after_it(monkeypatch):
     """A frame refused while others are being written is the stream's failure; the write's own error does not replace it."""
     conn, conn_pipe = _make_stream_conn(monkeypatch)
