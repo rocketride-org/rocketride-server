@@ -364,7 +364,7 @@ class PipeSDK(FakeSDK):
 
     async def submit(self, name=None, **kwargs):
         self.submitted.append(name)
-        return {'token': RUN, 'address': 'dev.echo', 'resolved': '@me', 'version': 3}
+        return {'token': RUN, 'address': 'dev.echo', 'resolved': '@me', 'version': 3, 'converged': 'started'}
 
     async def send(self, token, data, **kwargs):
         self.ran.append(('send', token))
@@ -560,6 +560,8 @@ async def test_a_tasks_app_gets_a_task_only_its_caller_can_read_or_cancel():
 
         alice.gate.clear()
         stopped = await client.session.call_tool('execute_read', _pipe({'text': 'stop me'}), allow_claimed=True)
+        while len(alice.pipes) < 2:
+            await asyncio.sleep(0.001)
         caller['sdk'] = bob
         with pytest.raises(MCPError, match='not yours'):
             await _get(client.session, task_id)
@@ -573,6 +575,46 @@ async def test_a_tasks_app_gets_a_task_only_its_caller_can_read_or_cancel():
     assert tasks.handed[0].status == 'working' and len(task_id) >= 32
     assert not done.is_error and _payload(done)['result']['outputs'][0]['result'] == {'answers': ['HI']}
     assert cancelled['status'] == 'cancelled' and alice.pipes[-1].cancelled
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_never_answers_is_given_up_and_frees_its_run_slot(monkeypatch):
+    from ai.modules.mcp import runs
+
+    monkeypatch.setattr(runs, 'ANSWER_SECONDS', 0.05)
+    monkeypatch.setattr(runs, 'START_SECONDS', 0.1)
+    monkeypatch.setattr(runs, 'MAX_WORKING_RUNS', 1)
+    sdk = PipeSDK()
+    starts = sdk.submit
+    sdk.submit = lambda **kwargs: asyncio.Event().wait()
+    async with Client(_server(sdk)) as client:
+        stuck = _payload(await client.call_tool('execute_read', _pipe({'text': 'stuck'})))
+        sdk.submit = starts
+        next_run = _payload(await client.call_tool('execute_read', _pipe({'text': 'next'})))
+
+    assert stuck['error_type'] == 'Timeout' and 'did not start' in stuck['message'] and 'get_tasks' in stuck['hint']
+    assert next_run['result']['status'] == 'completed' and len(sdk.pipes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_a_run_starts_stops_the_run_that_start_made():
+    sdk = PipeSDK()
+    answer = asyncio.Event()
+    starts = sdk.submit
+
+    async def slow_start(**kwargs):
+        await answer.wait()
+        return await starts(**kwargs)
+
+    sdk.submit = slow_start
+    async with Client(_server(sdk), mode=MODERN, extensions=[_Tasks()]) as client:
+        task = await client.session.call_tool('execute_read', _pipe({'text': 'hi'}), allow_claimed=True)
+        await _get(client.session, task.task_id, _CancelTask)
+        answer.set()
+        await asyncio.sleep(0.05)
+        cancelled = await _get(client.session, task.task_id)
+
+    assert cancelled['status'] == 'cancelled' and sdk.ran == [('terminate', RUN)] and sdk.pipes == []
 
 
 # ---- result and error shapes ----------------------------------------------------------------------
