@@ -24,6 +24,7 @@ Default: **RF-DETR - Common Objects (COCO, 80 classes, default)** (`rfdetr`).
 | Profile | Backend | Use |
 | --- | --- | --- |
 | RF-DETR - Common Objects (COCO, 80 classes, default) **(default)** | `rfdetr` | Closed-set common-object detection. |
+| RF-DETR Large - Common Objects (COCO, 80 classes, more accurate, slower) | `rfdetr-large` | Closed-set common-object detection with the larger RF-DETR model. |
 | MM-Grounding-DINO - Open-Vocabulary (any prompt) | `mmgdino` | Prompt-driven open-vocabulary detection. |
 
 ## Configuration
@@ -32,7 +33,7 @@ Start with the RF-DETR profile for the provided common-object detector. Switch t
 
 ### Model
 
-The RF-DETR profile is the default and supplies the `rfdetr` engine. The MM-Grounding-DINO profile supplies the `mmgdino` engine and makes the detection prompt visible in the configuration panel. If the runtime receives an unrecognized engine value, it logs a warning and uses its default backend instead; use one of the supplied profiles to avoid silently falling back.
+The RF-DETR profile is the default and supplies the `rfdetr` engine, which builds RF-DETR Base. The RF-DETR Large profile supplies the `rfdetr-large` engine, which builds RF-DETR Large; the log names the model that was built. The MM-Grounding-DINO profile supplies the `mmgdino` engine and makes the detection prompt visible in the configuration panel. If the runtime receives an unrecognized engine value, it logs a warning and uses its default backend instead; use one of the supplied profiles to avoid silently falling back.
 
 ### Detection prompt
 

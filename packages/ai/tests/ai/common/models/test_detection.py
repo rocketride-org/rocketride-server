@@ -104,3 +104,25 @@ def test_facade_proxy_rescales_boxes_to_original(monkeypatch):
     assert b['x1'] == pytest.approx(100.0 * fx)
     assert b['y2'] == pytest.approx(150.0 * fy)
     assert out[0]['centroid']['x'] == pytest.approx(150.0 * fx)
+
+
+def test_rfdetr_large_backend_builds_rfdetr_large(monkeypatch, tmp_path, caplog):
+    """The rfdetr-large backend builds RF-DETR Large and logs it."""
+    import logging
+    import sys
+    import types
+
+    class RFDETRBase:
+        pass
+
+    class RFDETRLarge:
+        pass
+
+    monkeypatch.setitem(sys.modules, 'rfdetr', types.SimpleNamespace(RFDETRBase=RFDETRBase, RFDETRLarge=RFDETRLarge))
+    monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(model_cache_dir=lambda name: tmp_path))
+    monkeypatch.setitem(sys.modules, 'ai.common.torch', types.SimpleNamespace(torch=None))
+    monkeypatch.setattr('ai.common.utils.stub_matplotlib_pyplot', lambda: None)
+
+    with caplog.at_level(logging.INFO, logger='rocketlib.models.detection'):
+        assert type(detmod._build_backend('rfdetr-large', 'x', 'cpu')._model) is RFDETRLarge
+    assert 'Loaded RFDETRLarge for detection backend rfdetr-large' in caplog.text
