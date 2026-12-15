@@ -82,6 +82,9 @@ _NOT_SERVING = frozenset({'run'})
 #: Rows read per page when listing the index.
 _PAGE = 1000
 
+#: The longest one request to the index pipeline may take, in ms (its cold start included).
+_REQUEST_TIMEOUT_MS = 120000
+
 #: The web server this engine listens on, for its own address (set by :func:`start`).
 _web: Any = None
 
@@ -152,8 +155,12 @@ async def _connected() -> AsyncIterator[_Index]:
     port = _web.get_port() if _web is not None else 0
     if not port:
         raise RuntimeError('the engine is not listening yet')
+    # A bound on each request, so an answer that never comes fails the try instead of holding the lock
     client = RocketRideClient(
-        uri=f'http://localhost:{port}', auth=os.environ.get('RR_MCP_SEARCH_KEY', '').strip(), env={}
+        uri=f'http://localhost:{port}',
+        auth=os.environ.get('RR_MCP_SEARCH_KEY', '').strip(),
+        env={},
+        request_timeout=_REQUEST_TIMEOUT_MS,
     )
     await client.connect()
     try:
