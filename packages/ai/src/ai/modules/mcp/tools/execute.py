@@ -210,7 +210,7 @@ def _executor(tool: str, table: Dict[str, Function]):
             asked, question = fn.name, await _question(fn, kwargs, call.engine)
             deployed = await _deployed_pipe(fn, tool, kwargs, call.engine) if fn.starts_pipe else None
             if deployed:
-                asked, question = deployed.target, deployed.question or question
+                asked, question = f'{fn.name} {deployed.target}', deployed.question or question
             elif right != tool:
                 raise wrong_tool(fn.name, right)
             if question:
@@ -401,7 +401,7 @@ async def _deployed_pipe(fn: Function, tool: str, kwargs: Dict[str, Any], engine
     # A personal deployment's own audience, =user/<uid>, is no task root; @me reads the same row
     root = '@me' if deployment.get('rung') == 'me' else team
     target = f'{root}/{deployment["projectId"]}:{version}'
-    pipe = TOOL_FOR_PERMISSION.get(await _permission(engine, target, deployment['projectId'], version))
+    pipe = TOOL_FOR_PERMISSION.get(await _permission(fn, engine, target, deployment['projectId'], version))
     pipe = pipe or 'execute_destructive'
     right = pipe if fn.starts_pipe == 'now' else max(pipe, TOOL_FOR_KIND[fn.kind], key=_TOOL_RANK.index)
     if right != tool:
@@ -469,23 +469,30 @@ def _arms(deployment: Dict[str, Any], *, state: Optional[str] = 'enabled', sourc
     )
 
 
-async def _permission(engine: Any, target: str, project: str, version: Any) -> Optional[str]:
-    """A deployed version's permission, read as the caller.
+async def _permission(fn: Function, engine: Any, target: str, project: str, version: Any) -> Optional[str]:
+    """A deployed version's permission, read as the caller; None (counted as destructive) when it can't be read.
 
     ``interfaces()`` of it on its rung, as a pipe run reads it. A deployment that is not enabled
-    answers no ``interfaces()``; then the version's pipeline from the registry, judged by the same
-    rule (``pipe_permission``) over the components the engine lists to the caller.
+    answers no ``interfaces()``; for a call that arms a schedule, the version's pipeline from the
+    registry is then judged by the same rule (``pipe_permission``) over the components the engine
+    lists to the caller. A caller the registry won't show it gets None.
     """
+    from ai.account.node_deploy import pipeline_node_name
     from ai.modules.task.interfaces import pipe_permission
 
     try:
         return (await engine.with_sdk(lambda sdk: sdk.interfaces(target))).get('permission')
     except CommandException:
+        if fn.starts_pipe == 'now':
+            raise
+    try:
         pipeline = await engine.with_sdk(lambda sdk: sdk.deploy.artifact(project, version))
-        services = (await engine.with_sdk(lambda sdk: sdk.get_services())).get('services') or {}
+    except CommandException:
+        return None
+    services = (await engine.with_sdk(lambda sdk: sdk.get_services())).get('services') or {}
 
     async def lookup(provider: str) -> Optional[Dict[str, Any]]:
-        return services.get(provider)
+        return services.get(str(pipeline_node_name(provider)))
 
     return await pipe_permission(pipeline or {}, lookup)
 
@@ -508,11 +515,13 @@ async def _armed_as_checked(
     else:
         await engine.with_sdk(lambda sdk: sdk.deploy.disable(project, team))
         undone, again = 'the deployment was disabled', 'deploy.enable'
-    checked = f'checked {deployed.target}' if deployed else 'saw no schedule there'
+    if deployed:
+        what = f'moved to version {deployment.get("version")} while {fn.name} checked {deployed.target}'
+    else:
+        what = f'has a schedule for version {deployment.get("version")}, which {fn.name} saw none of and did not check'
     raise ToolError(
         'Changed',
-        f'The deployment at {team} moved to version {deployment.get("version")} while {fn.name} {checked}, '
-        f'so {undone}.',
+        f'The deployment at {team} {what}, so {undone}.',
         f'Call {again}: it checks the version the deployment points at now.',
     )
 

@@ -783,7 +783,7 @@ async def test_deploy_to_a_scheduled_deployment_is_refused_before_anything_is_ad
     [
         ('deploy.resume_schedule', None, 'pause_schedule', 'checked @Alpha/dev.echo:3'),
         ('deploy.enable', None, 'disable', 'checked @Alpha/dev.echo:3'),
-        ('deploy.deploy', {}, 'disable', 'saw no schedule there'),
+        ('deploy.deploy', {}, 'disable', 'did not check'),
     ],
 )
 async def test_a_schedule_armed_on_another_version_than_checked_is_disarmed(name, schedules, undo, says):
