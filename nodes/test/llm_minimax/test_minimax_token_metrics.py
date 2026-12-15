@@ -23,6 +23,9 @@ import sys
 import types
 from typing import Any, Optional
 
+import pytest
+
+from ai.common.util import ThinkTruncatedError
 from ai.web.metrics.metrics import metrics
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -114,6 +117,15 @@ def test_a_think_block_is_still_stripped_and_the_call_still_meters():
 
     assert chat._chat('q') == 'the answer'
     assert _counters()['llm_input_tokens'] == 5
+
+
+def test_a_think_block_cut_off_by_the_output_limit_is_an_error_not_the_answer():
+    """An unclosed block is reasoning that ran out of output; it never reaches the caller."""
+    chat = _make_chat('<think>still weighing it up', {'input_tokens': 5, 'output_tokens': 2})
+
+    with pytest.raises(ThinkTruncatedError, match='output limit'):
+        chat._chat('q')
+    assert not chat.is_retryable_error(ThinkTruncatedError('x'))
 
 
 def test_no_usage_metadata_is_a_no_op():
