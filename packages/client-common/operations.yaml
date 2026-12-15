@@ -206,7 +206,7 @@ deploy.history:
   group: deploying
   kind: read
 deploy.run:
-  description: Start one deployed source now.
+  description: Start one deployed source now. It runs through the execute tool for the deployed pipe's permission, as the pipe does.
   group: deploying
   kind: write
   target: team_id
