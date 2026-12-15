@@ -113,3 +113,17 @@ def test_the_index_metric_is_read_once():
 
     assert client.describe_index.call_count == 1
     assert store.metric == 'euclidean'
+
+
+def test_a_keyword_search_is_refused_without_reading_the_index():
+    """Pinecone filters have no text match and a query is capped, so a keyword search is refused, not partial."""
+    import pytest
+    from ai.common.schema import DocFilter, QuestionText
+
+    store, client = _store()
+    index = client.Index.return_value
+
+    with pytest.raises(Exception, match='Keyword search is not supported on Pinecone'):
+        store.searchKeyword(QuestionText(text='red'), DocFilter())
+
+    index.query.assert_not_called()

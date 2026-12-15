@@ -1,6 +1,6 @@
 # store_pinecone
 
-A RocketRide vector-store node that stores embedded document chunks in a Pinecone index and retrieves them by semantic or keyword search. Use it when a pipeline or agent needs a Pinecone-backed document store.
+A RocketRide vector-store node that stores embedded document chunks in a Pinecone index and retrieves them by semantic search. Use it when a pipeline or agent needs a Pinecone-backed document store.
 
 ## About Pinecone
 
@@ -132,7 +132,7 @@ The API key is the connection's (see Connection), kept encrypted in the server's
 
 ### Search and document lifecycle
 
-Semantic search requires an embedding and does not accept a non-zero offset. Keyword search adds a content filter to the metadata filters. A batch that holds an object's chunk 0 deletes that object's existing chunks before the new chunks are upserted, so a re-ingest replaces the object; a batch without chunk 0 adds its chunks to the stored ones, so an object written in several batches keeps them all. Rows get generated IDs, so a batch without chunk 0 that repeats a chunk number already stored keeps both copies; to change a chunk, write the object again from chunk 0. The store can mark chunks deleted or active, and its default filters exclude marked-deleted chunks.
+Semantic search requires an embedding and does not accept a non-zero offset. Keyword search is refused with a message: Pinecone's metadata filters have no text match, and a query returns at most 10,000 matches within 4 MB, so a keyword question cannot be answered completely; ask a semantic question. A batch that holds an object's chunk 0 deletes that object's existing chunks before the new chunks are upserted, so a re-ingest replaces the object; a batch without chunk 0 adds its chunks to the stored ones, so an object written in several batches keeps them all. Rows get generated IDs, so a batch without chunk 0 that repeats a chunk number already stored keeps both copies; to change a chunk, write the object again from chunk 0. The store can mark chunks deleted or active, and its default filters exclude marked-deleted chunks.
 
 The node retrieves semantic results with the requested limit (or 25 when no
 limit is supplied). It runs the collection-existence and embedding-model checks
