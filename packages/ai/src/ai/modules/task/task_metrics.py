@@ -22,6 +22,7 @@ Classes:
 import asyncio
 import hashlib
 import math
+import threading
 import time
 import uuid
 import psutil
@@ -149,6 +150,26 @@ CONST_ADVISORY_PREFIXES = ('llm.',)
 #: that holds the engine again shows what it showed before (F75, display
 #: only); the oldest go first
 CONST_CARRIED_CONTROLS_MAX = 1024
+
+
+@dataclass(frozen=True)
+class ProcessTreeReading:
+    """
+    One psutil reading of an engine's process tree, as ``TaskMetrics._read_process_tree`` took it.
+
+    Attributes:
+        cpu_percent: The main process's CPU percentage since its previous reading.
+        memory_mb: Resident memory of the whole tree, in MB.
+        root_cpu_s: The main process's running CPU total (user + system), in seconds.
+        at: When the children were read (``time.time()``).
+        children: Each child as ``((pid, start time), its running CPU total in seconds)``.
+    """
+
+    cpu_percent: float
+    memory_mb: float
+    root_cpu_s: float
+    at: float
+    children: List[Tuple[Tuple[int, float], float]]
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -1176,6 +1197,8 @@ class TaskMetrics:
         # sample, by pid and start time (a pid the system hands to a new
         # child is a new child), and when that sample was taken (epoch seconds)
         self._child_cpu: Dict[Tuple[int, float], float] = {}
+        # One thread reads the process tree at a time (_read_process_tree)
+        self._process_read_lock = threading.Lock()
         self._last_child_sample: Optional[float] = None
 
         # Periodic billing report tracking (from constants)
@@ -1278,63 +1301,98 @@ class TaskMetrics:
             sampler reading, it is not billed, and a later sample that reads
             the process bills the gap.
         """
-        try:
-            # Step 1: the main process: its percentage for the dashboard, its
-            # running CPU total for billing
-            cpu_percent = self._process.cpu_percent(interval=None)
-            mem_info = self._process.memory_info()
-            memory_mb = mem_info.rss / (1024 * 1024)  # Resident Set Size
-            root_times = self._process.cpu_times()
-            root_total = float(root_times.user) + float(root_times.system)
-            root_previous, self._root_cpu_s = self._root_cpu_s, root_total
-            root_cpu_seconds = max(0.0, root_total - root_previous) if root_previous is not None else 0.0
+        return self._apply_process_tree(self._read_process_tree())
 
-            # Step 2: every child process (recursive), CPU as seconds used since the last sample
-            now = time.time()
-            last = self._last_child_sample
-            child_cpu_seconds = 0.0
-            seen: Dict[Tuple[int, float], float] = {}
+    def _read_process_tree(self) -> Optional[ProcessTreeReading]:
+        """
+        Read the process tree's CPU and memory from the operating system; nothing of this object's state changes.
+
+        This is the slow half of a sample: walking the children takes about
+        12 ms on Windows (psutil builds the whole system's parent map). The
+        monitoring loop runs it on a worker thread, so the event loop is not
+        held for it; ``_apply_process_tree`` then records the reading on the
+        loop. One read at a time (``_process_read_lock``): psutil's percentage
+        compares against the previous call on the same ``Process`` object.
+
+        Returns:
+            The reading, or None when the main process could not be read (it has exited, or access is denied).
+        """
+        with self._process_read_lock:
             try:
-                for child in self._process.children(recursive=True):
-                    try:
-                        times = child.cpu_times()
-                        # Its own CPU only, never children_user / children_system on top: the
-                        # walk is recursive, so a grandchild is measured live by its own deltas,
-                        # and adding what its parent reaped would bill it a second time
-                        total = float(times.user) + float(times.system)
-                        created = child.create_time()
-                        identity = (child.pid, created)
-                        previous = self._child_cpu.get(identity)
-                        if previous is not None:
-                            child_cpu_seconds += max(0.0, total - previous)
-                        elif last is not None and created >= last:
-                            # Started since the last sample: all it has used is new
-                            child_cpu_seconds += total
-                        seen[identity] = total
-                        memory_mb += child.memory_info().rss / (1024 * 1024)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        # Child died or no access - skip it
-                        continue
+                # Step 1: the main process: its percentage for the dashboard, its
+                # running CPU total for billing
+                cpu_percent = self._process.cpu_percent(interval=None)
+                memory_mb = self._process.memory_info().rss / (1024 * 1024)  # Resident Set Size
+                root_times = self._process.cpu_times()
+                root_total = float(root_times.user) + float(root_times.system)
+
+                # Step 2: every child process (recursive): its running CPU total and its memory
+                now = time.time()
+                children: List[Tuple[Tuple[int, float], float]] = []
+                try:
+                    for child in self._process.children(recursive=True):
+                        try:
+                            times = child.cpu_times()
+                            # Its own CPU only, never children_user / children_system on top: the
+                            # walk is recursive, so a grandchild is measured live by its own deltas,
+                            # and adding what its parent reaped would bill it a second time
+                            total = float(times.user) + float(times.system)
+                            children.append(((child.pid, child.create_time()), total))
+                            memory_mb += child.memory_info().rss / (1024 * 1024)
+                        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                            # Child died or no access - skip it
+                            continue
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    # Main process died while getting children
+                    pass
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                # Main process died while getting children
-                pass
-            self._child_cpu = seen
-            self._last_child_sample = now
-            child_percent = child_cpu_seconds / (now - last) * 100.0 if last is not None and now > last else 0.0
+                # Process died or no access
+                return None
+        return ProcessTreeReading(cpu_percent, memory_mb, root_total, now, children)
 
-            # Step 3: normalize to 0-100% by the core count (a raw percent can
-            # exceed 100% on a multi-core system)
-            tree_percent = cpu_percent + child_percent
-            self._status.metrics.cpu_percent = tree_percent / self._cpu_count if self._cpu_count > 0 else tree_percent
-            self._status.metrics.cpu_memory_mb = memory_mb
+    def _apply_process_tree(self, reading: Optional[ProcessTreeReading]) -> bool:
+        """
+        Record one reading of the process tree: the status figures, and the CPU that billing accumulates.
 
-            # Step 4: the tree's CPU since the last sample, in ms, for billing
-            # (_accumulate_sample takes it)
-            self._sample_cpu_ms += (root_cpu_seconds + child_cpu_seconds) * 1000.0
+        Args:
+            reading: What ``_read_process_tree`` returned.
 
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            # Process died or no access
+        Returns:
+            Whether there was a reading (see ``_sample_cpu_memory``).
+        """
+        if reading is None:
             return False
+
+        # Step 1: the main process's CPU since the previous sample (the first sample is its baseline)
+        root_previous, self._root_cpu_s = self._root_cpu_s, reading.root_cpu_s
+        root_cpu_seconds = max(0.0, reading.root_cpu_s - root_previous) if root_previous is not None else 0.0
+
+        # Step 2: every child's CPU as seconds used since the last sample
+        now = reading.at
+        last = self._last_child_sample
+        child_cpu_seconds = 0.0
+        seen: Dict[Tuple[int, float], float] = {}
+        for identity, total in reading.children:
+            previous = self._child_cpu.get(identity)
+            if previous is not None:
+                child_cpu_seconds += max(0.0, total - previous)
+            elif last is not None and identity[1] >= last:
+                # Started since the last sample: all it has used is new
+                child_cpu_seconds += total
+            seen[identity] = total
+        self._child_cpu = seen
+        self._last_child_sample = now
+        child_percent = child_cpu_seconds / (now - last) * 100.0 if last is not None and now > last else 0.0
+
+        # Step 3: normalize to 0-100% by the core count (a raw percent can
+        # exceed 100% on a multi-core system)
+        tree_percent = reading.cpu_percent + child_percent
+        self._status.metrics.cpu_percent = tree_percent / self._cpu_count if self._cpu_count > 0 else tree_percent
+        self._status.metrics.cpu_memory_mb = reading.memory_mb
+
+        # Step 4: the tree's CPU since the last sample, in ms, for billing
+        # (_accumulate_sample takes it)
+        self._sample_cpu_ms += (root_cpu_seconds + child_cpu_seconds) * 1000.0
         return True
 
     def _apply_sampler_reading(self, reading: Optional[SamplerReading]) -> None:
@@ -2666,6 +2724,10 @@ class TaskMetrics:
                 reading = await self._sampler.sample() if self._sampler is not None else None
                 # The interval ends when the reading arrives, so the read itself is counted
                 current_time = time.time()
+                # Without a sampler the process tree is read with psutil, after the interval's end as
+                # it always was, and on a worker thread: the walk over the children would hold the
+                # event loop for about 12 ms a sample
+                tree = await asyncio.to_thread(self._read_process_tree) if self._sampler is None else None
 
                 async with self._metrics_lock:
                     # Sample current metrics
@@ -2673,7 +2735,7 @@ class TaskMetrics:
                         self._apply_sampler_reading(reading)
                         read = reading is not None
                     else:
-                        read = self._sample_cpu_memory()
+                        read = self._apply_process_tree(tree)
 
                     # Accumulate into totals; a sampler with no reading, or a process
                     # psutil cannot read, left the last values in place, which are not
@@ -3495,7 +3557,7 @@ class TaskMetrics:
                     # As in the loop: shown and kept in the peaks, not billed
                     self._track_peaks()
                     return
-            elif not self._sample_cpu_memory():
+            elif not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
                 return
             self._accumulate_sample(interval)
         except Exception as e:
