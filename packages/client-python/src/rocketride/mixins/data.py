@@ -376,7 +376,7 @@ class DataMixin(DAPClient):
             """
             Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
 
-            BENCHMARK PROTOTYPE (2026-12-14). The buffer goes out in frames of
+            The buffer goes out in frames of
             ``STREAM_CHUNK`` bytes. ``STREAM_WINDOW`` of them travel as
             ``rrext_write_stream`` events, which have no response; the next is an
             ordinary acknowledged ``write``; and so on, the last frame always a
@@ -391,6 +391,11 @@ class DataMixin(DAPClient):
             acknowledgement is in before this returns.
 
             Only for a server that names ``FEATURE_STREAM`` in its ``serverFeatures``.
+
+            A stream that does not finish (a refused frame, a timeout, the caller's own
+            cancellation) cancels the pipe's request before the error is raised, so the
+            ``close()`` that releases the pipe finishes nothing: the frames that did
+            arrive are never taken for the whole object.
 
             Args:
                 buffer: Data to send (bytes).
@@ -451,10 +456,27 @@ class DataMixin(DAPClient):
                 # Every acknowledgement, in order: the first failure is the stream's
                 while acks:
                     check(await acks.pop(0))
-            finally:
+            except BaseException as interrupted:
                 # A failure leaves no request of this stream running unobserved
                 for ack in acks:
                     ack.cancel()
+                # What arrived is part of the object, not the object: the request is cancelled, so
+                # the close that releases the pipe commits nothing. The stream's own error is the
+                # one raised, whatever the cancel answers
+                if isinstance(interrupted, asyncio.CancelledError):
+                    # The caller's task is ending and cannot wait here: the cancel is sent on its own
+                    task = asyncio.ensure_future(self._cancel_interrupted())
+                    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+                else:
+                    await self._cancel_interrupted()
+                raise
+
+        async def _cancel_interrupted(self) -> None:
+            """Cancel the pipe's request after a stream that did not finish; a refusal changes nothing."""
+            try:
+                await self.cancel()
+            except Exception:
+                pass  # The pipe may already have ended; the stream's own error is what the caller gets
 
         async def close(self) -> PIPELINE_RESULT:
             """
@@ -802,7 +824,7 @@ class DataMixin(DAPClient):
         try:
             await pipe.open()
             # A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
-            # gets the payload as a stream of frames (BENCHMARK PROTOTYPE); any other, one
+            # gets the payload as a stream of frames; any other, one
             # write of the whole payload, as before
             if self._streams() and len(buffer) > constants.STREAM_CHUNK:
                 await pipe.write_streamed(buffer)

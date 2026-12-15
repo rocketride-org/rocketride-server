@@ -100,7 +100,7 @@ SUBMIT_INLINE_MAX = 1024 * 1024
 # One shared constant with the server and the TypeScript SDK.
 FEATURE_ONE_FRAME = 'process'
 
-# BENCHMARK PROTOTYPE (2026-12-14): streamed writes.
+# Streamed writes.
 # What a server names in `serverFeatures` when a pipe's data may be sent as `rrext_write_stream`
 # events (no response) with an acknowledged `write` every STREAM_WINDOW events. Each frame names
 # its place in the pipe's stream (`streamSeq`, from 0); the task puts them in order, and an

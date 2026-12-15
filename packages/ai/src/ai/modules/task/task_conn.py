@@ -554,7 +554,7 @@ class TaskConn(
             self._transport.disconnect()
             return
 
-        # BENCHMARK PROTOTYPE (2026-12-14): a stream frame is an event, so nothing answers it.
+        # A stream frame is an event, so nothing answers it.
         # It runs as the write it is, by the same handler and the same checks
         if message.get('type') == 'event' and message.get('event') == STREAM_EVENT:
             await self._on_write_stream(message)
@@ -587,7 +587,7 @@ class TaskConn(
         """
         Forward one frame of a pipe's stream: a write that is sent as an event and has no reply.
 
-        BENCHMARK PROTOTYPE (2026-12-14). The frame is dispatched as an
+        The frame is dispatched as an
         ``rrext_process`` request with the subcommand ``write_stream``, so the
         control lookup, the session checks, the pipe's ownership check and the
         caller stamp are the ones every data frame gets (``on_rrext_process``);
@@ -595,9 +595,12 @@ class TaskConn(
         is kept per pipe and nothing is put in order here: every frame names
         its place in the stream (``streamSeq``) and the task orders them.
 
-        A frame refused here never reaches the task, which would wait for it
-        for ever. The refusal is kept by the pipe's name and the pipe's next
-        acknowledged ``write`` answers with it (``on_rrext_process``).
+        A frame refused here never reaches the task, and nothing tells the
+        client: an event has no answer, and nothing is kept here to give it
+        later. What refuses a frame nearly always refuses the pipe's next
+        acknowledged ``write`` too (the same checks run on it). Where it does
+        not, the task fails that write once it has waited on the missing frame
+        for ``STREAM_GAP_SECONDS`` (``DataConn._write``).
 
         Args:
             message: The ``rrext_write_stream`` event; its fields are in ``body``.
@@ -624,8 +627,7 @@ class TaskConn(
                 refused = response.get('message') or 'A stream frame was refused'
 
         if refused:
-            key = (body.get('token'), body.get('pipeId'), body.get('traceId'))
-            self.__dict__.setdefault('_stream_refusals', {}).setdefault(key, str(refused))
+            self.debug_message(f'A stream frame was refused: {refused}')
 
     async def on_auth(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
