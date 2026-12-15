@@ -228,6 +228,20 @@ def test_a_single_video_is_unchanged(node):
     assert [doc.metadata.name for doc in node.instance.docs] == ['clip.frame0', 'clip.frame1']
 
 
+def test_the_frame_limit_warns_when_it_cuts_the_video(node, monkeypatch):
+    """`max_frames` stopping before the end says where it stopped (#4315)."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _FakeCapture(5)))
+    node._settings.max_frames = 2
+
+    _video(node)
+    assert len(node.instance.docs) == 2
+    assert len(messages) == 1 and '2-frame limit at 2.0s' in messages[0]
+
+
 def test_a_video_without_a_descriptor_emits_no_name(node):
     """Nothing to derive a stem from, so `attach_name` stays a no-op."""
     _video(node, payload=b'')

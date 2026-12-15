@@ -92,7 +92,7 @@
 			"tool": false,
 			"type": "integer",
 			"title": "Maximum number of frames to extract (0=unlimited)",
-			"description": "Limit the total number of frames extracted from the video. Set to 0 for unlimited.",
+			"description": "Limit the total number of frames extracted from the video. The default of 50 frames at a 5-second interval stops after about 4 minutes. Set to 0 for unlimited.",
 			"default": 50,
 			"minimum": 0
 		},
