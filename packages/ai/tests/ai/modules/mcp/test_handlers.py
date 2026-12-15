@@ -136,6 +136,163 @@ async def test_call_tool_soft_error_returns_normalized_result(fake_engine):
     assert payload['hint']
 
 
+# ---- redaction: error text never hands the model a credential ---------------------------------------
+
+_RR_KEY = 'rr_' + '0f' * 16
+_JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl'
+
+
+@pytest.mark.parametrize(
+    ('raw', 'cleaned'),
+    [
+        ('connect failed: postgresql://bob:s3cret@db:5432/app', 'connect failed: postgresql://[redacted]@db:5432/app'),
+        (
+            'Server=tcp:x;Database=d;User Id=sa;Password=Hunter2!;Encrypt=yes',
+            'Server=tcp:x;Database=d;User Id=sa;Password=[redacted];Encrypt=yes',
+        ),
+        ('AccountName=a;AccountKey=abc+/de==;EndpointSuffix=x', 'AccountName=a;AccountKey=[redacted];EndpointSuffix=x'),
+        ('host=db user=bob password=secret dbname=app', 'host=db user=bob password=[redacted] dbname=app'),
+        ("bad config {'host': 'h', 'password': 'p w'}", "bad config {'host': 'h', 'password': [redacted]}"),
+        ('{"api_key": "x", "model": "m"}', '{"api_key": [redacted], "model": "m"}'),
+        ('connect(password="ab\\"c d", region="us")', 'connect(password=[redacted], region="us")'),
+        (
+            'GET https://u:pw@h.test/f?token=abc&page=2 failed',
+            'GET https://[redacted]@h.test/f?token=[redacted]&page=2 failed',
+        ),
+        ('Authorization: Bearer abc.def.ghijklmnopqrstuv', 'Authorization: [redacted]'),
+        (f'key {_RR_KEY} refused, token {_JWT}', 'key [redacted] refused, token [redacted]'),
+        ('OpenAI: sk-proj-abcdefghijklmnopqrstuvwx; AWS AKIAIOSFODNN7EXAMPLE', 'OpenAI: [redacted]; AWS [redacted]'),
+        ('-----BEGIN RSA PRIVATE KEY-----\nMIIab\n-----END RSA PRIVATE KEY-----', '[redacted]'),
+        ('Server=x;Uid=sa;Pwd={abc;def};', 'Server=x;Uid=sa;Pwd=[redacted];'),
+        ('Password=p@ss w0rd;Server=x', 'Password=[redacted];Server=x'),
+        ('lost postgresql://bob:p@ss@db/app', 'lost postgresql://[redacted]@db/app'),
+        ('GET /f?code=abc&state=xyz failed', 'GET /f?code=[redacted]&state=[redacted] failed'),
+        ('Server=x;Password=p@ss w0rd', 'Server=x;Password=[redacted]'),
+        ('Server=x; Password=p@ss w0rd', 'Server=x; Password=[redacted]'),
+        (f'bad token-{_JWT}', 'bad token-[redacted]'),
+        # Prose and argument paths are left alone.
+        ('task token=abc is not running; call use first', 'task token=[redacted] is not running; call use first'),
+        ('GET /f?api_key=abc&q=1 failed; retry later', 'GET /f?api_key=[redacted]&q=1 failed; retry later'),
+        ('status code=404; state=failed exit code=1', 'status code=404; state=failed exit code=1'),
+        ("auth='oauth' is not supported; key='chat_1'", "auth='oauth' is not supported; key='chat_1'"),
+        ('send needs a token: call use first', 'send needs a token: call use first'),
+        ('args.token: Field required; Error code: 42', 'args.token: Field required; Error code: 42'),
+    ],
+)
+def test_error_messages_are_cleaned_of_credentials(raw, cleaned):
+    from ai.modules.mcp.errors import HardError, ToolError, normalize_error
+
+    exc = RuntimeError('generic')
+    exc.dap_result = {'success': False, 'message': raw}
+
+    assert normalize_error(exc)['message'] == cleaned
+    assert ToolError('Bad', raw, 'hint').envelope()['message'] == cleaned
+    with pytest.raises(HardError) as hard:
+        normalize_error(ConnectionError(raw))
+    assert hard.value.message == cleaned == str(hard.value)
+
+
+@pytest.mark.asyncio
+async def test_an_error_result_is_cleaned_whichever_path_built_it(fake_engine):
+    async def _leaky(call):
+        return Outcome({'ok': False, 'error_type': 'X', 'message': f'as {_RR_KEY}', 'hint': 'password=hunter2'})
+
+    server = build_mcp_server(lambda: fake_engine, registry=_registry_with('leaky', _leaky))
+    async with Client(server) as client:
+        result = await client.call_tool('leaky', {})
+
+    assert result.structured_content['message'] == 'as [redacted]'
+    assert result.structured_content['hint'] == 'password=[redacted]'
+    assert _RR_KEY not in result.content[0].text and 'hunter2' not in result.content[0].text
+
+
+def test_cleaning_stays_linear_on_long_hostile_text():
+    import time
+
+    from ai.modules.mcp.redact import clean_text
+
+    for text in ('There is no tool named ' + 'a.' * 20000, 'a=' * 20000, 'eyJ-' * 10000, ';password=x ' * 3500):
+        started = time.monotonic()
+        clean_text(text)
+        assert time.monotonic() - started < 2, text[:20]
+
+
+# ---- the per-account call limit -------------------------------------------------------------------
+
+
+def test_window_allows_up_to_the_limit_then_refuses_until_the_oldest_call_leaves():
+    from ai.modules.mcp.ratelimit import SlidingWindow
+
+    now = [1000.0]
+    window = SlidingWindow(3, clock=lambda: now[0])
+    for _ in range(3):
+        assert window.check('a') is None
+        now[0] += 10
+    # The oldest counted call was at 1000 and it is now 1030: it leaves in 30 seconds.
+    assert window.check('a') == 30
+    assert window.check('b') is None
+    now[0] += 29.5
+    assert window.check('a') == 1  # a refusal is not counted, so the wait does not grow
+    now[0] += 0.5
+    assert window.check('a') is None
+    assert [SlidingWindow(0).check('a') for _ in range(5)] == [None] * 5
+
+
+@pytest.mark.parametrize(
+    ('local_engine', 'env', 'expected'),
+    [
+        (False, {}, (3000, 600)),
+        (True, {}, (0, 0)),
+        (True, {'RR_MCP_RATE_LIMIT_REQUESTS_PER_MINUTE': '700', 'RR_MCP_RATE_LIMIT_CALLS_PER_MINUTE': ' 5 '}, (700, 5)),
+        (False, {'RR_MCP_RATE_LIMIT_REQUESTS_PER_MINUTE': '0', 'RR_MCP_RATE_LIMIT_CALLS_PER_MINUTE': '-5'}, (0, 600)),
+    ],
+)
+def test_limits_default_high_off_on_loopback_and_set_by_env(monkeypatch, local_engine, env, expected):
+    from ai.modules.mcp import ratelimit
+
+    monkeypatch.delenv(ratelimit.ENV_REQUESTS_PER_MINUTE, raising=False)
+    monkeypatch.delenv(ratelimit.ENV_CALLS_PER_MINUTE, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert ratelimit.limits_from_env(local_engine) == ratelimit.Limits(*expected)
+
+
+@pytest.mark.asyncio
+async def test_a_call_over_the_account_limit_is_refused_before_any_engine_client(fake_engine):
+    from ai.modules.mcp import identity
+    from ai.modules.mcp.ratelimit import SlidingWindow
+
+    ran, built = [], []
+
+    async def _handler(call):
+        ran.append(call)
+        return Outcome({'ok': True})
+
+    def _factory():
+        built.append(1)
+        return fake_engine
+
+    server = build_mcp_server(_factory, registry=_registry_with('tool', _handler), call_limiter=SlidingWindow(2))
+
+    async def _calls(user, n):
+        token = identity.CALLER_KEY.set(user)
+        try:
+            async with Client(server) as client:
+                return [await client.call_tool('tool', {}) for _ in range(n)]
+        finally:
+            identity.CALLER_KEY.reset(token)
+
+    *allowed, refused = await _calls('user:u1', 3)
+    [other] = await _calls('user:u2', 1)
+
+    assert [r.is_error for r in allowed] == [False, False] and other.is_error is False
+    assert len(ran) == 3 and len(built) == 3
+    payload = refused.structured_content
+    assert refused.is_error is True and payload['error_type'] == 'RateLimited'
+    assert payload['message'].startswith('This account reached its limit of 2 tool calls a minute')
+    assert 1 <= payload['retry_after'] <= 60 and str(payload['retry_after']) in payload['hint']
+
+
 @pytest.mark.asyncio
 async def test_list_tools_reflects_registry(fake_engine):
     async def _handler(call):

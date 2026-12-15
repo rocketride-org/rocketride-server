@@ -32,13 +32,16 @@ from .cache_policy import (
     UI_READ_TTL_MS,
 )
 from .engine import EngineClient
-from .errors import HardError, ToolError, invalid_arguments, normalize_error, unknown_tool
+from .errors import HardError, ToolError, invalid_arguments, normalize_error, rate_limited, unknown_tool
 from .functions import GROUPS, load_functions
+from .ratelimit import SlidingWindow
+from .redact import clean_text
 from .registry import UPLOAD_LINK_SECONDS, TaskRegistry
 from .runs import Runs
 from .tooling import Outcome, ToolCall, ToolRegistry
 from .tools.upload import FILES_EXTENSION, UploadStateBoundary
 from . import apps as apps_mod
+from . import identity
 from . import resources as resources_mod
 from . import tools as tools_pkg
 
@@ -133,6 +136,7 @@ def build_mcp_server(
     mcp_origin: Optional[str] = None,
     local_engine: bool = False,
     ui_domain: Optional[str] = None,
+    call_limiter: Optional[SlidingWindow] = None,
 ) -> Server:
     """Build and return a low-level MCP Server wired with tools and resources.
 
@@ -151,6 +155,9 @@ def build_mcp_server(
             `__init__.initModule`). Only then are self-hosted-only functions
             (``functions.LOCAL_ENGINE_ONLY``, none today) offered.
         ui_domain: ChatGPT's widget domain from ``MCP_UI_DOMAIN``, sent on every widget resource.
+        call_limiter: The per-account tool-call window ``__init__.initModule`` builds once. A call
+            over the limit returns ``RateLimited`` before any engine client is built. None, or a
+            limit of 0, means no limit.
 
     Returns:
         A configured mcp.server.lowlevel.Server ready to run.
@@ -188,6 +195,11 @@ def build_mcp_server(
 
     async def _on_call_tool(ctx, params: types.CallToolRequestParams) -> Any:
         started = time.monotonic()
+        key = identity.CALLER_KEY.get()
+        wait = call_limiter.check(key) if call_limiter is not None and key is not None else None
+        if wait is not None:
+            await _log_call(None, params.name, '', 'RateLimited', started)
+            return _result(Outcome(rate_limited(wait, call_limiter.limit).envelope()))
         engine = engine_factory()
         call = ToolCall(args=None, engine=engine, tasks=task_registry, request=ctx, params=params, runs=runs)
         try:
@@ -279,8 +291,14 @@ def build_mcp_server(
 
 
 def _result(outcome: Outcome) -> types.CallToolResult:
-    """The wire form of an outcome: its JSON first (widgets read the first block), then any data notice."""
+    """The wire form of an outcome: its JSON first (widgets read the first block), then any data notice.
+
+    A failure's own text (its top-level strings) is cleaned of credentials (``redact.py``),
+    whichever path built it.
+    """
     payload = outcome.payload
+    if not payload.get('ok'):
+        payload = {key: clean_text(value) if isinstance(value, str) else value for key, value in payload.items()}
     text = json.dumps(payload, default=str)
     if len(text) > RESULT_CHARS:
         whole, keep = text, RESULT_CHARS
@@ -316,6 +334,10 @@ async def _caller(engine: Any) -> Dict[str, Any]:
         }
 
     try:
+        if engine is None:
+            # A call refused before any engine client was built: the rate-limit key names the user.
+            key = identity.CALLER_KEY.get() or ''
+            return {'user': key[5:] if key.startswith('user:') else None, 'org': None, 'team': None, 'key_scope': None}
         return await asyncio.wait_for(engine.with_sdk(who), timeout=_IDENTITY_SECONDS)
     except Exception:  # noqa: BLE001 - the call log never fails a call
         return {'user': None, 'org': None, 'team': None, 'key_scope': None}

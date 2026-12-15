@@ -26,7 +26,16 @@ execute tool the result names. RocketRide has 120 functions in eight groups, lis
   `structuredContent`. A success from an execute tool is `{"ok": true, "result": ...}`.
 - **Errors.** A failure is `{"ok": false, "error_type", "message", "hint"}` with the MCP `isError`
   flag set. The hint says what to do next. Bad arguments also return the function's `schema`. A
-  lost engine connection or a failed sign-in comes back as an MCP protocol error instead.
+  lost engine connection or a failed sign-in comes back as an MCP protocol error instead. Error
+  text never carries a credential: a password, key, token, connection-string secret or the
+  `user:password@` part of a URL that the engine or a provider echoed is replaced with
+  `[redacted]`, and so are the errors in `monitor`'s run status.
+- **Lists page.** `list_components` returns 50 components at a time (at most 100) and
+  `fs_list_dir` 200 entries (at most 500). Each answer has `total` and `next_offset`: pass it as
+  `offset` to get the next page. It is null on the last page.
+- **Rate limits.** On RocketRide Cloud and any engine not bound to loopback, one account may make
+  600 tool calls and 3,000 requests a minute, across all its keys and tokens. A call over the
+  limit doesn't run and returns `RateLimited`; a request over it gets HTTP 429 with `Retry-After`.
 - **Long results.** A result over 40,000 characters is cut. The answer is
   `{"ok", "truncated": true, "total_chars", "text", "hint"}`, where `text` is the start of the
   result and the hint says how to get the rest.
@@ -45,6 +54,7 @@ execute tool the result names. RocketRide has 120 functions in eight groups, lis
 | `error_type` | Meaning |
 | --- | --- |
 | `UnknownTool` | Not one of the five tools. |
+| `RateLimited` | The account reached its tool calls a minute. The call didn't run. `retry_after` gives the seconds to wait. |
 | `UnknownFunction` | No function has that name. |
 | `WrongTool` | The function or pipe runs through another execute tool, named in `tool`. |
 | `InvalidArguments` | The arguments don't match the schema. |
@@ -387,14 +397,16 @@ you may, and a user without the rights is refused.
 
 ## Annotations
 
-Every tool declares the three MCP marks. Apps use them to decide when to ask before a call.
+Every tool declares the three MCP marks and a title. Apps use the marks to decide when to ask
+before a call, and show the title in place of the tool's name. The title is sent as both `title`
+and `annotations.title`.
 
-| Tool | `readOnlyHint` | `destructiveHint` | `openWorldHint` | Why |
-| --- | --- | --- | --- | --- |
-| `search` | true | false | false | Searches the server's own functions and the pipes you can see. Changes nothing. |
-| `execute_read` | true | false | true | Runs only functions that read. Open world because a read pipe's nodes can reach outside services. |
-| `execute_write` | false | true | true | Changes state, including overwrites such as `fs_write` and schedules, and starts billable runs whose nodes can reach any service the pipeline names. |
-| `execute_destructive` | false | true | true | Runs only functions and pipes that delete or can't be undone. The server asks before each call. |
-| `upload_file` | false | true | true | Saves a file at the path given, replacing any file there. Open world because for ChatGPT it downloads the file from ChatGPT's link. |
+| Tool | Title | `readOnlyHint` | `destructiveHint` | `openWorldHint` | Why |
+| --- | --- | --- | --- | --- | --- |
+| `search` | Find a function or published pipe | true | false | false | Searches the server's own functions and the pipes you can see. Changes nothing. |
+| `execute_read` | Run a function or pipe that only reads | true | false | true | Runs only functions that read. Open world because a read pipe's nodes can reach outside services. |
+| `execute_write` | Run a function or pipe that makes changes | false | true | true | Changes state, including overwrites such as `fs_write` and schedules, and starts billable runs whose nodes can reach any service the pipeline names. |
+| `execute_destructive` | Run a function or pipe that deletes or can't be undone | false | true | true | Runs only functions and pipes that delete or can't be undone. The server asks before each call. |
+| `upload_file` | Upload a file to your store | false | true | true | Saves a file at the path given, replacing any file there. Open world because for ChatGPT it downloads the file from ChatGPT's link. |
 
 The server asks Claude Code to load all five tools at the start under tool search (`_meta["anthropic/alwaysLoad"]`).

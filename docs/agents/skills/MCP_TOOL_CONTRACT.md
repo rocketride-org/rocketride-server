@@ -114,6 +114,7 @@ A failure is `{ok: false, error_type, message, hint}`. Follow the hint.
 | `DownloadFailed` | The server couldn't download the file ChatGPT attached. |
 | `SearchUnavailable` | The search index didn't answer. |
 | `TooManyRuns` | You already have 16 pipe runs going. |
+| `RateLimited` | The account made more than 600 tool calls in a minute. The call didn't run. Wait `retry_after` seconds before calling again. |
 | `Changed` | `deploy.run`'s deployment moved to another version while the call checked it. The run it started was stopped. Call again. |
 | `BadRequest` | `scaffold_node` refused its arguments. |
 | any other | The engine's own error, named by its exception class, such as `CommandException`. |
@@ -160,7 +161,7 @@ All run through the execute tool named. `search` gives the full schema of each.
 
 | Function | Tool | Args | Result |
 | --- | --- | --- | --- |
-| `list_components` | read | none | `{components: [{name, category, summary, connection?}], note?}`. No lanes. A node that runs on a connection is listed once you have a connection of its type. |
+| `list_components` | read | `offset?, limit?` | `{components: [{name, category, summary, connection?}], total, offset, next_offset, note?}`, 50 a page (at most 100); pass `next_offset` as `offset` until it is null. No lanes. A node that runs on a connection is listed once you have a connection of its type. |
 | `describe_component` | read | `name` | The node's settings schema and lanes, plus `credentials` (readiness and setup steps) for a node that needs a connection. |
 | `resolve_config` | read | `provider, config?` | What a node's config becomes at load. |
 | `validate` | read | `pipeline` | `{pipeline, errors, warnings}`. Zero errors before any run. |
@@ -174,9 +175,9 @@ All run through the execute tool named. `search` gives the full schema of each.
 | `get_tasks` | read | none | Your running tasks, each with `token`, `address` and its pipeline. |
 | `log.chapters` | read | `project_id, source, team_id?` | A source's log chapters, one per run, with each run's `beginSeq`. |
 | `log.read` | read | `project_id, source, cursor?, max_events?` | One page of run events. `nextSeq` is the next `cursor`. |
-| `log_traces` | read | `project_id, source, team_id?, n?, chapter_begin_seq?` | `{traces, open}`: one summary per object, each with `beginSeq`. |
+| `log_traces` | read | `project_id, source, team_id?, n?, chapter_begin_seq?` | `{traces, open}`: one summary per object, each with `beginSeq`. `n` is at most 50. |
 | `log_trace` | read | `project_id, source, begin_seq, team_id?` | `{summary, events}`: one object's path through every node. |
-| `fs_list_dir` | read | `path?` | `{entries, count}`. |
+| `fs_list_dir` | read | `path?, offset?, limit?` | `{entries, count, total, offset, next_offset}`, 200 a page (at most 500); pass `next_offset` as `offset` until it is null. |
 | `fs_stat` | read | `path` | Whether it exists, its type, size and time. |
 | `fs_read` | read | `path, offset?, length?, encoding?` | `{content, encoding, offset, next_offset, size, eof}`. At most 1,000,000 bytes a call. |
 | `fs_write` | write | `path, content, encoding?` | `{path, bytes}`. A whole file of up to 1 MB, replacing any file there. |

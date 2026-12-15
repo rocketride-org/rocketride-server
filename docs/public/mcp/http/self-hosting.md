@@ -73,6 +73,8 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
 | `MCP_UI_DOMAIN` | _(unset)_ | ChatGPT's widget domain: an origin such as `https://widgets.example.com`, unique to your app, which ChatGPT requires when you submit an app with widgets. It is sent on every widget resource as `_meta["openai/widgetDomain"]`, ChatGPT's own key, and never as `_meta.ui.domain`: each host has its own domain format, and Claude shows an error instead of the widget when `ui.domain` is not its own hash of the connector URL. Other hosts get no domain and use their default sandbox origin. Unset: no domain is sent. A value that is not an `https` origin (or `http` on a loopback host) is ignored with a warning. Give an internationalized host name in its ASCII (`xn--`) form. |
 | `RR_CORS_WIDGET_ORIGINS` | _(unset)_ | The MCP Apps widget origins allowed to upload, comma-separated, such as `https://*.claudemcpcontent.com,https://*.web-sandbox.oaiusercontent.com`. `*` stands for one host label. They apply to the upload route (`/mcp/upload/...`) only, without credentials, since the link authorizes itself. Unset: no widget origin may upload unless `RR_CORS_ORIGINS` lists it. |
 | `MCP_UPLOAD_LINK_SECONDS` | `3600` | How long an upload link from `upload_file` lives, in seconds. It can only shorten the hour. |
+| `RR_MCP_RATE_LIMIT_REQUESTS_PER_MINUTE` | `3000`, or `0` on a loopback bind | Requests to `/mcp` one signed-in account may send per minute. A request over the limit gets 429 with `Retry-After` in seconds. All of an account's API keys and OAuth tokens share one count, kept in the engine process's memory. `0` turns the limit off. A value that is not a whole number of 0 or more is ignored with a warning that names the variable, and the default applies. |
+| `RR_MCP_RATE_LIMIT_CALLS_PER_MINUTE` | `600`, or `0` on a loopback bind | Tool calls one signed-in account may make per minute, counted the same way. A call over the limit does not run and returns `error_type: "RateLimited"` with the seconds to wait in `retry_after`. `0` turns the limit off. |
 | `MCP_OPENAI_APPS_CHALLENGE_TOKEN` | _(unset)_ | Served as the plain-text body of `GET /.well-known/openai-apps-challenge` for OpenAI's plugin domain verification. Unset: the route answers 404. |
 
 Three related guards to know about:
@@ -141,8 +143,16 @@ things differ:
   the engine runs on.
 - **Credential names, never values**: the connection and key functions report
   which connections and environment keys exist; the values never transit MCP.
-- **No rate limiting** is applied at the MCP layer; put the endpoint behind
-  your own gateway if you need throttling.
+- **Rate limits per account.** `/mcp` counts requests and tool calls per
+  signed-in account (`RR_MCP_RATE_LIMIT_*`, above), off on a loopback bind
+  unless set. Each engine process keeps its own counts, so with several
+  replicas each one has its own budget. With the loopback dev bypass on, a
+  request with no credential is not counted. Requests that fail sign-in are
+  refused before they are counted; to limit those, or to limit by client
+  address, put the endpoint behind your own gateway.
+- **No credentials in errors.** Error text a tool returns is cleaned of
+  passwords, keys, tokens, connection-string secrets and URL user info before
+  the model sees it. Successful results are not changed.
 - **Stateless transport**: no sessions and no sticky-session requirement, so
   the endpoint load-balances freely. There is one exception. The server's question
   before a destructive call, and an app's file transfer, carry state that only

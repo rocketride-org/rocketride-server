@@ -216,14 +216,18 @@ async def test_modern_client_can_list_tools_through_the_real_mount(monkeypatch, 
 
 
 def _assert_listing_carries_explicit_annotations(tools):
-    """Every tool states all three booleans on the wire, and all five load upfront."""
+    """Every tool states all three booleans and its title on the wire, and all five load upfront."""
     for tool in tools:
-        annotations = tool['annotations']
+        annotations = dict(tool['annotations'])
+        # Claude's directory requires a title on every tool; hosts read either field.
+        assert tool['title'] and annotations.pop('title') == tool['title'], tool['name']
         assert set(annotations) == {'readOnlyHint', 'destructiveHint', 'openWorldHint'}, tool['name']
         assert all(isinstance(value, bool) for value in annotations.values()), tool['name']
+    assert len({tool['title'] for tool in tools}) == len(tools)
     by_name = {tool['name']: tool for tool in tools}
     assert all(tool['_meta']['anthropic/alwaysLoad'] is True for tool in tools)
     assert by_name['execute_destructive']['annotations'] == {
+        'title': "Run a function or pipe that deletes or can't be undone",
         'readOnlyHint': False,
         'destructiveHint': True,
         'openWorldHint': True,

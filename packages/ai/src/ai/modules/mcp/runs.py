@@ -257,7 +257,8 @@ class Runs:
         except asyncio.CancelledError:
             run.note('cancelled', 'Cancelled. Work a node finished before the cancel stays done.')
         except ToolError as exc:
-            run.note('completed', exc.message, outcome=Outcome(exc.envelope()))
+            envelope = exc.envelope()
+            run.note('completed', envelope['message'], outcome=Outcome(envelope))
         except Exception as exc:  # noqa: BLE001 - every way a run ends is recorded
             try:
                 if isinstance(exc, HardError):
