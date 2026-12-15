@@ -63,16 +63,35 @@ export async function searchVisibility(ctx, searchesPipes) {
 		return (r.result?.documents ?? []).map((d) => d.object_id);
 	};
 
+	// Meaning search also finds earlier runs' near-identical READMEs on a kept instance. Those
+	// hits must be pipes the caller reaches: each must be in the caller's own Catalog.
+	const catalogOf = async (who) => {
+		const out = new Set();
+		for (let offset = 0; ; offset += 100) {
+			const [r] = await ctx.sdk(who, [{ command: 'rrext_public_catalog', args: { kind: 'app', offset, limit: 100 } }]);
+			for (const entry of r.result?.apps ?? []) if (entry.kind === 'pipe') out.add(entry.pipe);
+			if (!r.ok || offset + 100 >= (r.result?.total ?? 0)) return out;
+		}
+	};
 	const search = async (who, args = {}) => {
 		const [r] = await ctx.sdk(who, [{ command: 'rrext_public_catalog', args: { kind: 'search', query: word, count: 20, ...args } }]);
-		const found = (r.result?.results ?? []).map((hit) => (hit.kind === 'function' ? hit.name : Object.keys(project).find((k) => project[k] === hit.pipe) ?? hit.pipe));
-		return { ok: r.ok, found, count: r.result?.count, match: r.result?.match, error: r.error };
+		const hits = r.result?.results ?? [];
+		const keyOf = (hit) => (hit.kind === 'function' ? (hit.name === 'fs_read' ? 'fs_read' : null) : Object.keys(project).find((k) => project[k] === hit.pipe));
+		const found = hits.map((hit) => keyOf(hit) ?? hit.pipe ?? hit.name);
+		const others = hits.filter((hit) => hit.kind === 'pipe' && !keyOf(hit)).map((hit) => hit.pipe);
+		const catalog = others.length ? await catalogOf(who) : new Set();
+		const stray = others.filter((pipe) => !catalog.has(pipe));
+		const ours = hits.map(keyOf).filter(Boolean).sort();
+		return { ok: r.ok, found, ours, others, stray, count: r.result?.count, match: r.result?.match, error: r.error };
 	};
 	const sees = async (who, expected, label = '') => {
 		const r = await search(who);
 		const want = [...expected].sort();
-		const got = [...r.found].sort();
-		ctx.check(`${who}${label} finds exactly ${want.join(', ')}, and the count says ${want.length}`, r.ok && r.match === 'hybrid' && JSON.stringify(got) === JSON.stringify(want) && r.count === want.length, r.error ?? `${r.match}: ${got.join(', ')} (count ${r.count})`);
+		ctx.check(
+			`${who}${label} finds exactly ${want.join(', ')} of this run's rows, any earlier pipe it finds is in its own Catalog, and the count is the list's length`,
+			r.ok && r.match === 'hybrid' && JSON.stringify(r.ours) === JSON.stringify(want) && r.stray.length === 0 && r.count === r.found.length,
+			r.error ?? `${r.match}: ${r.ours.join(', ')}; earlier pipes ${r.others.length} (outside its Catalog: ${r.stray.join(', ') || 'none'}); count ${r.count} of ${r.found.length}`,
+		);
 		return r;
 	};
 
@@ -87,9 +106,9 @@ export async function searchVisibility(ctx, searchesPipes) {
 	for (const [who, expected] of Object.entries(before)) results[who] = await sees(who, expected);
 
 	const three = await search('alice', { count: 3 });
-	ctx.check('count 3 gives alice exactly 3 hits, each one she can reach', three.ok && three.count === 3 && three.found.length === 3 && three.found.every((k) => before.alice.includes(k)), three.error ?? `${three.found.join(', ')} (count ${three.count})`);
+	ctx.check('count 3 gives alice exactly 3 hits, each one she can reach', three.ok && three.count === 3 && three.found.length === 3 && three.ours.every((k) => before.alice.includes(k)) && three.stray.length === 0, three.error ?? `${three.found.join(', ')} (count ${three.count})`);
 	const widened = await search('bob', { parents: [audience.gamma, audience.alpha], audiences: [audience.gamma], filter: { parents: null } });
-	ctx.check('bob cannot widen his audiences through the request', widened.ok && !widened.found.includes('gamma') && !widened.found.includes('alpha') && widened.count === before.bob.length, widened.error ?? widened.found.join(', '));
+	ctx.check('bob cannot widen his audiences through the request', widened.ok && JSON.stringify(widened.ours) === JSON.stringify([...before.bob].sort()) && widened.stray.length === 0, widened.error ?? widened.found.join(', '));
 
 	const off = await opsFor(ctx, await ctx.as('alice'))('deploy.disable', { project_id: project.off, team_id: audience.off });
 	ctx.check('alice switches off the version serving "off" at @org (MCP deploy.disable)', !off.error, off.message || 'disabled');

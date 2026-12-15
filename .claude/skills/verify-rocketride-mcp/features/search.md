@@ -36,4 +36,5 @@ Preconditions:
 - The full doors folder (`packages/ai/tests/ai/egress/doors`) fails 4 memory and timing bounds on macOS because `ru_maxrss` is bytes on macOS and KiB on Linux. The suites run `test_vector.py` live, which is what piece 4a changes.
 - Search pipelines run as RocketRide: the `rocketride` fixture user's key. An instance whose `fixtures.json` predates that user refuses to launch; run `rrv cleanup` first.
 - Launch adds a version of each search pipeline every time it runs (`search-pipes` step), so the engine always runs the SaaS worktree's current files.
+- On a kept instance the index still holds earlier runs' rows, and meaning search finds their near-identical READMEs. p07 therefore checks this run's rows exactly and requires every earlier pipe it finds to be in the caller's own Catalog (`kind: "app"`), never only by count.
 - The catalog command answers a search with `{results, count, match}`: `match` is `hybrid` when the engine has a search pipeline and `keyword` (own pipes through `catalog_filter`) when it has none, as on the OSS engine.

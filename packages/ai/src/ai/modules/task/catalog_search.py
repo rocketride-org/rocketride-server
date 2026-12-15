@@ -152,16 +152,22 @@ async def _visible(account: Any, account_info: Any, rows: List[Dict[str, Any]], 
         kind, _, name = str(meta.get('objectId') or '').partition(':')
         parent = str(meta.get('parent') or '')
         score = row.get('score')
-        if kind == 'function' and parent == FUNCTIONS_AUDIENCE and name and name not in seen:
-            seen.add(name)
+        if kind == 'function' and parent == FUNCTIONS_AUDIENCE and name and (kind, name) not in seen:
+            seen.add((kind, name))
             hits.append({'kind': 'function', 'name': name, 'score': score})
             continue
         address, _, audience = name.partition('|')
-        if kind != 'pipe' or not address or audience != parent or parent == FUNCTIONS_AUDIENCE or address in seen:
+        if (
+            kind != 'pipe'
+            or not address
+            or audience != parent
+            or parent == FUNCTIONS_AUDIENCE
+            or (kind, address) in seen
+        ):
             continue
         entry = await reachable_pipe_entry(account, account_info, address, audience=parent)
         if entry is not None:
-            seen.add(address)
+            seen.add((kind, address))
             hits.append({**entry, 'score': score})
     return hits
 
