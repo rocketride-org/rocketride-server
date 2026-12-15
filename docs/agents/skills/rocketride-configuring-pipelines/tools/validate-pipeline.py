@@ -195,6 +195,10 @@ def static_validate(path):
     except Exception as e:
         return [f'could not parse pipeline JSON: {e}'], []
 
+    errors = structural_errors(obj)
+    if errors:
+        return errors, warnings
+
     # 1. extension
     if not path.endswith('.pipe'):
         errors.append('file must use the .pipe extension, not .json')
@@ -341,6 +345,44 @@ def find_cycle(adj):
             if r:
                 return r
     return None
+
+
+def structural_errors(obj):
+    """Reject malformed fields before graph and catalog checks dereference them."""
+    if not isinstance(obj, dict):
+        return ['pipeline must be a JSON object']
+    if not isinstance(obj.get('components'), list):
+        return ['pipeline must have a `components` array']
+    errors = []
+    if 'source' in obj and (not isinstance(obj['source'], str) or not obj['source']):
+        errors.append('`source` must be a nonempty string')
+    for index, component in enumerate(obj['components']):
+        label = f'components[{index}]'
+        if not isinstance(component, dict):
+            errors.append(f'{label} must be an object')
+            continue
+        for key in ('id', 'provider'):
+            if not isinstance(component.get(key), str) or not component[key]:
+                errors.append(f'{label}.{key} must be a nonempty string')
+        if component.get('config') is not None and not isinstance(component['config'], dict):
+            errors.append(f'{label}.config must be an object')
+        for key in ('input', 'control'):
+            edges = component.get(key)
+            if edges is None:
+                continue
+            if not isinstance(edges, list):
+                errors.append(f'{label}.{key} must be an array')
+                continue
+            for edge_index, edge in enumerate(edges):
+                edge_label = f'{label}.{key}[{edge_index}]'
+                if not isinstance(edge, dict):
+                    errors.append(f'{edge_label} must be an object')
+                    continue
+                fields = ('from', 'lane') if key == 'input' else ('from',)
+                for field in fields:
+                    if not isinstance(edge.get(field), str) or not edge[field]:
+                        errors.append(f'{edge_label}.{field} must be a nonempty string')
+    return errors
 
 
 # ---------- engine validation (default) ----------
