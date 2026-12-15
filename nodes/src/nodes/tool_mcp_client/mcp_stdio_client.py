@@ -50,9 +50,11 @@ if TYPE_CHECKING:
     from rocketlib.process import ProcessApi
 
 try:
+    from .mcp_protocol import LATEST_PROTOCOL_VERSION, negotiated_version
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
+    from mcp_protocol import LATEST_PROTOCOL_VERSION, negotiated_version
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from mcp_tools_list import fetch_all_tool_entries
 
@@ -105,7 +107,7 @@ class McpStdioClient:
         args: List[str],
         env: Optional[Dict[str, str]] = None,
         cwd: Optional[str] = None,
-        protocol_version: str = '2024-11-05',
+        protocol_version: str = LATEST_PROTOCOL_VERSION,
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
@@ -121,6 +123,7 @@ class McpStdioClient:
         self._client_info = {'name': client_name, 'version': client_version}
 
         self._proc: subprocess.Popen[str] | None = None  # noqa: TID251 - annotation only; started by self._process.popen
+        self._agreed_version: str | None = None
         self._next_id = 1
         # One request in flight at a time: responses are matched by id but read
         # line-by-line by whichever thread is receiving, and a foreign id is
@@ -170,10 +173,14 @@ class McpStdioClient:
                 'clientInfo': self._client_info,
             },
         )
-        if not isinstance(init_result, dict):
-            raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
+        self._agreed_version = negotiated_version(init_result, McpProtocolError)
 
         self._notify('notifications/initialized', None)
+
+    @property
+    def agreed_protocol_version(self) -> str | None:
+        """The protocol version the server agreed at initialize, or None before it (``protocol_version`` is the offer)."""
+        return self._agreed_version
 
     def stop(self) -> None:
         proc = self._proc

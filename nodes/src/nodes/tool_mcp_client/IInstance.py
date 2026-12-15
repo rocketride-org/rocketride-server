@@ -142,9 +142,10 @@ class IInstance(IInstanceBase):
 
     def _rejoin(self, session_id: str) -> Any:  # noqa: ANN401
         """A client of the caller's kept remote session ``session_id``, attached to it without initializing."""
-        # Step 1: every request of the client names the session; the server answers 404 if it ended
+        # Step 1: every request of the client names the session and the version its server agreed; the server
+        # answers 404 if the session ended
         client = self.IGlobal.new_client()
-        client.attach(session_id)
+        client.attach(session_id, self.IGlobal.agreed_protocol_version)
         return client
 
     def _start(self, seen: Optional[str]) -> Any:  # noqa: ANN401

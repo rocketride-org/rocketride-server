@@ -210,6 +210,7 @@ class _FakeServer:
         self.attached = []
         self.deleted = []
         self.tools = ['note']
+        self.version = '2025-11-25'
 
     def end(self, session_id):
         """End a session on the server's side, as an idle timeout does."""
@@ -222,6 +223,7 @@ class _FakeHttpClient:
     def __init__(self, server, *, endpoint, http_client, headers=None):
         """A client of ``endpoint``, not started."""
         self._server, self.endpoint, self.headers, self._sid = server, endpoint, headers, None
+        self.agreed_protocol_version = None
 
     @property
     def session_id(self):
@@ -233,10 +235,11 @@ class _FakeHttpClient:
         self._server.started += 1
         self._sid = f's-{self._server.started}'
         self._server.sessions[self._sid] = []
+        self.agreed_protocol_version = self._server.version
 
-    def attach(self, session_id):
-        """Rejoin a session by its id, without initializing."""
-        self._sid = session_id
+    def attach(self, session_id, protocol_version):
+        """Rejoin a session by its id and the version its server agreed, without initializing."""
+        self._sid, self.agreed_protocol_version = session_id, protocol_version
         self._server.attached.append(session_id)
 
     def stop(self):
@@ -449,6 +452,21 @@ def test_a_callers_next_request_rejoins_the_same_session_and_starts_none(monkeyp
     assert state.ttls[_key(g)] == 45 * 60
 
 
+def test_a_rejoined_session_names_the_version_its_server_agreed(monkeypatch):
+    """A request that rejoins the caller's session, with no initialize of its own, names the version the server agreed."""
+    server = _FakeServer()
+    server.version = '2025-06-18'
+    g = _remote(monkeypatch, server)
+    state = _FakeState()
+    first = _request(g, state)
+    first._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+    first.endInstance()
+
+    second = _request(g, state)
+    second._tool_invoke_dynamic(tool_name='srv.note', input_obj={})
+    assert server.attached == ['s-2'] and second._client.agreed_protocol_version == '2025-06-18'
+
+
 def test_a_session_the_server_ended_is_replaced_and_the_new_id_saved(monkeypatch):
     """A rejoined session the server answers 404 for is replaced by a new one, saved in its place."""
     server = _FakeServer()
@@ -551,6 +569,7 @@ def test_a_legacy_sse_session_is_one_requests(monkeypatch):
         return types.SimpleNamespace(
             session_id=f'sse-{number}',
             start=lambda: events.append((number, 'start')),
+            agreed_protocol_version='2025-11-25',
             stop=lambda: events.append((number, 'stop')),
             list_tools=lambda: [McpToolDef(name='note', description='', inputSchema={'type': 'object'})],
             call_tool=call_tool,
@@ -592,7 +611,15 @@ def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch):
         name: value for name, value in vars(g).items() if name not in ('_catalog_fetched_at', '_tools_by_original')
     }
     assert after == before
-    assert set(before) == {'config', 'transport', '_client_args', '_http', 'session_keep_minutes', 'session_area'}
+    assert set(before) == {
+        'config',
+        'transport',
+        '_client_args',
+        '_http',
+        'session_keep_minutes',
+        'session_area',
+        'agreed_protocol_version',
+    }
     assert not any(isinstance(value, _FakeHttpClient) for value in vars(g).values())
 
 
@@ -803,7 +830,7 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
         """Record every request id ``client`` sends, answering each with an empty result; notifications are dropped."""
         client._post_request_and_wait = lambda *, req_id, payload: (
             sent.append((req_id, payload['id'])),
-            ({}, {'Mcp-Session-Id': 's-1'}),
+            ({'protocolVersion': '2025-11-25'}, {'Mcp-Session-Id': 's-1'}),
         )[1]
         client._post_notification = lambda payload: None
         return client
@@ -815,7 +842,7 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
     assert starter.session_id == 's-1'
     for _ in range(2):
         client = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=None))
-        client.attach(starter.session_id)
+        client.attach(starter.session_id, starter.agreed_protocol_version)
         client._request('tools/list', None)
         client._request('tools/list', None)
 

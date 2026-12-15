@@ -59,9 +59,11 @@ if TYPE_CHECKING:
     import httpx
 
 try:
+    from .mcp_protocol import LATEST_PROTOCOL_VERSION, negotiated_version
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
+    from mcp_protocol import LATEST_PROTOCOL_VERSION, negotiated_version
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from mcp_tools_list import fetch_all_tool_entries
 
@@ -178,7 +180,7 @@ class McpStreamableHttpClient:
         endpoint: str,
         http_client: 'httpx.Client',
         headers: Optional[Dict[str, str]] = None,
-        protocol_version: str = '2025-11-25',
+        protocol_version: str = LATEST_PROTOCOL_VERSION,
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
@@ -200,6 +202,8 @@ class McpStreamableHttpClient:
         )
 
         self._session_id: str | None = None
+        # The version the server agreed at initialize (or the rejoined session's), named on every later request
+        self._agreed_version: str | None = None
         self._started = False
 
     # ------------------------------------------------------------------
@@ -217,8 +221,7 @@ class McpStreamableHttpClient:
                 'clientInfo': self._client_info,
             },
         )
-        if not isinstance(init_result, dict):
-            raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
+        self._agreed_version = negotiated_version(init_result, McpProtocolError)
 
         # Session management (optional).
         sid = _get_header(resp_headers, 'Mcp-Session-Id')
@@ -234,9 +237,16 @@ class McpStreamableHttpClient:
         """The ``Mcp-Session-Id`` the server gave at initialize, or None for a server that keeps no session."""
         return self._session_id
 
-    def attach(self, session_id: str) -> None:
+    @property
+    def agreed_protocol_version(self) -> str | None:
+        """The protocol version the server agreed at initialize, or None before it (``protocol_version`` is the offer)."""
+        return self._agreed_version
+
+    def attach(self, session_id: str, protocol_version: str) -> None:
         """Rejoin a session an earlier client started, by its ``Mcp-Session-Id``, without initializing again.
 
+        ``protocol_version`` is the version the session's server agreed at its
+        initialize, named on every request as after a start.
         The server answers 404 to a request on a session it no longer has;
         the caller then starts a new session with a new client.
         """
@@ -244,8 +254,9 @@ class McpStreamableHttpClient:
         if self._started:
             raise RuntimeError('MCP streamable-http client already started')
 
-        # Step 2: every request from now on names the session
+        # Step 2: every request from now on names the session and its version
         self._session_id = session_id
+        self._agreed_version = protocol_version
         self._started = True
 
     def stop(self) -> None:
@@ -253,10 +264,11 @@ class McpStreamableHttpClient:
         sid = self._session_id
         self._session_id = None
         self._started = False
+        headers = self._build_headers()
+        self._agreed_version = None
         if not sid:
             return
 
-        headers = self._build_headers()
         set_header(headers, 'Mcp-Session-Id', sid)
         try:
             # Any answer will do: 405 is allowed by spec (the server may not let
@@ -407,8 +419,11 @@ class McpStreamableHttpClient:
             # ignore event:, id:, retry:
 
     def _build_headers(self) -> Dict[str, Any]:
-        # Make a fresh headers dict per request.
-        return dict(self._headers)
+        """A fresh headers dict per request; after initialize it names the agreed version, as the spec requires."""
+        headers = dict(self._headers)
+        if self._agreed_version:
+            set_header(headers, 'MCP-Protocol-Version', self._agreed_version)
+        return headers
 
 
 def _safe_read(resp: 'httpx.Response') -> bytes:

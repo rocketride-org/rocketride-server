@@ -232,6 +232,8 @@ class IGlobal(IGlobalBase):
     _http: Optional[httpx.Client] = None
     #: The connection mode's token and origin, set on the instance in that mode only; None in every other mode
     connection: Optional[Connection] = None
+    #: The protocol version the server agreed with this node's clients at startup, named by a rejoined session
+    agreed_protocol_version: Optional[str] = None
 
     def beginGlobal(self) -> None:
         """Read the transport and its settings, then read the catalog once on a session ended at once."""
@@ -291,10 +293,13 @@ class IGlobal(IGlobalBase):
 
             # Step 4: the catalog, read on a session of the global's own and
             # ended at once, so a bad endpoint or command stops the pipeline at
-            # start and no caller's session is kept here
+            # start and no caller's session is kept here; the version the server
+            # agrees is the one every client of this configuration gets, so a
+            # rejoined session, which does not initialize, names it
             probe = self.new_client()
             try:
                 probe.start()
+                self.agreed_protocol_version = probe.agreed_protocol_version
                 self._cache_tools(probe.list_tools())
             finally:
                 probe.stop()

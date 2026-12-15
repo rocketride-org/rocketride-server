@@ -87,7 +87,9 @@ class _Client:
         self.requests.append((method, message['method'], headers.get('Mcp-Session-Id'), timeout))
         if message['method'] == 'initialize':
             self.sessions += 1
-            body = json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': {'capabilities': {}}}).encode()
+            body = json.dumps(
+                {'jsonrpc': '2.0', 'id': message['id'], 'result': {'protocolVersion': '2025-11-25', 'capabilities': {}}}
+            ).encode()
             yield _Response(body=body, headers={'Mcp-Session-Id': f's-{self.sessions}'})
         elif message['method'] == 'tools/list':
             tools = [{'name': 'note', 'description': '', 'inputSchema': {'type': 'object', 'properties': {}}}]
@@ -190,7 +192,9 @@ _PRIVATE = ('X-Api-Key', 'Authorization', 'Mcp-Session-Id')
 
 def _mcp_answer(message):
     """The JSON-RPC answer to one request: one tool listed, any call answered with ok."""
-    if message['method'] == 'tools/list':
+    if message['method'] == 'initialize':
+        result = {'protocolVersion': '2025-11-25', 'capabilities': {}}
+    elif message['method'] == 'tools/list':
         result = {'tools': [{'name': 'note', 'description': '', 'inputSchema': {'type': 'object', 'properties': {}}}]}
     else:
         result = {'content': [{'type': 'text', 'text': 'ok'}]}
@@ -326,7 +330,7 @@ def test_a_redirect_to_another_origin_carries_none_of_the_nodes_headers():
         http = iglobal._open_http(home.base + '/old', headers)
         try:
             client = streamable.McpStreamableHttpClient(endpoint=home.base + '/old', http_client=http, headers=headers)
-            client.attach('sess-1')
+            client.attach('sess-1', '2025-11-25')
             assert [tool.name for tool in client.list_tools()] == ['note']
         finally:
             http.close()
@@ -412,6 +416,21 @@ def _start_both_transports(server, headers):
         stream.stop()
     finally:
         http.close()
+
+
+def test_every_request_after_initialize_names_the_agreed_protocol_version():
+    """Both HTTP transports send ``MCP-Protocol-Version`` on every request after initialize, and not on initialize."""
+    with _servers(1) as (server,):
+        _start_both_transports(server, None)
+    sent = [(method, path.split('?')[0], headers.get('MCP-Protocol-Version')) for method, path, headers in server.raw]
+    assert sent == [
+        ('POST', '/mcp', None),
+        ('POST', '/mcp', '2025-11-25'),
+        ('POST', '/mcp', '2025-11-25'),
+        ('GET', '/sse', None),
+        ('POST', '/messages', None),
+        ('POST', '/messages', '2025-11-25'),
+    ]
 
 
 def test_a_latin1_header_value_goes_out_as_urllib_sent_it():

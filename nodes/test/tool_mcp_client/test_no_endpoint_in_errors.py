@@ -116,7 +116,7 @@ def test_a_refused_streamable_notification_names_the_status_not_the_endpoint_or_
     """A notification refused with 403: the error says 403, and neither the URL nor the body."""
     streamable = _module('mcp_streamable_http_client')
     client = streamable.McpStreamableHttpClient(endpoint=_ENDPOINT, http_client=_RefusingHttp(403))
-    client.attach('s-1')
+    client.attach('s-1', '2025-11-25')
     with pytest.raises(streamable.McpHttpStatusError) as raised:
         client._notify('notifications/initialized', None)
     _assert_clean(str(raised.value))

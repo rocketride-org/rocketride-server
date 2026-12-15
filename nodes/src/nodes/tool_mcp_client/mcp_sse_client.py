@@ -61,10 +61,12 @@ if TYPE_CHECKING:
     from rocketlib.process import ProcessApi
 
 try:
+    from .mcp_protocol import LATEST_PROTOCOL_VERSION, negotiated_version
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from .mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
+    from mcp_protocol import LATEST_PROTOCOL_VERSION, negotiated_version
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
     from mcp_tools_list import fetch_all_tool_entries
@@ -102,7 +104,7 @@ class McpSseClient:
         sse_endpoint: str,
         http_client: 'httpx.Client',
         headers: Optional[Dict[str, str]] = None,
-        protocol_version: str = '2025-11-25',
+        protocol_version: str = LATEST_PROTOCOL_VERSION,
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
@@ -133,6 +135,8 @@ class McpSseClient:
         self._incoming: 'queue.Queue[dict]' = queue.Queue()
         self._endpoint_url: str | None = None
         self._resp = None
+        # The version the server agreed at initialize, named on every later POST
+        self._agreed_version: str | None = None
 
         self._next_id = 1
         self._pending: Dict[int, dict] = {}
@@ -159,13 +163,18 @@ class McpSseClient:
                 'clientInfo': self._client_info,
             },
         )
-        if not isinstance(init_result, dict):
-            raise McpProtocolError(f'initialize result expected object, got {type(init_result)}')
+        self._agreed_version = negotiated_version(init_result, McpProtocolError)
 
         self._notify('notifications/initialized', None)
 
+    @property
+    def agreed_protocol_version(self) -> str | None:
+        """The protocol version the server agreed at initialize, or None before it (``protocol_version`` is the offer)."""
+        return self._agreed_version
+
     def stop(self) -> None:
         self._stop.set()
+        self._agreed_version = None
         try:
             resp = self._resp
             self._resp = None
@@ -242,6 +251,8 @@ class McpSseClient:
         data = json.dumps(msg, ensure_ascii=False).encode('utf-8')
         headers = dict(self._headers)
         set_header(headers, 'Content-Type', 'application/json')
+        if self._agreed_version:
+            set_header(headers, 'MCP-Protocol-Version', self._agreed_version)
         resp = self._http.post(self._endpoint_url, content=data, headers=headers, timeout=self._timeout_s)
         # The MCP SSE transport uses 202 Accepted; accept any 2xx.
         if not 200 <= resp.status_code < 300:

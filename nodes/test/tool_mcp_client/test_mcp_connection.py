@@ -144,7 +144,9 @@ def test_stdio_ignores_the_mode(monkeypatch):
     monkeypatch.setattr(
         iglobal.IGlobal,
         'new_client',
-        lambda self: SimpleNamespace(start=lambda: None, list_tools=lambda: [], stop=lambda: None),
+        lambda self: SimpleNamespace(
+            start=lambda: None, agreed_protocol_version='2025-11-25', list_tools=lambda: [], stop=lambda: None
+        ),
     )
     glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None, 'server': server})()
     glb.config = _Config(
@@ -268,7 +270,9 @@ def test_the_legacy_transport_takes_the_connection_too(monkeypatch):
     monkeypatch.setattr(
         iglobal.IGlobal,
         'new_client',
-        lambda self: SimpleNamespace(start=lambda: None, list_tools=lambda: [], stop=lambda: None),
+        lambda self: SimpleNamespace(
+            start=lambda: None, agreed_protocol_version='2025-11-25', list_tools=lambda: [], stop=lambda: None
+        ),
     )
     glb, _http = _started(
         monkeypatch,
