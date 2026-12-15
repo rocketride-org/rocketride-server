@@ -28,6 +28,7 @@ import base64
 import contextlib
 import importlib.util
 import io
+import json
 import sys
 import types
 from pathlib import Path
@@ -212,6 +213,13 @@ class TestDocumentsLane:
         (txtdoc,) = node.instance.documents[0]
         assert txtdoc.type == 'Document'
         assert txtdoc.page_content == 'extracted'
+
+    def test_documents_out_is_declared(self) -> None:
+        """The canvas can wire only the declared outputs; services.json has whole-line // comments."""
+        text = (_iinstance_path.parent / 'services.json').read_text(encoding='utf-8')
+        service = json.loads('\n'.join(line for line in text.splitlines() if not line.strip().startswith('//')))
+
+        assert 'documents' in service['lanes']['documents']
 
     def test_rejects_non_image_documents(self) -> None:
         node = _make()
