@@ -37,6 +37,7 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 from __future__ import annotations
 
 import json
+import queue
 import subprocess
 import threading
 import time
@@ -84,6 +85,10 @@ def _exit_message(req_id: Optional[int], code: Optional[int], *, sending: bool =
     return f'MCP server exited {when}{exited}. {ENV_SETTING_HINT}'
 
 
+#: Unread stdout lines the pipe reader keeps for the waiting call
+_MAX_QUEUED_LINES = 1000
+
+
 class McpProtocolError(RuntimeError):
     pass
 
@@ -126,6 +131,9 @@ class McpStdioClient:
         # line-by-line by whichever thread is receiving, and a foreign id is
         # dropped — so two concurrent requests would starve each other.
         self._request_lock = threading.Lock()
+        # Fed by the stdout reader: its lines, None at EOF
+        self._stdout_lines: 'queue.Queue[Optional[str]]' = queue.Queue(maxsize=_MAX_QUEUED_LINES)
+        self._stdout_error: Optional[Exception] = None
 
     def start(self) -> None:
         if self._proc is not None:
@@ -160,6 +168,8 @@ class McpStdioClient:
             cwd=self._cwd,
             env=env,
         )
+        # stdout is read by a thread: a blocking read could not honor the call's timeout
+        self._process.thread(self._read_stdout, self._proc.stdout, name='McpStdioStdout', daemon=True)
 
         # MCP lifecycle: initialize then notifications/initialized
         init_result = self._request(
@@ -181,40 +191,35 @@ class McpStdioClient:
         if proc is None:
             return
 
+        # Only stdin is closed here: stdout is closed by its reader at EOF, since
+        # closing it here waits for a read that a descendant of the server can hold open forever
+        if proc.stdin:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+
+        # Give server a moment to exit gracefully
         try:
-            if proc.stdin:
-                try:
-                    proc.stdin.close()
-                except Exception:
-                    pass
+            proc.wait(timeout=2.0)
+            return
+        except Exception:
+            pass
 
-            # Give server a moment to exit gracefully
-            try:
-                proc.wait(timeout=2.0)
-                return
-            except Exception:
-                pass
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except Exception:
+            pass
 
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-            try:
-                proc.wait(timeout=2.0)
-                return
-            except Exception:
-                pass
-
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        finally:
-            try:
-                if proc.stdout:
-                    proc.stdout.close()
-            except Exception:
-                pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
     def list_tools(self) -> List[McpToolDef]:
         tools = fetch_all_tool_entries(self._request, error_cls=McpProtocolError)
@@ -284,21 +289,50 @@ class McpStdioClient:
         poll = getattr(proc, 'poll', None)
         return poll() if poll is not None else None
 
+    def _queue_line(self, line: Optional[str]) -> None:
+        """Queue a stdout line; when the queue is full the oldest unread line gives way, so it stays bounded."""
+        while True:
+            try:
+                self._stdout_lines.put_nowait(line)
+                return
+            except queue.Full:
+                try:
+                    self._stdout_lines.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def _read_stdout(self, stdout: Any) -> None:  # noqa: ANN401
+        try:
+            for line in stdout:
+                self._queue_line(line)
+        except Exception as e:
+            # Kept for the error the waiting call raises: the server may still be running
+            self._stdout_error = e
+        finally:
+            self._queue_line(None)
+            _close_quietly(stdout)
+
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         proc = self._proc
-        if proc is None or proc.stdout is None:
+        if proc is None:
             raise RuntimeError('MCP stdio client not started')
 
-        deadline = time.time() + self._timeout_s
+        deadline = time.monotonic() + self._timeout_s
 
         while True:
-            if time.time() > deadline:
-                raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
-
-            line = proc.stdout.readline()
-            if not line:
-                # Process ended or stdout closed. The commonest cause is a variable the server needs and does not
-                # have (rocketride_mcp stops on a missing ROCKETRIDE_URI), so the error names where it goes
+            try:
+                line = self._stdout_lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise TimeoutError(f'MCP request {req_id} timed out waiting for response') from None
+            if line is None:
+                # Process ended or stdout closed; the EOF stays queued for any later request
+                self._queue_line(None)
+                if self._stdout_error is not None:
+                    raise RuntimeError(
+                        f'MCP server output could not be read (id={req_id}): {self._stdout_error}'
+                    ) from self._stdout_error
+                # The commonest cause is a variable the server needs and does not have (rocketride_mcp stops on a
+                # missing ROCKETRIDE_URI), so the error names where it goes
                 raise RuntimeError(_exit_message(req_id, self._exit_code(proc)))
 
             line = line.strip()
@@ -322,3 +356,10 @@ class McpStdioClient:
                 message = msg['error'].get('message')
                 raise McpProtocolError(f'MCP error (id={req_id}) code={code} message={message}')
             return msg.get('result')
+
+
+def _close_quietly(stream: Any) -> None:  # noqa: ANN401
+    try:
+        stream.close()
+    except Exception:
+        pass
