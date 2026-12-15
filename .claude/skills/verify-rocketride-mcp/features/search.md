@@ -6,7 +6,7 @@
 
 - `p05-search-params`: each pipe hit shows its execute tool and the parameters the model may set; any other parameter is refused. Body written (piece 4e, `bin/journeys/search.mjs`).
 - `p07-search-visibility`: no hit or count reveals a pipe the caller can't see, across two orgs, every audience, a scoped key and a switched-off version. Body written for the catalog command (piece 4c) and the `search` tool (piece 4e), `bin/journeys/search.mjs`.
-- `p08-retrieval-scores`: hit rate at 3, recall at 10, MRR, nDCG at 10 and no-answer questions, scored each release. Not scheduled: the scoring sets are out for now and run on staging.
+- `p08-retrieval-scores`: hit rate at 3, recall at 10, MRR, nDCG at 10 and no-answer questions, scored each release. The release check is not scheduled: it runs on staging with 10,000 seeded pipes. A local, preliminary version is `rrv scores` (p08-local, SKILL.md "Retrieval scores"); it is not a journey and gates nothing.
 - `p09-index-lifecycle`: publish makes a pipe findable; editing its README updates it; removing it or switching off its version takes it out. Body written (piece 4d, `bin/journeys/search.mjs`).
 - `p10-index-retry`: a failed index update is retried, a persistent failure logged, and the re-index command rebuilds. Body written (piece 4d, `bin/journeys/search.mjs`).
 - `p22-self-hosted`: the OSS engine serves the same 5 tools with keyword search over functions and its own pipes. Body written for the functions half (piece 2) and the pipes half (piece 4e), `bin/journeys/redesign.mjs`.

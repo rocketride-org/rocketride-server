@@ -9,12 +9,14 @@ import { doctor } from './lib/doctor.mjs';
 import { cleanup } from './lib/cleanup.mjs';
 import { verify } from './lib/verify.mjs';
 import { evals } from './lib/evals.mjs';
+import { scores } from './lib/scores.mjs';
 
 const USAGE = `usage: rrv <command> [--instance <name>] [options]
   verify <piece> [--suites all|none] [--only <journey,...>] [--keep]
                      launch, doctor, suites, journeys, report, cleanup
   evals <piece> [--keep]
                      agent tests, once per piece after verify passes
+  scores [--keep]    local retrieval scores (p08-local), results under p08-local/<sha>/
   launch             bring the instance up (idempotent)
   doctor             read-only health check of the instance
   cleanup            stop what the instance started and remove its scratch dir
@@ -44,7 +46,7 @@ try {
 	if (!/^[a-z0-9-]+$/.test(instance)) throw new Error(`--instance must match [a-z0-9-]+, got ${JSON.stringify(instance)}`);
 	// A killed verify or launch stops the commands it runs, then cleans up the instance. The
 	// cleanup runs synchronously in a child, so the interrupted run cannot start anything meanwhile.
-	if (['verify', 'launch', 'evals'].includes(command)) {
+	if (['verify', 'launch', 'evals', 'scores'].includes(command)) {
 		for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
 			process.once(sig, () => {
 				killRunning();
@@ -72,6 +74,10 @@ try {
 		if (!rest[0]) throw new Error('evals needs a piece name, e.g. `rrv evals 0`');
 		const result = await evals({ piece: rest[0], instance, worktree, keep: Boolean(opts.keep) });
 		console.log(`\nproof: ${result.proofDir}\nreport: ${path.join(result.proofDir, 'report.md')}\n${result.summary}`);
+		process.exitCode = result.ok ? 0 : 1;
+	} else if (command === 'scores') {
+		const result = await scores({ instance, worktree, keep: Boolean(opts.keep) });
+		console.log(`\n${result.table}\n\nresults: ${result.proofDir}\n${result.ok ? 'ok' : `errors: ${result.record.errors.join('; ')}`}`);
 		process.exitCode = result.ok ? 0 : 1;
 	} else {
 		console.log(USAGE);

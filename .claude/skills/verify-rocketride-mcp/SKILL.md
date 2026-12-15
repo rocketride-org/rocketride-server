@@ -90,13 +90,28 @@ Run it once per piece, after `rrv verify <piece>` passes and before the `sol-loo
 - Results go to `<proof>/evals/`: `results.json` (transcript, score, judge reason, tool checks, tokens, dollars at list price and model names per run), `report.md` and `log.txt`. The proof's `report.md` gets an "Agent evals" section. A rerun moves the old `evals/` to `evals.prev-<time>`. Anything shaped like an Anthropic key is redacted from the proof.
 - The 3 samples as `oss` and `alice` are 6 runs: about $1.50 and 17 s, run in parallel.
 
+## Retrieval scores (local)
+
+```bash
+RRV_SAAS_DIR=<saas tree with apps/mcp-search> .claude/skills/verify-rocketride-mcp/bin/rrv scores [--keep]
+```
+
+A preliminary quality check of search, not a release gate (plan section 8; staging keeps the 10,000-pipe run). It takes about 2 minutes and no API key.
+
+- The labelled sets are `bin/scores/functions.yaml` (questions over the function table) and `bin/scores/pipes.yaml` (about 50 pipes with READMEs, near-duplicates included, and questions over them). Some questions in each have no right answer. Write a question as a need, without the description open; `answers` are right, `also` partly right (half gain, nDCG only).
+- It launches or reuses the instance. alice publishes every pipe to `@me` with SDK `deploy.add_pipe`, so the engine's serve-change trigger indexes it beside the function rows launch wrote; it waits until each row holds its README. The OSS engine gets the same pipes.
+- Each question then goes through the `search` tool over MCP (`count: 10`) as alice and on the OSS engine, and through the catalog command's own index call (`py/scores_index.py`, `catalog_search.query_index`) within alice's `@me` and `@functions`. That call returns every row of both lists with its keyword and meaning rank (the vector node keeps the door's `keywordRank` and `meaningRank` in each hit's metadata), so keyword only, meaning only and the merge come from one search.
+- Scores per set and mode: hit rate at 3, recall at 10, MRR at 10, nDCG at 10, and the share of no-answer questions that got nothing back. A search result the server cuts at its size cap counts only the hits before the cut.
+- It prints the table and writes `report.md` (table, misses, no-answer results) and `results.json` (every question's top 10 per mode) to `PROOF_ROOT/p08-local/<sha>/`. Cleanup follows unless `--keep`; a kept instance keeps the 51 pipes in alice's `@me` on both engines, so run `rrv cleanup` before a verify. Run it on a fresh instance: pipes other journeys published to alice show up as `p?<address>` hits and are named in the report.
+- The scoring math's test: `node --test .claude/skills/verify-rocketride-mcp/bin/scores/metrics.test.mjs`.
+
 ## Helpers
 
 All under `bin/`, run with the `rrv` entry point, which installs the pinned tools from `bin/package.json` once into `~/.cache/verify-rocketride-mcp/tools-<hash>/` (about 284 MB, Chromium headless shell included). `rrv evals` installs `bin/evals/requirements.txt` with `uv` once into `~/.cache/verify-rocketride-mcp/evals-py-<hash>/` (about 124 MB):
 
-- `rrv verify|launch|doctor|cleanup|status|evals` (`rrv.mjs`).
+- `rrv verify|launch|doctor|cleanup|status|evals|scores` (`rrv.mjs`).
 - `evals/run_evals.py` runs the suites; `rrv evals` calls it.
-- `py/boot_saas.py`, `py/saas_tool.py <module> [args]`, `py/saas_users.py <spec> <out>`, `py/broker.py <port>`, `py/sdk_call.py <uri> <key>`, `py/publish_before_rule.py <spec>`, `py/mrtr_call.py`, `py/tasks_call.py` and `py/sleep_node.py` run on the worktree's engine Python (`dist/server/engine`); launch and journeys call them, so you rarely do.
+- `py/boot_saas.py`, `py/saas_tool.py <module> [args]`, `py/saas_users.py <spec> <out>`, `py/broker.py <port>`, `py/sdk_call.py <uri> <key>`, `py/publish_before_rule.py <spec>`, `py/mrtr_call.py`, `py/tasks_call.py`, `py/sleep_node.py` and `py/scores_index.py` run on the worktree's engine Python (`dist/server/engine`); launch and journeys call them, so you rarely do.
 - `conformance-baseline.yaml`: the conformance scenarios that need the suite's reference server. Add one only with its reason.
 
 ## Gotchas

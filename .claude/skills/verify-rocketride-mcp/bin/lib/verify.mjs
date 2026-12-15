@@ -39,7 +39,7 @@ function takeLock(lock) {
 
 // <piece>/<sha>/, or <piece>/<sha>-<instance>/ while another instance is verifying the same
 // commit (a builder and a reviewer can).
-function proofDirFor(piece, worktree, instance) {
+export function proofDirFor(piece, worktree, instance) {
 	const sha = git(worktree, 'rev-parse', '--short=9', 'HEAD');
 	const dirty = git(worktree, 'status', '--porcelain').length > 0;
 	const base = path.join(PROOF_ROOT, String(piece), `${sha}${dirty ? '-dirty' : ''}`);
