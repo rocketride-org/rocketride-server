@@ -27,7 +27,7 @@ normalizer's hard-failure set.
 """
 
 import asyncio
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
 from ..apps import DROPPER_URI
@@ -41,11 +41,31 @@ DEFAULT_TIMEOUT_SECONDS = 120
 
 _OPTIONAL_USE_KWARGS = ('ttl', 'use_existing', 'source', 'threads', 'pipelineTraceLevel')
 
+# The MIME type that routes an input to the source's ``questions`` lane, as
+# ``client.chat()`` sends it. Plain text sent without it lands on the raw
+# lane, which a chat pipeline never reads.
+QUESTION_MIMETYPE = 'application/rocketride-question'
+
+_INPUT_TYPE_SCHEMA = {
+    'type': 'string',
+    'enum': ['auto', 'question', 'data'],
+    'description': (
+        'How to send the input. "question" wraps the text as a chat question (the questions lane, as a chat '
+        'source feeds it); "data" sends it as raw data. "auto" (default) sends a question when the questions '
+        'lane is the only lane the pipeline reads from its source, and data otherwise'
+    ),
+}
+
 _RUN_PIPELINE_SCHEMA = {
     'type': 'object',
     'properties': {
         'pipeline': {'type': 'object', 'description': 'Inline pipeline definition'},
-        'inputs': {'type': 'string', 'description': 'Data to send to the pipeline immediately after starting it'},
+        'inputs': {
+            'type': 'string',
+            'description': 'Data to send to the pipeline immediately after starting it. For a chat pipeline '
+            '(a chat source feeding an LLM), the question text, e.g. "What is RocketRide?"',
+        },
+        'input_type': _INPUT_TYPE_SCHEMA,
         'ttl': {'type': 'integer', 'description': 'Task time-to-live in seconds; 0 = no timeout'},
         'use_existing': {'type': 'boolean', 'description': 'Reuse an existing task instead of starting a new one'},
         'source': {'type': 'string', 'description': 'Optional source label forwarded to use()'},
@@ -81,6 +101,7 @@ _SEND_DATA_SCHEMA = {
     'properties': {
         'task_token': {'type': 'string', 'description': 'Task token returned by run_pipeline'},
         'input': {'type': 'string', 'description': 'Data to send to the running task'},
+        'input_type': _INPUT_TYPE_SCHEMA,
     },
     'required': ['task_token', 'input'],
 }
@@ -106,6 +127,77 @@ _SEND_FILES_SCHEMA = {
     },
     'required': ['task_token', 'files'],
 }
+
+
+def _source_lanes(pipeline: Any, source: Any) -> Optional[List[str]]:
+    """The lanes the pipeline's components read from its source component, sorted.
+
+    Read from the inline definition: each component's ``input`` entries name
+    a ``lane`` and the component it comes ``from``. Returns None when the
+    definition does not say (no source id, no components that read it), so
+    the caller can tell "unknown" from "reads nothing".
+    """
+    if not isinstance(pipeline, dict):
+        return None
+    source = pipeline.get('source') or source
+    components = pipeline.get('components')
+    if not isinstance(source, str) or not isinstance(components, list):
+        return None
+    lanes = set()
+    for component in components:
+        inputs = component.get('input') if isinstance(component, dict) else None
+        for entry in inputs if isinstance(inputs, list) else ():
+            if isinstance(entry, dict) and entry.get('from') == source and isinstance(entry.get('lane'), str):
+                lanes.add(entry['lane'])
+    return sorted(lanes) or None
+
+
+def _input_type(args: Dict[str, Any], source_lanes: Optional[List[str]]) -> Any:
+    """Resolve ``input_type`` to ``'question'`` or ``'data'``, or return an error envelope for a bad value."""
+    requested = args.get('input_type') or 'auto'
+    if requested not in ('auto', 'question', 'data'):
+        return _bad(f'input_type must be auto, question or data, not {requested!r}', 'omit it to choose automatically')
+    if requested != 'auto':
+        return requested
+    return 'question' if source_lanes == ['questions'] else 'data'
+
+
+async def _send_input(client, token: str, text: Any, input_type: str):
+    """Send one input to a running task: a question on the questions lane, or raw data."""
+    if input_type != 'question':
+        return await client.send(token, text)
+    if not isinstance(text, str):
+        raise ValueError('a question must be text')
+    from rocketride.schema import Question  # deferred import; SDK on the engine env
+
+    question = Question()
+    question.addQuestion(text)
+    return await client.send(
+        token,
+        question.model_dump_json(),
+        objinfo={'name': 'Question'},
+        mimetype=QUESTION_MIMETYPE,
+    )
+
+
+def _no_output_note(result: Any, input_type: str, source_lanes: Optional[List[str]]) -> Optional[str]:
+    """A sentence for the reply when the pipeline gave nothing back, saying why when the lanes tell.
+
+    The engine adds ``result_types`` when any lane returned data for the
+    input; without it the caller would see only an empty result, and the
+    reason (a chat question sent as raw data) only in the server log.
+    """
+    if not isinstance(result, dict) or result.get('result_types'):
+        return None
+    note = 'The pipeline returned no output for this input.'
+    if input_type == 'data' and source_lanes and 'questions' in source_lanes:
+        note += (
+            ' It was sent as raw data, and the pipeline reads the questions lane from its source: '
+            'pass input_type "question" to send it as a chat question.'
+        )
+    elif source_lanes:
+        note += f' The pipeline reads these lanes from its source: {", ".join(source_lanes)}.'
+    return note
 
 
 async def _start_task(client, args: Dict[str, Any], tool_name: str):
@@ -140,6 +232,11 @@ async def _start_task(client, args: Dict[str, Any], tool_name: str):
 
 
 async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
+    # Refuse a bad input_type before the task starts, so it is not left running
+    bad = _input_type(args, None)
+    if isinstance(bad, dict):
+        return bad
+
     started, err = await _start_task(client, args, 'run_pipeline')
     if err:
         return err
@@ -150,7 +247,9 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
             'engine did not return a task token',
             'the pipeline may have failed to start, or the engine response was malformed',
         )
-    tasks.add(token, pipeline_ref='<inline>')
+    # The lanes it reads from its source, so send_data can pick the same input type later
+    source_lanes = _source_lanes(args.get('pipeline'), started.get('source'))
+    tasks.add(token, pipeline_ref='<inline>', source_lanes=source_lanes)
 
     result_payload: Dict[str, Any] = {'ok': True, 'task_token': token}
     result_payload['projectId'] = started.get('projectId')
@@ -158,9 +257,12 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
 
     inputs = args.get('inputs')
     if inputs is not None:
+        input_type = _input_type(args, source_lanes)
+        if isinstance(input_type, dict):
+            return input_type
         try:
             result = await asyncio.wait_for(
-                client.send(token, inputs),
+                _send_input(client, token, inputs, input_type),
                 timeout=DEFAULT_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
@@ -168,7 +270,11 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
                 'run_pipeline started the task but timed out waiting for the initial send() result',
                 f'the task_token is {token}; call monitor or send_data to check on it',
             )
+        result_payload['input_type'] = input_type
         result_payload['result'] = result
+        note = _no_output_note(result, input_type, source_lanes)
+        if note:
+            result_payload['note'] = note
         # One-shot run: inputs were sent and a result came back synchronously,
         # so this token is done -- drop it rather than leak it in the
         # registry for the life of the process (see registry.py).
@@ -240,9 +346,15 @@ async def _send_data(client, tasks, args: Dict[str, Any]) -> dict:
     if data is None:
         return _bad('input is required', 'pass the data to send to the running task')
 
+    # A task run_pipeline started knows its source's lanes; any other is sent as data unless the caller says
+    source_lanes = (tasks.get(token) or {}).get('source_lanes')
+    input_type = _input_type(args, source_lanes)
+    if isinstance(input_type, dict):
+        return input_type
+
     try:
         result = await asyncio.wait_for(
-            client.send(token, data),
+            _send_input(client, token, data, input_type),
             timeout=DEFAULT_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
@@ -251,7 +363,11 @@ async def _send_data(client, tasks, args: Dict[str, Any]) -> dict:
             'the task may still be processing; retry send_data or call monitor',
         )
 
-    return {'ok': True, 'result': result}
+    payload: Dict[str, Any] = {'ok': True, 'input_type': input_type, 'result': result}
+    note = _no_output_note(result, input_type, source_lanes)
+    if note:
+        payload['note'] = note
+    return payload
 
 
 async def _terminate(client, tasks, args: Dict[str, Any]) -> dict:
@@ -301,6 +417,8 @@ def register(registry: ToolRegistry) -> None:
         'run_pipeline',
         'Start a RocketRide pipeline from an inline definition, returning a task_token. '
         'Pass inputs to also send data immediately and get a result back in the same call. '
+        'For a chat pipeline (a chat source whose questions lane feeds an LLM), pass the question text as inputs: '
+        'it is sent as a chat question, and the answer comes back in result.answers. '
         'Result includes projectId and source for use with log_traces/log_trace.',
         _RUN_PIPELINE_SCHEMA,
         hints=ToolHints(
@@ -333,7 +451,9 @@ def register(registry: ToolRegistry) -> None:
 
     registry.register(
         'send_data',
-        'Send data to a running pipeline task (by task_token) and return its result.',
+        'Send data to a running pipeline task (by task_token) and return its result. '
+        'For a chat pipeline started with run_pipeline, the input is sent as a chat question; '
+        'pass input_type to choose.',
         _SEND_DATA_SCHEMA,
         hints=ToolHints(
             read_only=False,

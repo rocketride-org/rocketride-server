@@ -196,12 +196,26 @@ Start a pipeline from an inline definition, returning a `task_token`;
 optionally send data in the same call and get the result back synchronously.
 
 - **Parameters:** `pipeline` (object, required); `inputs` (string, optional:
-  data to send immediately after start); plus the shared start parameters.
-- **Returns:** `{ok, task_token, projectId, source, result?}`: `result` only
-  when `inputs` was passed. Keep `projectId` and `source`: they key the
-  [replay tools](#replay-past-runs).
+  data to send immediately after start); `input_type` (optional: `auto`,
+  `question` or `data`, default `auto`); plus the shared start parameters.
+- **Returns:** `{ok, task_token, projectId, source, input_type?, result?, note?}`:
+  `input_type` and `result` only when `inputs` was passed. Keep `projectId`
+  and `source`: they key the [replay tools](#replay-past-runs).
+- **Chat pipelines:** `input_type: question` sends `inputs` as a chat question
+  on the source's `questions` lane, the way the SDK's `chat()` does, and the
+  model's answer comes back in `result.answers`. With `auto`, a question is
+  sent when `questions` is the only lane the pipeline reads from its source
+  (a `chat` source); otherwise the input is sent as raw data. For a source that
+  feeds several lanes, such as `webhook`, pass `input_type` to choose.
+
+  ```json
+  {"pipeline": {"source": "chat_1", "components": [...]}, "inputs": "What is RocketRide?"}
+  ```
+
 - **Notable:** if the initial send times out, the error hint still reports the
-  token so you can `monitor` the task instead of losing it.
+  token so you can `monitor` the task instead of losing it. When the pipeline
+  gives nothing back for the input, `note` says so, and says when the likely
+  reason is a question sent as raw data.
 
 ### run_dropper_pipe
 
@@ -224,8 +238,12 @@ separate HTTP channel (bytes cannot ride an MCP tool call).
 
 Send data to a running task and return its result.
 
-- **Parameters:** `task_token` (string, required); `input` (string, required).
-- **Returns:** `{ok, result}`.
+- **Parameters:** `task_token` (string, required); `input` (string, required);
+  `input_type` (optional: `auto`, `question` or `data`, default `auto`).
+- **Returns:** `{ok, input_type, result, note?}`.
+- **Notable:** with `auto`, a task started by `run_pipeline` gets its input the
+  same way `run_pipeline` would send it (a question for a chat pipeline); any
+  other task gets raw data unless you pass `input_type: question`.
 
 ### send_files
 

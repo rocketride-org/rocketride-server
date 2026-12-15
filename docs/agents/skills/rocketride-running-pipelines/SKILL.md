@@ -45,7 +45,9 @@ state that truthfully, you have not earned the run — do the missing step inste
      `upload_url` (multipart-POST the files to it) and a `dropper_url` (browser drag-drop page
      to hand the user). `send_files` reads paths on the engine host and exists only on a
      local (loopback-bound) engine.
-   - `chat` source → **no MCP chat tool exists**; use the SDK fallback below.
+   - `chat` source → `run_pipeline` with `inputs` (or `send_data`) sends the text as a chat
+     question; the answer is `result.answers`. A source that feeds several lanes (`webhook`)
+     needs `input_type: "question"`. For instructions, examples or history, use the SDK below.
 3. **Poll** longer/async runs with `monitor` (a bounded server-side poll — pass `timeout`).
    Quote the snapshot each round: `state_label`, `terminal`, `counts`, `errors`.
    `terminal: true` means done; `poll_timed_out: true` means the *poll* hung, not the task —
@@ -58,7 +60,7 @@ state that truthfully, you have not earned the run — do the missing step inste
 5. **Clean up** — `terminate` any task you started and no longer need; started-and-abandoned
    tasks run until their TTL.
 
-## SDK fallback (no MCP tools wired, or a chat-source pipeline)
+## SDK fallback (no MCP tools wired, or a chat question with more than text)
 
 1. **Start**: `result = await client.use(filepath="x.pipe")` → `token = result["token"]`
    (`use_existing=True` to reuse; `terminate(token)` then `use()` to force fresh).
