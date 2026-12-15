@@ -1,0 +1,764 @@
+# Seeded pipes and pipe questions for the local retrieval scores (p08-local, plan section 8).
+#
+# Each pipe is published with its README through the real publish path: SDK
+# deploy.add_pipe, which the engine's serve-change trigger indexes on hosted engines.
+# Hosted search reads the README only; self-hosted search reads the name, the description
+# and the tagline. Near-duplicates are on purpose: two summarizers, three document
+# extractors, two transcribers, two translators, two redaction pipes, two Q&A bots, three
+# contract pipes, two image pipes and two ticket labellers. `meetings` and `dataroom`
+# have long READMEs whose deciding detail sits past the first 512 word pieces, the part
+# meaning search reads (build.md, 4b).
+#
+# Questions follow functions.yaml's rules, with pipe keys as answers.
+pipes:
+  - key: contract-summary
+    name: Contract Summarizer
+    description: Summarizes legal contracts into the clauses that matter.
+    tagline: Key terms of any agreement in one page
+    readme: |
+      # Contract Summarizer
+
+      Drop in a lease, a master services agreement or an employment contract and get a one-page brief back.
+
+      ## What you get
+      - Parties, effective date and term
+      - Renewal and termination: notice periods, early-exit fees, auto-renewal traps
+      - Liability caps, indemnities and governing law
+      - Payment terms and penalties
+
+      ## Input
+      A PDF or DOCX file from your store, up to 200 pages. Scanned contracts go through OCR first.
+
+      ## Notes
+      This is a reading aid, not legal advice. Clauses it can't classify are listed under "Other".
+
+  - key: pdf-summary
+    name: PDF Summarizer
+    description: Turns any long PDF into a short summary.
+    tagline: Long PDFs, short answers
+    readme: |
+      # PDF Summarizer
+
+      Summarizes any PDF (reports, white papers, manuals, slide exports) into a few paragraphs and a bullet list of key points.
+
+      ## Parameters
+      - `length`: short (5 bullets), medium or long. Default medium.
+      - `audience`: who the summary is for, such as "executives" or "new hires".
+
+      ## How it works
+      Text is extracted page by page, split into sections, summarized section by section, then merged into one summary. Tables are kept as text.
+
+      Works best on documents under 300 pages.
+
+  - key: paper-digest
+    name: Research Paper Digest
+    description: Digests academic papers into methods, results and limitations.
+    tagline: Read the paper in two minutes
+    readme: |
+      # Research Paper Digest
+
+      For people who read a lot of arXiv and journal articles. Give it a paper and it returns:
+
+      1. The question the authors asked
+      2. Their method and dataset
+      3. Main results, with the numbers
+      4. Limitations they admit, and ones they don't
+      5. The five references worth following up
+
+      Accepts PDF or an arXiv link. Equations are kept in LaTeX.
+
+  - key: meetings
+    name: Meeting Notes
+    description: Turns meeting transcripts into notes, decisions and action items.
+    tagline: Never take minutes again
+    readme: |
+      # Meeting Notes
+
+      Meeting Notes reads the transcript of a meeting and writes the minutes for you: a short summary, the decisions that were made, open questions, and a list of action items with an owner and a due date for each one.
+
+      ## Background
+
+      Most teams lose the outcome of a meeting within a day. Someone volunteers to take notes, writes half of them, and the action items live in three different chat threads. This pipeline came out of a team that wanted a single, consistent format for every meeting, whatever tool it was held in, so that anyone who missed the call could catch up in two minutes and every task had a name next to it.
+
+      ## Input
+
+      A transcript as plain text, VTT or SRT, from your store. Speaker labels help a lot: when they are present, action items are assigned to the person who agreed to do the work, not the person who mentioned it. Without speaker labels the owner is left blank and the item is flagged for review.
+
+      Transcripts can be long. The pipeline handles up to four hours of conversation in one run. Very long meetings are split into segments by topic, each segment is summarized on its own, and the summaries are merged at the end so that a decision made in the first hour and revisited in the third is reported once, with its final wording.
+
+      ## Output
+
+      A Markdown document with four sections, in this order:
+
+      - **Summary**: three to six sentences, written for someone who missed the meeting.
+      - **Decisions**: each decision on its own line, with the time it was made.
+      - **Action items**: a checklist with owner and due date. Relative dates such as "next Friday" are turned into real dates using the meeting's date.
+      - **Open questions**: anything raised but not resolved.
+
+      The document is saved next to the transcript with `-notes.md` added to the name, and returned as the run's answer.
+
+      ## Parameters
+
+      - `format`: `markdown` (default) or `json`. JSON is handy when another pipeline files the action items in a tracker.
+      - `detail`: `brief` or `full`. Brief drops the open questions and shortens the summary.
+      - `owners`: a list of names to match speakers against, for transcripts where speakers are labelled "Speaker 1" and "Speaker 2".
+
+      ## Privacy
+
+      Transcripts are processed in your own org and are not kept after the run. Nothing is sent to a third party beyond the model provider configured in the pipeline.
+
+      ## Languages
+
+      Besides English, the notes can be written for meetings held in Japanese, Korean or German: the transcript is read in its own language and the minutes are written in the same language, or in English with `translate: true`.
+
+  - key: zoom-recap
+    name: Call Recording Recap
+    description: Transcribes recorded Zoom or Teams calls and summarizes them.
+    tagline: From recording to recap
+    readme: |
+      # Call Recording Recap
+
+      Upload the audio or video of a recorded call (Zoom, Teams, Google Meet; MP3, M4A, MP4) and get back a transcript with speakers, a recap and a list of follow-ups.
+
+      Unlike a notes pipeline that needs a transcript, this one starts from the recording itself: speech-to-text runs first, then speaker diarization, then the recap.
+
+      ## Output
+      - `transcript.vtt` with speaker turns
+      - `recap.md`: summary, follow-ups with owners
+
+      Recordings up to 3 hours.
+
+  - key: invoices
+    name: Invoice Extractor
+    description: Pulls vendor, totals and line items out of invoice PDFs.
+    tagline: Invoices to rows
+    readme: |
+      # Invoice Extractor
+
+      Accounts-payable helper. Reads supplier invoices (PDF, digital or scanned) and returns structured data:
+
+      | Field | Example |
+      |---|---|
+      | vendor | Acme Supplies Ltd |
+      | invoice_number | INV-20931 |
+      | dates | issue, due |
+      | currency, subtotal, tax, total | EUR 1,204.50 |
+      | line_items | description, quantity, unit price, amount |
+
+      Output is JSON per invoice, or one CSV for a whole folder so you can open it as a spreadsheet. Totals are cross-checked against the sum of line items and mismatches are flagged.
+
+  - key: receipts
+    name: Receipt Scanner
+    description: Turns phone photos of receipts into expense entries.
+    tagline: Snap it, file it
+    readme: |
+      # Receipt Scanner
+
+      Take a picture of a paper receipt (taxi, lunch, hotel) and this pipe reads it with OCR and creates an expense entry: merchant, date, amount, tax, tip and a suggested category such as Meals or Travel.
+
+      Handles crumpled and faded receipts, JPEG/PNG/HEIC images, and receipts in most European currencies. Each entry includes a confidence score so low-quality photos can be checked by a person.
+
+      Export the entries as CSV for your expense tool.
+
+  - key: forms
+    name: Scanned Form Reader
+    description: Reads filled-in paper forms and returns the fields as data.
+    tagline: Paper forms, digital fields
+    readme: |
+      # Scanned Form Reader
+
+      Reads scanned or photographed paper forms (applications, intake sheets, insurance claims, tax forms) and returns each field as a key-value pair, including checkboxes and handwritten entries.
+
+      Give it an example of a blank form once and it learns the layout; every later scan of the same form is mapped to the same field names.
+
+      Output: JSON per form, with a confidence for each field.
+
+  - key: resumes
+    name: Resume Screener
+    description: Ranks candidate resumes against a job opening.
+    tagline: Shortlists in minutes
+    readme: |
+      # Resume Screener
+
+      Recruiters: put a folder of CVs (PDF or DOCX) next to the job requirements and get a ranked shortlist.
+
+      Each candidate gets a fit score from 0 to 100 and three sentences on why: matching skills, years of experience, gaps. Must-have requirements are hard filters; nice-to-haves only add to the score.
+
+      Names, photos and addresses are hidden from the model to reduce bias. The final decision stays with a person.
+
+  - key: job-posts
+    name: Job Description Writer
+    description: Writes job postings from a few notes about the role.
+    tagline: Hire with better posts
+    readme: |
+      # Job Description Writer
+
+      Give it a role title, the team, five or six bullet notes and a salary band, and it writes a complete job posting: summary, responsibilities, requirements, benefits and an inclusive-language check.
+
+      Choose the tone: startup, corporate or academic. Outputs Markdown ready for LinkedIn or your careers page.
+
+  - key: ticket-triage
+    name: Support Ticket Triage
+    description: Sorts incoming support tickets by urgency and routes them to a team.
+    tagline: The right ticket to the right desk
+    readme: |
+      # Support Ticket Triage
+
+      Reads each new support ticket and decides:
+      - **Priority**: P1 (outage) to P4 (question)
+      - **Queue**: billing, technical, account, sales
+      - **Language**, and whether the customer is angry
+
+      Connect it to your helpdesk's webhook and it labels tickets as they arrive. Works with Zendesk, Freshdesk and plain email.
+
+  - key: issue-labels
+    name: GitHub Issue Labeler
+    description: Labels and deduplicates new GitHub issues.
+    tagline: Keep your issue tracker tidy
+    readme: |
+      # GitHub Issue Labeler
+
+      For open source maintainers. When a new issue is opened in your repository, this pipe reads it and applies labels (bug, feature, docs, question, good first issue), guesses the affected area of the code, and links likely duplicates of existing issues.
+
+      Runs from a repository webhook. Needs a GitHub token with issues:write.
+
+  - key: support-replies
+    name: Support Reply Drafter
+    description: Drafts answers to customer emails from your help center articles.
+    tagline: First drafts for your support team
+    readme: |
+      # Support Reply Drafter
+
+      Writes a draft answer for each customer email, grounded in your own help center articles, and cites the articles it used. Agents review and send.
+
+      Index your help center once; the pipe searches it for each email. If nothing relevant is found, it says so instead of making something up.
+
+  - key: review-sentiment
+    name: Review Sentiment Analyzer
+    description: Scores the sentiment of product reviews, by aspect.
+    tagline: What customers love and hate
+    readme: |
+      # Review Sentiment Analyzer
+
+      Feed it product reviews from your store, Amazon or app stores. For every review it returns overall sentiment (positive, neutral, negative) and aspect-level sentiment: price, quality, delivery, support, ease of use.
+
+      A weekly roll-up shows which aspects are trending down. Accepts CSV or JSON exports.
+
+  - key: survey-themes
+    name: Survey Theme Coder
+    description: Groups open-ended survey answers into themes.
+    tagline: Thousands of comments, ten themes
+    readme: |
+      # Survey Theme Coder
+
+      Researchers and product teams: paste the free-text answers from a survey (NPS "why?", course evaluations, employee engagement) and get a codebook of themes, how many responses fall under each, and representative quotes.
+
+      You can supply your own codebook to keep coding consistent across survey waves.
+
+  - key: doc-translate
+    name: Document Translator
+    description: Translates documents into 40 languages, keeping their layout.
+    tagline: Same document, another language
+    readme: |
+      # Document Translator
+
+      Translates Word, PowerPoint and PDF documents into any of 40 languages while keeping headings, tables, images and page layout where they were.
+
+      A glossary file keeps your product names and terms translated the same way every time. Useful for manuals, contracts and marketing material.
+
+  - key: subtitles
+    name: Subtitle Translator
+    description: Translates SRT and VTT subtitle files.
+    tagline: Captions for every audience
+    readme: |
+      # Subtitle Translator
+
+      Translates subtitle files (SRT, VTT) for your videos while keeping every timestamp intact. Line lengths are kept short enough to read on screen, and long lines are re-split.
+
+      Pick one or many target languages, such as Spanish, French and Portuguese, in one run.
+
+  - key: pii-redact
+    name: PII Redactor
+    description: Removes personal data from documents before they are shared.
+    tagline: Share documents safely
+    readme: |
+      # PII Redactor
+
+      Finds and blacks out personal information in documents: names, addresses, phone numbers, email addresses, social security numbers, passport and bank account numbers, dates of birth.
+
+      Returns a redacted copy of each file (PDF, DOCX, TXT) and a log of what was removed. Choose between black boxes and placeholder tokens like [NAME_1] so the text stays readable.
+
+  - key: pii-audit
+    name: Sensitive Data Finder
+    description: Scans a folder and reports which files contain personal or sensitive data.
+    tagline: Know where your sensitive data lives
+    readme: |
+      # Sensitive Data Finder
+
+      A discovery scan for compliance teams preparing for GDPR or HIPAA audits. Point it at a folder in your store and it reports every file that contains personal data, credit card numbers or health information, with counts per type and the page where each was found.
+
+      It only reads. Nothing is changed or deleted; pair it with a redaction pipe to clean up what it finds.
+
+  - key: text-to-sql
+    name: Ask Your Database
+    description: Answers plain-English questions by writing and running SQL.
+    tagline: Talk to your data
+    readme: |
+      # Ask Your Database
+
+      Ask questions such as "how many orders shipped last month by region?" and get the answer as a table. The pipe reads your schema, writes the SQL, runs it on a read-only connection and shows you the query it used.
+
+      Supports PostgreSQL, MySQL and Snowflake. Write statements are refused.
+
+  - key: csv-insights
+    name: Spreadsheet Insights
+    description: Explores a CSV and explains what is in it.
+    tagline: First look at any dataset
+    readme: |
+      # Spreadsheet Insights
+
+      Give it a CSV or Excel file and get a quick profile: column types, missing values, outliers, the strongest correlations, and five plain-language observations worth a closer look.
+
+      Good for a first pass over data you have never seen before.
+
+  - key: web-scrape
+    name: Web Page to Markdown
+    description: Fetches web pages and converts them to clean Markdown.
+    tagline: Any page, clean text
+    readme: |
+      # Web Page to Markdown
+
+      Fetches a URL (or a list of URLs), strips navigation, ads and cookie banners, and returns the main content as clean Markdown with headings and links kept. Optionally follows links one level deep on the same site.
+
+      Useful for feeding articles and docs into other pipelines.
+
+  - key: price-watch
+    name: Competitor Price Watch
+    description: Tracks competitor websites and alerts on price changes.
+    tagline: Never be undercut by surprise
+    readme: |
+      # Competitor Price Watch
+
+      Give it the product pages of your competitors. On a schedule it checks each page, extracts the price and availability, and compares them with the last check.
+
+      You get an alert when a price drops or rises by more than the threshold you set, plus a weekly report of every change.
+
+  - key: product-copy
+    name: Product Description Writer
+    description: Writes e-commerce product descriptions from spec sheets.
+    tagline: Specs in, copy out
+    readme: |
+      # Product Description Writer
+
+      Turns a product's spec sheet (dimensions, materials, features) into a short and a long description for your online shop, in your brand voice. Bullet points for features, one paragraph of story.
+
+      Batch mode handles a whole catalog CSV at once.
+
+  - key: seo-meta
+    name: SEO Meta Generator
+    description: Writes page titles and meta descriptions for search engines.
+    tagline: Better snippets, more clicks
+    readme: |
+      # SEO Meta Generator
+
+      For each page on your site, writes a title tag (under 60 characters) and a meta description (under 155 characters) that include the page's main keyword. Also suggests an H1 and checks for duplicate titles across the site.
+
+      Input: a sitemap or a list of URLs.
+
+  - key: social-posts
+    name: Blog to Social Posts
+    description: Turns a blog article into social media posts.
+    tagline: One article, a week of posts
+    readme: |
+      # Blog to Social Posts
+
+      Paste a blog post URL and get ready-to-publish posts: a LinkedIn post, a thread for X, and three short variations for Instagram captions, each with suggested hashtags.
+
+      Keeps your voice by learning from three of your past posts.
+
+  - key: alt-text
+    name: Image Alt Text Writer
+    description: Writes accessible alt text for images.
+    tagline: Accessibility, done
+    readme: |
+      # Image Alt Text Writer
+
+      Describes images for screen readers. For each image it writes concise alt text (under 125 characters) and, when the image carries information such as a chart, a longer description.
+
+      Point it at your website's image folder or pass image URLs. Helps meet WCAG 2.1.
+
+  - key: photo-tags
+    name: Product Photo Tagger
+    description: Tags product photos with category, color and style.
+    tagline: Searchable catalogs from photos
+    readme: |
+      # Product Photo Tagger
+
+      Looks at each product image in your catalog and assigns tags: category (shoes, bags, outerwear), main colors, pattern, material and style. Tags are written back as JSON so your shop's filters and search can use them.
+
+      Also flags blurry or off-center photos.
+
+  - key: transcribe
+    name: Audio Transcriber
+    description: Converts speech in audio files to text, with speaker labels.
+    tagline: Speech to text, accurately
+    readme: |
+      # Audio Transcriber
+
+      Transcribes audio and video files (MP3, WAV, M4A, MP4) into text with timestamps and speaker labels. Supports 30 languages and detects the language automatically.
+
+      Output formats: plain text, SRT, VTT or JSON with word-level timing.
+
+  - key: podcast-notes
+    name: Podcast Show Notes
+    description: Writes show notes and chapters for podcast episodes.
+    tagline: Show notes while you sleep
+    readme: |
+      # Podcast Show Notes
+
+      For podcasters. Give it an episode's audio and it writes the show notes: an episode summary, chapter markers with timestamps, guest bio, links mentioned in the episode and three pull quotes for promotion.
+
+      Chapters export in the format Apple Podcasts and Spotify read.
+
+  - key: code-review
+    name: Pull Request Reviewer
+    description: Reviews code changes and points out bugs and risks.
+    tagline: A second pair of eyes on every PR
+    readme: |
+      # Pull Request Reviewer
+
+      Reads a diff or a GitHub pull request and comments on likely bugs, missing error handling, security issues (injection, secrets in code) and confusing names. Each finding has a severity and a suggested fix.
+
+      Supports Python, TypeScript, Go and Java.
+
+  - key: docstrings
+    name: Docstring Writer
+    description: Adds docstrings and comments to undocumented code.
+    tagline: Documented code without the chore
+    readme: |
+      # Docstring Writer
+
+      Reads source files and adds missing docstrings in your project's style (Google, NumPy or JSDoc), describing parameters, return values and exceptions. Existing docstrings are left alone unless you ask for a rewrite.
+
+  - key: log-anomalies
+    name: Log Anomaly Detector
+    description: Finds unusual patterns and errors in server logs.
+    tagline: Spot trouble before users do
+    readme: |
+      # Log Anomaly Detector
+
+      Reads application and server logs and highlights what is unusual compared with a normal day: error spikes, new error types, slow requests, repeated failed logins.
+
+      Each anomaly comes with the matching log lines and a plain-English guess at the cause. Run it on a schedule against last night's logs.
+
+  - key: kb-chat
+    name: Docs Q&A Bot
+    description: Answers questions from your product documentation.
+    tagline: Your docs, answering back
+    readme: |
+      # Docs Q&A Bot
+
+      A chat assistant for your customers or your team that answers questions using only your product documentation, with links to the pages it used.
+
+      Index your docs site or a folder of Markdown files, then embed the chat on your website. Unanswerable questions are logged so you can see what your docs are missing.
+
+  - key: hr-bot
+    name: HR Policy Assistant
+    description: Answers employee questions about company policies.
+    tagline: HR answers, any time
+    readme: |
+      # HR Policy Assistant
+
+      Employees ask, it answers: how many vacation days do I have left, what is the parental leave policy, how do I claim travel expenses. Answers come from your employee handbook and policy documents, with the section quoted.
+
+      Sensitive topics such as harassment complaints are routed to a person.
+
+  - key: email-sort
+    name: Inbox Sorter
+    description: Sorts incoming email into labels and flags what needs a reply.
+    tagline: Inbox zero, nearly
+    readme: |
+      # Inbox Sorter
+
+      Reads each incoming email and files it: invoices, newsletters, customers, internal, recruiting. Emails that need a reply from you are flagged and summarized in a daily digest.
+
+      Works with Gmail and Outlook through their APIs. You can teach it new labels with a few examples.
+
+  - key: lead-enrich
+    name: Lead Enrichment
+    description: Adds company details to CRM leads from public sources.
+    tagline: Know who you're talking to
+    readme: |
+      # Lead Enrichment
+
+      For each new lead in your CRM it finds the company's website, industry, size, location and recent news, and fills in the missing fields. Leads are scored against your ideal customer profile.
+
+      Works with HubSpot and Salesforce exports.
+
+  - key: icd-coding
+    name: Clinical Coding Assistant
+    description: Suggests ICD-10 codes for clinical notes.
+    tagline: Faster, consistent medical coding
+    readme: |
+      # Clinical Coding Assistant
+
+      Reads physicians' notes and discharge summaries and suggests ICD-10-CM diagnosis codes with the evidence from the note for each code. Coders accept or reject each suggestion.
+
+      Runs inside your own org; no patient data leaves it.
+
+  - key: contract-diff
+    name: Contract Version Compare
+    description: Compares two versions of a contract and explains the changes.
+    tagline: What did they change?
+    readme: |
+      # Contract Version Compare
+
+      When the other side sends back a marked-up agreement, upload both versions. This pipe lines up the clauses, even when they were renumbered, and lists every change in plain English: added obligations, removed protections, changed amounts and dates.
+
+      Changes that shift risk to you are highlighted first.
+
+  - key: nda-check
+    name: NDA Reviewer
+    description: Checks NDAs against your negotiation playbook.
+    tagline: Sign NDAs faster
+    readme: |
+      # NDA Reviewer
+
+      Checks an incoming non-disclosure agreement against your playbook: term length, definition of confidential information, carve-outs, non-solicitation, jurisdiction. Each clause is marked acceptable, needs edit or reject, with suggested replacement wording.
+
+      Ships with a sensible default playbook for mutual NDAs.
+
+  - key: earnings
+    name: Financial Report Analyzer
+    description: Pulls key figures and risks out of annual and quarterly reports.
+    tagline: Annual reports, decoded
+    readme: |
+      # Financial Report Analyzer
+
+      Reads 10-K, 10-Q and annual reports and extracts revenue, margins, cash flow, guidance and segment results, compared with the prior period. Also summarizes the risk factors that are new this year.
+
+      Works with SEC filings by ticker or with uploaded PDFs.
+
+  - key: expense-policy
+    name: Expense Policy Checker
+    description: Checks expense reports against company policy.
+    tagline: Catch out-of-policy spend
+    readme: |
+      # Expense Policy Checker
+
+      Finance teams: run each submitted expense report through your travel and expense policy. It flags meals over the limit, business class without approval, missing receipts and duplicate claims, and explains each flag.
+
+  - key: quiz
+    name: Quiz Generator
+    description: Creates multiple-choice quizzes from course material.
+    tagline: Assessments from any text
+    readme: |
+      # Quiz Generator
+
+      Teachers and trainers: give it a chapter, lecture notes or a training manual and it writes multiple-choice and true/false questions with answer keys and explanations. Set the number of questions and the difficulty.
+
+      Exports to Moodle, Google Forms and plain Markdown.
+
+  - key: flashcards
+    name: Flashcard Maker
+    description: Turns notes into spaced-repetition flashcards.
+    tagline: Study smarter
+    readme: |
+      # Flashcard Maker
+
+      Students: turn your lecture notes or a textbook chapter into question-and-answer flashcards. Exports to Anki with tags per topic so spaced repetition picks them up right away.
+
+  - key: listing-writer
+    name: Property Listing Writer
+    description: Writes real estate listings from property details and photos.
+    tagline: Listings that sell
+    readme: |
+      # Property Listing Writer
+
+      For estate agents. Enter the property's facts (rooms, size, location, features) and upload photos; it writes a listing headline, a description of the home and the neighborhood, and a short version for portals with character limits.
+
+  - key: moderation
+    name: Chat Moderator
+    description: Flags toxic, abusive or spam messages in community chats.
+    tagline: Healthier communities
+    readme: |
+      # Chat Moderator
+
+      Reviews messages in your Discord, Slack community or in-app chat and flags harassment, hate speech, threats, spam and scams. Flagged messages can be hidden automatically or queued for a human moderator.
+
+      Thresholds are adjustable per channel.
+
+  - key: dedupe
+    name: Duplicate Record Finder
+    description: Finds duplicate and near-duplicate records in a dataset.
+    tagline: One customer, one record
+    readme: |
+      # Duplicate Record Finder
+
+      Finds records that describe the same thing even when they are spelled differently: "Jon Smith, Acme Inc." and "John Smith, ACME Incorporated". Works on CRM exports, product catalogs and contact lists in CSV.
+
+      Returns groups of likely duplicates with a confidence score and a suggested merged record.
+
+  - key: doc-router
+    name: Document Classifier
+    description: Sorts incoming documents by type into folders.
+    tagline: The mailroom, automated
+    readme: |
+      # Document Classifier
+
+      Reads each incoming document and decides what it is: invoice, contract, resume, purchase order, bank statement, ID document or other. Files are moved into a folder per type and logged.
+
+      Add your own document types with five examples each.
+
+  - key: slides-outline
+    name: Report to Slides
+    description: Turns a long report into a presentation outline.
+    tagline: Decks from documents
+    readme: |
+      # Report to Slides
+
+      Converts a long document into a slide-by-slide outline: a title for each slide, three to five bullets, and speaker notes. Suggests where a chart would help and what it should show.
+
+      Export to PowerPoint or Google Slides.
+
+  - key: news-digest
+    name: Daily News Digest
+    description: Collects news on your topics and writes a daily briefing.
+    tagline: Your morning briefing
+    readme: |
+      # Daily News Digest
+
+      Pick topics, companies or keywords. Every morning it collects the latest articles from news sites and RSS feeds, removes duplicates, and writes a short briefing with the five stories that matter and why.
+
+      Delivered as Markdown you can forward or post to a channel.
+
+  - key: dataroom
+    name: Data Room Indexer
+    description: Organizes and indexes the documents in a virtual data room.
+    tagline: Order in the data room
+    readme: |
+      # Data Room Indexer
+
+      Data Room Indexer organizes a virtual data room: the shared folder of documents a company opens to buyers, investors or auditors. It reads every file, names it consistently, sorts it into a standard index and writes a table of contents that a reviewer can navigate in minutes instead of days.
+
+      ## Why
+
+      A data room usually grows in a hurry. Files arrive from finance, legal, HR and engineering with names such as "final_v3 (2).pdf", in folders nobody planned, and the people reviewing them waste their first week working out what is there and what is missing. A clean index shortens that week, and it shows the other side that the company is organized.
+
+      ## What it does
+
+      1. **Reads every file.** PDFs, Word and Excel files, slide decks and scanned images (through OCR). Password-protected files are listed but not opened.
+      2. **Classifies each one** into a standard index with sections for corporate records, finance, tax, commercial contracts, intellectual property, employees, real estate, insurance, litigation and IT.
+      3. **Renames files** to a consistent pattern: section number, document type, counterparty and date. The original name is kept in the index.
+      4. **Writes the index** as a spreadsheet and as a Markdown table of contents, one row per document with a one-line description.
+      5. **Finds gaps**: a checklist of documents a typical reviewer expects in each section, marked present or missing.
+
+      ## Input
+
+      A folder in your store, with any number of subfolders. Large rooms with tens of thousands of files are processed in batches; the index is updated as each batch finishes.
+
+      ## Output
+
+      - `index.xlsx`, `index.md`
+      - the renamed files, in a new folder that mirrors the index
+      - `gaps.md`
+
+      ## Parameters
+
+      - `index`: the section template, `standard` (default) or a path to your own template.
+      - `rename`: rename the files (default) or leave them as they are and only write the index.
+
+      ## Limits
+
+      Files over 500 MB are listed and skipped. Handwritten documents are classified by their typed parts only.
+
+      ## Buyer questions
+
+      For a due diligence review it also drafts answers to the buyer's question list from the documents in the room, citing the file and page for each answer, so the seller's team starts from a draft instead of a blank sheet.
+
+questions:
+  - q: I have a pile of supplier bills as PDFs and need their totals and line items in a spreadsheet
+    answers: [invoices]
+    also: [forms]
+  - q: turn photos of my lunch and taxi receipts into expense entries
+    answers: [receipts]
+    also: [expense-policy]
+  - q: what does this lease say about getting out of it early
+    answers: [contract-summary]
+  - q: boil this 80 page report down to a few bullet points
+    answers: [pdf-summary]
+    also: [slides-outline]
+  - q: the other side sent back our supplier agreement with edits, what did they change
+    answers: [contract-diff]
+  - q: is this confidentiality agreement safe to sign
+    answers: [nda-check]
+    also: [contract-summary]
+  - q: we recorded our zoom standup, I want the action items out of it
+    answers: [zoom-recap]
+    also: [meetings, transcribe]
+  - q: Spanish captions for my YouTube video
+    answers: [subtitles]
+  - q: translate our user manual into German without breaking the formatting
+    answers: [doc-translate]
+  - q: black out social security numbers and names in these case files before we send them out
+    answers: [pii-redact]
+  - q: which files on our shared drive hold customers' personal information
+    answers: [pii-audit]
+  - q: which applicants best fit our senior data engineer opening
+    answers: [resumes]
+  - q: let staff ask how much vacation and parental leave they get
+    answers: [hr-bot]
+    also: [kb-chat]
+  - q: let customers chat with our product manual
+    answers: [kb-chat]
+    also: [support-replies]
+  - q: describe the pictures on our website for blind visitors
+    answers: [alt-text]
+  - q: how many orders did we ship last month, just ask the database in English
+    answers: [text-to-sql]
+  - q: warn me when a rival cuts their prices
+    answers: [price-watch]
+  - q: write LinkedIn posts from our latest blog article
+    answers: [social-posts]
+  - q: chapters and timestamps for each episode of my show
+    answers: [podcast-notes]
+  - q: anything weird in last night's server logs?
+    answers: [log-anomalies]
+  - q: check my pull request for bugs
+    answers: [code-review]
+  - q: tag new bug reports in our open source repo
+    answers: [issue-labels]
+    also: [ticket-triage]
+  - q: group the comments from our NPS survey into themes
+    answers: [survey-themes]
+    also: [review-sentiment]
+  - q: assign diagnosis codes to doctors' notes
+    answers: [icd-coding]
+  - q: make a practice test from chapter 4 of the textbook
+    answers: [quiz]
+    also: [flashcards]
+  - q: hide abusive messages in our Discord
+    answers: [moderation]
+  - q: the same customer is in our CRM export several times with different spellings
+    answers: [dedupe]
+    also: [lead-enrich]
+  - q: what were the revenue and margins in Apple's latest annual report
+    answers: [earnings]
+  - q: minutes for meetings we hold in Japanese
+    answers: [meetings]
+  - q: draft answers to the buyer's due diligence questions from our documents
+    answers: [dataroom]
+  - q: which urgent customer complaints should the on-call engineer see first
+    answers: [ticket-triage]
+
+  # nothing does these
+  - q: turn my sketch into a 3D model I can print
+    answers: []
+  - q: book flights for the team offsite
+    answers: []
+  - q: predict tomorrow's stock price
+    answers: []
+  - q: convert this mp4 into a gif
+    answers: []
+  - q: control the thermostat in my house
+    answers: []
