@@ -24,13 +24,14 @@
 /**
  * Tests for the C++ runtime check's pure parts: reading nm's output, the
  * host's multiarch lib dir, and finding the real compiler behind a ccache link.
+ * Also for the embedded Python check's: reading readelf's output.
  * Run with: node --test packages/server/scripts/runtime-libs.test.js
  */
 
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { parseNmSymbols, multiarchLibDir, realCompiler } = require('./runtime-libs');
+const { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems } = require('./runtime-libs');
 
 test('an import nm marks weak (w, v) is never one the runtime must define', () => {
 	const stdout = [
@@ -83,4 +84,56 @@ test('a compiler that is a ccache link resolves to the real compiler further on 
 	assert.strictEqual(realCompiler('/usr/lib/ccache/clang++', { realpath, pathEnv: '/usr/lib/ccache' }), '');
 	// Not there at all
 	assert.strictEqual(realCompiler('/nowhere/clang++', { realpath, pathEnv }), '');
+});
+
+// Lines from readelf -d -W and -r -W of real engines; llvm-readelf prints -r lines in binutils' columns
+test('an engine built with both settings misses nothing, with FLAGS as binutils or llvm readelf prints it', () => {
+	const relocs = [
+		"Relocation section '.rela.plt' at offset 0x487198 contains 657 entries:",
+		"    Offset             Info             Type               Symbol's Value  Symbol's Name + Addend",
+		'0000000003c76018  0000000100000007 R_X86_64_JUMP_SLOT     0000000000000000 ftell@GLIBC_2.2.5 + 0',
+		// A Python name in a data relocation is a pointer, never a call through the PLT
+		'0000000003d0be98  0000661800000006 R_X86_64_GLOB_DAT      0000000003d36580 PyExc_TypeError + 0',
+		'',
+	].join('\n');
+	const binutils = [
+		' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]',
+		' 0x000000000000001e (FLAGS)              STATIC_TLS',
+		'',
+	].join('\n');
+	const llvm = [
+		'  0x0000000000000001 (NEEDED)        Shared library: [libc.so.6]',
+		'  0x000000000000001e (FLAGS)        STATIC_TLS ',
+		'',
+	].join('\n');
+	assert.deepStrictEqual(embeddedPythonProblems(binutils, relocs), []);
+	assert.deepStrictEqual(embeddedPythonProblems(llvm, relocs), []);
+});
+
+test('without the TLS setting for the python3 port the STATIC_TLS flag is missing', () => {
+	const relocs = [
+		'0000000003c76018  0000000100000007 R_X86_64_JUMP_SLOT     0000000000000000 ftell@GLIBC_2.2.5 + 0',
+		'',
+	].join('\n');
+	// No FLAGS entry, as before the setting, or one with other flags only
+	for (const flags of ['', ' 0x000000000000001e (FLAGS)              BIND_NOW']) {
+		const dynamic = [' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]', flags, ''].join('\n');
+		const problems = embeddedPythonProblems(dynamic, relocs);
+		assert.strictEqual(problems.length, 1);
+		assert.match(problems[0], /STATIC_TLS.*initial-exec/);
+	}
+});
+
+test('a PLT slot for a Python function means the engine was linked without -Bsymbolic-functions', () => {
+	const dynamic = ' 0x000000000000001e (FLAGS)              STATIC_TLS\n';
+	const relocs = [
+		'0000000003c76018  0000000100000007 R_X86_64_JUMP_SLOT     0000000000000000 ftell@GLIBC_2.2.5 + 0',
+		'0000000003d0be98  0000661800000006 R_X86_64_GLOB_DAT      0000000003d36580 PyExc_TypeError + 0',
+		'0000000003d0d080  000031cd00000007 R_X86_64_JUMP_SLOT     00000000013adf90 _PyUnicode_Equal + 0',
+		'0000000003d0d138  0000255d00000007 R_X86_64_JUMP_SLOT     0000000001326b90 PyBytes_Concat + 0',
+		'',
+	].join('\n');
+	const problems = embeddedPythonProblems(dynamic, relocs);
+	assert.strictEqual(problems.length, 1);
+	assert.match(problems[0], /^2 PLT slot.*-Bsymbolic-functions/);
 });

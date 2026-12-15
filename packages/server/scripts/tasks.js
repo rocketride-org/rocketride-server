@@ -86,7 +86,7 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
-const { parseNmSymbols, multiarchLibDir, realCompiler } = require('./runtime-libs');
+const { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems } = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -976,6 +976,29 @@ async function dynamicSymbols(nm, file, undefinedOnly) {
 	return parseNmSymbols(stdout, undefinedOnly);
 }
 
+// A binutils tool that runs here: binutils' own (gcc is a build dependency on
+// every Linux leg), else the configured compiler's llvm- one; whichever actually
+// runs (an LLVM release tarball's tools can need a libtinfo the host lacks)
+async function findBinutil(name) {
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const tried = [name];
+	for (const dir of await compilerRuntimeDirs()) {
+		const prefix = path.dirname(dir.endsWith('-gnu') ? path.dirname(dir) : dir);
+		const candidate = path.join(prefix, 'bin', `llvm-${name}`);
+		if (!tried.includes(candidate)) tried.push(candidate);
+	}
+	for (const candidate of tried) {
+		try {
+			await promisify(execFile)(candidate, ['--version']);
+			return { tool: candidate, tried };
+		} catch {
+			// Not here, or does not run: the next one
+		}
+	}
+	return { tool: '', tried };
+}
+
 // A post-stage check, the real guard against a mismatched C++ runtime (version
 // numbers lie): every C++ runtime symbol the engine and the node libraries in
 // dist import must be defined by the staged libc++, libc++abi or libunwind, or
@@ -998,30 +1021,9 @@ async function checkRuntimeLibs() {
 	if (!runtime.some((file) => file.endsWith('libc++.so.1')))
 		throw new Error(`No libc++.so.1 staged in ${libDir}: the engine cannot load. Run engine:setup-runtime-libs`);
 
-	// nm: binutils' (gcc is a build dependency on every Linux leg), else the
-	// configured compiler's llvm-nm; whichever actually runs (an LLVM release
-	// tarball's llvm-nm can need a libtinfo the host lacks)
 	const { execFile } = require('child_process');
 	const { promisify } = require('util');
-	const runs = async (tool) => {
-		try {
-			await promisify(execFile)(tool, ['--version']);
-			return true;
-		} catch {
-			return false;
-		}
-	};
-	const nmCandidates = ['nm'];
-	for (const dir of await compilerRuntimeDirs()) {
-		nmCandidates.push(path.join(path.dirname(dir.endsWith('-gnu') ? path.dirname(dir) : dir), 'bin', 'llvm-nm'));
-	}
-	let nm = '';
-	for (const candidate of nmCandidates) {
-		if (await runs(candidate)) {
-			nm = candidate;
-			break;
-		}
-	}
+	const { tool: nm, tried: nmCandidates } = await findBinutil('nm');
 	// A downloaded engine is the release's, checked where it was built; its host need not have
 	// binutils, so a missing nm or ldd skips the check there with a note, never fails the build
 	const downloaded = !!(await getState('server.downloadHash'));
@@ -1091,6 +1093,47 @@ function makeCheckRuntimeLibsAction() {
 			task.output = result.checked
 				? `Every C++ runtime symbol of ${result.importers} libraries resolves against the staged runtime`
 				: result.reason;
+		},
+	};
+}
+
+// The embedded Python's direct binding, checked in the staged engine (see
+// embeddedPythonProblems)
+async function checkEmbeddedPython() {
+	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
+	const engineLib = path.join(DIST_DIR, 'libengine.so');
+	if (!(await exists(engineLib))) throw new Error(`No ${engineLib}: the engine is not staged`);
+
+	const { tool: readelf, tried } = await findBinutil('readelf');
+	if (!readelf) {
+		const reason = `No readelf runs here (tried ${tried.join(', ')}): the embedded Python cannot be checked`;
+		// As for the C++ runtime: a downloaded engine was checked where it was built
+		if (await getState('server.downloadHash')) {
+			const note = `Skipped on a downloaded engine: ${reason} (install binutils to check it)`;
+			return { checked: false, reason: note };
+		}
+		throw new Error(reason);
+	}
+
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const read = async (flag) => {
+		const options = { maxBuffer: 256 * 1024 * 1024 };
+		const { stdout } = await promisify(execFile)(readelf, [flag, '-W', engineLib], options);
+		return stdout;
+	};
+	const problems = embeddedPythonProblems(await read('-d'), await read('-r'));
+	if (problems.length) {
+		throw new Error(`${engineLib} does not bind its embedded Python directly:\n  ${problems.join('\n  ')}`);
+	}
+	return { checked: true };
+}
+
+function makeCheckEmbeddedPythonAction() {
+	return {
+		run: async (ctx, task) => {
+			const result = await checkEmbeddedPython();
+			task.output = result.checked ? 'libengine.so binds its embedded Python directly' : result.reason;
 		},
 	};
 }
@@ -1625,6 +1668,10 @@ function makeBuildAction() {
 			// the staged libc++, or the build fails here rather than a node dying
 			// at its first use in a run
 			'server:check-runtime-libs',
+			// Linux: the engine's Python calls its own functions and reads its
+			// thread state directly. A lost setting only makes it slower, so
+			// nothing else would fail
+			'server:check-embedded-python',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
@@ -2111,6 +2158,7 @@ const serverModule = {
 		{ name: 'server:build-core', action: makeBuildCoreAction },
 		{ name: 'server:setup-rocketlib', action: makeSetupRocketlibAction },
 		{ name: 'server:check-runtime-libs', action: makeCheckRuntimeLibsAction },
+		{ name: 'server:check-embedded-python', action: makeCheckEmbeddedPythonAction },
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },
