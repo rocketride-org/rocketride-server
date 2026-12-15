@@ -19,8 +19,9 @@ its nodes') and its parameters. It refuses the wrong tool with the same error a 
 any parameter the pipe does not let a model set (``tool: false``), and asks first when the pipe is
 destructive. Then the runner (``runs.py``) runs that rung and version, so the check and the run see
 the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
-``submit``, ``send``, ``chat`` and ``send_files`` take an inline pipeline or a run token, never an
-address, so no pipe runs by address past that check.
+``submit``, ``send``, ``chat`` and ``send_files`` take an inline pipeline or the run token of one,
+never a pipe's address or a published pipe's run, so no published pipe runs or takes input past
+that check.
 """
 
 import asyncio
@@ -44,7 +45,7 @@ TOOL_FOR_KIND = {'read': 'execute_read', 'write': 'execute_write', 'delete': 'ex
 # A pipe's permission, the most any of its nodes can do, names its tool the way a function's kind does.
 TOOL_FOR_PERMISSION = {'read': 'execute_read', 'write': 'execute_write', 'destructive': 'execute_destructive'}
 
-# Arguments through which a function would run a published pipe by its address.
+# Arguments through which a function would run a published pipe: by its address, or by a run's token.
 _ADDRESS_ARGS = {'submit': 'name', 'send': 'token', 'chat': 'token', 'send_files': 'token'}
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
@@ -180,16 +181,8 @@ def _executor(tool: str, table: Dict[str, Function]):
             kwargs = fn.check(args.args)
         except ValidationError as exc:
             raise invalid_arguments(exc, fn.schema, 'args') from None
-        address = _pipe_address(fn.name, kwargs)
-        if address:
-            raise ToolError(
-                'UsePipe',
-                f'{fn.name} takes an inline pipeline or a run token here, not the address {address}: a published '
-                'pipe runs through the execute tool for its permission, which checks it first.',
-                f'Call the execute tool for the pipe with {{kind: "pipe", name: "{address}", args: {{text, files, '
-                'params}}}. The wrong tool answers with the right one.',
-            )
         async with _deadline(fn.name):
+            await _refuse_published_pipe(fn.name, kwargs, call.engine)
             question = await _question(fn, kwargs, call.engine)
             if question:
                 answer = _answer(call, tool, fn.name, kwargs)
@@ -221,15 +214,35 @@ async def _deadline(what: str) -> AsyncIterator[None]:
         ) from None
 
 
-def _pipe_address(name: str, kwargs: Dict[str, Any]) -> str:
-    """The pipe address a function call names, or '' when it runs an inline pipeline or a run token."""
+async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any) -> None:
+    """Refuse a call that names a published pipe's address, or the token of a published pipe's run.
+
+    The engine says whose run a token is: ``interfaces()`` of a token answers, under the same check
+    a send to it passes, with the rung serving it. Only ``spec``, an inline pipeline the caller
+    started, takes input here.
+    """
     from ai.modules.task.task_control import is_control_id
 
     arg = _ADDRESS_ARGS.get(name)
     value = kwargs.get(arg) if arg else None
-    if not isinstance(value, str) or not value or (arg == 'token' and is_control_id(value)):
-        return ''
-    return value
+    if not isinstance(value, str) or not value:
+        return
+    if not (arg == 'token' and is_control_id(value)):
+        raise _use_pipe(name, f'the address {value}', value)
+    run = await engine.with_sdk(lambda sdk: sdk.interfaces(value))
+    if run.get('rung') != 'spec':
+        address = run.get('address') or ''
+        raise _use_pipe(name, f'{value}, a run of the published pipe {address}', address)
+
+
+def _use_pipe(name: str, given: str, address: str) -> ToolError:
+    return ToolError(
+        'UsePipe',
+        f'{name} takes an inline pipeline or the run token of one here, not {given}: a published pipe runs '
+        'through the execute tool for its permission, which checks it first.',
+        f'Call the execute tool for the pipe with {{kind: "pipe", name: "{address}", args: {{text, files, '
+        'params}}}, which joins its run if one is going. The wrong tool answers with the right one.',
+    )
 
 
 # ==== Pipes ========================================================================================

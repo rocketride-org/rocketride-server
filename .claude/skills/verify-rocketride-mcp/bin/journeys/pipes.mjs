@@ -58,7 +58,8 @@ async function stop(ctx, op, tokens) {
 }
 
 // A pipe runs only through the tool for its permission, the most of its nodes'; a node with no
-// permission counts as destructive; the wrong tool names the right one; a destructive pipe asks.
+// permission counts as destructive; the wrong tool names the right one; a destructive pipe asks,
+// and its run's token takes no more input through send or chat.
 export async function pipePermission(ctx) {
 	const s = await ctx.as('alice');
 	const op = opsFor(ctx, s);
@@ -104,8 +105,17 @@ export async function pipePermission(ctx) {
 	const after = await runs();
 	ctx.check('no run of it started after the decline (execute_read get_tasks)', after.length === 0, JSON.stringify(after));
 	const [yes] = await ctx.mrtr('alice', [call('accept')]);
-	tokens.push(yes.body?.result?.token);
+	const token = yes.body?.result?.token;
+	tokens.push(token);
 	ctx.check('accepting runs it, and its answer echoes the text', yes.asked?.length === 1 && yes.body?.ok === true && said(yes.body?.result?.outputs?.[0]).includes('rrv accept'), text(yes));
+
+	const feeds = { send: { token, data: 'rrv fed unasked' }, chat: { token, question: { questions: [{ text: 'rrv fed unasked' }] } } };
+	for (const [name, args] of Object.entries(feeds)) {
+		const r = await op(name, args);
+		ctx.check(`${name} (execute_write) with the approved run's token is refused, naming the pipe and pointing to kind "pipe"`, r.error && r.body?.error_type === 'UsePipe' && r.body?.message?.includes(pipes.destructive) && r.body?.hint?.includes(`kind: "pipe", name: "${pipes.destructive}"`), text(r));
+	}
+	const [again] = await ctx.mrtr('alice', [call('accept')]);
+	ctx.check('kind "pipe" joins the same run, asking first again', again.asked?.length === 1 && again.body?.ok === true && token && again.body?.result?.token === token, `${token} then ${text(again)}`);
 	await stop(ctx, op, tokens);
 }
 

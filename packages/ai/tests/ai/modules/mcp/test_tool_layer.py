@@ -307,6 +307,7 @@ async def test_an_answer_counts_only_for_the_call_it_was_asked_about():
 # ---- pipes ----------------------------------------------------------------------------------------
 
 RUN = '=control/' + '0' * 32
+INLINE = '=control/' + '1' * 32
 
 
 class FakePipe:
@@ -333,7 +334,10 @@ class FakePipe:
 
 
 class PipeSDK(FakeSDK):
-    """A caller who can see one published pipe at ``dev.echo``, served from their ``@me`` at version 3."""
+    """A caller who can see one published pipe at ``dev.echo``, served from their ``@me`` at version 3.
+
+    ``RUN`` is a run of it, and ``INLINE`` a run of an inline pipeline they started with ``use``.
+    """
 
     def __init__(self, permission='read', files=None, user='user-1'):
         super().__init__(files)
@@ -352,7 +356,7 @@ class PipeSDK(FakeSDK):
         parameters = [{'name': 'shout', 'type': 'boolean', 'tool': True}, {'name': 'budget', 'tool': False}]
         return {
             'address': 'dev.echo',
-            'rung': 'me',
+            'rung': 'spec' if address == INLINE else 'me',
             'version': 3,
             'permission': self.permission,
             'parameters': parameters,
@@ -361,6 +365,10 @@ class PipeSDK(FakeSDK):
     async def submit(self, name=None, **kwargs):
         self.submitted.append(name)
         return {'token': RUN, 'address': 'dev.echo', 'resolved': '@me', 'version': 3}
+
+    async def send(self, token, data, **kwargs):
+        self.ran.append(('send', token))
+        return {'answers': [data.upper()]}
 
     async def pipe(self, token, objinfo=None, mimetype=None, params=None):
         return FakePipe(self, token, objinfo, mimetype, params)
@@ -438,6 +446,28 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
     assert by_name['error_type'] == 'UsePipe' and 'kind: "pipe"' in by_name['hint']
     assert chat['error_type'] == 'UsePipe'
     assert sdk.submitted == ['@me/dev.echo:3']
+
+
+@pytest.mark.asyncio
+async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline_run_still_does():
+    sdk = PipeSDK('destructive')
+    feeds = {
+        'send': {'token': RUN, 'data': 'more'},
+        'chat': {'token': RUN, 'question': {'questions': []}},
+        'send_files': {'token': RUN, 'files': ['/tmp/a.txt']},
+    }
+    async with Client(_server(sdk)) as client:
+        refused = {
+            name: _payload(await client.call_tool('execute_write', _function(name, args)))
+            for name, args in feeds.items()
+        }
+        inline = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'mine'}))
+
+    for name, payload in refused.items():
+        assert payload['error_type'] == 'UsePipe' and 'dev.echo' in payload['message'], name
+        assert '{kind: "pipe", name: "dev.echo"' in payload['hint'] and 'joins its run' in payload['hint'], name
+    assert not inline.is_error and _payload(inline)['result'] == {'answers': ['MINE']}
+    assert sdk.ran == [('send', INLINE)]
 
 
 @pytest.mark.asyncio
