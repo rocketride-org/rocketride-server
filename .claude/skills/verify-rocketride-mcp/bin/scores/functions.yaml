@@ -73,7 +73,7 @@ questions:
     answers: [interfaces]
 
   # deploying
-  - q: ship the summarizer I built in my files as a new version
+  - q: ship the summarizer pipeline I built in my files as a new version
     answers: [deploy.add_pipe]
     also: [deploy.add]
   - q: set me up with a blank pipeline I can start editing
@@ -114,7 +114,7 @@ questions:
     answers: [credentials.choose]
   - q: which of my pipelines still need an API connection set up
     answers: [credentials.agents]
-  - q: what secrets and config values are stored for me, just the names
+  - q: which environment variables do I have set
     answers: [account.get_environment_keys, account.get_env]
 
   # account and billing
