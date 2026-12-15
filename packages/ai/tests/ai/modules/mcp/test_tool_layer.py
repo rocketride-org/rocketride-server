@@ -308,6 +308,8 @@ async def test_an_answer_counts_only_for_the_call_it_was_asked_about():
 
 RUN = '=control/' + '0' * 32
 INLINE = '=control/' + '1' * 32
+APP_RUN = '=control/' + '2' * 32
+APP = {'appId': 'dev.viewer', 'pipe': 'pipelines/echo.pipe', 'version': 2}
 
 
 class FakePipe:
@@ -336,7 +338,8 @@ class FakePipe:
 class PipeSDK(FakeSDK):
     """A caller who can see one published pipe at ``dev.echo``, served from their ``@me`` at version 3.
 
-    ``RUN`` is a run of it, and ``INLINE`` a run of an inline pipeline they started with ``use``.
+    ``RUN`` is a run of it, ``INLINE`` a run of an inline pipeline they started with ``use``, and
+    ``APP_RUN`` a run of the app ``dev.viewer``'s own pipe.
     """
 
     def __init__(self, permission='read', files=None, user='user-1'):
@@ -354,13 +357,14 @@ class PipeSDK(FakeSDK):
 
     async def interfaces(self, address):
         parameters = [{'name': 'shout', 'type': 'boolean', 'tool': True}, {'name': 'budget', 'tool': False}]
-        run = address in (RUN, INLINE)
+        run = address in (RUN, INLINE, APP_RUN)
         return {
             'address': 'dev.echo',
-            'rung': 'spec' if address == INLINE else 'me',
+            'rung': 'spec' if address in (INLINE, APP_RUN) else 'me',
             'version': None if run else 3,
             'permission': self.permission,
             'parameters': parameters,
+            **({'app': APP} if address == APP_RUN else {}),
         }
 
     async def submit(self, name=None, **kwargs):
@@ -469,6 +473,29 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
         assert '{kind: "pipe", name: "@me/dev.echo"' in payload['hint'] and 'joins its run' in payload['hint'], name
     assert not inline.is_error and _payload(inline)['result'] == {'answers': ['MINE']}
     assert sdk.ran == [('send', INLINE)]
+
+
+@pytest.mark.asyncio
+async def test_an_apps_own_pipe_neither_starts_nor_takes_input_here():
+    sdk = PipeSDK('destructive')
+    calls = {
+        'use': ('execute_write', {'app': APP}),
+        'submit': ('execute_write', {'app': APP, 'data': 'x'}),
+        'validate': ('execute_read', {'app': APP}),
+        'send': ('execute_write', {'token': APP_RUN, 'data': 'more'}),
+        'chat': ('execute_write', {'token': APP_RUN, 'question': {'questions': []}}),
+        'send_files': ('execute_write', {'token': APP_RUN, 'files': ['/tmp/a.txt']}),
+    }
+    async with Client(_server(sdk)) as client:
+        refused = {
+            name: _payload(await client.call_tool(tool, _function(name, args))) for name, (tool, args) in calls.items()
+        }
+
+    for name, payload in refused.items():
+        assert payload['error_type'] == 'NotAvailable' and "published app's pipes" in payload['message'], name
+    assert 'dev.viewer' in refused['send']['message']
+    assert sdk.submitted == [] and sdk.ran == []
+    assert [name for name, fn in TABLE.items() if 'app' in (fn.schema.get('properties') or {})] == []
 
 
 @pytest.mark.asyncio

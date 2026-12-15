@@ -21,7 +21,8 @@ destructive. Then the runner (``runs.py``) runs that rung and version, so the ch
 the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
 ``submit``, ``send``, ``chat`` and ``send_files`` take an inline pipeline or the run token of one,
 never a pipe's address or a published pipe's run, so none of them runs a published pipe or feeds
-its run past that check.
+its run past that check. Nothing here takes an app's own pipe (``app``) or feeds a run of one:
+running published apps isn't part of this server.
 """
 
 import asyncio
@@ -36,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from .. import identity
 from ..errors import ToolError, declined, invalid_arguments, unknown_function, wrong_tool
-from ..functions import Function, encode
+from ..functions import APP_PIPE_PARAM, Function, encode
 from ..runs import owner_of, wants_task
 from ..tooling import Outcome, ToolCall, ToolHints, ToolRegistry
 
@@ -47,6 +48,9 @@ TOOL_FOR_PERMISSION = {'read': 'execute_read', 'write': 'execute_write', 'destru
 
 # Arguments through which a function would run a published pipe: by its address, or by a run's token.
 _ADDRESS_ARGS = {'submit': 'name', 'send': 'token', 'chat': 'token', 'send_files': 'token'}
+
+# The functions whose SDK call takes an app's own pipe (``app``), which no schema here offers.
+_APP_PIPE_FUNCTIONS = frozenset({'use', 'submit', 'validate'})
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
 CALL_SECONDS = 120
@@ -177,6 +181,8 @@ def _executor(tool: str, table: Dict[str, Function]):
         right = TOOL_FOR_KIND[fn.kind]
         if right != tool:
             raise wrong_tool(fn.name, right)
+        if APP_PIPE_PARAM in args.args and fn.name in _APP_PIPE_FUNCTIONS:
+            raise _no_app_pipes(fn.name, f"{APP_PIPE_PARAM}, an app's own pipe")
         try:
             kwargs = fn.check(args.args)
         except ValidationError as exc:
@@ -218,7 +224,8 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
     """Refuse a call that names a published pipe's address, or the token of a published pipe's run.
 
     The engine says whose run a token is: ``interfaces()`` of a token answers, under the same check
-    a send to it passes, with the rung serving it. Only ``spec``, an inline pipeline the caller
+    a send to it passes, with the rung serving it, and with ``app`` on a run of an app's own pipe,
+    which is a ``spec`` run too. Only ``spec`` without ``app``, an inline pipeline the caller
     started, takes input here.
     """
     from ai.modules.task.task_control import is_control_id
@@ -230,6 +237,9 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
     if not (arg == 'token' and is_control_id(value)):
         raise _use_pipe(name, f'the address {value}', value)
     run = await engine.with_sdk(lambda sdk: sdk.interfaces(value))
+    app = run.get('app')
+    if app:
+        raise _no_app_pipes(name, f"{value}, a run of the app {app.get('appId')}'s own pipe")
     if run.get('rung') != 'spec':
         address = _pinned(run.get('address', ''), run)
         raise _use_pipe(name, f'{value}, a run of the published pipe {address}', address)
@@ -242,6 +252,15 @@ def _use_pipe(name: str, given: str, address: str) -> ToolError:
         'through the execute tool for its permission, which checks it first.',
         f'Call the execute tool for the pipe with {{kind: "pipe", name: "{address}", args: {{text, files, '
         'params}}}, which joins its run if one is going. The wrong tool answers with the right one.',
+    )
+
+
+def _no_app_pipes(name: str, given: str) -> ToolError:
+    return ToolError(
+        'NotAvailable',
+        f"{name} can't take {given}: running a published app's pipes isn't available through MCP.",
+        'Open the app in RocketRide to run it. A pipe published on its own runs with {kind: "pipe"}, which '
+        'checks its permission first.',
     )
 
 
