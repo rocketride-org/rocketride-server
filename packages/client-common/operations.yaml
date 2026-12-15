@@ -10,7 +10,7 @@
 # building: components, configuration, validation and templates
 
 list_components:
-  description: List the components (nodes) ready to use now, with your connections.
+  description: List the components (nodes) ready to use now, with your connections, a page at a time.
   group: building
   kind: read
 get_services:
@@ -322,7 +322,7 @@ wait_for_app_build:
 # files: your store
 
 fs_list_dir:
-  description: List a folder in your store.
+  description: List a folder in your store, a page at a time.
   group: files
   kind: read
 fs_stat:

@@ -208,7 +208,14 @@ that caller's own file store, deployments, environment variables, and run logs.
 - **Not served:** the legacy HTTP+SSE transport (no separate `/sse` endpoint)
   and WebSocket upgrades on `/mcp` (refused with close code 1008). There is no
   event replay (`Last-Event-ID`) — the server keeps no session state to replay.
-- **No rate limiting** is applied at the MCP layer.
+- **Rate limits per account.** One signed-in account may send 3,000 requests
+  a minute to `/mcp`, and make 600 tool calls a minute. All of an account's API
+  keys and OAuth tokens share one count. A request over the limit gets HTTP 429
+  with `Retry-After` in seconds. A tool call over it does not run and returns
+  `error_type: "RateLimited"` with the seconds to wait in `retry_after`. The
+  limits are far above heavy use, several agents at once included; they stop a
+  runaway loop. Counts are kept per engine process, and a request that fails
+  sign-in is refused before it is counted.
 
 ## FAQ
 

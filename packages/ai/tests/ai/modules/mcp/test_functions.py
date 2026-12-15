@@ -494,6 +494,56 @@ async def test_a_trace_or_run_that_is_gone_is_not_found_with_a_hint():
 
 
 @pytest.mark.asyncio
+async def test_log_traces_takes_at_most_50_the_sdk_limit():
+    table = functions.load_functions()
+
+    table['log_traces'].check({'project_id': 'p', 'source': 's', 'n': 50})
+    with pytest.raises(ValidationError):
+        table['log_traces'].check({'project_id': 'p', 'source': 's', 'n': 51})
+
+
+@pytest.mark.asyncio
+async def test_run_status_errors_are_cleaned_of_credentials():
+    sdk = FakeSdk()
+    sdk.status = {'state': 3, 'errors': ['connect postgresql://bob:pw@db failed'], 'exitMessage': 'Pwd=x;'}
+
+    status = await call('get_task_status', sdk, {'token': 't'})
+    answer = await call('monitor', sdk, {'token': 't', 'timeout': 0})
+
+    for found in (status, answer['status']):
+        assert found['errors'] == ['connect postgresql://[redacted]@db failed']
+        assert found['exitMessage'] == 'Pwd=[redacted];'
+
+
+@pytest.mark.asyncio
+async def test_list_components_and_fs_list_dir_page_with_next_offset():
+    sdk = FakeSdk({f'runs/{i:03}.json': b'{}' for i in range(7)})
+
+    async def get_services():
+        return {'services': {f'c{i:03}': {'classType': ['text'], 'description': 'd'} for i in range(120)}}
+
+    sdk.get_services = get_services
+    table = functions.load_functions()
+
+    first = await call('list_components', sdk, {}, table)
+    last = await call('list_components', sdk, {'offset': 100, 'limit': 50}, table)
+    files = await call('fs_list_dir', sdk, {'path': 'runs', 'limit': 3}, table)
+    more = await call('fs_list_dir', sdk, {'path': 'runs', 'offset': files['next_offset'], 'limit': 5}, table)
+
+    assert [c['name'] for c in first['components']] == [f'c{i:03}' for i in range(50)]
+    assert (first['total'], first['offset'], first['next_offset']) == (120, 0, 50)
+    assert [c['name'] for c in last['components']] == [f'c{i:03}' for i in range(100, 120)]
+    assert last['next_offset'] is None
+    assert [e['name'] for e in files['entries']] == ['000.json', '001.json', '002.json']
+    assert (files['count'], files['total'], files['next_offset']) == (3, 7, 3)
+    assert [e['name'] for e in more['entries']] == [f'{i:03}.json' for i in range(3, 7)]
+    assert more['next_offset'] is None
+    for name, args in (('list_components', {'limit': 101}), ('fs_list_dir', {'limit': 501})):
+        with pytest.raises(ValidationError):
+            table[name].check(args)
+
+
+@pytest.mark.asyncio
 async def test_scaffold_node_renders_files_checked_against_the_catalog():
     from ai.modules.mcp.errors import ToolError
 
