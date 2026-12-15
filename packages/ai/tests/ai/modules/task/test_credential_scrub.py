@@ -586,6 +586,8 @@ def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(c
     assert '***' in preview
 
 
+# A bound on speed: ai:test-full runs it in a process of its own, without the coverage tracer
+@pytest.mark.slow
 def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
     """
     The worst realistic key, against the least any value scan does: one substring test per held form, same set.
@@ -664,7 +666,7 @@ def _medians(*cases):
     return [median(sample) for sample in samples]
 
 
-# A bound on speed: the slow-test step runs it in a process of its own, without the coverage tracer
+# A bound on speed: ai:test-full runs it in a process of its own, without the coverage tracer
 @pytest.mark.slow
 def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_forms(control):
     """
