@@ -16,6 +16,8 @@ Some functions are ours rather than the SDK's, kept here under the same names (`
 - one-call ``fs_read``, ``fs_write`` and ``database.transaction``, whose SDK versions need a
   handle that outlives one MCP call;
 - ``wait_for_app_build``, the SDK's wait with its time limit capped;
+- ``send_files``, which takes paths in the caller's store rather than on the engine's disk, and
+  runs through the pipe runner;
 - ``list_components``, ``describe_component``, ``scaffold_node``, ``log_traces`` and ``log_trace``,
   which the SDK has no single call for.
 
@@ -63,7 +65,8 @@ GROUPS: Dict[str, str] = {
     'account': 'Account and billing: profile, org, teams, keys, usage, credits and promo codes.',
 }
 
-LOCAL_ENGINE_ONLY = frozenset({'send_files'})
+# Functions offered only on a self-hosted engine. None today: send_files takes store paths, as on any engine.
+LOCAL_ENGINE_ONLY: frozenset = frozenset()
 
 # Parameters that mean something only on the machine running the SDK (a local file, a callback).
 _LOCAL_PARAMS = frozenset({'filepath', 'on_sse', 'on_progress', 'on_status', 'on_event'})
@@ -82,7 +85,6 @@ _MCP_ARG_DOCS: Dict[str, Dict[str, str]] = {
     'submit': {'name': 'Not taken here: run a published pipe with kind "pipe" and its address instead.'},
     'send': {'token': _INLINE_RUN},
     'chat': {'token': _INLINE_RUN},
-    'send_files': {'token': _INLINE_RUN},
     'tool': {'address': _INLINE_RUN, 'token': 'Deprecated spelling of address.'},
     'restart': {'token': _INLINE_RUN, 'team_id': 'Not used here.'},
 }
@@ -620,6 +622,29 @@ async def database_transaction(
             except Exception as exc:
                 raise RuntimeError(f'statement {number} failed, so the transaction was rolled back: {exc}') from exc
     return {'committed': True, 'results': results}
+
+
+# ==== send_files ===================================================================================
+
+
+async def send_files(
+    client: Any,
+    token: Annotated[str, Field(min_length=1)],
+    files: Annotated[List[str], Field(min_length=1)],
+    params: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """Send files from your store into an inline pipeline you started, each file as one input.
+
+    The execute tool hands this call to the pipe runner (``tools/execute.py``, ``runs.py``), which
+    reads each file as the caller and feeds it the way a published pipe's ``args.files`` are fed.
+    This body only gives the call its schema.
+
+    Args:
+        token: The run token (a use or submit result's token) of an inline pipeline you started.
+        files: Paths of files in your store, such as ones upload_file saved; each is sent as one input.
+        params: Per-call parameter values by public name (the pipeline's parameters map).
+    """
+    raise RuntimeError('send_files runs through the pipe runner, not on its own')
 
 
 APP_BUILD_MAX_WAIT_SECONDS = MONITOR_MAX_SECONDS
@@ -1305,4 +1330,5 @@ HELPERS: Dict[str, Callable[..., Any]] = {
     'scaffold_node': scaffold_node,
     'log_traces': log_traces,
     'log_trace': log_trace,
+    'send_files': send_files,
 }

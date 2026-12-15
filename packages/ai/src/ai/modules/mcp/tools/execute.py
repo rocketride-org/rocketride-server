@@ -31,6 +31,11 @@ their kind's tool and the pipe's, and ask when it is destructive. ``deploy.add``
 deployment with a schedule. Anything armed that isn't the version checked is paused or disabled after.
 No function here takes an app's own pipe (``app``), and those take no run of one either: running
 published apps isn't part of this server.
+
+``send_files`` takes paths in the caller's store, never on the engine's disk. Once the run token
+passes the same check, it goes through the pipe path's file code: each path must be a file the
+caller can read, and the runner reads it as the caller and sends it as one input, with the same
+45-second answer or MCP task.
 """
 
 import asyncio
@@ -68,6 +73,9 @@ _ADDRESS_ARGS = {
     'database.dialect': ('token',),
     'restart': ('token',),
 }
+
+# The function that sends store files into an inline run, through the runner as a pipe run's files.
+_STORE_FILES = 'send_files'
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
 CALL_SECONDS = 120
@@ -205,6 +213,7 @@ def _executor(tool: str, table: Dict[str, Function]):
             kwargs = fn.check(args.args)
         except ValidationError as exc:
             raise invalid_arguments(exc, fn.schema, 'args') from None
+        owner = None
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
             asked, question = fn.name, await _question(fn, kwargs, call.engine)
@@ -219,11 +228,18 @@ def _executor(tool: str, table: Dict[str, Function]):
                     return _ask(call, tool, asked, kwargs, question)
                 if answer is False:
                     raise declined(fn.name)
-            result = await fn.run(call.engine, call.tasks, kwargs)
+            if fn.name == _STORE_FILES:
+                await _refuse_missing(call.engine, kwargs['files'])
+                owner = await owner_of(call.engine)
+            else:
+                result = await fn.run(call.engine, call.tasks, kwargs)
             if fn.starts_pipe == 'now':
                 await _started_as_checked(call.engine, deployed, result)
             elif fn.starts_pipe:
                 await _armed_as_checked(fn, call.engine, kwargs, deployed, result)
+        if owner:
+            token, files, params = kwargs['token'], kwargs['files'], kwargs.get('params') or {}
+            return await _handed(call, call.runs.start(owner, f'inline run {token}', None, files, params, token=token))
         return Outcome({'ok': True, 'result': encode(result)}, untrusted=fn.untrusted, more=_more(fn))
 
     return execute
@@ -318,13 +334,7 @@ async def _run_pipe(call: ToolCall, tool: str, args: ExecuteArgs) -> Any:
                 + (f'You may set: {", ".join(settable)}.' if settable else 'It has no parameters a model may set.'),
                 parameters=settable,
             )
-        missing = [path for path in pipe.files if not await _is_file(call.engine, path)]
-        if missing:
-            raise ToolError(
-                'NotFound',
-                f'Not a file in your store: {", ".join(missing)}.',
-                'Check the paths with execute_read fs_list_dir, or put the files there with upload_file.',
-            )
+        await _refuse_missing(call.engine, pipe.files)
         target = _pinned(args.name, found)
         if right == 'execute_destructive':
             answer = _answer(call, tool, target, args.args)
@@ -341,7 +351,11 @@ async def _run_pipe(call: ToolCall, tool: str, args: ExecuteArgs) -> Any:
             if answer is False:
                 raise declined(f'the pipe {args.name}')
         owner = await owner_of(call.engine)
-    run = call.runs.start(owner, target, pipe.text, pipe.files, pipe.params)
+    return await _handed(call, call.runs.start(owner, target, pipe.text, pipe.files, pipe.params))
+
+
+async def _handed(call: ToolCall, run: Any) -> Any:
+    """The answer for a run handed to the runner: a task for an app that takes one, else the 45-second answer."""
     if wants_task(call.request):
         return call.runs.created(run)
     return await call.runs.answer(run)
@@ -359,6 +373,17 @@ def _pinned(name: str, found: Dict[str, Any]) -> str:
     return format_target(
         Target(rung, found.get('teamId', '') if team else '', team, parsed.address, found.get('version'))
     )
+
+
+async def _refuse_missing(engine: Any, files: List[str]) -> None:
+    """Refuse any path that isn't a file the caller can read in their store, asking the store as the caller."""
+    missing = [path for path in files if not await _is_file(engine, path)]
+    if missing:
+        raise ToolError(
+            'NotFound',
+            f'Not a file in your store: {", ".join(missing)}.',
+            'Check the paths with execute_read fs_list_dir, or put the files there with upload_file.',
+        )
 
 
 async def _is_file(engine: Any, path: str) -> bool:

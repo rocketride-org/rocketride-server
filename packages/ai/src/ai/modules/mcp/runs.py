@@ -73,7 +73,8 @@ class Run:
     Attributes:
         id: The random run id, which is also the MCP task id.
         owner: Who started it (``owner_of``); only they can read or cancel it.
-        target: What runs: ``<root>/<address>[:<version>]``, as ``interfaces()`` resolved it.
+        target: What runs: ``<root>/<address>[:<version>]``, as ``interfaces()`` resolved it, or the
+            inline run ``send_files`` feeds (``inline run <token>``).
         output_path: Where in the caller's store the runner writes what the pipe answered.
         status: The task status: ``working``, ``completed``, ``failed`` or ``cancelled``. A pipe
             that answered with an error is ``completed`` with an error result; ``failed`` is a lost
@@ -172,8 +173,20 @@ class Runs:
         server.add_request_handler('tasks/cancel', TaskParams, self._on_cancel)
         server.extensions[TASKS_EXTENSION] = {}
 
-    def start(self, owner: str, target: str, text: Optional[str], files: List[str], params: Dict[str, Any]) -> Run:
-        """Start running ``target`` in the background, as the caller of this request."""
+    def start(
+        self,
+        owner: str,
+        target: str,
+        text: Optional[str],
+        files: List[str],
+        params: Dict[str, Any],
+        token: Optional[str] = None,
+    ) -> Run:
+        """Start running ``target`` in the background, as the caller of this request.
+
+        With ``token`` (``send_files``), the input goes to that run, an inline pipeline the caller
+        started and the execute tool checked, and nothing new starts.
+        """
         if self._registry.working_runs(owner) >= MAX_WORKING_RUNS:
             raise ToolError(
                 'TooManyRuns',
@@ -186,6 +199,7 @@ class Runs:
             owner=owner,
             target=target,
             output_path=f'{OUTPUT_DIR}/{stamp}-{secrets.token_hex(4)}.json',
+            token=token,
         )
         self._registry.add_run(run)
         run.worker = asyncio.create_task(self._work(run, text, files, params))
@@ -329,13 +343,25 @@ async def _start(engine: Any, run: Run) -> Dict[str, Any]:
 
     ``submit`` of the target with no data starts the run, or joins one already going. A cancel while
     it starts waits for that answer and stops the run if this start made it, so no run is left going
-    whose token nobody holds.
+    whose token nobody holds. A run that already has its token (``send_files``) starts nothing.
     """
+    if run.token is not None:
+        started = {'token': run.token}
+    else:
+        started = await _submit(engine, run)
+    run.token = started['token']
+    run_signals.started(run.token)
+    run.note('working', 'Running.')
+    run.started.set()
+    return started
+
+
+async def _submit(engine: Any, run: Run) -> Dict[str, Any]:
     submit = asyncio.ensure_future(
         asyncio.wait_for(engine.with_sdk(lambda sdk: sdk.submit(name=run.target)), START_SECONDS)
     )
     try:
-        started = await asyncio.shield(submit)
+        return await asyncio.shield(submit)
     except TimeoutError:
         raise ToolError(
             'Timeout',
@@ -348,11 +374,6 @@ async def _start(engine: Any, run: Run) -> Dict[str, Any]:
             if made.get('converged') == 'started':
                 await engine.with_sdk(lambda sdk: sdk.terminate(made['token']))
         raise
-    run.token = started['token']
-    run_signals.started(run.token)
-    run.note('working', 'Running.')
-    run.started.set()
-    return started
 
 
 async def _once(data: bytes) -> AsyncIterator[bytes]:

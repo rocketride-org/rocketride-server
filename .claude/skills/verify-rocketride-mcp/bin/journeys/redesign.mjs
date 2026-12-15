@@ -266,8 +266,8 @@ export async function selfHosted(ctx) {
 	ctx.check('search with a group lists that group', !group.error && (group.body?.functions ?? []).some((f) => f.name === 'fs_write'), `${(group.body?.functions ?? []).length} functions`);
 	const map = await ctx.call(s, 'search', {});
 	ctx.check('search with no arguments returns the group map', !map.error && Object.keys(map.body?.groups ?? {}).length === 8, Object.keys(map.body?.groups ?? {}).join(', '));
-	const local = await ctx.call(s, 'search', { query: 'send files from the engine machine', count: 5 });
-	ctx.check('the self-hosted-only send_files is offered on the OSS engine', (local.body?.results ?? []).some((h) => h.name === 'send_files'), (local.body?.results ?? []).map((h) => h.name).join(', '));
+	const local = await ctx.call(s, 'search', { query: 'send files from your store', count: 5 });
+	ctx.check('send_files, which takes store paths, is offered on the OSS engine', (local.body?.results ?? []).some((h) => h.name === 'send_files'), (local.body?.results ?? []).map((h) => h.name).join(', '));
 	const ran = await ctx.call(s, hit?.tool ?? 'execute_read', fn('fs_list_dir', { path: '' }));
 	ctx.check('a found function runs through its tool on the OSS engine', !ran.error, JSON.stringify(ran.body).slice(0, 160));
 

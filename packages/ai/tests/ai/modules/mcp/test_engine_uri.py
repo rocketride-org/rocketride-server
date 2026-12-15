@@ -700,7 +700,7 @@ def test_public_bind_logs_the_deployed_mode(monkeypatch, fake_web_server, caplog
     assert len(info) == 1, info
     assert 'public/deployed' in info[0]
     assert 'host=0.0.0.0' in info[0]
-    assert 'MCP_DEV_NO_AUTH' in info[0] and 'send_files' in info[0] and 'env' in info[0]
+    assert 'MCP_DEV_NO_AUTH' in info[0] and 'upload_file' in info[0] and 'env' in info[0]
     assert not [r for r in _mode_lines(caplog) if r.levelno >= logging.WARNING]
 
 

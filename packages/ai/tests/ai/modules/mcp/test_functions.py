@@ -195,7 +195,7 @@ def test_every_entry_loads_with_a_schema():
         assert function.description, function.name
         assert function.schema['type'] == 'object', function.name
     assert {name for name, f in table.items() if f.kind == 'delete'} == ALWAYS_ASK
-    assert {name for name, f in table.items() if f.local_engine_only} == {'send_files'}
+    assert {name for name, f in table.items() if f.local_engine_only} == set()
     assert {name for name, f in table.items() if f.targets} == ASKS_ON_TARGET
     assert all(set(f.targets) <= set(f.schema['properties']) for f in table.values())
 

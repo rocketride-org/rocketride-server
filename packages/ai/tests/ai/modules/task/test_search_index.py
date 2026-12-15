@@ -258,10 +258,12 @@ async def test_the_function_rows_are_replaced_only_when_the_function_table_chang
 
     table = tmp_path / 'operations.yaml'
     monkeypatch.setattr(functions, 'table_path', lambda: table)
+    # A self-hosted-only function gets no row (none is self-hosted-only today)
+    monkeypatch.setattr(functions, 'LOCAL_ENGINE_ONLY', frozenset({'engine_disk'}))
     table.write_text(
         'fs_read:\n  description: Read a file.\n'
         'fs_list_dir:\n  description: List a folder.\n'
-        'send_files:\n  description: Send local files into a run.\n'
+        "engine_disk:\n  description: Read the engine machine's disk.\n"
     )
     await _started()
     functions_rows = {k: v for k, v in pipeline.rows.items() if v[0] == '@functions'}

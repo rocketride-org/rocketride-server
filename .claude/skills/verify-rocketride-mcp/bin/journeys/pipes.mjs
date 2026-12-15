@@ -111,7 +111,9 @@ export async function pipePermission(ctx) {
 	tokens.push(token);
 	ctx.check('accepting runs it, and its answer echoes the text', yes.asked?.length === 1 && yes.body?.ok === true && said(yes.body?.result?.outputs?.[0]).includes('rrv accept'), text(yes));
 
-	const feeds = { send: { token, data: 'rrv fed unasked' }, chat: { token, question: { questions: [{ text: 'rrv fed unasked' }] } } };
+	const fedFile = await op('fs_write', { path: 'rrv/fed.txt', content: 'rrv fed unasked' });
+	ctx.check('alice puts rrv/fed.txt in her store (execute_write fs_write)', !fedFile.error, fedFile.message || 'written');
+	const feeds = { send: { token, data: 'rrv fed unasked' }, chat: { token, question: { questions: [{ text: 'rrv fed unasked' }] } }, send_files: { token, files: ['rrv/fed.txt'] } };
 	const hinted = [];
 	for (const [name, args] of Object.entries(feeds)) {
 		const r = await op(name, args);
@@ -141,7 +143,7 @@ export async function pipePermission(ctx) {
 	ctx.check("alice starts the app's pipe outside MCP, as the app does (SDK use(app=...))", started.ok && appToken, started.error ?? appToken);
 	const seen = await op('interfaces', { address: appToken });
 	ctx.check('interfaces() of that run names the app version it was loaded from', seen.result?.rung === 'spec' && seen.result?.app?.appId === app.ref.appId && seen.result?.app?.version === app.ref.version, text(seen));
-	const appFeeds = { send: { token: appToken, data: 'sleep 1 rrv fed unasked' }, chat: { token: appToken, question: { questions: [{ text: 'rrv fed unasked' }] } }, ...acts(appToken, swapped(app.address)) };
+	const appFeeds = { send: { token: appToken, data: 'sleep 1 rrv fed unasked' }, chat: { token: appToken, question: { questions: [{ text: 'rrv fed unasked' }] } }, send_files: { token: appToken, files: ['rrv/fed.txt'] }, ...acts(appToken, swapped(app.address)) };
 	for (const [name, args] of Object.entries(appFeeds)) {
 		const r = await op(name, args);
 		ctx.check(`${name} (${toolFor(ctx, name)}) with that run's token is refused, naming the app`, notAvailable(r, app.ref.appId), text(r));
@@ -341,7 +343,42 @@ export async function pipeByAddress(ctx) {
 
 	const refused = await ctx.call(s, 'execute_read', pipeCall(address, { text: 'x', params: { key: 'mine' } }));
 	ctx.check('a parameter the model may not set (key) is refused by name, listing the ones it may', refused.error && refused.body?.error_type === 'InvalidArguments' && /\bkey\b/.test(refused.body?.message) && JSON.stringify(refused.body?.parameters) === '["chunk"]', text(refused));
-	await stop(ctx, op, [r.body?.result?.token]);
+	await stop(ctx, op, [r.body?.result?.token, ...(await inlineFiles(ctx, s, op, address))]);
+}
+
+// An inline pipeline takes the same stored file through send_files, read from the caller's own store
+// with the pipe path's file code; no one reaches another's file or run that way. Returns its tokens.
+async function inlineFiles(ctx, s, op, address) {
+	const inlineEcho = () => ({ name: 'RRV inline echo', schema: 2, source: 'webhook_1', project_id: crypto.randomUUID(), components: [hook(), echo('webhook_1')] });
+	const started = await op('use', { pipeline: inlineEcho() });
+	const token = started.result?.token;
+	ctx.check('alice starts an inline echo pipeline (execute_write use)', !started.error && token, text(started));
+	const fed = await op('send_files', { token, files: ['rrv/in.txt'] });
+	const out = fed.result?.outputs?.[0];
+	ctx.check('it takes rrv/in.txt from her store through send_files (execute_write), one input, echoed whole', !fed.error && fed.result?.status === 'completed' && out?.input === 'rrv/in.txt' && said(out).includes('stored0') && said(out).includes('stored39'), text(fed));
+	const kept = await op('fs_read', { path: fed.result?.output_path ?? '', length: 1000000 });
+	ctx.check('that answer is in her store at output_path too (execute_read fs_read)', !kept.error && kept.result?.content?.includes('stored39'), kept.error ? kept.message : fed.result?.output_path);
+	const missing = await op('send_files', { token, files: ['rrv/none.txt'] });
+	const missingPipe = await ctx.call(s, 'execute_read', pipeCall(address, { files: ['rrv/none.txt'] }));
+	ctx.check('a missing file answers the same NotFound as a pipe run by address', missing.body?.error_type === 'NotFound' && missing.message === String(missingPipe.body?.message ?? ''), `${text(missing)} / ${text(missingPipe)}`);
+	const disk = await op('send_files', { token, files: ['/etc/hosts'] });
+	ctx.check("a path on the engine machine's disk is no store file: NotFound", disk.body?.error_type === 'NotFound', text(disk));
+
+	const hers = `=user/${ctx.fixtures.users.alice.userId}/rrv/in.txt`;
+	const tokens = [token];
+	for (const name of ['bob', 'carol']) {
+		const other = opsFor(ctx, await ctx.as(name));
+		const own = await other('use', { pipeline: inlineEcho() });
+		tokens.push(own.result?.token);
+		const read = await other('fs_read', { path: hers });
+		const sent = await other('send_files', { token: own.result?.token, files: [hers] });
+		ctx.check(`${name} can't send alice's file by her user id into their own run: refused as their fs_read of it is`, read.error && sent.error && sent.body?.error_type === read.body?.error_type && sent.message === read.message, `${text(read)} / ${text(sent)}`);
+		await other('fs_write', { path: 'rrv/mine.txt', content: `${name}'s` });
+		const into = await other('send_files', { token, files: ['rrv/mine.txt'] });
+		ctx.check(`${name} can't send their own file into alice's inline run: the engine refuses another's run`, into.error && /not your control/.test(into.message), text(into));
+		await stop(ctx, other, [own.result?.token]);
+	}
+	return [token];
 }
 
 // A run over 45 seconds finishes as an MCP task, and in an app without tasks through "still
