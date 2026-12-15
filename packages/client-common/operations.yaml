@@ -54,7 +54,7 @@ scaffold_node:
 # running: starting, feeding and stopping pipelines
 
 submit:
-  description: Run one request through a pipeline, by address or inline, and return its result.
+  description: Run one request through an inline pipeline and return its result.
   group: running
   kind: write
   untrusted: true
@@ -91,7 +91,6 @@ restart:
   description: Restart a running pipeline with a new definition, keeping its token.
   group: running
   kind: write
-  target: [token, team_id]
 get_task_pipeline:
   description: Read the pipeline definition a running task was started with.
   group: running

@@ -84,6 +84,7 @@ _MCP_ARG_DOCS: Dict[str, Dict[str, str]] = {
     'chat': {'token': _INLINE_RUN},
     'send_files': {'token': _INLINE_RUN},
     'tool': {'address': _INLINE_RUN, 'token': 'Deprecated spelling of address.'},
+    'restart': {'token': _INLINE_RUN, 'team_id': 'Not used here.'},
 }
 
 

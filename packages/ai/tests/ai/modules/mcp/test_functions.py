@@ -30,7 +30,6 @@ ASKS_ON_TARGET = {
     'disable_app_publish',
     'credentials.choose',
     'terminate',
-    'restart',
     'fs_write',
     'fs_write_json_versioned',
     'fs_mkdir',
