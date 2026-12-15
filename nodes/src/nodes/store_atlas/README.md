@@ -56,7 +56,7 @@ Database names cannot contain `/`, `\\`, spaces, quotes, `$`, `*`, `<`, `>`, `:`
 
 ### Vector indexes and similarity
 
-On first ingestion the node creates ordinary metadata indexes, a text index on `content`, and a vector search index named `vector_index`. That vector index takes its dimension from the incoming embeddings. The similarity metric is pinned to `cosine` by the driver and is not configurable. Keep the embedding dimension aligned with the vectors you will query; changing either after collection creation calls for a new compatible index or collection.
+On first ingestion the node creates ordinary metadata indexes, a text index on `content`, and a vector search index named `vector_index`, of the `vectorSearch` type that `$vectorSearch` reads, declaring those metadata fields as filter fields. That vector index takes its dimension from the incoming embeddings. A `vector_index` created by an earlier version as a `knnVector` search index is kept as it is and semantic search cannot use it; delete it in Atlas and the next ingest creates the new one. The similarity metric is pinned to `cosine` by the driver and is not configurable. Keep the embedding dimension aligned with the vectors you will query; changing either after collection creation calls for a new compatible index or collection.
 
 The implementation logs and continues if Atlas rejects vector-index creation, with a message that it may need to be created in Atlas. If semantic retrieval then fails while keyword retrieval works, inspect the Atlas vector index rather than changing the question text. The node also builds metadata indexes and a text index, so first ingest is doing setup work as well as writing data.
 

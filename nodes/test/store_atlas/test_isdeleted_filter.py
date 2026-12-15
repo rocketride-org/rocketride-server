@@ -282,3 +282,29 @@ def test_trash_round_trip_filters_paths_before_paging(store):
     store.markActive(['a'])
     assert store.getPaths(parent='/a') == {'/a': 'a'}
     assert store.getPaths() == {'/a': 'a', '/b': 'b'}
+
+
+# ============================================================================
+# Vector index tests
+# ============================================================================
+
+
+def test_the_vector_index_is_a_vector_search_index_with_every_filter_field(store, monkeypatch):
+    """$vectorSearch reads only a vectorSearch index, and filters only on the fields it declares."""
+    models = []
+    monkeypatch.setattr(atlas_mod, 'SearchIndexModel', lambda **kwargs: models.append(kwargs) or kwargs)
+    store._doesCollectionExist = lambda: True
+    store.collection.list_search_indexes.return_value = []
+
+    store._createCollection(vectorSize=5)
+
+    (model,) = models
+    assert model['type'] == 'vectorSearch'
+    fields = model['definition']['fields']
+    assert {'type': 'vector', 'path': 'embedding', 'numDimensions': 5, 'similarity': store.similarity} in fields
+    filtered = {field['path'] for field in fields if field['type'] == 'filter'}
+    every = DocFilter(
+        nodeId='n', isTable=False, tableIds=[0], parent='/', permissions=[0], objectIds=['o'], chunkIds=[0]
+    )
+    assert set(store._convertFilter(every)) <= filtered
+    store.collection.create_search_index.assert_called_once_with(model)
