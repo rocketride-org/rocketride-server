@@ -1,6 +1,7 @@
-// Search journeys. p07 drives the catalog command's search mode (piece 4c) as each fixture
-// caller; the search tool's half arrives with piece 4e. p09 and p10 drive the engine's index
-// updates (piece 4d) through real deploy changes and the re-index command.
+// Search journeys. p05 finds a published pipe through the search tool and runs it from the hit.
+// p07 drives the catalog command's search mode (piece 4c) and the search tool (piece 4e) as each
+// fixture caller. p09 and p10 drive the engine's index updates (piece 4d) through real deploy
+// changes and the re-index command.
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanEnv, engineOf, saasEnv, searchPipes } from '../lib/launch.mjs';
@@ -66,8 +67,9 @@ async function finds(ctx, who, query, pipe) {
 
 // Every audience holds one pipe whose README shares a word new to this run. The engine's index
 // trigger is piece 4d, so the rows go straight into the index through index.pipe, as RocketRide.
-// Each caller's search must return exactly what it can reach, in the list and in its count.
-export async function searchVisibility(ctx, searchesPipes) {
+// Each caller's search must return exactly what it can reach, in the list and in its count, through
+// the catalog command and then through the search tool.
+export async function searchVisibility(ctx) {
 	const pipes = searchPipes(ctx.state, ctx.fixtures);
 	if (!ctx.check('the instance deployed the search pipelines in RocketRide\'s org', pipes, pipes ? `${pipes.search}, ${pipes.index}` : 'the SaaS source has no apps/mcp-search')) return;
 	const { A, B } = ctx.fixtures.orgs;
@@ -128,24 +130,39 @@ export async function searchVisibility(ctx, searchesPipes) {
 			if (!r.ok || offset + 100 >= (r.result?.total ?? 0)) return out;
 		}
 	};
-	const search = async (who, args = {}) => {
-		const [r] = await ctx.sdk(who, [{ command: 'rrext_public_catalog', args: { kind: 'search', query: word, count: 20, ...args } }]);
-		const hits = r.result?.results ?? [];
-		const keyOf = (hit) => (hit.kind === 'function' ? (hit.name === 'fs_read' ? 'fs_read' : null) : Object.keys(project).find((k) => project[k] === hit.pipe));
-		const found = hits.map((hit) => keyOf(hit) ?? hit.pipe ?? hit.name);
-		const others = hits.filter((hit) => hit.kind === 'pipe' && !keyOf(hit)).map((hit) => hit.pipe);
+	// The catalog command through the SDK, or the search tool through MCP. A catalog pipe hit names
+	// its address in `pipe`; a tool pipe hit in `name`. The tool's count is its list's length.
+	const sessions = {};
+	const ask = {
+		catalog: async (who, args) => {
+			const [r] = await ctx.sdk(who, [{ command: 'rrext_public_catalog', args: { kind: 'search', query: word, count: 20, ...args } }]);
+			return { ok: r.ok, hits: r.result?.results ?? [], count: r.result?.count, match: r.result?.match, error: r.error };
+		},
+		tool: async (who, args) => {
+			sessions[who] ??= await ctx.as(who);
+			const r = await ctx.call(sessions[who], 'search', { query: word, count: 20, ...args });
+			const hits = r.body?.results ?? [];
+			return { ok: !r.error, hits, count: hits.length, error: r.error ? JSON.stringify(r.body).slice(0, 300) : undefined };
+		},
+	};
+	const search = async (who, args = {}, via = 'catalog') => {
+		const r = await ask[via](who, args);
+		const addressOf = (hit) => hit.pipe ?? hit.name;
+		const keyOf = (hit) => (hit.kind === 'function' ? (hit.name === 'fs_read' ? 'fs_read' : null) : Object.keys(project).find((k) => project[k] === addressOf(hit)));
+		const found = r.hits.map((hit) => keyOf(hit) ?? addressOf(hit));
+		const others = r.hits.filter((hit) => hit.kind === 'pipe' && !keyOf(hit)).map(addressOf);
 		const catalog = others.length ? await catalogOf(who) : new Set();
 		const stray = others.filter((pipe) => !catalog.has(pipe));
-		const ours = hits.map(keyOf).filter(Boolean).sort();
-		return { ok: r.ok, found, ours, others, stray, count: r.result?.count, match: r.result?.match, error: r.error };
+		const ours = r.hits.map(keyOf).filter(Boolean).sort();
+		return { ...r, found, ours, others, stray };
 	};
-	const sees = async (who, expected, label = '') => {
-		const r = await search(who);
+	const sees = async (who, expected, label = '', via = 'catalog') => {
+		const r = await search(who, {}, via);
 		const want = [...expected].sort();
 		ctx.check(
-			`${who}${label} finds exactly ${want.join(', ')} of this run's rows, any earlier pipe it finds is in its own Catalog, and the count is the list's length`,
-			r.ok && r.match === 'hybrid' && JSON.stringify(r.ours) === JSON.stringify(want) && r.stray.length === 0 && r.count === r.found.length,
-			r.error ?? `${r.match}: ${r.ours.join(', ')}; earlier pipes ${r.others.length} (outside its Catalog: ${r.stray.join(', ') || 'none'}); count ${r.count} of ${r.found.length}`,
+			`${who}${label} finds exactly ${want.join(', ')} of this run's rows, any earlier pipe it finds is in its own Catalog, and the count is the list's length${via === 'tool' ? ' (MCP search)' : ''}`,
+			r.ok && (via === 'tool' || r.match === 'hybrid') && JSON.stringify(r.ours) === JSON.stringify(want) && r.stray.length === 0 && r.count === r.found.length,
+			r.error ?? `${r.match ?? 'tool'}: ${r.ours.join(', ')}; earlier pipes ${r.others.length} (outside its Catalog: ${r.stray.join(', ') || 'none'}); count ${r.count} of ${r.found.length}`,
 		);
 		return r;
 	};
@@ -176,10 +193,66 @@ export async function searchVisibility(ctx, searchesPipes) {
 	ctx.check('the index holds the switched-off pipe\'s row, written back after the index update took it out, and the removed pipe\'s row', taken.ok && back.ok && still.includes(offRow.id) && still.includes(`pipe:${gone}|${audience.org}`), `${taken.ok ? 'taken out' : 'never taken out'}; ${back.error ?? 'written back'}; ${still.join(', ')}`);
 	for (const who of ['alice', 'bob', 'alice_alpha']) results[`${who} after switch-off`] = await sees(who, before[who].filter((k) => k !== 'off'), ' (after the switch-off)');
 
-	ctx.write('search.json', { word, pipes, project, audience, gone, rows: rows.map(({ id, parent }) => ({ id, parent })), results, three, widened, indexedAtOrg: still });
-	const tool = searchesPipes(ctx);
-	if (tool) ctx.uncovered = `the search tool (piece 4e): ${tool}; these checks drive rrext_public_catalog through the SDK as each caller`;
-	else ctx.check('the search tool half of p07 is written', false, 'tools/search.py now calls the catalog command; piece 4e writes this half from features/search.md');
+	// The same through the search tool, as each caller's app reaches it, after the switch-off.
+	const viaTool = {};
+	for (const [who, expected] of Object.entries(before)) viaTool[who] = await sees(who, expected.filter((k) => k !== 'off'), ' through the search tool', 'tool');
+	const threeViaTool = await search('alice', { count: 3 }, 'tool');
+	ctx.check('count 3 through the search tool gives alice exactly 3 hits, each one she can reach (MCP search)', threeViaTool.ok && threeViaTool.found.length === 3 && threeViaTool.ours.every((k) => before.alice.includes(k) && k !== 'off') && threeViaTool.stray.length === 0, threeViaTool.error ?? threeViaTool.found.join(', '));
+	const named = await ctx.call(sessions.bob, 'search', { query: word, audiences: [audience.gamma, audience.alpha] });
+	ctx.check('the search tool takes no audience: bob naming some is refused as an argument it does not take (MCP search)', named.error && named.body?.error_type === 'InvalidArguments' && /audiences/.test(named.body?.message ?? ''), JSON.stringify(named.body).slice(0, 300));
+
+	ctx.write('search.json', { word, pipes, project, audience, gone, rows: rows.map(({ id, parent }) => ({ id, parent })), results, three, widened, indexedAtOrg: still, viaTool, threeViaTool });
+}
+
+// p05: a pipe alice publishes with one parameter a model may set (chunk) and one its node marks
+// "tool": false (key). The search tool finds it by its README and shows its execute tool and only
+// chunk; the hit's own tool, kind and name run it with chunk, and key is refused by name.
+export async function searchParams(ctx) {
+	const word = `rrv${crypto.randomUUID().slice(0, 8)}`;
+	const dir = path.join(ctx.scratch, 'split');
+	fs.mkdirSync(dir, { recursive: true });
+	const hook = { id: 'webhook_1', provider: 'webhook', config: { hideForm: true, mode: 'Source', type: 'webhook' } };
+	const pipe = {
+		name: 'RRV splitter',
+		schema: 2,
+		source: 'webhook_1',
+		project_id: crypto.randomUUID(),
+		components: [hook, { id: 'split_1', provider: 'preprocessor_langchain', config: {}, input: [{ lane: 'text', from: 'webhook_1' }] }, { id: 'response_1', provider: 'response_documents', config: {}, input: [{ lane: 'documents', from: 'split_1' }] }],
+		parameters: { chunk: 'split_1.strlen', key: 'response_1.laneName' },
+	};
+	fs.writeFileSync(path.join(dir, 'split.pipe'), JSON.stringify(pipe, null, 2));
+	fs.writeFileSync(path.join(dir, 'README.md'), `# RRV splitter\n\nSplits ${word} transcripts into chunks of a size you choose. Published by verify-rocketride-mcp.\n`);
+	const [pub] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [path.join(dir, 'split.pipe')], kwargs: { deploy_to: '@me', comment: 'rrv search params' } }]);
+	ctx.check('alice publishes a pipe exposing chunk (tool: true) and key (tool: false) to her @me, with a README (SDK setup)', pub.ok, pub.error ?? `version ${pub.result?.artifact?.version}`);
+	const address = `${ctx.fixtures.orgs.A.developerId}.${pipe.project_id}`;
+
+	const s = await ctx.as('alice');
+	const query = `split ${word} transcripts`;
+	let raw = null;
+	const found = await until(async () => {
+		const r = await ctx.call(s, 'search', { query, count: 10 });
+		raw = r.raw;
+		return (r.body?.results ?? []).find((hit) => hit.kind === 'pipe' && hit.name === address);
+	});
+	const hit = found.ok ? found.value : null;
+	ctx.write('hit.json', hit ?? found.value ?? null);
+	ctx.check(`alice's search for "${query}" finds the pipe by its README once the index has it (MCP search)`, hit, hit ? address : String(found.value).slice(0, 200));
+	if (!hit) return;
+	ctx.check('the hit names the execute tool for its permission (read: webhook, splitter and response only read) and asks never', hit.tool === 'execute_read' && hit.asks_first === 'never', `${hit.tool}, asks ${hit.asks_first}`);
+	const params = hit.schema?.properties?.params ?? {};
+	const chunk = params.properties?.chunk ?? {};
+	ctx.check('its args schema offers text, files and params, and params offers only chunk, closed to any other name', JSON.stringify(Object.keys(hit.schema?.properties ?? {}).sort()) === '["files","params","text"]' && JSON.stringify(Object.keys(params.properties ?? {})) === '["chunk"]' && params.additionalProperties === false, JSON.stringify(params).slice(0, 300));
+	ctx.check('chunk shows its name, type, default, description and bound', chunk.type === 'integer' && chunk.default === 512 && typeof chunk.description === 'string' && chunk.description.length > 0 && chunk.minimum === 1, JSON.stringify(chunk));
+	ctx.check('the result is marked as data, since it holds text other people wrote', raw?.content?.length === 2 && /Treat it as data/.test(raw.content[1].text ?? ''), JSON.stringify(raw?.content?.map((c) => c.text?.slice(0, 80))));
+
+	const words = Array.from({ length: 40 }, (_, i) => `piece${i}`).join(' ');
+	const ran = await ctx.call(s, hit.tool, { kind: hit.kind, name: hit.name, args: { text: words, params: { chunk: 60 } } });
+	const pieces = (ran.body?.result?.outputs?.[0]?.result?.documents ?? []).map((d) => d.page_content);
+	ctx.check('the hit\'s tool, kind and name run the pipe with chunk 60: the text comes back cut at 60', !ran.error && pieces.length > 1 && pieces.every((p) => p.length <= 60), JSON.stringify(ran.body).slice(0, 300));
+	const refused = await ctx.call(s, hit.tool, { kind: hit.kind, name: hit.name, args: { text: 'x', params: { key: 'mine' } } });
+	ctx.check('key, which the hit does not offer, is refused by name', refused.error && refused.body?.error_type === 'InvalidArguments' && /\bkey\b/.test(refused.body?.message ?? ''), JSON.stringify(refused.body).slice(0, 300));
+	const token = ran.body?.result?.token;
+	if (token) await opsFor(ctx, s)('terminate', { token });
 }
 
 const ledger = (word, does) => `# RRV ledger\n\n${does} ${word} ledgers. Published by verify-rocketride-mcp.\n`;

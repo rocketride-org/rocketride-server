@@ -266,7 +266,36 @@ export async function selfHosted(ctx) {
 	ctx.check('the self-hosted-only send_files is offered on the OSS engine', (local.body?.results ?? []).some((h) => h.name === 'send_files'), (local.body?.results ?? []).map((h) => h.name).join(', '));
 	const ran = await ctx.call(s, hit?.tool ?? 'execute_read', fn('fs_list_dir', { path: '' }));
 	ctx.check('a found function runs through its tool on the OSS engine', !ran.error, JSON.stringify(ran.body).slice(0, 160));
-	ctx.uncovered = 'pipes in self-hosted search: search finds only functions until piece 4e adds the catalog command';
+
+	// The pipes half: a pipe published there through MCP, found by keyword, word by word.
+	const word = `rrv${crypto.randomUUID().slice(0, 8)}`;
+	const id = `rrv_${word}`;
+	const write = async (name, args) => {
+		const r = await ctx.call(s, 'execute_write', fn(name, args));
+		ctx.check(`${name} on the OSS engine (MCP execute_write)`, !r.error, JSON.stringify(r.body).slice(0, 200));
+		return r.body?.result ?? {};
+	};
+	const made = await write('deploy.create_pipe', { pipe_id: id, name: `RRV ${word} Ledger Sorter` });
+	const starter = await ctx.call(s, 'execute_read', fn('fs_read', { path: made.pipePath ?? '' }));
+	let pipe = {};
+	try {
+		pipe = JSON.parse(starter.body?.result?.content ?? '');
+	} catch {}
+	const echo = echoPipe('');
+	const tagline = `Sorts ${word} ledgers by date.`;
+	await write('fs_write', { path: made.pipePath ?? '', content: JSON.stringify({ ...pipe, source: echo.source, components: echo.components, description: tagline, store: { ...pipe.store, tagline } }, null, 2) });
+	await write('fs_write', { path: `${made.folder}/README.md`, content: `# RRV ledger sorter\n\n${tagline} Published by verify-rocketride-mcp.\n` });
+	await write('deploy.add_pipe', { pipe_path: made.pipePath ?? '', deploy_to: '@me' });
+
+	const query = `sorter for ${word} ledgers`;
+	const own = await ctx.call(s, 'search', { query, count: 5 });
+	ctx.write('own-pipe-search.json', own.body);
+	const pipeHit = (own.body?.results ?? []).find((h) => h.kind === 'pipe' && h.name.endsWith(`.${id}`));
+	ctx.check(`keyword search on the OSS engine finds the pipe for "${query}", word by word: no field holds the whole query, and it ranks first`, !own.error && pipeHit && own.body.results[0] === pipeHit, JSON.stringify((own.body?.results ?? []).map((h) => `${h.kind} ${h.name}`)));
+	ctx.check('the pipe hit names its execute tool and the args a run takes', pipeHit?.tool === 'execute_read' && JSON.stringify(Object.keys(pipeHit?.schema?.properties ?? {}).sort()) === '["files","params","text"]', JSON.stringify(pipeHit ?? {}).slice(0, 300));
+	const echoed = pipeHit ? await ctx.call(s, pipeHit.tool, { kind: pipeHit.kind, name: pipeHit.name, args: { text: `rrv ${word} echo` } }) : null;
+	ctx.check('the found pipe runs from the hit on the OSS engine and echoes its text', echoed && !echoed.error && JSON.stringify(echoed.body?.result?.outputs?.[0]?.result ?? '').includes(`rrv ${word} echo`), JSON.stringify(echoed?.body ?? {}).slice(0, 300));
+	if (echoed?.body?.result?.token) await opsFor(ctx, s)('terminate', { token: echoed.body.result.token });
 }
 
 const PERMISSIONS = ['read', 'write', 'destructive'];
