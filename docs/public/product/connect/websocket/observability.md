@@ -222,8 +222,9 @@ request sends `begin`.
 - **Termination:** `exitCode`, `exitMessage`.
 - **Pipeline flow:** `pipeflow.{totalPipes, byPipe}`, where `byPipe` maps each pipe
   id to its currently-active component stack (a live snapshot of what is running).
-- **Resource metrics:** `metrics.{cpu_percent, cpu_memory_mb, gpu_memory_mb}` plus
-  `peak_*` and `avg_*` variants of each.
+- **Resource metrics:** `metrics.{cpu_percent, cpu_memory_mb}` plus
+  `peak_*` and `avg_*` variants of each. The `gpu_*` fields are deprecated: the
+  server no longer samples the GPU, so they read 0 (`gpu_percent` is absent).
 - **Billing tokens:** `tokens.{cpu_utilization, cpu_memory, gpu_memory, total}`
   (100 tokens = $1).
 - **Awaiting its next request:** `awaitingRequestAfterRestart: true`, present

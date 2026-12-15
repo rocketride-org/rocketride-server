@@ -1670,7 +1670,8 @@ class TaskControl:
         only the first holder's. On a private engine the
         engine's counters are the owner's own work and pass through. On a
         shared engine they are every holder's work: the counts become this
-        control's own, the tokens this control's own share (R107), rates and
+        control's own (``requestsInFlight`` among them: this control's
+        requests not answered yet), the tokens this control's own share (R107), rates and
         engine-level diagnostics (warnings, errors, component stats, slowest
         documents, metrics, the status message, the exit text) are scrubbed,
         the body names this control, and no holder count rides anywhere
@@ -1731,6 +1732,9 @@ class TaskControl:
             currentObject='',
             currentSize=0,
         )
+        # The engine's figure counts every holder's requests: this control reads its own
+        if 'requestsInFlight' in body:
+            body['requestsInFlight'] = self.task.control_in_flight(self.key)
         # Step 2a: a shared engine names nobody; the body names this control
         # (its name already did, above)
         if 'project_id' in body:

@@ -1436,7 +1436,7 @@ interface TASK_STATUS {
 	serviceUp: boolean;        // ready to process requests
 	exitCode: number;          // 0 = success (exitMessage carries detail)
 	pipeflow: { totalPipes: number; byPipe: Record<number, string[]> };
-	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb, gpu_memory_mb + peaks (the avg_* fields read 0)
+	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb + peaks (the avg_* and gpu_* fields read 0; gpu_* are deprecated)
 	tokens: TASK_TOKENS;       // cumulative billing tokens: cpu_utilization, gpu_inference, gpu_memory, custom, total (cpu_memory reads 0)
 	advisoryUsage?: Record<string, number>; // counts measured and not charged: LLM tokens by llm.<kind>:<provider>:<model>
 	awaitingRequestAfterRestart?: boolean; // true only on a control a restart moved off its engine

@@ -312,6 +312,24 @@ def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens()
     assert body['metrics']['cpu_percent'] == 0.0 and body['tokens']['total'] == 0.0
 
 
+def test_a_shared_engines_holder_sees_its_own_requests_in_flight_never_the_engines_count():
+    """The engine's figure counts every holder's requests: a holder reads its own; a private engine's passes through."""
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        control_in_flight=lambda key: {'ctrl-a': 2}.get(key, 0),
+    )
+    control.engine_starting = False
+
+    assert control.project_status({'requestsInFlight': 7}, shared=True)['requestsInFlight'] == 2
+    assert control.project_status({'requestsInFlight': 7}, shared=False)['requestsInFlight'] == 7
+    control.key = 'ctrl-b'
+    assert control.project_status({'requestsInFlight': 7}, shared=True)['requestsInFlight'] == 0
+
+
 def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
     """R107: the tokens are the holder's own share, through every projection of the status."""
     own = {

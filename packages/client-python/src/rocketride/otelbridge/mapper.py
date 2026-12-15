@@ -882,10 +882,19 @@ class MetricsMapper:
             'rocketride.memory.cpu_mb.peak', unit='MBy', description='Peak engine CPU memory usage'
         )
         self._gpu_memory = meter.create_gauge(
-            'rocketride.memory.gpu_mb', unit='MBy', description='Engine GPU memory usage'
+            'rocketride.memory.gpu_mb',
+            unit='MBy',
+            description='Deprecated: the server no longer samples the GPU; always 0',
         )
         self._gpu_memory_peak = meter.create_gauge(
-            'rocketride.memory.gpu_mb.peak', unit='MBy', description='Peak engine GPU memory usage'
+            'rocketride.memory.gpu_mb.peak',
+            unit='MBy',
+            description='Deprecated: the server no longer samples the GPU; always 0',
+        )
+        self._requests_in_flight = meter.create_gauge(
+            'rocketride.requests.in_flight',
+            unit='{request}',
+            description='Requests the task has not answered yet',
         )
 
     def handle_status(self, body: dict) -> None:
@@ -922,3 +931,4 @@ class MetricsMapper:
         self._cpu_memory_peak.set(float(metrics.get('peak_cpu_memory_mb') or 0.0), attributes)
         self._gpu_memory.set(float(metrics.get('gpu_memory_mb') or 0.0), attributes)
         self._gpu_memory_peak.set(float(metrics.get('peak_gpu_memory_mb') or 0.0), attributes)
+        self._requests_in_flight.set(float(body.get('requestsInFlight') or 0), attributes)

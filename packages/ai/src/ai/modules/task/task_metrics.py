@@ -1,7 +1,7 @@
 """
 Task Metrics: Real-time resource utilization tracking for pipeline tasks.
 
-This module provides comprehensive metrics collection for CPU, memory, and GPU
+This module provides comprehensive metrics collection for CPU and memory
 resources during task execution. Metrics are sampled at configurable intervals
 and accumulated for billing and monitoring purposes.
 
@@ -9,7 +9,8 @@ Features:
 - Per-task CPU and memory tracking using psutil, or a runtime's own sampler
   (a container's ``docker stats``) when the task is not a local process
 - Monitors entire process tree (parent + all children recursively)
-- Per-process GPU memory tracking using nvidia-ml-py (NVIDIA GPUs only)
+- No GPU sampling: the status fields for GPU memory and utilization are deprecated and
+  never set (GPU usage is billed from the timers ``ai.common.models`` reports)
 - Thread-safe metrics accumulation via asyncio
 - Automatic cleanup on task completion
 
@@ -884,7 +885,7 @@ class TaskMetrics:
     """
     Real-time metrics collector for task resource utilization.
 
-    Tracks CPU, memory, and GPU usage with per-second sampling and provides
+    Tracks CPU and memory usage with per-second sampling and provides
     accumulated totals for billing and monitoring. Monitors the main process
     and all its child processes (recursive). Metrics are collected in a
     background asyncio task and updated atomically.
@@ -948,7 +949,7 @@ class TaskMetrics:
                 the identity above. False on a shared engine, which has no
                 single owner to charge (see ``_report_to_billing_system``).
             sampler: CPU and memory from the runtime when the task has no local PID
-                     (a container); the GPU half then reads zero
+                     (a container)
             ops: Puts a line on the engine's ops stream (``kind``, body): the
                 health line, when a report measured too little of the engine's CPU
             attribute_control: Who a control that has no entry on this engine
@@ -1166,7 +1167,6 @@ class TaskMetrics:
         self._sample_count: int = 0
         self._cpu_seconds: float = 0.0
         self._memory_mb_seconds: float = 0.0
-        self._gpu_memory_mb_seconds: float = 0.0
 
         # The runtime sampler's raw CPU percent (summed over cores): its
         # sample's CPU is this percent of the interval
@@ -1178,12 +1178,6 @@ class TaskMetrics:
         self._child_cpu: Dict[Tuple[int, float], float] = {}
         self._last_child_sample: Optional[float] = None
 
-        # GPU detection using pynvml (required for accurate per-process billing)
-        self._gpu_available: bool = False
-        self._gpu_count: int = 0
-        self._pynvml_available: bool = False
-        self._gpu_baseline_memory_mb: list[float] = []  # Baseline memory per GPU at start
-
         # Periodic billing report tracking (from constants)
         self._report_interval_seconds: float = CONST_BILLING_REPORT_INTERVAL
         self._last_report_time: float = time.time()
@@ -1191,7 +1185,6 @@ class TaskMetrics:
         # Track values at last report for delta calculation
         self._last_report_cpu_seconds: float = 0.0
         self._last_report_memory_mb_seconds: float = 0.0
-        self._last_report_gpu_memory_mb_seconds: float = 0.0
         self._last_report_tokens_cpu: float = 0.0
         self._last_report_tokens_memory: float = 0.0
         self._last_report_tokens_gpu: float = 0.0
@@ -1209,61 +1202,6 @@ class TaskMetrics:
         # Subprocess-reported metrics (absolute snapshots from >MET* protocol)
         self._subprocess_counters: dict[str, float] = {}
         self._subprocess_timers: dict[str, float] = {}
-
-        # Detect GPU capabilities using pynvml
-        self._detect_gpu()
-
-    def _detect_gpu(self) -> None:
-        """
-        Detect available NVIDIA GPUs using pynvml.
-
-        Uses NVIDIA Management Library (NVML) to detect GPU count. This is required
-        for accurate per-process GPU memory billing. If pynvml is not available or
-        no GPUs are found, GPU billing will be disabled for this task.
-        """
-        try:
-            import pynvml
-
-            # Initialize NVML
-            pynvml.nvmlInit()
-
-            # Get GPU count
-            self._gpu_count = pynvml.nvmlDeviceGetCount()
-            self._gpu_available = self._gpu_count > 0
-            self._pynvml_available = True
-
-            if self._gpu_available:
-                # Get driver version
-                driver_version = pynvml.nvmlSystemGetDriverVersion()
-
-                # Capture baseline memory for each GPU (for fallback billing)
-                for gpu_index in range(self._gpu_count):
-                    try:
-                        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-                        mem_info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-                        baseline_mb = float(mem_info.used // (1024 * 1024))
-                        self._gpu_baseline_memory_mb.append(baseline_mb)
-                    except Exception:
-                        self._gpu_baseline_memory_mb.append(0.0)
-
-                # Log GPU detection for debugging
-                debug(f'[TaskMetrics] Detected {self._gpu_count} NVIDIA GPU(s) for billing')
-                debug(f'[TaskMetrics] NVIDIA Driver Version: {driver_version}')
-                debug(f'[TaskMetrics] GPU baseline memory: {self._gpu_baseline_memory_mb} MB')
-
-        except ImportError:
-            # pynvml not available - GPU billing will be disabled
-            debug('[TaskMetrics] NVidia management library not installed')
-            self._gpu_available = False
-            self._gpu_count = 0
-            self._pynvml_available = False
-
-        except Exception as e:
-            # NVML initialization failed - GPU billing will be disabled
-            debug(f'[TaskMetrics] GPU detection failed: {e}')
-            self._gpu_available = False
-            self._gpu_count = 0
-            self._pynvml_available = False
 
     def set_service_up(self, value: bool) -> None:
         """Signal that the pipeline is ready (or no longer ready) to accept data.
@@ -1413,129 +1351,13 @@ class TaskMetrics:
         self._status.metrics.cpu_memory_mb = memory_bytes / (1024 * 1024)
         self._cpu_percent_raw = cpu_percent
 
-    def _sample_gpu(self) -> None:
-        """
-        Sample current GPU memory usage (per-process tree, across all GPUs), and the utilization
-        of the GPUs it runs on.
-
-        Queries all available NVIDIA GPUs using pynvml and sums memory for the main process
-        and all its children (recursive). A pipeline may spawn child processes that use GPUs,
-        and may use multiple GPUs, so we aggregate memory usage from all GPUs where our
-        process tree is found.
-
-        If pynvml is not available or fails, GPU memory is set to 0 (no GPU billing).
-
-        Utilization is a PERCENTAGE OF A DEVICE, which is all NVML reports -- there is no
-        per-process percent -- so it is read only for a GPU this process tree was found on, and
-        the highest of those is the one figure the status carries. Where there is nothing to
-        report it is left ABSENT (None) rather than 0, because 0 is a real reading: an idle GPU.
-        """
-        if not self._pynvml_available or self._process is None:
-            # No pynvml - GPU billing disabled (warning already logged at init).
-            # No local PID (a container) - nothing to match against NVML's processes.
-            self._status.metrics.gpu_memory_mb = 0.0
-            self._status.metrics.gpu_percent = None
-            return
-
-        try:
-            import pynvml
-
-            # Build set of PIDs to track (main process + all children)
-            pids_to_track = {self.pid}
-            try:
-                for child in self._process.children(recursive=True):
-                    try:
-                        pids_to_track.add(child.pid)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        continue
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                # Main process died while getting children
-                pass
-
-            # Query all GPUs and sum memory for our process tree
-            total_gpu_memory_mb = 0.0
-            gpu_percent: Optional[float] = None
-
-            for gpu_index in range(self._gpu_count):
-                try:
-                    # Get handle for this GPU
-                    handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-                    compute_procs = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)
-
-                    # Sum per-process memory for our process tree
-                    gpu_memory_this_gpu = 0.0
-                    found_our_process = False
-
-                    for proc in compute_procs:
-                        if proc.pid in pids_to_track:
-                            found_our_process = True
-                            if proc.usedGpuMemory is not None:
-                                # Per-process memory available (Linux, Windows TCC)
-                                gpu_memory_this_gpu += float(proc.usedGpuMemory // (1024 * 1024))
-
-                    # If we found our process but got no memory (all returned None)
-                    # Check if this is a driver limitation or genuinely zero usage
-                    if found_our_process and gpu_memory_this_gpu == 0.0:
-                        # Check if ANY process has memory reporting
-                        driver_supports_memory = any(p.usedGpuMemory is not None for p in compute_procs)
-
-                        if not driver_supports_memory:
-                            # Driver limitation (Windows WDDM) - use fallback
-                            if not hasattr(self, '_logged_fallback_billing'):
-                                debug('[TaskMetrics] WARNING: Driver does not support per-process GPU memory')
-                                debug('[TaskMetrics] Using total GPU memory minus baseline (approximation)')
-                                self._logged_fallback_billing = True
-
-                            # Fallback: total GPU memory - baseline
-                            mem_info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-                            current_total_mb = float(mem_info.used // (1024 * 1024))
-                            baseline_mb = (
-                                self._gpu_baseline_memory_mb[gpu_index]
-                                if gpu_index < len(self._gpu_baseline_memory_mb)
-                                else 0.0
-                            )
-                            gpu_memory_this_gpu = max(0.0, current_total_mb - baseline_mb)
-                        # else: driver supports it, our process truly has 0 memory
-
-                    total_gpu_memory_mb += gpu_memory_this_gpu
-
-                    if found_our_process:
-                        # This GPU is running something of ours, so its utilization is the
-                        # figure that stands for the task; the highest wins when the tree is on
-                        # more than one. A driver that does not answer leaves it absent.
-                        try:
-                            rate = pynvml.nvmlDeviceGetUtilizationRates(handle).gpu
-                        except Exception:
-                            rate = None
-                        if rate is not None:
-                            rate = float(rate)
-                            gpu_percent = rate if gpu_percent is None else max(gpu_percent, rate)
-
-                except Exception:
-                    # This GPU failed, continue to next one
-                    continue
-
-            self._status.metrics.gpu_memory_mb = total_gpu_memory_mb
-            self._status.metrics.gpu_percent = gpu_percent
-
-        except Exception as e:
-            # NVML sampling failed - log error once but don't crash
-            if not hasattr(self, '_logged_sampling_error'):
-                debug(f'[TaskMetrics] WARNING: GPU sampling failed: {e}')
-                self._logged_sampling_error = True
-            self._status.metrics.gpu_memory_mb = 0.0
-            self._status.metrics.gpu_percent = None
-
     def _track_peaks(self) -> None:
-        """Keep the current CPU, memory and GPU figures in the peaks: user-facing, whatever the billing gate."""
+        """Keep the current CPU and memory figures in the peaks: user-facing, whatever the billing gate."""
         self._status.metrics.peak_cpu_percent = max(
             self._status.metrics.peak_cpu_percent, self._status.metrics.cpu_percent
         )
         self._status.metrics.peak_cpu_memory_mb = max(
             self._status.metrics.peak_cpu_memory_mb, self._status.metrics.cpu_memory_mb
-        )
-        self._status.metrics.peak_gpu_memory_mb = max(
-            self._status.metrics.peak_gpu_memory_mb, self._status.metrics.gpu_memory_mb
         )
 
     def _accumulate_sample(self, interval: float) -> None:
@@ -1592,9 +1414,6 @@ class TaskMetrics:
         else:
             self._idle_cpu_ms += cpu_ms
         self._memory_mb_seconds += self._status.metrics.cpu_memory_mb * interval
-
-        if self._gpu_available:
-            self._gpu_memory_mb_seconds += self._status.metrics.gpu_memory_mb * interval
 
         # No averages are computed here: the status body is summable (ALB
         # seam 3, plan 7.5), so avg_* stay on the frozen contract at 0 and
@@ -1831,6 +1650,19 @@ class TaskMetrics:
             return
         self._advance(record, time.monotonic())
         record.in_flight -= 1
+
+    def control_in_flight(self, control_key: str) -> int:
+        """
+        The frames of one control this engine has not answered yet (``request_began`` less ``request_ended``).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The count; 0 for a control with nothing in flight here.
+        """
+        record = self._in_flight.get(control_key)
+        return max(0, record.in_flight) if record is not None else 0
 
     @staticmethod
     def _advance(record: InFlightTime, now: float) -> None:
@@ -2703,7 +2535,6 @@ class TaskMetrics:
         # internal tracking state stays consistent for tests and consumers.
         self._last_report_cpu_seconds = self._cpu_seconds
         self._last_report_memory_mb_seconds = self._memory_mb_seconds
-        self._last_report_gpu_memory_mb_seconds = self._gpu_memory_mb_seconds
         self._last_report_tokens_cpu = self._status.tokens.cpu_utilization
         self._last_report_tokens_memory = self._status.tokens.cpu_memory
         self._last_report_tokens_gpu = self._status.tokens.gpu_memory
@@ -2843,9 +2674,6 @@ class TaskMetrics:
                         read = reading is not None
                     else:
                         read = self._sample_cpu_memory()
-                    # BENCHMARK: GPU sampling commented out. The NVML call blocks the event loop
-                    # for about 600 ms every other sample when the GPU is idle (2026-12-14)
-                    # self._sample_gpu()
 
                     # Accumulate into totals; a sampler with no reading, or a process
                     # psutil cannot read, left the last values in place, which are not
@@ -3513,7 +3341,6 @@ class TaskMetrics:
             self._last_report_time = time.time()
             self._last_report_cpu_seconds = 0.0
             self._last_report_memory_mb_seconds = 0.0
-            self._last_report_gpu_memory_mb_seconds = 0.0
             self._last_report_tokens_cpu = 0.0
             self._last_report_tokens_memory = 0.0
             self._last_report_tokens_gpu = 0.0

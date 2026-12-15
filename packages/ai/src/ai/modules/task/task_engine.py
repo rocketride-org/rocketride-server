@@ -3275,7 +3275,7 @@ class TaskEngine(DAPBase):
         """
         Send data requests to task's data communication channel.
 
-        ``stream`` (BENCHMARK PROTOTYPE, 2026-12-14): the frame is one of a
+        ``stream``: the frame is one of a
         pipe's stream. It goes as an ``rrext_write_stream`` event numbered by
         this connection, nothing answers it, and ``{}`` is returned.
 
@@ -3632,11 +3632,14 @@ class TaskEngine(DAPBase):
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
+        # The status carries the requests in flight: its next broadcast shows this one
+        self._status_updated = True
         try:
             yield
         finally:
             if metrics is not None:
                 metrics.request_ended(control_key)
+            self._status_updated = True
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4180,7 +4183,7 @@ class TaskEngine(DAPBase):
 
         # Send final status update — the stream's LAST status. For a real
         # termination the utilization gauges are explicitly zeroed: the
-        # process is gone, so CPU/RAM/VRAM are zero BY DATA and charts
+        # process is gone, so CPU/RAM are zero BY DATA and charts
         # render generically from status events without
         # inferring process death. This MUST be the last status-shaped
         # broadcast of the task: it is emitted after metrics teardown and
@@ -4191,13 +4194,8 @@ class TaskEngine(DAPBase):
         try:
             self._status.metrics.cpu_percent = 0.0
             self._status.metrics.cpu_memory_mb = 0.0
-            self._status.metrics.gpu_memory_mb = 0.0
-            # The device's utilization is NOT the task's to zero: it was never
-            # the task's own figure (a GPU reports per device, not per process)
-            # and with the process gone there is nothing to read, so the field
-            # is ABSENT. A 0 would read as an idle GPU somebody measured, and
-            # the reading it carried before read as a task still burning one.
-            self._status.metrics.gpu_percent = None
+            # Nothing runs in a process that is gone
+            self._status.requestsInFlight = 0
             final_body = self._status.model_dump()
             final_body['final'] = True
             await self._forward_task_event(
@@ -4410,6 +4408,19 @@ class TaskEngine(DAPBase):
         # A copy: the body is handed out and must not change what is kept
         return {**final, 'custom': dict(final['custom'])} if final is not None else None
 
+    def control_in_flight(self, control_key: str) -> int:
+        """
+        The requests of one control this engine has not answered yet: what its holder reads on a shared engine.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The count; 0 once the run ended (its metrics are gone, and nothing is in flight).
+        """
+        metrics = self._task_metrics
+        return metrics.control_in_flight(control_key) if metrics is not None else 0
+
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
         """
         What was measured for one control on this engine so far, by counter name: shown, never charged (R520).
@@ -4546,6 +4557,9 @@ class TaskEngine(DAPBase):
         # silence no trace events arrive, so the periodic broadcast is what
         # keeps the published idle numbers current.
         self._refresh_idle_status()
+
+        # The requests this engine has not answered yet, as of this broadcast
+        self._status.requestsInFlight = self.requests_in_flight
 
         # Create status update event
         status_message = self.build_event(

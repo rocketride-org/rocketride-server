@@ -4913,20 +4913,41 @@ async def test_completed_is_set_with_the_end_state(exit_code, reported, stop_rea
 
 
 @pytest.mark.asyncio
-async def test_the_final_status_carries_no_gpu_reading():
-    """The last status of a task reads zero for the gauges that are zero by data, and ABSENT for the GPU nobody can read any more.
+async def test_a_status_broadcast_carries_the_requests_not_answered_yet():
+    """Every status names the requests sent to the engine's process and not answered yet."""
+    t = _ending_task(0)
+    t._an_open_by_pipe = {}
+    t._an_idle_total = t._an_idle_longest = t._an_idle_longest_at = t._an_idle_since = 0.0
+    t._data_client = SimpleNamespace(_pending_requests={1: object(), 2: object(), 3: object()})
 
-    A task that ended at 97% used to emit ``final: true`` carrying that 97:
-    the process is gone, so no device reading belongs to it, and a chart whose
-    last known value is 97 draws a finished task still burning a GPU. The
-    process's own gauges are different - its CPU and its memory really are
-    zero now, and are stated as zero.
+    await TaskEngine._send_status_update(t)
+    t._data_client._pending_requests.pop(1)
+    await TaskEngine._send_status_update(t)
+
+    sent = [call.args[1]['body']['requestsInFlight'] for call in t._forward_task_event.await_args_list]
+    assert sent == [3, 2]
+
+
+def test_a_controls_requests_in_flight_come_from_the_running_metrics():
+    """A shared engine's holder reads its own count: the metrics' record of it, and 0 once the run ended."""
+    t = SimpleNamespace(_task_metrics=SimpleNamespace(control_in_flight=lambda key: {'c-a': 2}.get(key, 0)))
+    assert TaskEngine.control_in_flight(t, 'c-a') == 2
+    assert TaskEngine.control_in_flight(t, 'c-b') == 0
+    t._task_metrics = None
+    assert TaskEngine.control_in_flight(t, 'c-a') == 0
+
+
+@pytest.mark.asyncio
+async def test_the_final_status_reads_zero_for_the_process_gauges():
+    """The last status of a task reads zero for the gauges that are zero by data: the process is gone.
+
+    The GPU fields are deprecated: the server never sets them, so they keep
+    their defaults (0 and absent) in every status, the final one included.
     """
     t = _ending_task(0)
     t._status.metrics.cpu_percent = 42.0
     t._status.metrics.cpu_memory_mb = 1024.0
-    t._status.metrics.gpu_memory_mb = 2048.0
-    t._status.metrics.gpu_percent = 97.0
+    t._status.requestsInFlight = 3
 
     await TaskEngine._terminated(t)
 
@@ -4936,9 +4957,10 @@ async def test_the_final_status_carries_no_gpu_reading():
         if call.args[1]['event'] == 'apaevt_status_update' and call.args[1]['body'].get('final')
     ]
     assert len(final) == 1, 'the final status is the last status-shaped broadcast of the task'
+    assert final[0]['requestsInFlight'] == 0, 'nothing runs in a process that is gone'
     metrics = final[0]['metrics']
-    assert (metrics['cpu_percent'], metrics['cpu_memory_mb'], metrics['gpu_memory_mb']) == (0.0, 0.0, 0.0)
-    assert metrics['gpu_percent'] is None, 'no reading, not a measured zero'
+    assert (metrics['cpu_percent'], metrics['cpu_memory_mb']) == (0.0, 0.0)
+    assert (metrics['gpu_memory_mb'], metrics['gpu_percent']) == (0.0, None), 'deprecated: never set'
 
 
 # ---------------------------------------------------------------------------

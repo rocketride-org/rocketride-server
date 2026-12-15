@@ -215,13 +215,13 @@ class TASK_METRICS(BaseModel):
         default=0.0, description='Current CPU utilization percentage (normalized 0-100%, per-process)'
     )
     cpu_memory_mb: float = Field(default=0.0, description='Current CPU memory (RAM) usage in megabytes (per-process)')
-    gpu_memory_mb: float = Field(default=0.0, description='Current GPU memory (VRAM) usage in megabytes (per-process)')
+    gpu_memory_mb: float = Field(
+        default=0.0,
+        description='Deprecated: the server no longer samples the GPU, so this is always 0. GPU usage is billed from the model timers, not from this field',
+    )
     gpu_percent: Optional[float] = Field(
         default=None,
-        description='Current GPU utilization percentage (0-100), or absent. It is the utilization of the '
-        'GPU the task was found running on, which is what NVML reports: a percentage belongs to the '
-        'device, not to one process. Absent when the host has no GPU, when nothing of this task is on a '
-        'GPU, or when the driver reports no utilization -- never 0, which would read as an idle GPU',
+        description='Deprecated: the server no longer samples the GPU, so this is always absent. GPU usage is billed from the model timers, not from this field',
     )
 
     # Peak values
@@ -230,7 +230,8 @@ class TASK_METRICS(BaseModel):
         default=0.0, description='Peak CPU memory usage in megabytes during task execution'
     )
     peak_gpu_memory_mb: float = Field(
-        default=0.0, description='Peak GPU memory usage in megabytes during task execution'
+        default=0.0,
+        description='Deprecated: the server no longer samples the GPU, so this is always 0. GPU usage is billed from the model timers, not from this field',
     )
 
     # Average values
@@ -245,7 +246,8 @@ class TASK_METRICS(BaseModel):
         'never server-side averages or rates; derive from samples client-side',
     )
     avg_gpu_memory_mb: float = Field(
-        default=0.0, description='Average GPU memory usage in megabytes over task lifetime'
+        default=0.0,
+        description='Deprecated: the server no longer samples the GPU, so this is always 0. GPU usage is billed from the model timers, not from this field',
     )
 
 
@@ -412,6 +414,12 @@ class TASK_STATUS(BaseModel):
     rateSize: int = Field(default=0, description='Current processing rate in bytes per second (instantaneous)')
 
     rateCount: int = Field(default=0, description='Current processing rate in items per second (instantaneous)')
+
+    requestsInFlight: int = Field(
+        default=0,
+        description='Requests sent to the task that it has not answered yet: the work running in it now. '
+        '0 when it is idle, and in its final status',
+    )
 
     # Service Health and Operational State
     serviceUp: bool = Field(
