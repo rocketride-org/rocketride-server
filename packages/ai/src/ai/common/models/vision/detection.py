@@ -59,6 +59,7 @@ class BackendSpec(NamedTuple):
 
 BACKENDS: Dict[str, BackendSpec] = {
     'rfdetr': BackendSpec(model='PekingU/rtdetr_r50vd', infer_edge=560, open_vocab=False),
+    'rfdetr-large': BackendSpec(model='PekingU/rtdetr_r50vd', infer_edge=704, open_vocab=False),
     'mmgdino': BackendSpec(model='IDEA-Research/grounding-dino-tiny', infer_edge=1333, open_vocab=True),
 }
 DEFAULT_BACKEND = 'rfdetr'
@@ -95,6 +96,7 @@ class RFDetrLoader:
         threshold: float = DEFAULT_THRESHOLD,
         device: Optional[str] = None,
         revision: Optional[str] = None,
+        backend: str = 'rfdetr',
     ):
         """Build the RF-DETR (or RT-DETR fallback) model.
 
@@ -104,6 +106,7 @@ class RFDetrLoader:
             device: Torch device string, or None to auto-pick.
             revision: Optional pinned model revision (RT-DETR fallback only; the rfdetr
                 package pins via its own version, not an HF revision).
+            backend: 'rfdetr' builds RF-DETR Base, 'rfdetr-large' builds RF-DETR Large.
         """
         from ai.common.torch import torch
 
@@ -123,7 +126,7 @@ class RFDetrLoader:
             # which aborts the embedded engine (see stub_matplotlib_pyplot).
             stub_matplotlib_pyplot()
 
-            from rfdetr import RFDETRBase  # type: ignore
+            from rfdetr import RFDETRBase, RFDETRLarge  # type: ignore
 
             # rfdetr saves its checkpoint as "rf-detr-base.pth" in the cwd. If the cwd is on
             # sys.path, site.py parses that binary .pth as a path-config file and crashes the
@@ -131,8 +134,9 @@ class RFDetrLoader:
             from depends import model_cache_dir
 
             with contextlib.chdir(model_cache_dir('rfdetr')):
-                self._model = RFDETRBase()
+                self._model = (RFDETRLarge if backend == 'rfdetr-large' else RFDETRBase)()
             self._impl = 'rfdetr'
+            logger.info(f'Loaded {type(self._model).__name__} for detection backend {backend}')
             # {class_id: name} from the model (defaults to COCO_CLASSES) — map ids to names.
             self._class_names = getattr(self._model, 'class_names', None) or {}
         except Exception as exc:
@@ -299,7 +303,7 @@ def _build_backend(
     """Construct the underlying detector for a backend.
 
     Args:
-        backend: 'rfdetr' (closed-set) or 'mmgdino' (open-vocab).
+        backend: 'rfdetr' / 'rfdetr-large' (closed-set) or 'mmgdino' (open-vocab).
         model_name: HF/package model id.
         device: Torch device string, or None to auto-pick.
         revision: Optional pinned model revision (HF backends only).
@@ -309,7 +313,7 @@ def _build_backend(
     """
     if backend == 'mmgdino':
         return MmGDinoLoader(model_name=model_name, device=device, revision=revision)
-    return RFDetrLoader(model_name=model_name, device=device, revision=revision)
+    return RFDetrLoader(model_name=model_name, device=device, revision=revision, backend=backend)
 
 
 class DetectorLoader(BaseLoader):
@@ -336,7 +340,7 @@ class DetectorLoader(BaseLoader):
 
         Args:
             model_name: HF/package model id (defaults to the backend's model).
-            backend: 'rfdetr' or 'mmgdino' (part of model identity).
+            backend: 'rfdetr', 'rfdetr-large' or 'mmgdino' (part of model identity).
             device: Local torch device; ignored when allocate_gpu is provided.
             allocate_gpu: Server callable (memory_gb, exclude_gpus) -> (gpu_index, device).
             exclude_gpus: GPU indices the allocator must avoid.
@@ -453,7 +457,7 @@ class Detector:
         """Set up the detector in proxy (model server) or local mode.
 
         Args:
-            backend: 'rfdetr' or 'mmgdino' (part of model identity).
+            backend: 'rfdetr', 'rfdetr-large' or 'mmgdino' (part of model identity).
             model_name: HF/package model id; defaults to the backend's model.
             device: None/'server' → model server when --modelserver is set; else a local device.
             threshold: Default confidence threshold (per-request; not part of identity).
