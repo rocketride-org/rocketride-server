@@ -266,6 +266,39 @@ def test_user_profile_must_identify_requested_user(tool, profile):
     assert 'blocked' not in result
 
 
+@pytest.mark.parametrize('identifier', [None, '', '  ', '..', 42])
+def test_search_rejects_match_without_usable_id(tool, identifier):
+    instance, client, _ = tool
+    client.request.return_value = [{'email': 'demo@example.com', 'user_id': identifier}]
+    result = instance.search_users({'email': 'demo@example.com'})
+    assert result['error_code'] == 'API_ERROR' and 'users' not in result
+
+
+@pytest.mark.parametrize(
+    'event',
+    [
+        {},
+        {'log_id': '  '},
+        {'log_id': 'secret: value'},
+        {'log_id': 'l2', 'user_id': 'other', 'type': 'limit_wc'},
+        {'_id': 'l2', 'user_id': None},
+    ],
+)
+def test_user_logs_reject_unusable_or_unrelated_evidence(tool, event):
+    instance, client, _ = tool
+    client.request.return_value = [{'log_id': 'l1', 'user_id': 'u'}, event]
+    result = instance.get_user_logs({'user_id': 'u'})
+    assert result['error_code'] == 'API_ERROR' and 'events' not in result
+    assert 'other' not in str(result) and 'secret' not in str(result)
+
+
+def test_user_logs_accept_legacy_ids_and_optional_user_id(tool):
+    instance, client, _ = tool
+    client.request.return_value = [{'_id': 'l1', 'user_id': 'u'}, {'log_id': 'l2'}]
+    result = instance.get_user_logs({'user_id': 'u'})
+    assert [item['log_id'] for item in result['events']] == ['l1', 'l2']
+
+
 def test_logs_are_bounded_and_derived_from_allowlist(tool):
     """Limit user logs and derive descriptions from known event types."""
     instance, client, _ = tool
@@ -366,6 +399,13 @@ def test_limit_wc_explains_an_ip_block_even_when_profile_is_not_blocked(tool):
         ('client:192.0.2.1', None),
         ('client 192.0.2.1', None),
         ('client 2001:db8::1', None),
+        ('client:2001:db8::1', None),
+        ('tenant:2001:db8::3', None),
+        ('client:::1', None),
+        ('client:2001:db8:0:0:0:0:0:1', None),
+        ('client:[2001:db8::1]:443', None),
+        ('tenant:2001:db8::1:login', None),
+        ('2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
         ('client:auth0:login', 'client:auth0:login'),
     ],
 )
@@ -383,6 +423,14 @@ def test_log_fields_remove_ip_addresses_but_preserve_benign_colons(tool, value, 
     assert result['client_name'] == result['connection'] == result['user_id'] == expected
     if expected is None:
         assert value not in str(result)
+
+
+def test_blocks_redact_colon_prefixed_ipv6(tool):
+    instance, client, _ = tool
+    client.request.return_value = {'blocked_for': [{'connection': 'tenant:2001:db8::3'}]}
+    result = instance.get_user_blocks({'user_id': 'u'})
+    assert result['has_blocks'] is True
+    assert result['blocks'][0]['connection'] is None
 
 
 def test_user_logs_maximum_is_enforced(tool):

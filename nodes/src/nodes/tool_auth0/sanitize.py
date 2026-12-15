@@ -88,30 +88,50 @@ def log_text(value):
         except ValueError:
             continue
         return None
-    for part in re.findall(r'[0-9A-Fa-f:.]+', value):
-        try:
-            ipaddress.ip_address(part.strip('.'))
-        except ValueError:
+    # A label separator can look like part of an IPv6 address. Try the
+    # possible boundaries, including compressed addresses with empty groups.
+    for part in re.findall(r'[0-9A-Fa-f:]+', value):
+        if '::' not in part and part.count(':') < 7:
             continue
-        return None
+        groups = part.split(':')
+        for start in range(len(groups) - 2):
+            # At most eight hextets, plus a leading or trailing empty group.
+            for end in range(start + 3, min(start + 9, len(groups)) + 1):
+                candidate = ':'.join(groups[start:end])
+                if '::' not in candidate and end - start != 8:
+                    continue
+                try:
+                    ipaddress.IPv6Address(candidate)
+                except ValueError:
+                    continue
+                return None
+    return value
+
+
+def _response_id(value):
+    """Require an identifier usable by the next helpdesk lookup."""
+    if not value or not value.strip() or value in ('.', '..'):
+        raise Auth0Error('API_ERROR', 'Auth0 returned an invalid identifier.')
     return value
 
 
 def user(value):
     """Select the user fields exposed to callers."""
     return {
-        'user_id': bounded_text(value.get('user_id'), 300),
+        'user_id': _response_id(bounded_text(value.get('user_id'), 300)),
         'email': profile_text(value.get('email'), 254),
         'name': profile_text(value.get('name'), 300),
         'email_verified': value.get('email_verified') if isinstance(value.get('email_verified'), bool) else None,
     }
 
 
-def event(value):
+def event(value, *, expected_user=None):
     """Select and sanitize authentication event fields."""
+    if expected_user is not None and value.get('user_id', expected_user) != expected_user:
+        raise Auth0Error('API_ERROR', 'Auth0 returned an unrelated user event.')
     event_type = log_text(value.get('type'))
     return {
-        'log_id': log_text(value.get('log_id') or value.get('_id')),
+        'log_id': _response_id(log_text(value.get('log_id') or value.get('_id'))),
         'date': log_text(value.get('date')),
         'type': event_type,
         'description': _EXPLANATIONS.get(event_type, _GENERIC),

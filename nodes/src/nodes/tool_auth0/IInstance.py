@@ -234,7 +234,7 @@ class IInstance(IInstanceBase):
                     'get_user_logs', identifier=user_id, params={'page': 0, 'per_page': limit, 'sort': 'date:-1'}
                 )
             )
-            result = [sanitize.event(item) for item in events[:limit]]
+            result = [sanitize.event(item, expected_user=user_id) for item in events[:limit]]
             return {'events': result, 'count': len(result)}
 
         return _run(op)
