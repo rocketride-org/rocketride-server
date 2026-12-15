@@ -998,6 +998,112 @@ def test_a_late_private_route_on_a_page_path_stays_behind_auth(web_server, shell
     assert client.get('/late').status_code == 401
 
 
+def _register_on_first_ask(web_server, path, handler, methods, **kwargs):
+    """Register a route the moment the auth check asks the page predicate about ``path``.
+
+    Forces the interleaving of rocketride-org/rocketride-server#3166: the
+    middleware judges the path on the old route table (no real route, so a
+    page), and the router matches it on the new one.
+    """
+    is_public_path = pages_mod.is_public_path
+    done = []
+
+    def racing(asked):
+        public = is_public_path(asked)
+        if asked == path and not done:
+            done.append(True)
+            web_server.add_route(path, handler, methods, **kwargs)
+        return public
+
+    web_server._public_predicates[web_server._public_predicates.index(is_public_path)] = racing
+
+
+def test_a_private_route_added_after_the_auth_check_refuses_the_request(web_server, shell_root, monkeypatch):
+    client = _start_engine(web_server, monkeypatch)  # anonymous
+    _register_on_first_ask(web_server, '/raced', _real_route, ['GET'])
+
+    resp = client.get('/raced')
+
+    assert resp.status_code == 401 and resp.text != 'real route'
+    # The next request is judged on the new table: private, and still refused.
+    assert client.get('/raced').status_code == 401
+
+
+def test_a_raw_route_added_after_the_auth_check_refuses_the_request(web_server, shell_root, monkeypatch):
+    client = _start_engine(web_server, monkeypatch)  # anonymous
+    is_public_path = pages_mod.is_public_path
+
+    def racing(asked):
+        public = is_public_path(asked)
+        if asked == '/raced-raw' and not any(getattr(r, 'path', None) == '/raced-raw' for r in web_server.app.routes):
+            web_server.add_raw_route(Route('/raced-raw', _real_route, methods=['GET']))
+        return public
+
+    web_server._public_predicates[web_server._public_predicates.index(is_public_path)] = racing
+
+    resp = client.get('/raced-raw')
+
+    assert resp.status_code == 401 and resp.text != 'real route'
+
+
+def test_a_public_route_added_after_the_auth_check_still_answers(web_server, shell_root, monkeypatch):
+    # The guard is for routes that need auth: one registered public=True
+    # serves an anonymous caller whichever table judged the request.
+    client = _start_engine(web_server, monkeypatch)  # anonymous
+    _register_on_first_ask(web_server, '/raced-public', _real_route, ['GET'], public=True)
+
+    resp = client.get('/raced-public')
+
+    assert resp.status_code == 200 and resp.text == 'real route'
+
+
+def test_a_private_route_is_guarded_when_it_is_built(web_server):
+    # The guard is in the route's class, so the route has it before it joins
+    # the route table: no instant in which a request finds it unguarded.
+    guarded = web_server.app.router.route_class
+    web_server.add_route('/built-private', _real_route, ['GET'])
+    web_server.add_route('/built-public', _real_route, ['GET'], public=True)
+
+    private_route, public_route = web_server.app.router.routes[-2:]
+    assert isinstance(private_route, guarded)
+    assert not isinstance(public_route, guarded)
+
+
+def test_a_route_registered_through_fastapi_directly_is_guarded_too(web_server, shell_root, monkeypatch):
+    client = _start_engine(web_server, monkeypatch)  # anonymous
+    is_public_path = pages_mod.is_public_path
+
+    def racing(asked):
+        public = is_public_path(asked)
+        if asked == '/raced-direct' and not any(
+            getattr(r, 'path', None) == '/raced-direct' for r in web_server.app.routes
+        ):
+            web_server.app.add_api_route('/raced-direct', _real_route, methods=['GET'])
+            web_server._keep_catch_all_last()
+        return public
+
+    web_server._public_predicates[web_server._public_predicates.index(is_public_path)] = racing
+
+    resp = client.get('/raced-direct')
+
+    assert resp.status_code == 401 and resp.text != 'real route'
+
+
+def test_a_private_route_still_serves_an_authenticated_caller(web_server, shell_root, monkeypatch):
+    # Only a request let through by the page predicate carries the mark.
+    client = _start_engine(web_server, monkeypatch, before_fallback=[('/mine', _real_route, ['GET'], {})])
+    monkeypatch.setattr(web_server, 'public_route_kind', lambda path: None)
+
+    async def authenticated(request):
+        return None
+
+    monkeypatch.setattr(web_server, 'authenticate_request', authenticated)
+
+    resp = client.get('/mine')
+
+    assert resp.status_code == 200 and resp.text == 'real route'
+
+
 def test_fallback_never_makes_a_private_route_public(web_server, shell_root, monkeypatch):
     # The catch-all is not registered public; a private route stays behind
     # auth even though the catch-all's path pattern matches every path.
@@ -1065,7 +1171,7 @@ def test_unknown_paths_404_for_every_method(web_server, shell_root, monkeypatch)
     client = _start_engine(
         web_server, monkeypatch, before_fallback=[('/only-post', _real_route, ['POST'], {'public': True})]
     )
-    monkeypatch.setattr(web_server, 'is_public_route', lambda path: True)  # an authenticated caller
+    monkeypatch.setattr(web_server, 'public_route_kind', lambda path: 'route')  # an authenticated caller
     for method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'PROPFIND'):
         assert client.request(method, '/nothing/here').status_code == 404, method
     # A real route's path with another method keeps the router's 405.
@@ -1188,7 +1294,7 @@ def test_router_outcomes_for_unclaimed_paths_are_preserved(web_server, shell_roo
             ('/only-get', _real_route, ['GET'], {'public': True}),
         ],
     )
-    monkeypatch.setattr(web_server, 'is_public_route', lambda path: True)  # an authenticated caller
+    monkeypatch.setattr(web_server, 'public_route_kind', lambda path: 'route')  # an authenticated caller
     resp = client.get('/only-post')
     assert resp.status_code == 405 and resp.headers['allow'] == 'POST'
     resp = client.get('/only-get/')
@@ -1207,7 +1313,7 @@ def test_a_slash_twin_redirect_is_never_protocol_relative(web_server, shell_root
     client = _start_engine(
         web_server, monkeypatch, before_fallback=[('/{rest:path}/', _real_route, ['GET'], {'public': True})]
     )
-    monkeypatch.setattr(web_server, 'is_public_route', lambda path: True)
+    monkeypatch.setattr(web_server, 'public_route_kind', lambda path: 'route')
     resp = client.get('http://testserver//evil.example')
     assert resp.status_code == 404 and 'location' not in resp.headers
     resp = client.get('/fine')  # an ordinary twin still redirects
