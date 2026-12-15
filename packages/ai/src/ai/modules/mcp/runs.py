@@ -38,7 +38,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from . import identity
-from .errors import HardError, normalize_error
+from .errors import HardError, ToolError, normalize_error
 from .functions import encode, run_signals
 from .registry import RUN_KEEP_SECONDS, TaskRegistry
 from .tooling import Outcome
@@ -47,6 +47,9 @@ TASKS_EXTENSION = 'io.modelcontextprotocol/tasks'
 
 # How long an app without tasks waits for a pipe's answer before it gets "still running".
 ANSWER_SECONDS = 45.0
+
+# How many pipe runs one caller may have working at once; each holds an engine client of its own.
+MAX_WORKING_RUNS = 16
 
 POLL_INTERVAL_MS = 5000
 OUTPUT_DIR = 'mcp-runs'
@@ -167,6 +170,12 @@ class Runs:
 
     def start(self, owner: str, target: str, text: Optional[str], files: List[str], params: Dict[str, Any]) -> Run:
         """Start running ``target`` in the background, as the caller of this request."""
+        if self._registry.working_runs(owner) >= MAX_WORKING_RUNS:
+            raise ToolError(
+                'TooManyRuns',
+                f'You already have {MAX_WORKING_RUNS} pipe runs going.',
+                'Wait for one to finish (execute_read monitor with its token) or stop one (execute_write terminate).',
+            )
         stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
         run = Run(
             id=secrets.token_urlsafe(24),
@@ -187,7 +196,14 @@ class Runs:
         try:
             await asyncio.wait_for(asyncio.shield(run.worker), ANSWER_SECONDS)
         except TimeoutError:
-            await run.started.wait()
+            try:
+                await asyncio.wait_for(run.started.wait(), ANSWER_SECONDS)
+            except TimeoutError:
+                raise ToolError(
+                    'Timeout',
+                    f'The pipe {run.target} has not started after {2 * ANSWER_SECONDS:g} seconds. It may still start.',
+                    'Check execute_read get_tasks before running it again.',
+                ) from None
         if run.status == 'failed':
             raise HardError((run.error or {}).get('message', run.message))
         if run.outcome is not None:
@@ -229,6 +245,8 @@ class Runs:
             run.note('cancelled', 'Cancelled. Work a node finished before the cancel stays done.')
         except Exception as exc:  # noqa: BLE001 - every way a run ends is recorded
             try:
+                if isinstance(exc, HardError):
+                    raise exc
                 envelope = normalize_error(exc)
             except HardError as hard:
                 run.note('failed', hard.message, error={'code': types.INTERNAL_ERROR, 'message': hard.message})

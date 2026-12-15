@@ -365,13 +365,6 @@ def _finished_requests(status: Dict[str, Any]) -> int:
     return int(status.get('completedCount') or 0) + int(status.get('failedCount') or 0)
 
 
-def _in_flight(status: Dict[str, Any]) -> int:
-    """The run's own requests still open, as the engine publishes them (``inFlightCount``)."""
-    if 'inFlightCount' in status:
-        return int(status.get('inFlightCount') or 0)
-    return max(0, int(status.get('totalCount') or 0) - _finished_requests(status))
-
-
 def _verdict(token: str, status: Dict[str, Any], ended: bool) -> str:
     """Why the run is done now, or '' while it is not."""
     if ended or status.get('state') in (5, 6) or status.get('completed'):
@@ -379,7 +372,7 @@ def _verdict(token: str, status: Dict[str, Any], ended: bool) -> str:
     if run_signals.open(token):
         # Our runner writes the output to the store after the last request: wait for its signal
         return ''
-    if _in_flight(status) == 0:
+    if int(status.get('inFlightCount') or 0) == 0:
         if run_signals.event(token).is_set():
             return 'finished'
         if _finished_requests(status) > 0:

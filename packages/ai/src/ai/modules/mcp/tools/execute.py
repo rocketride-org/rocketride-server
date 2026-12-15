@@ -19,8 +19,8 @@ its nodes') and its parameters. It refuses the wrong tool with the same error a 
 any parameter the pipe does not let a model set (``tool: false``), and asks first when the pipe is
 destructive. Then the runner (``runs.py``) runs that rung and version, so the check and the run see
 the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
-``submit`` and ``send`` take an inline pipeline or a run token, never an address, so no pipe runs by
-address past that check.
+``submit``, ``send``, ``chat`` and ``send_files`` take an inline pipeline or a run token, never an
+address, so no pipe runs by address past that check.
 """
 
 import asyncio
@@ -45,7 +45,7 @@ TOOL_FOR_KIND = {'read': 'execute_read', 'write': 'execute_write', 'delete': 'ex
 TOOL_FOR_PERMISSION = {'read': 'execute_read', 'write': 'execute_write', 'destructive': 'execute_destructive'}
 
 # Arguments through which a function would run a published pipe by its address.
-_ADDRESS_ARGS = {'submit': 'name', 'send': 'token', 'send_files': 'token'}
+_ADDRESS_ARGS = {'submit': 'name', 'send': 'token', 'chat': 'token', 'send_files': 'token'}
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
 CALL_SECONDS = 120

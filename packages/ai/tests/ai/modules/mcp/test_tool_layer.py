@@ -415,6 +415,11 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
         by_name = _payload(
             await client.call_tool('execute_write', _function('submit', {'name': 'dev.echo', 'data': 'x'}))
         )
+        chat = _payload(
+            await client.call_tool(
+                'execute_write', _function('chat', {'token': 'dev.echo', 'question': {'questions': []}})
+            )
+        )
 
     result = _payload(ran)['result']
     assert [(p.data, p.mimetype, p.params, p.objinfo.get('name')) for p in sdk.pipes] == [
@@ -431,6 +436,7 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
     )
     assert missing['error_type'] == 'NotFound' and 'in/none.txt' in missing['message']
     assert by_name['error_type'] == 'UsePipe' and 'kind: "pipe"' in by_name['hint']
+    assert chat['error_type'] == 'UsePipe'
     assert sdk.submitted == ['@me/dev.echo:3']
 
 
@@ -439,6 +445,7 @@ async def test_a_run_past_the_answer_time_says_still_running_and_monitor_waits_f
     from ai.modules.mcp import functions, runs
 
     monkeypatch.setattr(runs, 'ANSWER_SECONDS', 0.05)
+    monkeypatch.setattr(runs, 'MAX_WORKING_RUNS', 1)
     sdk = PipeSDK()
     sdk.gate.clear()
     sdk.get_task_status = _status
@@ -446,12 +453,14 @@ async def test_a_run_past_the_answer_time_says_still_running_and_monitor_waits_f
     sdk.add_monitor = sdk.remove_monitor = _nothing
     async with Client(_server(sdk)) as client:
         running = _payload(await client.call_tool('execute_read', _pipe({'text': 'slow'})))['result']
+        second = _payload(await client.call_tool('execute_read', _pipe({'text': 'one too many'})))
         asyncio.get_running_loop().call_later(0.05, sdk.gate.set)
         waited = _payload(
             await client.call_tool('execute_read', _function('monitor', {'token': running['token'], 'timeout': 5}))
         )
 
     assert running['status'] == 'running' and running['token'] == RUN and 'monitor' in running['next']
+    assert second['error_type'] == 'TooManyRuns' and len(sdk.pipes) == 1
     assert waited['result']['done'] and waited['result']['reason'] == 'finished'
     assert json.loads(sdk.files[running['output_path']])['result']['outputs'][0]['result'] == {'answers': ['SLOW']}
     assert functions.run_signals.open(RUN) == 0

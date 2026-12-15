@@ -253,8 +253,12 @@ class TaskRegistry:
     # ------------------------------------------------------------------
 
     def add_run(self, run: Any) -> None:
-        """Keep the record of a pipe run under its ``id``."""
+        """Keep the record of a pipe run under its ``id``, dropping the oldest finished ones over ``MAX_RUNS``."""
         self._forget_runs()
+        for old in [old for old in self._runs.values() if old.finished_at is not None]:
+            if len(self._runs) < MAX_RUNS:
+                break
+            self._runs.pop(old.id, None)
         self._runs[run.id] = run
 
     def run(self, run_id: str) -> Optional[Any]:
@@ -262,10 +266,13 @@ class TaskRegistry:
         self._forget_runs()
         return self._runs.get(run_id)
 
+    def working_runs(self, owner: str) -> int:
+        """How many of ``owner``'s pipe runs are still working."""
+        return sum(1 for run in self._runs.values() if run.owner == owner and run.finished_at is None)
+
     def _forget_runs(self) -> None:
-        """Drop finished runs older than ``RUN_KEEP_SECONDS``, then the oldest finished ones over ``MAX_RUNS``."""
+        """Drop finished runs older than ``RUN_KEEP_SECONDS``."""
         now = time.time()
-        finished = [run for run in self._runs.values() if run.finished_at is not None]
-        for run in finished:
-            if now - run.finished_at > RUN_KEEP_SECONDS or len(self._runs) >= MAX_RUNS:
+        for run in [run for run in self._runs.values() if run.finished_at is not None]:
+            if now - run.finished_at > RUN_KEEP_SECONDS:
                 self._runs.pop(run.id, None)
