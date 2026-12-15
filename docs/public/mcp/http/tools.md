@@ -58,6 +58,7 @@ deployed engine has 119.
 | `DownloadFailed` | The server couldn't download the file ChatGPT attached. |
 | `SearchUnavailable` | The search index didn't answer. |
 | `TooManyRuns` | You already have 16 pipe runs going. |
+| `Changed` | `deploy.run`'s deployment moved to another version while the call checked it, so the run was stopped. Call again. |
 | `BadRequest` | `scaffold_node` refused its arguments. |
 
 Any other `error_type` is the engine's own error, named by its exception class, such as
@@ -93,7 +94,8 @@ Each result says how to call it:
 ```
 
 Each result also has `schema`, the JSON Schema the call's `args` must match. `asks_first` is
-`always`, `when it reaches @org or @public`, or `never`.
+`always`, `when it reaches @org or @public`, `when the pipe is destructive, or it reaches @org or
+@public` (`deploy.run`), or `never`.
 
 A pipe result has `"kind": "pipe"`, the pipe's address as `name`, and its `title`, `description`,
 `publisher`, `audience`, `pricing` and `readme` link. Its `schema` takes `text`, `files` and
@@ -142,6 +144,10 @@ Each tool runs only its own kind:
   directly, and messages to store reviewers. It also runs pipes with a node that can delete.
 
 A function sent to the wrong execute tool returns `WrongTool`, with the right tool in `tool`.
+`deploy.run` is the one exception to its group's column: it starts a deployed pipe now, so it runs
+through the tool for that pipe's permission, like a [published pipe](#run-a-published-pipe), and
+asks first when the pipe is destructive. Search names `execute_write` for it, and the wrong tool
+names the right one.
 
 ### Functions
 

@@ -48,7 +48,8 @@ A function result:
 ```
 
 Each result also has `schema`, the full JSON Schema that `args` must match. `asks_first` is
-`always`, `when it reaches @org or @public`, or `never`.
+`always`, `when it reaches @org or @public`, `when the pipe is destructive, or it reaches @org or
+@public` (`deploy.run`), or `never`.
 
 A pipe result has `kind: "pipe"`, its address as `name`, and `title`, `description`, `publisher`,
 `audience`, `pricing`, `tool`, `asks_first` (`always` or `never`), `schema` and, when it has one,
@@ -73,7 +74,11 @@ Call the tool the search result named, with `{kind, name, args}`:
 A success is `{ok: true, result}`. Each tool runs only its own kind: read functions through
 `execute_read`, write functions through `execute_write`, and delete functions through
 `execute_destructive`. The wrong tool returns `WrongTool` with `tool`, the right one. Call it again
-there with the same arguments.
+there with the same arguments. One exception: `deploy.run` starts a deployed pipe, so it runs through
+the tool for that pipe's permission, as `kind: "pipe"` does, and asks first when the pipe is
+destructive. Search names `execute_write` for it, and the wrong tool names the right one. If the
+deployment moves to another version while the call checks it, the run is stopped and the call
+returns `Changed`. Call it again.
 
 An execute call waits at most 120 seconds for the engine, then returns `Timeout`. The change may
 still happen, so check before you call again (`get_task_status`, `deploy.list` or `fs_stat`).
@@ -101,6 +106,7 @@ A failure is `{ok: false, error_type, message, hint}`. Follow the hint.
 | `DownloadFailed` | The server couldn't download the file ChatGPT attached. |
 | `SearchUnavailable` | The search index didn't answer. |
 | `TooManyRuns` | You already have 16 pipe runs going. |
+| `Changed` | `deploy.run`'s deployment moved to another version while the call checked it. The run it started was stopped. Call again. |
 | `BadRequest` | `scaffold_node` refused its arguments. |
 | any other | The engine's own error, named by its exception class, such as `CommandException`. |
 
