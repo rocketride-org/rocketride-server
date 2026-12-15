@@ -340,6 +340,9 @@ A pipe version needs a real README to go live for any audience. The README must 
 says how to fix it. Search finds published pipes by their READMEs. A pipe that went live without
 a README before this rule stays live, but search doesn't show it.
 
+`deploy.add` takes an inline pipeline, which carries no README. It adds a version, but its
+`deploy_to` is refused, so publish pipes with `deploy.add_pipe`.
+
 ## When the server asks first
 
 The server asks you before:
@@ -360,7 +363,8 @@ can publish or change something there:
 
 | Function | Argument | What it can reach |
 | --- | --- | --- |
-| `deploy.add`, `deploy.add_pipe` | `deploy_to` | `@me`, `@<team>`, `=team/<id>`, `@org` or `@public` |
+| `deploy.add_pipe` | `deploy_to` | `@me`, `@<team>`, `=team/<id>`, `@org` or `@public` |
+| `deploy.add` | `deploy_to` | The same, but the README rule refuses it (see [Publish a pipe](#publish-a-pipe)). |
 | `deploy.deploy` | `team_id` | The same audiences. |
 | `deploy.run`, `deploy.enable`, `deploy.disable`, `deploy.remove`, `deploy.set_schedule`, `deploy.pause_schedule`, `deploy.resume_schedule` | `team_id` | A deployment at any of those audiences. |
 | `publish_app`, `remove_app_publish`, `disable_app_publish` | `target` | `@me`, `@<team>`, `@org` (org admins) or `@public` (approved versions only). |

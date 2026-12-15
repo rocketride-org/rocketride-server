@@ -257,14 +257,15 @@ Only a published pipe takes a store file by path. An inline pipeline takes text 
 
 A version can't go live for any audience without a real README: named in the `store` block, not
 empty, and not the starter text. The refusal says how to fix it. Pipes already live without one
-stay live, but search doesn't show them.
+stay live, but search doesn't show them. `deploy.add` takes an inline pipeline, which carries no
+README, so it can add a version but its `deploy_to` is refused. Publish with `deploy.add_pipe`.
 
 What each deploy function can publish to. The account check decides who may.
 
 | Function | Argument | Audiences |
 | --- | --- | --- |
-| `deploy.add`, `deploy.add_pipe` | `deploy_to` | `@me`, `@<team>`, `=team/<id>`, `@org`, `@public` |
-| `deploy.deploy` | `team_id` | the same |
+| `deploy.add_pipe` | `deploy_to` | `@me`, `@<team>`, `=team/<id>`, `@org`, `@public` |
+| `deploy.deploy` | `team_id` | the same, for a version with a real README |
 | `deploy.set_schedule`, `deploy.run`, `deploy.enable`, `deploy.disable`, `deploy.remove` | `team_id` | a deployment at any of those |
 | `publish_app` | `target` | `@me`, `@<team>`, `@org` (org admins), `@public` (approved versions only) |
 
