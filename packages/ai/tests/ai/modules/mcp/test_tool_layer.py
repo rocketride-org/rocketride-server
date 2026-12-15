@@ -473,6 +473,9 @@ async def test_send_files_feeds_an_inline_run_files_read_as_the_caller_from_thei
         listed = _payload(await client.call_tool('search', {'group': 'running'}))
         sent = await client.call_tool('execute_write', send_files('in/a.txt'))
         missing = _payload(await client.call_tool('execute_write', send_files('in/none.txt', '/etc/hosts')))
+        no_token = _payload(
+            await client.call_tool('execute_write', _function('send_files', {'token': '', 'files': ['in/a.txt']}))
+        )
         caller['sdk'] = bob
         theirs = _payload(await client.call_tool('execute_write', send_files('in/a.txt')))
 
@@ -482,6 +485,9 @@ async def test_send_files_feeds_an_inline_run_files_read_as_the_caller_from_thei
         (INLINE, b'from the store', {'shout': True}, 'a.txt')
     ]
     assert result['outputs'] == [{'input': 'in/a.txt', 'result': {'answers': ['FROM THE STORE']}}]
+    assert result['pipe'] == f'inline run {INLINE}' and result['token'] == INLINE
+    # an empty token names no run: refused before anything is checked against it or started
+    assert no_token['error_type'] == 'InvalidArguments' and 'token' in no_token['message']
     assert json.loads(alice.files[result['output_path']])['result']['outputs'] == result['outputs']
     assert sent.content[-1].text == UNTRUSTED_NOTICE and alice.submitted == []
     assert missing['error_type'] == 'NotFound' and 'in/none.txt, /etc/hosts' in missing['message']

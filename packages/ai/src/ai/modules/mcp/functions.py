@@ -625,7 +625,7 @@ async def database_transaction(
 
 async def send_files(
     client: Any,
-    token: str,
+    token: Annotated[str, Field(min_length=1)],
     files: Annotated[List[str], Field(min_length=1)],
     params: Optional[Dict[str, Any]] = None,
 ) -> Any:

@@ -230,7 +230,7 @@ def _executor(tool: str, table: Dict[str, Function]):
                 await _started_as_checked(call.engine, deployed, result)
         if owner:
             token, files, params = kwargs['token'], kwargs['files'], kwargs.get('params') or {}
-            return await _handed(call, call.runs.start(owner, token, None, files, params, token=token))
+            return await _handed(call, call.runs.start(owner, f'inline run {token}', None, files, params, token=token))
         return Outcome({'ok': True, 'result': encode(result)}, untrusted=fn.untrusted, more=_more(fn))
 
     return execute

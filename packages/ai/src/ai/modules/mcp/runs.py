@@ -74,7 +74,7 @@ class Run:
         id: The random run id, which is also the MCP task id.
         owner: Who started it (``owner_of``); only they can read or cancel it.
         target: What runs: ``<root>/<address>[:<version>]``, as ``interfaces()`` resolved it, or the
-            token of the inline run ``send_files`` feeds.
+            inline run ``send_files`` feeds (``inline run <token>``).
         output_path: Where in the caller's store the runner writes what the pipe answered.
         status: The task status: ``working``, ``completed``, ``failed`` or ``cancelled``. A pipe
             that answered with an error is ``completed`` with an error result; ``failed`` is a lost
@@ -345,7 +345,7 @@ async def _start(engine: Any, run: Run) -> Dict[str, Any]:
     it starts waits for that answer and stops the run if this start made it, so no run is left going
     whose token nobody holds. A run that already has its token (``send_files``) starts nothing.
     """
-    if run.token:
+    if run.token is not None:
         started = {'token': run.token}
     else:
         started = await _submit(engine, run)
