@@ -57,7 +57,7 @@ import threading
 import weakref
 from typing import Any, Dict, Optional, Tuple
 
-from .base import is_model_server_enabled
+from .base import is_model_server_enabled, load_status
 
 # =============================================================================
 # CONSTANTS
@@ -202,7 +202,7 @@ def acquire(loader_cls: Any, *args: Any, owner: Any = None, **kwargs: Any) -> Sh
     try:
         with slot.lock:
             if not slot.loaded:
-                with _load_lock:
+                with load_status(name or loader_cls.LOADER_TYPE), _load_lock:
                     slot.model, slot.metadata, slot.gpu_index = loader_cls.load(*args, **kwargs)
                 slot.loaded = True
     except BaseException:
