@@ -70,9 +70,13 @@ from __future__ import annotations
 
 import builtins
 import collections
+import copy
 import enum
 import functools
 import importlib
+import inspect
+import re
+import string
 import subprocess
 import operator
 import sys
@@ -299,6 +303,14 @@ _WITHHELD: Dict[str, tuple] = {
         'use collections.namedtuple, typing.NamedTuple or a dict instead',
     ),
     'string.Formatter': ('a custom string formatter', 'use an f-string or the format() builtin instead'),
+    'collections.UserString.format': (
+        "a wrapper for str's format*() methods, unsafe for the same reason",
+        'use an f-string or the format() builtin instead',
+    ),
+    'collections.UserString.format_map': (
+        "a wrapper for str's format*() methods, unsafe for the same reason",
+        'use an f-string or the format() builtin instead',
+    ),
     'typing.get_type_hints': (
         'type-hint evaluation',
         "use typing.get_origin and typing.get_args on the type itself instead; an origin such as list is Python's "
@@ -470,6 +482,8 @@ _WITHHELD_FUNCTION_NAMES = (
     'calendar.TextCalendar.prmonth',
     'calendar.TextCalendar.prweek',
     'calendar.TextCalendar.pryear',
+    'collections.UserString.format',
+    'collections.UserString.format_map',
 )
 
 
@@ -491,6 +505,109 @@ def _find_objects(dotted_names: tuple) -> Dict[int, tuple]:
 
 _SHARED_OBJECTS = _find_objects(_SHARED_OBJECT_NAMES)
 _WITHHELD_FUNCTIONS = _find_objects(_WITHHELD_FUNCTION_NAMES)
+
+# Every name in _WITHHELD, refused by identity wherever it is reached, not only when read straight off its own
+# module: a forwarding object (typing.Annotated[module, ...], a types.GenericAlias, ...) that is not itself a
+# module escapes the module name-allowlist check in _guarded_getattr, but still hands out the very same object.
+_WITHHELD_BY_NAME = _find_objects(tuple(_WITHHELD))
+
+
+def _safe_deepcopy(x: Any, memo: Any = None, _nil: Any = []) -> Any:  # noqa: B006 - copy.deepcopy's own signature
+    """``copy.deepcopy``, with a memo of its own: a memo the script passes (positional, keyword, through
+    ``functools.partial``, or a dict subclass with its own ``get``/``__setitem__``) is never handed to the real
+    ``copy.deepcopy``, so it is never filled with the objects met while copying (#4302): memoization within one
+    call still works (deepcopy still needs some memo to track self-references), it is only never the script's.
+    """
+    return copy.deepcopy(x, {})
+
+
+_safe_deepcopy.__name__ = _safe_deepcopy.__qualname__ = 'deepcopy'
+
+# re.DEBUG (128): the sandbox already withholds the name (it is not on re's list in _MODULE_NAMES), but a script
+# that spells the same bit as a plain int, or as re.RegexFlag(128), reaches it anyway and re prints the pattern's
+# parse tree to the process's real stdout past the sandbox's print(). Refused by the flags value itself, in every
+# re function that takes one, not only when the name re.DEBUG is read.
+_RE_DEBUG_BIT = 128
+_RE_DEBUG_REFUSED = (
+    "'re.DEBUG' is not available in the sandbox (it prints the pattern's parse tree to the process's real "
+    'standard output, past the sandbox); compile the pattern without that flag instead.'
+)
+
+
+def _re_wrapper(real: Callable) -> Callable:
+    """*real* (one of the ``re`` module's functions that takes ``flags``), refusing the DEBUG bit by its value."""
+    signature = inspect.signature(real)
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        # bind_partial raising means this call does not fit *real*'s own signature either, so it would raise the
+        # same TypeError from *real* regardless; re-raising here instead of calling *real* never changes that
+        # outcome, and never calls *real* with a flags value this wrapper could not inspect.
+        bound = signature.bind_partial(*args, **kwargs)
+        flags = bound.arguments.get('flags', 0)
+        if isinstance(flags, int) and flags & _RE_DEBUG_BIT:
+            raise AttributeError(_RE_DEBUG_REFUSED)
+        return real(*args, **kwargs)
+
+    wrapper.__name__ = wrapper.__qualname__ = real.__name__
+    return wrapper
+
+
+class _SandboxTemplate(string.Template):
+    """``string.Template``, refusing a subclass whose ``flags`` sets the DEBUG bit (#4303, a sibling route).
+
+    Subclassing is ``Template``'s own documented hook for a custom match pattern: creating the subclass itself
+    calls ``Template.__init_subclass__``, which compiles the pattern with ``cls.flags`` right there, through the
+    real ``re.compile`` (``string``'s own, imported once at its own module's load, never the wrapped one in
+    ``_MODULE_ATTR_OVERRIDES`` above) — so the DEBUG bit must be refused here, before that call ever runs.
+    """
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        flags = getattr(cls, 'flags', 0)
+        if isinstance(flags, int) and flags & _RE_DEBUG_BIT:
+            raise AttributeError(_RE_DEBUG_REFUSED)
+        super().__init_subclass__(**kwargs)
+
+
+_SandboxTemplate.__name__ = _SandboxTemplate.__qualname__ = 'Template'
+_SandboxTemplate.__module__ = 'string'
+
+# A module attribute the sandbox hands the script a safe replacement for, instead of the real one: keyed by the
+# module's own name and the attribute, checked wherever the value is read (an attribute, or `from <module> import
+# <name>`), so a substitute is handed out exactly where the real object would otherwise have been.
+_MODULE_ATTR_OVERRIDES: Dict[tuple, tuple] = {
+    ('copy', 'deepcopy'): (copy.deepcopy, _safe_deepcopy),
+    ('string', 'Template'): (string.Template, _SandboxTemplate),
+}
+_MODULE_ATTR_OVERRIDES.update(
+    {
+        ('re', name): (getattr(re, name), _re_wrapper(getattr(re, name)))
+        for name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer', 'split', 'sub', 'subn')
+    }
+)
+
+# str.format/format_map reached through a proxy (super(), collections.UserString, typing.Annotated[str, ...], a
+# types.GenericAlias, a class wrapped by functools.cache/lru_cache, ...) resolve, one way or another, to this very
+# function: RestrictedPython's safer_getattr only refuses the two when the receiver it is given is itself a str (or
+# a str subclass), so a proxy whose own type is not a str escapes it even though the call still runs on a str.
+_STR_FORMAT_FUNCS = {'format': str.format, 'format_map': str.format_map}
+_STR_FORMAT_UNSAFE = 'Using the format*() methods of `str` is not safe'
+
+
+def _is_str_format_method(found: Any, name: str) -> bool:
+    """Whether *found* (read under *name*) is str's format/format_map, bound or not, of a str the script did not pick.
+
+    Bound through a proxy (super(), an instance whose class forwards unknown attributes to a str it wraps), *found*
+    is a fresh built-in bound method each read, matched by its ``__self__`` (the str it is bound to) and its name,
+    not by identity. Read unbound (a module, typing.Annotated[str, ...], a types.GenericAlias, a class wrapped by
+    functools.cache or lru_cache), it is the very same method object every time: matched by identity instead.
+    """
+    real = _STR_FORMAT_FUNCS.get(name)
+    if real is None:
+        return False
+    if isinstance(getattr(found, '__self__', None), str) and getattr(found, '__name__', None) == name:
+        return True
+    return getattr(found, '__func__', found) is real
+
 
 # A class's mro() hands out its bases, the library classes the sandbox stands in for among them;
 # type's own mro takes any class
@@ -840,6 +957,14 @@ def _checked(
     if shared is not None and shared[0] is value:
         names = shared[1]
         raise error(_not_available(next((n for n in names if n.rsplit('.', 1)[1] == attr), names[0])))
+    withheld_name = _WITHHELD_BY_NAME.get(id(value))
+    if withheld_name is not None and withheld_name[0] is value:
+        names = withheld_name[1]
+        raise error(_not_available(next((n for n in names if n.rsplit('.', 1)[-1] == attr), names[0])))
+    module_name = getattr(parent, '__name__', None) if isinstance(parent, ModuleType) else None
+    override = _MODULE_ATTR_OVERRIDES.get((module_name, attr))
+    if override is not None and value is override[0]:
+        return override[1]
     if _is_metaclass(value):
         raise error(_CLASS_THAT_CREATES_CLASSES)
     function = value.__func__ if isinstance(value, MethodType) else value
@@ -894,6 +1019,32 @@ def _held_outside_script(obj: Any, name: str, value: Any, foreign: Dict[int, Any
     return False
 
 
+def _alias_origin(obj: Any) -> Any:
+    """What *obj* forwards an unknown attribute read to, or ``None`` if it is not a recognized wrapper of that kind.
+
+    ``typing.get_origin`` only returns non-``None`` for the specific generic-alias-like shapes it recognizes (a
+    ``types.GenericAlias``, ...) and, for ``typing.Annotated[X, ...]``, deliberately returns ``Annotated`` itself
+    (its own documented asymmetry), not ``X`` — ``Annotated``'s wrapped value is read directly off ``__origin__``
+    instead, keyed on its own ``__metadata__`` (present on an ``Annotated`` alias, absent otherwise). An ordinary
+    object, including one the script builds itself, matches neither case and reads as ``None``: at worst, a
+    script-crafted object with its own ``__metadata__``/``__origin__`` attributes makes later checks treat it as
+    if it forwarded to whatever ``__origin__`` names, which only ever narrows what it may then read, never widens it.
+    """
+    if hasattr(obj, '__metadata__'):
+        return getattr(obj, '__origin__', None)
+    return typing.get_origin(obj)
+
+
+def _forwarded_module(obj: Any) -> ModuleType | None:
+    """The module *obj* forwards attribute reads to, if any (chased through a short chain of such wrappers)."""
+    seen = 0
+    origin = _alias_origin(obj)
+    while origin is not None and not isinstance(origin, ModuleType) and seen < 5:
+        origin = _alias_origin(origin)
+        seen += 1
+    return origin if isinstance(origin, ModuleType) else None
+
+
 def _guarded_getattr(
     obj: Any,
     name: str,
@@ -905,25 +1056,30 @@ def _guarded_getattr(
 ) -> Any:
     """RestrictedPython's attribute guard, plus each default module's name list and the module/builtins check.
 
-    The receiver is checked too, so a module or the builtins dict that reached
-    the script some other way (a call, a loop) cannot be used: a module receiver
-    must be one this run admitted or one the script may import.
+    The receiver is checked too, so a module or the builtins dict that reached the script some other way (a call,
+    a loop) cannot be used: a module receiver must be one this run admitted or one the script may import. A
+    wrapper that forwards to a module (``typing.Annotated[module, ...]``, a ``types.GenericAlias`` over a module)
+    is not itself a module, but gets the same name-list check as reading the module directly: otherwise a script
+    reaches, through the wrapper, a name the module's own list refuses or never listed at all.
     """
     if obj is _BUILTINS_DICT:
         raise AttributeError('The builtins are not available in the sandbox')
-    if isinstance(obj, ModuleType):
-        if admitted is not None and admitted.get(id(obj)) is not obj:
-            if not _module_allowed(obj, granted):
-                raise AttributeError(f"Module '{getattr(obj, '__name__', '?')}' is not available in the sandbox")
-            admitted[id(obj)] = obj
-        allowed = _MODULE_NAMES.get(getattr(obj, '__name__', None))
+    module = obj if isinstance(obj, ModuleType) else _forwarded_module(obj)
+    if module is not None:
+        if admitted is not None and admitted.get(id(module)) is not module:
+            if not _module_allowed(module, granted):
+                raise AttributeError(f"Module '{getattr(module, '__name__', '?')}' is not available in the sandbox")
+            admitted[id(module)] = module
+        allowed = _MODULE_NAMES.get(getattr(module, '__name__', None))
         if allowed is not None and name not in allowed:
-            raise AttributeError(_not_available(f'{obj.__name__}.{name}'))
+            raise AttributeError(_not_available(f'{module.__name__}.{name}'))
         # A name a module lacks raises (a listed name this Python does not have, too); it never reads as None
         found = safer_getattr_raise(obj, name)
     else:
         found = safer_getattr(obj, name, default)
-    value = _checked(found, granted, AttributeError, obj, name, admitted)
+    if _is_str_format_method(found, name):
+        raise NotImplementedError(_STR_FORMAT_UNSAFE)
+    value = _checked(found, granted, AttributeError, module if module is not None else obj, name, admitted)
     if foreign is not None and not isinstance(value, _UNREMEMBERED) and _held_outside_script(obj, name, value, foreign):
         _remember(value, foreign)
     return value
@@ -1223,6 +1379,39 @@ def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None 
 # it without meaningfully gating sandbox throughput.
 _COMPILE_LOCK = threading.Lock()
 
+# A warning raised while a script runs (such as the FutureWarning re.compile gives for a pattern a later Python
+# will read differently) goes, by default, to the process's real stderr, past the sandbox's own stdout/stderr —
+# the run may hold the GIL for up to its timeout, far too long to serialize behind one lock the way the compile
+# step above does. warnings.showwarning is installed over once, at import time, never swapped again: it is itself
+# thread-safe (a dict keyed by the calling thread's id, read and written under one short-held lock), and each run
+# registers its own list in it for the run's own duration, so a warning from the run's thread is collected into
+# the run's own stderr instead of the process's. A thread with nothing registered (code outside the sandbox) is
+# unaffected: it reaches the original showwarning as before. Not fixed by this: Python's own default warnings
+# filter shows an identical (message, category, line) combination only once per process, so two different runs
+# that trigger the exact same warning may see it on the first only — a pre-existing limit of the warnings module
+# itself, not of the sandbox.
+_REAL_SHOWWARNING = warnings.showwarning
+_WARNING_SINKS: Dict[int, list] = {}
+_WARNING_SINKS_LOCK = threading.Lock()
+
+
+def _sandboxed_showwarning(
+    message: Any, category: Any, filename: str, lineno: int, file: Any = None, line: Any = None
+) -> None:
+    with _WARNING_SINKS_LOCK:
+        sink = _WARNING_SINKS.get(threading.get_ident())
+    if sink is None:
+        _REAL_SHOWWARNING(message, category, filename, lineno, file, line)
+    else:
+        # No file/line: the module that raises it (re, for instance) may run one of the sandbox's own Python
+        # wrappers (_re_wrapper) between the script and itself, so the real file/line the warning machinery
+        # reports is the wrapper's, not the script's — misleading rather than useful; the category and message
+        # on their own are not.
+        sink.append(f'{getattr(category, "__name__", category)}: {message}')
+
+
+warnings.showwarning = _sandboxed_showwarning
+
 
 def execute_sandboxed(
     code: str,
@@ -1377,6 +1566,10 @@ def execute_sandboxed(
 
     def _run() -> None:
         nonlocal stderr, exit_code
+        ident = threading.get_ident()
+        warning_sink: list = []
+        with _WARNING_SINKS_LOCK:
+            _WARNING_SINKS[ident] = warning_sink
         try:
             exec(compiled, sandbox_globals)  # noqa: S102
         except SystemExit as e:
@@ -1385,11 +1578,22 @@ def execute_sandboxed(
             elif isinstance(e.code, int):
                 exit_code = e.code
             else:
-                stderr = f'SystemExit: {e.code}'
+                try:
+                    stderr = f'SystemExit: {e.code}'
+                except BaseException:  # noqa: BLE001 - showing e.code itself may raise (e.g. a huge int inside it)
+                    stderr = f'SystemExit: a {type(e.code).__name__} that could not be shown as text'
                 exit_code = 1
-        except Exception:
+        except BaseException:
+            # BaseException, not Exception: a script that raises KeyboardInterrupt, GeneratorExit or a bare
+            # BaseException is not Exception, so it used to escape here and print its traceback to the
+            # process's real stderr instead (the thread's default excepthook), past the sandbox entirely.
             stderr = traceback.format_exc()
             exit_code = 1
+        finally:
+            with _WARNING_SINKS_LOCK:
+                _WARNING_SINKS.pop(ident, None)
+            if warning_sink:
+                stderr = (stderr + '\n' if stderr else '') + '\n'.join(warning_sink)
 
     effective_timeout = timeout if timeout is not None else _TIMEOUT
     thread = threading.Thread(target=_run, daemon=True)

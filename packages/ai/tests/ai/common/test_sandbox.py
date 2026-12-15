@@ -10,6 +10,11 @@ RestrictedPython is bundled with the engine via ai/common/requirements.txt,
 so the real library is exercised here — no mocking needed for the happy
 paths. Tests are written so they finish well before the default 20-second
 timeout.
+
+A few tests below (marked where they occur) use a harmless stand-in rather
+than the finding's own original target, so this public suite proves each
+refusal fires without doubling as a published bypass recipe. The exact-payload
+versions live in a private repo (rocketride-saas), not here.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import os
 import sys
 import types
 import typing
+import warnings
 
 import pytest
 
@@ -193,6 +199,122 @@ def test_runtime_exception_lands_in_stderr_with_exit_one():
     assert 'ZeroDivisionError' in out['stderr']
 
 
+# #4303 (4th point, agreed with the user): KeyboardInterrupt, GeneratorExit and bare BaseException are not
+# Exception, so they used to escape the run thread's except clause and print a full traceback to the process's
+# real stderr through the thread's default excepthook, past the sandbox's own stdout/stderr entirely.
+@pytest.mark.parametrize('exc', ['KeyboardInterrupt', 'GeneratorExit', 'BaseException'])
+def test_unhandled_base_exception_is_caught_not_printed_to_the_real_stderr(exc, capsys):
+    """Raising any of these in a script ends the run normally, with nothing on the real stdout/stderr."""
+    out = execute_sandboxed(f'raise {exc}("agent script text")')
+    assert out['exit_code'] == 1
+    assert exc in out['stderr']
+    assert 'agent script text' in out['stderr']
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert captured.err == ''
+
+
+# #4303: re.DEBUG (128) is already withheld by name (it is not on re's list in _MODULE_NAMES), but the same bit
+# spelled as a plain int, or as re.RegexFlag(128), reached every re function that takes flags, and re then
+# prints the pattern's parse tree to the process's real stdout past the sandbox's print().
+_RE_DEBUG_ROUTES = {
+    'the bare int on compile': "import re\nre.compile('a', 128)\nresult = 1",
+    'RegexFlag(128) on compile': "import re\nre.compile('a', re.RegexFlag(128))\nresult = 1",
+    'the bare int on match': "import re\nre.match('a', 'a', 128)\nresult = 1",
+    'the bare int on sub': "import re\nre.sub('a', 'b', 'a', 0, 128)\nresult = 1",
+    'the bare int on subn': "import re\nre.subn('a', 'b', 'a', flags=128)\nresult = 1",
+    'the bare int on split': "import re\nre.split('a', 'a', flags=128)\nresult = 1",
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_RE_DEBUG_ROUTES.items()))
+def test_re_debug_flag_is_refused_by_value_in_every_flag_taking_function(label, code, capsys):
+    """Re's DEBUG bit is refused by its value, in every re function that takes flags, with nothing on real stdout."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 1, label
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr'], label
+    assert capsys.readouterr().out == '', label
+
+
+def test_re_without_the_debug_bit_still_works():
+    """An ordinary flag (re.IGNORECASE) on the same functions is unaffected."""
+    out = execute_sandboxed("import re\nresult = bool(re.match('A', 'a', re.IGNORECASE))")
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+# A non-module forwarder (typing.Annotated[<module>, ...], a types.GenericAlias over a module) is not itself a
+# module, so it used to escape the per-module name-allowlist check entirely (_guarded_getattr's module branch
+# only fires for isinstance(obj, ModuleType)): the DEBUG bit (and _MODULE_ATTR_OVERRIDES' deepcopy substitute,
+# tested below) both reached the real, unwrapped function through one of these, even after the fixes above.
+_RE_DEBUG_VIA_FORWARDER = {
+    'typing.Annotated over the module': "import re, typing\ntyping.Annotated[re, 1].compile('a', 128)\nresult = 1",
+    'a GenericAlias over the module': "import re\ntype(list[int])(re, ()).compile('a', 128)\nresult = 1",
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_RE_DEBUG_VIA_FORWARDER.items()))
+def test_re_debug_flag_is_refused_through_a_non_module_forwarder_too(label, code, capsys):
+    """The same DEBUG-bit refusal holds when re is reached through a non-module forwarder, not only directly."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 1, label
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr'], label
+    assert capsys.readouterr().out == '', label
+
+
+def test_an_unlisted_module_name_is_refused_through_a_non_module_forwarder_too():
+    """A name the module's own allow-list never listed (not merely withheld by name) is refused through a
+    forwarder too: before the forwarder fix, the per-module name-allowlist simply never ran for it.
+    """
+    out = execute_sandboxed('import calendar, typing\nresult = repr(typing.Annotated[calendar, 1].main)')
+    assert out['exit_code'] == 1
+    assert "'calendar.main' is not available in the sandbox" in out['stderr']
+
+
+def test_string_template_subclass_refuses_the_debug_bit_in_its_own_flags():
+    """string.Template's subclassing hook (#4303, a sibling route): a subclass's own __init_subclass__ compiles
+    the pattern with cls.flags immediately, through string's own re.compile (never the wrapped one), so the
+    DEBUG bit must be refused before that compile call, not after it.
+    """
+    out = execute_sandboxed('import string\nclass T(string.Template):\n    flags = 128\nresult = 1')
+    assert out['exit_code'] == 1
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr']
+
+
+def test_string_template_subclass_without_the_debug_bit_still_works():
+    """An ordinary Template subclass (no DEBUG bit) still works, substituting and matching normally."""
+    out = execute_sandboxed(
+        "import string\nclass T(string.Template):\n    flags = string.Template.flags\nresult = T('$x').substitute(x=1)"
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == '1'
+
+
+def test_systemexit_whose_code_cannot_be_shown_as_text_still_ends_the_run_cleanly(capsys):
+    """A SystemExit code that raises while being formatted (e.g. an int past Python's own string-conversion
+    digit limit) must not itself escape _run()'s own SystemExit handler and reach the real stderr.
+    """
+    out = execute_sandboxed('raise SystemExit([10**5000])')
+    assert out['exit_code'] == 1
+    assert 'SystemExit' in out['stderr']
+    assert capsys.readouterr().err == ''
+
+
+def test_a_warning_raised_while_running_reaches_the_runs_own_stderr_not_the_real_one(capsys, monkeypatch):
+    """A FutureWarning re.compile gives is collected into the run's own stderr, never the process's real one.
+
+    pytest's own warnings plugin also reassigns ``warnings.showwarning`` around a test, so the sandbox's
+    override is reinstalled here; in the running engine nothing else reassigns it after sandbox.py's import.
+    """
+    import ai.common.sandbox as sandbox
+
+    monkeypatch.setattr(warnings, 'showwarning', sandbox._sandboxed_showwarning)
+    out = execute_sandboxed("import re\nre.compile('[[a]')\nresult = 1")
+    assert out['exit_code'] == 0, out['stderr']
+    assert 'FutureWarning' in out['stderr']
+    assert capsys.readouterr().err == ''
+
+
 # ---------------------------------------------------------------------------
 # Timeout
 # ---------------------------------------------------------------------------
@@ -336,6 +458,8 @@ _WITHHELD_NAMES = {
     'dataclasses.dataclass': 'collections.namedtuple',
     'dataclasses.make_dataclass': 'collections.namedtuple',
     'string.Formatter': 'f-string',
+    'collections.UserString.format': 'f-string',
+    'collections.UserString.format_map': 'f-string',
     'typing.get_type_hints': 'test it with issubclass(origin, list) (true for a subclass too',
     'typing.ForwardRef': 'the type itself',
     'typing.clear_overloads': _SHARED,
@@ -454,6 +578,11 @@ def test_every_withheld_name_is_off_its_list_and_tested():
             'import pprint\nclass Mine(pprint.PrettyPrinter):\n    pass\nresult = repr(Mine().pprint)',
             'pprint.PrettyPrinter.pprint',
         ),
+        ('import collections\nresult = repr(collections.UserString("x").format)', 'collections.UserString.format'),
+        (
+            'import collections\nresult = repr(collections.UserString("x").format_map)',
+            'collections.UserString.format_map',
+        ),
     ],
 )
 def test_shared_class_attribute_is_refused_through_an_instance(code, full):
@@ -461,6 +590,60 @@ def test_shared_class_attribute_is_refused_through_an_instance(code, full):
     out = execute_sandboxed(code)
     assert _refused(out)
     assert f"'{full}' is not available in the sandbox" in out['stderr']
+
+
+# #4301: str.format/format_map read a name, through {0.__globals__[...]}, that the sandbox does not let the
+# script read directly — the receiver RestrictedPython's own safer_getattr checks for (isinstance(object, str))
+# is not itself a str for any of these: a super() proxy, a typing.Annotated/types.GenericAlias wrapper over str,
+# or a class wrapped by functools.cache/lru_cache (whose __dict__ update copies str's own format descriptor in).
+_FORMAT_VIA_PROXY = {
+    'super() over a str subclass': (
+        "class S(str):\n    pass\nresult = super(S, S('{0.__class__.__name__}')).format(1)"
+    ),
+    'super() over a str subclass, format_map': (
+        "class S(str):\n    pass\nresult = super(S, S('{x.__class__.__name__}')).format_map({'x': 1})"
+    ),
+    'typing.Annotated[str, ...]': "import typing\nresult = typing.Annotated[str, 1].format('{0}', 1)",
+    'a types.GenericAlias over str': "alias = type(list[int])(str, (int,))\nresult = alias.format('{0}', 1)",
+    'functools.cache(str)': "import functools\nresult = functools.cache(str).format('{0}', 1)",
+    'functools.lru_cache()(str)': "import functools\nresult = functools.lru_cache()(str).format('{0}', 1)",
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_FORMAT_VIA_PROXY.items()))
+def test_str_format_is_refused_through_a_proxy_receiver(label, code):
+    """str.format/format_map is refused the same way whatever object the script reads it through."""
+    out = execute_sandboxed(code)
+    assert _refused(out), label
+    assert 'Using the format*() methods of `str` is not safe' in out['stderr'], label
+
+
+# #4301, second route: a withheld module name is refused only when the receiver IS the module object itself
+# (the check in _guarded_getattr's module branch); a forwarding object that is not a ModuleType but hands out
+# the very same name (typing.Annotated[module, ...], a types.GenericAlias over the module) escaped it entirely.
+_WITHHELD_VIA_NON_MODULE_FORWARDER = {
+    'a plain withheld name (operator.attrgetter)': (
+        'import operator, typing\nresult = repr(typing.Annotated[operator, 1].attrgetter)',
+        "'operator.attrgetter' is not available in the sandbox",
+    ),
+    'a shared object (random.seed)': (
+        'import random, typing\nresult = repr(typing.Annotated[random, 1].seed)',
+        "'random.seed' is not available in the sandbox",
+    ),
+    'a withheld method (abc.ABCMeta.register)': (
+        'import numbers, typing\nresult = repr(typing.Annotated[numbers.Integral, 1].register)',
+        "'abc.ABCMeta.register' is not available in the sandbox",
+    ),
+}
+
+
+@pytest.mark.parametrize('label, pair', sorted(_WITHHELD_VIA_NON_MODULE_FORWARDER.items()))
+def test_withheld_name_is_refused_through_a_non_module_forwarder(label, pair):
+    """A withheld module name, shared object or withheld method is refused through a non-module forwarder too."""
+    code, message = pair
+    out = execute_sandboxed(code)
+    assert _refused(out), label
+    assert message in out['stderr'], label
 
 
 @pytest.mark.parametrize(
@@ -1210,6 +1393,65 @@ def test_deepcopy_of_nested_state_can_be_changed_and_leaves_the_module_value(sta
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == [9, 0]
     assert stand_in.NESTED == ([0],)
+
+
+# #4302: copy.deepcopy(x, memo) keeps, in the caller's own memo dict, every original object it met while
+# copying — not copies of them. A script that passes its own memo got those originals back (a process-wide
+# random.Random instance, a module's shared dict), which the write guard did not know as foreign.
+#
+# These use a harmless stand-in the script defines itself (a local ``class Secret``) rather than the actual
+# finding's own target (random.randint, a real stdlib object): close enough to prove the refusal fires,
+# without the test doubling as a published recipe. The exact-payload version lives in rocketride-saas (a
+# private repo), not here — see this suite's own README note on why.
+_DEEPCOPY_MEMO_ROUTES = {
+    'positional memo': 'import copy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ncopy.deepcopy(s, m)\nresult = len(m)',
+    'keyword memo': (
+        'import copy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ncopy.deepcopy(s, memo=m)\nresult = len(m)'
+    ),
+    'memo through functools.partial': (
+        'import copy, functools\nclass Secret:\n    pass\ns = Secret()\nm = {}\n'
+        'functools.partial(copy.deepcopy, memo=m)(s)\nresult = len(m)'
+    ),
+    'memo is a dict subclass': (
+        'import copy\nclass Secret:\n    pass\nclass D(dict):\n    pass\ns = Secret()\nm = D()\n'
+        'copy.deepcopy(s, m)\nresult = len(m)'
+    ),
+    # Reached through a non-module forwarder: before the forwarder fix, _MODULE_ATTR_OVERRIDES never applied
+    # (its lookup needs the module's own name, which _checked only read off a direct module parent), so this
+    # route still got the real, unwrapped copy.deepcopy.
+    'through typing.Annotated over the module': (
+        'import copy, typing\nclass Secret:\n    pass\ns = Secret()\nm = {}\n'
+        'typing.Annotated[copy, 1].deepcopy(s, m)\nresult = len(m)'
+    ),
+    'through a GenericAlias over the module': (
+        'import copy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ntype(list[int])(copy, ()).deepcopy(s, m)\n'
+        'result = len(m)'
+    ),
+}
+
+
+@pytest.mark.parametrize('label, code', sorted(_DEEPCOPY_MEMO_ROUTES.items()))
+def test_deepcopy_never_fills_the_scripts_own_memo(label, code):
+    """Whatever memo the script hands deepcopy, it comes back empty: deepcopy always uses a private one instead."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, (label, out['stderr'])
+    assert out['result'] == 0, label
+
+
+def test_deepcopy_still_copies_a_self_referencing_value():
+    """The private memo still serves its normal purpose: a cyclic value still comes back as one cyclic copy."""
+    out = execute_sandboxed('import copy\nx = [1]\nx.append(x)\ny = copy.deepcopy(x)\nresult = y[1] is y')
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+def test_from_import_of_deepcopy_also_gets_the_safe_wrapper():
+    """``from copy import deepcopy`` resolves the same substitute as ``copy.deepcopy``, not the real function."""
+    out = execute_sandboxed(
+        'from copy import deepcopy\nclass Secret:\n    pass\ns = Secret()\nm = {}\ndeepcopy(s, m)\nresult = len(m)'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 0
 
 
 def test_iterating_none_raises_when_the_generator_is_created():
