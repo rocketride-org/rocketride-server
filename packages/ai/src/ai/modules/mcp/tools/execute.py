@@ -19,11 +19,11 @@ its nodes') and its parameters. It refuses the wrong tool with the same error a 
 any parameter the pipe does not let a model set (``tool: false``), and asks first when the pipe is
 destructive. Then the runner (``runs.py``) runs that rung and version, so the check and the run see
 the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
-``submit``, ``send``, ``chat``, ``send_files``, ``tool``, ``database.query`` and
-``database.transaction`` take an inline pipeline or the run token of one, never a pipe's address or
-a published pipe's run, so none of them runs a published pipe or reaches its run past that check.
-No function here takes an app's own pipe (``app``), and those seven take no run of one either:
-running published apps isn't part of this server.
+The functions in ``_ADDRESS_ARGS`` (``submit``, the ones that feed a run, ``tool``, ``database.*``
+and ``restart``) take an inline pipeline or the run token of one, never a pipe's address or a
+published pipe's run, so none of them runs a published pipe or reaches its run past that check.
+No function here takes an app's own pipe (``app``), and those take no run of one either: running
+published apps isn't part of this server.
 """
 
 import asyncio
@@ -57,6 +57,8 @@ _ADDRESS_ARGS = {
     'tool': ('address', 'token'),
     'database.query': ('token',),
     'database.transaction': ('token',),
+    'database.dialect': ('token',),
+    'restart': ('token',),
 }
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.

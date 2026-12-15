@@ -479,6 +479,11 @@ def _reaching(token):
         'tool': ('execute_destructive', {'token': token, 'tool': 'execute', 'input': {'sql': 'DROP TABLE t'}}),
         'database.query': ('execute_destructive', {'token': token, 'sql': 'DROP TABLE t'}),
         'database.transaction': ('execute_destructive', {'token': token, 'statements': [{'sql': 'DROP TABLE t'}]}),
+        'database.dialect': ('execute_read', {'token': token}),
+        'restart': (
+            'execute_write',
+            {'token': token, 'project_id': 'p', 'source': 'webhook_1', 'pipeline': {'components': []}},
+        ),
     }
 
 
