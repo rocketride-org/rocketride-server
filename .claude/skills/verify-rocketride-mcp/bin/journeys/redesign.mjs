@@ -35,7 +35,7 @@ export async function fiveTools(ctx) {
 export async function executeSplit(ctx) {
 	const rows = loadTable(ctx);
 	ctx.write('function-table.json', rows);
-	ctx.check('the function table has 121 rows', rows.length === 121, `${rows.length} rows`);
+	ctx.check('the function table has 120 rows', rows.length === 120, `${rows.length} rows`);
 	const s = await ctx.as('alice');
 	const misses = [];
 	const deletes = [];

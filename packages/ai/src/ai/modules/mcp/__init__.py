@@ -456,7 +456,7 @@ def _resolve_engine_uri(config: Dict[str, Any], bind_host: str, bind_port: int) 
 
     The single source for this value: the shared and per-caller engine
     clients and the widget CSP origin derive from what this returns. The
-    user-facing upload/dropper links do not: they name this server's own
+    user-facing upload links do not: they name this server's own
     origin (``_resolve_mcp_origin``). Rules, first match wins:
 
     1. ``explicit`` -- ``config['rocketride_uri']`` or env ``RR_MCP_ENGINE_URI``,
@@ -597,8 +597,7 @@ def _warn_defaulted_addresses(engine_uri: str, engine_uri_rule: str, mcp_origin:
 
     - The engine address is a default. This server's own origin is then the
       same default (both come from ``_self_default``), so one sentence covers
-      the upload links (own origin), the file-drop page and the widget
-      addresses (engine address).
+      the upload links (own origin) and the widget addresses (engine address).
     - The engine address is explicit and only this server's own origin is a
       default: the upload links alone are affected.
 
@@ -611,7 +610,7 @@ def _warn_defaulted_addresses(engine_uri: str, engine_uri_rule: str, mcp_origin:
     if engine_uri_rule in _LISTENING_DEFAULTS:
         logger.warning(
             'MCP engine address defaulted to %s because neither RR_MCP_ENGINE_URI nor MCP_RESOURCE_IDENTIFIER is set. '
-            'Upload links, the file-drop page and widget addresses use that address, so they work only for clients '
+            'Upload links and widget addresses use that address, so they work only for clients '
             'that can reach it. Set MCP_RESOURCE_IDENTIFIER to the address clients on other machines use to reach '
             'this engine (RR_MCP_ENGINE_URI moves the engine address alone; upload links follow '
             'MCP_RESOURCE_IDENTIFIER).',
@@ -955,7 +954,6 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         # The origin links back to this server ride the same context: a tool
         # composing /mcp/upload/{nonce} reads it rather than the engine URI.
         origin_token = identity.MCP_ORIGIN.set(mcp_origin)
-        engine_origin_token = identity.ENGINE_ORIGIN.set(engine_origin)
         try:
             await session_manager.handle_request(scope, receive, send)
         finally:
@@ -978,7 +976,6 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
                         logger.warning('per-request MCP engine client close interrupted by %r; continuing drain', exc)
                         pending = exc
             finally:
-                identity.ENGINE_ORIGIN.reset(engine_origin_token)
                 identity.MCP_ORIGIN.reset(origin_token)
                 identity.REQUEST_CLIENTS.reset(clients_token)
                 identity.CALLER_AUTH.reset(auth_token)

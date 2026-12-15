@@ -11,8 +11,8 @@ Rules, in order:
 4. Otherwise (non-loopback bind, identifier not set) -> this engine on loopback,
    ``ws://127.0.0.1:<port>``, never the built-in cloud default.
 
-That single value feeds the shared and per-caller engine clients, the widget
-CSP ``connectDomains`` origin and the file-drop page link. Upload links name
+That single value feeds the shared and per-caller engine clients and the widget
+CSP ``connectDomains`` origin. Upload links name
 this server's OWN origin, which takes the same defaults (rules 2 to 4) and is
 never the engine address when that one is explicit.
 """
@@ -21,7 +21,6 @@ import logging
 
 import pytest
 
-from .conftest import FAKE_ADDRESS
 
 _UNSET = object()
 
@@ -269,7 +268,7 @@ def test_defaulted_address_logs_one_warning_about_links(monkeypatch, fake_web_se
         r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and 'defaulted' in r.getMessage()
     ]
     assert len(warnings) == 1, warnings
-    assert 'Upload links' in warnings[0] and 'file-drop page' in warnings[0] and 'widget' in warnings[0]
+    assert 'Upload links' in warnings[0] and 'widget' in warnings[0]
     assert 'MCP_RESOURCE_IDENTIFIER' in warnings[0] and 'RR_MCP_ENGINE_URI' in warnings[0]
     assert 'ROCKETRIDE_URI' not in warnings[0]
 
@@ -411,7 +410,6 @@ async def test_widget_csp_uses_resolved_public_origin(monkeypatch, fake_web_serv
     assert dropper.meta == {'ui': {'csp': {'connectDomains': ['https://api.rocketride.ai'], 'resourceDomains': []}}}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('host', 'env_uri', 'resource', 'origin', 'own'),
     [
@@ -429,11 +427,7 @@ async def test_widget_csp_uses_resolved_public_origin(monkeypatch, fake_web_serv
         ('0.0.0.0', None, 'https://mcp.example/mcp', 'https://mcp.example', 'https://mcp.example'),
     ],
 )
-async def test_dropper_links_use_resolved_origin(monkeypatch, fake_web_server, host, env_uri, resource, origin, own):
-    from types import SimpleNamespace
-
-    from ai.modules.mcp import functions
-
+def test_dropper_links_use_resolved_origin(monkeypatch, fake_web_server, host, env_uri, resource, origin, own):
     if env_uri:
         monkeypatch.setenv('RR_MCP_ENGINE_URI', env_uri)
     if resource:
@@ -441,34 +435,18 @@ async def test_dropper_links_use_resolved_origin(monkeypatch, fake_web_server, h
     captured = _init(monkeypatch, fake_web_server, host=host, port=5565)
 
     import ai.modules.mcp as mcp_module
-    from ai.modules.mcp import identity
 
-    # handle_mcp binds the server's OWN origin and the engine's configured origin per request;
-    # the helper is driven directly here, so bind what initModule resolved for this bind.
     assert captured['factory']
-
-    async def _use(**kwargs):
-        return {'token': 'tok-1', 'address': FAKE_ADDRESS, 'projectId': 'p', 'source': 's'}
-
-    sdk = SimpleNamespace(use=_use)
     mcp_origin, _rule = mcp_module._resolve_mcp_origin(host, 5565)
     engine_uri, _rule = mcp_module._resolve_engine_uri({}, host, 5565)
-    origin_token = identity.MCP_ORIGIN.set(mcp_origin)
-    engine_token = identity.ENGINE_ORIGIN.set(mcp_module._base_url_from_uri(engine_uri))
-    try:
-        result = await functions.run_dropper_pipe(sdk, pipeline={'schema': 2, 'components': [], 'source': 'x'})
-    finally:
-        identity.ENGINE_ORIGIN.reset(engine_token)
-        identity.MCP_ORIGIN.reset(origin_token)
 
     # Upload links name THIS server's origin (plan 4.4) -- a loopback bind is
     # reached at 127.0.0.1, any other at the resource identifier's origin when
     # one is set and on this machine when none is -- never the engine origin,
     # which does not hold the links, and never RocketRide Cloud, the built-in identifier.
     assert mcp_origin == own
-    # The dropper UI is the shell app's deep link (plan 3.6): the address, no credential
-    assert result['dropper_url'] == f'{origin}/?appid=rocketride.playground&pipe={FAKE_ADDRESS}'
-    assert 'auth=' not in result['dropper_url']
+    # The dropper's CSP names the engine's own origin, which follows the engine address.
+    assert mcp_module._base_url_from_uri(engine_uri) == origin
 
 
 # ---------------------------------------------------------------------------

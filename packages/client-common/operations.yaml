@@ -100,10 +100,6 @@ get_task_token:
   description: Find a running task's token from its project ID and source.
   group: running
   kind: read
-run_dropper_pipe:
-  description: Start a pipeline that takes files over HTTP and return a page where a signed-in user drops files into it.
-  group: running
-  kind: write
 send_files:
   description: Send files from the engine machine's own disk into a running pipeline (self-hosted engines only).
   group: running

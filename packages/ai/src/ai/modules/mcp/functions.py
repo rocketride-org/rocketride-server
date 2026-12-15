@@ -16,8 +16,8 @@ Some functions are ours rather than the SDK's, kept here under the same names (`
 - one-call ``fs_read``, ``fs_write`` and ``database.transaction``, whose SDK versions need a
   handle that outlives one MCP call;
 - ``wait_for_app_build``, the SDK's wait with its time limit capped;
-- ``list_components``, ``describe_component``, ``scaffold_node``, ``log_traces``, ``log_trace`` and
-  ``run_dropper_pipe``, which the SDK has no single call for.
+- ``list_components``, ``describe_component``, ``scaffold_node``, ``log_traces`` and ``log_trace``,
+  which the SDK has no single call for.
 
 :func:`encode` turns what a function returns into JSON (bytes as base64, dataclasses and models
 as objects), since every result travels as JSON.
@@ -47,7 +47,6 @@ from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Opt
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
-from . import identity
 from .scaffold import scaffold_node
 
 Kind = Literal['read', 'write', 'delete']
@@ -1228,49 +1227,6 @@ async def log_trace(client: Any, project_id: str, source: str, begin_seq: int, t
     return {'summary': found.get('summary'), 'events': found.get('events') or []}
 
 
-async def run_dropper_pipe(
-    client: Any,
-    pipeline: Dict[str, Any],
-    ttl: Optional[int] = None,
-    use_existing: Optional[bool] = None,
-    source: Optional[str] = None,
-    threads: Optional[int] = None,
-    pipelineTraceLevel: Literal['none', 'metadata', 'summary', 'full'] = 'summary',
-) -> Dict[str, Any]:
-    """Start a pipeline that takes files over HTTP and return a page where a signed-in user drops files into it.
-
-    Args:
-        pipeline: The pipeline definition, inline.
-        ttl: Seconds the run lives; 0 for no limit.
-        use_existing: Join a run of this pipeline that is already going instead of starting one.
-        source: The source component to send to.
-        threads: Threads for the run.
-        pipelineTraceLevel: The trace detail to record (default summary, which log_traces reads).
-
-    Returns:
-        ``token`` (the run), ``dropper_url`` (a page in RocketRide where a signed-in user drops
-        files into the run), ``projectId`` and ``source``.
-    """
-    options = {'ttl': ttl, 'use_existing': use_existing, 'source': source, 'threads': threads}
-    started = await client.use(
-        pipeline=pipeline,
-        pipelineTraceLevel=pipelineTraceLevel,
-        **{key: value for key, value in options.items() if value is not None},
-    )
-    started = started or {}
-    if not started.get('token') or not started.get('address'):
-        raise RuntimeError('The engine did not return a run token and address, so there is no run to upload into')
-    engine = identity.ENGINE_ORIGIN.get()
-    if not engine:
-        raise RuntimeError('The engine origin is not bound: dropper pages are made only under handle_mcp')
-    return {
-        'token': started['token'],
-        'dropper_url': f'{engine}/?appid=rocketride.playground&pipe={started["address"]}',
-        'projectId': started.get('projectId'),
-        'source': started.get('source'),
-    }
-
-
 def encode(value: Any) -> Any:
     """``value`` as JSON: bytes as ``{"base64": ...}``, dataclasses and models as objects, anything else as text."""
     if isinstance(value, (bytes, bytearray)):
@@ -1316,5 +1272,4 @@ HELPERS: Dict[str, Callable[..., Any]] = {
     'scaffold_node': scaffold_node,
     'log_traces': log_traces,
     'log_trace': log_trace,
-    'run_dropper_pipe': run_dropper_pipe,
 }
