@@ -1367,6 +1367,7 @@ def stand_in(monkeypatch):
     module.LISTS = [[0]]
     module.NESTED_TABLE = {'a': [0]}
     module.NESTED_PAIRS = [('a', [0])]
+    module.DEEP_LISTS = [[[0]], [[0]]]  # sum() decomposes each item's own contents into the running total, #4304
     held = [0]
     module.ITER = iter([held])
     module.ULIST = collections.UserList([[0]])
@@ -1425,6 +1426,7 @@ def stand_in(monkeypatch):
     assert module.NESTED == ([0],) and module.NESTED_SET == ({0},) and Holder.shared == [0]
     assert module.MODS == [os] and module.PAIR == ('os', os)
     assert module.LISTS == [[0]] and module.NESTED_TABLE == {'a': [0]} and module.NESTED_PAIRS == [('a', [0])]
+    assert module.DEEP_LISTS == [[[0]], [[0]]]
     assert held == [0] and module.ULIST == [[0]] and module.ENUMS == (enum.Enum,)
     assert module.DICTS == [{'k': 0}] and module.MODKEYS == {os: 1} and backwards_item == [9]
 
@@ -1519,6 +1521,74 @@ def test_copy_by_a_builtin_or_a_slice_keeps_the_items_the_script_did_not_create(
     out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
     assert _refused(out)
     assert 'copy.deepcopy(x)' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'x = (h.LISTS + [])[0]',
+        'x = (h.NESTED + (1,))[0]',
+        'x = (h.NESTED_TABLE | {})["a"]',
+        'x = sum(h.DEEP_LISTS, [])[0]',
+        'x = sum([h.LISTS], [])[0]',
+        'x = sum([[1]], h.LISTS)[0]',
+        'x = (h.ULIST + [])[0]',
+        'x = [*h.LISTS][0]',
+        'x = (*h.NESTED,)[0]',
+        'def f(*a):\n    return a\nx = f(*h.LISTS)[0]',
+        'x = {**h.NESTED_TABLE}["a"]',
+        'def f(**k):\n    return k\nx = f(**h.NESTED_TABLE)["a"]',
+    ],
+)
+def test_operator_or_spread_on_an_object_the_script_did_not_create_keeps_the_items_refused(stand_in, body):
+    """A plain operator and `*`/`**` spread run past every attribute/item guard in C (#4304): the result's own
+    container is the script's, but the items it pulls out of state a module holds stay refused for change,
+    exactly as a builtin's or a slice's copy already is.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('x = [1] + [2]\nresult = x', [1, 2]),
+        ('x = (1,) + (2,)\nresult = x', '(1, 2)'),
+        ('x = {"a": 1} | {"b": 2}\nresult = x', {'a': 1, 'b': 2}),
+        ('result = sum([[1], [2]], [])', [1, 2]),
+        ('result = [*[1, 2]]', [1, 2]),
+        ('result = (*[1, 2],)', '(1, 2)'),
+        ('def f(*a):\n    return a\nresult = f(*[1, 2])', '(1, 2)'),
+        ('result = {**{"a": 1}, "b": 2}', {'a': 1, 'b': 2}),
+        ('def f(**k):\n    return k\nresult = f(**{"a": 1})', {'a': 1}),
+    ],
+)
+def test_plain_operators_and_spread_on_the_scripts_own_values_still_work(code, expected):
+    """The #4304 AST transform wraps every BinOp, Starred and **-keyword node; ordinary use is unaffected.
+
+    A tuple result comes back as its repr (a str), not a tuple: execute_sandboxed only passes through
+    str/int/float/bool/list/dict/None as they are.
+    """
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_operator_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
+    """`[row] + h.ITEMS` pulls h.ITEMS's items in; row, the script's own, is untouched by that (#4304)."""
+    code = f'import {_STAND_IN} as h\nrow = [1]\nt = [row] + h.ITEMS\nrow[0] = 2\nresult = row'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [2]
+
+
+def test_sum_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
+    """Sum's own reduction must not mark a script-owned item that sits beside a foreign one (#4304)."""
+    code = f'import {_STAND_IN} as h\nrow = [1]\nt = sum([row, h.LISTS], [])\nrow[0] = 2\nresult = row'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [2]
 
 
 def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
@@ -1813,7 +1883,21 @@ def test_builtins_take_a_value_from_outside_as_python_does_where_they_do_not_ite
     assert out['result'] == expected
 
 
-@pytest.mark.parametrize('body', ['list(b)', 'dict(b)', 'sorted(b)', 'reversed(b)'])
+@pytest.mark.parametrize(
+    'body',
+    [
+        'list(b)',
+        'dict(b)',
+        'sorted(b)',
+        'reversed(b)',
+        'b | {}',
+        '{} | b',
+        '{**b}',
+        '[*b]',
+        '(lambda **k: k)(**b)',
+        '(lambda *a: a)(*b)',
+    ],
+)
 def test_builtins_dict_a_call_hands_out_is_refused_by_the_builtins_that_walk_it(stand_in, body):
     """As a for loop over it is: Python's builtins dict stays out of the script's reach."""
     out = execute_sandboxed(

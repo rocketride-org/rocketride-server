@@ -54,12 +54,13 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    object the script did not create (reached from a module or a library class).
    An in-place operator on anything but a list or dict gives a new value. A copy
    made by a builtin or a slice of a list or tuple is the script's own, its
-   items are not. Not covered: methods that change a value (append, update,
-   add, ...) and values the script gets back from a call (a method, a module
-   function, an operator, ``sum(x, [])``) or from ``*x`` or ``**d`` in a
-   literal or a call, which are not tracked, a type a library call hands out,
-   and a class derived from a typing alias (``typing.List[int]``), whose base
-   is Python's own class.
+   items are not. A plain operator and ``*x``/``**d`` in a literal or a call
+   are checked the same way (``sum(x, [])`` included). Not covered: methods
+   that change a value (append, update, add, ...), one reached through the
+   class rather than the instance, and values the script gets back from a
+   call other than those builtins (a method, a module function), which are
+   not tracked, a type a library call hands out, and a class derived from a
+   typing alias (``typing.List[int]``), whose base is Python's own class.
 
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
@@ -68,6 +69,7 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 
 from __future__ import annotations
 
+import ast
 import builtins
 import collections
 import copy
@@ -87,7 +89,7 @@ import warnings
 from types import BuiltinFunctionType, FunctionType, MethodType, MethodWrapperType, ModuleType, UnionType
 from typing import Any, Callable, Dict, FrozenSet, Set
 
-from RestrictedPython import compile_restricted, safe_builtins, PrintCollector
+from RestrictedPython import RestrictingNodeTransformer, compile_restricted, safe_builtins, PrintCollector
 from RestrictedPython.Eval import default_guarded_getiter
 from RestrictedPython.Guards import (
     full_write_guard,
@@ -883,6 +885,24 @@ _INPLACE_METHODS = {
     '@=': '__imatmul__',
 }
 
+# A plain (never in-place) binary operator: RestrictedPython's own transform never wraps one (see _guarded_binop),
+# so the AST transform below names it by the same key _BINARY_OPS already uses for the plain form of each operator.
+_BINOP_TYPE_TO_KEY = {
+    ast.Add: '+=',
+    ast.Sub: '-=',
+    ast.Mult: '*=',
+    ast.Div: '/=',
+    ast.Mod: '%=',
+    ast.Pow: '**=',
+    ast.LShift: '<<=',
+    ast.RShift: '>>=',
+    ast.BitOr: '|=',
+    ast.BitXor: '^=',
+    ast.BitAnd: '&=',
+    ast.FloorDiv: '//=',
+    ast.MatMult: '@=',
+}
+
 # ── Objects the script did not create ──────────────────────────────────────
 # Each run remembers the values the script reaches from outside itself: from a
 # module, from a class it did not define (also when seen through an instance),
@@ -1170,6 +1190,76 @@ def _guarded_getiter(
     return _remembering(iter(ob), granted, foreign, admitted)
 
 
+def _mark_result_items(
+    result: Any, granted: FrozenSet[str], foreign: Dict[int, Any] | None, admitted: Dict[int, ModuleType] | None
+) -> None:
+    """*result* came from an operation on a value from outside the script (a binary operator, sum()'s own +): its
+    top-level container is new, the script's own, but when the operation can pull an operand's nested contents into
+    it (concatenation, union, a reduction), those contents are aliases of the operand's, not new values. Each item
+    gets the item check and is remembered, exactly as a slice of a foreign list or tuple already is (_guarded_getitem).
+    """
+    if type(result) is dict:
+        for key, value in result.items():
+            _outside_item(key, granted, foreign, admitted)
+            _outside_item(value, granted, foreign, admitted)
+    elif type(result) in (list, tuple, set, frozenset):
+        for item in result:
+            _outside_item(item, granted, foreign, admitted)
+
+
+def _guarded_binop(
+    op: str,
+    x: Any,
+    y: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """``x <op> y``: a binary operator, which RestrictedPython's own transform never wraps (CPython's BINARY_OP
+    opcode calls ``type(x).__add__`` and friends directly in C, past every attribute/item guard; see #4304). *op*
+    is one of _BINARY_OPS's own keys (the plain form of an augmented-assignment operator).
+
+    Each operand that is foreign contributes its own top-level items to the result by alias (concatenation,
+    union): those get the item check, exactly as a slice of a foreign list already does (marking the result's
+    own items instead would also catch the other, script-owned operand's). An operand of a type this does not
+    recognise (one that overrides the operator itself, such as UserList or OrderedDict) is not walked this way;
+    the whole result is remembered instead, since its shape is not known here.
+    """
+    if x is _BUILTINS_DICT or y is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    result = _BINARY_OPS[op](x, y)
+    for operand in (x, y):
+        if not _not_the_scripts(operand, foreign):
+            continue
+        if type(operand) is dict or type(operand) in (list, tuple, set, frozenset):
+            _mark_result_items(operand, granted, foreign, admitted)
+        else:
+            _remember(result, foreign)
+    return result
+
+
+def _guarded_mapping_spread(
+    source: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """The value after ``**`` in a call or a dict literal (#4304): unlike ``*``, which iterates lazily through
+    _getiter_, ``**`` merges a mapping by reading ``.keys()``/``__getitem__`` all at once, so a foreign mapping's
+    keys and values are checked here, eagerly, before Python's own ``**`` merge ever runs on the result.
+    """
+    if source is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    if not _not_the_scripts(source, foreign):
+        return source
+    return {
+        _outside_item(key, granted, foreign, admitted): _outside_item(value, granted, foreign, admitted)
+        for key, value in dict(source).items()
+    }
+
+
 def _guarded_write(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
     """The write guard for item and attribute assignment and del: never an object the script did not create.
 
@@ -1195,7 +1285,8 @@ def _guarded_delattr(ob: Any, name: str, *, foreign: Dict[int, Any] | None = Non
 def _apply(func: Any, /, *args: Any, **kwargs: Any) -> Any:
     """A call written with ``*`` or ``**``: RestrictedPython turns ``f(*a, **k)`` into ``_apply_(f, *a, **k)``.
 
-    Python unpacks ``*a`` and ``**k`` before this runs, so their items are not checked (not covered, see the README).
+    Python unpacks ``*a`` and ``**k`` before this runs; the AST transform wraps each in ``_getiter_``/``_getmapping_``
+    first (#4304), so their items are already checked by the time this is called.
     """
     return func(*args, **kwargs)
 
@@ -1304,10 +1395,52 @@ def _run_builtins(granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Di
             (reversed, sequence),
         )
     ]
+
+    def marking_result(real: Callable) -> Callable:
+        """Sum's own reduction (``total = total + item``, repeated) runs in C: the same leak _guarded_binop
+        closes for a script's own ``+`` (#4304), but unreachable by the AST transform, since the loop is never
+        in the script's own source. Mark what sum folds in before its own loop runs: each item the iterable
+        yields, and the start value, exactly as _guarded_binop marks a foreign operand (an overriding type's
+        own item leaves the accumulated total itself remembered, once sum has produced it). sorted, any, all,
+        max, min and iter never need this: each returns one of the already-item-checked values the iteration
+        guard produced, a bool, or a new container that only reorders them, never one that recombines their
+        contents.
+        """
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if not args:
+                return real(*args, **kwargs)
+            start = args[1] if len(args) > 1 else kwargs.get('start')
+            remember_result = False
+
+            def mark_each(iterable: Any) -> Any:
+                nonlocal remember_result
+                for item in iterable:
+                    if _not_the_scripts(item, foreign):
+                        if type(item) is dict or type(item) in (list, tuple, set, frozenset):
+                            _mark_result_items(item, granted, foreign, admitted)
+                        else:
+                            remember_result = True
+                    yield item
+
+            if start is not None and _not_the_scripts(start, foreign):
+                if type(start) is dict or type(start) in (list, tuple, set, frozenset):
+                    _mark_result_items(start, granted, foreign, admitted)
+                else:
+                    remember_result = True
+            source = through(args[0]) if outside(args[0]) else args[0]
+            args = (mark_each(source),) + args[1:]
+            result = real(*args, **kwargs)
+            if remember_result:
+                _remember(result, foreign)
+            return result
+
+        return _named(call, real.__name__)
+
     made: Dict[str, Any] = {real.__name__: stand_in for real, stand_in in classes}
+    made[sum.__name__] = marking_result(sum)
     for real, arguments in (
         (sorted, first),
-        (sum, first),
         (any, first),
         (all, first),
         (max, first_if_alone),
@@ -1388,6 +1521,50 @@ def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None 
     return _BINARY_OPS[op](x, y)
 
 
+def _wrapped_call(name: str, args: list, template: ast.AST) -> ast.Call:
+    """A call to the sandbox's own *name* with *args*, placed at *template*'s source location."""
+    new_node = ast.Call(func=ast.Name(name, ast.Load()), args=args, keywords=[])
+    ast.copy_location(new_node, template)
+    ast.fix_missing_locations(new_node)
+    return new_node
+
+
+class _SandboxTransformer(RestrictingNodeTransformer):
+    """RestrictingNodeTransformer, plus the AST shapes it leaves untouched that still reach a value from outside
+    the script without going through any of its guards (#4304): a binary operator (CPython's BINARY_OP opcode
+    calls the operand type's own ``__add__`` and friends directly, in C) and a ``*``/``**`` spread in a literal
+    or a call (Python unpacks both before any guard runs; a plain ``a, b = x`` unpack is already covered, by
+    RestrictedPython's own ``protect_unpack_sequence``, through ``_getiter_``).
+    """
+
+    def visit_BinOp(self, node: ast.BinOp) -> Any:
+        node = super().visit_BinOp(node)
+        key = _BINOP_TYPE_TO_KEY.get(type(node.op))
+        if key is None:
+            return node
+        return _wrapped_call('_binop_', [ast.Constant(key), node.left, node.right], node)
+
+    def visit_Starred(self, node: ast.Starred) -> Any:
+        node = super().visit_Starred(node)
+        if not isinstance(node.ctx, ast.Load):
+            return node  # an assignment target (a, *b = x): protect_unpack_sequence already covers it
+        node.value = _wrapped_call('_getiter_', [node.value], node.value)
+        return node
+
+    def visit_keyword(self, node: ast.keyword) -> Any:
+        node = super().visit_keyword(node)
+        if node.arg is None:  # f(**d)
+            node.value = _wrapped_call('_getmapping_', [node.value], node.value)
+        return node
+
+    def visit_Dict(self, node: ast.Dict) -> Any:
+        node = super().visit_Dict(node)
+        for i, key in enumerate(node.keys):
+            if key is None:  # {**d}
+                node.values[i] = _wrapped_call('_getmapping_', [node.values[i]], node.values[i])
+        return node
+
+
 # warnings.catch_warnings() swaps the interpreter-GLOBAL filter list, so two
 # concurrent compiles would race on it (one thread's restore can clobber the
 # other's filter mid-compile). The compile step is fast — one lock serializes
@@ -1464,6 +1641,7 @@ def execute_sandboxed(
                 code,
                 filename='<agent_script>',
                 mode='exec',
+                policy=_SandboxTransformer,
             )
     except SyntaxError as exc:
         return {
@@ -1571,6 +1749,8 @@ def execute_sandboxed(
         '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
+        '_binop_': functools.partial(_guarded_binop, granted=granted, foreign=foreign, admitted=admitted),
+        '_getmapping_': functools.partial(_guarded_mapping_spread, granted=granted, foreign=foreign, admitted=admitted),
         '_print_': PrintCollector,
         '_apply_': _apply,
         '_unpack_sequence_': guarded_unpack_sequence,
