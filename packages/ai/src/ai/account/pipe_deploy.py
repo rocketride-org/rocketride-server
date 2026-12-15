@@ -720,6 +720,39 @@ def _serves(row: Dict[str, Any], public: bool) -> bool:
     return isinstance(row.get('version'), int) and not pipe_serving_block_of(state, artifact_state, public)
 
 
+def _own_slots(account_info: 'AccountInfo') -> List[Tuple[str, str, str]]:
+    """
+    The caller's own published slots in the ladder's order, as ``(rung, audience, team id)``.
+
+    ``@me``, then each team of ``teams_to_probe`` (a scoped key's frozen team
+    only), then the org's ``@org``; nothing for a caller with no org.
+    """
+    org_id, _ = _org_of(account_info)
+    if not org_id:
+        return []
+    user_id = str(getattr(account_info, 'userId', '') or '')
+    slots = [('me', user_audience(user_id), '')] if user_id else []
+    slots += [('team', team_audience(t), t) for t in teams_to_probe(account_info)]
+    slots.append(('org', org_audience(org_id), ''))
+    return slots
+
+
+def search_audiences(account_info: 'AccountInfo') -> List[str]:
+    """
+    Every audience whose pipes the caller may find in a search: their own slots, then ``@public``.
+
+    The slots the resolver reads for this caller (:func:`resolve_pins`), so a
+    search never covers an audience a run could not resolve. Taken from the
+    session alone; a request has no say in it.
+
+    Raises:
+        PermissionError: Unauthenticated.
+    """
+    if account_info is None:
+        raise PermissionError('Not authenticated')
+    return [slot for _, slot, _ in _own_slots(account_info)] + [PUBLIC_AUDIENCE]
+
+
 async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> List[Dict[str, Any]]:
     """
     The pipe publications the caller reaches in their OWN org, as the picker lists them.
@@ -749,22 +782,15 @@ async def own_pipe_publications(account: Any, account_info: 'AccountInfo') -> Li
     """
     if account_info is None:
         raise PermissionError('Not authenticated')
-    org_id, _ = _org_of(account_info)
-    if not org_id:
+    slots = _own_slots(account_info)
+    if not slots:
         return []
-    user_id = str(getattr(account_info, 'userId', '') or '')
-    probe = teams_to_probe(account_info)
+    org_id, _ = _org_of(account_info)
     endpoints = getattr(account_info, 'endpoints', None)
     org = getattr(account_info, 'organization', None) or {}
     team_names = {str(t.get('id')): str(t.get('name') or '') for t in org.get('teams') or [] if t.get('id')}
 
     # Step 1: the caller's own slots, in the ladder's order, read once
-    slots: List[Tuple[str, str, str]] = ([('me', user_audience(user_id), '')] if user_id else []) + [
-        ('team', team_audience(t), t) for t in probe
-    ]
-    slots.append(('org', org_audience(org_id), ''))
-    if not slots:
-        return []
     rows = await account.publish_list(org_id, 'pipe', [audience_fields(slot) for _, slot, _ in slots])
 
     # Step 2: the serving rows of this org, by slot
@@ -944,22 +970,27 @@ async def version_readme_refusal(account: Any, org_id: str, pipe_name: str, vers
     return readme_refusal(*await stored_readme(org_id, entry))
 
 
-async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', address: str) -> Optional[Dict[str, Any]]:
+async def reachable_pipe_entry(
+    account: Any, account_info: 'AccountInfo', address: str, audience: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """
     The Catalog entry of ``address`` as it serves this caller now, or None when nothing serves it to them.
 
-    The desktop's gate and its tiles (plan 9.1): ``address`` must be a
-    registry name ``developerId.pipeId`` (a source address names no tile);
-    the ONE resolver (:func:`resolve_pins`) picks the rung and the version
-    that answer the caller, and that version must be listed. The caller's
-    own faults (the grammar, the key's scope, no session) are a None; a
-    storage failure raises, so a pipe is never refused as unknown because
-    the database was down.
+    The desktop's gate and its tiles (plan 9.1), and the search re-check:
+    ``address`` must be a registry name ``developerId.pipeId`` (a source
+    address names no tile); the ONE resolver (:func:`resolve_pins`) picks the
+    rung and the version that answer the caller, and that version must be
+    listed. The caller's own faults (the grammar, the key's scope, no session)
+    are a None; a storage failure raises, so a pipe is never refused as
+    unknown because the database was down.
 
     Args:
         account: The account singleton.
         account_info: The caller.
         address: The registry name.
+        audience: When given, the publication that answers must be the one at
+            this audience (a search hit indexed under another audience
+            describes a version that would not run).
 
     Returns:
         The entry (:func:`pipe_catalog_entry`), or None.
@@ -973,7 +1004,7 @@ async def reachable_pipe_entry(account: Any, account_info: 'AccountInfo', addres
         pin = (await resolve_pins('pipe', account_info, address)).first
     except (TaskError, PermissionError):
         return None
-    if pin is None:
+    if pin is None or (audience is not None and pin.deployment.team_id != audience):
         return None
 
     # Step 2: the listing of the version that answers
