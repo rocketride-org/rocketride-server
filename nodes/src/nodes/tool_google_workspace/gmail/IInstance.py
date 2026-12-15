@@ -74,6 +74,10 @@ _GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send'
 _GMAIL_FULL_SCOPE = 'https://mail.google.com/'
 _GMAIL_SETTINGS_SCOPE = 'https://www.googleapis.com/auth/gmail.settings.basic'
 _GMAIL_SETTINGS_SHARING_SCOPE = 'https://www.googleapis.com/auth/gmail.settings.sharing'
+# Largest attachment attachment_get returns, as Drive's file_download.
+_MAX_ATTACHMENT = 10 * 1024 * 1024  # 10 MiB
+# Cap on each of message_get_body's text and html, as Docs' document_get; `truncated` signals it.
+_BODY_TEXT_CAP = 50000
 
 
 class IInstance(GoogleToolInstanceBase):
@@ -819,7 +823,10 @@ class IInstance(GoogleToolInstanceBase):
                 'attachmentId': {'type': 'string', 'description': 'Attachment id (from a message payload part)'},
             },
         },
-        description='Get an attachment body (base64url data) by message and attachment id.',
+        description=(
+            'Get an attachment body (base64url data) by message and attachment id. '
+            'Capped at 10 MiB; larger attachments raise with their size.'
+        ),
     )
     def attachment_get(self, args):
         """Get an attachment body (base64url data) by message and attachment id. Read-only."""
@@ -828,6 +835,13 @@ class IInstance(GoogleToolInstanceBase):
         aid = require_str(args, 'attachmentId', tool_name='attachment_get')
         data = execute(self._svc().users().messages().attachments().get(userId=USER_ID, messageId=mid, id=aid))
         out = clean_attachment(data)
+        # base64url carries 3 bytes in every 4 characters
+        size = len(out.get('data') or '') * 3 // 4
+        if size > _MAX_ATTACHMENT:
+            raise ValueError(
+                f'attachment_get: {aid!r} is {size} bytes, over the {_MAX_ATTACHMENT}-byte (10 MiB) cap. '
+                'Retrieve this attachment out of band.'
+            )
         out['attachmentId'] = out.get('attachmentId') or aid
         return out
 
@@ -1081,7 +1095,10 @@ class IInstance(GoogleToolInstanceBase):
                 'id': {'type': 'string', 'description': 'Message id'},
             },
         },
-        description='Fetch a message and return its decoded body text and HTML. Walks MIME parts recursively.',
+        description=(
+            'Fetch a message and return its decoded body text and HTML. Walks MIME parts recursively. '
+            'Each is capped at 50,000 characters; a longer one is cut and truncated: true.'
+        ),
     )
     def message_get_body(self, args):
         """Fetch a message and return its decoded plain-text and HTML bodies. Read-only."""
@@ -1109,12 +1126,16 @@ class IInstance(GoogleToolInstanceBase):
         htmls: list = []
         payload = data.get('payload') or {}
         _collect(payload, texts, htmls)
+        text = '\n'.join(texts) or None
+        html = '\n'.join(htmls) or None
+        truncated = len(text or '') > _BODY_TEXT_CAP or len(html or '') > _BODY_TEXT_CAP
         return {
             'id': data.get('id'),
             'threadId': data.get('threadId'),
             'snippet': data.get('snippet'),
-            'text': '\n'.join(texts) or None,
-            'html': '\n'.join(htmls) or None,
+            'text': text and text[:_BODY_TEXT_CAP],
+            'html': html and html[:_BODY_TEXT_CAP],
+            'truncated': truncated,
         }
 
     # =======================================================================

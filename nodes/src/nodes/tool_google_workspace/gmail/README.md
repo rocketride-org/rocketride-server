@@ -45,3 +45,7 @@ enabled—permanently delete.
 Operational targets (`messageId`, `threadId`, `labelId`, `query`) are always
 tool-call parameters, never node config. Outputs are cleaned shapes (ids,
 labelIds, snippet, headers, threadId, historyId), not raw API JSON.
+
+`attachment_get` refuses an attachment over 10 MiB with its size;
+`message_get_body` cuts its `text` and `html` at 50,000 characters each and sets
+`truncated: true`.

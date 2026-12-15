@@ -906,6 +906,14 @@ def test_message_get_body_nested_parts():
     assert out['html'] is None
 
 
+def test_attachment_get_refuses_an_attachment_over_the_cap():
+    """An attachment over 10 MiB raises with its size instead of returning its base64."""
+    data = 'QUFB' * (10 * 1024 * 1024 // 3 + 1)
+    inst = make_inst(results={'get': {'attachmentId': 'a1', 'data': data}})
+    with pytest.raises(ValueError, match='10 MiB'):
+        inst.attachment_get({'messageId': 'm1', 'attachmentId': 'a1'})
+
+
 # ---------------------------------------------------------------------------
 # HTML send / attachments
 # ---------------------------------------------------------------------------
