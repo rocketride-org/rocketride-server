@@ -92,7 +92,7 @@ Pipeline agents address these functions as `<node id>.<function>`, where the nod
 | `file_create` | Upload a file and attach it to a deal, person, organization, product, activity or lead. |
 | `file_create_remote` | Create a new empty remote document (Google Drive) and attach it to a record. |
 | `file_delete` | Delete a file. |
-| `file_download` | Download a file. Returns base64 content by default, or decoded text with as_text="1". |
+| `file_download` | Download a file. Returns base64 content by default, or decoded text with as_text="1". Capped at 10 MiB; larger files raise with their size. |
 | `file_get` | Get the metadata of a single file. |
 | `file_link_remote` | Link an existing remote file (Google Drive) to a record. |
 | `file_list` | List files stored in Pipedrive. |
