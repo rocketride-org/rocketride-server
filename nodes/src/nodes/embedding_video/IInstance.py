@@ -172,6 +172,11 @@ class IInstance(IInstanceBase):
                 while True:
                     # Check max frames limit.
                     if max_frames > 0 and frames_extracted >= max_frames:
+                        if current_frame_pos / fps < end_time:
+                            warning(
+                                f'Video embedding stopped at the {max_frames}-frame limit at {current_frame_pos / fps:.1f}s, '
+                                'before the end of the video; raise embedding.max_frames or set it to 0 to embed the rest'
+                            )
                         break
 
                     # Check if we've gone past end time.
