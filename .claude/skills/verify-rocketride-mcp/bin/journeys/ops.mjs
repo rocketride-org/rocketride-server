@@ -8,7 +8,7 @@ export const TOOL_FOR = { read: 'execute_read', write: 'execute_write', delete: 
 
 const tables = new Map();
 
-// Every row of the function table: {name, kind, group, target, untrusted}.
+// Every row of the function table: {name, kind, group, target, untrusted, starts_pipe}.
 export function loadTable(ctx) {
 	if (!tables.has(ctx.worktree)) {
 		const file = path.join(ctx.worktree, 'packages', 'client-common', 'operations.yaml');

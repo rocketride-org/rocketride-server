@@ -22,8 +22,9 @@ the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_S
 The functions in ``_ADDRESS_ARGS`` (``submit``, the ones that feed a run, ``tool``, ``database.*``
 and ``restart``) take an inline pipeline or the run token of one, never a pipe's address or a
 published pipe's run, so none of them runs a published pipe or reaches its run past that check.
-``deploy.run``, which starts a deployed pipe's source now, gets the same check (``STARTS_A_PIPE``):
-the version its deployment points at, read as the caller, decides its tool and whether it asks.
+``deploy.run``, which starts a deployed pipe's source now, gets the same check (its row's
+``starts_pipe``): the version its deployment points at, read as the caller, decides its tool and
+whether it asks.
 No function here takes an app's own pipe (``app``), and those take no run of one either: running
 published apps isn't part of this server.
 """
@@ -62,10 +63,6 @@ _ADDRESS_ARGS = {
     'database.dialect': ('token',),
     'restart': ('token',),
 }
-
-# Functions that start a deployed pipe. Like {kind: "pipe"}, each runs only through the execute tool
-# for the pipe's permission, whatever its own kind, and asks first when the pipe is destructive.
-STARTS_A_PIPE = frozenset({'deploy.run'})
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
 CALL_SECONDS = 120
@@ -194,7 +191,7 @@ def _executor(tool: str, table: Dict[str, Function]):
             raise unknown_function(args.name)
         call.function = fn.name
         right = TOOL_FOR_KIND[fn.kind]
-        if right != tool and fn.name not in STARTS_A_PIPE:
+        if right != tool and not fn.starts_pipe:
             raise wrong_tool(fn.name, right)
         if APP_PIPE_PARAM in args.args:
             raise _no_app_pipes(fn.name, f"{APP_PIPE_PARAM}, an app's own pipe")
@@ -205,7 +202,7 @@ def _executor(tool: str, table: Dict[str, Function]):
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
             asked, question = fn.name, await _question(fn, kwargs, call.engine)
-            deployed = await _deployed_pipe(tool, kwargs, call.engine) if fn.name in STARTS_A_PIPE else None
+            deployed = await _deployed_pipe(tool, kwargs, call.engine) if fn.starts_pipe else None
             if deployed:
                 asked, question = deployed.target, deployed.question or question
             if question:
@@ -373,7 +370,9 @@ async def _deployed_pipe(tool: str, kwargs: Dict[str, Any], engine: Any) -> _Dep
     """
     team = kwargs['team_id']
     deployment = await engine.with_sdk(lambda sdk: sdk.deploy.get(kwargs['project_id'], team))
-    target = f'{team}/{deployment["projectId"]}:{deployment["version"]}'
+    # A personal deployment's own audience, =user/<uid>, is no task root; @me reads the same row
+    root = '@me' if deployment.get('rung') == 'me' else team
+    target = f'{root}/{deployment["projectId"]}:{deployment["version"]}'
     found = await engine.with_sdk(lambda sdk: sdk.interfaces(target))
     right = TOOL_FOR_PERMISSION.get(found.get('permission'), 'execute_destructive')
     if right != tool:

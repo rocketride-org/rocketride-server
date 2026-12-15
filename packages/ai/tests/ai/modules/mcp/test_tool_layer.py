@@ -25,7 +25,6 @@ from ai.modules.mcp import _transport_security
 from ai.modules.mcp.functions import GROUPS, load_functions
 from ai.modules.mcp.handlers import RESULT_CHARS, UNTRUSTED_NOTICE, _result, build_mcp_server
 from ai.modules.mcp.tooling import Outcome
-from ai.modules.mcp.tools.execute import STARTS_A_PIPE
 
 from .conftest import EXPECTED_TOOL_NAMES
 
@@ -171,7 +170,7 @@ async def test_only_the_five_tools_are_listed_and_an_old_name_points_to_search()
 async def test_every_function_runs_only_through_the_tool_for_its_kind():
     misses = []
     async with Client(_server(FakeSDK()), mode='legacy') as client:
-        for function in (fn for name, fn in TABLE.items() if name not in STARTS_A_PIPE):
+        for function in (fn for fn in TABLE.values() if not fn.starts_pipe):
             right = TOOL_FOR[function.kind]
             for tool in sorted(set(TOOL_FOR.values())):
                 payload = _payload(await client.call_tool(tool, _function(function.name)))
@@ -555,7 +554,11 @@ class DeployedSDK(PipeSDK):
 
         class Deploy(_Anything):
             async def get(self, project_id, team_id):
-                return {'projectId': 'dev.echo', 'version': sdk.version}
+                return {
+                    'projectId': 'dev.echo',
+                    'version': sdk.version,
+                    'rung': 'me' if team_id in ('@me', '=user/user-1') else 'team',
+                }
 
             async def run(self, project_id, source_id, team_id):
                 sdk.ran.append(('deploy.run', team_id))
@@ -592,6 +595,7 @@ async def test_a_deployed_pipe_runs_now_only_through_the_tool_for_its_permission
         ('destructive', '@Alpha', 'decline', '@Alpha/dev.echo:3 now? One of its nodes can delete'),
         ('destructive', '@Alpha', 'accept', '@Alpha/dev.echo:3 now? One of its nodes can delete'),
         ('write', '@org', 'decline', 'This reaches everyone there'),
+        ('destructive', '=user/user-1', 'accept', '@me/dev.echo:3 now? One of its nodes can delete'),
         ('write', '@Alpha', 'decline', None),
     ],
 )

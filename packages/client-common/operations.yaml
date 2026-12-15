@@ -209,6 +209,7 @@ deploy.run:
   description: Start one deployed source now. It runs through the execute tool for the deployed pipe's permission, as the pipe does.
   group: deploying
   kind: write
+  starts_pipe: true
   target: team_id
   untrusted: true
 deploy.enable:

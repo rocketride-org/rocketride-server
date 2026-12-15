@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..errors import ToolError
 from ..functions import GROUPS, Function
 from ..tooling import Outcome, ToolCall, ToolHints, ToolRegistry
-from .execute import STARTS_A_PIPE, TOOL_FOR_KIND, TOOL_FOR_PERMISSION, PipeArgs
+from .execute import TOOL_FOR_KIND, TOOL_FOR_PERMISSION, PipeArgs
 
 DESCRIPTION = (
     'Find the RocketRide function or published pipe to call. Call it before an execute tool: never guess a '
@@ -143,7 +143,7 @@ def asks_first(fn: Function) -> str:
     """When the server asks the user before running ``fn``."""
     if fn.kind == 'delete':
         return 'always'
-    if fn.name in STARTS_A_PIPE:
+    if fn.starts_pipe:
         return 'when the pipe is destructive, or it reaches @org or @public'
     return 'when it reaches @org or @public' if fn.targets else 'never'
 

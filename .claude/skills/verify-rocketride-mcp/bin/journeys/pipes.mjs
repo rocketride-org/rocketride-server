@@ -195,6 +195,9 @@ async function runNow(ctx, s, op) {
 		ctx.check(`accepting starts it on ${team_id}`, yes.asked?.length === 1 && yes.body?.ok === true && yes.body?.result?.token, text(yes));
 		await stop(ctx, op, [write.body?.result?.token, no.body?.result?.token, yes.body?.result?.token, ...after.map((t) => t.token)]);
 	}
+	const own = `=user/${ctx.fixtures.users.alice.userId}`;
+	const [mine] = await ctx.mrtr('alice', [{ tool: 'execute_destructive', arguments: runNowOf(destructive, own), answer: 'decline' }]);
+	ctx.check(`deploy.run of it on her own space as deploy.list names it (=user/<her id>) asks the same question as on @me`, mine.asked?.length === 1 && mine.asked[0].message.includes(`@me/${destructive}`) && mine.body?.error_type === 'Declined', mine.asked?.[0]?.message ?? text(mine));
 }
 
 // What tool, database.* and restart take to act on a run directly: the reads select 1 as one, and
