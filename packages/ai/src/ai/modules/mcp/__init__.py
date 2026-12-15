@@ -728,8 +728,8 @@ def _log_bind_mode(bind_host: str, local_engine: bool, host_configured: bool) ->
     ``auth.is_loopback_bind`` judges the CONFIGURED host by name, and the
     fallback that host defaults to is ``CONST_DEFAULT_WEB_HOST`` --
     ``'localhost'``. A deployment that never sets ``host`` therefore lands in
-    local mode: the dev bypass becomes available, ``send_files`` is listed
-    (host-filesystem access), and engine clients forward this process's SDK
+    local mode: the dev bypass becomes available, ``upload_file`` may download
+    from any address, and engine clients forward this process's SDK
     env as the caller's env. None of that is visible from behaviour until
     something goes wrong, so it is stated outright in the first lines of the
     log instead.
@@ -746,13 +746,14 @@ def _log_bind_mode(bind_host: str, local_engine: bool, host_configured: bool) ->
     shown = bind_host or '<unset/bind-all>'
     if local_engine:
         logger.info(
-            'MCP bind mode: local/loopback (host=%s) -- MCP_DEV_NO_AUTH bypass available, send_files listed '
-            '(host filesystem), engine SDK env forwarded as caller env',
+            'MCP bind mode: local/loopback (host=%s) -- MCP_DEV_NO_AUTH bypass available, upload_file downloads '
+            'from any address, engine SDK env forwarded as caller env',
             shown,
         )
     else:
         logger.info(
-            'MCP bind mode: public/deployed (host=%s) -- MCP_DEV_NO_AUTH bypass refused, send_files not listed, '
+            'MCP bind mode: public/deployed (host=%s) -- MCP_DEV_NO_AUTH bypass refused, upload_file downloads '
+            'from public addresses only, '
             'no engine SDK env forwarded to callers',
             shown,
         )

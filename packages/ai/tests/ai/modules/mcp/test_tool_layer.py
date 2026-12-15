@@ -184,16 +184,6 @@ async def test_every_function_runs_only_through_the_tool_for_its_kind():
     assert misses == []
 
 
-@pytest.mark.asyncio
-async def test_a_deployed_engine_does_not_offer_the_self_hosted_function():
-    async with Client(_server(FakeSDK(), local_engine=False)) as client:
-        payload = _payload(
-            await client.call_tool('execute_write', _function('send_files', {'files': ['a'], 'token': 't'}))
-        )
-
-    assert payload['error_type'] == 'UnknownFunction' and 'search' in payload['hint']
-
-
 # ---- asking first ---------------------------------------------------------------------------------
 
 
@@ -468,6 +458,36 @@ async def test_a_pipe_runs_by_address_with_text_store_files_and_the_params_a_mod
     assert by_name['error_type'] == 'UsePipe' and 'kind: "pipe"' in by_name['hint']
     assert chat['error_type'] == 'UsePipe'
     assert sdk.submitted == ['@me/dev.echo:3']
+
+
+@pytest.mark.asyncio
+async def test_send_files_feeds_an_inline_run_files_read_as_the_caller_from_their_own_store():
+    alice, bob = PipeSDK(files={'in/a.txt': b'from the store'}), PipeSDK(user='user-2')
+    caller = {'sdk': alice}
+    server = build_mcp_server(lambda: FakeEngine(caller['sdk']), local_engine=False)
+
+    def send_files(*files):
+        return _function('send_files', {'token': INLINE, 'files': list(files), 'params': {'shout': True}})
+
+    async with Client(server) as client:
+        listed = _payload(await client.call_tool('search', {'group': 'running'}))
+        sent = await client.call_tool('execute_write', send_files('in/a.txt'))
+        missing = _payload(await client.call_tool('execute_write', send_files('in/none.txt', '/etc/hosts')))
+        caller['sdk'] = bob
+        theirs = _payload(await client.call_tool('execute_write', send_files('in/a.txt')))
+
+    result = _payload(sent)['result']
+    assert 'send_files' in {f['name'] for f in listed['functions']}
+    assert [(p.token, p.data, p.params, p.objinfo['name']) for p in alice.pipes] == [
+        (INLINE, b'from the store', {'shout': True}, 'a.txt')
+    ]
+    assert result['outputs'] == [{'input': 'in/a.txt', 'result': {'answers': ['FROM THE STORE']}}]
+    assert json.loads(alice.files[result['output_path']])['result']['outputs'] == result['outputs']
+    assert sent.content[-1].text == UNTRUSTED_NOTICE and alice.submitted == []
+    assert missing['error_type'] == 'NotFound' and 'in/none.txt, /etc/hosts' in missing['message']
+    # bob's call reads bob's store: alice's path is no file there, and nothing of hers is sent
+    assert theirs['error_type'] == 'NotFound' and 'in/a.txt' in theirs['message']
+    assert bob.pipes == [] and len(alice.pipes) == 1
 
 
 def _reaching(token):

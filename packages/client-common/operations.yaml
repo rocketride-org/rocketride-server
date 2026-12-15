@@ -100,7 +100,7 @@ get_task_token:
   group: running
   kind: read
 send_files:
-  description: Send files from the engine machine's own disk into a running pipeline (self-hosted engines only).
+  description: Send files from your store, by path, into a running inline pipeline you started, each as one input.
   group: running
   kind: write
 
