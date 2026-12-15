@@ -32,7 +32,9 @@ within them, and each pipe hit is re-checked with the resolver a run uses
 stopped serving after it was indexed, never reaches the results or the count.
 
 Without one (self-hosted engines), the caller's own pipes are matched by
-keyword with ``catalog_filter``; functions are searched by the MCP server.
+keyword with ``catalog_filter``, one word of the query at a time, and ranked
+by how many of its words they hold; functions are searched by the MCP server
+with the same words (:func:`keyword_words`).
 
 Index rows, written by the engine's index trigger (piece 4d):
 
@@ -43,6 +45,7 @@ Index rows, written by the engine's index trigger (piece 4d):
 """
 
 import os
+import re
 from typing import Any, Dict, List, Sequence
 
 #: The audience of every function row: functions are visible to everyone.
@@ -54,6 +57,22 @@ MAX_COUNT = 20
 #: Index rows fetched per hit asked for: a pipe has a row for each audience
 #: that serves it, and rows that fail the re-check are skipped.
 _ROWS_PER_HIT = 5
+
+_STOP_WORDS = frozenset(
+    'a an and are as at be by can do for from how i in is it me my of on or so the this to what with you your'.split()
+)
+
+
+def keyword_words(text: str) -> List[str]:
+    """The words a keyword search matches on: lower case, stop words dropped, plain endings cut."""
+    return [_stem(word) for word in re.findall(r'[a-z0-9]+', text.lower()) if word not in _STOP_WORDS]
+
+
+def _stem(word: str) -> str:
+    for suffix in ('ing', 'ed', 's'):
+        if len(word) > len(suffix) + 2 and word.endswith(suffix) and not word.endswith('ss'):
+            return word[: -len(suffix)]
+    return word
 
 
 def function_row_id(name: str) -> str:
@@ -80,7 +99,8 @@ async def search_catalog(account: Any, account_info: Any, query: str, count: int
     Returns:
         ``{'match': 'hybrid' | 'keyword', 'results': [...]}``. A function hit is
         ``{'kind': 'function', 'name', 'score'}``; a pipe hit is its Catalog
-        entry (``kind: 'pipe'``, ``pipe``, ...) plus ``score`` when ranked.
+        entry (``kind: 'pipe'``, ``pipe``, ...) plus ``score``: the index's
+        rank score, or by keyword the number of the query's words it holds.
 
     Raises:
         PermissionError: Unauthenticated.
@@ -173,15 +193,26 @@ async def _visible(account: Any, account_info: Any, rows: List[Dict[str, Any]], 
 
 
 async def _keyword_hits(account: Any, account_info: Any, query: str, count: int) -> List[Dict[str, Any]]:
-    """The caller's own pipes whose id, name, description or tagline holds ``query``, re-checked, at most ``count``."""
+    """
+    The caller's own pipes holding words of ``query``, most words first, re-checked, at most ``count``.
+
+    A pipe holds a word when its id, name, description or tagline contains
+    it (``catalog_filter``). Its ``score`` is how many of the query's words
+    it holds, the same measure the MCP server ranks functions by.
+    """
     from ai.account.pipe_deploy import own_pipe_publications, reachable_pipe_entry
 
-    matched = account.catalog_filter(await own_pipe_publications(account, account_info), {'search': query})
+    own = await own_pipe_publications(account, account_info)
+    holding = [
+        {picked['pipe'] for picked in account.catalog_filter(own, {'search': word})}
+        for word in dict.fromkeys(keyword_words(query))
+    ]
+    scored = [(sum(entry['pipe'] in pipes for pipes in holding), entry['pipe']) for entry in own]
     hits: List[Dict[str, Any]] = []
-    for picked in matched:
+    for score, pipe in sorted((s for s in scored if s[0]), key=lambda s: -s[0]):
         if len(hits) >= count:
             break
-        entry = await reachable_pipe_entry(account, account_info, picked['pipe'])
+        entry = await reachable_pipe_entry(account, account_info, pipe)
         if entry is not None:
-            hits.append(entry)
+            hits.append({**entry, 'score': score})
     return hits

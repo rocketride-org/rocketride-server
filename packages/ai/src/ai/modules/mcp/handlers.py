@@ -86,9 +86,9 @@ def _engine_version() -> str:
 
 SERVER_INSTRUCTIONS = (
     'RocketRide builds, runs and deploys data and AI pipelines. This server has five tools.\n\n'
-    '- search finds the RocketRide function for a task. Call it first, with a few words about the task '
-    '(query) or a group to list. Each result names the execute tool that runs it and the schema its '
-    'args must match.\n'
+    '- search finds the RocketRide function or published pipe for a task. Call it first, with a few words '
+    'about the task (query) or a group to list. It returns one list of functions and pipes. Each result names '
+    'the execute tool that runs it and the schema its args must match.\n'
     '- execute_read, execute_write and execute_destructive run a function, {kind: "function", name, args}, '
     'or a published pipe by its address, {kind: "pipe", name: "<developerId>.<pipelineId>", args}. Reads '
     'go through execute_read, changes through execute_write, and deletes or anything that cannot be undone '
@@ -113,9 +113,9 @@ SERVER_INSTRUCTIONS = (
     'publish a pipe, it needs a real README: create it with deploy.create_pipe, write README.md beside the '
     '.pipe file, then deploy it with deploy.add_pipe.\n\n'
     'Running a published pipe: args.text is one input, args.files is a list of paths in your store (each '
-    'file is one input), and args.params sets the parameters the pipe lets a model set, by name. interfaces '
-    "shows a pipe's permission and parameters; set only those marked tool: true, since any other is "
-    'refused. A pipe still running after 45 seconds answers status "running" with its token and an '
+    'file is one input), and args.params sets the parameters the pipe lets a model set, by name. search '
+    "shows those parameters in the pipe's schema; any other is refused. A pipe still running after 45 "
+    'seconds answers status "running" with its token and an '
     'output_path, and keeps going: call monitor with the token until it is done, then read output_path with '
     'fs_read. Apps that support MCP tasks get a task instead.'
 )

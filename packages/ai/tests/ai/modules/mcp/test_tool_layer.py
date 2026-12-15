@@ -50,12 +50,25 @@ class _Anything:
 
 
 class FakeSDK(_Anything):
-    """The caller's SDK client: a store of files, runs with audiences, and a record of what ran."""
+    """The caller's SDK client: files, runs, published pipes, the catalog's search answer and what ran.
 
-    def __init__(self, files=None, runs=None):
+    The search answer is a self-hosted engine's with no pipes unless a test gives one.
+    """
+
+    def __init__(self, files=None, runs=None, pipes=None, catalog=None):
         self.files = dict(files or {})
         self.runs = list(runs or [])
+        self.pipes = dict(pipes or {})
+        self.catalog = catalog or {'match': 'keyword', 'results': [], 'count': 0}
         self.ran = []
+
+    async def call(self, command, **arguments):
+        self.ran.append((command, arguments))
+        assert command == 'rrext_public_catalog'
+        return self.catalog
+
+    async def interfaces(self, address):
+        return self.pipes[address]
 
     def get_account_info(self):
         return {'userId': 'user-1', 'devTeam': 'team-1', 'organization': {'id': 'org-1'}}
@@ -689,6 +702,83 @@ async def test_search_maps_groups_lists_a_group_and_ranks_matches_with_how_to_ca
     assert (top['name'], top['tool'], top['asks_first']) == ('fs_delete', 'execute_destructive', 'always')
     assert top['schema'] == TABLE['fs_delete'].schema and top['kind'] == 'function'
     assert too_many['error_type'] == 'InvalidArguments'
+
+
+def _entry(address, name, rung='personal'):
+    """A pipe hit as the catalog command answers it: the pipe's Catalog entry."""
+    return {
+        'kind': 'pipe',
+        'pipe': address,
+        'name': name,
+        'tagline': f'{name}.',
+        'publisher': 'acme',
+        'rung': rung,
+        'mode': 'free',
+    }
+
+
+SPLIT = {
+    'permission': 'read',
+    'parameters': [
+        {'name': 'chunk', 'default': 512, 'type': 'integer', 'description': 'Chunk size', 'minimum': 1, 'tool': True},
+        {'name': 'key', 'default': 'documents', 'type': 'string', 'tool': False},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_hosted_search_keeps_the_index_order_and_shows_each_pipe_s_tool_and_settable_parameters():
+    catalog = {
+        'match': 'hybrid',
+        'results': [
+            _entry('acme.split', 'Split'),
+            {'kind': 'function', 'name': 'fs_read', 'score': 0.5},
+            {'kind': 'function', 'name': 'not_in_this_table', 'score': 0.4},
+            _entry('acme.wipe', 'Wipe', rung='org'),
+        ],
+    }
+    sdk = FakeSDK(catalog=catalog, pipes={'acme.split': SPLIT, 'acme.wipe': {'permission': 'destructive'}})
+    async with Client(_server(sdk, local_engine=False)) as client:
+        result = await client.call_tool('search', {'query': 'split text', 'count': 4})
+
+    assert sdk.ran == [('rrext_public_catalog', {'kind': 'search', 'query': 'split text', 'count': 4})]
+    hits = _payload(result)['results']
+    assert [(hit['kind'], hit['name']) for hit in hits] == [
+        ('pipe', 'acme.split'),
+        ('function', 'fs_read'),
+        ('pipe', 'acme.wipe'),
+    ]
+    split, wipe = hits[0], hits[2]
+    assert (split['tool'], split['asks_first'], split['audience']) == ('execute_read', 'never', 'personal')
+    assert (wipe['tool'], wipe['asks_first']) == ('execute_destructive', 'always')
+    params = split['schema']['properties']['params']
+    assert params['properties'] == {
+        'chunk': {'type': 'integer', 'description': 'Chunk size', 'default': 512, 'minimum': 1}
+    }
+    assert params['additionalProperties'] is False
+    assert set(split['schema']['properties']) == {'text', 'files', 'params'}
+    assert hits[1]['schema'] == TABLE['fs_read'].schema
+    assert result.content[-1].text == UNTRUSTED_NOTICE
+
+
+@pytest.mark.asyncio
+async def test_self_hosted_search_ranks_functions_and_own_pipes_by_how_many_query_words_they_hold():
+    catalog = {
+        'match': 'keyword',
+        'results': [
+            {**_entry('acme.pdfSummarizer', 'PDF Summarizer'), 'score': 2},
+            {**_entry('acme.archive', 'Archive files'), 'score': 1},
+        ],
+    }
+    pipes = {'acme.pdfSummarizer': {'permission': 'read'}, 'acme.archive': {'permission': 'write'}}
+    sdk = FakeSDK(catalog=catalog, pipes=pipes)
+    async with Client(_server(sdk)) as client:
+        hits = _payload(await client.call_tool('search', {'query': 'summarize pdf files', 'count': 3}))['results']
+        functions = _payload(await client.call_tool('search', {'query': 'read a file'}))['results']
+
+    assert [hit['name'] for hit in hits][0] == 'acme.pdfSummarizer'
+    assert [hit['kind'] for hit in hits] == ['pipe', 'function', 'function']
+    assert functions[0]['name'] == 'fs_read'
 
 
 # ---- Host and Origin ------------------------------------------------------------------------------

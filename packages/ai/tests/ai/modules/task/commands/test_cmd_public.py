@@ -612,7 +612,7 @@ async def test_the_audience_filter_comes_from_the_session_and_is_always_sent(mon
 
 @pytest.mark.asyncio
 async def test_self_hosted_search_matches_the_callers_own_pipes_by_keyword(monkeypatch):
-    """No search pipeline: the caller's own serving pipes whose id, name or description holds the text; never the store."""
+    """No search pipeline: the caller's own serving pipes holding the query's words, most first; never the store."""
     import rocketride
 
     monkeypatch.delenv('RR_MCP_SEARCH_PIPE', raising=False)
@@ -627,6 +627,10 @@ async def test_self_hosted_search_matches_the_callers_own_pipes_by_keyword(monke
     assert sorted(found) == ['acme.alphaTool', 'acme.betaTool', 'acme.mineTool', 'acme.orgTool', 'acme.sharedTool']
     found, _ = await _search('bob', query='tool', count=2)
     assert found == ['acme.betaTool', 'acme.orgTool']
+    # Word by word: no field holds "the alpha tools", and the pipe holding both words comes first
+    found, body = await _search('alice', query='the alpha tools', count=3)
+    assert found == ['acme.alphaTool', 'acme.mineTool', 'acme.sharedTool']
+    assert [hit['score'] for hit in body['results']] == [2, 1, 1]
 
 
 @pytest.mark.asyncio
