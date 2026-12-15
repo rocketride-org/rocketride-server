@@ -840,6 +840,31 @@ def test_message_get_body_nested_parts():
     assert out['html'] is None
 
 
+def test_message_get_body_cuts_a_body_over_50000_characters():
+    """A text body over 50,000 characters is cut there and truncated is True."""
+    import base64
+
+    raw_msg = {
+        'id': 'm3',
+        'payload': {
+            'mimeType': 'text/plain',
+            'body': {'data': base64.urlsafe_b64encode(b'a' * 50000 + b'b' * 10).decode()},
+        },
+    }
+    inst = make_inst(results={'get': raw_msg})
+    out = inst.message_get_body({'id': 'm3'})
+    assert out['text'] == 'a' * 50000
+    assert out['truncated'] is True
+
+
+def test_attachment_get_refuses_an_attachment_over_the_cap():
+    """An attachment over 10 MiB raises with its size instead of returning its base64."""
+    data = 'QUFB' * (10 * 1024 * 1024 // 3 + 1)
+    inst = make_inst(results={'get': {'attachmentId': 'a1', 'data': data}})
+    with pytest.raises(ValueError, match='10 MiB'):
+        inst.attachment_get({'messageId': 'm1', 'attachmentId': 'a1'})
+
+
 # ---------------------------------------------------------------------------
 # HTML send / attachments
 # ---------------------------------------------------------------------------
