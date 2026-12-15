@@ -110,7 +110,7 @@ def _drop_pairs(text: str) -> str:
             if not quoted and not match['name'].lower().endswith('authorization'):
                 continue
         kept.append(text[pos : match.end()] + REDACTED)
-        pos = _value_end(text, match.end(), text[start - 1 : start] == ';')
+        pos = _value_end(text, match.end(), text[max(0, start - 8) : start].rstrip(' \t').endswith(';'))
     kept.append(text[pos:])
     return ''.join(kept)
 

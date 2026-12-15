@@ -168,6 +168,7 @@ _JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl'
         ('lost postgresql://bob:p@ss@db/app', 'lost postgresql://[redacted]@db/app'),
         ('GET /f?code=abc&state=xyz failed', 'GET /f?code=[redacted]&state=[redacted] failed'),
         ('Server=x;Password=p@ss w0rd', 'Server=x;Password=[redacted]'),
+        ('Server=x; Password=p@ss w0rd', 'Server=x; Password=[redacted]'),
         (f'bad token-{_JWT}', 'bad token-[redacted]'),
         # Prose and argument paths are left alone.
         ('task token=abc is not running; call use first', 'task token=[redacted] is not running; call use first'),
