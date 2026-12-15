@@ -106,11 +106,22 @@ export async function rightsUnchanged(ctx) {
 	ctx.check('root (sys.app) approves it (SDK)', approve.ok, approve.error ?? 'approved');
 	cell('alice', 'publishes the reviewed version to @public', await op.alice('deploy.deploy', { project_id: deployed.public, version: 1, team_id: '@public' }), 'allow');
 
+	// Every page: an instance kept with --keep lists more than one result holds before the 40,000-character cut.
 	const list = async (who) => {
-		const r = await op[who]('deploy.list', {});
-		const read = !r.error && Array.isArray(r.result?.rows);
-		ctx.check(`${who} reads deploy.list`, read, r.error ? r.message : `${r.result?.rows?.length} listed`);
-		return read ? r.result.rows.map((d) => d.projectId) : [];
+		const rows = [];
+		for (let page = 1; ; page++) {
+			const r = await op[who]('deploy.list', { page, page_size: 20 });
+			const got = r.error ? null : r.result?.rows;
+			if (!Array.isArray(got)) {
+				ctx.check(`${who} reads deploy.list`, false, r.message || JSON.stringify(r.body).slice(0, 200));
+				return [];
+			}
+			rows.push(...got);
+			if (!got.length || rows.length >= r.result.total) {
+				ctx.check(`${who} reads deploy.list`, true, `${rows.length} of ${r.result.total} listed, ${page} pages`);
+				return rows.map((d) => d.projectId);
+			}
+		}
 	};
 	const lists = { alice: await list('alice'), bob: await list('bob'), carol: await list('carol'), alice_alpha: await list('alice_alpha') };
 	ctx.write('deploy-lists.json', { deployed, lists });

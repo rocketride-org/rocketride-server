@@ -102,7 +102,7 @@ export async function asks(ctx) {
 	ctx.check('alice adds a version with a README, with no target (SDK)', draft.ok, draft.error ?? `version ${draft.result?.artifact?.version}`);
 	const toOrg = (answer) => ({ tool: 'execute_write', arguments: fn('deploy.deploy', { project_id: pipe.project, version: 1, team_id: '@org' }), answer });
 	const listed = async () => {
-		const r = await op('deploy.list', {});
+		const r = await op('deploy.list', { search: pipe.project });
 		return (r.result?.rows ?? []).filter((d) => d.projectId === pipe.project).map((d) => d.audience ?? d.teamId);
 	};
 	const [orgNo] = await ctx.mrtr('alice', [toOrg('decline')]);
