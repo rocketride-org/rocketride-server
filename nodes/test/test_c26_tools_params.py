@@ -123,6 +123,7 @@ SCHEMAS = {
     ),
     'memory_persistent': (
         [
+            'session_id',
             'max_history',
             'auto_summarize',
             'memory.session_ttl_hours',
@@ -130,6 +131,7 @@ SCHEMAS = {
             'connection.session_ttl_hours',
         ],
         [
+            'session_id',
             'max_history',
             'auto_summarize',
             'memory.session_ttl_hours',

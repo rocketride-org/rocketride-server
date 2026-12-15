@@ -901,15 +901,18 @@ Three distinct mechanisms — choose deliberately:
 | Provider | Kind | Wiring |
 | --- | --- | --- |
 | `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
-| `memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
+| `memory_persistent` | Conversation kept across calls (experimental) | **Data lanes, not control**: one node on `questions → questions` in front of the LLM or agent, a second on `answers → answers` after it. Each call names its session with the per-call param `session_id` (`param: true`, not a tool argument): the front node adds the session's newest turns (`max_history`, default 100) to `Question.history` and records the question; the back node records the answer. `backend`: `memory` (the node's state, default; 15 sessions per caller, 512 KiB per session), `redis`, `connection` |
 | `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `user_id`; leave `api_key` empty and choose a Mem0 connection (`mem0`) for the node in Settings > Agent Connections (a key written in `api_key` is used instead of a connection). Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
 Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
 between messages. To continue a conversation, send the earlier messages with each question
 (`Question.addHistory(...)`); the chat page sends the current question and up to five
-earlier messages. Across separate chats there is no built-in store yet: keep the history in
-the application. Do not wire one `memory_persistent` node on both sides of an LLM or agent:
-the engine refuses the pipeline with "Cycle detected in the pipeline connections".
+earlier messages. Across separate chats, keep the history in the application or use two
+`memory_persistent` nodes. Do not wire one `memory_persistent` node on both sides of an LLM or
+agent: the engine refuses the pipeline with "Cycle detected in the pipeline connections". Map
+both nodes' `session_id` in `parameters` (one public name has one target, so use two names,
+e.g. `"session": "memory_in.session_id"`, `"session_out": "memory_out.session_id"`) and send
+the same id under both: `client.chat(token=..., question=q, params={'session': 'u1', 'session_out': 'u1'})`.
 
 > **Pitfall 10 — treating every "memory" as the same port.** `memory_internal` is
 > control-wired and only `agent_rocketride` accepts it; `memory_persistent` is lane-wired (it

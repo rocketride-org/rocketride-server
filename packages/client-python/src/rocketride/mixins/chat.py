@@ -50,6 +50,8 @@ Usage:
     structured_data = response['data']['answer'].getJson()
 """
 
+from typing import Any, Dict, Optional
+
 from ..core import DAPClient
 from ..core.constants import SUBMIT_INLINE_MAX
 from ..schema import Question
@@ -90,6 +92,7 @@ class ChatMixin(DAPClient):
         token: str,
         question: Question,
         on_sse=None,
+        params: Optional[Dict[str, Any]] = None,
     ) -> PIPELINE_RESULT:
         """
         Ask a question to RocketRide's AI and get an intelligent response.
@@ -106,6 +109,10 @@ class ChatMixin(DAPClient):
                 or its address, which the open resolves the way ``submit()`` resolves a name
             question: A Question object containing your query, instructions,
                      examples, and any context you want to provide
+            on_sse: Optional callback for the run's status events
+            params: Per-call parameter values by public name (the pipeline's
+                ``parameters`` map), as ``send()`` takes them; an unknown name is
+                refused by the server
 
         Returns:
             Dict containing the AI response (PIPELINE_RESULT):
@@ -178,13 +185,13 @@ class ChatMixin(DAPClient):
             # A larger one, and a server that does not name the request among its features, keep the pipe below
             if len(question_data) <= SUBMIT_INLINE_MAX and self._one_frame():
                 return await self._process(
-                    token, objinfo, 'application/rocketride-question', question_data, None, on_sse
+                    token, objinfo, 'application/rocketride-question', question_data, params, on_sse
                 )
 
             # Set up a data pipe to send the question to the AI system.
             # No provider filter — chat() works with chat, webhook, and dropper sources.
             # The rocketride-question MIME type routes to the 'questions' lane.
-            pipe = await self.pipe(token, objinfo, 'application/rocketride-question', on_sse=on_sse)
+            pipe = await self.pipe(token, objinfo, 'application/rocketride-question', on_sse=on_sse, params=params)
 
             try:
                 # Open the communication channel to the AI

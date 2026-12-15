@@ -69,7 +69,7 @@ Context manager: `async with RocketRideClient(...) as client:` — entering call
 
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
-| `chat` | `async def chat(self, *, token: str, question: Question, on_sse=None) -> PIPELINE_RESULT` | `PIPELINE_RESULT` | Sends the `Question` to the pipeline and returns the result. `on_sse` streams server-sent events (e.g. token-by-token output). See [Chat](/clients/python/chat). |
+| `chat` | `async def chat(self, *, token: str, question: Question, on_sse=None, params: Optional[Dict[str, Any]] = None) -> PIPELINE_RESULT` | `PIPELINE_RESULT` | Sends the `Question` to the pipeline and returns the result. `on_sse` streams server-sent events (e.g. token-by-token output). `params` carries per-call parameter values by public name, as `send()` does. See [Chat](/clients/python/chat). |
 
 ### Store (file access)
 

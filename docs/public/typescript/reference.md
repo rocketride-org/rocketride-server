@@ -68,7 +68,7 @@ supports `await using` (`Symbol.asyncDispose`).
 
 | Method | Signature | Returns | Description |
 | --- | --- | --- | --- |
-| `chat` | `chat(options: { token: string; question: Question; onSSE? }): Promise<PIPELINE_RESULT>` | `Promise<PIPELINE_RESULT>` | Sends the `Question` to the pipeline and returns the result. `onSSE` streams server-sent events (e.g. token-by-token output). See [Chat](/clients/typescript/chat). |
+| `chat` | `chat(options: { token: string; question: Question; onSSE?; params? }): Promise<PIPELINE_RESULT>` | `Promise<PIPELINE_RESULT>` | Sends the `Question` to the pipeline and returns the result. `onSSE` streams server-sent events (e.g. token-by-token output). `params` carries per-call parameter values by public name, as `send()` does. See [Chat](/clients/typescript/chat). |
 
 ### Convenience
 

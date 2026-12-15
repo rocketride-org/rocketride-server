@@ -32,6 +32,7 @@ import sys
 import types
 
 import pytest
+from ai.common.schema import Answer, Question, QuestionHistory
 
 from ._avi_descriptor_stub import avi_descriptor_stub
 
@@ -260,6 +261,8 @@ def _make_stubs():
     stubs['ai.common.schema'].Question = FakeQuestion
     stubs['ai.common.schema'].QuestionType = types.SimpleNamespace(QUESTION='question')
     stubs['ai.common.schema'].Answer = FakeAnswer
+    # memory_persistent builds the history items of the question it forwards: the real model, which needs nothing
+    stubs['ai.common.schema'].QuestionHistory = QuestionHistory
     # Only the tool faces of tool_guild / tool_n8n call these; the lane handlers never do.
     stubs['ai.common.utils'].normalize_tool_input = lambda args, **kw: args
     stubs['ai.common.utils'].optional_int = lambda args, key, default=None, **kw: default
@@ -273,6 +276,7 @@ def _make_stubs():
     stubs['ai.common.egress_chat'].sanitize_provider_message = lambda text, **kw: text
     # memory_persistent's state backend keeps its values within the state store's ceiling
     stubs['ai.constants'].CONST_STATE_MAX_TTL_SECONDS = 7 * 24 * 3600
+    stubs['ai.constants'].CONST_STATE_MAX_VALUE_BYTES = 512 * 1024
     return stubs
 
 
@@ -813,9 +817,9 @@ class _StubMemoryStore:
         """Create the store.
 
         Args:
-            sessions: Initial {session_id: {key: value}} contents.
+            sessions: Initial {session_id: [turn, ...]} contents.
         """
-        self.sessions = {sid: dict(values) for sid, values in (sessions or {}).items()}
+        self.sessions = {sid: list(turns) for sid, turns in (sessions or {}).items()}
 
     @staticmethod
     def _check(session_id):
@@ -827,118 +831,62 @@ class _StubMemoryStore:
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session_id):
             raise ValueError(f'Invalid session_id: {session_id!r}')
 
-    def resume_session(self, session_id):
-        """Report whether the session exists.
+    def open_session(self, session_id):
+        """Resume the session, creating it when it is not there.
 
         Args:
-            session_id: The session to resume.
+            session_id: The session to open.
 
         Returns:
-            {'ok': bool}.
+            {'ok': True}.
         """
         self._check(session_id)
-        return {'ok': session_id in self.sessions}
+        self.sessions.setdefault(session_id, [])
+        return {'ok': True}
 
-    def create_session(self, session_id):
-        """Create an empty session.
-
-        Args:
-            session_id: The session to create.
-        """
-        self._check(session_id)
-        self.sessions[session_id] = {}
-
-    def list_keys(self, session_id):
-        """List the session's keys.
+    def get_history(self, session_id, limit):
+        """Read the session's newest turns.
 
         Args:
             session_id: The session to read.
+            limit: How many of the newest turns.
 
         Returns:
-            {'ok': True, 'keys': [...]}.
+            {'ok': True, 'entries': [...]}.
         """
         self._check(session_id)
-        return {'ok': True, 'keys': list(self.sessions[session_id])}
+        return {'ok': True, 'entries': self.sessions[session_id][-limit:]}
 
-    def get(self, session_id, key):
-        """Read one value.
-
-        Args:
-            session_id: The session to read.
-            key: The key to read.
-
-        Returns:
-            {'ok': True, 'value': ...}.
-        """
-        self._check(session_id)
-        return {'ok': True, 'value': self.sessions[session_id][key]}
-
-    def put(self, session_id, key, value):
-        """Store one value.
+    def append_history(self, session_id, entry, keep):
+        """Add one turn, keeping the newest ``keep``.
 
         Args:
             session_id: The session to write.
-            key: The key to write.
-            value: The value to store.
+            entry: The turn.
+            keep: How many of the newest turns to keep.
+
+        Returns:
+            {'ok': True}.
         """
         self._check(session_id)
-        self.sessions[session_id][key] = value
-
-    def increment(self, session_id, key):
-        """Add one to a counter, starting from zero.
-
-        Args:
-            session_id: The session to write.
-            key: The counter's key.
-        """
-        self._check(session_id)
-        self.sessions[session_id][key] = self.sessions[session_id].get(key, 0) + 1
+        self.sessions[session_id] = [*self.sessions[session_id], entry][-keep:]
+        return {'ok': True}
 
 
-class _SessionQuestion(FakeQuestion):
-    """A question carrying metadata, as the real schema does."""
-
-    def __init__(self, metadata):
-        """Build the question.
-
-        Args:
-            metadata: The question's metadata dict.
-        """
-        super().__init__()
-        self.metadata = metadata
-
-
-class _SessionAnswer:
-    """An answer carrying metadata and text."""
-
-    def __init__(self, metadata, text='the answer'):
-        """Build the answer.
-
-        Args:
-            metadata: The answer's metadata dict.
-            text: The answer text.
-        """
-        self.metadata = metadata
-        self.text = text
-
-    def getText(self):
-        """Return the answer text."""
-        return self.text
-
-
-def _memory(store):
+def _memory(store, session_id=''):
     """Build a memory_persistent instance whose calls read and write the given store.
 
     Args:
         store: The session store of each call (the instance builds one per call
             from its settings and its state; ``_store`` stands in for that).
+        session_id: The call's ``session_id`` parameter (empty: no session).
 
     Returns:
         (inst, fake_instance).
     """
     inst, fake = _build('memory_persistent', types.SimpleNamespace(redis=None))
     inst._store = lambda: store
-    inst.open(None)
+    inst.settings = types.SimpleNamespace(session_id=session_id, max_history=100)
     return inst, fake
 
 
@@ -960,34 +908,50 @@ def _deliveries(fake, lane, write, payload):
     return delivered
 
 
+def _question(text='What did I say?'):
+    """A real question, as the questions lane delivers it."""
+    question = Question()
+    question.addQuestion(text)
+    return question
+
+
+def _answer(text='the answer'):
+    """A real answer, as the answers lane delivers it."""
+    answer = Answer()
+    answer.setAnswer(text)
+    return answer
+
+
 def test_memory_persistent_question_delivered_once_without_session():
     """With no session id the question passes through, once, and no session is made."""
     store = _StubMemoryStore()
     inst, fake = _memory(store)
-    question = FakeQuestion()
+    question = _question()
 
     delivered = _deliveries(fake, 'questions', lambda: inst.writeQuestions(question), question)
 
-    assert len(delivered) == 1, f'questions lane delivered {len(delivered)} questions, expected 1'
+    assert delivered == [question], f'questions lane delivered {len(delivered)} questions, expected 1'
     assert store.sessions == {}
 
 
-def test_memory_persistent_question_delivered_once_with_invalid_session():
-    """A rejected session_id is dropped, and the unenriched copy is delivered once."""
-    inst, fake = _memory(_StubMemoryStore())
-    question = _SessionQuestion({'session_id': 'bad id!'})
+def test_memory_persistent_question_with_invalid_session_fails_the_call():
+    """A session_id the store rejects fails the call, and nothing is delivered or kept."""
+    store = _StubMemoryStore()
+    inst, fake = _memory(store, session_id='bad id!')
+    question = _question()
 
-    delivered = _deliveries(fake, 'questions', lambda: inst.writeQuestions(question), question)
+    with pytest.raises(ValueError, match='Invalid session_id'):
+        _deliveries(fake, 'questions', lambda: inst.writeQuestions(question), question)
 
-    assert len(delivered) == 1, f'questions lane delivered {len(delivered)} questions, expected 1'
-    assert 'memory_context' not in delivered[0].metadata
-    assert inst._current_session_id is None
+    assert fake.delivered.get('questions', []) == []
+    assert store.sessions == {}
 
 
 def test_memory_persistent_delivers_only_the_enriched_question():
-    """The copy carrying the session's memory is delivered, and the original is not."""
-    inst, fake = _memory(_StubMemoryStore({'sess-1': {'topic': 'invoices'}}))
-    question = _SessionQuestion({'session_id': 'sess-1'})
+    """The copy carrying the session's earlier turns is delivered, and the original is not."""
+    store = _StubMemoryStore({'sess-1': [{'role': 'assistant', 'content': 'invoices are due Friday'}]})
+    inst, fake = _memory(store, session_id='sess-1')
+    question = _question('When are invoices due?')
 
     delivered = _deliveries(fake, 'questions', lambda: inst.writeQuestions(question), question)
 
@@ -996,39 +960,41 @@ def test_memory_persistent_delivers_only_the_enriched_question():
         f'original both arrive unless writeQuestions suppresses the default forward'
     )
     assert delivered[0] is not question
-    assert delivered[0].metadata['memory_context'] == {'topic': 'invoices'}
-    assert 'memory_context' not in question.metadata
+    assert delivered[0].history == [QuestionHistory(role='assistant', content='invoices are due Friday')]
+    assert question.history == []
+    assert store.sessions['sess-1'][-1] == {'role': 'user', 'content': 'When are invoices due?'}
 
 
 def test_memory_persistent_answer_delivered_once_without_session():
     """With no session id the answer passes through, once, and nothing is stored."""
     store = _StubMemoryStore()
     inst, fake = _memory(store)
-    answer = _SessionAnswer({})
+    answer = _answer()
 
     delivered = _deliveries(fake, 'answers', lambda: inst.writeAnswers(answer), answer)
 
-    assert len(delivered) == 1, f'answers lane delivered {len(delivered)} answers, expected 1'
+    assert delivered == [answer], f'answers lane delivered {len(delivered)} answers, expected 1'
     assert store.sessions == {}
 
 
-def test_memory_persistent_answer_delivered_once_with_invalid_session():
-    """A rejected session_id stores nothing, and the answer is delivered once."""
+def test_memory_persistent_answer_with_invalid_session_fails_the_call():
+    """A session_id the store rejects fails the call, and nothing is delivered or stored."""
     store = _StubMemoryStore()
-    inst, fake = _memory(store)
-    answer = _SessionAnswer({'session_id': 'bad id!'})
+    inst, fake = _memory(store, session_id='bad id!')
+    answer = _answer()
 
-    delivered = _deliveries(fake, 'answers', lambda: inst.writeAnswers(answer), answer)
+    with pytest.raises(ValueError, match='Invalid session_id'):
+        _deliveries(fake, 'answers', lambda: inst.writeAnswers(answer), answer)
 
-    assert len(delivered) == 1, f'answers lane delivered {len(delivered)} answers, expected 1'
+    assert fake.delivered.get('answers', []) == []
     assert store.sessions == {}
 
 
 def test_memory_persistent_stored_answer_delivered_once():
     """The answer is stored in its session and delivered once."""
-    store = _StubMemoryStore({'sess-1': {}})
-    inst, fake = _memory(store)
-    answer = _SessionAnswer({'session_id': 'sess-1'}, text='42')
+    store = _StubMemoryStore({'sess-1': []})
+    inst, fake = _memory(store, session_id='sess-1')
+    answer = _answer('42')
 
     delivered = _deliveries(fake, 'answers', lambda: inst.writeAnswers(answer), answer)
 
@@ -1036,4 +1002,4 @@ def test_memory_persistent_stored_answer_delivered_once():
         f'answers lane delivered {len(delivered)} answers. The stored copy and the original '
         f'both arrive unless writeAnswers suppresses the default forward'
     )
-    assert store.sessions['sess-1'] == {'last_answer': '42', 'answer_count': 1}
+    assert store.sessions['sess-1'] == [{'role': 'assistant', 'content': '42'}]

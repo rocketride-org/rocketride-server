@@ -95,6 +95,7 @@ def test_the_connection_backend_keeps_the_sessions_and_history_settings_where_th
     branches = _services()['properties'][0]['enum']
     assert list(branches) == ['memory', 'redis', 'connection']
     assert branches['connection']['properties'] == [
+        'memory_persistent.session_id',
         'memory_persistent.redis.session_ttl_hours',
         'memory_persistent.max_history',
         'memory_persistent.auto_summarize',

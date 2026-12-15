@@ -136,7 +136,7 @@ What the agent remembers depends on where the memory lives:
 | Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. When the run ends, it tries to delete what it stored there. A delete that fails is logged, and that value stays in the node. |
 | Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
 | Chat in the chat page (the chat source in VS Code or a browser) | The page sends the current question and up to five earlier messages as history with each question. |
-| Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
+| Remember across separate chats or after a restart | Wire [`memory_persistent`](/nodes/memory_persistent) in front of the agent and after it, and send a session id with each call (below). Or keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). |
 
 Send history from the Python SDK:
 
@@ -198,9 +198,19 @@ The same pattern works with any tool that can store and read data, such as a
 database node or a memory service (`tool_mem0`, `tool_cognee`,
 `tool_xtrace_memory`, `tool_laserdata_memory`). Every agent node accepts tools.
 
-[`memory_persistent`](/nodes/memory_persistent) is experimental and does not
-carry chat history yet: a question cannot carry the session id it needs, so it
-stores nothing.
+[`memory_persistent`](/nodes/memory_persistent) keeps the conversation for
+you. Wire one node on the `questions` lane in front of the agent and one on
+the `answers` lane after it (one node on both sides is a cycle the engine
+refuses). Give each node's `session_id` a public name in the pipeline's
+`parameters` map, and send the same id under both names with each call:
+
+```python
+await client.chat(token=token, question=question, params={'session': 'user-42', 'session_out': 'user-42'})
+```
+
+The node in front adds the session's newest turns to the question's history,
+and records the question. The node after records the answer. The node's page
+shows the full pipeline and its limits.
 
 ## Watch the agent work
 

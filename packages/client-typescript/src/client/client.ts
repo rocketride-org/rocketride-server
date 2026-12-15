@@ -2777,9 +2777,12 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * Ask a question to RocketRide's AI and get an intelligent response.
+	 *
+	 * `params` are per-call parameter values by public name (the pipeline's `parameters` map), as
+	 * `send()` takes them; the server refuses a name the pipeline does not declare.
 	 */
-	async chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> }): Promise<PIPELINE_RESULT> {
-		const { token, question, onSSE } = options;
+	async chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>; params?: Record<string, unknown> }): Promise<PIPELINE_RESULT> {
+		const { token, question, onSSE, params } = options;
 
 		try {
 			// Validate that we have a question to ask
@@ -2803,12 +2806,12 @@ export class RocketRideClient extends DAPClient {
 			// number. A larger one, and a server that does not name the request among its
 			// features, keep the pipe below
 			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
-				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
+				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, params, onSSE);
 			}
 
 			// Create pipe instance — no provider filter so chat() works with chat, webhook,
 			// and dropper sources. The rocketride-question MIME type routes to the 'questions' lane.
-			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE);
+			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE, undefined, params);
 
 			try {
 				// Open the communication channel to the AI

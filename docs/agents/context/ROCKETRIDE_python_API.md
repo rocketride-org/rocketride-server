@@ -569,9 +569,9 @@ response = await client.chat(token=token, question=question, on_sse=handle_sse)
 
 ## 5. Chat & Question
 
-### `async chat(*, token: str, question: Question, on_sse=None) -> Dict[str, Any]`
+### `async chat(*, token: str, question: Question, on_sse=None, params: Dict[str, Any] = None) -> Dict[str, Any]`
 
-Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the chat pipeline's task token), `question` (a Question object), and optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)).
+Ask a question to RocketRide's AI and get an intelligent response. All arguments are keyword-only: `token` (the chat pipeline's task token), `question` (a Question object), optional `on_sse` for streamed SSE events (see [Streaming Callback](#streaming-callback-on_sse)), and optional `params`, per-call parameter values by public name, as `send()` takes them (e.g. the `session_id` of a `memory_persistent` node).
 
 **Returns:** Response dictionary containing answers (typically `response['answers']`, a list; for `expectJson=True` questions each answer is already parsed into a dict/list).
 

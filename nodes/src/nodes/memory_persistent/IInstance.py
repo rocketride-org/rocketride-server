@@ -6,17 +6,18 @@
 """
 Persistent Memory node instance.
 
-Intercepts questions to attach session context from persistent memory,
-and stores answers back into the session for future retrieval.
+Carries a conversation across calls: on the questions lane it adds the
+session's earlier turns to the question's history and records the question;
+on the answers lane it records the answer. The per-call ``session_id`` names
+the session.
 """
 
 from __future__ import annotations
 
-import copy
 import uuid
 
-from rocketlib import IInstanceBase, Entry, debug
-from ai.common.schema import Question, Answer
+from rocketlib import IInstanceBase
+from ai.common.schema import Answer, Question, QuestionHistory
 
 from .IGlobal import IGlobal
 from .memory_store import PersistentMemoryStore, StateBackend
@@ -37,11 +38,10 @@ class IInstance(IInstanceBase):
     """
 
     IGlobal: IGlobal
-    _current_session_id: str | None = None
 
     def _store(self) -> PersistentMemoryStore:
         """
-        This call's store: the control's backend with this call's history cap, summarization and session ttl.
+        This call's store: the control's backend with this call's session ttl.
 
         A session is a conversation of ONE caller, so both backends keep it in
         the caller's scope (the doors' default): a session id names a session
@@ -56,17 +56,11 @@ class IInstance(IInstanceBase):
             The store this call reads and writes.
         """
         # The caller's view of the backend: the Redis pool in the caller's namespace, else the caller's state
-        settings = self.settings
         redis = self.IGlobal.redis
         backend = redis.for_namespace(self._redis_namespace()) if redis is not None else StateBackend(self.state)
 
-        # This call's knobs over it
-        return PersistentMemoryStore(
-            backend,
-            max_history=settings.max_history,
-            auto_summarize=settings.auto_summarize,
-            session_ttl_hours=float(settings.session_ttl_hours),
-        )
+        # This call's knob over it
+        return PersistentMemoryStore(backend, session_ttl_hours=float(self.settings.session_ttl_hours))
 
     def _redis_namespace(self) -> str:
         """
@@ -100,64 +94,56 @@ class IInstance(IInstanceBase):
         #    it landed): the namespace is the one in the file
         return files.get_json(REDIS_NAMESPACE_PATH)['namespace']
 
-    def open(self, _obj: Entry) -> None:
-        """Reset per-object state for the current pipeline item.
-
-        Args:
-            _obj: The object being opened (unused).
+    def _session(self) -> PersistentMemoryStore:
         """
-        self._current_session_id = None
+        This call's store, with the session the per-call ``session_id`` names resumed or created.
+
+        Returns:
+            The store.
+
+        Raises:
+            ValueError: The store refuses the session id (its message says which rule it breaks).
+            RuntimeError: The store cannot create the session (its message says why, such as its limit).
+        """
+        store = self._store()
+        _ok(store.open_session(self.settings.session_id))
+        return store
 
     def writeQuestions(self, question: Question) -> None:
-        """Load session context from memory and attach to question metadata, then forward.
+        """Add the session's earlier turns to the question, record the question as a turn, then forward it.
 
-        If a ``session_id`` is present in the question metadata, retrieves all
-        stored keys for that session and injects them as context so downstream
-        nodes (e.g. LLMs) can use prior conversation state.
+        The turns go into ``history``, which every LLM and agent node already
+        renders into its prompt, before the history the caller sent itself.
+        A call that names no session forwards the question unchanged.
 
         Args:
             question: The question from the questions lane; it is copied, never mutated.
+
+        Raises:
+            ValueError: The call names a session for a turn-mode question, or the
+                question alone is larger than one session of the memory backend holds.
         """
-        store = self._store()
-
-        # Deep copy to prevent mutation of the original question
-        question = copy.deepcopy(question)
-
-        # Extract session_id from question metadata (if present)
-        session_id = None
-        if hasattr(question, 'metadata') and isinstance(question.metadata, dict):
-            session_id = question.metadata.get('session_id')
-        self._current_session_id = session_id
-
+        session_id = self.settings.session_id
         if session_id:
-            # Ensure session exists (resume or create).
-            # Catch ValueError from malformed session_id so the pipeline
-            # continues with the question forwarded unchanged.
-            try:
-                resume = store.resume_session(session_id)
-                if not resume.get('ok'):
-                    store.create_session(session_id)
-            except ValueError:
-                self._current_session_id = None
-                debug(f'Ignoring invalid session_id in question metadata: {session_id!r}')
-                self.instance.writeQuestions(question)
-                return self.preventDefault()
+            # A turn-mode question carries the whole conversation in messages: its caller keeps it
+            if question.isTurn():
+                raise ValueError(
+                    'memory_persistent keeps the conversation of prompt questions; a turn-mode question '
+                    '(messages) carries its own, so send it with no session_id'
+                )
+            store = self._session()
+            keep = self.settings.max_history
 
-            # Load all keys from the session
-            keys_result = store.list_keys(session_id)
-            if keys_result.get('ok'):
-                memory_context = {}
-                for key in keys_result.get('keys', []):
-                    val_result = store.get(session_id, key)
-                    if val_result.get('ok'):
-                        memory_context[key] = val_result['value']
+            # The session's turns first, then the history the caller sent, on a copy: the lane
+            # hands this same question to every listener
+            turns = _ok(store.get_history(session_id, limit=keep))['entries']
+            earlier = [QuestionHistory(role=turn['role'], content=turn['content']) for turn in turns]
+            question = question.model_copy(update={'history': [*earlier, *(question.history or [])]})
 
-                if memory_context:
-                    # Attach memory context to question metadata
-                    if not hasattr(question, 'metadata') or question.metadata is None:
-                        question.metadata = {}
-                    question.metadata['memory_context'] = memory_context
-                    debug(f'Attached {len(memory_context)} memory keys to question for session {session_id}')
+            # This question is the session's next turn
+            said = '\n'.join(text.text for text in question.questions or [])
+            if said:
+                _ok(store.append_history(session_id, {'role': 'user', 'content': said}, keep))
 
         # Forward the (possibly enriched) question downstream. preventDefault()
         # suppresses the engine's automatic default forward, which would
@@ -166,50 +152,42 @@ class IInstance(IInstanceBase):
         return self.preventDefault()
 
     def writeAnswers(self, answer: Answer) -> None:
-        """Store answer text in session memory for future retrieval, then forward.
+        """Record the answer as the session's next turn, then forward it unchanged.
 
-        If the answer carries a ``session_id`` in its metadata, persists the
-        answer text under the key ``last_answer`` (and increments a counter).
+        A call that names no session forwards the answer and keeps nothing.
 
         Args:
-            answer: The answer from the answers lane; it is copied, never mutated.
+            answer: The answer from the answers lane.
+
+        Raises:
+            ValueError: The answer alone is larger than one session of the memory backend holds.
         """
-        store = self._store()
-
-        # Deep copy to prevent mutation
-        answer = copy.deepcopy(answer)
-
-        # Extract session_id from answer metadata
-        session_id = None
-        if hasattr(answer, 'metadata') and isinstance(answer.metadata, dict):
-            session_id = answer.metadata.get('session_id')
-        if not session_id:
-            session_id = self._current_session_id
-
+        session_id = self.settings.session_id
         if session_id:
-            # Ensure session exists.
-            # Catch ValueError from malformed session_id so the pipeline
-            # continues with the answer forwarded unchanged.
-            try:
-                resume = store.resume_session(session_id)
-                if not resume.get('ok'):
-                    store.create_session(session_id)
-            except ValueError:
-                debug(f'Ignoring invalid session_id in answer metadata: {session_id!r}')
-                self.instance.writeAnswers(answer)
-                return self.preventDefault()
-
-            # Store the answer text
-            answer_text = answer.getText() if hasattr(answer, 'getText') else str(answer)
-            store.put(session_id, 'last_answer', answer_text)
-
-            # Atomic increment: in-memory backend uses a lock, Redis uses INCRBY
-            store.increment(session_id, 'answer_count')
-
-            debug(f'Stored answer in session {session_id}')
+            entry = {'role': 'assistant', 'content': answer.getText()}
+            _ok(self._session().append_history(session_id, entry, self.settings.max_history))
 
         # Forward the answer downstream. preventDefault() suppresses the
         # engine's automatic default forward, which would otherwise deliver
-        # the answer a second time (a separate deep-copied object).
+        # the answer a second time.
         self.instance.writeAnswers(answer)
         return self.preventDefault()
+
+
+def _ok(result: dict) -> dict:
+    """
+    A store answer that succeeded, else the store's reason as the call's error.
+
+    Args:
+        result: A store operation's answer (``{'ok': ..., 'error': ...}``).
+
+    Returns:
+        ``result`` when it is ``ok``.
+
+    Raises:
+        RuntimeError: It is not, naming the store's reason (a session that
+            expired or cannot be created, such as at the store's limit).
+    """
+    if not result.get('ok'):
+        raise RuntimeError(f'memory_persistent: {result["error"]}')
+    return result

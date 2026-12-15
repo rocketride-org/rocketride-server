@@ -68,15 +68,14 @@ An agent's memory node and a conversation's history are different things:
 | What you need | How | Lasts |
 | --- | --- | --- |
 | **Working memory** while the agent answers one question | [`memory_internal`](/nodes/memory_internal), the memory node `agent_rocketride` requires | One question; the run tries to clear it before the answer is sent, so a slow delete delays the answer (a failed delete is logged and the value stays) |
-| **Conversation history** across messages | Send earlier messages with each question (`Question.history`). The chat page sends the current question and up to five earlier messages with each question | As long as the caller keeps the history |
+| **Conversation history** across messages | Send earlier messages with each question (`Question.history`). The chat page sends the current question and up to five earlier messages with each question. Or let [`memory_persistent`](/nodes/memory_persistent) keep them under a session id the caller sends with each call | As long as the caller keeps the history, or the session lives |
 | **Facts recalled across many chats** | [`tool_mem0`](/nodes/tool_mem0): the agent calls remember and recall tools | Stored in Mem0; requires a Mem0 account |
 
-The engine does not keep a conversation between messages, and there is no
-built-in store for chat history across chats yet. Keep the history in your
-application and send it with each question; see
+The agent does not keep a conversation between messages. Either keep the
+history in your application and send it with each question, or wire
+[`memory_persistent`](/nodes/memory_persistent) in front of the agent and
+after it and send a session id with each call; see
 [How agents run](/concepts/how-agents-run#memory-and-conversations).
-[`memory_persistent`](/nodes/memory_persistent) is experimental and does not
-carry chat history yet.
 
 Send only the history the agent needs: every message in it is sent to the LLM
 on every planning step.

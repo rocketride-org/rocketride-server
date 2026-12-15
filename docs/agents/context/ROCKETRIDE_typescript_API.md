@@ -658,8 +658,10 @@ const response = await client.chat({
 Ask a question to RocketRide's AI and get an intelligent response.
 
 ```typescript
-chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void> })
+chat(options: { token: string; question: Question; onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>; params?: Record<string, unknown> })
 ```
+
+`params` carries per-call parameter values by public name, as `send()` takes them (e.g. the `session_id` of a `memory_persistent` node).
 
 **Important:** use this with pipelines that have `chat` as the source component — for ALL conversational interfaces (web, console, API, mobile). For document processing/uploads, use `send()`/`sendFiles()` with a `webhook` source instead.
 

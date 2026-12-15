@@ -43,9 +43,11 @@ multi-turn), `addDocuments`, `addGoal`, and `addQuestion`.
 response = await client.chat(token=token, question=question)
 ```
 
-`chat(*, token, question, on_sse=None)` is keyword-only; the optional `on_sse`
-callback streams server-sent events (token-by-token output) as they arrive. The
-final answer is in the result body.
+`chat(*, token, question, on_sse=None, params=None)` is keyword-only; the
+optional `on_sse` callback streams server-sent events (token-by-token output) as
+they arrive. The final answer is in the result body. `params` carries per-call
+parameter values by public name (the pipeline's `parameters` map), as `send()`
+does; for example, the session id a memory node continues.
 
 ## Parse the response with Answer
 

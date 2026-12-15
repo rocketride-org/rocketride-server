@@ -11,10 +11,10 @@
 	"icon": "memory.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/memory_persistent",
 	"description": [
-		"A persistent cross-session memory node that retains data across pipeline",
-		"invocations. Supports Redis for production and in-memory backends for",
-		"testing. Provides session management, keyed storage, history tracking,",
-		"and automatic summarization of older entries."
+		"A persistent conversation memory that carries a session's turns across",
+		"pipeline calls: in front of an agent or LLM it adds the session's newest",
+		"turns to each question's history, and after it it records the answer.",
+		"Supports Redis for production and in-memory backends for testing."
 	],
 	"lanes": {
 		"questions": ["questions"],
@@ -23,14 +23,14 @@
 	"input": [
 		{
 			"lane": "questions",
-			"description": "Questions are enriched with session memory context before forwarding",
+			"description": "Questions carry the session's earlier turns as history, and are recorded as its next turn",
 			"output": [
-				{ "lane": "questions", "description": "Questions with memory context attached in metadata" }
+				{ "lane": "questions", "description": "Questions with the session's earlier turns added to their history" }
 			]
 		},
 		{
 			"lane": "answers",
-			"description": "Answers are stored in session memory for future retrieval",
+			"description": "Answers are recorded as the session's next turn",
 			"output": [
 				{ "lane": "answers", "description": "Answers passed through after persistence" }
 			]
@@ -45,7 +45,10 @@
 	//		the credentials block below uses). The TTL defaults differ per
 	//		backend (an in-memory store expires with the run), so each branch
 	//		aliases it with its own default; both Redis branches share the Redis
-	//		one. History settings are shared by every backend and stored flat.
+	//		one. The session and history settings are shared by every backend
+	//		and stored flat. auto_summarize is read by nothing: it stays declared
+	//		and hidden (listed, so the engine's schema holds it, as only a listed
+	//		name is resolved) only so a pipeline saved with it still starts.
 	//
 	"propertyDefinitions": {
 		"memory_persistent.redis_host": {
@@ -111,19 +114,28 @@
 			"minimum": 0
 		},
 		"memory_persistent.redis.session_ttl_hours": { "base": "memory_persistent.session_ttl_hours", "default": 24 },
+		"memory_persistent.session_id": {
+			"type": "string",
+			"title": "Session ID",
+			"description": "The conversation this call continues: 1 to 128 letters, digits, hyphens or underscores. Expose it in the pipeline's parameters map and send it with each call. Empty: the call keeps no conversation, and its question and answer pass through unchanged.",
+			"param": true,
+			"tool": false,
+			"default": ""
+		},
 		"memory_persistent.max_history": {
 			"type": "integer",
 			"title": "Max History Entries",
-			"description": "Maximum history entries per session before auto-summarization",
+			"description": "How many of a session's newest turns (each question and each answer is one) the node keeps and adds to the next question's history",
 			"param": true,
 			"tool": false,
 			"default": 100,
 			"minimum": 1
 		},
 		"memory_persistent.auto_summarize": {
+			"hidden": true,
 			"type": "boolean",
-			"title": "Auto-Summarize",
-			"description": "Automatically summarize older history entries when limit is reached",
+			"title": "Auto-Summarize (no longer used)",
+			"description": "Retired: the node keeps a session's newest turns (Max History Entries) and summarizes nothing. Declared so a pipeline saved with it still starts; nothing reads it.",
 			"param": true,
 			"tool": false,
 			"default": true
@@ -143,7 +155,7 @@
 			"enum": {
 				"memory": {
 					"title": "In-Memory (testing)",
-					"properties": ["memory_persistent.session_ttl_hours", "memory_persistent.max_history", "memory_persistent.auto_summarize"]
+					"properties": ["memory_persistent.session_id", "memory_persistent.session_ttl_hours", "memory_persistent.max_history", "memory_persistent.auto_summarize"]
 				},
 				"redis": {
 					"title": "Redis",
@@ -151,6 +163,7 @@
 						"memory_persistent.redis_host",
 						"memory_persistent.redis_port",
 						"memory_persistent.redis_password",
+						"memory_persistent.session_id",
 						"memory_persistent.redis.session_ttl_hours",
 						"memory_persistent.max_history",
 						"memory_persistent.auto_summarize"
@@ -163,6 +176,7 @@
 				"connection": {
 					"title": "Redis connection (Settings > Agent Connections)",
 					"properties": [
+						"memory_persistent.session_id",
 						"memory_persistent.redis.session_ttl_hours",
 						"memory_persistent.max_history",
 						"memory_persistent.auto_summarize"

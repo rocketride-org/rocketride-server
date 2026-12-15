@@ -4,13 +4,14 @@
 # =============================================================================
 
 """
-Persistent cross-session memory store with pluggable backends.
+Persistent cross-session conversation store with pluggable backends.
 
-Two backends: the binding's ``self.state`` (the default: small JSON values the
-server keeps in the caller's scope, so any replica serves the next call) and
-a Redis the control points at, inside the caller's own namespace. The facade
-carries one call's knobs (history cap, summarization, session time to live).
-Every operation returns copies, never live values.
+A session is one conversation: its history, a list of turns
+(``{'role', 'content'}``, oldest first). Two backends: the binding's
+``self.state`` (the default: small JSON values the server keeps in the
+caller's scope, so any replica serves the next call) and a Redis the control
+points at, inside the caller's own namespace. The facade carries one call's
+session time to live. Every operation returns copies, never live values.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from ai.constants import CONST_STATE_MAX_TTL_SECONDS
+from ai.constants import CONST_STATE_MAX_TTL_SECONDS, CONST_STATE_MAX_VALUE_BYTES
 from rocketlib import warning
 
 
@@ -34,7 +35,6 @@ from rocketlib import warning
 # ---------------------------------------------------------------------------
 
 _SESSION_ID_RE = re.compile(r'^[a-zA-Z0-9_\-]{1,128}$')
-_KEY_RE = re.compile(r'^[a-zA-Z0-9_\-\.]{1,256}$')
 
 
 def _validate_session_id(session_id: str) -> None:
@@ -43,12 +43,6 @@ def _validate_session_id(session_id: str) -> None:
         raise ValueError(
             f'Invalid session_id: {session_id!r}. Must be 1-128 alphanumeric characters, hyphens, or underscores.'
         )
-
-
-def _validate_key(key: str) -> None:
-    """Validate a memory key."""
-    if not isinstance(key, str) or not _KEY_RE.match(key):
-        raise ValueError(f'Invalid key: {key!r}. Must be 1-256 alphanumeric characters, hyphens, underscores, or dots.')
 
 
 # ---------------------------------------------------------------------------
@@ -76,39 +70,17 @@ class MemoryBackend(ABC):
         """Delete a session and all its data."""
 
     @abstractmethod
-    def put(self, session_id: str, key: str, value: Any) -> Dict[str, Any]:
-        """Store a value under a key in the given session."""
-
-    @abstractmethod
-    def get(self, session_id: str, key: str) -> Dict[str, Any]:
-        """Retrieve a value by key from the given session."""
-
-    @abstractmethod
-    def list_keys(self, session_id: str) -> Dict[str, Any]:
-        """List all keys in the given session."""
-
-    @abstractmethod
-    def clear(self, session_id: str, key: Optional[str] = None) -> Dict[str, Any]:
-        """Clear a specific key or all keys in a session."""
-
-    @abstractmethod
     def get_history(self, session_id: str, limit: int = 50) -> Dict[str, Any]:
-        """Return the most recent history entries for a session."""
+        """Return a session's newest ``limit`` turns (all of them for 0), oldest first, as ``{'ok', 'entries'}``."""
 
     @abstractmethod
-    def replace_history(self, session_id: str, entries: List[Dict[str, Any]]) -> None:
-        """Replace all history entries for a session with the given list."""
-
-    def increment(self, session_id: str, key: str, amount: int = 1) -> Dict[str, Any]:
-        """Increment a numeric value using a default non-atomic get/put sequence.
-
-        Backends that need concurrency safety must override this method with a
-        lock-protected or native-atomic implementation.
+    def append_history(self, session_id: str, entry: Dict[str, str], keep: int) -> Dict[str, Any]:
         """
-        result = self.get(session_id, key)
-        current = result.get('value', 0) if result.get('ok') else 0
-        new_value = current + amount
-        return self.put(session_id, key, new_value)
+        Add one turn to a session's history, keeping its newest ``keep`` turns.
+
+        A backend that caps a session's size keeps the newest of those that fit
+        and refuses (``ValueError``) a turn that cannot fit alone.
+        """
 
     @abstractmethod
     def close(self) -> None:
@@ -141,6 +113,31 @@ _INDEX_MARGIN = 3600.0
 _RECORD_MAX_TTL = _INDEX_TTL - _INDEX_MARGIN
 
 
+def _json_bytes(value: Any) -> int:
+    """The size of ``value`` as the state store measures it against its cap: compact JSON, in bytes."""
+    return len(json.dumps(value, separators=(',', ':')).encode('utf-8'))
+
+
+def _fit_in_one_value(record: Dict[str, Any]) -> None:
+    """
+    Drop a session record's oldest turns until it fits in one state value (``CONST_STATE_MAX_VALUE_BYTES``).
+
+    Raises:
+        ValueError: The newest turn alone does not fit; the caller writes nothing, so the session keeps its turns.
+    """
+    history = record['history']
+    size = _json_bytes(record)
+    # Dropping the first of two or more turns takes its JSON and the comma after it out of the record
+    while size > CONST_STATE_MAX_VALUE_BYTES and len(history) > 1:
+        size -= _json_bytes(history.pop(0)) + 1
+    if size > CONST_STATE_MAX_VALUE_BYTES:
+        raise ValueError(
+            f"a turn of {_json_bytes(history[-1])} bytes, with the session's own fields, does not fit in one session "
+            f'of the memory backend, '
+            f'which holds at most {CONST_STATE_MAX_VALUE_BYTES} bytes as JSON; use the Redis backend for longer turns'
+        )
+
+
 def _session_key(session_id: str) -> str:
     """The state key of one session's record (its data, history and expiry), named by the provider."""
     return f'memory_persistent.session:{session_id}'
@@ -155,8 +152,8 @@ class StateBackend(MemoryBackend):
     sessions are out of reach by construction. Every memory node of every
     pipeline reaching the scope shares the one index and its sessions: a
     session id names one conversation of the caller wherever it is used.
-    A record is ``{'data': {key: value}, 'history': [...], 'created_at',
-    'ttl_seconds', 'expires_at', 'index_until'}``. Every value is written with
+    A record is ``{'history': [turn, ...], 'created_at', 'ttl_seconds',
+    'expires_at', 'index_until'}``. Every value is written with
     an explicit time to live within the state store's seven-day ceiling: a
     record with the session's remaining time (a session with none, or more
     than the ceiling allows, lives a little under seven days after its last
@@ -210,6 +207,9 @@ class StateBackend(MemoryBackend):
         The caller holds the session's lock, never the index's: a write that
         would carry the record past ``index_until`` rewrites the index first,
         under the index lock, listing the session again.
+
+        Raises:
+            ValueError: The record's newest turn alone is larger than one state value; nothing is written.
         """
         # 1. The record's time to live: the session's remaining time, within the ceiling
         now = time.time()
@@ -223,6 +223,8 @@ class StateBackend(MemoryBackend):
                 index.setdefault(session_id, expires)
                 record['index_until'] = self._put_index(index)
 
+        # 3. The record is one state value: past the store's cap its oldest turns go first
+        _fit_in_one_value(record)
         self._state.put(_session_key(session_id), record, ttl=ttl)
 
     def _missing(self, session_id: str) -> Dict[str, Any]:
@@ -269,7 +271,6 @@ class StateBackend(MemoryBackend):
             self._save(
                 session_id,
                 {
-                    'data': {},
                     'history': [],
                     'created_at': now,
                     'ttl_seconds': ttl_seconds,
@@ -283,7 +284,7 @@ class StateBackend(MemoryBackend):
         _validate_session_id(session_id)
         record = self._record(session_id)
         if record is not None:
-            return {'ok': True, 'session_id': session_id, 'key_count': len(record['data'])}
+            return {'ok': True, 'session_id': session_id}
         listed = self._state.get(_INDEX_KEY) or {}
         if session_id in listed:
             return {'ok': False, 'error': f'Session {session_id!r} has expired'}
@@ -307,56 +308,9 @@ class StateBackend(MemoryBackend):
             self._state.delete(_session_key(session_id))
             index.pop(session_id, None)
             self._put_index(index)
-            keys_cleared = sorted(record['data']) if record else []
-            return {'ok': True, 'session_id': session_id, 'keys_cleared': keys_cleared}
+            return {'ok': True, 'session_id': session_id}
 
-    # -- memory operations ----------------------------------------------------
-
-    def put(self, session_id: str, key: str, value: Any) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        _validate_key(key)
-
-        def change(record):
-            record['data'][key] = copy.deepcopy(value)
-            record['history'].append({'op': 'put', 'key': key, 'timestamp': time.time()})
-            return {'ok': True, 'session_id': session_id, 'key': key}
-
-        return self._update(session_id, change)
-
-    def get(self, session_id: str, key: str) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        _validate_key(key)
-        record = self._record(session_id)
-        if record is None:
-            return self._missing(session_id)
-        if key not in record['data']:
-            return {'ok': False, 'session_id': session_id, 'key': key, 'value': None}
-        return {'ok': True, 'session_id': session_id, 'key': key, 'value': record['data'][key]}
-
-    def list_keys(self, session_id: str) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        record = self._record(session_id)
-        if record is None:
-            return self._missing(session_id)
-        return {'ok': True, 'session_id': session_id, 'keys': sorted(record['data'])}
-
-    def clear(self, session_id: str, key: Optional[str] = None) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        if key is not None:
-            _validate_key(key)
-
-        def change(record):
-            data = record['data']
-            if key:
-                cleared = [key] if key in data else []
-                data.pop(key, None)
-            else:
-                cleared = sorted(data)
-                data.clear()
-            record['history'].append({'op': 'clear', 'key': key, 'cleared': cleared, 'timestamp': time.time()})
-            return {'ok': True, 'session_id': session_id, 'cleared': cleared}
-
-        return self._update(session_id, change)
+    # -- history --------------------------------------------------------------
 
     def get_history(self, session_id: str, limit: int = 50) -> Dict[str, Any]:
         _validate_session_id(session_id)
@@ -367,25 +321,16 @@ class StateBackend(MemoryBackend):
         entries = history[-limit:] if limit > 0 else history
         return {'ok': True, 'session_id': session_id, 'entries': entries}
 
-    def increment(self, session_id: str, key: str, amount: int = 1) -> Dict[str, Any]:
+    def append_history(self, session_id: str, entry: Dict[str, str], keep: int) -> Dict[str, Any]:
         _validate_session_id(session_id)
-        _validate_key(key)
 
         def change(record):
-            value = record['data'].get(key, 0) + amount
-            record['data'][key] = value
-            record['history'].append({'op': 'put', 'key': key, 'timestamp': time.time()})
-            return {'ok': True, 'session_id': session_id, 'key': key, 'value': value}
+            history = record['history']
+            history.append(dict(entry))
+            del history[:-keep]
+            return {'ok': True, 'session_id': session_id}
 
         return self._update(session_id, change)
-
-    def replace_history(self, session_id: str, entries: List[Dict[str, Any]]) -> None:
-        _validate_session_id(session_id)
-
-        def change(record):
-            record['history'] = copy.deepcopy(entries)
-
-        self._update(session_id, change)
 
     def close(self) -> None:
         """Nothing to release: the state door belongs to the binding."""
@@ -412,9 +357,7 @@ class RedisBackend(MemoryBackend):
     Key layout, ``{ns}`` being ``rr:memory:@{namespace}`` for a namespace's
     view (the namespace percent-escaped) and ``rr:memory`` for the pool itself
     (a session id never starts with ``@``, so the two never meet):
-        {ns}:{session_id}:{key}        — stored values (JSON-serialized)
-        {ns}:{session_id}:__keys__     — set of keys in session
-        {ns}:{session_id}:__history__  — list of history entries
+        {ns}:{session_id}:__history__  — list of the session's turns (JSON-serialized)
         {ns}:{session_id}:__meta__     — hash with session metadata
         {ns}:__sessions__              — set of the namespace's session IDs
     """
@@ -462,12 +405,6 @@ class RedisBackend(MemoryBackend):
     def _sessions_key(self) -> str:
         return f'{self._prefix}:__sessions__'
 
-    def _data_key(self, session_id: str, key: str) -> str:
-        return f'{self._prefix}:{session_id}:{key}'
-
-    def _keys_key(self, session_id: str) -> str:
-        return f'{self._prefix}:{session_id}:__keys__'
-
     def _history_key(self, session_id: str) -> str:
         return f'{self._prefix}:{session_id}:__history__'
 
@@ -489,15 +426,7 @@ class RedisBackend(MemoryBackend):
         if ttl_seconds is None or ttl_seconds <= 0:
             return
         ttl_ms = max(1, math.ceil(ttl_seconds * 1000))
-        keys_to_expire = [
-            self._keys_key(session_id),
-            self._history_key(session_id),
-            self._meta_key(session_id),
-        ]
-        # Also expire all data keys
-        members = self._client.smembers(self._keys_key(session_id))
-        keys_to_expire.extend(self._data_key(session_id, member) for member in members)
-        for k in keys_to_expire:
+        for k in (self._history_key(session_id), self._meta_key(session_id)):
             self._client.pexpire(k, ttl_ms)
 
     def _get_ttl_seconds(self, session_id: str) -> Optional[float]:
@@ -541,8 +470,7 @@ class RedisBackend(MemoryBackend):
                 # Clean up stale session reference
                 self._client.srem(self._sessions_key, session_id)
                 return {'ok': False, 'error': f'Session {session_id!r} has expired'}
-            key_count = self._client.scard(self._keys_key(session_id))
-            return {'ok': True, 'session_id': session_id, 'key_count': key_count}
+            return {'ok': True, 'session_id': session_id}
 
     def list_sessions(self) -> List[str]:
         with self._lock:
@@ -561,127 +489,11 @@ class RedisBackend(MemoryBackend):
         with self._lock:
             if not self._client.sismember(self._sessions_key, session_id):
                 return {'ok': False, 'error': f'Session {session_id!r} not found'}
-            # Gather all data keys
-            members = self._client.smembers(self._keys_key(session_id))
-            keys_to_delete = [
-                *[self._data_key(session_id, m) for m in members],
-                self._keys_key(session_id),
-                self._history_key(session_id),
-                self._meta_key(session_id),
-            ]
             pipe = self._client.pipeline()
-            for k in keys_to_delete:
-                pipe.delete(k)
+            pipe.delete(self._history_key(session_id), self._meta_key(session_id))
             pipe.srem(self._sessions_key, session_id)
             pipe.execute()
-            return {'ok': True, 'session_id': session_id, 'keys_cleared': sorted(members)}
-
-    def put(self, session_id: str, key: str, value: Any) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        _validate_key(key)
-        with self._lock:
-            if not self._client.sismember(self._sessions_key, session_id):
-                return {'ok': False, 'error': f'Session {session_id!r} not found'}
-            # Guard against reviving an expired session whose meta key has
-            # already been evicted by Redis TTL but whose session ID is still
-            # in the global sessions set.
-            remaining_ms = self._client.pttl(self._meta_key(session_id))
-            if remaining_ms == -2:
-                self._client.srem(self._sessions_key, session_id)
-                return {'ok': False, 'error': f'Session {session_id!r} has expired'}
-            serialized = json.dumps(value)
-            pipe = self._client.pipeline()
-            pipe.set(self._data_key(session_id, key), serialized)
-            pipe.sadd(self._keys_key(session_id), key)
-            pipe.rpush(
-                self._history_key(session_id),
-                json.dumps(
-                    {
-                        'op': 'put',
-                        'key': key,
-                        'timestamp': time.time(),
-                    }
-                ),
-            )
-            # Keep the newly written key set aligned with the TTL observed
-            # before the write, so it cannot outlive the session metadata.
-            if remaining_ms and remaining_ms > 0:
-                pipe.pexpire(self._data_key(session_id, key), remaining_ms)
-                pipe.pexpire(self._keys_key(session_id), remaining_ms)
-                pipe.pexpire(self._history_key(session_id), remaining_ms)
-            pipe.execute()
-            return {'ok': True, 'session_id': session_id, 'key': key}
-
-    def get(self, session_id: str, key: str) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        _validate_key(key)
-        with self._lock:
-            err, _ = self._require_live_session(session_id)
-            if err is not None:
-                return err
-            raw = self._client.get(self._data_key(session_id, key))
-            if raw is None:
-                return {'ok': False, 'session_id': session_id, 'key': key, 'value': None}
-            return {'ok': True, 'session_id': session_id, 'key': key, 'value': json.loads(raw)}
-
-    def list_keys(self, session_id: str) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        with self._lock:
-            err, _ = self._require_live_session(session_id)
-            if err is not None:
-                return err
-            members = self._client.smembers(self._keys_key(session_id))
-            return {'ok': True, 'session_id': session_id, 'keys': sorted(members)}
-
-    def clear(self, session_id: str, key: Optional[str] = None) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        if key is not None:
-            _validate_key(key)
-        with self._lock:
-            err, remaining_ms = self._require_live_session(session_id)
-            if err is not None:
-                return err
-            if key:
-                existed = self._client.exists(self._data_key(session_id, key))
-                pipe = self._client.pipeline()
-                pipe.delete(self._data_key(session_id, key))
-                pipe.srem(self._keys_key(session_id), key)
-                pipe.rpush(
-                    self._history_key(session_id),
-                    json.dumps(
-                        {
-                            'op': 'clear',
-                            'key': key,
-                            'timestamp': time.time(),
-                        }
-                    ),
-                )
-                if remaining_ms and remaining_ms > 0:
-                    pipe.pexpire(self._history_key(session_id), remaining_ms)
-                pipe.execute()
-                cleared = [key] if existed else []
-            else:
-                members = self._client.smembers(self._keys_key(session_id))
-                cleared = sorted(members)
-                pipe = self._client.pipeline()
-                for m in members:
-                    pipe.delete(self._data_key(session_id, m))
-                pipe.delete(self._keys_key(session_id))
-                pipe.rpush(
-                    self._history_key(session_id),
-                    json.dumps(
-                        {
-                            'op': 'clear',
-                            'key': None,
-                            'cleared': cleared,
-                            'timestamp': time.time(),
-                        }
-                    ),
-                )
-                if remaining_ms and remaining_ms > 0:
-                    pipe.pexpire(self._history_key(session_id), remaining_ms)
-                pipe.execute()
-            return {'ok': True, 'session_id': session_id, 'cleared': cleared}
+            return {'ok': True, 'session_id': session_id}
 
     def get_history(self, session_id: str, limit: int = 50) -> Dict[str, Any]:
         _validate_session_id(session_id)
@@ -698,46 +510,22 @@ class RedisBackend(MemoryBackend):
             entries = [json.loads(e) for e in raw_entries]
             return {'ok': True, 'session_id': session_id, 'entries': entries}
 
-    def increment(self, session_id: str, key: str, amount: int = 1) -> Dict[str, Any]:
-        _validate_session_id(session_id)
-        _validate_key(key)
-        with self._lock:
-            if not self._client.sismember(self._sessions_key, session_id):
-                return {'ok': False, 'error': f'Session {session_id!r} not found'}
-            remaining_ms = self._client.pttl(self._meta_key(session_id))
-            if remaining_ms == -2:
-                self._client.srem(self._sessions_key, session_id)
-                return {'ok': False, 'error': f'Session {session_id!r} has expired'}
-            # Use native Redis INCRBY for atomic increment
-            data_key = self._data_key(session_id, key)
-            new_value = self._client.incrby(data_key, amount)
-            self._client.sadd(self._keys_key(session_id), key)
-            self._client.rpush(
-                self._history_key(session_id),
-                json.dumps({'op': 'put', 'key': key, 'timestamp': time.time()}),
-            )
-            # Align TTL with session metadata
-            if remaining_ms and remaining_ms > 0:
-                self._client.pexpire(data_key, remaining_ms)
-                self._client.pexpire(self._keys_key(session_id), remaining_ms)
-                self._client.pexpire(self._history_key(session_id), remaining_ms)
-            return {'ok': True, 'session_id': session_id, 'key': key, 'value': new_value}
-
-    def replace_history(self, session_id: str, entries: List[Dict[str, Any]]) -> None:
+    def append_history(self, session_id: str, entry: Dict[str, str], keep: int) -> Dict[str, Any]:
         _validate_session_id(session_id)
         with self._lock:
             err, remaining_ms = self._require_live_session(session_id)
             if err is not None:
-                return
+                return err
+            # One transaction on the server: concurrent appends from any replica each land, newest kept
             history_key = self._history_key(session_id)
             pipe = self._client.pipeline()
-            pipe.delete(history_key)
-            if entries:
-                pipe.rpush(history_key, *[json.dumps(e) for e in entries])
-            # Preserve TTL alignment with session metadata
+            pipe.rpush(history_key, json.dumps(entry))
+            pipe.ltrim(history_key, -keep, -1)
+            # Aligned with the session's remaining time, so the list cannot outlive its metadata
             if remaining_ms and remaining_ms > 0:
                 pipe.pexpire(history_key, remaining_ms)
             pipe.execute()
+            return {'ok': True, 'session_id': session_id}
 
     def close(self) -> None:
         """Close the Redis connection explicitly."""
@@ -754,25 +542,15 @@ class RedisBackend(MemoryBackend):
 
 class PersistentMemoryStore:
     """
-    One call's view of a session backend: its history cap, its summarization and its session time to live.
+    One call's view of a session backend, with its session time to live.
 
     Args:
         backend: The backend: a ``StateBackend`` over the binding's state, or the control's ``RedisBackend``.
-        max_history: Maximum history entries before auto-summarization triggers.
-        auto_summarize: Whether to auto-summarize when history exceeds ``max_history``.
         session_ttl_hours: Time to live in hours for sessions this call creates (0 = none).
     """
 
-    def __init__(
-        self,
-        backend: MemoryBackend,
-        max_history: int = 100,
-        auto_summarize: bool = True,
-        session_ttl_hours: float = 0,
-    ) -> None:
+    def __init__(self, backend: MemoryBackend, session_ttl_hours: float = 0) -> None:
         """Wrap ``backend`` with one call's settings."""
-        self.max_history = max_history
-        self.auto_summarize = auto_summarize
         self.session_ttl_hours = session_ttl_hours
         self._ttl_seconds: Optional[float] = session_ttl_hours * 3600 if session_ttl_hours > 0 else None
         self._backend = backend
@@ -790,79 +568,40 @@ class PersistentMemoryStore:
     def resume_session(self, session_id: str) -> Dict[str, Any]:
         return self._backend.resume_session(session_id)
 
+    def open_session(self, session_id: str) -> Dict[str, Any]:
+        """
+        Resume a session, creating it when it is not there.
+
+        Two first calls of one session can both find it missing; the one whose
+        create comes second finds it there, so it resumes the session the other
+        created. Only a session that is neither there nor creatable is refused.
+
+        Returns:
+            The resume's (or the create's) answer: ``{'ok': True, ...}``, or the
+            create's refusal (``{'ok': False, 'error'}``), such as the store's limit.
+
+        Raises:
+            ValueError: ``session_id`` breaks the store's rule; the message names it.
+        """
+        resumed = self.resume_session(session_id)
+        if resumed.get('ok'):
+            return resumed
+        created = self.create_session(session_id)
+        if created.get('ok'):
+            return created
+        resumed = self.resume_session(session_id)
+        return resumed if resumed.get('ok') else created
+
     def list_sessions(self) -> List[str]:
         return self._backend.list_sessions()
 
     def delete_session(self, session_id: str) -> Dict[str, Any]:
         return self._backend.delete_session(session_id)
 
-    # -- Memory operations --------------------------------------------------
-
-    def put(self, session_id: str, key: str, value: Any) -> Dict[str, Any]:
-        result = self._backend.put(session_id, key, value)
-        if result.get('ok') and self.auto_summarize:
-            self.summarize_if_needed(session_id, self.max_history)
-        return result
-
-    def get(self, session_id: str, key: str) -> Dict[str, Any]:
-        return self._backend.get(session_id, key)
-
-    def increment(self, session_id: str, key: str, amount: int = 1) -> Dict[str, Any]:
-        result = self._backend.increment(session_id, key, amount)
-        if result.get('ok') and self.auto_summarize:
-            self.summarize_if_needed(session_id, self.max_history)
-        return result
-
-    def list_keys(self, session_id: str) -> Dict[str, Any]:
-        return self._backend.list_keys(session_id)
-
-    def clear(self, session_id: str, key: Optional[str] = None) -> Dict[str, Any]:
-        return self._backend.clear(session_id, key)
+    # -- History ------------------------------------------------------------
 
     def get_history(self, session_id: str, limit: int = 50) -> Dict[str, Any]:
         return self._backend.get_history(session_id, limit)
 
-    # -- Auto-summarization -------------------------------------------------
-
-    def summarize_if_needed(self, session_id: str, max_entries: int) -> bool:
-        """Compress older history entries into a summary when history exceeds *max_entries*.
-
-        Keeps the most recent ``max_entries // 2`` entries intact and replaces
-        everything older with a single summary entry.
-
-        Returns ``True`` if summarization occurred.
-        """
-        history_result = self._backend.get_history(session_id, limit=0)
-        if not history_result.get('ok'):
-            return False
-
-        entries = history_result.get('entries', [])
-        if len(entries) <= max_entries:
-            return False
-
-        # Keep the newest half
-        keep_count = max_entries // 2
-        old_entries = entries[:-keep_count] if keep_count > 0 else entries
-        recent_entries = entries[-keep_count:] if keep_count > 0 else []
-
-        # Build summary
-        op_counts: Dict[str, int] = {}
-        keys_touched: set = set()
-        for entry in old_entries:
-            op = entry.get('op', 'unknown')
-            op_counts[op] = op_counts.get(op, 0) + 1
-            if entry.get('key'):
-                keys_touched.add(entry['key'])
-
-        summary_entry = {
-            'op': 'summary',
-            'summarized_count': len(old_entries),
-            'op_counts': op_counts,
-            'keys_touched': sorted(keys_touched),
-            'timestamp': time.time(),
-        }
-
-        # Replace history via backend's public API: summary + recent entries
-        self._backend.replace_history(session_id, [summary_entry, *recent_entries])
-
-        return True
+    def append_history(self, session_id: str, entry: Dict[str, str], keep: int) -> Dict[str, Any]:
+        return self._backend.append_history(session_id, entry, keep)

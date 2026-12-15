@@ -42,9 +42,11 @@ multi-turn), `addDocuments`, `addGoal`, and `addQuestion`.
 const response = await client.chat({ token, question });
 ```
 
-`chat({ token, question, onSSE? })` — the optional `onSSE` callback streams
-server-sent events (token-by-token output) as they arrive. The final answer is in
-the result body.
+`chat({ token, question, onSSE?, params? })` — the optional `onSSE` callback
+streams server-sent events (token-by-token output) as they arrive. The final
+answer is in the result body. `params` carries per-call parameter values by
+public name (the pipeline's `parameters` map), as `send()` does; for example,
+the session id a memory node continues.
 
 ## Parse the response with Answer
 
