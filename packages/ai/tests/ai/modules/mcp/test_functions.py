@@ -396,13 +396,27 @@ async def test_monitor_counts_nothing_in_progress_as_done():
 
 
 @pytest.mark.asyncio
-async def test_monitor_waits_on_the_runner_and_knows_a_run_that_is_gone():
+async def test_monitor_answers_at_once_for_a_run_already_idle_and_waits_while_a_request_is_open():
+    sdk = FakeSdk()
+    sdk.status = {'state': 3, 'totalCount': 1, 'completedCount': 1, 'inFlightCount': 0}
+    assert (await functions.monitor(sdk, 'run-6', timeout=5))['reason'] == 'idle'
+
+    sdk.status = {'state': 3, 'totalCount': 2, 'completedCount': 1, 'inFlightCount': 1}
+    assert (await functions.monitor(sdk, 'run-6', timeout=0.05))['reason'] == 'timeout'
+
+
+@pytest.mark.asyncio
+async def test_monitor_waits_for_every_run_of_the_runner_on_a_token_and_knows_a_run_that_is_gone():
     sdk = FakeSdk()
     functions.run_signals.started('run-3')
-    asyncio.get_running_loop().call_later(0.01, functions.run_signals.finished, 'run-3')
+    functions.run_signals.started('run-3')
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.01, functions.run_signals.finished, 'run-3')
+    loop.call_later(0.2, functions.run_signals.finished, 'run-3')
 
+    started = loop.time()
     answer = await functions.monitor(sdk, 'run-3', timeout=5)
-    assert (answer['reason'], answer['state']) == ('finished', 'running')
+    assert (answer['reason'], answer['state']) == ('finished', 'running') and loop.time() - started >= 0.15
     assert (await functions.monitor(sdk, 'run-3', timeout=5))['reason'] == 'finished'
     functions.run_signals.started('run-3')
     assert (await functions.monitor(sdk, 'run-3', timeout=0.05))['reason'] == 'timeout'
