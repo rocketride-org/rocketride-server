@@ -218,6 +218,15 @@ if(VCPKG_TARGET_IS_WINDOWS)
         )
         vcpkg_restore_env_variables(VARS PATH PYTHONHOME PYTHONPATH)
         message(STATUS "PGO training exited with ${pgo_train_result}")
+        # A number is the test run's own exit code, which is not the test (see above).
+        # Anything else is CMake's word that the run did not end by itself: it hit the
+        # timeout, or the interpreter did not start. Counts from a run cut short are
+        # not the training set, so the build stops instead of optimizing on them
+        if(NOT pgo_train_result MATCHES "^-?[0-9]+$")
+            message(FATAL_ERROR
+                "PGO: the training run did not finish (${pgo_train_result}). "
+                "See ${CURRENT_BUILDTREES_DIR}/pgo-train-${TARGET_TRIPLET}-err.log")
+        endif()
         file(GLOB pgo_counts "${pgo_out}/instrumented/python${PYTHON_VERSION_MAJOR}${PYTHON_VERSION_MINOR}!*.pgc")
         if(NOT pgo_counts)
             message(FATAL_ERROR
