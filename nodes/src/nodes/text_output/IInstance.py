@@ -145,7 +145,11 @@ class IInstance:
                 raise
             target_change_key = '0;0'
 
-        return f'{self.current_object.flags};{source_change_key};{target_change_key}'
+        transform_key = f'{self.current_object.flags};{source_change_key};{target_change_key}'
+
+        # Each object keeps the settings it was written with, so one left behind by an unfinished run is rewritten
+        settings_key = self.IEndpoint.settings_key
+        return f'{transform_key};{settings_key}' if settings_key else transform_key
 
     def handle_object_error(self):
         """Update current object with error details of exeption occurred."""

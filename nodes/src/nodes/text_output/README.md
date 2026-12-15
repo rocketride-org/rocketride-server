@@ -48,7 +48,7 @@ This node is excluded from SaaS and remote deployments. It opens a direct SMB co
 
 ### Incremental writes
 
-For each object, the node derives a target path, hash-truncates over-long path components, and records a transformation key containing object flags, the source change key, and the target file’s modification time and size. An object is skipped when that key still matches and anonymization settings have not changed. Empty text is skipped, while write or SMB errors are stored as the object’s completion error.
+For each object, the node derives a target path, hash-truncates over-long path components, and records a transformation key containing object flags, the source change key, the target file’s modification time and size, and, when anonymization is on, the anonymization settings the file was written with. An object is skipped when that key still matches and anonymization settings have not changed. Empty text is skipped, while write or SMB errors are stored as the object’s completion error.
 
 ## Upstream docs
 

@@ -383,13 +383,7 @@ class IEndpoint:
                 return self.settings_changed_value
 
             # Current settings key
-            settings_key = None
-            if self.anonymize:
-                # Calculate classify hash
-                classify_hash = crc32(str(self.endpoint.taskConfig.get('classifyPolicies')).encode())
-                settings_key = f'{classify_hash:x};{self.anonymize_char};{self.anonymize_all}'
-            else:
-                settings_key = ''
+            settings_key = self.settings_key
 
             # Last settings key
             prev_settings_key = self.endpoint.keystore.getValue(':settings-key:')
@@ -405,6 +399,14 @@ class IEndpoint:
                 self.settings_changed_value = False
 
             return self.settings_changed_value
+
+    @property
+    def settings_key(self) -> str:
+        """Key of the transform settings: classify policies and mask options, '' when anonymize is off."""
+        if not self.anonymize:
+            return ''
+        classify_hash = crc32(str(self.endpoint.taskConfig.get('classifyPolicies')).encode())
+        return f'{classify_hash:x};{self.anonymize_char};{self.anonymize_all}'
 
     #
     # Configuration parameters

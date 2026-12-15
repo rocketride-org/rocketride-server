@@ -92,6 +92,7 @@ def _make_instance(target_object_path, server='fileserver'):
     inst.IEndpoint = _Stub(
         smb_server=server,
         settings_changed=False,
+        settings_key='',
         smb_session_args=lambda: {'username': 'DOMAIN\\user', 'password': 'secret'},
     )
     inst.TRANFORM_KEY_TAG_NAME = f'text-output://{server}/status'
@@ -150,3 +151,18 @@ def test_close_shortens_deterministically(fake_smb):
         inst.close()
         paths.append(fake_smb.written[-1][0])
     assert paths[0] == paths[1]
+
+
+def test_open_rewrites_object_left_by_unfinished_run_after_settings_change(fake_smb):
+    """An object last written without masking is rewritten once masking is on, even when the run-wide flag says unchanged."""
+    inst = _make_instance('share/folder/report')
+    entry = _entry()
+    entry.instanceTags[inst.TRANFORM_KEY_TAG_NAME] = '0;ck;0;0'  # written with anonymize off
+    skipped = []
+    entry.completionCode = lambda *a: skipped.append(a)
+
+    # An interrupted run already saved the new settings, so settings_changed is False
+    inst.IEndpoint.settings_key = '1a2b;*;False'
+    inst.open(entry)
+
+    assert skipped == []
