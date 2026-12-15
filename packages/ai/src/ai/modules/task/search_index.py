@@ -76,8 +76,9 @@ START_DELAY = 2.0
 #: The index pipeline's vector node (SaaS ``apps/mcp-search/src/index.pipe``).
 _VECTOR_NODE = 'rocketride_vector_1'
 
-#: Deploy actions that change nothing served: no update.
-_NOT_SERVING = frozenset({'run'})
+#: Deploy actions that change nothing served: no update. A schedule, a source's configuration
+#: and a run are a pipeline's and move no publication.
+_NOT_SERVING = frozenset({'run', 'schedule', 'schedule_pause', 'schedule_resume', 'source_config'})
 
 #: Rows read per page when listing the index.
 _PAGE = 1000
@@ -103,7 +104,7 @@ class Row(NamedTuple):
 
 
 def index_pipe() -> str:
-    """The index pipeline's address, or '' on an engine with no index."""
+    """The index pipeline's address, a bare registry name (``developerId.pipeId``), or '' on an engine with no index."""
     return os.environ.get('RR_MCP_INDEX_PIPE', '').strip()
 
 
@@ -358,15 +359,17 @@ def schedule_pipe_update(org_id: str, address: str, audience: str, action: str) 
     """
     Update a pipe's rows after a serve change, as its own task: the deploy event never waits for it.
 
-    Updates of one pipe run one at a time, and each reads what is served when
-    it runs. A change to the index pipeline itself also brings the function
-    rows up to date (a new table starts empty).
+    Within one engine, updates of one pipe run one at a time, and each reads
+    what is served when it runs. Two replicas changing one pipe in the same
+    instant can still write in the wrong order: the rows then lag until the
+    pipe's next change or a re-index. A change to the index pipeline itself
+    also brings the function rows up to date (a new table starts empty).
 
     Args:
         org_id: The publisher's org.
         address: The registry name the change was to (a pipe's, a node's or an app's).
         audience: The audience the change was at ('' for a registry-only change).
-        action: The change, as the deploy event names it; a run changes nothing served.
+        action: The change, as the deploy event names it; runs and schedule changes move nothing served.
     """
     if not index_pipe() or action in _NOT_SERVING or not org_id or not address:
         return
@@ -407,13 +410,10 @@ async def reindex() -> Dict[str, Any]:
         addresses whose update failed (logged).
 
     Raises:
-        LookupError: This engine has no index.
         Exception: The index or the registry could not be listed.
     """
     from ai.account import account
 
-    if not index_pipe():
-        raise LookupError('This engine has no search index')
     publishers: Dict[str, str] = {}
     async for dep in account.deployments_iter_enabled():
         publishers.setdefault(str(dep['projectId']), str(dep['orgId']))
