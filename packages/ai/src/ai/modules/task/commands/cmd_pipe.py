@@ -880,8 +880,10 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version: None, name?, teamId?, interfaces, sources,
+            ``{address, rung, version: None, name?, teamId?, app?, interfaces, sources,
             permission, parameters}`` — a live run has no registry version to report.
+            ``app`` is ``{appId, pipe, version}`` on a run of an app's own pipe
+            (R252), the app version it was loaded from.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, parse_address
@@ -898,6 +900,7 @@ class DeployPipeCommands(_DeployBase):
         pipeline = control.pipeline
         rung = control.rung
         owner_id = control.owner_id
+        ref = control.by_reference
         # The spec's nodes as the control resolved them at its start, read with the spec
         nodes = {**control.platform_nodes, **control.nodes}
         node_store.use(nodes)
@@ -920,4 +923,6 @@ class DeployPipeCommands(_DeployBase):
             body['name'] = name
         if rung == 'team':
             body['teamId'] = owner_id
+        if ref is not None:
+            body['app'] = {'appId': ref.app_id, 'pipe': ref.path, 'version': ref.version}
         return body

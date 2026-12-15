@@ -68,6 +68,10 @@ LOCAL_ENGINE_ONLY = frozenset({'send_files'})
 # Parameters that mean something only on the machine running the SDK (a local file, a callback).
 _LOCAL_PARAMS = frozenset({'filepath', 'on_sse', 'on_progress', 'on_status', 'on_event'})
 
+# An app's own pipe by reference (use, submit, validate). Not offered: running published apps isn't part
+# of this server, and such a run would skip the pipe's permission check. The execute tools refuse it.
+APP_PIPE_PARAM = 'app'
+
 # What a helper may take from the server rather than from the model: the run tracker.
 _SERVER_PARAMS = frozenset({'tasks'})
 
@@ -207,8 +211,8 @@ def _bound(sdk: Any, name: str) -> Callable:
 def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[BaseModel], bool]:
     """The arguments model of ``target`` (its parameters after ``self``, or a helper's client), and whether it takes ``**kwargs``.
 
-    Parameters with no JSON form (a callback, raw bytes) and local-machine ones are left out, so
-    the SDK default applies. Descriptions come from the docstring's ``Args:`` section. The model
+    Parameters with no JSON form (a callback, raw bytes), local-machine ones and ``app`` are left
+    out, so the SDK default applies. Descriptions come from the docstring's ``Args:`` section. The model
     allows extra keys because that setting reaches the SDK's nested TypedDicts, which do not list
     every key a real value carries (``PipelineConfig`` has no ``name``); unknown top-level
     arguments are refused by the caller instead.
@@ -225,6 +229,7 @@ def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[Bas
         if (
             param.kind is param.VAR_POSITIONAL
             or param.name in _LOCAL_PARAMS
+            or param.name == APP_PIPE_PARAM
             or param.name in skip
             or not _has_json_form(annotation)
         ):
