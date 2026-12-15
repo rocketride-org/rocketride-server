@@ -35,6 +35,7 @@ import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
 
+from ai.common.schema import Doc, DocMetadata
 from ai.common.utils import outbound
 
 import nodes.store_elasticsearch.IInstance as search_instance
@@ -242,6 +243,31 @@ def test_the_store_closes_its_elasticsearch_client(monkeypatch):
 
     elasticsearch.Elasticsearch.return_value.close.assert_called_once_with()
     assert store.client is None
+
+
+def test_a_second_batch_before_a_refresh_keeps_the_first_batch(monkeypatch):
+    """The second batch finds the setup record (searchable only once refreshed, `_score: null`), so the index stays."""
+    _elasticsearch, module = _elasticsearch_py(monkeypatch)
+    store = module.Store('elasticsearch', _resolve('elasticsearch', {}), {})
+    client, searchable = store.client, []
+    client.indices.exists.return_value = False
+    client.indices.create.side_effect = lambda **_: setattr(client.indices.exists, 'return_value', True)
+    client.search.side_effect = lambda **_: {'hits': {'hits': [{'_source': s, '_score': None} for s in searchable]}}
+    client.count.side_effect = lambda **_: {'count': len(searchable)}
+
+    def bulk(_client, actions, refresh=None):
+        """Elasticsearch before its periodic refresh: only a write sent with refresh='wait_for' is searchable."""
+        if refresh == 'wait_for':
+            searchable.extend(action['_source'] for action in actions)
+
+    monkeypatch.setattr(module, 'bulk', bulk)
+
+    for object_id in ('first', 'second'):
+        doc = Doc(page_content='text', metadata=DocMetadata(objectId=object_id, chunkId=0, isDeleted=False))
+        doc.embedding, doc.embedding_model = [1.0, 0.0, 0.0], 'model'
+        store.addChunks([doc])
+
+    client.indices.delete.assert_not_called()
 
 
 def test_end_global_closes_the_opensearch_client(monkeypatch):
