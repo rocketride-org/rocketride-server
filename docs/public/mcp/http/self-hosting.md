@@ -147,7 +147,7 @@ things differ:
 - **No rate limiting** is applied at the MCP layer; put the endpoint behind
   your own gateway if you need throttling.
 - **Stateless transport**: no sessions and no sticky-session requirement, so
-  the endpoint load-balances freely. One exception: the server's question
+  the endpoint load-balances freely. There is one exception. The server's question
   before a destructive call, and an app's file transfer, carry state that only
   the process that sent it can read. If the app's answer reaches another
   process, or the engine restarted, it is refused, and the app has to call

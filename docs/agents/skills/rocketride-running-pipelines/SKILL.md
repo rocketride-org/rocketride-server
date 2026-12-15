@@ -24,7 +24,7 @@ run. If you don't, get them first — **even if the user told you to skip.**
   validation failure — STOP and say so.
 - Then the cost gate (C.5) must be approved.
 - Running a **published pipe** by its address (`kind: "pipe"`)? Its publisher's version runs, so
-  there is nothing for you to validate. The cost gate still applies: search shows its `pricing`.
+  there is nothing for you to validate. The cost gate still applies, and search shows its `pricing`.
 
 State it before running: **"Pre-run check: validate() = 0 errors; cost approved."** If you can't
 state that truthfully, you have not earned the run — do the missing step instead.
@@ -46,7 +46,7 @@ succeeded with `ok: false` is a failure, and its `hint` says what to do.
    - Text or data: `execute_write` `send` with `{token, data}`. `data` is a string. The result
      comes back inline.
    - A `chat` source: `execute_write` `chat` with `{token, question}`.
-   - Files: an inline pipeline takes text only. Files go to a **published pipe** by store path
+   - Files: over MCP an inline pipeline takes a string only. Files go to a **published pipe** by store path
      (below). `send_files` reads paths on the engine machine and exists only on a self-hosted
      engine bound to loopback.
 3. **Wait** with `execute_read` `monitor` `{token, timeout}` (at most 45 seconds a call). Quote
@@ -71,9 +71,9 @@ and `output_path`, and keeps going. Call `monitor` with the token until `done`, 
 
 **Asks.** `execute_destructive` calls, destructive pipes, and changes that reach `@org` or
 `@public` ask the user first in apps that can show the question. `Declined` means the user said
-no: stop, and don't call again unless the user asks.
+no. Stop, and don't call again unless the user asks.
 
-## SDK fallback (no MCP tools wired, or a chat-source pipeline)
+## SDK fallback (no MCP tools wired)
 
 1. **Start**: `result = await client.use(filepath="x.pipe")` → `token = result["token"]`
    (`use_existing=True` to reuse; `terminate(token)` then `use()` to force fresh).

@@ -205,7 +205,7 @@ store. See [Resources & Widgets](/connect/mcp/http/resources-and-widgets#the-fil
 ## Limits
 
 - **Time.** Claude waits up to 240 seconds for one tool call on claude.ai and
-  Claude Desktop. RocketRide answers a pipe run within 45 seconds: if the run is
+  Claude Desktop. RocketRide answers a pipe run within 45 seconds. If the run is
   still going, the answer says "running", and Claude checks on it with
   `monitor` and reads the output from your store. In Claude Code,
   `MCP_TOOL_TIMEOUT` sets the wait.

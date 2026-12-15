@@ -68,7 +68,7 @@ The server has five tools. The full reference is on [Tools](/connect/mcp/http/to
 | `search` | Finds the RocketRide function or published pipe for a task, and says which execute tool runs it. |
 | `execute_read` | Runs functions and pipes that only read: components, runs, logs, files, deployments, account. |
 | `execute_write` | Runs functions and pipes that change something: runs, files, templates, deployments, schedules. |
-| `execute_destructive` | Runs functions and pipes that delete or can't be undone. The server asks you first. |
+| `execute_destructive` | Runs functions and pipes that delete or can't be undone. The server asks you first, in apps that can show its question. |
 | `upload_file` | Saves a file of up to 500 MB to your store, by `curl`, the file dropper, or the app itself. |
 
 The execute tools reach 120 RocketRide functions in eight groups, such as `files`,
@@ -81,7 +81,7 @@ Things to know when working with the tools:
   result names the execute tool and the arguments to call it with.
 - **The server asks before risky calls.** Destructive calls, and changes that reach your
   whole organization (`@org`) or everyone (`@public`), ask you first in apps that can show
-  the question. In other apps, the app asks from the tool's marks.
+  the question. In other apps, the app's own approval prompt is the check.
 - **Files go to your store first.** `upload_file` returns a one-time link, or the app sends
   the file itself. A published pipe then takes the file by its path.
 - **Long runs keep going.** A pipe still running after 45 seconds answers "running". The

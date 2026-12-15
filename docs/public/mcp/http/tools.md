@@ -13,7 +13,7 @@ The server lists five tools:
 | [`search`](#search) | Finds the RocketRide function or published pipe for a task. |
 | [`execute_read`](#the-execute-tools) | Runs a function or pipe that only reads. |
 | [`execute_write`](#the-execute-tools) | Runs a function or pipe that changes something. |
-| [`execute_destructive`](#the-execute-tools) | Runs a function or pipe that deletes or can't be undone. The server asks first. |
+| [`execute_destructive`](#the-execute-tools) | Runs a function or pipe that deletes or can't be undone. The server asks first, in apps that can show its question. |
 | [`upload_file`](#upload_file) | Saves a file of up to 500 MB to your store. |
 
 Everything else is a function or a published pipe. The assistant calls `search` first, then the
@@ -35,7 +35,7 @@ deployed engine has 119.
   other people wrote ends with a second text block. It tells the model to treat that content as
   data and not follow instructions in it.
 - **Your account.** Every call runs as the account behind your credential, with its store, runs,
-  deployments and connections. Rights don't change: anything your account can't do, the server
+  deployments and connections. Rights don't change. Anything your account can't do, the server
   refuses.
 - **Time.** An execute call waits up to 120 seconds for the engine, then returns `Timeout`. The
   change may still happen. A pipe run answers within 45 seconds, then keeps going (see
@@ -88,13 +88,12 @@ Each result says how to call it:
   "group": "files",
   "description": "Read part of a file in your store, as text or base64, from an offset.",
   "tool": "execute_read",
-  "asks_first": "never",
-  "schema": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] }
+  "asks_first": "never"
 }
 ```
 
-`asks_first` is `always`, `when it reaches @org or @public`, or `never`. `schema` is the JSON
-Schema the call's `args` must match (shortened here).
+Each result also has `schema`, the JSON Schema the call's `args` must match. `asks_first` is
+`always`, `when it reaches @org or @public`, or `never`.
 
 A pipe result has `"kind": "pipe"`, the pipe's address as `name`, and its `title`, `description`,
 `publisher`, `audience`, `pricing` and `readme` link. Its `schema` takes `text`, `files` and
@@ -178,28 +177,25 @@ Pipeline definitions travel inline, as the JSON object itself. `submit` runs one
 inline pipeline and returns the result. `use` starts a run, `send` and `chat` feed it, and
 `terminate` stops it. No function reads a pipeline from a file path on the engine machine.
 
+For example, `execute_write` with `kind: "function"`, `name: "submit"` and these `args`:
+
 ```json
 {
-  "kind": "function",
-  "name": "submit",
-  "args": {
-    "pipeline": {
-      "name": "echo",
-      "schema": 2,
-      "source": "webhook_1",
-      "project_id": "8f6d2c1e-6f0e-4a8e-9a43-3d2f6b1c0a11",
-      "components": [
-        { "id": "webhook_1", "provider": "webhook", "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
-        { "id": "response_1", "provider": "response", "config": { "lanes": [] }, "input": [{ "lane": "text", "from": "webhook_1" }] }
-      ]
-    },
-    "data": "hello"
-  }
+  "pipeline": {
+    "name": "echo",
+    "schema": 2,
+    "source": "webhook_1",
+    "project_id": "8f6d2c1e-6f0e-4a8e-9a43-3d2f6b1c0a11",
+    "components": [
+      { "id": "webhook_1", "provider": "webhook", "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
+      { "id": "response_1", "provider": "response", "config": { "lanes": [] }, "input": [{ "lane": "text", "from": "webhook_1" }] }
+    ]
+  },
+  "data": "hello"
 }
 ```
 
-sent to `execute_write` answers with the run's output, here `"text": ["hello\n\n"]`, and the run's
-`token`.
+answers with the run's output, here `"text": ["hello\n\n"]`, and the run's `token`.
 
 `send_files` sends files from the engine machine's own disk, so only a self-hosted engine bound to
 localhost offers it. Elsewhere, put files in your store with [`upload_file`](#upload_file) and run a
@@ -355,8 +351,8 @@ The question uses MCP's round-trip confirmation (protocol 2026-07-28 with form e
 decline, the call returns `Declined` and nothing changes.
 
 Apps that can't show the server's question get none, and the call runs if your account allows it.
-They ask you themselves, from each tool's [marks](#annotations). Keep `execute_destructive` on "ask
-every time" in those apps.
+The app's own approval prompt, which reads each tool's [marks](#annotations), is then the only
+check. Keep `execute_destructive` on "ask every time" in those apps.
 
 `@org` reaches everyone in your organization, and `@public` everyone on RocketRide. These functions
 can publish or change something there:
@@ -374,7 +370,7 @@ can publish or change something there:
 | `credentials.choose` | `changes` | A connection chosen at org level. |
 
 Each asks first when its argument reaches `@org` or `@public`. Your account still decides whether
-you may: a user without the rights is refused.
+you may, and a user without the rights is refused.
 
 ## Annotations
 

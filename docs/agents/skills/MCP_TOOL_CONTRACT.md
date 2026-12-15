@@ -1,7 +1,7 @@
 # MCP tool contract
 
-The names and shapes these skills rely on when they use the RocketRide HTTP MCP server. It
-describes the server in `rocketride-server`'s `packages/ai/src/ai/modules/mcp/`: the five tools in
+This file lists the names and shapes these skills rely on when they use the RocketRide HTTP MCP
+server. It describes the server in `rocketride-server`'s `packages/ai/src/ai/modules/mcp/`: the five tools in
 `handlers.py` and `tools/`, and the function table `packages/client-common/operations.yaml`.
 
 The server lists five tools. Everything else is a function or a published pipe that an execute tool
@@ -43,13 +43,12 @@ A function result:
   "group": "files",
   "description": "Read part of a file in your store, as text or base64, from an offset.",
   "tool": "execute_read",
-  "asks_first": "never",
-  "schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+  "asks_first": "never"
 }
 ```
 
-`asks_first` is `always`, `when it reaches @org or @public`, or `never`. `schema` is the full JSON
-Schema that `args` must match (shortened above).
+Each result also has `schema`, the full JSON Schema that `args` must match. `asks_first` is
+`always`, `when it reaches @org or @public`, or `never`.
 
 A pipe result has `kind: "pipe"`, its address as `name`, and `title`, `description`, `publisher`,
 `audience`, `pricing`, `tool`, `asks_first` (`always` or `never`), `schema` and, when it has one,
@@ -82,8 +81,8 @@ still happen, so check before you call again (`get_task_status`, `deploy.list` o
 ## Results and errors
 
 Every result is a JSON object with `ok`, sent as the first text block and as `structuredContent`.
-The MCP `isError` flag is set when `ok` is false. A tool call that succeeded with `ok: false` is a
-failure: check `ok`.
+The MCP `isError` flag is set when `ok` is false. A tool call that succeeded with `ok: false` is
+still a failure, so check `ok`.
 
 A failure is `{ok: false, error_type, message, hint}`. Follow the hint.
 
@@ -127,9 +126,9 @@ The server asks the user before these calls:
 
 The question goes through MCP's round-trip confirmation (protocol 2026-07-28, form elicitation),
 and the app shows it to the user. If they accept, the call runs. If they decline, it returns
-`Declined`. An app that can't show the question gets no question: the call runs if the account
-allows it. Those apps ask on their own from the tools' marks, so leave the destructive tool on
-"always ask" in them.
+`Declined`. An app that can't show the question gets none, and the call runs if the account
+allows it. In those apps the app's own approval prompt, which reads the tools' marks, is the only
+check.
 
 | Function | Asks when this argument reaches `@org` or `@public` |
 | --- | --- |
@@ -218,7 +217,7 @@ or cancel its task, and a finished task is kept 24 hours.
 
 `submit`, `send`, `chat` and `send_files` take an inline pipeline or a run you started from one,
 and so do `tool`, `database.query` and `database.transaction`. Given a pipe's address, or the token
-of a published pipe's run, they return `UsePipe`: run the pipe with `kind: "pipe"` instead, which
+of a published pipe's run, they return `UsePipe`. Run the pipe with `kind: "pipe"` instead, which
 checks it first.
 
 Published apps don't run through MCP. `use`, `submit` and `validate` take no `app` argument, and a
@@ -255,12 +254,12 @@ Only a published pipe takes a store file by path. An inline pipeline takes text 
 4. `deploy.add_pipe {pipe_path, comment?, deploy_to?}` adds the next version and, with
    `deploy_to`, points that audience at it.
 
-A version can't go live for any audience without a real README: named in the `store` block, not
-empty, and not the starter text. The refusal says how to fix it. Pipes already live without one
+A version can't go live for any audience without a real README. A real README is named in the
+`store` block, not empty, and not the starter text. The refusal says how to fix it. Pipes already live without one
 stay live, but search doesn't show them. `deploy.add` takes an inline pipeline, which carries no
 README, so it can add a version but its `deploy_to` is refused. Publish with `deploy.add_pipe`.
 
-What each deploy function can publish to. The account check decides who may.
+Each deploy function below can publish to these audiences. The account check decides who may.
 
 | Function | Argument | Audiences |
 | --- | --- | --- |
