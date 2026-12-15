@@ -118,12 +118,19 @@ class DocMetadata(BaseModel):
 
         Args:
             pInstance: Processing instance exposing `instance.currentObject` and
-                       `IEndpoint.endpoint.jobConfig['nodeId']`. Optional.
+                       `IEndpoint.endpoint.jobConfig['nodeId']`. Optional. The object's
+                       `customMetadata` (the caller's own fields) is copied in under
+                       the names the engine and the node do not set.
             **data: Explicit field overrides or direct values when `pInstance` is not given.
         """
         if pInstance is not None:
-            # Build defaults from the instance context.
+            # Build defaults from the instance context. The caller's own fields
+            # (objinfo customMetadata) go first, so a value the engine or the
+            # node sets always wins over one of the same name. pInstance is
+            # duck-typed (custom nodes and tests pass stand-ins), so an object
+            # without the attribute is one with no fields of its own
             defaults = {
+                **(getattr(pInstance.instance.currentObject, 'customMetadata', None) or {}),
                 'objectId': pInstance.instance.currentObject.objectId,
                 'chunkId': 0,
                 'nodeId': pInstance.IEndpoint.endpoint.jobConfig['nodeId'],

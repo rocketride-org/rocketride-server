@@ -297,6 +297,7 @@ class Entry:
     componentId: str
     completionError: Dict[str, Any]
     createTime: int
+    customMetadata: Optional[Dict[str, Any]]
     fileName: str
     flags: int
     hasAccessTime: bool

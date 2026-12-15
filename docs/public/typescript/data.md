@@ -45,6 +45,31 @@ Each entry is `{ file, objinfo?, mimetype? }`. Watch progress by subscribing to
 `apaevt_status_upload` events ([Events](/clients/typescript/pipelines#events))
 — bodies carry `filepath`, `bytes_sent`, `file_size`.
 
+## Fields of your own: `customMetadata`
+
+Put fields of your own (an owner, a sensitivity label, a source link) in the object
+info under `customMetadata`, a map of names to JSON values. Every chunk made from the
+document carries them in its metadata, and a vector store that keeps metadata stores
+them with the chunk:
+
+```typescript
+await client.send(token, data, { name: 'a.pdf', customMetadata: { owner: 'alice', sensitivity: 'high' } });
+```
+
+- A value the engine, the node or the store sets wins over a field of the same name:
+  `objectId`, `chunkId`, `parent`, `isDeleted` and the other metadata fields, a node's
+  own fields (`page`), and the chunk text.
+- Stores that keep each chunk's metadata store the fields too (for example Pinecone,
+  Weaviate, Qdrant, Chroma and Milvus). Stores with fixed columns (for example Postgres
+  and the RocketRide vector store) do not.
+- Pinecone and Chroma take only flat values (Pinecone also takes a list of strings),
+  so a nested object under `customMetadata` fails the write there.
+- Do not use `vectorSize` or `modelName`: some stores read them as the embedding's
+  size and model.
+- An object info that names a field the engine sets (`version`, `instanceId`,
+  `metadata`, `path`, ...) is refused with `objinfo field 'version' is set by the
+  engine and cannot be sent`. Any other key that is not an object field is ignored.
+
 ## Streaming: `pipe()`
 
 Use `pipe()` when data arrives incrementally or is too large to hold in memory. One

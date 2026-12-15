@@ -13,8 +13,10 @@ object of every batch, so only the last flush survived.
 
 Each driver is loaded from source with its client library stubbed. The stub
 keeps what a backend would store: an insert adds chunks, a delete removes the
-chunks of its objects, so the tests check what a write order leaves stored. The
-real round trip on pgvector is in ``test_vector_store_writes_live.py``.
+chunks of its objects, so the tests check what a write order leaves stored. It
+also keeps each chunk's text, for the last case: the text field is the store's
+own, whatever the metadata holds. The real round trip on pgvector is in
+``test_vector_store_writes_live.py``.
 """
 
 from __future__ import annotations
@@ -78,6 +80,18 @@ class _Log:
         """Start empty."""
         self.deleted: list[list[str]] = []
         self.stored: list[tuple[str, int]] = []
+        self.texts: dict[tuple[str, int], str] = {}
+
+    def store(self, object_id: str, chunk_id: int, text: str) -> None:
+        """Record one stored chunk and the text the backend holds for it.
+
+        Args:
+            object_id: The chunk's object.
+            chunk_id: The chunk's number.
+            text: The text the driver wrote in the store's own text field.
+        """
+        self.stored.append((object_id, chunk_id))
+        self.texts[(object_id, chunk_id)] = text
 
     def delete(self, object_ids) -> None:
         """Record a delete and drop the stored chunks of its objects.
@@ -113,7 +127,7 @@ class _Cursor:
         elif sql.startswith('INSERT'):
             columns = [column.strip() for column in re.search(r'\(([^)]*)\)\s*VALUES', sql).group(1).split(',')]
             row = dict(zip(columns, params))
-            self.log.stored.append((row['objectId'], row['chunkId']))
+            self.log.store(row['objectId'], row['chunkId'], row['content'])
 
 
 def _pinecone(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
@@ -134,9 +148,10 @@ def _pinecone(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     # The store opens its index handle once, under this lock, which __init__ (skipped here) makes
     store._index_lock = threading.Lock()
     store.remove = log.delete
-    store.client.Index.return_value.upsert.side_effect = lambda vectors: log.stored.extend(
-        (vector['metadata']['objectId'], vector['metadata']['chunkId']) for vector in vectors
-    )
+    store.client.Index.return_value.upsert.side_effect = lambda vectors: [
+        log.store(vector['metadata']['objectId'], vector['metadata']['chunkId'], vector['metadata']['content'])
+        for vector in vectors
+    ]
     return store, log
 
 
@@ -158,9 +173,9 @@ def _milvus(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.client.delete.side_effect = lambda collection_name, filter: log.delete(
         json.loads(re.search(r'in (\[.*\])$', filter).group(1))
     )
-    store.client.upsert.side_effect = lambda collection_name, data: log.stored.extend(
-        (row['meta']['objectId'], row['meta']['chunkId']) for row in data
-    )
+    store.client.upsert.side_effect = lambda collection_name, data: [
+        log.store(row['meta']['objectId'], row['meta']['chunkId'], row['content']) for row in data
+    ]
     return store, log
 
 
@@ -221,8 +236,8 @@ def _weaviate(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.collectionObj.batch.failed_objects = []
     store.collectionObj.data.delete_many.side_effect = lambda where: log.delete([value for _, value in where])
     batch = store.collectionObj.batch.dynamic.return_value.__enter__.return_value
-    batch.add_object.side_effect = lambda properties, uuid, vector: log.stored.append(
-        (properties['objectId'], properties['chunkId'])
+    batch.add_object.side_effect = lambda properties, uuid, vector: log.store(
+        properties['objectId'], properties['chunkId'], properties['content']
     )
     return store, log
 
@@ -286,7 +301,8 @@ class _VectorDoor:
         replaced = list(dict.fromkeys(chunk['objectId'] for chunk in chunks if chunk['chunkId'] == 0))
         if replaced:
             self.log.delete(replaced)
-        self.log.stored.extend((chunk['objectId'], chunk['chunkId']) for chunk in chunks)
+        for chunk in chunks:
+            self.log.store(chunk['objectId'], chunk['chunkId'], chunk['content'])
         return {'written': len(chunks)}
 
 
@@ -390,3 +406,20 @@ def test_pinecone_never_deletes_the_control_row(monkeypatch):
     store, log = _pinecone(monkeypatch)
     store.addChunks(_chunks(CONTROL_OBJECT_ID, [0]) + _chunks('a', [0]), checkCollection=False)
     assert log.deleted == [['a']]
+
+
+def test_a_metadata_field_named_content_does_not_replace_the_chunk_text(store_log):
+    """The chunk text is the store's own field: a metadata key of the same name does not replace it.
+
+    A caller's own fields (objinfo ``customMetadata``) ride every chunk's metadata, so a caller can send
+    ``content``. Weaviate and Postgres merged the metadata over the text, which stored the caller's value
+    as the chunk text: the chunk was found by the real text's vector and answered with the caller's.
+    """
+    store, log = store_log
+    doc = Doc(
+        page_content='the real text',
+        metadata=DocMetadata(objectId='a', chunkId=0, parent='/a', isDeleted=False, content='not the text'),
+        embedding=[1.0, 0.0, 0.0],
+    )
+    store.addChunks([doc], checkCollection=False)
+    assert log.texts == {('a', 0): 'the real text'}

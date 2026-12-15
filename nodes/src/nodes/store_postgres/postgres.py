@@ -504,7 +504,10 @@ class Store(PgVectorStoreBase):
             if objectIds:
                 cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
             for chunk in chunks:
-                data = {'content': chunk.page_content, **chunk.metadata.model_dump(), 'embedding': chunk.embedding}
+                # The text and the vector are the store's own: they go after
+                # the metadata, whose extras a caller sets (objinfo
+                # customMetadata), so a key of the same name cannot replace them
+                data = {**chunk.metadata.model_dump(), 'content': chunk.page_content, 'embedding': chunk.embedding}
                 if 'vectorSize' not in data or data['vectorSize'] is None:
                     data['vectorSize'] = len(chunk.embedding) if chunk.embedding else 0
                 if 'modelName' not in data or data['modelName'] is None:

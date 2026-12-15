@@ -776,6 +776,11 @@ class Store(DocumentStoreBase):
                     'content': chunk.page_content,
                 }
                 data.update(chunk.metadata)
+                # The text is the store's own: a metadata key of the same name
+                # (a caller's objinfo customMetadata) does not replace it. Set
+                # again rather than merged last, so the keys keep the order the
+                # object's uuid is made from
+                data['content'] = chunk.page_content
 
                 unique_identifier = ','.join([f'{key}={value}' for key, value in data.items()])
                 # Get the embedding

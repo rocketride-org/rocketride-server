@@ -590,7 +590,7 @@ const client = new RocketRideClient({
 await client.connect();
 
 const results = await client.sendFiles(
-	[{ file: fileObject1 }, { file: fileObject2, mimetype: 'application/json' }, { file: fileObject3, objinfo: { custom: 'metadata' } }],
+	[{ file: fileObject1 }, { file: fileObject2, mimetype: 'application/json' }, { file: fileObject3, objinfo: { customMetadata: { custom: 'metadata' } } }],
 	'task-token',
 	10 // at most 10 files in flight at once (default 5)
 );

@@ -2623,7 +2623,7 @@ export class RocketRideClient extends DAPClient {
 	 *   [
 	 *     { file: fileObject1 },
 	 *     { file: fileObject2, mimetype: 'application/json' },
-	 *     { file: fileObject3, objinfo: { custom: 'metadata' } }
+	 *     { file: fileObject3, objinfo: { customMetadata: { custom: 'metadata' } } }
 	 *   ],
 	 *   'task-token',
 	 *   10  // Upload max 10 files concurrently

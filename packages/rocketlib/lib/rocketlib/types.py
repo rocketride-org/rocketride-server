@@ -466,6 +466,7 @@ class Entry:
     changeTime: int
     componentId: str
     createTime: int
+    customMetadata: Dict[str, Any] | None
     fileName: str
     flags: int
     hasAccessTime: bool
@@ -539,12 +540,14 @@ def getObject(filename: str = None, defaultUrl: str = None, obj: Dict[str, Any] 
     Args:
             filename (str, optional): The name of the target file. If not provided, a UUID will be generated.
             defaultUrl (str, optional): The default URL for the object. Defaults to 'null://Stream'.
+            obj (dict, optional): The object info: entry fields the caller may set (name, size, ...),
+                    and the caller's own fields as a dict under 'customMetadata'. Other keys are ignored.
 
     Returns:
             obj (Entry): The entry object representing the target resource
 
     Raises:
-            Exception: If an error occurs while opening the target.
+            ValueError: A key names a field the engine sets, or a field's value has the wrong type.
     """
     # We are going to file in the object first
     if obj is None:
@@ -582,9 +585,24 @@ def getObject(filename: str = None, defaultUrl: str = None, obj: Dict[str, Any] 
         if key == 'url' or key == 'flags':
             continue
 
-        # Only set know attributes
-        if hasattr(entry, key):
+        # Look the name up on the class, never the entry: reading a property
+        # runs its engine getter, which can fail on a fresh entry (path on a
+        # null:// url aborts the process). A name that is not an entry field
+        # is ignored, as clients send keys of their own here (filepath)
+        field = getattr(Entry, key, None)
+        if field is None:
+            continue
+
+        # A field the engine sets (version, instanceId, metadata, ...) or a
+        # method is refused by name, never half-applied
+        if not isinstance(field, property) or field.fset is None:
+            raise ValueError(
+                f"objinfo field '{key}' is set by the engine and cannot be sent; put fields of your own under 'customMetadata'"
+            )
+        try:
             setattr(entry, key, value)
+        except TypeError as e:
+            raise ValueError(f"objinfo field '{key}' has the wrong type ({type(value).__name__})") from e
 
     # Return the object
     return entry

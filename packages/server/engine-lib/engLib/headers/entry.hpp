@@ -561,6 +561,9 @@ public:
     EntryValue<uint32_t> permissionId;
     EntryJson permissions;
     EntryJson metadata;
+    // The caller's own fields for the object (objinfo customMetadata), kept
+    // apart from metadata, which parse merges what it finds into
+    EntryJson customMetadata;
     EntryValue<uint64_t> tagSetId;
     EntryValue<Text> docCreator;
     EntryValue<Text> docModifier;
@@ -619,6 +622,7 @@ public:
         permissions.reset();
         permissionId.reset();
         metadata.reset();
+        customMetadata.reset();
         docCreator.reset();
         docModifier.reset();
         classificationId.reset();
@@ -783,6 +787,14 @@ public:
         if (auto value = val.getKey("componentId"))
             entry.componentId(value->asString());
         if (auto value = val.getKey("metadata")) entry.metadata(*value);
+        if (auto value = val.getKey("customMetadata")) {
+            // A map of the caller's fields, or nothing: every chunk spreads
+            // it into its metadata, so anything else would fail far from here
+            if (!value->isObject())
+                return APERR(Ec::InvalidParam, "customMetadata",
+                             "is not an object");
+            entry.customMetadata(*value);
+        }
         if (auto value = val.getKey("tagSetId"))
             entry.tagSetId(value->asUInt64());
         if (auto value = val.getKey("permissionId"))
@@ -864,6 +876,7 @@ public:
 
         if (permissionId) val["permissionId"] = permissionId();
         if (metadata) val["metadata"] = metadata();
+        if (customMetadata) val["customMetadata"] = customMetadata();
         if (tagSetId) val["tagSetId"] = tagSetId();
         if (classifications) val["classifications"] = classifications();
         if (docCreator) val["docCreator"] = docCreator();

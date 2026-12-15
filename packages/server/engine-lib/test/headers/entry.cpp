@@ -84,3 +84,36 @@ TEST_CASE("entry::an unknown sync scan type is refused, not fatal") {
     REQUIRE(full.hasValue());
     REQUIRE(*full == Entry::SyncScanType::FULL);
 }
+
+//-----------------------------------------------------------------------------
+// THE CALLER'S OWN FIELDS (objinfo customMetadata) RIDE THE ENTRY, APART FROM
+// THE METADATA PARSE MERGES INTO, AND SURVIVE A JSON ROUND TRIP (a sub-pipe or
+// a pipe file reads an entry back from its json)
+//-----------------------------------------------------------------------------
+TEST_CASE("entry::customMetadata is read, written and reset") {
+    const Url parent{"null://Stream"};
+    json::Value fields(json::objectValue);
+    fields["owner"] = "alice";
+
+    json::Value val(json::objectValue);
+    val["name"] = "a.txt";
+    val["customMetadata"] = fields;
+
+    auto entry = Entry::makeEntry(parent, val);
+    REQUIRE(entry.hasValue());
+    REQUIRE(entry->customMetadata() == fields);
+    REQUIRE_FALSE(entry->metadata);
+
+    json::Value out;
+    REQUIRE_NO_ERROR(entry->__toJson(out));
+    REQUIRE(out["customMetadata"] == fields);
+
+    entry->reset();
+    REQUIRE_FALSE(entry->customMetadata);
+
+    // Only a map: a list or a string is refused where it is read
+    val["customMetadata"] = json::Value(json::arrayValue);
+    REQUIRE(Entry::makeEntry(parent, val).hasCcode());
+    val["customMetadata"] = "owner";
+    REQUIRE(Entry::makeEntry(parent, val).hasCcode());
+}

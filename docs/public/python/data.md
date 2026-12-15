@@ -33,7 +33,7 @@ one `UPLOAD_RESULT` per file. Each entry is a path `str`, a `(path, objinfo)` tu
 or a `(path, objinfo, mimetype)` tuple:
 
 ```python
-files = ['doc1.md', 'doc2.md', ('doc3.json', {'tag': 'export'}, 'application/json')]
+files = ['doc1.md', 'doc2.md', ('doc3.json', {'name': 'doc3.json', 'customMetadata': {'tag': 'export'}}, 'application/json')]
 upload_results = await client.send_files(files, token)
 for r in upload_results:
     if r['action'] == 'complete':
@@ -51,6 +51,31 @@ Two things to know:
 Watch progress by subscribing to `apaevt_status_upload` events
 ([Events](/clients/python/pipelines#events)) — bodies carry `filepath`,
 `bytes_sent`, `file_size`.
+
+## Fields of your own: `customMetadata`
+
+Put fields of your own (an owner, a sensitivity label, a source link) in the object
+info under `customMetadata`, a map of names to JSON values. Every chunk made from the
+document carries them in its metadata, and a vector store that keeps metadata stores
+them with the chunk:
+
+```python
+await client.send(token, data, objinfo={'name': 'a.pdf', 'customMetadata': {'owner': 'alice', 'sensitivity': 'high'}})
+```
+
+- A value the engine, the node or the store sets wins over a field of the same name:
+  `objectId`, `chunkId`, `parent`, `isDeleted` and the other metadata fields, a node's
+  own fields (`page`), and the chunk text.
+- Stores that keep each chunk's metadata store the fields too (for example Pinecone,
+  Weaviate, Qdrant, Chroma and Milvus). Stores with fixed columns (for example Postgres
+  and the RocketRide vector store) do not.
+- Pinecone and Chroma take only flat values (Pinecone also takes a list of strings),
+  so a nested object under `customMetadata` fails the write there.
+- Do not use `vectorSize` or `modelName`: some stores read them as the embedding's
+  size and model.
+- An object info that names a field the engine sets (`version`, `instanceId`,
+  `metadata`, `path`, ...) is refused with `objinfo field 'version' is set by the
+  engine and cannot be sent`. Any other key that is not an object field is ignored.
 
 ## Streaming: `pipe()`
 

@@ -1690,6 +1690,16 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_ENTRY_PROP_READWRITE(std::string &, name, hasName)
 
         .PYBIND_ENTRY_PROP_READONLY(IJson, metadata, hasMetadata)
+        // A plain dict both ways (None when unset): getObject sets it from
+        // the objinfo and DocMetadata copies it to every chunk
+        .PYBIND_PROP_READWRITE_CUSTOM(
+            customMetadata,
+            [](const Entry &obj) -> py::object {
+                return pyjson::jsonToDict(obj.customMetadata());
+            },
+            [](Entry &obj, const py::dict &value) -> void {
+                obj.customMetadata(pyjson::dictToJson(value));
+            })
         .PYBIND_ENTRY_PROP_READONLY(IJson, response, hasResponse)
 
         .PYBIND_PROP_READONLY_CUSTOM(
