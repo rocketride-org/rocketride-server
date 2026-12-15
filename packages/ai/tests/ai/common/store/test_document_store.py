@@ -444,3 +444,100 @@ def test_the_questions_pending_documents_are_emitted_with_what_the_store_found()
     assert [doc.page_content for doc in emitted] == ['a document sent with the question', 'found by the store']
     (answer,) = node.instance.writeAnswers.call_args[0]
     assert 'a document sent with the question' in answer.getText()
+
+
+def test_a_question_encoded_with_another_model_is_refused():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.searchSemantic = MagicMock(return_value=[])
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+    store.searchSemantic.assert_not_called()
+
+
+@pytest.mark.parametrize('found', [[], [_control_doc(), _control_doc()]], ids=['missing', 'duplicated'])
+def test_a_semantic_question_searches_a_collection_whose_model_cannot_be_read(found):
+    # Such a collection is read by every other path; the unreadable model skips the check, not the search.
+    store = _ExistingCollectionStore(control_docs=found)
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_the_collections_model_is_read_once_for_several_questions():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.get = MagicMock(return_value=[_control_doc()])
+    question = _semantic_question([0.1, 0.2, 0.3], 'test-model')
+    question.addQuestion('and what else?')
+    question.questions[1].embedding = [0.3, 0.2, 0.1]
+    question.questions[1].embedding_model = 'test-model'
+
+    store.dispatchSearch(MagicMock(), question)
+    store.dispatchSearch(MagicMock(), question)
+
+    assert store.get.call_count == 1
+
+
+def test_a_cached_model_is_read_again_before_a_refusal():
+    # The collection was recreated with another model since the store last read it.
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.modelName = 'old-model'
+    store._questionModelRead = True
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_a_question_for_a_deleted_collection_is_not_refused_on_its_old_model():
+    store = _FakeStore(create_result=True)
+    store.modelName = 'old-model'
+    store._questionModelRead = True
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_a_text_question_by_the_same_clip_model_under_its_other_name_searches_image_vectors():
+    clip = _control_doc()
+    clip.metadata.modelName = 'openai/clip-vit-base-patch16'
+    store = _ExistingCollectionStore(control_docs=[clip])
+    store.searchSemantic = MagicMock(return_value=[])
+
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'sentence-transformers/clip-ViT-B-16'))
+
+    store.searchSemantic.assert_called_once()
+
+
+def test_the_model_a_driver_names_to_the_existence_check_is_compared():
+    # Seven drivers pass the question's model from searchSemantic; the base ignored it.
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+
+    assert store.doesCollectionExist('test-model') is True
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.doesCollectionExist('other-model')
+
+
+def test_a_later_question_with_another_model_is_refused_after_the_model_was_read():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.searchSemantic = MagicMock(return_value=[])
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+
+def test_a_failed_read_of_the_collections_model_is_tried_again_on_the_next_question():
+    store = _ExistingCollectionStore(control_docs=[_control_doc()])
+    store.searchSemantic = MagicMock(return_value=[])
+    store.get = MagicMock(side_effect=[Exception('store unreachable'), [_control_doc()]])
+    store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'other-model'))

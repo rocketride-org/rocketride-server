@@ -127,3 +127,24 @@ def test_a_keyword_search_is_refused_without_reading_the_index():
         store.searchKeyword(QuestionText(text='red'), DocFilter())
 
     index.query.assert_not_called()
+
+
+def test_a_semantic_search_with_another_model_than_the_collections_is_refused():
+    """The semantic search names the question's model to the existence check, which compares it."""
+    import pytest
+    from ai.common.schema import DocFilter, QuestionText
+
+    store, client = _store()
+    index = client.Index.return_value
+
+    def _read_setup_record():
+        store.modelName = 'test-model'
+        return True
+
+    store._checkCollectionExists = _read_setup_record
+    question = QuestionText(text='q', embedding=[0.1, 0.2], embedding_model='other-model')
+
+    with pytest.raises(Exception, match='collection uses test-model but the question was encoded with other-model'):
+        store.searchSemantic(question, DocFilter())
+
+    index.query.assert_not_called()
