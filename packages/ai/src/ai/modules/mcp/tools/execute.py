@@ -76,16 +76,16 @@ DESCRIPTIONS = {
         'Run a RocketRide function that changes something: start, feed, restart or stop pipeline '
         'runs, save templates and files, deploy, schedule and publish pipelines and apps. Runs spend '
         "credits, and a pipeline's nodes can call outside services. A change aimed at @org or @public "
-        'asks the user first; if they decline, the call stops with error_type Declined. Publishing a '
-        'pipe needs a real README: create the pipe with deploy.create_pipe, write README.md beside the '
-        '.pipe file, then deploy it with deploy.add_pipe. Also runs published pipes whose nodes change '
-        'something. ' + _SHARED
+        'asks the user first; if they decline, the call stops with error_type Declined. To publish a '
+        'pipe, deploy.create_pipe makes its folder; write the pipeline into the .pipe file it returns and a '
+        'real README.md beside it, then deploy it with deploy.add_pipe. Also runs published pipes whose nodes '
+        'change something. ' + _SHARED
     ),
     'execute_destructive': (
         "Run a RocketRide function that deletes something or can't be undone: delete files, folders, "
         'templates, logs, deployments or connections, run raw database statements, call a node tool '
         'directly, reply to a store reviewer, or run a published pipe with a node that can delete or cannot '
-        'be undone. The server asks the user before every call; if they '
+        'be undone. The server asks the user before every call in apps that can show the question; if they '
         'decline, the call stops with error_type Declined, and you should not retry unless the user '
         'asks. ' + _SHARED
     ),

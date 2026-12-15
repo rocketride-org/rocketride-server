@@ -48,11 +48,11 @@ _CONFIRM = 'confirm'
 _MAX_REDIRECTS = 3
 
 DESCRIPTION = (
-    'Save a file of up to 500 MB to your store at path, replacing any file there. Claude and ChatGPT can '
-    'send a file the user attached themselves. Otherwise the result gives upload_url, a link that works '
-    'once, for one hour: run curl -T <file> "<upload_url>" where the file is, or the user drops the file '
-    'in the widget. Never put file bytes in a tool call. A pipeline then takes the file by its path. '
-    'Saving into @org or @public asks the user first.'
+    'Save a file of up to 500 MB to your store at path, replacing any file there. ChatGPT, and Claude where '
+    'it supports file transfers, can send a file the user attached themselves. Otherwise the result gives '
+    'upload_url, a link that works once, for one hour: run curl -T <file> "<upload_url>" where the file is, or '
+    'the user drops the file in the widget. Never put file bytes in a tool call. A published pipe then takes '
+    'the file by its path, in args.files. Saving into @org or @public asks the user first.'
 )
 
 HINTS = ToolHints(

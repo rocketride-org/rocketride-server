@@ -96,7 +96,7 @@ SERVER_INSTRUCTIONS = (
     'through the tool for that permission. The wrong tool returns an error naming the right one.\n'
     '- upload_file saves a file of up to 500 MB to a path in your store. Apps that can send the file do it '
     'themselves; otherwise it returns a one-time link to curl the file to, or the user drops it in the '
-    'widget. Pipelines then take the file by its path.\n\n'
+    'widget. A published pipe then takes the file by its path, in args.files.\n\n'
     'Groups of functions:\n'
     + ''.join(f'- {group}: {about}\n' for group, about in GROUPS.items())
     + '\nResults: every call returns JSON with ok. A failure is {ok: false, error_type, message, hint}: '
@@ -110,8 +110,9 @@ SERVER_INSTRUCTIONS = (
     'Pipelines: definitions are inline JSON objects, and fs_* functions take paths in your store. submit '
     'runs one input through an inline pipeline and returns the result; use, send and terminate run one over '
     'several inputs. monitor waits up to 45 seconds for a run: call it again if the run is not done. To '
-    'publish a pipe, it needs a real README: create it with deploy.create_pipe, write README.md beside the '
-    '.pipe file, then deploy it with deploy.add_pipe.\n\n'
+    'publish a pipe, deploy.create_pipe makes its folder in your store. Write the pipeline into the .pipe file '
+    'it returns and a real README.md beside it, then deploy it with deploy.add_pipe. A version without a real '
+    'README cannot go live.\n\n'
     'Running a published pipe: args.text is one input, args.files is a list of paths in your store (each '
     'file is one input), and args.params sets the parameters the pipe lets a model set, by name. search '
     "shows those parameters in the pipe's schema; any other is refused. A pipe still running after 45 "
