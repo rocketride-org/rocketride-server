@@ -397,8 +397,8 @@ else()
     # ROCKETRIDE: the Unix builds stay as stock. --enable-optimizations with
     # --with-lto needs llvm-ar and llvm-profdata of the compiler's own LLVM on
     # the PATH, which the Linux and macOS build images do not have (configure
-    # stops with "llvm-ar is required for a --with-lto build with clang")
-    set(PYTHON_PGO_OPTIONS "")
+    # stops with "llvm-ar is required for a --with-lto build with clang"). So
+    # the configure call below is the stock port's, unchanged.
 
     vcpkg_make_configure(
         SOURCE_PATH "${SOURCE_PATH}"
@@ -414,7 +414,6 @@ else()
             "vcpkg_rpath=${CURRENT_INSTALLED_DIR}/debug/lib"
         OPTIONS_RELEASE
             "vcpkg_rpath=${CURRENT_INSTALLED_DIR}/lib"
-            ${PYTHON_PGO_OPTIONS}
     )
     vcpkg_make_install(TARGETS altinstall)
 

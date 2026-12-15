@@ -267,18 +267,25 @@ shows on a later acknowledged write:
   waits on the frame that never arrived and fails as incomplete, with that
   error and not the original refusal.
 - An acknowledged write that waits on a missing frame fails as incomplete once
-  30 seconds pass in which the stream does not move. The frames in order before
-  the gap have already reached the pipeline; the failure does not undo them, it
-  keeps the object from being finished.
-- The task keeps at most 250 MB of frames it has not written yet for one pipe
-  (frames that arrived ahead of a missing one, or faster than the pipeline takes
-  them), the size one ordinary write may be. A frame past that fails the stream.
+  30 seconds pass in which the stream does not move. On a byte lane or `text`,
+  the frames in order before the gap have already reached the pipeline; the
+  failure does not undo them, it keeps the object from being finished. On a lane
+  that takes one value per write, the frames of the unfinished value were being
+  held for its `streamEnd` and are not written.
+- Two limits apply to one pipe, each 250 MB, the size one ordinary write may be,
+  and a frame past either fails the stream. One is on the frames waiting their
+  turn: those that arrived ahead of a missing one, or faster than the pipeline
+  takes them. The other is on the value a `json`, `questions` or `tags` lane is
+  putting together. Neither counts the frames being written at that moment, so
+  250 MB is not the most memory one pipe can hold.
 
 **A close finishes only a whole stream.** A `close` on a pipe with a frame
 missing, or with a streamed write begun and no `streamEnd` frame written, fails,
 and the object is failed, not finished: what arrived is part of the object, not
-the object. A sender that cannot finish a stream sends `cancel`, then `close` to
-release the pipe.
+the object. The task can only check the frames it saw: a stream whose every
+frame was refused before the task (see above) is one it never knew, and the
+`close` is then an ordinary one. A sender that cannot finish a stream sends
+`cancel`, then `close` to release the pipe.
 
 ### Validation (`rrext_validate`)
 
