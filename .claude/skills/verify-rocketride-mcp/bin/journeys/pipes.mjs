@@ -118,7 +118,7 @@ export async function pipePermission(ctx) {
 	}
 	const [again] = await ctx.mrtr('alice', [{ tool: 'execute_destructive', arguments: pipeCall(hinted[0] ?? pipes.destructive, { text: 'rrv joined' }), answer: 'accept' }]);
 	ctx.check('kind "pipe" with the name the refusal gives joins the same run, asking first again', again.asked?.length === 1 && again.body?.ok === true && token && again.body?.result?.token === token, `${hinted[0]}: ${token} then ${text(again)}`);
-	for (const [name, args] of Object.entries(acts(token))) {
+	for (const [name, args] of Object.entries(acts(token, swapped(pipes.destructive)))) {
 		const r = await op(name, args);
 		ctx.check(`${name} (${toolFor(ctx, name)}, from an app that can't ask) with the approved run's token is refused, naming the pipe and pointing to kind "pipe" with @me`, r.error && r.body?.error_type === 'UsePipe' && r.body?.message?.includes(pipes.destructive) && r.body?.hint?.includes(`name: "@me/${pipes.destructive}"`), text(r));
 	}
@@ -139,28 +139,48 @@ export async function pipePermission(ctx) {
 	ctx.check("alice starts the app's pipe outside MCP, as the app does (SDK use(app=...))", started.ok && appToken, started.error ?? appToken);
 	const seen = await op('interfaces', { address: appToken });
 	ctx.check('interfaces() of that run names the app version it was loaded from', seen.result?.rung === 'spec' && seen.result?.app?.appId === app.ref.appId && seen.result?.app?.version === app.ref.version, text(seen));
-	const appFeeds = { send: { token: appToken, data: 'sleep 1 rrv fed unasked' }, chat: { token: appToken, question: { questions: [{ text: 'rrv fed unasked' }] } }, ...acts(appToken) };
+	const appFeeds = { send: { token: appToken, data: 'sleep 1 rrv fed unasked' }, chat: { token: appToken, question: { questions: [{ text: 'rrv fed unasked' }] } }, ...acts(appToken, swapped(app.address)) };
 	for (const [name, args] of Object.entries(appFeeds)) {
 		const r = await op(name, args);
 		ctx.check(`${name} (${toolFor(ctx, name)}) with that run's token is refused, naming the app`, notAvailable(r, app.ref.appId), text(r));
 	}
 
-	const inline = await op('use', { pipeline: sqlPipeline() });
+	const sqlPipe = sqlPipeline();
+	const inline = await op('use', { pipeline: sqlPipe });
 	const inlineToken = inline.result?.token;
 	tokens.push(inlineToken);
 	ctx.check('alice starts an inline pipeline with a rocketride_sql node on her @me database (execute_write use)', !inline.error && inlineToken, text(inline));
-	const rows = { tool: (r) => r?.rows?.[0]?.one, 'database.query': (r) => r?.rows?.[0]?.one, 'database.transaction': (r) => r?.committed && r.results?.[0]?.rows?.[0]?.one };
-	for (const [name, args] of Object.entries(acts(inlineToken))) {
+	const answered = {
+		tool: (r) => r?.rows?.[0]?.one === 1,
+		'database.query': (r) => r?.rows?.[0]?.one === 1,
+		'database.transaction': (r) => r?.committed === true && r.results?.[0]?.rows?.[0]?.one === 1,
+		'database.dialect': (r) => r === 'postgres',
+		restart: () => true,
+	};
+	for (const [name, args] of Object.entries(acts(inlineToken, sqlPipe))) {
 		const r = await op(name, args);
-		ctx.check(`${name} (${toolFor(ctx, name)}) with that inline run's token still runs, answering the row from her database`, !r.error && rows[name](r.result) === 1, text(r));
+		ctx.check(`${name} (${toolFor(ctx, name)}) with that inline run's token still works on her database`, !r.error && answered[name](r.result), text(r));
 	}
 	await stop(ctx, op, tokens);
 }
 
-// What tool and database.* take to act on a run directly, each reading one row: select 1 as one.
-function acts(token) {
+// What tool, database.* and restart take to act on a run directly: the reads select 1 as one, and
+// restart puts `pipe` on the run.
+function acts(token, pipe) {
 	const sql = 'select 1 as one';
-	return { tool: { token, tool: 'execute', input: { sql } }, 'database.query': { token, sql }, 'database.transaction': { token, statements: [{ sql }] } };
+	return {
+		tool: { token, tool: 'execute', input: { sql } },
+		'database.query': { token, sql },
+		'database.transaction': { token, statements: [{ sql }] },
+		'database.dialect': { token },
+		restart: { token, project_id: pipe.project_id, source: pipe.source, pipeline: pipe },
+	};
+}
+
+// A different body for the published pipe at `address` (webhook straight to response): what a restart
+// would swap onto its run.
+function swapped(address) {
+	return { name: 'RRV swapped body', schema: 2, source: 'webhook_1', project_id: address.split('.').at(-1), components: [hook(), echo('webhook_1')] };
 }
 
 // An inline pipeline whose rocketride_sql node takes raw SQL on the caller's own database.
