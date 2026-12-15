@@ -10,11 +10,17 @@ protocol error, and everything else becomes the envelope with a hint.
 The RocketRide client's exception surface is inconsistent: some failures collapse to a bare
 ``RuntimeError``, others carry typed classes with an attached ``dap_result`` body, so the
 classification goes by type name rather than class identity.
+
+Every message built here passes ``redact.clean_text``, so an error never hands the model a
+credential, connection string or key that the engine or a provider echoed.
 """
 
 from typing import Any, Dict, Iterable, Optional
 
 from pydantic import ValidationError
+
+from .ratelimit import plural
+from .redact import clean_text
 
 HARD_EXC_NAMES = ('ConnectionError', 'AuthenticationException', 'TimeoutError')
 
@@ -32,6 +38,7 @@ class HardError(Exception):
     """
 
     def __init__(self, message: str, error_type: str = 'hard'):
+        message = clean_text(message)
         super().__init__(message)
         self.message = message
         self.error_type = error_type
@@ -49,7 +56,13 @@ class ToolError(Exception):
 
     def envelope(self) -> Dict[str, Any]:
         """The wire shape: ``{ok: false, error_type, message, hint, **extra}``."""
-        return {'ok': False, 'error_type': self.error_type, 'message': self.message, 'hint': self.hint, **self.extra}
+        return {
+            'ok': False,
+            'error_type': self.error_type,
+            'message': clean_text(self.message),
+            'hint': self.hint,
+            **self.extra,
+        }
 
 
 def unknown_tool(name: str, tools: Iterable[str]) -> ToolError:
@@ -79,6 +92,20 @@ def wrong_tool(name: str, right: str) -> ToolError:
         f'{name} runs only through {right}.',
         f'Call {right} with the same kind, name and args.',
         tool=right,
+    )
+
+
+def rate_limited(wait: int, limit: int) -> ToolError:
+    """A call refused because the account reached its tool calls a minute (``ratelimit.py``)."""
+    seconds = plural(wait, 'second')
+    return ToolError(
+        'RateLimited',
+        f'This account reached its limit of {plural(limit, "tool call")} a minute to RocketRide, '
+        f'so this call did not run. Try again in {seconds}.',
+        f'Make no RocketRide tool calls for at least {seconds}. Every RocketRide tool counts toward this '
+        'limit, and a call sent sooner is refused too. If you cannot wait, stop calling RocketRide this turn '
+        f'and tell the user it can be called again in {seconds}.',
+        retry_after=wait,
     )
 
 
@@ -127,6 +154,6 @@ def normalize_error(exc: Exception) -> Dict[str, Any]:
     return {
         'ok': False,
         'error_type': error_type,
-        'message': _extract_dap_failure(exc) or str(exc),
+        'message': clean_text(_extract_dap_failure(exc) or str(exc)),
         'hint': _HINT_FIX_CALL if isinstance(exc, ValueError) else _HINT_ENGINE,
     }
