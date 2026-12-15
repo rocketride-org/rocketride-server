@@ -18,8 +18,7 @@ The server lists five tools:
 
 Everything else is a function or a published pipe. The assistant calls `search` first, then the
 execute tool the result names. RocketRide has 120 functions in eight groups, listed under
-[Functions](#functions). `send_files` is offered only on a self-hosted engine bound to localhost, so a
-deployed engine has 119.
+[Functions](#functions).
 
 ## How every call behaves
 
@@ -203,9 +202,9 @@ For example, `execute_write` with `kind: "function"`, `name: "submit"` and these
 
 answers with the run's output, here `"text": ["hello\n\n"]`, and the run's `token`.
 
-`send_files` sends files from the engine machine's own disk, so only a self-hosted engine bound to
-localhost offers it. Elsewhere, put files in your store with [`upload_file`](#upload_file) and run a
-published pipe on them.
+To send files, put them in your store with [`upload_file`](#upload_file), then call `send_files`
+(`execute_write`) with the run's `token` and `files`, a list of store paths. Each file is one input.
+It answers like a published pipe's run: within 45 seconds, or `running` with an `output_path`.
 
 ## Run a published pipe
 
@@ -327,8 +326,8 @@ where you drop the file instead.
 When the app sends the file itself, through `file` or `chatgpt_file`, the answer is
 `{"ok": true, "saved": true, "path", "bytes"}`.
 
-A published pipe then takes the file by its path, in `args.files`. An inline pipeline takes text
-through `submit` or `send`.
+A published pipe then takes the file by its path, in `args.files`, and an inline pipeline you started
+takes it through `send_files`.
 
 ## Publish a pipe
 

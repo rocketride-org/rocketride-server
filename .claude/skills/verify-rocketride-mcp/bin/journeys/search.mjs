@@ -374,8 +374,8 @@ export async function indexRetry(ctx) {
 	ctx.check('alice finds it by a word of its README', await finds(ctx, 'alice', word, pipe.project));
 	ctx.check('the pipe live without a README stays out of the index', (await index.text(`pipe:${oldName}|${alpha}`)) === null, oldName);
 
-	const offered = loadTable(ctx).filter((fn) => fn.name !== 'send_files').map((fn) => `function:${fn.name}`).sort();
+	const offered = loadTable(ctx).map((fn) => `function:${fn.name}`).sort();
 	const held = (await index.ids(FUNCTIONS)).sort();
-	ctx.check(`the index holds one row per function a hosted engine offers (${offered.length}, all but the self-hosted send_files)`, JSON.stringify(held) === JSON.stringify(offered), `${held.length} rows`);
+	ctx.check(`the index holds one row per function a hosted engine offers (${offered.length}, send_files included)`, JSON.stringify(held) === JSON.stringify(offered), `${held.length} rows`);
 	ctx.write('index-retry.json', { word, pipe: pipe.project, row, beforeRule: oldName, reindex: reindex.result, functionRows: held.length });
 }

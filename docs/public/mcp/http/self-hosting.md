@@ -124,7 +124,6 @@ things differ:
 - **Search matches keywords only.** There is no search index, so `search`
   matches the words of the query against the functions and your own pipes.
   RocketRide Cloud also matches by meaning.
-- **`send_files`** is offered only on an engine bound to localhost.
 - **The README rule applies.** A pipe version needs a real README to go live
   for any audience, as on RocketRide Cloud.
 - **Local requests only.** An engine bound to localhost answers `/mcp` only
@@ -137,11 +136,9 @@ things differ:
 - **Inline-only pipelines**: no tool accepts a server-local pipeline path, so
   an authenticated caller cannot make the engine read pipeline definitions off
   its host filesystem.
-- **`send_files` is local-engine only.** Unlike the `fs_*` functions and
-  `upload_file` (which are scoped to the caller's account file store),
-  `send_files` reads its paths on the machine the engine runs on, so it is
-  offered only on a loopback bind. On any other bind `search` doesn't show it
-  and the execute tools answer `UnknownFunction`.
+- **No tool reads the engine host's disk.** `send_files` takes paths in the
+  caller's file store, as the `fs_*` functions do, never paths on the machine
+  the engine runs on.
 - **Credential names, never values**: the connection and key functions report
   which connections and environment keys exist; the values never transit MCP.
 - **No rate limiting** is applied at the MCP layer; put the endpoint behind

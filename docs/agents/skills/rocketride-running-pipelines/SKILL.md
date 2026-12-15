@@ -47,9 +47,9 @@ succeeded with `ok: false` is a failure, and its `hint` says what to do.
      comes back inline.
    - A `chat` source: `execute_write` `chat` with `{token, question}`. `question` is an object,
      such as `{questions: [{text: "..."}]}`, not a string.
-   - Files: over MCP an inline pipeline takes a string only. Files go to a **published pipe** by store path
-     (below). `send_files` reads paths on the engine machine and exists only on a self-hosted
-     engine bound to loopback.
+   - Files: `execute_write` `send_files` with `{token, files}`. `files` are paths in your store
+     (put a file there with `upload_file`); each is one input. Like a published pipe's run, it
+     answers within 45 seconds or says `running` with an `output_path`.
 3. **Wait** with `execute_read` `monitor` `{token, timeout}` (at most 45 seconds a call). Quote
    each answer: `done`, `reason`, and `status` with its counts and `errors`. Not `done`? Call
    `monitor` again. Never check once and walk away. (Forcing function 12.)

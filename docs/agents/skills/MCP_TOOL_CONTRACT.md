@@ -186,7 +186,7 @@ All run through the execute tool named. `search` gives the full schema of each.
 | `deploy.set_schedule` | write | `project_id, source_id, schedule, team_id, ttl?` | A 5-field cron, or `manual` to clear it. |
 | `deploy.enable`, `deploy.disable`, `deploy.remove` | write | `project_id, team_id` | Turns a deployment on, off, or out of listings. |
 | `scaffold_node` | read | `name, lane_in?, lane_out?, class_type?` | `{files, next_steps}`. Writes nothing itself. |
-| `send_files` | write | `token, files` | Self-hosted engines on loopback only. Sends files from the engine machine's own disk. |
+| `send_files` | write | `token, files, params?` | Sends files from your store, by path, into an inline run you started, each as one input. Answers like a pipe run. |
 
 ## Run a published pipe
 
@@ -248,8 +248,8 @@ replaces any file at `path`.
 Apps that send files themselves fill in `file` (Claude's file transfers) or `chatgpt_file`
 (ChatGPT). Then `upload_file` answers `{ok: true, saved: true, path, bytes}`.
 
-Only a published pipe takes a store file by path. An inline pipeline takes text through `submit` or
-`send`.
+A published pipe takes the file by its path, in `args.files`. An inline pipeline takes it through
+`send_files {token, files}` with the token from `use`.
 
 ## Publish a pipe
 
