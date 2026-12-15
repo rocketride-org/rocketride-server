@@ -773,6 +773,14 @@ class TestRawRequest:
             _instance().request({'method': 'POST', 'path': '/deals', 'body': 'oops'})
 
 
+class TestFileDownloadCap:
+    @patch.object(requests.Session, 'request')
+    def test_file_download_over_10mib_raises_instead_of_returning_it(self, mock_request):
+        mock_request.return_value = _resp(content=b'x' * (10 * 1024 * 1024 + 1))
+        with pytest.raises(ValueError, match='10 MiB'):
+            _instance().file_download({'file_id': 7})
+
+
 # ---------------------------------------------------------------------------
 # A few representative request shapes
 # ---------------------------------------------------------------------------
