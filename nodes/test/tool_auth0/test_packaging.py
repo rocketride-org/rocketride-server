@@ -89,7 +89,9 @@ def test_example_config_with_synthetic_tenant_data(node, monkeypatch):
     requests.exceptions = types.SimpleNamespace(RequestException=Exception)
     requests.post = Mock(return_value=response({'access_token': 'demo-token', 'expires_in': 3600}))
     requests.request = request
+    requests.close = Mock()
     monkeypatch.setitem(sys.modules, 'requests', requests)
+    sys.modules['ai.common.utils'].no_cookie_session.return_value = requests
     global_node = package.IGlobal()
     global_node.beginGlobal()
     tool = package.IInstance()

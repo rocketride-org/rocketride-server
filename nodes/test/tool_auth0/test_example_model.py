@@ -64,8 +64,9 @@ def certificate(tmp_path, domains=('demo.auth0.com',)):
     return cert_path, key_path
 
 
-class FakeAuth0(BaseHTTPRequestHandler):
+class FakeServices(BaseHTTPRequestHandler):
     calls = []
+    model_calls = []
     tls = None
 
     def log_message(self, *args):
@@ -89,6 +90,10 @@ class FakeAuth0(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_POST(self):
+        # Both clients use the v3 outbound proxy. Ollama sends HTTP directly
+        # to this handler, while Auth0 arrives through the TLS tunnel above.
+        if urlsplit(self.path).path == '/v1/chat/completions':
+            return self._model_reply()
         assert self.path == '/oauth/token'
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert data['client_secret'] == SECRET
@@ -112,22 +117,15 @@ class FakeAuth0(BaseHTTPRequestHandler):
         assert path in values
         self._reply(values[path])
 
-
-class FakeModel(BaseHTTPRequestHandler):
-    calls = []
-
-    def log_message(self, *args):
-        pass
-
-    def do_POST(self):
+    def _model_reply(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        self.calls.append(body)
+        self.model_calls.append(body)
         replies = [
             {'tool_calls': [{'tool': 'tool_auth0_1.search_users', 'args': {'email': EMAIL}}]},
             {'tool_calls': [{'tool': 'tool_auth0_1.get_user_logs', 'args': {'user_id': USER_ID}}]},
             {'done': True, 'answer': 'Investigation complete.'},
         ]
-        content = json.dumps(replies[min(len(self.calls) - 1, 2)])
+        content = json.dumps(replies[min(len(self.model_calls) - 1, 2)])
         if body.get('stream'):
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
@@ -219,31 +217,26 @@ def test_synthetic_example_reaches_model(tmp_path):
     components = {item['id']: item for item in pipe['components']}
     pipe['project_id'] = str(uuid.uuid4())
     cert, key = certificate(tmp_path)
-    FakeAuth0.calls = []
-    FakeModel.calls = []
-    FakeAuth0.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    FakeAuth0.tls.load_cert_chain(cert, key)
-    proxy = ThreadingHTTPServer(('127.0.0.1', 0), FakeAuth0)
-    model = ThreadingHTTPServer(('127.0.0.1', 0), FakeModel)
-    for server in (proxy, model):
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    FakeServices.calls = []
+    FakeServices.model_calls = []
+    FakeServices.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    FakeServices.tls.load_cert_chain(cert, key)
+    proxy = ThreadingHTTPServer(('127.0.0.1', 0), FakeServices)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
     config = components['llm_ollama_1']['config']
-    config['serverbase'] = f'http://127.0.0.1:{model.server_port}'
+    config['serverbase'] = f'http://127.0.0.1:{proxy.server_port}'
     config['custom']['customModel'] = 'fake'
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     env = dict(
         os.environ,
-        HTTPS_PROXY=f'http://127.0.0.1:{proxy.server_port}',
-        REQUESTS_CA_BUNDLE=str(cert),
-        NO_PROXY='127.0.0.1,localhost',
+        RR_OUTBOUND_PROXY=f'http://127.0.0.1:{proxy.server_port}',
+        RR_OUTBOUND_CA_FILE=str(cert),
         RR_APIKEY='MYAPIKEY',
     )
     env.pop('RR_MOCK', None)
     env['UV_OFFLINE'] = '1'
-    env['https_proxy'] = env['HTTPS_PROXY']
-    env['no_proxy'] = env['NO_PROXY']
     engine_dir = Path(executable).parent
     output = (tmp_path / 'engine.log').open('w+', encoding='utf-8')
     process = subprocess.Popen(
@@ -318,16 +311,16 @@ def test_synthetic_example_reaches_model(tmp_path):
         else:
             pytest.fail('test engine did not start')
         asyncio.run(asyncio.wait_for(run(), timeout=240))
-        assert '/api/v2/users-by-email' in FakeAuth0.calls
-        assert '/api/v2/users/auth0%7Csynthetic/logs' in FakeAuth0.calls
-        assert len(FakeModel.calls) >= 3
-        assert EMAIL in user_prompt(FakeModel.calls[0])
-        assert USER_ID in result_summary(FakeModel.calls[1], 'tool_auth0_1.search_users')
-        log_summary = result_summary(FakeModel.calls[2], 'tool_auth0_1.get_user_logs')
+        assert '/api/v2/users-by-email' in FakeServices.calls
+        assert '/api/v2/users/auth0%7Csynthetic/logs' in FakeServices.calls
+        assert len(FakeServices.model_calls) >= 3
+        assert EMAIL in user_prompt(FakeServices.model_calls[0])
+        assert USER_ID in result_summary(FakeServices.model_calls[1], 'tool_auth0_1.search_users')
+        log_summary = result_summary(FakeServices.model_calls[2], 'tool_auth0_1.get_user_logs')
         assert 'synthetic-log' in log_summary
         assert 'Brute-force protection' in log_summary
 
-        for request in FakeModel.calls:
+        for request in FakeServices.model_calls:
             serialized = json.dumps(request)
             assert IP not in serialized
             assert SECRET not in serialized
@@ -337,6 +330,5 @@ def test_synthetic_example_reaches_model(tmp_path):
         process.terminate()
         process.wait(timeout=30)
         output.close()
-        for server in (proxy, model):
-            server.shutdown()
-            server.server_close()
+        proxy.shutdown()
+        proxy.server_close()

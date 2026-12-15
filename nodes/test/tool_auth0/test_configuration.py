@@ -59,6 +59,7 @@ def node(monkeypatch):
     helper_spec = importlib.util.spec_from_file_location('auth0_test_tool_args', helper)
     helper_module = importlib.util.module_from_spec(helper_spec)
     helper_spec.loader.exec_module(helper_module)
+    utils.no_cookie_session = Mock()
     utils.normalize_tool_input = helper_module.normalize_tool_input
     utils.validate_tool_input_schema = helper_module.validate_tool_input_schema
     monkeypatch.setitem(sys.modules, 'ai.common.utils', utils)

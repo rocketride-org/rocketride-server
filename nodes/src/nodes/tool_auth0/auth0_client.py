@@ -104,7 +104,10 @@ class Auth0Client:
 
     def __init__(self, cfg: dict) -> None:
         """Validate credentials and initialize the token cache."""
+        from ai.common.utils import no_cookie_session
+
         validate_config(cfg)
+        self._http = no_cookie_session()
         self._config = {key: cfg[key] for key in ('domain', 'clientId', 'clientSecret')}
         self._base = 'https://' + validate_domain(cfg['domain'])
         self._token = None
@@ -114,9 +117,12 @@ class Auth0Client:
     def close(self) -> None:
         """Release credential references."""
         with self._lock:
+            if self._closed:
+                return
             self._closed = True
             self._config.clear()
             self._token = None
+            self._http.close()
 
     def _get_token(self):
         """Get or refresh the cached Management API token."""
@@ -129,7 +135,7 @@ class Auth0Client:
             if cached and time.monotonic() < cached[1]:
                 return cached[0]
             try:
-                response = requests.post(
+                response = self._http.post(
                     self._base + '/oauth/token',
                     json={
                         'grant_type': 'client_credentials',
@@ -202,7 +208,7 @@ class Auth0Client:
         while True:
             token = self._get_token()
             try:
-                response = requests.request(
+                response = self._http.request(
                     method,
                     self._base + '/api/v2' + path,
                     headers={'Authorization': 'Bearer ' + token},

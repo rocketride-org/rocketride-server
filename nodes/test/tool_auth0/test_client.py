@@ -36,7 +36,9 @@ def client(node, monkeypatch):
         )
     )
     requests.request = Mock(return_value=response(body={'ok': True}))
+    requests.close = Mock()
     monkeypatch.setitem(sys.modules, 'requests', requests)
+    sys.modules['ai.common.utils'].no_cookie_session.return_value = requests
     monkeypatch.setattr(module.time, 'sleep', Mock())
     cfg = {
         'domain': 'tenant.us.auth0.com',
@@ -89,6 +91,7 @@ def test_token_reuse_and_concurrency(client):
         for call in requests.post.call_args_list + requests.request.call_args_list
     )
     auth.close()
+    requests.close.assert_called_once_with()
     assert auth._token is None and auth._config == {}
 
 
