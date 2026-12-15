@@ -349,7 +349,9 @@ export async function nodePermission(ctx) {
 
 	const [listing] = await ctx.sdk('alice', [{ method: 'get_services' }]);
 	const services = listing.ok ? (listing.result?.services ?? {}) : {};
-	const listed = Object.fromEntries(Object.entries(services).map(([name, summary]) => [name, summary?.permission ?? null]));
+	// Seeded nodes are listed by their type alone; a node a user published (<developerId>.<name>, as the pipe
+	// journeys publish) declares what it likes and counts as destructive whatever it says (p03).
+	const listed = Object.fromEntries(Object.entries(services).filter(([name]) => !name.includes('.')).map(([name, summary]) => [name, summary?.permission ?? null]));
 	ctx.write('listed-permissions.json', listed);
 	const wrong = Object.entries(listed).filter(([name, permission]) => !PERMISSIONS.includes(permission) || (declared[name.toLowerCase()] && declared[name.toLowerCase()] !== permission));
 	ctx.check(

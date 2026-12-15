@@ -95,6 +95,8 @@ export async function pipePermission(ctx) {
 	}
 
 	const runs = async () => ((await op('get_tasks', {})).result ?? []).map((t) => t.address ?? '').filter((a) => a.startsWith(pipes.destructive));
+	const chat = await op('chat', { token: pipes.destructive, question: { questions: [{ text: 'rrv chat' }] } });
+	ctx.check('chat (execute_write) cannot reach the destructive pipe by its address: it points to kind "pipe"', chat.error && chat.body?.error_type === 'UsePipe', text(chat));
 	const call = (answer) => ({ tool: 'execute_destructive', arguments: pipeCall(pipes.destructive, { text: `rrv ${answer}` }), answer });
 	const [no] = await ctx.mrtr('alice', [call('decline')]);
 	ctx.check('the destructive pipe asks first (2026-07-28 client), naming the pipe', no.asked?.length === 1 && no.asked[0].message.includes(pipes.destructive), no.asked?.[0]?.message ?? 'not asked');
