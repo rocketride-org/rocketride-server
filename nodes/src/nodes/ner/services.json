@@ -96,7 +96,7 @@
 					]
 				},
 				"distilbert": {
-					"title": "DistilBERT (English) - Fast and lightweight",
+					"title": "DistilBERT (Multilingual) - Fast and lightweight",
 					"properties": [
 						{ "name": "model", "type": "constant", "default": "Davlan/distilbert-base-multilingual-cased-ner-hrl" },
 						"ner.min_confidence",
@@ -114,7 +114,7 @@
 					]
 				},
 				"deberta": {
-					"title": "DeBERTa v3 (English) - State-of-the-art accuracy",
+					"title": "DistilBERT (English) - Fast and lightweight",
 					"properties": [
 						{ "name": "model", "type": "constant", "default": "dslim/distilbert-NER" },
 						"ner.min_confidence",
