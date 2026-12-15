@@ -94,7 +94,7 @@ A failure is `{ok: false, error_type, message, hint}`. Follow the hint.
 | `InvalidArguments` | The arguments don't match. `schema` holds the schema to match. A refused pipe parameter lists the settable ones in `parameters`. |
 | `Declined` | The user said no when the server asked. Nothing changed. Don't call again unless the user asks. |
 | `Timeout` | The engine didn't answer in time. The call may still finish. |
-| `UsePipe` | A function that feeds a run was given a pipe's address or a published pipe's run. Run the pipe with `kind: "pipe"`. |
+| `UsePipe` | A function that takes an inline pipeline or its run was given a pipe's address or a published pipe's run. Run the pipe with `kind: "pipe"`. |
 | `NotAvailable` | The call names an app's own pipe (`app`) or a run of one. Published apps don't run through MCP. |
 | `NotFound` | A pipe's `files` path isn't a file in your store, an upload didn't arrive, or a component, run or trace doesn't exist. |
 | `TooLarge` | A file is over 500 MB. |
@@ -138,7 +138,6 @@ check.
 | `fs_write`, `fs_write_json_versioned`, `fs_mkdir` | `path` |
 | `fs_rename` | `old_path` or `new_path` |
 | `terminate` | `token`, when the run is served at `@org` or `@public` |
-| `restart` | `token` or `team_id` |
 | `credentials.choose` | `changes`, when one sets a connection at org level |
 
 ## Functions these skills use
@@ -215,10 +214,11 @@ The whole answer is also saved at `output_path` in your store.
 MCP tasks get a task instead, and follow it themselves. Only the caller who started a run can read
 or cancel its task, and a finished task is kept 24 hours.
 
-`submit`, `send`, `chat` and `send_files` take an inline pipeline or a run you started from one,
-and so do `tool`, `database.query` and `database.transaction`. Given a pipe's address, or the token
-of a published pipe's run, they return `UsePipe`. Run the pipe with `kind: "pipe"` instead, which
-checks it first.
+`submit` takes an inline pipeline. `send`, `chat`, `send_files`, `tool`, `database.query`,
+`database.transaction`, `database.dialect` and `restart` take the run token of an inline pipeline
+you started. Given a pipe's address, or the token of a published pipe's run, they return `UsePipe`.
+Run the pipe with `kind: "pipe"` instead, which checks it first. To restart a published pipe's run,
+`terminate` it and run the pipe again with `kind: "pipe"`.
 
 Published apps don't run through MCP. `use`, `submit` and `validate` take no `app` argument, and a
 function given a run of an app's pipe returns `NotAvailable`. Open the app in RocketRide to run it.

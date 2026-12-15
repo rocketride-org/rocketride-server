@@ -51,7 +51,7 @@ deployed engine has 119.
 | `InvalidArguments` | The arguments don't match the schema. |
 | `Declined` | The user said no when the server asked. Nothing changed. |
 | `Timeout` | The engine didn't answer in time. The call may still finish. |
-| `UsePipe` | A function that feeds a run was given a published pipe. Run the pipe with `kind: "pipe"`. |
+| `UsePipe` | A function that takes an inline pipeline or its run was given a published pipe. Run the pipe with `kind: "pipe"`. |
 | `NotAvailable` | The call names a published app's pipe or a run of one. Apps don't run through MCP. |
 | `NotFound` | A file path isn't in your store, an upload didn't arrive, or a component, run or trace doesn't exist. |
 | `TooLarge` | A file is over 500 MB. |
@@ -245,9 +245,11 @@ The answer lists each input's output:
 
 The same answer is saved in your store at `output_path`.
 
-`submit`, `send`, `chat`, `send_files`, `tool`, `database.query` and `database.transaction` take an
-inline pipeline or a run you started from one. Given a published pipe's address or run, they return
-`UsePipe`, so a published pipe always goes through its checks.
+`submit` takes an inline pipeline. `send`, `chat`, `send_files`, `tool`, `database.query`,
+`database.transaction`, `database.dialect` and `restart` take the run token of an inline pipeline
+you started. Given a published pipe's address or run, they return `UsePipe`, so a published pipe
+always goes through its checks. To restart a published pipe's run, `terminate` it and run the pipe
+again with `kind: "pipe"`.
 
 Published apps don't run through MCP. `use`, `submit` and `validate` take no `app` argument, and
 the functions above return `NotAvailable` for a run of an app's pipe.
@@ -366,7 +368,7 @@ can publish or change something there:
 | `publish_app`, `remove_app_publish`, `disable_app_publish` | `target` | `@me`, `@<team>`, `@org` (org admins) or `@public` (approved versions only). |
 | `fs_write`, `fs_write_json_versioned`, `fs_mkdir` | `path` | A path under `@org/` or `@public/`. |
 | `fs_rename` | `old_path`, `new_path` | The same. |
-| `terminate`, `restart` | `token` (and `team_id` for `restart`) | A run served at `@org` or `@public`. |
+| `terminate` | `token` | A run served at `@org` or `@public`. |
 | `credentials.choose` | `changes` | A connection chosen at org level. |
 
 Each asks first when its argument reaches `@org` or `@public`. Your account still decides whether

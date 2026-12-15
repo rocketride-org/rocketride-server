@@ -75,6 +75,17 @@ APP_PIPE_PARAM = 'app'
 # What a helper may take from the server rather than from the model: the run tracker.
 _SERVER_PARAMS = frozenset({'tasks'})
 
+# Arguments the SDK documents as taking a pipe's address, which the execute tools refuse
+# (``execute._ADDRESS_ARGS``): here they take only the run token of an inline pipeline.
+_INLINE_RUN = "The run token (a use or submit result's token) of an inline pipeline you started."
+_MCP_ARG_DOCS: Dict[str, Dict[str, str]] = {
+    'submit': {'name': 'Not taken here: run a published pipe with kind "pipe" and its address instead.'},
+    'send': {'token': _INLINE_RUN},
+    'chat': {'token': _INLINE_RUN},
+    'send_files': {'token': _INLINE_RUN},
+    'tool': {'address': _INLINE_RUN, 'token': 'Deprecated spelling of address.'},
+}
+
 
 # ==== The table ====================================================================================
 
@@ -212,13 +223,14 @@ def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[Bas
     """The arguments model of ``target`` (its parameters after ``self``, or a helper's client), and whether it takes ``**kwargs``.
 
     Parameters with no JSON form (a callback, raw bytes), local-machine ones and ``app`` are left
-    out, so the SDK default applies. Descriptions come from the docstring's ``Args:`` section. The model
+    out, so the SDK default applies. Descriptions come from the docstring's ``Args:`` section, or
+    ``_MCP_ARG_DOCS`` where the execute tools take less than the SDK does. The model
     allows extra keys because that setting reaches the SDK's nested TypedDicts, which do not list
     every key a real value carries (``PipelineConfig`` has no ``name``); unknown top-level
     arguments are refused by the caller instead.
     """
     hints = typing.get_type_hints(target, include_extras=True)
-    docs = _arg_docs(inspect.getdoc(target) or '')
+    docs = {**_arg_docs(inspect.getdoc(target) or ''), **_MCP_ARG_DOCS.get(name, {})}
     fields: Dict[str, Any] = {}
     var_keyword = None
     for param in list(inspect.signature(target).parameters.values())[1:]:

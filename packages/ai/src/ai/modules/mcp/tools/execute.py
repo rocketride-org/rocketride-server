@@ -256,11 +256,13 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
 
 
 def _use_pipe(name: str, given: str, address: str) -> ToolError:
+    takes = 'an inline pipeline' if name == 'submit' else 'the run token of an inline pipeline you started'
+    first = 'Stop the run with execute_write terminate, then call' if name == 'restart' else 'Call'
     return ToolError(
         'UsePipe',
-        f'{name} takes an inline pipeline or the run token of one here, not {given}: a published pipe runs '
-        'through the execute tool for its permission, which checks it first.',
-        f'Call the execute tool for the pipe with {{kind: "pipe", name: "{address}", args: {{text, files, '
+        f'{name} takes {takes} here, not {given}: a published pipe runs through the execute tool for its '
+        'permission, which checks it first.',
+        f'{first} the execute tool for the pipe with {{kind: "pipe", name: "{address}", args: {{text, files, '
         'params}}}, which joins its run if one is going. The wrong tool answers with the right one.',
     )
 
