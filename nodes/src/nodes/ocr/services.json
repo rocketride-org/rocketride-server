@@ -19,7 +19,7 @@
 	"documentation": "https://docs.rocketride.ai/nodes/ocr",
 	"tile": [],
 	"lanes": {
-		"documents": ["text"],
+		"documents": ["text", "documents"],
 		"image": ["text", "table"]
 	},
 	//
