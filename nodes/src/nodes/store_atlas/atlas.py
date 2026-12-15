@@ -285,7 +285,7 @@ class Store(DocumentStoreBase):
 
         filter_conditions = {'meta.chunkId': 0, 'meta.isDeleted': False}
         if parent is not None:
-            filter_conditions['meta.parent'] = {'$regex': parent, '$options': 'i'}
+            filter_conditions['meta.parent'] = parent
 
         cursor = self.collection.find(filter_conditions).skip(offset).limit(limit)
 
@@ -443,7 +443,7 @@ class Store(DocumentStoreBase):
             filter_conditions['meta.tableId'] = {'$in': docFilter.tableIds}
 
         if docFilter.parent is not None:
-            filter_conditions['meta.parent'] = {'$regex': docFilter.parent, '$options': 'i'}
+            filter_conditions['meta.parent'] = docFilter.parent
 
         if docFilter.permissions is not None:
             filter_conditions['meta.permissionId'] = {'$in': docFilter.permissions}
