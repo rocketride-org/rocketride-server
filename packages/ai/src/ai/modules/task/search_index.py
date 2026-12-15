@@ -121,7 +121,13 @@ class _Index:
     async def put(self, rows: Iterable[Row]) -> None:
         """Add or replace each row (the pipeline embeds its text)."""
         for row in rows:
-            await self._client.send(self._address, row.text, objinfo={'name': row.audience, 'objectId': row.id})
+            result = await self._client.send(
+                self._address, row.text, objinfo={'name': row.audience, 'objectId': row.id}
+            )
+            # A node that fails the row (the vector store refusing it) answers with an error, never a raise
+            failure = result.get('error') if isinstance(result, dict) else None
+            if failure:
+                raise RuntimeError(f'row {row.id}: {failure.get("message") if isinstance(failure, dict) else failure}')
 
     async def delete(self, ids: Iterable[str]) -> None:
         """Delete the rows with these ids; an id with no row is not an error."""

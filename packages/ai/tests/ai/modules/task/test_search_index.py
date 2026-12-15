@@ -78,11 +78,12 @@ class _Registry:
 
 
 class _Pipeline:
-    """The index pipeline: rows by id, and how many connections to it fail first."""
+    """The index pipeline: rows by id, how many connections to it fail first, and how many rows its store refuses."""
 
     def __init__(self) -> None:
         self.rows: Dict[str, tuple] = {}
         self.down = 0
+        self.refused = 0
         self.connections = 0
 
     def client(self, **_: Any) -> '_Client':
@@ -104,6 +105,10 @@ class _Client:
 
     async def send(self, address, text, objinfo=None):
         assert address == INDEX
+        if self.pipeline.refused:
+            # As the engine answers a row a node failed: no raise, an error in the body
+            self.pipeline.refused -= 1
+            return {'objectId': objinfo['objectId'], 'error': {'message': 'could not write to the vector database'}}
         if text.strip():
             self.pipeline.rows[objinfo['objectId']] = (objinfo['name'], text.strip())
         return {}
@@ -225,7 +230,7 @@ async def test_a_failed_update_is_tried_again_and_one_that_keeps_failing_is_logg
     registry.readmes[PIPE] = {1: b'# Ledger sorter\n\nSorts ledgers.'}
     registry.publishes[PIPE] = [_row(1, TEAM)]
 
-    pipeline.down = search_index.ATTEMPTS - 1
+    pipeline.down, pipeline.refused = 2, search_index.ATTEMPTS - 3
     await _changed(PIPE, '=team/team-1')
     assert list(pipeline.rows) == ['pipe:acme.ledger|=team/team-1']
     assert len(logged['warning']) == search_index.ATTEMPTS - 1 and logged['error'] == []
