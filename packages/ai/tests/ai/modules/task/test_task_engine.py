@@ -674,6 +674,37 @@ def test_update_status_warnings_buffer_trims_to_limit():
     assert 'warn-0' not in t._status.warnings  # oldest evicted
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'event_type, heading', [('apaevt_status_error', 'Error:'), ('apaevt_status_warning', 'Warning:')]
+)
+async def test_a_task_error_or_warning_is_written_on_the_server_log_masked(capfd, event_type, heading):
+    """A node's error or warning reaches the server's own log, naming the engine, its credentials masked.
+
+    The engine reports them as >ERR and >WRN lines (TransportStdio); the server logged neither, so a node that
+    failed left nothing in the log an operator reads.
+    """
+    from ai.modules.task import credential_scrub
+
+    control = 'dev.user-1.acme.proj-log.src-' + os.urandom(4).hex()
+    secret = 'sk-live-' + os.urandom(8).hex()
+    t = _task(status=_make_status_for_update())
+    t._holds = {control: True}
+    t._run_kind = 'deploy'
+    t._forward_task_event = AsyncMock()
+    credential_scrub.register_values(control, [secret])
+    try:
+        line = f'Error*LLM call refused key {secret}*/nodes/llm_openai/IInstance.py:42'
+        await TaskEngine.on_event(t, {'type': 'event', 'event': event_type, 'body': {'message': line}})
+    finally:
+        credential_scrub._held.pop(control, None)
+
+    logged = capfd.readouterr().out
+    assert heading in logged
+    assert 'Engine "enginehash:user-1": Error*LLM call refused key ****/nodes/llm_openai/IInstance.py:42' in logged
+    assert secret not in logged
+
+
 def test_update_status_download_event_sets_status_string():
     """An ``apaevt_status_download`` event sets a human-readable status string."""
     t = _task(status=_make_status_for_update())

@@ -627,7 +627,10 @@ standalone catalog nodes.
      engine (your own run) the engine's own controls receive it. On an
      engine shared across users it is platform signal: it reaches only the
      operators' `OPS` stream (`apaevt_ops`, `sys.admin`), never a caller and
-     never the pipe's publisher. Bare print is ops.
+     never the pipe's publisher. Bare print is ops. The server also writes
+     each `warning` and `error` on its own log, as `Engine "<engine key>":`
+     and the text, credentials masked; `debug` and bare `print` reach that
+     log only when the server runs with its debug output on.
    - *Per-request output*: `self.instance.sendSSE(type, **data)` emits an
      `apaevt_sse` event tagged with this binding's `pipeId` and `traceId`, so
      the server delivers it to the control that made the request (its

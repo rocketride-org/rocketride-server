@@ -81,7 +81,7 @@ from typing import (
 )
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed
 
-from rocketlib import debug, warning, args as startup_args
+from rocketlib import debug, error, warning, args as startup_args
 from ai.constants import (
     CONST_DEFAULT_MAX_THREADS,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
@@ -5397,6 +5397,10 @@ class TaskEngine(DAPBase):
         elif event_type == 'apaevt_status_error':
             error_message = body.get('message', '')
             self._status.errors.append(error_message)
+            # The server's own log has it too, as the engine prints it on a
+            # console of its own: an operator debugs a failed node from there.
+            # Masked as every line of this engine the server logs
+            error(f'Engine "{self.engine_key}": {self.masked_log_line(error_message)}')
 
             if len(self._status.errors) > CONST_STATUS_HISTORY_LIMIT:
                 self._status.errors = self._status.errors[-CONST_STATUS_HISTORY_LIMIT:]
@@ -5405,6 +5409,9 @@ class TaskEngine(DAPBase):
         elif event_type == 'apaevt_status_warning':
             warning_message = body.get('message', '')
             self._status.warnings.append(warning_message)
+            # An object a node failed on arrives as a warning (the engine's
+            # writeError): logged like an error above, at warning
+            warning(f'Engine "{self.engine_key}": {self.masked_log_line(warning_message)}')
 
             if len(self._status.warnings) > CONST_STATUS_HISTORY_LIMIT:
                 self._status.warnings = self._status.warnings[-CONST_STATUS_HISTORY_LIMIT:]
