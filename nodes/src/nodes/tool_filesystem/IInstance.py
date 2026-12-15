@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from rocketlib import Entry
 
 from ai.common.avi.descriptor import descriptor_from_payload
-from ai.common.utils import optional_str, register_debugger_thread, require_dict, require_str
+from ai.common.utils import optional_str, register_debugger_thread, require_dict, require_str, run_sync
 
 from .IGlobal import IGlobal, OnConflict
 
@@ -120,7 +120,7 @@ class IInstance(IInstanceBase):
             raise ValueError('maxBytes must be at least 1')
         max_bytes = min(max_bytes, MAX_READ_LIMIT)
 
-        data = _run_async(self.IGlobal.file_store.read, path, max_size=max_bytes)
+        data = run_sync(self.IGlobal.file_store.read(path, max_size=max_bytes))
         try:
             content = data.decode(encoding)
         except UnicodeDecodeError as e:
@@ -160,7 +160,7 @@ class IInstance(IInstanceBase):
         except UnicodeEncodeError as e:
             raise ValueError(f'Failed to encode content using encoding {encoding!r}: {e}') from e
 
-        _run_async(self.IGlobal.file_store.write, path, data)
+        run_sync(self.IGlobal.file_store.write(path, data))
         return {'path': path, 'bytesWritten': len(data)}
 
     @tool_function(
@@ -182,7 +182,7 @@ class IInstance(IInstanceBase):
     def delete_file(self, args):
         path, _, _ = self._prepare(args, 'delete_file')
 
-        _run_async(self.IGlobal.file_store.delete, path)
+        run_sync(self.IGlobal.file_store.delete(path))
         return {'path': path, 'deleted': True}
 
     @tool_function(
@@ -204,7 +204,7 @@ class IInstance(IInstanceBase):
     def list_directory(self, args):
         path, _, _ = self._prepare(args, 'list_directory', path_required=False)
 
-        result = _run_async(self.IGlobal.file_store.list_dir, path)
+        result = run_sync(self.IGlobal.file_store.list_dir(path))
         return result
 
     @tool_function(
@@ -226,7 +226,7 @@ class IInstance(IInstanceBase):
     def create_directory(self, args):
         path, _, _ = self._prepare(args, 'create_directory')
 
-        _run_async(self.IGlobal.file_store.mkdir, path)
+        run_sync(self.IGlobal.file_store.mkdir(path))
         return {'path': path, 'created': True}
 
     @tool_function(
@@ -248,7 +248,7 @@ class IInstance(IInstanceBase):
     def stat_file(self, args):
         path, _, _ = self._prepare(args, 'stat_file')
 
-        return _run_async(self.IGlobal.file_store.stat, path)
+        return run_sync(self.IGlobal.file_store.stat(path))
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -418,13 +418,13 @@ class IInstance(IInstanceBase):
 
         if self.IGlobal.on_conflict == OnConflict.SKIP:
             # 'both' is an object store holding a key and a same-named prefix: still a file.
-            if _run_async(self.IGlobal.file_store.stat, candidate).get('type') in ('file', 'both'):
+            if run_sync(self.IGlobal.file_store.stat(candidate)).get('type') in ('file', 'both'):
                 warning(f'tool_filesystem: {filename!r} already exists and onConflict is skip; not written')
                 return None
             return candidate
 
         n = 0
-        while _run_async(self.IGlobal.file_store.stat, candidate).get('exists'):
+        while run_sync(self.IGlobal.file_store.stat(candidate)).get('exists'):
             n += 1
             if n > MAX_COLLISION_SUFFIX:
                 raise ValueError(
@@ -439,10 +439,11 @@ class IInstance(IInstanceBase):
         """Reference dict for a persisted file, resolving a signed URL if configured."""
         url = None
         if self.IGlobal.emit_url:
-            url = _run_async(
-                self.IGlobal.file_store.get_url,
-                path,
-                expires_in=self.IGlobal.url_expires_in,
+            url = run_sync(
+                self.IGlobal.file_store.get_url(
+                    path,
+                    expires_in=self.IGlobal.url_expires_in,
+                )
             )
         return {'storePath': path, 'url': url, 'name': os.path.basename(path), 'mime': mime}
 
@@ -461,7 +462,7 @@ class IInstance(IInstanceBase):
         path = self._sink_target_path(filename, index=index)
         if path is None:
             return None
-        _run_async(self.IGlobal.file_store.write, path, data)
+        run_sync(self.IGlobal.file_store.write(path, data))
         return self._sink_ref(path)
 
     def _sink_emit(self, refs: list[dict]) -> None:
@@ -811,7 +812,7 @@ def _run_on_stream_loop(coro):
 
     aiofiles handles bind to the loop that opened them, so ``open_write``,
     every ``write_chunk``, and ``close_write`` of a media stream must all run
-    on the same still-running loop. ``_run_async`` spins up a fresh loop per
+    on the same still-running loop. ``run_sync`` spins up a fresh loop per
     call (fine for one-shot ops), which left the handle bound to a closed
     loop and aborted streams with 'Event loop is closed' after the first
     chunk. All handle-based ops therefore go through this dedicated
@@ -824,32 +825,3 @@ def _run_on_stream_loop(coro):
             threading.Thread(target=loop.run_forever, name='tool_filesystem-stream-io', daemon=True).start()
             _STREAM_LOOP = loop
     return asyncio.run_coroutine_threadsafe(coro, _STREAM_LOOP).result()
-
-
-def _run_async(async_fn, *args, **kwargs):
-    """Run an async callable from a synchronous node method.
-
-    Only safe to call from a thread with no running event loop. Two callers are
-    supported, both synchronous:
-
-      * the engine's tool dispatcher (``filters.py::_dispatch_tool``), which
-        calls ``@tool_function`` methods synchronously; and
-      * the pipeline-sink lane handlers (``writeDocuments``/``writeText``/
-        ``writeTable``/``writeImage``/``writeAudio``/``writeVideo``), which the
-        engine likewise invokes synchronously.
-
-    If invoked from a thread that already has a running loop, ``asyncio.run``
-    would raise a generic ``RuntimeError``; we pre-check before creating the
-    coroutine so the failure surfaces with a tool_filesystem-specific message
-    and cannot leak an unawaited coroutine.
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        raise RuntimeError(
-            '_run_async must not be called from a thread with a running event loop; the tool_filesystem @tool_function methods and sink lane handlers are designed to be dispatched synchronously by the engine.'
-        )
-
-    return asyncio.run(async_fn(*args, **kwargs))

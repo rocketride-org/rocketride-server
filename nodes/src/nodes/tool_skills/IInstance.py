@@ -34,9 +34,10 @@ read from a folder may bundle files, which ``read_skill_file`` returns.
 
 from __future__ import annotations
 
+from ai.common.utils import run_sync
 from rocketlib import IInstanceBase, tool_function
 
-from .IGlobal import IGlobal, run_async
+from .IGlobal import IGlobal
 from .skill_catalog import MAX_FILE_BYTES, SkillError, relative_file_path
 
 
@@ -138,7 +139,7 @@ class IInstance(IInstanceBase):
         store = self.IGlobal.file_store
         if store is None:
             raise ValueError('the file store is not open, so skill files cannot be read')
-        data = run_async(store.read, store_path, max_size=MAX_FILE_BYTES)
+        data = run_sync(store.read(store_path, max_size=MAX_FILE_BYTES))
         try:
             content = data.decode('utf-8')
         except UnicodeDecodeError as e:

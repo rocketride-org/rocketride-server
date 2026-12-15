@@ -44,11 +44,11 @@ finite source, not a long-running server.
 
 from __future__ import annotations
 
-import asyncio
 from collections import deque
 from typing import Any, Callable, Dict
 
 from ai.account.store import Store
+from ai.common.utils import run_sync
 from rocketlib import IEndpointBase
 
 
@@ -139,7 +139,7 @@ class IEndpoint(IEndpointBase):
         recursive = bool(params.get('recursive', False))
 
         store = self._store()
-        for file_path, size in asyncio.run(_collect(store, rel, recursive)):
+        for file_path, size in run_sync(_collect(store, rel, recursive)):
             # A non-zero return means the engine wants the scan stopped
             # (cancellation or license limit reached).
             if scanCallback({'name': file_path, 'size': size}):
@@ -160,7 +160,7 @@ class IEndpoint(IEndpointBase):
         safe. Same contract the telegram/webhook push sources follow.
         """
         file_path = str(entry.name).strip('/')
-        data = asyncio.run(self._store().read(file_path))
+        data = run_sync(self._store().read(file_path))
         instance.sendTagBeginObject()
         instance.sendTagBeginStream()
         instance.sendTagData(data)
