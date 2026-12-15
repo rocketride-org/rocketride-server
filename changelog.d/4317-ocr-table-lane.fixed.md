@@ -1,0 +1,1 @@
+- **ocr**: with nothing connected to the `table` lane, the node no longer runs table detection and the table OCR engine on every image, and an error from the node on the `table` lane now fails the object with that error. The table write sat inside the extraction's `try`, so that error was logged as `OCR table extraction failed` and the remaining tables were dropped (#4317)

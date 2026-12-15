@@ -1,0 +1,1 @@
+- **detect**: an RF-DETR Large profile can now be picked, and the loaded model's metadata names the class that was built (`built`), so a fallback to RT-DETR shows there too. The node only ever built RF-DETR Base, with no way to choose Large and nothing saying which size ran (#4326)
