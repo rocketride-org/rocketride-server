@@ -36,7 +36,7 @@ The input must be an object with a required, non-empty string `query`; it may al
 
 ## Configuration
 
-The sole `default` profile supplies the baseline settings. Most uses need an LLM and memory connected first; then use the fields below to describe the specialist, guide its planning, bound the number of planning waves, decide whether an answer must include a real tool invocation, name a tool that checks the work, and limit how long one tool call may run.
+The sole `default` profile supplies the baseline settings. Most uses need an LLM and memory connected first; then use the fields below to describe the specialist, guide its planning, bound the number of planning waves, decide whether an answer must include a real tool invocation, name a tool that checks the work, limit how long one tool call may run, and set how much of each tool result the model sees.
 
 Every setting, the wave limit and the check tool included is a per-call parameter: a pipeline can expose any of them in its `parameters` map, and each call then runs with its own values on the same running node, which keeps nothing of them between calls. A caller may set them; an LLM may not, through a tool call.
 
@@ -65,6 +65,10 @@ The check is recognized by its tool name. When that tool can also change things 
 ### Tool time limit
 
 `tool_timeout` is the longest one tool call may run, in seconds, counted from when the call starts; resolving its arguments and storing its result count as part of the call. The default is `300`; `0` turns the limit off. Raise it for tools meant to run long, such as a `tool_python` script given a long timeout, or another agent called as a tool, whose own calls and waits add up. A call that runs longer is reported to the model as timed out and the wave moves on; see [Wave execution and failure handling](#wave-execution-and-failure-handling) for what happens to the call itself.
+
+### Tool result size
+
+`tool_result_chars` is how much of each tool result the model sees in its next planning steps, in characters. The default is `4000`, with allowed values from `1000` to `100000`. A result's long texts and lists share this budget: a text longer than its share shows its start and end with its length, and the agent reads the rest from memory with `memory.peek`, which takes another planning step. Field names and short fields (an exit code, an `ok` flag, a short error) are shown first and may take a summary up to 2,000 characters past the setting. Raise it when the agent's tools return texts it needs whole, such as a file or a page, and a peek after each read costs more than a larger prompt; lower it to make each step's prompt smaller. Every later planning step sends every earlier result's summary again, until the agent removes it, so the setting is paid once per result per step. The full result stays in memory either way.
 
 ## Notes
 

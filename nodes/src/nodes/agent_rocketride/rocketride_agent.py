@@ -100,12 +100,14 @@ class WaveSettings:
         verify_tool: The tool that checks the work ('' = no check rule).
         verify_args: The check call's exact arguments, or None (any call to the tool).
         tool_timeout_s: Seconds one tool call may take (0: no limit); None uses the executor's default.
+        result_chars: Characters of each tool result the model sees; None uses the executor's default.
     """
 
     max_waves: int = _DEFAULT_MAX_WAVES
     verify_tool: str = ''
     verify_args: Optional[Dict[str, Any]] = None
     tool_timeout_s: Optional[float] = None
+    result_chars: Optional[int] = None
 
     @classmethod
     def of(cls, settings: Any) -> 'WaveSettings':
@@ -130,6 +132,9 @@ class WaveSettings:
             verify_args=_verify_args(settings.get('verify_args')),
             # Seconds one tool call may take (0: no limit); unset uses the executor's default.
             tool_timeout_s=_tool_timeout(settings.get('tool_timeout')),
+            # Characters of each tool result shown to the model; it reads the rest with memory.peek.
+            # Unset or empty uses the executor's default, as for tool_timeout.
+            result_chars=settings.get('tool_result_chars') or None,
         )
 
     def require_check_tool(self, context: AgentContext) -> None:
@@ -458,6 +463,7 @@ class RocketRideDriver(AgentBase):
                 timeout=wave.tool_timeout_s,
                 check_tool=wave.verify_tool,
                 check_args=wave.verify_args,
+                result_chars=wave.result_chars,
             )
 
             # Calls the planner had to drop from this reply are listed with the

@@ -86,7 +86,8 @@ _SUMMARY_SHORT_LIST = 2
 # Character budget for a whole summary. A dict splits its room between the fields
 # that can spend it (long texts, lists, dicts), so a result with many lists cannot
 # cost more than a result with one. Narrow rows such as {id, name, mimeType} still
-# fit in full, which is what a find-by-name task needs to converge.
+# fit in full, which is what a find-by-name task needs to converge. This is the
+# default; the node's tool_result_chars setting sets it per run.
 _SUMMARY_BUDGET = 4000
 
 # Longest string shown in full inside a sampled list row. Rows are there to show the
@@ -104,7 +105,8 @@ _TEXT_MIN_CHARS = 20
 # Ceiling on the finished summary. The budget is what long texts and lists share;
 # keys, short fields, length notes and list headers are paid for first and may take
 # a summary past the budget, up to here. Past this a container keeps the fields that
-# fit, whole, and says how many it left out (see _describe).
+# fit, whole, and says how many it left out (see _describe). A run with another
+# budget keeps the same room past it (see _hard_cap).
 _SUMMARY_HARD_CAP = 6000
 
 # Appended when the cap cuts a summary that the rooms could not bound (see _describe),
@@ -189,7 +191,12 @@ class _Omitted:
             self.more = True
 
 
-def _describe(value: Any) -> str:
+def _hard_cap(budget: int) -> int:
+    """The ceiling on a summary with *budget*: the same room past the budget as the defaults keep."""
+    return budget + _SUMMARY_HARD_CAP - _SUMMARY_BUDGET
+
+
+def _describe(value: Any, budget: int = _SUMMARY_BUDGET) -> str:
     """Return a compact structural summary of *value* for LLM context.
 
     The summary is shown in the "Previous tool results" section of the prompt
@@ -198,40 +205,42 @@ def _describe(value: Any) -> str:
     LLM to formulate a correct JMESPath path for memory.peek.
 
     Every planning wave resends every prior summary, so size here is paid
-    repeatedly. The result is bounded by _SUMMARY_HARD_CAP: the root gets the
-    budget, or its fixed costs (short fields, keys, length notes, headers) when
-    those are more, up to the cap. A root that cannot show all its short fields
-    keeps room under the cap for the line that lists the rest. Two things no room
-    bounds, a list's field names (written in full) and a value that is not JSON
-    (written with str(), such as bytes or a tuple), are cut at the cap as a backstop.
+    repeatedly. The result is bounded by the hard cap (see _hard_cap): the root
+    gets *budget* (the node's tool_result_chars), or its fixed costs (short
+    fields, keys, length notes, headers) when those are more, up to the cap. A
+    root that cannot show all its short fields keeps room under the cap for the
+    line that lists the rest. Two things no room bounds, a list's field names
+    (written in full) and a value that is not JSON (written with str(), such as
+    bytes or a tuple), are cut at the cap as a backstop.
     """
+    cap = _hard_cap(budget)
     omitted = _Omitted()
-    _, floor, _ = _cost(value, 0, False, _SUMMARY_HARD_CAP)
+    _, floor, _ = _cost(value, 0, False, cap)
     # A root given its floor leaves nothing out, so the line is needed only past the cap.
-    room = _SUMMARY_HARD_CAP - _SUMMARY_MISSING_CHARS if floor > _SUMMARY_HARD_CAP else max(_SUMMARY_BUDGET, floor)
+    room = cap - _SUMMARY_MISSING_CHARS if floor > cap else max(budget, floor)
     summary = _render(value, 0, room, omitted=omitted)
     if not omitted.fields:
-        return _cap(summary, '')
+        return _cap(summary, '', cap)
     line = _missing_line(omitted)
-    if len(summary) + len(line) > _SUMMARY_HARD_CAP:
+    if len(summary) + len(line) > cap:
         # Not expected: a root within its floor leaves nothing out. Render again with
         # the line's room kept free rather than cut the summary after the fact.
         omitted = _Omitted()
-        summary = _render(value, 0, _SUMMARY_HARD_CAP - _SUMMARY_MISSING_CHARS, omitted=omitted)
+        summary = _render(value, 0, cap - _SUMMARY_MISSING_CHARS, omitted=omitted)
         line = _missing_line(omitted)
-    return _cap(summary, line)
+    return _cap(summary, line, cap)
 
 
-def _cap(summary: str, line: str) -> str:
-    """*summary* and then *line*, the summary cut so that both fit _SUMMARY_HARD_CAP, the notice included.
+def _cap(summary: str, line: str, cap: int = _SUMMARY_HARD_CAP) -> str:
+    """*summary* and then *line*, the summary cut so that both fit *cap*, the notice included.
 
     *line* lists the short fields the summary left out and is never longer than
     _SUMMARY_MISSING_CHARS, so it is kept whole: a cut cannot take an exit code it
     recovered.
     """
-    if len(summary) + len(line) <= _SUMMARY_HARD_CAP:
+    if len(summary) + len(line) <= cap:
         return summary + line
-    keep = _SUMMARY_HARD_CAP - len(_SUMMARY_TRUNCATED) - len(line)
+    keep = cap - len(_SUMMARY_TRUNCATED) - len(line)
     return f'{summary[:keep]}{_SUMMARY_TRUNCATED}{line}'
 
 
@@ -1204,6 +1213,7 @@ def _store_and_preview(
     result: Any,
     context: AgentContext,
     seen: Optional[Dict[str, str]],
+    budget: int = _SUMMARY_BUDGET,
 ) -> Dict[str, Any]:
     """Store *result* in memory under *key* and return a compact summary dict.
 
@@ -1211,7 +1221,8 @@ def _store_and_preview(
     into the next planning prompt as "Previous tool results".  It contains:
     - tool: which tool produced the result (for display/debugging)
     - key: the memory key the LLM should use when referencing this result
-    - summary: a compact structural description produced by _describe()
+    - summary: a compact structural description produced by _describe(),
+      within the hard cap of *budget* (see _hard_cap)
 
     The full result is stored as a native Python object in memory so that
     memory.peek can later extract specific fields via JMESPath without
@@ -1228,7 +1239,7 @@ def _store_and_preview(
         error(f'rocketride wave memory.put key={key!r} failed: {type(exc).__name__}')
         raise
 
-    entry = {'tool': tool, 'key': key, 'summary': _describe(result)}
+    entry = {'tool': tool, 'key': key, 'summary': _describe(result, budget)}
     if _reports_failure(result):
         entry['failed'] = True
 
@@ -1284,6 +1295,7 @@ def _execute_wave_calls(
     timeout: Optional[float] = None,
     check_tool: str = '',
     check_args: Optional[Dict[str, Any]] = None,
+    result_chars: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Execute all tool calls in a wave in parallel and return result dicts.
 
@@ -1329,6 +1341,7 @@ def _execute_wave_calls(
     settled: Dict[int, str] = {}
     lock = threading.Lock()
     limit = _TOOL_TIMEOUT_S if timeout is None else timeout
+    budget = _SUMMARY_BUDGET if result_chars is None else result_chars
     if not limit or limit <= 0:
         limit = math.inf  # the node turned the limit off
     timed_out = f'TimeoutError: no result after {limit:g} s'
@@ -1397,7 +1410,7 @@ def _execute_wave_calls(
             if hold is not None:
                 hold(key)
             try:
-                outcome = _store_and_preview(tool, key, raw, context, None)
+                outcome = _store_and_preview(tool, key, raw, context, None, budget)
             except Exception as exc:
                 outcome = {
                     'tool': tool,
@@ -1658,6 +1671,7 @@ def execute_wave(
     timeout: Optional[float] = None,
     check_tool: str = '',
     check_args: Optional[Dict[str, Any]] = None,
+    result_chars: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Execute all tool calls in a wave concurrently.
 
@@ -1676,6 +1690,8 @@ def execute_wave(
         timeout: Seconds each call may take; None for the default, 0 for no limit.
         check_tool: The configured check tool; the repeat notes leave its check calls alone.
         check_args: The check's fixed arguments (verify_args), or None for any.
+        result_chars: Characters each result's summary may spend on its texts and
+            lists (tool_result_chars); None for the default.
 
     Returns:
         List of result dicts (same order as wave).
@@ -1690,4 +1706,5 @@ def execute_wave(
         timeout=timeout,
         check_tool=check_tool,
         check_args=check_args,
+        result_chars=result_chars,
     )

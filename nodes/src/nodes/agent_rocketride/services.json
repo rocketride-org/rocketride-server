@@ -80,6 +80,16 @@
 			"maximum": 7200,
 			"description": "Longest one tool call may run, counted from when it starts. A call that runs longer is reported to the agent as timed out, and the agent goes on without it. Raise it for tools that are meant to run long, such as a Python script with a long timeout or another agent called as a tool. 0 means no limit."
 		},
+		"tool_result_chars": {
+			"param": true,
+			"tool": false,
+			"type": "integer",
+			"title": "Tool result size (characters)",
+			"default": 4000,
+			"minimum": 1000,
+			"maximum": 100000,
+			"description": "How much of each tool result the agent's model sees in its next steps. A longer text shows its start and end, and the agent reads the rest from memory, which takes another step. Raise it when tools return texts the agent needs whole, such as a file or a page; every later step sends every earlier result again, so a larger value costs more tokens per step. Field names and short fields such as an exit code may add up to 2,000 characters."
+		},
 		"verify_tool": {
 			"param": true,
 			"tool": false,
@@ -101,5 +111,5 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["type", "agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"]
+	"properties": ["type", "agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "tool_result_chars", "verify_tool", "verify_args"]
 }
