@@ -55,6 +55,7 @@ class IInstance(IInstanceBase):
             _diag('[DIAG] Table OCR not initialized - SKIPPING')
             return
 
+        markdown_tables = []
         try:
             _diag(f'[DIAG] table_ocr type: {type(self.IGlobal.table_ocr)}')
             image_stream = self.IGlobal.io.BytesIO(image_data)
@@ -110,18 +111,18 @@ class IInstance(IInstanceBase):
 
                 markdown_str = '\n'.join(markdown)
                 _diag(f'[DIAG] Table {idx} markdown generated ({len(markdown_str)} chars)')
-
-                if table_callback:
-                    _diag('[DIAG] Calling table_callback with markdown')
-                    table_callback(markdown_str)
-                else:
-                    _diag('[DIAG] No table_callback provided!')
+                markdown_tables.append(markdown_str)
 
         except Exception as e:
             import traceback
 
             # swallowed so a table failure cannot kill text OCR, but must stay visible
             warning(f'OCR table extraction failed: {e}\n{traceback.format_exc()}')
+
+        # Outside the try: an error from the table lane's next node reaches the engine
+        if table_callback:
+            for markdown_str in markdown_tables:
+                table_callback(markdown_str)
 
     def writeImage(self, action: int, mimeType: str, buffer: bytes):
         """Collect an image stream; at its end OCR the text to the text lane and the tables to the table lane.
@@ -170,7 +171,8 @@ class IInstance(IInstanceBase):
                 text = self.IGlobal.reader.read(self.image_data)
 
             # Read the tables by OCR model , invoke writeTable
-            self.extract_tables_from_image(self.image_data, self.instance.writeTable)
+            if self.instance.hasListener('table'):
+                self.extract_tables_from_image(self.image_data, self.instance.writeTable)
 
             if isinstance(text, list):
                 text = ' '.join(text)
@@ -210,7 +212,8 @@ class IInstance(IInstanceBase):
                 text = ' '.join(text)
 
             # Read the tables by OCR model , invoke writeTable
-            self.extract_tables_from_image(image_data, self.instance.writeTable)
+            if self.instance.hasListener('table'):
+                self.extract_tables_from_image(image_data, self.instance.writeTable)
 
             # If we have a listener on our text lane, write the text to it
             if self.instance.hasListener('text'):
