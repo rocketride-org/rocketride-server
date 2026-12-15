@@ -5,6 +5,7 @@ Helpers for bridging asynchronous coroutines into synchronous code.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
@@ -29,6 +30,7 @@ def run_sync(coro: Coroutine[Any, Any, T]) -> T:
         return asyncio.run(coro)
 
     # An event loop is already running in this thread; execute in a fresh thread
+    ctx = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=1) as executor:
-        future = executor.submit(asyncio.run, coro)
+        future = executor.submit(ctx.run, asyncio.run, coro)
         return future.result()

@@ -14,6 +14,7 @@ stubbed and the file store is an in-memory fake, so no engine is needed.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import sys
 import types
@@ -75,6 +76,18 @@ def _build_stubs() -> dict:
     config.Config = _Config
     store.Store = _Store
 
+    # Load async_utils.py directly (pure stdlib) so importing ai.common.utils
+    # does not trigger ai/__init__.py -> depends -> engLib in pure-Python runs.
+    async_utils_path = (
+        Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'async_utils.py'
+    )
+    async_utils_spec = importlib.util.spec_from_file_location('ai.common.utils.async_utils', async_utils_path)
+    async_utils_mod = importlib.util.module_from_spec(async_utils_spec)
+    async_utils_spec.loader.exec_module(async_utils_mod)
+
+    utils = types.ModuleType('ai.common.utils')
+    utils.run_sync = async_utils_mod.run_sync
+
     # Import the node as a bare package so its __init__ (which loads
     # requirements through the engine's `depends`) does not run.
     package = types.ModuleType('tool_skills')
@@ -83,6 +96,7 @@ def _build_stubs() -> dict:
     return {
         'rocketlib': rocketlib,
         'ai.common.config': config,
+        'ai.common.utils': utils,
         'ai.account.store': store,
         'tool_skills': package,
     }
@@ -349,11 +363,8 @@ def test_relative_file_path(raw, expected):
 # ---------------------------------------------------------------------------
 
 
-from ai.common.utils import run_sync
-
-
 def _run(coro_fn, *args):
-    return run_sync(coro_fn(*args))
+    return _STUBS['ai.common.utils'].run_sync(coro_fn(*args))
 
 
 def test_load_folder_reads_one_skill_per_subfolder_with_its_files():

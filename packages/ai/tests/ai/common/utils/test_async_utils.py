@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 
 import pytest
 
@@ -46,3 +47,23 @@ def test_run_sync_propagates_exceptions() -> None:
 
     with pytest.raises(ValueError, match='boom'):
         asyncio.run(_caller_raises())
+
+
+def test_run_sync_preserves_contextvars() -> None:
+    """run_sync preserves caller ContextVar values in both direct and worker-thread modes."""
+    var: contextvars.ContextVar[str] = contextvars.ContextVar('test_var', default='unset')
+
+    async def _read_var() -> str:
+        await asyncio.sleep(0)
+        return var.get()
+
+    token = var.set('scoped-value')
+    try:
+        assert run_sync(_read_var()) == 'scoped-value'
+
+        async def _caller() -> str:
+            return run_sync(_read_var())
+
+        assert asyncio.run(_caller()) == 'scoped-value'
+    finally:
+        var.reset(token)
