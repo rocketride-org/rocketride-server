@@ -287,16 +287,16 @@ class TestRoutingAliases:
         assert not offenders, 'live branches holding an OpenRouter routing alias:\n' + '\n'.join(offenders)
 
 
-class TestAnthropicHaikuLatest:
+class TestAnthropicLatestAliases:
     """
-    `claude-haiku-latest` must never be offered by the Anthropic node.
+    These four `claude-*-latest` names must never be offered by the Anthropic node.
 
-    A fallback sync took it from OpenRouter as a native ID, but Anthropic's API
-    answers it with 404 not_found_error. Its published Haiku IDs are versioned.
+    A fallback sync took them from OpenRouter as native IDs, but Anthropic's API
+    answers each with 404 not_found_error. Its published IDs are versioned.
     """
 
     _SERVICES = 'nodes/src/nodes/llm_anthropic/services.json'
-    _BAD = 'claude-haiku-latest'
+    _BAD = ('claude-fable-latest', 'claude-haiku-latest', 'claude-opus-latest', 'claude-sonnet-latest')
 
     @staticmethod
     def _entry(context, output, name):
@@ -313,39 +313,33 @@ class TestAnthropicHaikuLatest:
         """
         return (context, output, name, None, True)
 
-    def test_the_node_does_not_offer_it(self):
+    @pytest.mark.parametrize('bad', _BAD)
+    def test_the_node_does_not_offer_it(self, bad):
         """No branch of the model selector names it, nor any property definition; Haiku 4.5 stays."""
         spec = patcher.load(str(_REPO_ROOT / self._SERVICES))
         selector = next(p for p in spec['properties'] if isinstance(p, dict) and p.get('name') == 'model')
         branches = selector['enum']
 
-        assert self._BAD not in branches
-        assert not [key for key in spec['propertyDefinitions'] if self._BAD in key]
-        assert self._BAD not in str(spec)
+        assert bad not in branches
+        assert not [key for key in spec['propertyDefinitions'] if bad in key]
+        assert bad not in str(spec)
         assert branches['claude-haiku-4-5']['title'] == 'Claude Haiku 4.5'
 
-    def test_openrouter_discovery_rejects_it(self, monkeypatch, config):
-        """The fallback catalogue offers it next to Haiku 4.5; only Haiku 4.5 gets through."""
-        monkeypatch.setattr(
-            merger,
-            '_OPENROUTER_CACHE',
-            {
-                'claude-haiku-4.5': self._entry(200000, 64000, 'Anthropic: Claude Haiku 4.5'),
-                self._BAD: self._entry(200000, 64000, 'Anthropic Claude Haiku Latest'),
-            },
-        )
+    def test_openrouter_discovery_rejects_them(self, monkeypatch, config):
+        """The fallback catalogue offers them next to Haiku 4.5; only Haiku 4.5 gets through."""
+        cache = {'claude-haiku-4.5': self._entry(200000, 64000, 'Anthropic: Claude Haiku 4.5')}
+        cache.update({bad: self._entry(1000000, 128000, bad) for bad in self._BAD})
+        monkeypatch.setattr(merger, '_OPENROUTER_CACHE', cache)
 
         found = AnthropicProvider(config['providers']['llm_anthropic'])._fetch_openrouter_models()
 
         assert [entry['id'] for entry in found] == ['claude-haiku-4-5']
 
-    def test_litellm_discovery_rejects_it(self, monkeypatch, config):
+    def test_litellm_discovery_rejects_them(self, monkeypatch, config):
         """LiteLLM is the other fallback source, and it goes through the same filter."""
         module = types.ModuleType('litellm')
-        module.model_cost = {
-            'claude-haiku-4-5': {'max_tokens': 64000},
-            f'anthropic/{self._BAD}': {'max_tokens': 64000},
-        }
+        module.model_cost = {'claude-haiku-4-5': {'max_tokens': 64000}}
+        module.model_cost.update({f'anthropic/{bad}': {'max_tokens': 128000} for bad in self._BAD})
         monkeypatch.setitem(sys.modules, 'litellm', module)
 
         found = AnthropicProvider(config['providers']['llm_anthropic'])._fetch_litellm_models()

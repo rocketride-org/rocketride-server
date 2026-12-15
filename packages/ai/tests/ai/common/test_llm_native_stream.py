@@ -74,9 +74,6 @@ def test_gate_model_name_strips_vendor_prefixes(raw, expected):
         'claude-opus-5-fast',
         'claude-fable-5',
         'claude-mythos-5',
-        'claude-fable-latest',
-        'claude-opus-latest',
-        'claude-sonnet-latest',
     ],
 )
 def test_claude5_family_gets_adaptive(model):
@@ -306,7 +303,6 @@ def test_adaptive_shape_ignores_output_window():
 EXPECTED_THINKING_SHAPE = {
     'claude-3-haiku': None,
     'claude-fable-5': 'adaptive',
-    'claude-fable-latest': 'adaptive',
     'claude-haiku-4-5': 'enabled',
     'claude-mythos-5': 'adaptive',
     'claude-mythos-preview': 'enabled',
@@ -320,12 +316,10 @@ EXPECTED_THINKING_SHAPE = {
     'claude-opus-4-8-fast': 'adaptive',
     'claude-opus-5': 'adaptive',
     'claude-opus-5-fast': 'adaptive',
-    'claude-opus-latest': 'adaptive',
     'claude-sonnet-4': 'enabled',
     'claude-sonnet-4-5': 'enabled',
     'claude-sonnet-4-6': 'enabled',
     'claude-sonnet-5': 'adaptive',
-    'claude-sonnet-latest': 'adaptive',
 }
 
 _SERVICES_JSON = Path(__file__).resolve().parents[5] / 'nodes' / 'src' / 'nodes' / 'llm_anthropic' / 'services.json'
