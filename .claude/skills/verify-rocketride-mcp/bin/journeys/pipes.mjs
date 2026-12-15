@@ -110,12 +110,14 @@ export async function pipePermission(ctx) {
 	ctx.check('accepting runs it, and its answer echoes the text', yes.asked?.length === 1 && yes.body?.ok === true && said(yes.body?.result?.outputs?.[0]).includes('rrv accept'), text(yes));
 
 	const feeds = { send: { token, data: 'rrv fed unasked' }, chat: { token, question: { questions: [{ text: 'rrv fed unasked' }] } } };
+	const hinted = [];
 	for (const [name, args] of Object.entries(feeds)) {
 		const r = await op(name, args);
-		ctx.check(`${name} (execute_write) with the approved run's token is refused, naming the pipe and pointing to kind "pipe"`, r.error && r.body?.error_type === 'UsePipe' && r.body?.message?.includes(pipes.destructive) && r.body?.hint?.includes(`kind: "pipe", name: "${pipes.destructive}"`), text(r));
+		hinted.push(r.body?.hint?.match(/kind: "pipe", name: "([^"]+)"/)?.[1]);
+		ctx.check(`${name} (execute_write) with the approved run's token is refused, naming the pipe on alice's @me and pointing to kind "pipe"`, r.error && r.body?.error_type === 'UsePipe' && r.body?.message?.includes(pipes.destructive) && hinted.at(-1) === `@me/${pipes.destructive}`, text(r));
 	}
-	const [again] = await ctx.mrtr('alice', [call('accept')]);
-	ctx.check('kind "pipe" joins the same run, asking first again', again.asked?.length === 1 && again.body?.ok === true && token && again.body?.result?.token === token, `${token} then ${text(again)}`);
+	const [again] = await ctx.mrtr('alice', [{ tool: 'execute_destructive', arguments: pipeCall(hinted[0] ?? pipes.destructive, { text: 'rrv joined' }), answer: 'accept' }]);
+	ctx.check('kind "pipe" with the name the refusal gives joins the same run, asking first again', again.asked?.length === 1 && again.body?.ok === true && token && again.body?.result?.token === token, `${hinted[0]}: ${token} then ${text(again)}`);
 	await stop(ctx, op, tokens);
 }
 

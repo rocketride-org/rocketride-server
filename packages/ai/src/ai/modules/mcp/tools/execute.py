@@ -20,8 +20,8 @@ any parameter the pipe does not let a model set (``tool: false``), and asks firs
 destructive. Then the runner (``runs.py``) runs that rung and version, so the check and the run see
 the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
 ``submit``, ``send``, ``chat`` and ``send_files`` take an inline pipeline or the run token of one,
-never a pipe's address or a published pipe's run, so no published pipe runs or takes input past
-that check.
+never a pipe's address or a published pipe's run, so none of them runs a published pipe or feeds
+its run past that check.
 """
 
 import asyncio
@@ -231,7 +231,7 @@ async def _refuse_published_pipe(name: str, kwargs: Dict[str, Any], engine: Any)
         raise _use_pipe(name, f'the address {value}', value)
     run = await engine.with_sdk(lambda sdk: sdk.interfaces(value))
     if run.get('rung') != 'spec':
-        address = run.get('address') or ''
+        address = _pinned(run.get('address', ''), run)
         raise _use_pipe(name, f'{value}, a run of the published pipe {address}', address)
 
 

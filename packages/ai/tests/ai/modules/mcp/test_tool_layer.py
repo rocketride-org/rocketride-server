@@ -354,10 +354,11 @@ class PipeSDK(FakeSDK):
 
     async def interfaces(self, address):
         parameters = [{'name': 'shout', 'type': 'boolean', 'tool': True}, {'name': 'budget', 'tool': False}]
+        run = address in (RUN, INLINE)
         return {
             'address': 'dev.echo',
             'rung': 'spec' if address == INLINE else 'me',
-            'version': 3,
+            'version': None if run else 3,
             'permission': self.permission,
             'parameters': parameters,
         }
@@ -465,7 +466,7 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
 
     for name, payload in refused.items():
         assert payload['error_type'] == 'UsePipe' and 'dev.echo' in payload['message'], name
-        assert '{kind: "pipe", name: "dev.echo"' in payload['hint'] and 'joins its run' in payload['hint'], name
+        assert '{kind: "pipe", name: "@me/dev.echo"' in payload['hint'] and 'joins its run' in payload['hint'], name
     assert not inline.is_error and _payload(inline)['result'] == {'answers': ['MINE']}
     assert sdk.ran == [('send', INLINE)]
 
@@ -609,7 +610,8 @@ async def test_a_cancel_while_a_run_starts_stops_the_run_that_start_made():
     sdk.submit = slow_start
     async with Client(_server(sdk), mode=MODERN, extensions=[_Tasks()]) as client:
         task = await client.session.call_tool('execute_read', _pipe({'text': 'hi'}), allow_claimed=True)
-        await _get(client.session, task.task_id, _CancelTask)
+        for _ in range(2):
+            await _get(client.session, task.task_id, _CancelTask)
         answer.set()
         await asyncio.sleep(0.05)
         cancelled = await _get(client.session, task.task_id)

@@ -315,7 +315,7 @@ class Runs:
 
     async def _on_cancel(self, ctx: Any, params: TaskParams) -> Dict[str, Any]:
         run = await self._owned(params.task_id)
-        if run.status == 'working' and run.worker is not None:
+        if run.status == 'working' and run.worker is not None and not run.worker.cancelling():
             run.worker.cancel()
         return {}
 
