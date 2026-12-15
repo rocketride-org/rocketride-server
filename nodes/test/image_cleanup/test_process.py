@@ -176,3 +176,29 @@ def test_ensure_png_reports_conversion_failures(monkeypatch):
 
     with pytest.raises(ValueError, match='Failed to convert image to PNG: bad image'):
         module.ensure_png('image/jpeg', b'not-an-image')
+
+
+@pytest.mark.parametrize(('paper', 'tilt'), [(190, 5.0), (255, 5.0)])
+def test_deskew_levels_text_on_gray_and_white_paper(monkeypatch, paper, tilt):
+    """A tilted page comes out level on gray and on white paper."""
+    from ai.common.opencv import cv2
+    import numpy as np
+
+    module = _load_module(monkeypatch, '_image_cleanup_deskew_test.deskew', 'deskew.py')
+
+    def inked_rows(image):
+        return int(((image < 128).sum(axis=1) > 0).sum())
+
+    level = np.full((600, 800), paper, np.uint8)
+    for y in range(80, 540, 30):
+        for x in range(80, 720, 50):
+            cv2.rectangle(level, (x, y), (x + 38, y + 12), 20, -1)
+    tilted = cv2.warpAffine(
+        level, cv2.getRotationMatrix2D((400, 300), tilt, 1.0), (800, 600), borderMode=cv2.BORDER_REPLICATE
+    )
+
+    out = module.deskew_image(cv2.imencode('.png', tilted)[1].tobytes())
+    out = cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_GRAYSCALE)
+
+    # Level text lines leave the gaps between them blank; a 5 degree tilt inks nearly every row
+    assert inked_rows(out) <= inked_rows(level) + 20

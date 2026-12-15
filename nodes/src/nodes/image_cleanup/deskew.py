@@ -38,11 +38,11 @@ def deskew_image(png_bytes: bytes) -> bytes:
     # Decode the image bytes to a grayscale image (we assume it's already binary from previous step)
     image = cv2.imdecode(np.frombuffer(png_bytes, np.uint8), cv2.IMREAD_GRAYSCALE)
 
-    # Invert the binary image so text is white on black
-    binary_inv = cv2.bitwise_not(image)
+    # Otsu takes the ink/paper threshold from the page itself, so gray paper works as well as white
+    _, ink = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
 
     # Find all non-zero (white) pixels — these indicate where the text is
-    coords = cv2.findNonZero(binary_inv)
+    coords = cv2.findNonZero(ink)
 
     angle = 0  # Default rotation angle
 
@@ -51,11 +51,11 @@ def deskew_image(png_bytes: bytes) -> bytes:
         rect = cv2.minAreaRect(coords)
         angle = rect[-1]  # Extract the angle
 
-        # Convert OpenCV's angle convention to standard rotation
+        # Fold into [-45, 45] whatever range this OpenCV reports; rotating by it undoes the tilt
         if angle < -45:
-            angle = -(90 + angle)
-        else:
-            angle = -angle
+            angle += 90
+        elif angle > 45:
+            angle -= 90
 
     # Get image dimensions
     (h, w) = image.shape
