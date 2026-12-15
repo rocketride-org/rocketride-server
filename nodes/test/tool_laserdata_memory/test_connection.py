@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -206,6 +207,21 @@ def test_an_sdk_error_quoting_the_connections_string_reaches_the_caller_without_
     message = str(failed.value)
     assert 'connect failed' in message
     assert SECRET not in message and CONNECTION not in message
+
+
+def test_a_call_right_after_begin_global_runs_even_when_the_loop_thread_starts_late(node, connects, monkeypatch):
+    """Red on the code that returned from beginGlobal before its loop ran: the call was refused as not open."""
+    late = IGlobal._run_loop
+
+    def run_loop_late(self):
+        time.sleep(0.3)
+        late(self)
+
+    monkeypatch.setattr(IGlobal, '_run_loop', run_loop_late)
+    glb = node({'profile': 'connection'}, StandInServer({'laserdata': {'connection_string': CONNECTION}}))
+    glb.beginGlobal()
+    glb.get_laser(timeout=30)
+    assert [c for c, _ in connects] == [CONNECTION]
 
 
 def test_a_close_error_quoting_the_connections_string_is_logged_without_it(node, connects, monkeypatch):

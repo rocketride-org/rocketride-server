@@ -104,7 +104,11 @@ class IGlobal(IGlobalBase):
         self._pending_lock = threading.Lock()
         self._connect_lock = threading.Lock()
         self._loop = self.process.new_event_loop()
+        # run() and endGlobal() take a loop that is not running for a closed node: return once it runs
+        running = threading.Event()
+        self._loop.call_soon_threadsafe(running.set)
         self._loop_thread = self.process.thread(self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
+        running.wait(_CLOSE_TIMEOUT)
 
     def _fetch_connection(self) -> str:
         """
