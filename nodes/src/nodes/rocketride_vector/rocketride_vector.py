@@ -384,7 +384,8 @@ class Store(DocumentStoreBase):
         The control row is the server's now (``ensure`` writes it, ``info``
         reads it), so the base's read of it through ``get`` is replaced here,
         with the base's rule: exactly one setup record, or a refusal. Only a
-        write (``createCollection``) and the stats tool's model read come here.
+        write (``createCollection``), a pipeline search's model check and the
+        stats tool's model read come here.
 
         Returns:
             True when the collection exists; ``vectorSize`` and ``modelName`` are then set.
