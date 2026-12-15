@@ -43,9 +43,12 @@ convert it to grayscale, apply a 5×5 Gaussian blur and CLAHE contrast
 enhancement (clip limit 2.0; 8×8 tile grid), deskew it, and apply morphological
 closing with a 2×2 kernel. The output is therefore a grayscale `image/png`.
 
-Deskewing inverts the grayscale image, finds its non-zero pixels, and uses their
-minimum-area rectangle to choose a rotation angle. If no such pixels are found,
-the angle remains zero. Rotation uses cubic interpolation and replicated image
+Deskewing separates ink from paper with an Otsu threshold taken from the page
+itself, so gray and white paper are handled alike, and uses the ink's
+minimum-area rectangle to choose a rotation angle. If no ink is found, the
+angle is larger than 15 degrees either way (more than a scan tilts), or turning
+by it does not make the text rows sharper (sparse ink, such as blocks at
+different heights, gives a tilted rectangle on a level page), the angle remains zero. Rotation uses cubic interpolation and replicated image
 borders, so edge pixels are extended rather than filled with a constant border.
 
 ### Streaming and failures
