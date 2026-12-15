@@ -385,14 +385,11 @@ else()
         list(APPEND OPTIONS "--with-build-python=${_python_for_build}")
     endif()
 
-    # ROCKETRIDE: profile-guided and link-time optimization, as python.org's
-    # builds have them. Training runs the built interpreter, so not when
-    # cross-compiling. With clang, llvm-profdata and llvm-ar of the same LLVM
-    # must be on the PATH
+    # ROCKETRIDE: the Unix builds stay as stock. --enable-optimizations with
+    # --with-lto needs llvm-ar and llvm-profdata of the compiler's own LLVM on
+    # the PATH, which the Linux and macOS build images do not have (configure
+    # stops with "llvm-ar is required for a --with-lto build with clang")
     set(PYTHON_PGO_OPTIONS "")
-    if(NOT VCPKG_CROSSCOMPILING)
-        set(PYTHON_PGO_OPTIONS "--enable-optimizations" "--with-lto")
-    endif()
 
     vcpkg_make_configure(
         SOURCE_PATH "${SOURCE_PATH}"
