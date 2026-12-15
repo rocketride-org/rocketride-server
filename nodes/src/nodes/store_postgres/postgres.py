@@ -591,7 +591,7 @@ class Store(PgVectorStoreBase):
             if not results:
                 break
 
-            text = [''] * self.renderChunkSize
+            text: Dict[int, str] = {}
             lastIndex = -1
 
             for content, chunkId in results:
@@ -604,7 +604,7 @@ class Store(PgVectorStoreBase):
             if lastIndex == -1:
                 break
 
-            fullText = ''.join(text[: lastIndex + 1])
+            fullText = ''.join(text[index] for index in sorted(text))
             callback(fullText)
 
             if len(results) < self.renderChunkSize:

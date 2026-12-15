@@ -18,6 +18,8 @@ from unittest.mock import MagicMock
 import pytest
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 
+from ..render_memory import render_with_peak
+
 _NODE_DIR = Path(__file__).resolve().parents[2] / 'src/nodes/store_milvus'
 
 
@@ -132,6 +134,22 @@ def test_render_orders_chunks_by_the_chunk_id_in_meta(monkeypatch):
     store.render('a', rendered.append)
     assert rendered == ['one two']
     assert store.client.query.call_args.kwargs['consistency_level'] == 'Session'
+
+
+def test_render_holds_only_the_chunks_it_read(monkeypatch):
+    """A three-chunk render at the real renderChunkSize holds memory for three chunks, not 32M slots."""
+    store = _store(monkeypatch)
+    store.renderChunkSize = type(store).renderChunkSize
+    store.client.query.return_value = [
+        {'content': 'three', 'meta': {'chunkId': 2}},
+        {'content': 'one ', 'meta': {'chunkId': 0}},
+        {'content': 'two ', 'meta': {'chunkId': 1}},
+    ]
+
+    out, peak = render_with_peak(store, 'a')
+
+    assert out == ['one two three']
+    assert peak < 1024 * 1024
 
 
 @pytest.mark.parametrize('method', ['markDeleted', 'markActive'])

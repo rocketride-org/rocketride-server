@@ -18,6 +18,8 @@ import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
 
+from ..render_memory import render_with_peak
+
 
 class _FakeCursor:
     """A cursor that records each statement and reports the client's row count."""
@@ -34,6 +36,9 @@ class _FakeCursor:
         # Existence probes (_doesCollectionExist) read a single boolean.
         return (True,)
 
+    def fetchall(self):
+        return self._client.rows
+
     def __enter__(self):
         return self
 
@@ -48,6 +53,8 @@ class _FakeClient:
         self.executed: list[str] = []
         # The row count every cursor reports after its statement.
         self.rowcount = -1
+        # The (content, chunkId) rows every read returns.
+        self.rows: list[tuple[str, int]] = []
 
     def cursor(self):
         return _FakeCursor(self)
@@ -75,3 +82,15 @@ def test_trash_reports_the_row_count_and_none_when_it_is_unknown(method, rowcoun
 
     assert getattr(store, method)(['a']) == matched
     assert any(sql.startswith(f'UPDATE {store.collection} SET isDeleted') for sql in store.client.executed)
+
+
+def test_render_holds_only_the_chunks_it_read():
+    """A three-chunk render at the real renderChunkSize holds memory for three chunks, not 32M slots."""
+    store = _store()
+    store.renderChunkSize = type(store).renderChunkSize
+    store.client.rows = [('three', 2), ('one ', 0), ('two ', 1)]
+
+    out, peak = render_with_peak(store, 'a')
+
+    assert out == ['one two three']
+    assert peak < 1024 * 1024
