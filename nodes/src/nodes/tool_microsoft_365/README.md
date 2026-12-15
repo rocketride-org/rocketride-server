@@ -77,7 +77,7 @@ Each service registers exactly the functions below, every name prefixed with the
 | Function | Description |
 |---|---|
 | `outlook_mail_list_messages` | List a folder's messages (inbox by default), search or OData filter. |
-| `outlook_mail_get_message` | Get one message with its full body (HTML converted to readable text). |
+| `outlook_mail_get_message` | Get one message with its full body (HTML converted to readable text), capped at 50,000 characters. |
 | `outlook_mail_send_message` | Send an email immediately (send/modify tier). |
 | `outlook_mail_create_draft` | Create a draft message (modify tier). |
 | `outlook_mail_reply` | Reply to the sender only (send/modify tier). |
@@ -91,7 +91,7 @@ Each service registers exactly the functions below, every name prefixed with the
 | `outlook_mail_list_folders` | List the mailbox's mail folders. |
 | `outlook_mail_create_folder` | Create a mail folder (modify tier). |
 | `outlook_mail_list_attachments` | List attachment metadata on a message. |
-| `outlook_mail_get_attachment` | Download an attachment's content (base64). |
+| `outlook_mail_get_attachment` | Download an attachment's content (base64), capped at 10 MiB. |
 | `outlook_mail_add_attachment` | Attach a file to a draft message (modify tier). |
 | `outlook_mail_check_connection` | Diagnostics — connection and scope coverage. |
 

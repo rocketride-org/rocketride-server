@@ -304,6 +304,15 @@ class TestHtmlToTextStripsStyleAndScript:
         assert text == 'visible'
 
 
+class TestGetAttachmentSizeCap:
+    def test_attachment_over_10mib_raises_instead_of_returning_its_base64(self):
+        inst = _instance(tier='readonly')
+        big = base64.b64encode(b'x' * (10 * 1024 * 1024 + 3)).decode()
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'name': 'big.bin', 'contentBytes': big})):
+            with pytest.raises(ValueError, match='10 MiB'):
+                inst.outlook_mail_get_attachment({'message_id': 'm1', 'attachment_id': 'a1'})
+
+
 class TestListMessagesSearchEscaping:
     def test_double_quotes_in_query_are_backslash_escaped(self):
         inst = _instance(tier='readonly')

@@ -13,7 +13,8 @@ folder id, attachment id) are always tool-call parameters, never node
 config. Outputs are cleaned shapes (`id`, `subject`, `from`, `toRecipients`,
 `receivedDateTime`, `bodyPreview`, `isRead`, `hasAttachments`,
 `parentFolderId`, plus a readable `body` on `outlook_mail_get_message`), not
-raw Graph JSON.
+raw Graph JSON. That `body` is cut at 50,000 characters with `truncated: true`;
+`outlook_mail_get_attachment` refuses an attachment over 10 MiB with its size.
 
 ## Configuration
 
