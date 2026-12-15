@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import re
+from typing import List, Tuple
 
 # ---------------------------------------------------------------------------
 # AQL safety check — read-only queries only
@@ -133,3 +134,46 @@ def _plan_nodes(plan: object) -> list:
 def _plan_is_modification(plan: object) -> bool:
     """Return True when an ``explain()`` plan contains any data-modification node."""
     return any(isinstance(node, dict) and node.get('type') in _MODIFICATION_NODE_TYPES for node in _plan_nodes(plan))
+
+
+def _plan_write_collections(plan: object) -> Tuple[List[str], List[str]]:
+    """The collections an ``explain()`` plan writes: ``(write, exclusive)``, each sorted.
+
+    A plan lists every collection it uses with a ``type`` of ``read``,
+    ``write`` or ``exclusive``. A stream transaction must declare the ones it
+    writes; it may read the others implicitly.
+
+    Raises:
+        ValueError: The plan modifies data but names no collection it writes,
+            so a transaction could not hold the write.
+    """
+    write: set = set()
+    exclusive: set = set()
+    for entry in _plan_collection_entries(plan):
+        name = entry.get('name')
+        if not isinstance(name, str):
+            continue
+        if entry.get('type') == 'exclusive':
+            exclusive.add(name)
+        elif entry.get('type') == 'write':
+            write.add(name)
+    if not write and not exclusive and _plan_is_modification(plan):
+        raise ValueError('EXECUTE query modifies data, but its plan names no collection it writes')
+    return sorted(write - exclusive), sorted(exclusive)
+
+
+def _plan_collection_entries(plan: object) -> list:
+    """The ``collections`` entries of an ``explain()`` result, in the shapes ``_plan_nodes`` accepts."""
+    if isinstance(plan, dict):
+        collections = plan.get('collections')
+        if isinstance(collections, list):
+            return [entry for entry in collections if isinstance(entry, dict)]
+        inner = plan.get('plan')
+        if isinstance(inner, dict):
+            return _plan_collection_entries(inner)
+        plans = plan.get('plans')
+        if isinstance(plans, list):
+            return _plan_collection_entries(plans)
+    elif isinstance(plan, list):
+        return [entry for item in plan for entry in _plan_collection_entries(item)]
+    return []

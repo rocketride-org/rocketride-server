@@ -39,7 +39,7 @@ from arango.exceptions import ArangoError, ServerConnectionError
 from rocketlib import IGlobalBase, debug, error, warning
 from ai.common.config import Config
 
-from .utils import _is_aql_safe, _plan_is_modification
+from .utils import _is_aql_safe, _plan_is_modification, _plan_write_collections
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
@@ -189,18 +189,56 @@ class IGlobal(IGlobalBase):
         the SQL ``_executeRawQuery`` shape — ``affected_rows`` is derived from the
         cursor statistics when no rows are returned (e.g. INSERT without RETURN).
 
+        A statement that writes runs in a stream transaction on the collections
+        its plan writes, and ``max_execute_rows`` is checked before the commit: a
+        write that returns more rows than the cap is rolled back, so a caller that
+        retries after the error does not repeat it (#3051).
+
         Raises:
+            ValueError: The statement returned more than ``max_execute_rows`` rows.
             arango.exceptions.ArangoError: Caught at the IInstance handler per precedent.
         """
         max_rows = self.max_execute_rows
-        cursor = self.db.aql.execute(aql, count=False, max_runtime=max_runtime, memory_limit=self.QUERY_MEMORY_LIMIT)
-        rows: List[Dict] = []
-        for doc in cursor:
-            # Check before appending (mirrors _run_query) so we never hold an extra row.
-            if len(rows) >= max_rows:
-                raise ValueError(f'EXECUTE query exceeded max_execute_rows={max_rows}')
-            rows.append(doc)
-        affected = _affected_rows(cursor)
+        # The plan says whether the statement writes, and where. An EXPLAIN that fails
+        # (a malformed query) raises here, before anything runs.
+        write, exclusive = _plan_write_collections(self.db.aql.explain(aql))
+        if not write and not exclusive:
+            # Nothing to undo: a read over the cap only fails
+            cursor = self.db.aql.execute(
+                aql, count=False, max_runtime=max_runtime, memory_limit=self.QUERY_MEMORY_LIMIT
+            )
+            rows = _take_rows(cursor, max_rows)
+            return {'rows': rows, 'affected_rows': 0 if rows else _affected_rows(cursor)}
+
+        txn = self.db.begin_transaction(write=write, exclusive=exclusive, allow_implicit=True)
+        cursor = None
+        try:
+            # One batch holds every row the cap allows plus one, so the decision to
+            # commit never waits on a cursor fetch inside the transaction.
+            cursor = txn.aql.execute(
+                aql,
+                count=False,
+                batch_size=max_rows + 1,
+                max_runtime=max_runtime,
+                memory_limit=self.QUERY_MEMORY_LIMIT,
+            )
+            rows = _take_rows(cursor, max_rows)
+            affected = _affected_rows(cursor)
+        except ValueError as e:
+            if _roll_back(txn, cursor):
+                raise ValueError(f'{e}; its writes were rolled back, nothing was saved') from None
+            raise ValueError(
+                f'{e}; rolling back its writes failed, so ArangoDB discards them only when the '
+                'transaction times out: check before retrying'
+            ) from None
+        except BaseException:
+            _roll_back(txn, cursor)
+            raise
+        try:
+            txn.commit_transaction()
+        except BaseException:
+            _roll_back(txn, cursor)
+            raise
         return {'rows': rows, 'affected_rows': 0 if rows else affected}
 
     def _validate_query(self, aql: str) -> Tuple[bool, str]:
@@ -395,6 +433,40 @@ def _json_type(value: Any) -> str:
     if isinstance(value, dict):
         return 'object'
     return 'any'
+
+
+def _roll_back(txn: Any, cursor: Any) -> bool:
+    """Abort a stream transaction, closing its cursor first; True when the abort succeeded.
+
+    ArangoDB refuses to abort a transaction whose cursor is still open ("transaction
+    is in use"): a cursor stopped at the row cap still has rows, so it is closed
+    before the abort. A failure is logged, not raised, so the caller's own error
+    stays the one reported.
+    """
+    if cursor is not None:
+        try:
+            cursor.close(ignore_missing=True)
+        except Exception as e:
+            warning(f'Could not close the EXECUTE cursor before rolling back: {e}')
+    try:
+        txn.abort_transaction()
+    except Exception as e:
+        warning(f'Could not roll back the EXECUTE transaction: {e}')
+        return False
+    return True
+
+
+def _take_rows(cursor: Any, max_rows: int) -> List[Any]:
+    """Read a cursor's rows, raising ValueError once it holds more than ``max_rows``.
+
+    The check runs before the append, so no extra row is held.
+    """
+    rows: List[Any] = []
+    for doc in cursor:
+        if len(rows) >= max_rows:
+            raise ValueError(f'EXECUTE query exceeded max_execute_rows={max_rows}')
+        rows.append(doc)
+    return rows
 
 
 def _affected_rows(cursor: Any) -> int:
