@@ -13,15 +13,6 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, runtime_c
 
 @runtime_checkable
 class EngineClient(Protocol):
-    async def send(
-        self,
-        token: str,
-        data: Any,
-        objinfo: Optional[Dict[str, Any]] = None,
-        mimetype: Optional[str] = None,
-        on_sse: Optional[Any] = None,
-    ) -> Any: ...
-    async def get_task_status(self, token: str) -> Dict[str, Any]: ...
     async def with_sdk(self, call: Callable[[Any], Awaitable[Any]]) -> Any: ...
     async def close(self) -> None: ...
 
@@ -108,21 +99,6 @@ class WsEngineClient:
                     await self._client.disconnect()
                 finally:
                     self._connected = False
-
-    async def send(
-        self,
-        token: str,
-        data: Any,
-        objinfo: Optional[Dict[str, Any]] = None,
-        mimetype: Optional[str] = None,
-        on_sse: Optional[Any] = None,
-    ) -> Any:
-        return await self._guarded(
-            lambda: self._client.send(token, data, objinfo=objinfo, mimetype=mimetype, on_sse=on_sse)
-        )
-
-    async def get_task_status(self, token: str) -> Dict[str, Any]:
-        return await self._guarded(lambda: self._client.get_task_status(token))
 
 
 def make_engine_client(config: Dict[str, Any]) -> EngineClient:

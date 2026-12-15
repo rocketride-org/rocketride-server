@@ -61,8 +61,6 @@ class _FakeUnderlyingClient:
         self.connect_gate = None  # optional asyncio.Event: connect() suspends until set
         self.disconnect_calls = 0
         self.get_tasks_calls = 0
-        self.send_calls = []
-        self.get_task_status_calls = []
 
     async def connect(self) -> None:
         self.connect_calls += 1
@@ -75,16 +73,6 @@ class _FakeUnderlyingClient:
     async def get_tasks(self) -> list:
         self.get_tasks_calls += 1
         return []
-
-    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None) -> dict:
-        self.send_calls.append(
-            {'token': token, 'data': data, 'objinfo': objinfo, 'mimetype': mimetype, 'on_sse': on_sse}
-        )
-        return {'ok': True}
-
-    async def get_task_status(self, token: str) -> dict:
-        self.get_task_status_calls.append(token)
-        return {'state': 5, 'completed': True}
 
 
 def _make_client_with_fake():
@@ -171,30 +159,6 @@ async def test_close_is_idempotent_when_called_twice():
 
     assert fake.disconnect_calls == 1
     assert client._connected is False
-
-
-async def test_send_forwards_objinfo_mimetype():
-    """The upload route's ``send`` forwards ``objinfo``, ``mimetype`` and ``on_sse`` unchanged."""
-    client, fake = _make_client_with_fake()
-
-    def _on_sse(_event):  # pragma: no cover - identity/passthrough check only
-        pass
-
-    result = await client.send('tok-1', 'payload', objinfo={'name': 'a.txt'}, mimetype='text/plain', on_sse=_on_sse)
-
-    assert fake.send_calls == [
-        {'token': 'tok-1', 'data': 'payload', 'objinfo': {'name': 'a.txt'}, 'mimetype': 'text/plain', 'on_sse': _on_sse}
-    ]
-    assert result == {'ok': True}
-
-
-async def test_get_task_status_calls_sdk_with_token():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_task_status('tok-3')
-
-    assert fake.get_task_status_calls == ['tok-3']
-    assert result == {'state': 5, 'completed': True}
 
 
 async def test_transport_drop_unlatches_connected_so_next_call_reconnects():

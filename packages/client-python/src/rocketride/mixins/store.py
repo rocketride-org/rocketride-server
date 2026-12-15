@@ -161,15 +161,18 @@ class StoreMixin(DAPClient):
         body = await self.call('rrext_store', subcommand='fs_write', handle=handle, data=data)
         return body.get('bytesWritten', 0)
 
-    async def fs_close(self, handle: str, mode: str = 'r') -> None:
+    async def fs_close(self, handle: str, mode: str = 'r', *, discard: bool = False) -> None:
         """
         Close a file handle.
 
         Args:
             handle: Handle ID returned by fs_open.
             mode: 'r' or 'w' (must match the mode used in fs_open).
+            discard: For a write handle, end the write without committing it:
+                the file keeps the content it had before the open.
         """
-        await self.call('rrext_store', subcommand='fs_close', handle=handle, mode=mode)
+        extra = {'discard': True} if discard else {}
+        await self.call('rrext_store', subcommand='fs_close', handle=handle, mode=mode, **extra)
 
     # =========================================================================
     # Other File Operations

@@ -545,8 +545,8 @@ def _resolve_engine_uri(config: Dict[str, Any], bind_host: str, bind_port: int) 
 def _resolve_mcp_origin(bind_host: str, bind_port: int) -> Tuple[str, str]:
     """Resolve THIS MCP server's own public HTTP(S) origin.
 
-    The dropper widget's upload route (``apps.UPLOAD_PATH``) is served by this
-    server and its nonce lives in this server's task tracker, so the links the
+    The upload route (``apps.UPLOAD_PATH``) is served by this server and its
+    links live in this server's registry, so the links the
     tools hand out must name this origin -- never the engine the tools talk
     to (``_resolve_engine_uri``), which is another host whenever
     ``rocketride_uri`` is explicit. The rules mirror that function's
@@ -563,7 +563,7 @@ def _resolve_mcp_origin(bind_host: str, bind_port: int) -> Tuple[str, str]:
        ``http://<host>:<port>`` of ``_self_default``, the address the engine
        default takes in the same case. The built-in identifier names
        RocketRide Cloud: an upload link derived from it sent a self-hosted
-       user's files to a server that does not hold the nonce. ``initModule``
+       user's files to a server that does not hold the link. ``initModule``
        logs a warning naming ``MCP_RESOURCE_IDENTIFIER``.
 
     Args:
@@ -842,7 +842,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     bind_port = _bind_port(server, config)
     engine_uri, engine_uri_rule = _resolve_engine_uri(config, bind_host, bind_port)
     logger.info('MCP engine URI: %s (%s)', _redacted_uri(engine_uri), engine_uri_rule)
-    # This server's own origin: where the dropper's nonce route is served and
+    # This server's own origin: where the upload route is served and
     # where its links point (apps.py); the engine may be another host.
     mcp_origin, mcp_origin_rule = _resolve_mcp_origin(bind_host, bind_port)
     logger.info('MCP own origin: %s (%s)', mcp_origin, mcp_origin_rule)
@@ -891,16 +891,16 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     # MCP project, or it does not reach the session manager. Static API keys
     # and credential-less dev requests pass straight through — see auth.py.
     #
-    # The dropper widget's upload door (apps.UPLOAD_PATH, plan 3.7) is the
-    # ONE sanctioned public descendant of /mcp, and it goes onto the router
-    # BEFORE the Mount so the router reaches it first: a request to it never
-    # arrives at handle_mcp. It is public because the widget carries no
-    # credential -- the one-time nonce in the path is the authorization, and
-    # the route checks it itself. _refuse_existing_claimants ran above, so a
-    # second initModule on the same server still trips on this route.
+    # The upload door every upload_file link points at (apps.UPLOAD_PATH,
+    # plan 4.4) is the ONE sanctioned public descendant of /mcp, and it goes
+    # onto the router BEFORE the Mount so the router reaches it first: a
+    # request to it never arrives at handle_mcp. It is public because the
+    # request carries no credential -- the single-use link in the path is the
+    # authorization, and the route checks it itself. _refuse_existing_claimants
+    # ran above, so a second initModule on the same server still trips on this route.
     # ------------------------------------------------------------------
     if hasattr(server, 'add_route'):
-        apps_mod.register_upload_route(server, engine_factory, task_registry, mcp_origin)
+        apps_mod.register_upload_route(server, engine_factory, task_registry)
 
     async def _reject(send: Any, message: str) -> None:
         """Send a 401 carrying the discovery challenge, in raw ASGI."""

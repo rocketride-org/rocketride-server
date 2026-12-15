@@ -12,8 +12,9 @@ def register_all(registry: ToolRegistry, table: Dict[str, Function], *, local_en
     """Register the five tools over the function table ``table``.
 
     ``local_engine`` offers the self-hosted-only functions (``send_files``) when the engine is
-    bound to loopback, so its host is the caller's own machine.
+    bound to loopback, so its host is the caller's own machine, and lets ``upload_file`` download
+    from any address there.
     """
     search.register(registry, table, local_engine=local_engine)
     execute.register(registry, table, local_engine=local_engine)
-    upload.register(registry)
+    upload.register(registry, local_engine=local_engine)

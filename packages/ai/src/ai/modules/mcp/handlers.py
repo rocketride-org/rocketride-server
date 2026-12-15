@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Optional
 
 import mcp.types as types
 from mcp.server.lowlevel import Server
-from mcp.server.request_state import RequestStateBoundary, RequestStateSecurity
+from mcp.server.request_state import RequestStateSecurity
 from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
@@ -33,8 +33,9 @@ from .cache_policy import (
 from .engine import EngineClient
 from .errors import HardError, ToolError, invalid_arguments, normalize_error, unknown_tool
 from .functions import GROUPS, load_functions
-from .registry import TaskRegistry
+from .registry import UPLOAD_LINK_SECONDS, TaskRegistry
 from .tooling import Outcome, ToolCall, ToolRegistry
+from .tools.upload import FILES_EXTENSION, UploadStateBoundary
 from . import apps as apps_mod
 from . import resources as resources_mod
 from . import tools as tools_pkg
@@ -89,7 +90,9 @@ SERVER_INSTRUCTIONS = (
     '- execute_read, execute_write and execute_destructive run a function: {kind: "function", name, args}. '
     'Reads go through execute_read, changes through execute_write, and deletes or anything that cannot be '
     'undone through execute_destructive. The wrong tool returns an error naming the right one.\n'
-    '- upload_file gives a one-time link that sends files into a pipeline run.\n\n'
+    '- upload_file saves a file of up to 500 MB to a path in your store. Apps that can send the file do it '
+    'themselves; otherwise it returns a one-time link to curl the file to, or the user drops it in the '
+    'widget. Pipelines then take the file by its path.\n\n'
     'Groups of functions:\n'
     + ''.join(f'- {group}: {about}\n' for group, about in GROUPS.items())
     + '\nResults: every call returns JSON with ok. A failure is {ok: false, error_type, message, hint}: '
@@ -184,6 +187,10 @@ def build_mcp_server(
         if isinstance(outcome, types.InputRequiredResult):
             await _log_call(engine, params.name, call.function, 'asked', started)
             return outcome
+        # The files extension's upload request: the app sends the file, then calls again.
+        if isinstance(outcome, dict):
+            await _log_call(engine, params.name, call.function, outcome['resultType'], started)
+            return outcome
         payload = outcome.payload
         await _log_call(
             engine, params.name, call.function, 'ok' if payload.get('ok') else payload.get('error_type'), started
@@ -241,10 +248,14 @@ def build_mcp_server(
         on_list_resources=_on_list_resources,
         on_read_resource=_on_read_resource,
     )
-    # The asks' round trip: the question's state is sealed under a key only this process holds,
-    # so a client can echo it back but never forge or alter it. After a restart, or on another
-    # process, the answer is refused as invalid (-32602), and calling again asks again.
-    server.middleware.append(RequestStateBoundary(RequestStateSecurity.ephemeral(), default_audience=SERVER_NAME))
+    # The round trips (a question, or a file the app sends itself): the state is sealed under a key
+    # only this process holds, so a client can echo it back but never forge or alter it. After a
+    # restart, or on another process, it is refused as invalid (-32602), and calling again starts
+    # over. It lasts as long as an upload link, so a large file has time to arrive.
+    server.middleware.append(
+        UploadStateBoundary(RequestStateSecurity.ephemeral(ttl=UPLOAD_LINK_SECONDS), default_audience=SERVER_NAME)
+    )
+    server.extensions[FILES_EXTENSION] = {'upload': {}}
 
     if apps_mod.available_apps(apps_dir):
         server.extensions[apps_mod.UI_EXTENSION_ID] = apps_mod.extension_capability()

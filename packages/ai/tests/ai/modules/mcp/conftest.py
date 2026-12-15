@@ -24,14 +24,17 @@ FAKE_ADDRESS = 'acme.proj-fake.src-fake'
 
 
 class FakeRuns:
-    """The engine's runs, shared by every client a test builds.
+    """The engine's runs and the callers' store files, shared by every client a test builds.
 
-    A run one request starts is the one a later request lists, terminates or uploads into.
+    A run one request starts is the one a later request lists or terminates. ``files`` maps a
+    store path to ``{'data', 'auth'}``: the committed bytes and the credential that wrote them.
     """
 
     def __init__(self):
         self.live = {}
         self.ended = set()
+        self.files = {}
+        self.writes = {}
 
 
 class FakeSDK:
@@ -58,6 +61,24 @@ class FakeSDK:
         self._engine.list_tasks_calls += 1
         return [*self._engine._tasks, *self._engine.runs.live.values()]
 
+    async def fs_open(self, path, mode='r'):
+        handle = f'h{len(self._engine.runs.writes)}'
+        self._engine.runs.writes[handle] = {'path': path, 'data': bytearray()}
+        return {'handle': handle}
+
+    async def fs_write(self, handle, data):
+        self._engine.runs.writes[handle]['data'] += data
+        return len(data)
+
+    async def fs_close(self, handle, mode='r', *, discard=False):
+        write = self._engine.runs.writes.pop(handle)
+        if not discard:
+            self._engine.runs.files[write['path']] = {'data': bytes(write['data']), 'auth': self._engine.auth}
+
+    async def fs_stat(self, path):
+        stored = self._engine.runs.files.get(path)
+        return {'exists': True, 'type': 'file', 'size': len(stored['data'])} if stored else {'exists': False}
+
     async def _deploy_list(self, **kwargs):
         engine = self._engine
         engine.deploy_calls.append({'op': 'list', **kwargs})
@@ -74,14 +95,12 @@ class FakeSDK:
 
 
 class FakeEngineClient:
-    """The ``EngineClient`` seam: the caller's SDK client (``with_sdk``), plus the upload route's two calls."""
+    """The ``EngineClient`` seam: the caller's SDK client (``with_sdk``)."""
 
     def __init__(
         self,
         tasks=None,
         token='tok-1',
-        result='RESULT',
-        task_statuses=None,
         base_url='http://localhost:5565',
         env_keys=None,
         auth=None,
@@ -95,20 +114,14 @@ class FakeEngineClient:
             ]
         )
         self._token = token
-        self._result = result
         self.base_url = base_url
         self.runs = runs if runs is not None else FakeRuns()
-        self.sent = []
         self.used = []
         self.terminated = []
         self.list_tasks_calls = 0
         self.sdk_calls = 0
         self.deploy_calls = []
         self.deploy_results = {'list': {'rows': [dict(FAKE_DEPLOYMENT)], 'total': 1, 'page': 1, 'pageSize': 50}}
-        # A list of scripted responses, consumed one per call; the last entry repeats once
-        # exhausted. Each entry is a status dict, or an Exception instance or class to raise.
-        self._task_statuses = list(task_statuses) if task_statuses is not None else [{'state': 5, 'completed': True}]
-        self.get_task_status_calls = []
         # The credential this instance was built with, for tests asserting engine_factory()
         # built a per-caller client from the ContextVar-carried value.
         self.auth = auth
@@ -136,23 +149,6 @@ class FakeEngineClient:
     async def with_sdk(self, call):
         self.sdk_calls += 1
         return await call(FakeSDK(self))
-
-    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None):
-        self.sent.append({'token': token, 'data': data, 'objinfo': objinfo, 'mimetype': mimetype})
-        return self._result
-
-    async def get_task_status(self, token):
-        self.get_task_status_calls.append(token)
-        if token in self.runs.ended:
-            # The engine refuses a terminated control as it does an unknown one.
-            raise RuntimeError('permission_denied: no such task')
-        index = min(len(self.get_task_status_calls) - 1, len(self._task_statuses) - 1)
-        response = self._task_statuses[index]
-        if isinstance(response, BaseException):
-            raise response
-        if isinstance(response, type) and issubclass(response, BaseException):
-            raise response()
-        return dict(response)
 
     async def close(self):
         self.close_calls += 1

@@ -24,7 +24,7 @@ EXPECTED_HINTS = {
     'execute_read': (True, False, True),
     'execute_write': (False, True, True),
     'execute_destructive': (False, True, True),
-    'upload_file': (False, False, True),
+    'upload_file': (False, True, True),
 }
 
 # Claude Code's limit on what it reads upfront for one description or instructions text.
