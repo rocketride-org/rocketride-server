@@ -17,6 +17,8 @@ import pytest
 from astrapy import DataAPIClient
 from astrapy.exceptions import TooManyDocumentsToCountException
 
+from ai.common.schema import Doc, DocMetadata
+from ai.common.store import CONTROL_OBJECT_ID
 from nodes.store_astra.astra_db import Store, _count_floor
 
 
@@ -143,3 +145,48 @@ def test_count_estimate_errors_are_not_reported_as_counts(astra):
     request.side_effect = [{'status': {'count': 1000, 'moreData': True}}, RuntimeError('estimate unavailable')]
     with pytest.raises(RuntimeError, match='estimate unavailable'):
         store.count_documents()
+
+
+def test_setup_record_is_written(astra):
+    store, request = astra
+    request.side_effect = lambda **kw: {'status': {'deletedCount': 0, 'insertedIds': ['id']}}
+    control = Doc(page_content='', metadata=DocMetadata(objectId=CONTROL_OBJECT_ID, chunkId=0, isDeleted=True))
+    control.embedding = [0] * 1536
+    store.addChunks([control], checkCollection=False)
+    payloads = [call.kwargs['payload'] for call in request.call_args_list]
+    inserted = [doc['meta']['objectId'] for p in payloads if 'insertMany' in p for doc in p['insertMany']['documents']]
+    assert inserted == [CONTROL_OBJECT_ID]
+
+
+def test_setup_record_reads_back_for_the_next_batch(astra):
+    store, request = astra
+    written = []
+
+    def answer(**kw):
+        payload = kw['payload']
+        if 'insertMany' in payload:
+            written.extend(payload['insertMany']['documents'])
+            return {'status': {'insertedIds': [doc['_id'] for doc in payload['insertMany']['documents']]}}
+        if 'find' in payload:
+            return page(written)
+        return {'status': {'deletedCount': 0}}
+
+    request.side_effect = answer
+    control = Doc(
+        page_content='',
+        metadata=DocMetadata(objectId=CONTROL_OBJECT_ID, chunkId=0, vectorSize=1536, modelName='m', isDeleted=True),
+    )
+    control.embedding = [0] * 1536
+    store.addChunks([control], checkCollection=False)
+    assert store._checkCollectionExists()
+    assert (store.vectorSize, store.modelName) == (1536, 'm')
+
+
+def test_near_zero_chunk_is_refused_before_its_old_chunks_are_deleted(astra):
+    store, request = astra
+    request.side_effect = lambda **kw: {'status': {'deletedCount': 1, 'insertedIds': ['id']}}
+    chunk = Doc(page_content='x', metadata=DocMetadata(objectId='obj', chunkId=0))
+    chunk.embedding = [0] * 1536
+    with pytest.raises(Exception, match='near-zero vector'):
+        store.addChunks([chunk], checkCollection=False)
+    assert request.call_count == 0
