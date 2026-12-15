@@ -370,6 +370,8 @@ jobs:
       - run: node --test scripts/lib/module-options.test.js
       # Each pytest target's arguments, and ai:run-pytest's slow phase
       - run: node --test scripts/lib/pytest-targets.test.js
+      # Reading nm and readelf for the Linux engine's post-build checks
+      - run: node --test packages/server/scripts/runtime-libs.test.js
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream
