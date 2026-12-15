@@ -82,8 +82,9 @@ language and the decoding and VAD values travel with each request instead.
 
 ### Language
 
-ISO 639-1 code of the spoken language (default `en`). It must match the
-audio; a mismatch produces garbled, half-translated text.
+ISO 639-1 code of the spoken language, or `auto` (the default) to let
+Whisper detect it from the audio. A code that does not match the audio
+produces garbled, half-translated text.
 
 ### Compute Type
 
@@ -179,7 +180,7 @@ no longer exists: the selector now lists the five models themselves.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `model` | `string (selector)` | **Model**<br/>The Whisper model to use for transcription<br/>One of: `tiny`, `base`, `small`, `medium`, `large-v3` | `"base"` |
-| `language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de). Must match the audio; a mismatch produces garbled half-translated text | `"en"` |
+| `language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de), or auto to detect it from the audio. A code that does not match the audio produces garbled half-translated text | `"auto"` |
 | `compute_type` | `string` | **Compute Type**<br/>CTranslate2 weight precision. float16 needs a GPU and falls back to int8 on CPU; float32 is the most precise and the slowest | `"float16"` |
 | `chunk_duration` | `integer` | **Chunk Duration (s)**<br/>Seconds of audio to buffer before sending a chunk to Whisper | `60` |
 | `beam_size` | `integer` | **Beam Size**<br/>Beam size for decoding. 1 is greedy (fastest); higher is slower and usually more accurate | `5` |

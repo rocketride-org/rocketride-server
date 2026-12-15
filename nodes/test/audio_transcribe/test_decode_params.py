@@ -196,15 +196,15 @@ def test_language_travels_with_each_request():
     assert _built_whisper({'language': 'ru'}).language is None
 
 
-def test_language_defaults_to_english():
-    assert _decode_kwargs({})['language'] == 'en'
+def test_language_defaults_to_auto():
+    assert _decode_kwargs({})['language'] == 'auto'
 
 
 def test_language_is_declared_in_services_json():
     definitions = _definitions()
 
     assert 'transcribe.language' in definitions
-    assert definitions['transcribe.language']['default'] == 'en'
+    assert definitions['transcribe.language']['default'] == 'auto'
     assert 'transcribe.language' in _panel()
 
 
