@@ -5,13 +5,12 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
 import { chromium } from 'playwright-core';
-import { echoPipe } from './context.mjs';
 import { opsFor } from './ops.mjs';
+import { WIDGET_HOST } from '../lib/launch.mjs';
 import { payload } from '../lib/mcp.mjs';
 import { sleep } from '../lib/proc.mjs';
 
 const HOST = path.join(path.dirname(path.dirname(new URL(import.meta.url).pathname)), 'host');
-const WIDGET_HOST = 'rrv-widget.localhost';
 
 function serve(port, routes) {
 	const server = http.createServer((req, res) => {
@@ -23,27 +22,18 @@ function serve(port, routes) {
 	return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
 }
 
-// Render the dropper the way an MCP Apps host does: read its ui:// resource, load it in a
-// sandboxed iframe on its own origin, connect AppBridge, send the tool input and result.
-export async function dropperHost(ctx) {
-	const s = await ctx.as('alice');
-	const tools = await s.tools();
-	const uiOf = (t) => t._meta?.ui?.resourceUri ?? t._meta?.['ui/resourceUri'];
-	const tool = tools.find((t) => uiOf(t) && t.name === 'upload_file');
-	if (!ctx.check('a listed tool carries the dropper UI resource', tool, tool ? `${tool.name} -> ${uiOf(tool)}` : 'none')) return;
+export const uiOf = (t) => t._meta?.ui?.resourceUri ?? t._meta?.['ui/resourceUri'];
 
+// Render the dropper the way an MCP Apps host does: read its ui:// resource, load it in a
+// sandboxed iframe on its own origin, connect AppBridge, send the tool input and result. With
+// `file`, choose that file in the widget and wait for its answer. Screenshots and host events
+// are saved as `<name>-*` in the journey's folder.
+export async function showDropper(ctx, s, { name, toolInput, toolResult, file }) {
+	const tool = (await s.tools()).find((t) => t.name === 'upload_file');
 	const res = await s.client.readResource({ uri: uiOf(tool) });
 	const html = res.contents?.[0]?.text ?? '';
-	if (!ctx.check('resources/read returns the widget HTML', html.includes('<html'), `${html.length} chars, ${res.contents?.[0]?.mimeType}`)) return;
-
-	const started = await opsFor(ctx, s)('run_dropper_pipe', { pipeline: echoPipe('rrv dropper') });
-	if (!ctx.check('execute_write run_dropper_pipe starts a run that takes files', !started.error && started.result?.token, started.result?.token ?? started.message)) return;
-	const toolInput = { token: started.result.token };
-	const toolResult = await s.call(tool.name, toolInput);
-	ctx.check(`${tool.name} succeeds`, !toolResult.isError, JSON.stringify(payload(toolResult)).slice(0, 200));
-	const address = tool.name === 'run_dropper_pipe' ? payload(toolResult)?.address : null;
-
 	const events = [];
+	const seen = { html, events };
 	let server, browser;
 	try {
 		const built = await esbuild.build({ entryPoints: [path.join(HOST, 'host.mjs')], bundle: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent' });
@@ -67,35 +57,59 @@ export async function dropperHost(ctx) {
 		await tab.goto(`http://127.0.0.1:${port}/`);
 
 		const frame = await waitForFrame(tab, '/widget.html');
-		const ready = await frame
-			.waitForFunction(() => document.querySelector('input[type=file]') && !/Getting the upload ready/.test(document.body.innerText), null, { timeout: 30000 })
-			.then(() => true)
-			.catch(() => false);
-		ctx.check('the widget connected through AppBridge (ui/initialize)', events.some((e) => e.host === 'initialized'), events.filter((e) => e.host).map((e) => e.host).join(', '));
-		const readyText = await frame.evaluate(() => document.body.innerText);
-		await tab.screenshot({ path: path.join(ctx.dir, 'dropper-ready.png') });
-		ctx.check('the widget shows its drop zone after the tool result', ready, readyText.slice(0, 200));
+		await frame.waitForFunction(() => !/Getting the upload ready/.test(document.body.innerText), null, { timeout: 30000 }).catch(() => {});
+		seen.connected = events.some((e) => e.host === 'initialized');
+		seen.text = await frame.evaluate(() => document.body.innerText);
+		seen.dropZone = await frame.evaluate(() => Boolean(document.querySelector('input[type=file]')));
+		await tab.screenshot({ path: path.join(ctx.dir, `${name}-ready.png`) });
+		if (file && seen.dropZone) {
+			await frame.setInputFiles('input[type=file]', file);
+			await frame.waitForFunction(() => /Saved to|failed|could not|over|Ask the assistant/i.test(document.body.innerText), null, { timeout: 60000 }).catch(() => {});
+			seen.after = await frame.evaluate(() => document.body.innerText);
+			await tab.screenshot({ path: path.join(ctx.dir, `${name}-after-upload.png`) });
+			seen.blocked = events.filter((e) => /CORS|Access-Control|Access to XMLHttpRequest/.test(e.text ?? '')).map((e) => e.text);
+		}
+	} finally {
+		ctx.write(`${name}-host-events.json`, events);
+		await browser?.close().catch(() => {});
+		await server?.stop().catch(() => {});
+	}
+	return seen;
+}
+
+// The runs a caller has going, by token.
+async function runTokens(op) {
+	const listed = await op('get_tasks');
+	return new Set((Array.isArray(listed.result) ? listed.result : []).map((row) => row.token).filter(Boolean));
+}
+
+// The dropper renders from a real upload_file result, connects, shows its drop zone, and a file
+// chosen in it is sent (what lands in the store is p15's to check). It starts no run; any run of
+// alice's that appears while it works is stopped, and the check fails if one can't be.
+export async function dropperHost(ctx) {
+	const s = await ctx.as('alice');
+	const op = opsFor(ctx, s);
+	const before = await runTokens(op);
+	try {
+		const tool = (await s.tools()).find((t) => t.name === 'upload_file' && uiOf(t));
+		if (!ctx.check('upload_file carries the dropper UI resource', tool, tool ? `${tool.name} -> ${uiOf(tool)}` : 'none')) return;
+		const toolInput = { path: 'rrv/s1-drop.txt' };
+		const toolResult = await s.call(tool.name, toolInput);
+		ctx.check('upload_file returns a one-time upload link', !toolResult.isError && payload(toolResult)?.upload_url, JSON.stringify(payload(toolResult)).slice(0, 200));
 
 		const file = path.join(ctx.scratch, 'rrv-drop.txt');
 		fs.writeFileSync(file, 'dropped through the widget by verify-rocketride-mcp\n');
-		if (ready) {
-			await frame.setInputFiles('input[type=file]', file);
-			await frame.waitForFunction((before) => document.body.innerText !== before, readyText, { timeout: 30000 }).catch(() => {});
-			await sleep(3000);
-			const after = await frame.evaluate(() => document.body.innerText);
-			await tab.screenshot({ path: path.join(ctx.dir, 'dropper-after-upload.png') });
-			const blocked = events.filter((e) => /CORS|Access-Control|Access to XMLHttpRequest/.test(e.text ?? '')).map((e) => e.text);
-			ctx.write('upload-observation.txt', `Widget text after choosing a file:\n${after}\n\nBrowser errors about the upload:\n${blocked.join('\n') || 'none'}\n`);
-			ctx.note(`upload through the widget (an observation, not a check; promise p15 owns uploads): ${after.slice(0, 160)}${blocked.length ? ' The browser blocked it with CORS from the widget origin.' : ''}`);
-		}
+		const seen = await showDropper(ctx, s, { name: 'dropper', toolInput, toolResult, file });
+		ctx.check('resources/read returns the widget HTML', seen.html.includes('<html'), `${seen.html.length} chars`);
+		ctx.check('the widget connected through AppBridge (ui/initialize)', seen.connected, seen.events.filter((e) => e.host).map((e) => e.host).join(', '));
+		ctx.check('the widget shows its drop zone after the tool result', seen.dropZone, (seen.text ?? '').slice(0, 200));
+		ctx.write('upload-observation.txt', `Widget text after choosing a file:\n${seen.after}\n\nBrowser errors about the upload:\n${(seen.blocked ?? []).join('\n') || 'none'}\n`);
+		ctx.note(`upload through the widget (an observation, not a check; promise p15 owns uploads): ${(seen.after ?? '').slice(0, 160)}`);
 	} finally {
-		ctx.write('host-events.json', events);
-		await browser?.close();
-		await server?.stop();
-		if (address) {
-			const end = await opsFor(ctx, s, ctx.surfaces.saas)('terminate', { address });
-			ctx.check('terminate ends the dropper run this check started', !end.error, JSON.stringify(end.body).slice(0, 200));
-		}
+		const started = [...(await runTokens(op))].filter((token) => !before.has(token));
+		for (const token of started) await op('terminate', { token });
+		const left = [...(await runTokens(op))].filter((token) => !before.has(token));
+		ctx.check('s1 leaves no run of its own going', left.length === 0, started.length ? `started ${started.join(', ')}; still going: ${left.join(', ') || 'none'}` : 'it started none');
 	}
 }
 

@@ -8,6 +8,7 @@ import * as today from './today.mjs';
 import * as redesign from './redesign.mjs';
 import { conformance } from './conformance.mjs';
 import * as system from './system.mjs';
+import { uploads } from './uploads.mjs';
 
 const REDESIGN = ['search', 'execute_read', 'execute_write', 'execute_destructive', 'upload_file'];
 
@@ -50,7 +51,7 @@ export const JOURNEYS = [
 	{ id: 'p12-readme-rule', feature: 'publishing.md', pieces: '4f', promise: 'A pipe version without a real README can\'t go live. Pipes already live without one stay live but out of search.', built: today.readmeRuleBuilt, run: today.readmeRule },
 	{ id: 'p13-pipe-by-address', feature: 'pipes.md', pieces: '5', promise: 'A pipe runs by address with text, stored files and its exposed parameters.', built: (c) => has.all(has.surface(c), has.file(c, 'packages/ai/src/ai/modules/mcp/runs.py')), run: unwritten('5', 'pipes.md') },
 	{ id: 'p14-long-run', feature: 'pipes.md', pieces: '5', promise: 'A run longer than 45 seconds finishes in every app: as a task in Claude web, and through `monitor` and `fs_read` in ChatGPT.', built: (c) => has.all(has.surface(c), has.file(c, 'packages/ai/src/ai/modules/mcp/runs.py')), run: unwritten('5', 'pipes.md') },
-	{ id: 'p15-uploads', feature: 'uploads.md', pieces: '6', promise: 'A file of up to 500 MB reaches the store through each route. Each link works once, for one hour, for one path. The dropper shows the saved path when the app already sent the file.', built: (c) => has.all(has.surface(c), has.file(c, 'packages/ai/src/ai/modules/mcp/tools/upload.py'), uploadsToStore(c)), run: unwritten('6', 'uploads.md') },
+	{ id: 'p15-uploads', feature: 'uploads.md', pieces: '6', promise: 'A file of up to 500 MB reaches the store through each route. Each link works once, for one hour, for one path. The dropper shows the saved path when the app already sent the file.', built: (c) => has.all(has.surface(c), has.file(c, 'packages/ai/src/ai/modules/mcp/tools/upload.py'), uploadsToStore(c)), run: uploads },
 	{ id: 'p16-result-shapes', feature: 'tools.md', pieces: '2', promise: 'Results over 40,000 characters are cut, with instructions for getting the rest. Errors carry a hint, and argument errors include the schema. Untrusted content is marked.', built: (c) => has.all(has.surface(c), has.file(c, TABLE)), run: redesign.resultShapes },
 	{ id: 'p17-call-log', feature: 'tools.md', pieces: '2', promise: 'Every call is logged with its user, team, tool and outcome.', built: (c) => has.all(has.surface(c), has.file(c, TABLE)), run: redesign.callLog },
 	{ id: 'p18-runs-isolation', feature: 'rights.md', pieces: 'today', promise: 'One user, team or org can\'t reach another\'s runs.', built: () => null, run: today.runsIsolation },
