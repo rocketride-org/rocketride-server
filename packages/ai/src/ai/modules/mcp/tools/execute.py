@@ -22,6 +22,9 @@ the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_S
 The functions in ``_ADDRESS_ARGS`` (``submit``, the ones that feed a run, ``tool``, ``database.*``
 and ``restart``) take an inline pipeline or the run token of one, never a pipe's address or a
 published pipe's run, so none of them runs a published pipe or reaches its run past that check.
+``deploy.run``, which starts a deployed pipe's source now, gets the same check (its row's
+``starts_pipe``): the version its deployment points at, read as the caller, decides its tool and
+whether it asks.
 No function here takes an app's own pipe (``app``), and those take no run of one either: running
 published apps isn't part of this server.
 """
@@ -30,7 +33,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
-from typing import Any, AsyncIterator, Dict, List, Literal, Optional
+from typing import Any, AsyncIterator, Dict, List, Literal, NamedTuple, Optional
 
 import mcp.types as types
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
@@ -189,7 +192,7 @@ def _executor(tool: str, table: Dict[str, Function]):
             raise unknown_function(args.name)
         call.function = fn.name
         right = TOOL_FOR_KIND[fn.kind]
-        if right != tool:
+        if right != tool and not fn.starts_pipe:
             raise wrong_tool(fn.name, right)
         if APP_PIPE_PARAM in args.args:
             raise _no_app_pipes(fn.name, f"{APP_PIPE_PARAM}, an app's own pipe")
@@ -199,14 +202,19 @@ def _executor(tool: str, table: Dict[str, Function]):
             raise invalid_arguments(exc, fn.schema, 'args') from None
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
-            question = await _question(fn, kwargs, call.engine)
+            asked, question = fn.name, await _question(fn, kwargs, call.engine)
+            deployed = await _deployed_pipe(tool, kwargs, call.engine) if fn.starts_pipe else None
+            if deployed:
+                asked, question = deployed.target, deployed.question or question
             if question:
-                answer = _answer(call, tool, fn.name, kwargs)
+                answer = _answer(call, tool, asked, kwargs)
                 if answer is None and _can_ask(call.request):
-                    return _ask(call, tool, fn.name, kwargs, question)
+                    return _ask(call, tool, asked, kwargs, question)
                 if answer is False:
                     raise declined(fn.name)
             result = await fn.run(call.engine, call.tasks, kwargs)
+            if deployed:
+                await _started_as_checked(call.engine, deployed, result)
         return Outcome({'ok': True, 'result': encode(result)}, untrusted=fn.untrusted, more=_more(fn))
 
     return execute
@@ -347,6 +355,53 @@ def _pinned(name: str, found: Dict[str, Any]) -> str:
 async def _is_file(engine: Any, path: str) -> bool:
     stat = await engine.with_sdk(lambda sdk: sdk.fs_stat(path))
     return bool(stat and stat.get('exists') and stat.get('type', 'file') == 'file')
+
+
+class _Deployed(NamedTuple):
+    """The deployed pipe ``deploy.run`` would start: ``<rung>/<address>:<version>``, and its question if destructive."""
+
+    target: str
+    version: Any
+    question: str
+
+
+async def _deployed_pipe(tool: str, kwargs: Dict[str, Any], engine: Any) -> _Deployed:
+    """Check what ``deploy.run`` would start as ``{kind: "pipe"}`` checks a pipe, as the caller.
+
+    The deployment names the version a run-now starts, and ``interfaces()`` of that version on the
+    deployment's rung gives its permission. The wrong tool is refused, naming the right one.
+    """
+    team = kwargs['team_id']
+    deployment = await engine.with_sdk(lambda sdk: sdk.deploy.get(kwargs['project_id'], team))
+    # A personal deployment's own audience, =user/<uid>, is no task root; @me reads the same row
+    root = '@me' if deployment.get('rung') == 'me' else team
+    target = f'{root}/{deployment["projectId"]}:{deployment["version"]}'
+    found = await engine.with_sdk(lambda sdk: sdk.interfaces(target))
+    right = TOOL_FOR_PERMISSION.get(found.get('permission'), 'execute_destructive')
+    if right != tool:
+        raise wrong_tool(f'deploy.run of the pipe {target}', right)
+    question = ''
+    if right == 'execute_destructive':
+        question = (
+            f'Allow RocketRide to run the deployed pipe {target} now? One of its nodes can delete or change '
+            f'things that cannot be undone. Arguments: {_shown(kwargs)}'
+        )
+    return _Deployed(target, deployment['version'], question)
+
+
+async def _started_as_checked(engine: Any, deployed: _Deployed, started: Any) -> None:
+    """Stop a run-now that started another version than the one checked: the deployment moved meanwhile."""
+    started = started or {}
+    if started.get('version') == deployed.version:
+        return
+    if started.get('token'):
+        await engine.with_sdk(lambda sdk: sdk.terminate(started['token']))
+    raise ToolError(
+        'Changed',
+        f'The deployment moved to version {started.get("version")} while deploy.run checked {deployed.target}, '
+        'so the run it started was stopped.',
+        'Call deploy.run again: it checks the version the deployment points at now.',
+    )
 
 
 # ==== Asking first =================================================================================

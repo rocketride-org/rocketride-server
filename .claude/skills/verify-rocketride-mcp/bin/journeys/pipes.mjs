@@ -19,16 +19,18 @@ const step = (id, provider, from, lane = 'text', config = {}) => ({ id, provider
 const echo = (from) => step('response_1', 'response', from, 'text', { lanes: [] });
 const said = (output) => JSON.stringify(output?.result?.text ?? '');
 
-// alice publishes a pipe with a README to her @me (SDK setup); its address.
-async function publish(ctx, slug, title, components, parameters) {
+// alice publishes a pipe with a README to her @me, or to each rung in `to` (SDK setup); its address.
+async function publish(ctx, slug, title, components, parameters, { source = 'webhook_1', to = ['@me'] } = {}) {
 	const dir = path.join(ctx.scratch, slug);
 	fs.mkdirSync(dir, { recursive: true });
-	const pipe = { name: title, schema: 2, source: 'webhook_1', project_id: crypto.randomUUID(), components, ...(parameters ? { parameters } : {}) };
+	const pipe = { name: title, schema: 2, source, project_id: crypto.randomUUID(), components, ...(parameters ? { parameters } : {}) };
 	const file = path.join(dir, `${slug}.pipe`);
 	fs.writeFileSync(file, JSON.stringify(pipe, null, 2));
 	fs.writeFileSync(path.join(dir, 'README.md'), `# ${title}\n\nA pipe the pipe journeys run by its address. Published by verify-rocketride-mcp.\n`);
-	const [r] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [file], kwargs: { deploy_to: '@me', comment: `rrv ${slug}` } }]);
-	ctx.check(`alice publishes "${title}" to her @me (SDK setup)`, r.ok, r.error ?? `version ${r.result?.artifact?.version}`);
+	for (const rung of to) {
+		const [r] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [file], kwargs: { deploy_to: rung, comment: `rrv ${slug}` } }]);
+		ctx.check(`alice publishes "${title}" to ${rung === '@me' ? 'her @me' : rung} (SDK setup)`, r.ok, r.error ?? `version ${r.result?.artifact?.version}`);
+	}
 	return `${ctx.fixtures.orgs.A.developerId}.${pipe.project_id}`;
 }
 
@@ -162,6 +164,40 @@ export async function pipePermission(ctx) {
 		ctx.check(`${name} (${toolFor(ctx, name)}) with that inline run's token still works on her database`, !r.error && answered[name](r.result), text(r));
 	}
 	await stop(ctx, op, tokens);
+	await runNow(ctx, s, op);
+}
+
+// deploy.run starts a deployed pipe's source now, so it follows the pipe's permission as kind "pipe"
+// does. Two scan pipes: the File Store source alone (read), and beside the file system tool
+// (destructive), deployed at alice's @me and at Alpha.
+async function runNow(ctx, s, op) {
+	const scan = { id: 'source_1', provider: 'filestore_source', config: { parameters: { path: 'rrv-scan' } } };
+	const files = { id: 'files_1', provider: 'tool_filesystem', config: {} };
+	const read = await publish(ctx, 'scanread', 'RRV scan', [scan], undefined, { source: 'source_1' });
+	const destructive = await publish(ctx, 'scanfiles', 'RRV scan beside the file tool', [scan, files], undefined, { source: 'source_1', to: ['@me', '@Alpha'] });
+	const runNowOf = (address, team_id) => ({ kind: 'function', name: 'deploy.run', args: { project_id: address.split('.').at(-1), source_id: 'source_1', team_id } });
+
+	const wrong = await ctx.call(s, 'execute_write', runNowOf(read, '@me'));
+	ctx.check('deploy.run of the read pipe through execute_write is refused, naming execute_read', wrong.error && wrong.body?.error_type === 'WrongTool' && wrong.body?.tool === 'execute_read', text(wrong));
+	const ran = await ctx.call(s, 'execute_read', runNowOf(read, '@me'));
+	ctx.check('deploy.run of the read pipe runs through execute_read, unasked', !ran.error && ran.body?.result?.token, text(ran));
+	await stop(ctx, op, [wrong.body?.result?.token, ran.body?.result?.token]);
+
+	const runs = async () => ((await op('get_tasks', {})).result ?? []).filter((t) => (t.address ?? '').startsWith(destructive));
+	for (const team_id of ['@me', '@Alpha']) {
+		const call = (tool, answer) => ({ tool, arguments: runNowOf(destructive, team_id), answer });
+		const [write, no] = await ctx.mrtr('alice', [call('execute_write', 'decline'), call('execute_destructive', 'decline')]);
+		ctx.check(`deploy.run of the destructive pipe on ${team_id} through execute_write, from a client that declines every question, is refused unasked, naming execute_destructive`, write.body?.error_type === 'WrongTool' && write.body?.tool === 'execute_destructive' && !write.asked?.length, text(write));
+		ctx.check(`deploy.run of it on ${team_id} through execute_destructive asks first, naming the pipe on that rung, and the decline stops it`, no.asked?.length === 1 && no.asked[0].message.includes(`${team_id}/${destructive}`) && no.body?.error_type === 'Declined', no.asked?.[0]?.message ?? text(no));
+		const after = await runs();
+		ctx.check(`no run of it started on ${team_id} (execute_read get_tasks)`, after.length === 0, JSON.stringify(after.map((t) => t.token)));
+		const [yes] = await ctx.mrtr('alice', [call('execute_destructive', 'accept')]);
+		ctx.check(`accepting starts it on ${team_id}`, yes.asked?.length === 1 && yes.body?.ok === true && yes.body?.result?.token, text(yes));
+		await stop(ctx, op, [write.body?.result?.token, no.body?.result?.token, yes.body?.result?.token, ...after.map((t) => t.token)]);
+	}
+	const own = `=user/${ctx.fixtures.users.alice.userId}`;
+	const [mine] = await ctx.mrtr('alice', [{ tool: 'execute_destructive', arguments: runNowOf(destructive, own), answer: 'decline' }]);
+	ctx.check(`deploy.run of it on her own space as deploy.list names it (=user/<her id>) asks the same question as on @me`, mine.asked?.length === 1 && mine.asked[0].message.includes(`@me/${destructive}`) && mine.body?.error_type === 'Declined', mine.asked?.[0]?.message ?? text(mine));
 }
 
 // What tool, database.* and restart take to act on a run directly: the reads select 1 as one, and

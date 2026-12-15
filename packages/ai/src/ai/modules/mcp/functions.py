@@ -104,6 +104,7 @@ class Function:
         local_engine_only: Offered only on a self-hosted engine.
         targets: The arguments that say whose a change is, for the ask before ``@org`` and ``@public``.
         untrusted: Its result carries text someone else may have written.
+        starts_pipe: It starts a deployed pipe, so the pipe's permission names its tool, not ``kind``.
         check: ``check(args)`` returns the call's keyword arguments, or raises ``ValidationError``.
         run: ``await run(engine, tasks, kwargs)`` calls the function with checked arguments as the
             caller; ``engine`` is the request's ``EngineClient``.
@@ -117,6 +118,7 @@ class Function:
     local_engine_only: bool
     targets: Tuple[str, ...]
     untrusted: bool
+    starts_pipe: bool
     check: Callable[[Dict[str, Any]], Dict[str, Any]]
     run: Callable[[Any, Any, Dict[str, Any]], Awaitable[Any]]
 
@@ -156,6 +158,7 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
             local_engine_only=name in LOCAL_ENGINE_ONLY,
             targets=targets,
             untrusted=entry.get('untrusted') is True,
+            starts_pipe=entry.get('starts_pipe') is True,
             check=check,
             run=run,
         )

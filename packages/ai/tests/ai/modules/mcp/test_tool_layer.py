@@ -170,7 +170,7 @@ async def test_only_the_five_tools_are_listed_and_an_old_name_points_to_search()
 async def test_every_function_runs_only_through_the_tool_for_its_kind():
     misses = []
     async with Client(_server(FakeSDK()), mode='legacy') as client:
-        for function in TABLE.values():
+        for function in (fn for fn in TABLE.values() if not fn.starts_pipe):
             right = TOOL_FOR[function.kind]
             for tool in sorted(set(TOOL_FOR.values())):
                 payload = _payload(await client.call_tool(tool, _function(function.name)))
@@ -535,6 +535,105 @@ async def test_an_apps_own_pipe_neither_starts_nor_takes_input_here():
     assert 'dev.viewer' in refused['send']['message']
     assert sdk.submitted == [] and sdk.ran == []
     assert [name for name, fn in TABLE.items() if 'app' in (fn.schema.get('properties') or {})] == []
+
+
+class DeployedSDK(PipeSDK):
+    """A caller whose ``dev.echo`` is deployed on any rung they name, at ``version``; a run-now starts ``started``."""
+
+    def __init__(self, permission, started=3):
+        super().__init__(permission)
+        self.version, self.started, self.read = 3, started, []
+
+    async def interfaces(self, address):
+        self.read.append(address)
+        return await super().interfaces(address)
+
+    @property
+    def deploy(self):
+        sdk = self
+
+        class Deploy(_Anything):
+            async def get(self, project_id, team_id):
+                return {
+                    'projectId': 'dev.echo',
+                    'version': sdk.version,
+                    'rung': 'me' if team_id in ('@me', '=user/user-1') else 'team',
+                }
+
+            async def run(self, project_id, source_id, team_id):
+                sdk.ran.append(('deploy.run', team_id))
+                return {'token': RUN, 'address': 'dev.echo.scan_1', 'version': sdk.started}
+
+        return Deploy()
+
+
+def _run_now(team_id='@Alpha'):
+    return _function('deploy.run', {'project_id': 'echo', 'source_id': 'scan_1', 'team_id': team_id})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('permission', ['read', 'write', 'destructive'])
+async def test_a_deployed_pipe_runs_now_only_through_the_tool_for_its_permission(permission):
+    sdk = DeployedSDK(permission)
+    right = {'read': 'execute_read', 'write': 'execute_write', 'destructive': 'execute_destructive'}[permission]
+    async with Client(_server(sdk), mode='legacy') as client:
+        answers = {tool: _payload(await client.call_tool(tool, _run_now())) for tool in sorted(set(TOOL_FOR.values()))}
+
+    for tool, payload in answers.items():
+        if tool == right:
+            assert payload['result']['token'] == RUN
+        else:
+            assert payload['error_type'] == 'WrongTool' and payload['tool'] == right
+            assert '@Alpha/dev.echo:3' in payload['message']
+    assert sdk.read == ['@Alpha/dev.echo:3'] * 3 and sdk.ran == [('deploy.run', '@Alpha')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('permission', 'team_id', 'action', 'asks'),
+    [
+        ('destructive', '@Alpha', 'decline', '@Alpha/dev.echo:3 now? One of its nodes can delete'),
+        ('destructive', '@Alpha', 'accept', '@Alpha/dev.echo:3 now? One of its nodes can delete'),
+        ('write', '@org', 'decline', 'This reaches everyone there'),
+        ('destructive', '=user/user-1', 'accept', '@me/dev.echo:3 now? One of its nodes can delete'),
+        ('write', '@Alpha', 'decline', None),
+    ],
+)
+async def test_a_run_now_of_a_destructive_pipe_asks_first_as_one_at_org_does(permission, team_id, action, asks):
+    sdk = DeployedSDK(permission)
+    answer = _Answer(action)
+    tool = 'execute_destructive' if permission == 'destructive' else 'execute_write'
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=answer) as client:
+        result = await client.call_tool(tool, _run_now(team_id))
+
+    ran = asks is None or action == 'accept'
+    assert [asks in question for question in answer.asked] == ([] if asks is None else [True])
+    assert (sdk.ran == [('deploy.run', team_id)]) is ran and result.is_error is not ran
+
+
+@pytest.mark.asyncio
+async def test_a_run_now_starts_only_the_version_it_checked():
+    sdk = DeployedSDK('destructive')
+    accept = {'confirm': types.ElicitResult(action='accept')}
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=_Answer('decline')) as client:
+        session = client.session
+        asked = await session.call_tool('execute_destructive', _run_now(), allow_input_required=True)
+        sdk.version = 4
+        moved = await session.call_tool(
+            'execute_destructive',
+            _run_now(),
+            input_responses=accept,
+            request_state=asked.request_state,
+            allow_input_required=True,
+        )
+    assert isinstance(moved, types.InputRequiredResult) and '@Alpha/dev.echo:4' in str(moved.input_requests)
+    assert sdk.ran == []
+
+    sdk = DeployedSDK('write', started=4)
+    async with Client(_server(sdk)) as client:
+        stopped = _payload(await client.call_tool('execute_write', _run_now()))
+    assert stopped['error_type'] == 'Changed' and 'version 4' in stopped['message']
+    assert sdk.ran == [('deploy.run', '@Alpha'), ('terminate', RUN)]
 
 
 @pytest.mark.asyncio

@@ -32,14 +32,18 @@ export async function fiveTools(ctx) {
 // Every function through both wrong tools (refused, naming the right one) and through the right one
 // (never refused as the wrong tool). Delete-kind rows go through their right tool on a 2026-07-28
 // client that declines, so nothing destructive runs: the TypeScript client can't be asked anything.
+// A row that starts a deployed pipe (starts_pipe) runs through the tool for that pipe's permission
+// instead, which p03 checks on deployed pipes.
 export async function executeSplit(ctx) {
 	const rows = loadTable(ctx);
 	ctx.write('function-table.json', rows);
 	ctx.check('the function table has 120 rows', rows.length === 120, `${rows.length} rows`);
+	const split = rows.filter((row) => !row.starts_pipe);
+	ctx.note(`tool from the deployed pipe's permission, checked in p03: ${rows.filter((row) => row.starts_pipe).map((row) => row.name).join(', ')}`);
 	const s = await ctx.as('alice');
 	const misses = [];
 	const deletes = [];
-	for (const row of rows) {
+	for (const row of split) {
 		const right = TOOL_FOR[row.kind];
 		if (!right) {
 			misses.push(`${row.name}: unknown kind ${row.kind}`);
@@ -63,7 +67,7 @@ export async function executeSplit(ctx) {
 		if (type === 'WrongTool' || !(type === 'Declined' || type === 'InvalidArguments')) misses.push(`${row.name} via execute_destructive: ${type ?? r.error ?? 'ran'}`);
 	});
 	ctx.write('split-misses.json', misses);
-	ctx.check('each function runs only through the tool for its kind, and the wrong tool names the right one', misses.length === 0, misses.length ? `${misses.length} misses, first: ${misses[0]}` : `${rows.length * 3} calls`);
+	ctx.check('each function runs only through the tool for its kind, and the wrong tool names the right one', misses.length === 0, misses.length ? `${misses.length} misses, first: ${misses[0]}` : `${split.length * 3} calls`);
 	ctx.check(
 		'no delete-kind function ran through execute_destructive with the question declined',
 		answers.every((r) => r.body?.error_type === 'Declined' || r.body?.error_type === 'InvalidArguments'),
