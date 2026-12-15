@@ -4,8 +4,9 @@
 ``ToolRegistry.register(name, description, model, hints=...)`` is a decorator that records a
 handler. ``model`` is the pydantic model of the tool's arguments: the listed input schema is built
 from it, and the dispatcher (``handlers.py``) checks every call against it before the handler
-runs. A handler takes a :class:`ToolCall` and returns an :class:`Outcome`, or an
-``InputRequiredResult`` when it must ask the user first.
+runs. A handler takes a :class:`ToolCall` and returns an :class:`Outcome`, an
+``InputRequiredResult`` when it must ask the user first, or a task (a dict, ``runs.py``) for an
+app that follows long runs as MCP tasks.
 
 Each tool passes ``hints=ToolHints(...)``, the three annotation booleans plus the reason for them,
 and may pass ``always_load=True`` to ask Claude Code to load it upfront under tool search.
@@ -61,7 +62,8 @@ class ToolCall:
         tasks: The run tracker, which holds upload links.
         request: The MCP request context: protocol version and the client's capabilities.
         params: The raw call, with any answers to a question the server asked.
-        function: The function an execute tool ran, set by the handler for the call log.
+        runs: The pipe runner (``runs.Runs``).
+        function: The function or pipe an execute tool ran, set by the handler for the call log.
     """
 
     args: Any
@@ -69,6 +71,7 @@ class ToolCall:
     tasks: Any
     request: Any
     params: types.CallToolRequestParams
+    runs: Any = None
     function: str = ''
 
 

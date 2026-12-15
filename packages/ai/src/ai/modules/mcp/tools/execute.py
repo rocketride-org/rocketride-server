@@ -13,24 +13,39 @@ the destructive tool's marks still make apps ask on their own.
 
 A call that gets no answer from the engine within ``CALL_SECONDS`` returns a ``Timeout`` error.
 
-``kind: "pipe"`` is accepted by the schema and refused until running pipes by address is built.
+``kind: "pipe"`` runs a published pipe by its address. The server first reads the pipe's
+``interfaces()`` as the caller: the version that would run, its permission (the most permissive of
+its nodes') and its parameters. It refuses the wrong tool with the same error a function gets, and
+any parameter the pipe does not let a model set (``tool: false``), and asks first when the pipe is
+destructive. Then the runner (``runs.py``) runs that rung and version, so the check and the run see
+the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
+``submit`` and ``send`` take an inline pipeline or a run token, never an address, so no pipe runs by
+address past that check.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional
 
 import mcp.types as types
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .. import identity
 from ..errors import ToolError, declined, invalid_arguments, unknown_function, wrong_tool
 from ..functions import Function, encode
+from ..runs import owner_of, wants_task
 from ..tooling import Outcome, ToolCall, ToolHints, ToolRegistry
 
 TOOL_FOR_KIND = {'read': 'execute_read', 'write': 'execute_write', 'delete': 'execute_destructive'}
+
+# A pipe's permission, the most any of its nodes can do, names its tool the way a function's kind does.
+TOOL_FOR_PERMISSION = {'read': 'execute_read', 'write': 'execute_write', 'destructive': 'execute_destructive'}
+
+# Arguments through which a function would run a published pipe by its address.
+_ADDRESS_ARGS = {'submit': 'name', 'send': 'token', 'send_files': 'token'}
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
 CALL_SECONDS = 120
@@ -41,7 +56,11 @@ _PAGING_ARGS = ('page', 'page_size', 'offset', 'length', 'max_events', 'max_byte
 
 _SHARED = (
     'Pass {kind: "function", name, args}: search gives the name and the schema args must match. '
-    'A function of another kind returns an error naming the tool that runs it. '
+    'To run a published pipe, pass {kind: "pipe", name: "<developerId>.<pipelineId>", args: {text, files, '
+    'params}}: text is one input, files are paths in your store (each one input), and params sets the '
+    'parameters the pipe lets a model set. A function or pipe of another kind returns an error naming the '
+    'tool that runs it. A pipe still running after 45 seconds answers status "running" with its token and '
+    'output_path and keeps going: call monitor with the token until it is done, then fs_read output_path. '
     'The result is {ok: true, result}; a failure is {ok: false, error_type, message, hint}. '
     'RocketRide API docs: https://docs.rocketride.ai'
 )
@@ -50,7 +69,7 @@ DESCRIPTIONS = {
     'execute_read': (
         'Run a RocketRide function that only reads: list and describe components, check runs, read '
         'logs, traces and files in your store, and look up deployments, connections, account and '
-        'billing. ' + _SHARED
+        'billing. Also runs published pipes whose nodes only read; those runs still spend credits. ' + _SHARED
     ),
     'execute_write': (
         'Run a RocketRide function that changes something: start, feed, restart or stop pipeline '
@@ -58,12 +77,14 @@ DESCRIPTIONS = {
         "credits, and a pipeline's nodes can call outside services. A change aimed at @org or @public "
         'asks the user first; if they decline, the call stops with error_type Declined. Publishing a '
         'pipe needs a real README: create the pipe with deploy.create_pipe, write README.md beside the '
-        '.pipe file, then deploy it with deploy.add_pipe. ' + _SHARED
+        '.pipe file, then deploy it with deploy.add_pipe. Also runs published pipes whose nodes change '
+        'something. ' + _SHARED
     ),
     'execute_destructive': (
         "Run a RocketRide function that deletes something or can't be undone: delete files, folders, "
         'templates, logs, deployments or connections, run raw database statements, call a node tool '
-        'directly, or reply to a store reviewer. The server asks the user before every call; if they '
+        'directly, reply to a store reviewer, or run a published pipe with a node that can delete or cannot '
+        'be undone. The server asks the user before every call; if they '
         'decline, the call stops with error_type Declined, and you should not retry unless the user '
         'asks. ' + _SHARED
     ),
@@ -100,13 +121,38 @@ class ExecuteArgs(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     kind: Literal['function', 'pipe'] = Field(
-        description='"function" for a RocketRide function. "pipe" (a published pipe by its address) is not '
-        'available on this server yet.'
+        description='"function" for a RocketRide function, or "pipe" for a published pipe by its address.'
     )
-    name: str = Field(min_length=1, description='The function name from search, such as fs_read or deploy.list.')
+    name: str = Field(
+        min_length=1,
+        description="The function name from search, such as fs_read or deploy.list, or the pipe's address, such "
+        'as acme.summarize.',
+    )
     args: Dict[str, Any] = Field(
-        default_factory=dict, description="The function's arguments, matching the schema search returned."
+        default_factory=dict,
+        description="The function's arguments, matching the schema search returned. For a pipe: text, files "
+        '(paths in your store) and params (by name).',
     )
+
+
+class PipeArgs(BaseModel):
+    """What a pipe run takes: one input of text, one input per store file, and its parameters."""
+
+    model_config = ConfigDict(extra='forbid')
+
+    text: Optional[str] = Field(default=None, description='Text to send the pipe as one input.')
+    files: List[str] = Field(
+        default_factory=list, description='Paths of files in your store; each is sent to the pipe as one input.'
+    )
+    params: Dict[str, Any] = Field(
+        default_factory=dict, description='Values for the parameters the pipe lets a model set, by name.'
+    )
+
+    @model_validator(mode='after')
+    def _some_input(self) -> 'PipeArgs':
+        if self.text is None and not self.files:
+            raise ValueError('give the pipe text, files or both')
+        return self
 
 
 def register(registry: ToolRegistry, table: Dict[str, Function], *, local_engine: bool) -> None:
@@ -122,12 +168,7 @@ def _executor(tool: str, table: Dict[str, Function]):
     async def execute(call: ToolCall) -> Any:
         args: ExecuteArgs = call.args
         if args.kind == 'pipe':
-            raise ToolError(
-                'NotAvailable',
-                'Running a published pipe by its address is not available on this server yet.',
-                'To run a pipeline now, call execute_write with {kind: "function", name: "submit", args: '
-                '{pipeline: <the definition>, data: <the input>}}.',
-            )
+            return await _run_pipe(call, tool, args)
         fn = table.get(args.name)
         if fn is None:
             raise unknown_function(args.name)
@@ -139,39 +180,143 @@ def _executor(tool: str, table: Dict[str, Function]):
             kwargs = fn.check(args.args)
         except ValidationError as exc:
             raise invalid_arguments(exc, fn.schema, 'args') from None
-        deadline = asyncio.timeout(CALL_SECONDS)
-        try:
-            async with deadline:
-                question = await _question(fn, kwargs, call.engine)
-                if question:
-                    answer = _answer(call, tool, fn, kwargs)
-                    if answer is None and _can_ask(call.request):
-                        return _ask(call, tool, fn, kwargs, question)
-                    if answer is False:
-                        raise declined(fn.name)
-                result = await fn.run(call.engine, call.tasks, kwargs)
-        except TimeoutError:
-            if not deadline.expired():
-                raise
+        address = _pipe_address(fn.name, kwargs)
+        if address:
             raise ToolError(
-                'Timeout',
-                f'{fn.name} got no answer from the engine within {CALL_SECONDS} seconds. It may still finish.',
-                'Check whether it took effect (get_task_status, deploy.list or fs_stat) before calling it again: '
-                'a change sent twice can apply twice.',
-            ) from None
+                'UsePipe',
+                f'{fn.name} takes an inline pipeline or a run token here, not the address {address}: a published '
+                'pipe runs through the execute tool for its permission, which checks it first.',
+                f'Call the execute tool for the pipe with {{kind: "pipe", name: "{address}", args: {{text, files, '
+                'params}}}. The wrong tool answers with the right one.',
+            )
+        async with _deadline(fn.name):
+            question = await _question(fn, kwargs, call.engine)
+            if question:
+                answer = _answer(call, tool, fn.name, kwargs)
+                if answer is None and _can_ask(call.request):
+                    return _ask(call, tool, fn.name, kwargs, question)
+                if answer is False:
+                    raise declined(fn.name)
+            result = await fn.run(call.engine, call.tasks, kwargs)
         return Outcome({'ok': True, 'result': encode(result)}, untrusted=fn.untrusted, more=_more(fn))
 
     return execute
 
 
+@contextlib.asynccontextmanager
+async def _deadline(what: str) -> AsyncIterator[None]:
+    """At most ``CALL_SECONDS`` waiting on the engine, then a ``Timeout`` error with a hint."""
+    timeout = asyncio.timeout(CALL_SECONDS)
+    try:
+        async with timeout:
+            yield
+    except TimeoutError:
+        if not timeout.expired():
+            raise
+        raise ToolError(
+            'Timeout',
+            f'{what} got no answer from the engine within {CALL_SECONDS} seconds. It may still finish.',
+            'Check whether it took effect (get_task_status, deploy.list or fs_stat) before calling it again: '
+            'a change sent twice can apply twice.',
+        ) from None
+
+
+def _pipe_address(name: str, kwargs: Dict[str, Any]) -> str:
+    """The pipe address a function call names, or '' when it runs an inline pipeline or a run token."""
+    from ai.modules.task.task_control import is_control_id
+
+    arg = _ADDRESS_ARGS.get(name)
+    value = kwargs.get(arg) if arg else None
+    if not isinstance(value, str) or not value or (arg == 'token' and is_control_id(value)):
+        return ''
+    return value
+
+
+# ==== Pipes ========================================================================================
+
+
+async def _run_pipe(call: ToolCall, tool: str, args: ExecuteArgs) -> Any:
+    """Check the pipe as the caller (tool, parameters, files, asking first), then hand it to the runner."""
+    call.function = f'pipe {args.name}'
+    try:
+        pipe = PipeArgs.model_validate(args.args)
+    except ValidationError as exc:
+        raise invalid_arguments(exc, PipeArgs.model_json_schema(), 'args') from None
+    async with _deadline(f'The pipe {args.name}'):
+        found = await call.engine.with_sdk(lambda sdk: sdk.interfaces(args.name))
+        right = TOOL_FOR_PERMISSION.get(found.get('permission'), 'execute_destructive')
+        if right != tool:
+            raise wrong_tool(f'The pipe {args.name}', right)
+        settable = sorted(p['name'] for p in found.get('parameters') or [] if p.get('tool') is True)
+        refused = sorted(set(pipe.params) - set(settable))
+        if refused:
+            raise ToolError(
+                'InvalidArguments',
+                f'The pipe {args.name} does not let a model set {", ".join(refused)}.',
+                'Leave those out: the pipe keeps its own value. '
+                + (f'You may set: {", ".join(settable)}.' if settable else 'It has no parameters a model may set.'),
+                parameters=settable,
+            )
+        missing = [path for path in pipe.files if not await _is_file(call.engine, path)]
+        if missing:
+            raise ToolError(
+                'NotFound',
+                f'Not a file in your store: {", ".join(missing)}.',
+                'Check the paths with execute_read fs_list_dir, or put the files there with upload_file.',
+            )
+        target = _pinned(args.name, found)
+        if right == 'execute_destructive':
+            answer = _answer(call, tool, target, args.args)
+            if answer is None and _can_ask(call.request):
+                shown = _shown(args.args)
+                return _ask(
+                    call,
+                    tool,
+                    target,
+                    args.args,
+                    f'Allow RocketRide to run the pipe {target}? One of its nodes can delete or change things that '
+                    f'cannot be undone. Input: {shown}',
+                )
+            if answer is False:
+                raise declined(f'the pipe {args.name}')
+        owner = await owner_of(call.engine)
+    run = call.runs.start(owner, target, pipe.text, pipe.files, pipe.params)
+    if wants_task(call.request):
+        return call.runs.created(run)
+    return await call.runs.answer(run)
+
+
+def _pinned(name: str, found: Dict[str, Any]) -> str:
+    """The target that runs what ``interfaces()`` answered: its rung's root, the address and its version."""
+    from ai.modules.task.address import Target, format_target, parse_target
+
+    parsed = parse_target(name)
+    if parsed.address is None:
+        raise ToolError('InvalidArguments', 'A pipe is named by its address, not a run token.', 'Pass the address.')
+    rung = found.get('rung')
+    team = rung == 'team'
+    return format_target(
+        Target(rung, found.get('teamId', '') if team else '', team, parsed.address, found.get('version'))
+    )
+
+
+async def _is_file(engine: Any, path: str) -> bool:
+    stat = await engine.with_sdk(lambda sdk: sdk.fs_stat(path))
+    return bool(stat and stat.get('exists') and stat.get('type', 'file') == 'file')
+
+
 # ==== Asking first =================================================================================
+
+
+def _shown(kwargs: Dict[str, Any]) -> str:
+    """The arguments as a question shows them, cut to a readable length."""
+    shown = json.dumps(encode(kwargs), default=str)
+    return shown[:_PROMPT_ARGS_CHARS] + '...' if len(shown) > _PROMPT_ARGS_CHARS else shown
 
 
 async def _question(fn: Function, kwargs: Dict[str, Any], engine: Any) -> str:
     """What to ask the user before this call, or '' when it runs without asking."""
-    shown = json.dumps(encode(kwargs), default=str)
-    if len(shown) > _PROMPT_ARGS_CHARS:
-        shown = shown[:_PROMPT_ARGS_CHARS] + '...'
+    shown = _shown(kwargs)
     if fn.kind == 'delete':
         return f'Allow RocketRide to run {fn.name}? {fn.description} This cannot be undone. Arguments: {shown}'
     wide = await _wide_targets(fn, kwargs, engine) if fn.targets else []
@@ -213,9 +358,9 @@ def _is_wide(audience: Any) -> bool:
         return False
 
 
-def _state(tool: str, fn: Function, kwargs: Dict[str, Any]) -> str:
+def _state(tool: str, name: str, kwargs: Dict[str, Any]) -> str:
     """What the question was about: this call, by this caller. The library seals it for the round trip."""
-    call = json.dumps({'tool': tool, 'name': fn.name, 'args': encode(kwargs)}, sort_keys=True, default=str)
+    call = json.dumps({'tool': tool, 'name': name, 'args': encode(kwargs)}, sort_keys=True, default=str)
     caller = identity.CALLER_AUTH.get() or ''
     return json.dumps(
         {
@@ -226,11 +371,11 @@ def _state(tool: str, fn: Function, kwargs: Dict[str, Any]) -> str:
     )
 
 
-def _answer(call: ToolCall, tool: str, fn: Function, kwargs: Dict[str, Any]) -> Optional[bool]:
+def _answer(call: ToolCall, tool: str, name: str, kwargs: Dict[str, Any]) -> Optional[bool]:
     """The user's answer to this exact call's question: True, False, or None when there is none."""
     params = call.params
     response = (params.input_responses or {}).get(_CONFIRM)
-    if response is None or params.request_state != _state(tool, fn, kwargs):
+    if response is None or params.request_state != _state(tool, name, kwargs):
         return None
     action = response.get('action') if isinstance(response, dict) else getattr(response, 'action', None)
     return action == 'accept'
@@ -245,7 +390,7 @@ def _can_ask(request: Any) -> bool:
     return elicitation is not None and (elicitation.form is not None or elicitation.url is None)
 
 
-def _ask(call: ToolCall, tool: str, fn: Function, kwargs: Dict[str, Any], question: str) -> types.InputRequiredResult:
+def _ask(call: ToolCall, tool: str, name: str, kwargs: Dict[str, Any], question: str) -> types.InputRequiredResult:
     return types.InputRequiredResult(
         input_requests={
             _CONFIRM: types.ElicitRequest(
@@ -254,7 +399,7 @@ def _ask(call: ToolCall, tool: str, fn: Function, kwargs: Dict[str, Any], questi
                 )
             )
         },
-        request_state=_state(tool, fn, kwargs),
+        request_state=_state(tool, name, kwargs),
     )
 
 

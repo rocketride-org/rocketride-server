@@ -26,9 +26,13 @@ replacement link is refused once the instance it was minted for is gone.
 A run restarted or terminated OUTSIDE MCP never reaches this registry; the
 route asks the engine whether the control id is still live at upload time
 and drops that run's nonces when it is not (``drop_run_upload_nonces``).
+
+It also keeps the records of pipe runs (``runs.py``) by their random run id, which is the MCP
+task id; a finished one is kept ``RUN_KEEP_SECONDS``.
 """
 
 import secrets
+import time
 from typing import Any, Dict, List, Optional
 
 # Bound on registry size: entries leak when cleanup paths are skipped (a
@@ -44,6 +48,11 @@ MAX_TASKS = 512
 # unboundedly. The oldest nonce for that task is dropped first.
 MAX_UPLOAD_NONCES_PER_TASK = 8
 
+# Pipe runs (runs.py): a finished run's record is kept this long, and at most this many records
+# are kept, the oldest finished ones going first. A run still working is never dropped.
+RUN_KEEP_SECONDS = 24 * 60 * 60
+MAX_RUNS = 1024
+
 
 class TaskRegistry:
     """In-memory ``{address -> {'instance': control id, **metadata}}`` registry, FIFO-bounded at ``MAX_TASKS``.
@@ -56,6 +65,8 @@ class TaskRegistry:
         # nonce -> {'token': task address, 'instance': the control id it was
         #           minted for, 'caller_auth': credential or None}
         self._upload_nonces: Dict[str, Dict[str, Any]] = {}
+        # run id -> runs.Run
+        self._runs: Dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # Tasks
@@ -236,3 +247,25 @@ class TaskRegistry:
         """Forget every nonce bound to ``address``."""
         for nonce in [n for n, bound in self._upload_nonces.items() if bound['token'] == address]:
             self._upload_nonces.pop(nonce, None)
+
+    # ------------------------------------------------------------------
+    # Pipe run records (runs.py)
+    # ------------------------------------------------------------------
+
+    def add_run(self, run: Any) -> None:
+        """Keep the record of a pipe run under its ``id``."""
+        self._forget_runs()
+        self._runs[run.id] = run
+
+    def run(self, run_id: str) -> Optional[Any]:
+        """The record of the pipe run ``run_id``, or ``None`` when unknown or forgotten."""
+        self._forget_runs()
+        return self._runs.get(run_id)
+
+    def _forget_runs(self) -> None:
+        """Drop finished runs older than ``RUN_KEEP_SECONDS``, then the oldest finished ones over ``MAX_RUNS``."""
+        now = time.time()
+        finished = [run for run in self._runs.values() if run.finished_at is not None]
+        for run in finished:
+            if now - run.finished_at > RUN_KEEP_SECONDS or len(self._runs) >= MAX_RUNS:
+                self._runs.pop(run.id, None)
