@@ -1,13 +1,68 @@
 // Search journeys. p07 drives the catalog command's search mode (piece 4c) as each fixture
-// caller; the search tool's half arrives with piece 4e.
+// caller; the search tool's half arrives with piece 4e. p09 and p10 drive the engine's index
+// updates (piece 4d) through real deploy changes and the re-index command.
+import fs from 'node:fs';
 import path from 'node:path';
-import { searchPipes } from '../lib/launch.mjs';
-import { opsFor } from './ops.mjs';
+import { cleanEnv, engineOf, saasEnv, searchPipes } from '../lib/launch.mjs';
+import { instancePaths } from '../lib/instance.mjs';
+import { run, sleep } from '../lib/proc.mjs';
+import { echoPipe } from './context.mjs';
+import { loadTable, opsFor } from './ops.mjs';
 import { writeReadmePipe } from './today.mjs';
 
+const PY = path.join(path.dirname(path.dirname(new URL(import.meta.url).pathname)), 'py');
 const VECTOR_NODE = 'rocketride_vector_1';
 // catalog_search.FUNCTIONS_AUDIENCE: the audience every function row is indexed under.
 const FUNCTIONS = '@functions';
+// How long an index update may take to show: its tries span about 31 s (search_index.ATTEMPTS, BACKOFF).
+const UPDATE_WINDOW_MS = 90000;
+
+// Polls test() until it returns a truthy value or the window ends; a throw counts as not yet.
+async function until(test, { timeoutMs = UPDATE_WINDOW_MS, intervalMs = 2000 } = {}) {
+	const end = Date.now() + timeoutMs;
+	let last;
+	for (;;) {
+		try {
+			last = await test();
+			if (last) return { ok: true, value: last };
+		} catch (e) {
+			last = e.message;
+		}
+		if (Date.now() > end) return { ok: false, value: last };
+		await sleep(intervalMs);
+	}
+}
+
+// The index as RocketRide reads it through the index pipeline's vector node.
+function indexOf(ctx, pipes) {
+	const tool = async (name, input) => {
+		const [r] = await ctx.sdk('rocketride', [{ method: 'tool', kwargs: { tool: name, address: pipes.index, node_id: VECTOR_NODE, input } }]);
+		if (!r.ok) throw new Error(r.error);
+		return r.result;
+	};
+	return {
+		// A row's text, or null when the index holds no row with this id.
+		text: async (id) => {
+			const r = await tool('get', { object_id: id });
+			return r?.success === false ? null : (r?.chunks ?? []).map((c) => c.content).join('\n');
+		},
+		ids: async (parent) => {
+			const out = [];
+			for (;;) {
+				const r = await tool('list_documents', { parent, offset: out.length, limit: 1000 });
+				out.push(...(r?.documents ?? []).map((d) => d.object_id));
+				if (!r?.has_more || !(r?.documents ?? []).length) return out;
+			}
+		},
+	};
+}
+
+// Whether the catalog command's search finds this pipe for this caller.
+async function finds(ctx, who, query, pipe) {
+	const [r] = await ctx.sdk(who, [{ command: 'rrext_public_catalog', args: { kind: 'search', query, count: 20 } }]);
+	if (!r.ok) throw new Error(r.error);
+	return (r.result?.results ?? []).some((hit) => hit.kind === 'pipe' && hit.pipe === pipe);
+}
 
 // Every audience holds one pipe whose README shares a word new to this run. The engine's index
 // trigger is piece 4d, so the rows go straight into the index through index.pipe, as RocketRide.
@@ -112,12 +167,142 @@ export async function searchVisibility(ctx, searchesPipes) {
 
 	const off = await opsFor(ctx, await ctx.as('alice'))('deploy.disable', { project_id: project.off, team_id: audience.off });
 	ctx.check('alice switches off the version serving "off" at @org (MCP deploy.disable)', !off.error, off.message || 'disabled');
+	// The engine's index update (piece 4d) takes the row out. Written back once it has, the row is
+	// what an index that hasn't caught up with the switch-off holds.
+	const offRow = rows.find((row) => row.id === `pipe:${project.off}|${audience.off}`);
+	const taken = await until(async () => !(await indexed(audience.org)).includes(offRow.id));
+	const [back] = await ctx.sdk('rocketride', [{ method: 'submit', kwargs: { name: pipes.index, data: offRow.text, objinfo: { name: offRow.parent, objectId: offRow.id }, mimetype: 'text/plain' } }]);
 	const still = await indexed(audience.org);
-	ctx.check('the index still holds the row for "off": nothing re-indexed it', still.includes(`pipe:${project.off}|${audience.off}`) && still.includes(`pipe:${gone}|${audience.org}`), still.join(', '));
+	ctx.check('the index holds the switched-off pipe\'s row, written back after the index update took it out, and the removed pipe\'s row', taken.ok && back.ok && still.includes(offRow.id) && still.includes(`pipe:${gone}|${audience.org}`), `${taken.ok ? 'taken out' : 'never taken out'}; ${back.error ?? 'written back'}; ${still.join(', ')}`);
 	for (const who of ['alice', 'bob', 'alice_alpha']) results[`${who} after switch-off`] = await sees(who, before[who].filter((k) => k !== 'off'), ' (after the switch-off)');
 
 	ctx.write('search.json', { word, pipes, project, audience, gone, rows: rows.map(({ id, parent }) => ({ id, parent })), results, three, widened, indexedAtOrg: still });
 	const tool = searchesPipes(ctx);
 	if (tool) ctx.uncovered = `the search tool (piece 4e): ${tool}; these checks drive rrext_public_catalog through the SDK as each caller`;
 	else ctx.check('the search tool half of p07 is written', false, 'tools/search.py now calls the catalog command; piece 4e writes this half from features/search.md');
+}
+
+const ledger = (word, does) => `# RRV ledger\n\n${does} ${word} ledgers. Published by verify-rocketride-mcp.\n`;
+
+// p09: each deploy change reaches the engine's index trigger, which rewrites the pipe's rows from
+// what serves it now. Rows are read back through the index pipeline, as RocketRide.
+export async function indexLifecycle(ctx) {
+	const pipes = searchPipes(ctx.state, ctx.fixtures);
+	if (!ctx.check('the instance deployed the search pipelines in RocketRide\'s org', pipes, pipes ? pipes.index : 'the SaaS source has no apps/mcp-search')) return;
+	const { A } = ctx.fixtures.orgs;
+	const alpha = `=team/${A.teams.alpha.teamId}`;
+	const me = `=user/${ctx.fixtures.users.alice.userId}`;
+	const word = () => `rrv${crypto.randomUUID().slice(0, 8)}`;
+	const words = { first: word(), edited: word(), own: word() };
+	const index = indexOf(ctx, pipes);
+	const op = opsFor(ctx, await ctx.as('alice'));
+	const add = async (pipe, target, what) => {
+		const [r] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [pipe.file], kwargs: { deploy_to: target, comment: 'rrv index' } }]);
+		ctx.check(`alice ${what} (SDK deploy.add_pipe to ${target})`, r.ok, r.error ?? `version ${r.result?.artifact?.version}`);
+	};
+	const shows = async (id, test) => until(async () => test(await index.text(id)));
+
+	const dir = path.join(ctx.scratch, 'ledger');
+	const pipe = writeReadmePipe(dir, 'rrv index ledger', ledger(words.first, 'Sorts'), A.developerId);
+	const row = `pipe:${pipe.project}|${alpha}`;
+	await add(pipe, '@Alpha', 'publishes a pipe with its README');
+	const published = await shows(row, (text) => text?.includes(words.first));
+	ctx.check(`the engine indexes its README under @Alpha (${row})`, published.ok, String(published.value).slice(0, 200));
+	ctx.check('alice finds it by a word of its README', await finds(ctx, 'alice', words.first, pipe.project));
+
+	fs.writeFileSync(path.join(dir, 'README.md'), ledger(words.edited, 'Translates'));
+	await add(pipe, '@Alpha', 'publishes version 2 with an edited README');
+	const edited = await shows(row, (text) => text?.includes(words.edited) && !text.includes(words.first));
+	ctx.check('the @Alpha row now holds the edited README and nothing of the old one', edited.ok, String(edited.value).slice(0, 200));
+	ctx.check('alice finds it by a word of the edited README', await finds(ctx, 'alice', words.edited, pipe.project));
+
+	const off = await op('deploy.disable', { project_id: pipe.project, team_id: alpha });
+	ctx.check('alice switches off its @Alpha deployment (MCP deploy.disable)', !off.error, off.message || 'disabled');
+	const switchedOff = await shows(row, (text) => text === null);
+	ctx.check('the switch-off takes its row out of the index', switchedOff.ok, String(switchedOff.value).slice(0, 200));
+	ctx.check('alice no longer finds it', !(await finds(ctx, 'alice', words.edited, pipe.project)));
+
+	const own = writeReadmePipe(path.join(ctx.scratch, 'own'), 'rrv index own', ledger(words.own, 'Archives'), A.developerId);
+	const ownRow = `pipe:${own.project}|${me}`;
+	await add(own, '@me', 'publishes another pipe for herself');
+	const mine = await shows(ownRow, (text) => text?.includes(words.own));
+	ctx.check(`the engine indexes it under her own audience (${ownRow})`, mine.ok, String(mine.value).slice(0, 200));
+	ctx.check('alice finds it', await finds(ctx, 'alice', words.own, own.project));
+	const removed = await op('deploy.remove', { project_id: own.project, team_id: me });
+	ctx.check('alice removes that deployment (MCP deploy.remove)', !removed.error, removed.message || 'removed');
+	const gone = await shows(ownRow, (text) => text === null);
+	ctx.check('the removal takes its row out of the index', gone.ok, String(gone.value).slice(0, 200));
+	ctx.check('alice no longer finds it', !(await finds(ctx, 'alice', words.own, own.project)));
+	ctx.write('index-lifecycle.json', { words, pipe: pipe.project, own: own.project, rows: [row, ownRow] });
+}
+
+// The engine log's index-update lines for one pipe, from a byte offset.
+function updateLines(log, from, pipe) {
+	const fd = fs.openSync(log, 'r');
+	try {
+		const size = fs.fstatSync(fd).size;
+		const buf = Buffer.alloc(Math.max(0, size - from));
+		fs.readSync(fd, buf, 0, buf.length, from);
+		return buf.toString('utf8').split('\n').filter((line) => line.includes(`index update of pipe ${pipe} failed`));
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+// p10: with the index pipeline switched off, a publish's index update is tried again and then
+// logged, never failing the publish. The re-index command (sys.admin) repairs the index.
+export async function indexRetry(ctx) {
+	const pipes = searchPipes(ctx.state, ctx.fixtures);
+	if (!ctx.check('the instance deployed the search pipelines in RocketRide\'s org', pipes, pipes ? pipes.index : 'the SaaS source has no apps/mcp-search')) return;
+	const { A, R } = ctx.fixtures.orgs;
+	const alpha = `=team/${A.teams.alpha.teamId}`;
+	const word = `rrv${crypto.randomUUID().slice(0, 8)}`;
+	const index = indexOf(ctx, pipes);
+	const log = path.join(instancePaths(ctx.state.name).logs, 'saas.log');
+	const rocketride = opsFor(ctx, await ctx.as('rocketride'));
+	const indexAudience = { project_id: pipes.index, team_id: `=org/${R.orgId}` };
+	const pipe = writeReadmePipe(path.join(ctx.scratch, 'retry'), 'rrv index retry', ledger(word, 'Reconciles'), A.developerId);
+	const row = `pipe:${pipe.project}|${alpha}`;
+
+	let lines = [];
+	try {
+		const down = await rocketride('deploy.disable', indexAudience);
+		ctx.check('RocketRide switches off the index pipeline, so index updates fail (MCP deploy.disable)', !down.error, down.message || 'disabled');
+		const from = fs.statSync(log).size;
+		const [pub] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [pipe.file], kwargs: { deploy_to: '@Alpha', comment: 'rrv index retry' } }]);
+		ctx.check('alice publishes a pipe to @Alpha while the index is down, and the publish succeeds (SDK deploy.add_pipe)', pub.ok, pub.error ?? `version ${pub.result?.artifact?.version}`);
+		const failed = await until(() => updateLines(log, from, pipe.project).some((line) => / failed \d+ times/.test(line)), { timeoutMs: 120000 });
+		lines = updateLines(log, from, pipe.project);
+		ctx.write('engine-log.txt', lines.join('\n'));
+		const tries = lines.filter((line) => /\(attempt \d+ of \d+\)/.test(line));
+		const final = lines.filter((line) => / failed \d+ times/.test(line));
+		ctx.check('the engine tries the update again after each failure (engine log)', failed.ok && tries.length >= 2, `${tries.length} retry lines; see ${ctx.rel}/engine-log.txt`);
+		ctx.check('then logs the failure once, naming the re-index command (engine log)', final.length === 1 && final[0].includes('rrext_search_reindex'), final[0] ?? 'no final line');
+	} finally {
+		const up = await rocketride('deploy.enable', indexAudience);
+		ctx.check('RocketRide switches the index pipeline back on (MCP deploy.enable)', !up.error, up.message || 'enabled');
+	}
+	ctx.check('the failed update left the pipe out of the index', (await index.text(row)) === null, row);
+
+	// A pipe live at @Alpha from before the README rule, with none: re-indexing must leave it out.
+	const old = echoPipe('rrv index before the rule');
+	const oldName = `${A.developerId}.${old.project_id}`;
+	const spec = path.join(ctx.scratch, 'before-rule.json');
+	fs.writeFileSync(spec, JSON.stringify({ orgId: A.orgId, userId: ctx.fixtures.users.alice.userId, registryName: oldName, pipeline: old, audience: alpha, billingTeam: A.teams.alpha.teamId }));
+	const seeded = await run({ cmd: engineOf(ctx.worktree), args: [path.join(PY, 'publish_before_rule.py'), spec], cwd: ctx.scratch, env: saasEnv(ctx.state), logFile: path.join(ctx.dir, 'publish-before-rule.log') });
+	ctx.check('a pipe with no README is live at @Alpha from before the rule (account calls the door made then)', seeded.code === 0, `exit ${seeded.code}; see ${ctx.rel}/publish-before-rule.log`);
+
+	const [refused] = await ctx.sdk('alice', [{ command: 'rrext_search_reindex', args: {} }]);
+	ctx.check('alice cannot run the re-index command: it needs sys.admin', !refused.ok && /sys\.admin/.test(refused.error ?? ''), refused.error ?? 'ran');
+	const [reindex] = await ctx.sdk('root', [{ command: 'rrext_search_reindex', args: { timeout: 600000 } }]);
+	ctx.write('reindex.json', reindex);
+	ctx.check('root runs the re-index command, and no pipe fails (SDK rrext_search_reindex)', reindex.ok && reindex.result?.failed?.length === 0 && reindex.result?.pipes > 0, JSON.stringify(reindex.result ?? reindex.error));
+	ctx.check('the re-index puts the pipe in the index with its README', (await index.text(row))?.includes(word), row);
+	ctx.check('alice finds it by a word of its README', await finds(ctx, 'alice', word, pipe.project));
+	ctx.check('the pipe live without a README stays out of the index', (await index.text(`pipe:${oldName}|${alpha}`)) === null, oldName);
+
+	const offered = loadTable(ctx).filter((fn) => fn.name !== 'send_files').map((fn) => `function:${fn.name}`).sort();
+	const held = (await index.ids(FUNCTIONS)).sort();
+	ctx.check(`the index holds one row per function a hosted engine offers (${offered.length}, all but the self-hosted send_files)`, JSON.stringify(held) === JSON.stringify(offered), `${held.length} rows`);
+	ctx.write('index-retry.json', { word, pipe: pipe.project, row, beforeRule: oldName, reindex: reindex.result, functionRows: held.length });
 }

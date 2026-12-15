@@ -1,10 +1,13 @@
-"""Deploy the MCP search pipelines to RocketRide's own org, as the engine's search key.
+"""Deploy the MCP search pipelines to RocketRide's own org, then run the first re-index, as a deployment would.
 
-Usage: RRV_KEY=<key> engine platform_pipes.py <uri> <apps/mcp-search dir> <work dir>
+Usage: RRV_KEY=<key> RRV_ADMIN_KEY=<key> engine platform_pipes.py <uri> <apps/mcp-search dir> <work dir>
 
 Each of src/index.pipe and src/search.pipe goes live at @org of the platform org with the
 app's README beside it (the README rule), copied into <work dir> so nothing in the SaaS
-checkout is touched. Prints each pipe's address and version; never the key.
+checkout is touched, as the engine's search key (RRV_KEY). Then the operator (RRV_ADMIN_KEY,
+sys.admin) runs rrext_search_reindex, so the function rows and every pipe are in the index
+before any journey searches. Prints each pipe's address and version and the re-index summary;
+never a key.
 """
 
 import asyncio
@@ -33,6 +36,16 @@ async def main() -> None:
             )
     finally:
         await client.disconnect()
+
+    admin = RocketRideClient(uri=uri, auth=os.environ['RRV_ADMIN_KEY'], env={})
+    await admin.connect()
+    try:
+        summary = await admin.call('rrext_search_reindex', timeout=600000)
+        print(json.dumps({'reindex': summary}))
+        if summary.get('failed'):
+            sys.exit(f'the re-index failed for {summary["failed"]}')
+    finally:
+        await admin.disconnect()
 
 
 asyncio.run(main())

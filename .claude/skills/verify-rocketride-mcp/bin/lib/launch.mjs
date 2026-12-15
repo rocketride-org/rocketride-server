@@ -307,7 +307,7 @@ async function startSaas(state) {
 	await waitMcp('saas engine', `http://127.0.0.1:${state.ports.saas}/mcp`, fixtures.users.alice.key, rec);
 	if (pipes) {
 		const uri = `http://127.0.0.1:${state.ports.saas}`;
-		await step(state, 'search-pipes', [engineOf(state.worktree), path.join(PY, 'platform_pipes.py'), uri, pipes.app, path.join(p.tmp, 'search-pipes')], p.tmp, cleanEnv({ RRV_KEY: fixtures.users.rocketride.key }));
+		await step(state, 'search-pipes', [engineOf(state.worktree), path.join(PY, 'platform_pipes.py'), uri, pipes.app, path.join(p.tmp, 'search-pipes')], p.tmp, cleanEnv({ RRV_KEY: fixtures.users.rocketride.key, RRV_ADMIN_KEY: fixtures.users.root.key }));
 	}
 }
 
