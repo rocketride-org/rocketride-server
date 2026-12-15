@@ -23,8 +23,12 @@ The functions in ``_ADDRESS_ARGS`` (``submit``, the ones that feed a run, ``tool
 and ``restart``) take an inline pipeline or the run token of one, never a pipe's address or a
 published pipe's run, so none of them runs a published pipe or reaches its run past that check.
 ``deploy.run``, which starts a deployed pipe's source now, gets the same check (its row's
-``starts_pipe``): the version its deployment points at, read as the caller, decides its tool and
-whether it asks.
+``starts_pipe: now``): the version its deployment points at, read as the caller, decides its tool and
+whether it asks. The calls that arm a deployed pipe's schedule (``starts_pipe: later``: setting or
+resuming one, enabling or deploying to a deployment that has one) run through the more permissive of
+their kind's tool and the pipe's, and ask when it is destructive. ``deploy.add`` and
+``deploy.add_pipe`` can't check a version before it exists, so they refuse ``deploy_to`` onto a
+deployment with a schedule. Anything armed that isn't the version checked is paused or disabled after.
 No function here takes an app's own pipe (``app``), and those take no run of one either: running
 published apps isn't part of this server.
 """
@@ -33,15 +37,16 @@ import asyncio
 import contextlib
 import hashlib
 import json
-from typing import Any, AsyncIterator, Dict, List, Literal, NamedTuple, Optional
+from typing import Any, AsyncIterator, Dict, List, Literal, NamedTuple, Optional, Tuple
 
 import mcp.types as types
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from rocketride.core.exceptions import CommandException
 
 from .. import identity
 from ..errors import ToolError, declined, invalid_arguments, unknown_function, wrong_tool
-from ..functions import APP_PIPE_PARAM, Function, encode
+from ..functions import APP_PIPE_PARAM, Function, encode, read_pipe
 from ..runs import owner_of, wants_task
 from ..tooling import Outcome, ToolCall, ToolHints, ToolRegistry
 
@@ -102,7 +107,7 @@ DESCRIPTIONS = {
         "Run a RocketRide function that deletes something or can't be undone: delete files, folders, "
         'templates, logs, deployments or connections, run raw database statements, call a node tool '
         'directly, reply to a store reviewer, or run a published pipe with a node that can delete or cannot '
-        'be undone. The server asks the user before every call in apps that can show the question; if they '
+        'be undone, now or on a schedule. The server asks the user before every call in apps that can show the question; if they '
         'decline, the call stops with error_type Declined, and you should not retry unless the user '
         'asks. ' + _SHARED
     ),
@@ -203,9 +208,11 @@ def _executor(tool: str, table: Dict[str, Function]):
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
             asked, question = fn.name, await _question(fn, kwargs, call.engine)
-            deployed = await _deployed_pipe(tool, kwargs, call.engine) if fn.starts_pipe else None
+            deployed = await _deployed_pipe(fn, tool, kwargs, call.engine) if fn.starts_pipe else None
             if deployed:
                 asked, question = deployed.target, deployed.question or question
+            elif right != tool:
+                raise wrong_tool(fn.name, right)
             if question:
                 answer = _answer(call, tool, asked, kwargs)
                 if answer is None and _can_ask(call.request):
@@ -213,8 +220,10 @@ def _executor(tool: str, table: Dict[str, Function]):
                 if answer is False:
                     raise declined(fn.name)
             result = await fn.run(call.engine, call.tasks, kwargs)
-            if deployed:
+            if fn.starts_pipe == 'now':
                 await _started_as_checked(call.engine, deployed, result)
+            elif fn.starts_pipe:
+                await _armed_as_checked(fn, call.engine, kwargs, deployed, result)
         return Outcome({'ok': True, 'result': encode(result)}, untrusted=fn.untrusted, more=_more(fn))
 
     return execute
@@ -358,35 +367,154 @@ async def _is_file(engine: Any, path: str) -> bool:
 
 
 class _Deployed(NamedTuple):
-    """The deployed pipe ``deploy.run`` would start: ``<rung>/<address>:<version>``, and its question if destructive."""
+    """The deployed pipe a call starts or arms: ``<rung>/<address>:<version>``, and its question if destructive."""
 
     target: str
     version: Any
     question: str
 
 
-async def _deployed_pipe(tool: str, kwargs: Dict[str, Any], engine: Any) -> _Deployed:
-    """Check what ``deploy.run`` would start as ``{kind: "pipe"}`` checks a pipe, as the caller.
+# A call that arms a schedule runs through the more permissive of its kind's tool and the pipe's.
+_TOOL_RANK = list(TOOL_FOR_PERMISSION.values())
 
-    The deployment names the version a run-now starts, and ``interfaces()`` of that version on the
-    deployment's rung gives its permission. The wrong tool is refused, naming the right one.
+# The arming calls that arm one source's schedule, and those that deploy a version they add.
+_ONE_SCHEDULE = ('deploy.set_schedule', 'deploy.resume_schedule')
+_ADDS = ('deploy.add', 'deploy.add_pipe')
+
+
+async def _deployed_pipe(fn: Function, tool: str, kwargs: Dict[str, Any], engine: Any) -> Optional[_Deployed]:
+    """Check what a call starts or arms as ``{kind: "pipe"}`` checks a pipe, as the caller; None if it arms nothing.
+
+    The deployment names the version a run-now starts or a schedule runs (``deploy.deploy``: the one it
+    deploys), and that version's permission, read as the caller, names the tool: the pipe's own for
+    ``deploy.run``, the more permissive of it and the call's kind's for a call that arms a schedule.
+    The wrong tool is refused, naming the right one.
     """
-    team = kwargs['team_id']
-    deployment = await engine.with_sdk(lambda sdk: sdk.deploy.get(kwargs['project_id'], team))
+    if fn.starts_pipe == 'now':
+        team = kwargs['team_id']
+        deployment = await engine.with_sdk(lambda sdk: sdk.deploy.get(kwargs['project_id'], team))
+    else:
+        team, deployment = await _scheduled(fn, kwargs, engine)
+        if deployment is None:
+            return None
+    version = kwargs['version'] if fn.name == 'deploy.deploy' else deployment['version']
     # A personal deployment's own audience, =user/<uid>, is no task root; @me reads the same row
     root = '@me' if deployment.get('rung') == 'me' else team
-    target = f'{root}/{deployment["projectId"]}:{deployment["version"]}'
-    found = await engine.with_sdk(lambda sdk: sdk.interfaces(target))
-    right = TOOL_FOR_PERMISSION.get(found.get('permission'), 'execute_destructive')
+    target = f'{root}/{deployment["projectId"]}:{version}'
+    pipe = TOOL_FOR_PERMISSION.get(await _permission(engine, target, deployment['projectId'], version))
+    pipe = pipe or 'execute_destructive'
+    right = pipe if fn.starts_pipe == 'now' else max(pipe, TOOL_FOR_KIND[fn.kind], key=_TOOL_RANK.index)
     if right != tool:
-        raise wrong_tool(f'deploy.run of the pipe {target}', right)
-    question = ''
-    if right == 'execute_destructive':
-        question = (
-            f'Allow RocketRide to run the deployed pipe {target} now? One of its nodes can delete or change '
-            f'things that cannot be undone. Arguments: {_shown(kwargs)}'
+        raise wrong_tool(f'{fn.name} of the pipe {target}', right)
+    if pipe != 'execute_destructive':
+        return _Deployed(target, version, '')
+    if fn.starts_pipe == 'now':
+        does = f'run the deployed pipe {target} now?'
+    else:
+        does = f'run {fn.name} for the deployed pipe {target}? Its schedule will then run it unattended.'
+    question = (
+        f'Allow RocketRide to {does} One of its nodes can delete or change things that cannot be undone. '
+        f'Arguments: {_shown(kwargs)}'
+    )
+    return _Deployed(target, version, question)
+
+
+async def _scheduled(fn: Function, kwargs: Dict[str, Any], engine: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """The deployment whose schedule the call would arm, with its target; None when it arms none.
+
+    Setting a schedule (not clearing it) and resuming one always arm it. Enabling, deploying and
+    ``deploy_to`` arm the schedules a deployment already has that aren't paused; a target with no
+    deployment has none. ``deploy.add`` and ``deploy.add_pipe`` can't check a version before it
+    exists, so they refuse such a target.
+    """
+    if fn.name == 'deploy.set_schedule' and kwargs.get('schedule') in (None, 'manual'):
+        return '', None
+    team = kwargs.get('team_id') or kwargs.get('deploy_to')
+    if fn.name in _ONE_SCHEDULE:
+        return team, await engine.with_sdk(lambda sdk: sdk.deploy.get(kwargs['project_id'], team))
+    if not team:
+        return '', None
+    if fn.name == 'deploy.add_pipe':
+        _, pipe, _ = await engine.with_sdk(lambda sdk: read_pipe(sdk, kwargs['pipe_path']))
+    else:
+        pipe = kwargs.get('pipeline') or {}
+    project = kwargs.get('project_id') or pipe.get('project_id')
+    try:
+        deployment = await engine.with_sdk(lambda sdk: sdk.deploy.get(project, team)) if project else None
+    except CommandException:
+        # No deployment there yet: deploying makes one with no schedule.
+        deployment = None
+    if not deployment or not _arms(deployment, state=None):
+        return team, None
+    if fn.name in _ADDS:
+        raise ToolError(
+            'Scheduled',
+            f'{team} has a schedule for {deployment["projectId"]} that would run the new version before its '
+            'permission is checked.',
+            f'Call {fn.name} without deploy_to, then deploy.deploy with the new version: it checks the '
+            "version's permission and asks first when the pipe is destructive.",
         )
-    return _Deployed(target, deployment['version'], question)
+    return team, deployment
+
+
+def _arms(deployment: Dict[str, Any], *, state: Optional[str] = 'enabled', source: Optional[str] = None) -> bool:
+    """Whether the deployment has a schedule that fires (``source``'s alone if given), in ``state`` if given."""
+    if state and deployment.get('state') != state:
+        return False
+    schedules = deployment.get('schedules') or {}
+    return any(
+        (one or {}).get('cron') and not (one or {}).get('paused')
+        for name, one in schedules.items()
+        if source in (None, name)
+    )
+
+
+async def _permission(engine: Any, target: str, project: str, version: Any) -> Optional[str]:
+    """A deployed version's permission, read as the caller.
+
+    ``interfaces()`` of it on its rung, as a pipe run reads it. A deployment that is not enabled
+    answers no ``interfaces()``; then the version's pipeline from the registry, judged by the same
+    rule (``pipe_permission``) over the components the engine lists to the caller.
+    """
+    from ai.modules.task.interfaces import pipe_permission
+
+    try:
+        return (await engine.with_sdk(lambda sdk: sdk.interfaces(target))).get('permission')
+    except CommandException:
+        pipeline = await engine.with_sdk(lambda sdk: sdk.deploy.artifact(project, version))
+        services = (await engine.with_sdk(lambda sdk: sdk.get_services())).get('services') or {}
+
+    async def lookup(provider: str) -> Optional[Dict[str, Any]]:
+        return services.get(provider)
+
+    return await pipe_permission(pipeline or {}, lookup)
+
+
+async def _armed_as_checked(
+    fn: Function, engine: Any, kwargs: Dict[str, Any], deployed: Optional[_Deployed], result: Any
+) -> None:
+    """Pause or disable a schedule the call armed on another version than it checked: the deployment moved meanwhile."""
+    deployment = (result or {}).get('deployment') if fn.name in _ADDS else result
+    source = kwargs.get('source_id') if fn.name in _ONE_SCHEDULE else None
+    if not isinstance(deployment, dict) or not _arms(deployment, source=source):
+        return
+    if deployed and deployment.get('version') == deployed.version:
+        return
+    project = kwargs.get('project_id') or deployment.get('projectId')
+    team = kwargs.get('team_id') or kwargs.get('deploy_to')
+    if source:
+        await engine.with_sdk(lambda sdk: sdk.deploy.pause_schedule(project, source, team))
+        undone, again = f'its schedule for {source} was paused', 'deploy.resume_schedule'
+    else:
+        await engine.with_sdk(lambda sdk: sdk.deploy.disable(project, team))
+        undone, again = 'the deployment was disabled', 'deploy.enable'
+    checked = f'checked {deployed.target}' if deployed else 'saw no schedule there'
+    raise ToolError(
+        'Changed',
+        f'The deployment at {team} moved to version {deployment.get("version")} while {fn.name} {checked}, '
+        f'so {undone}.',
+        f'Call {again}: it checks the version the deployment points at now.',
+    )
 
 
 async def _started_as_checked(engine: Any, deployed: _Deployed, started: Any) -> None:

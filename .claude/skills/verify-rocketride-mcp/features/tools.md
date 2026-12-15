@@ -5,7 +5,7 @@ An app connected to `/mcp` sees five tools: `search`, `execute_read`, `execute_w
 ## Sub-features
 
 - `p01-five-tools`: only the 5 tools are listed on both engines; an old name errors and points to `search`. Body written.
-- `p02-execute-split`: each of the 120 functions in `operations.yaml` runs only through its kind's tool; the wrong tool errors naming the right one. A row with `starts_pipe` (`deploy.run`) runs through the tool for the deployed pipe's permission instead, which p03 checks. Body written.
+- `p02-execute-split`: each of the 120 functions in `operations.yaml` runs only through its kind's tool; the wrong tool errors naming the right one. A row with `starts_pipe` (`deploy.run`, and the calls that arm a schedule) runs through the tool for the deployed pipe's permission instead, which p03 checks. Body written.
 - `p06-asks`: destructive calls and `@org` or `@public` changes ask through the 2026-07-28 round trip; declining stops the call. Body written.
 - `p16-result-shapes`: results over 40,000 characters are cut with instructions; errors carry a hint; argument errors include the schema; untrusted content is marked. Body written.
 - `p17-call-log`: every call is logged with user, team, tool and outcome. Body written.

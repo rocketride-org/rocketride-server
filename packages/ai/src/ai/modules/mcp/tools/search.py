@@ -143,8 +143,10 @@ def asks_first(fn: Function) -> str:
     """When the server asks the user before running ``fn``."""
     if fn.kind == 'delete':
         return 'always'
-    if fn.starts_pipe:
+    if fn.starts_pipe == 'now':
         return 'when the pipe is destructive, or it reaches @org or @public'
+    if fn.starts_pipe:
+        return 'when a schedule it arms runs a destructive pipe, or it reaches @org or @public'
     return 'when it reaches @org or @public' if fn.targets else 'never'
 
 

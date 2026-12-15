@@ -144,10 +144,16 @@ Each tool runs only its own kind:
   directly, and messages to store reviewers. It also runs pipes with a node that can delete.
 
 A function sent to the wrong execute tool returns `WrongTool`, with the right tool in `tool`.
-`deploy.run` is the one exception to its group's column: it starts a deployed pipe now, so it runs
-through the tool for that pipe's permission, like a [published pipe](#run-a-published-pipe), and
-asks first when the pipe is destructive. Search names `execute_write` for it, and the wrong tool
-names the right one.
+Two exceptions follow a deployed pipe's permission. Search names `execute_write` for both, and the
+wrong tool names the right one:
+
+- `deploy.run` starts a deployed pipe now, so it runs through the tool for that pipe's permission,
+  like a [published pipe](#run-a-published-pipe), and asks first when the pipe is destructive.
+- A call that arms a schedule to run a deployed pipe later (`deploy.set_schedule` setting one,
+  `deploy.resume_schedule`, and `deploy.enable` or `deploy.deploy` on a deployment that has one) runs
+  through `execute_destructive` and asks first when the pipe is destructive. `deploy.add` and
+  `deploy.add_pipe` refuse a `deploy_to` whose deployment has a schedule; add the version, then
+  `deploy.deploy` it.
 
 ### Functions
 

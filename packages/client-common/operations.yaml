@@ -6,6 +6,9 @@
 # when it reaches @org or @public.
 # untrusted: the result carries text someone else may have written (files, logs, pipe outputs,
 # other publishers' text), which the MCP server marks as data, not instructions.
+# starts_pipe: now when it starts a deployed pipe, which then runs through the tool for the pipe's
+# permission; later when it can arm a deployed pipe's schedule, which then runs through the more
+# permissive of its kind's tool and the pipe's, and asks first when the pipe is destructive.
 
 # building: components, configuration, validation and templates
 
@@ -170,14 +173,16 @@ delete_log:
 # deploying: deployments, schedules, apps and publishing
 
 deploy.add:
-  description: Deploy a pipeline definition as its next version, and optionally to a target.
+  description: Deploy a pipeline definition as its next version, and optionally to a target. A deploy_to whose deployment has a schedule is refused; deploy the version there with deploy.deploy.
   group: deploying
   kind: write
+  starts_pipe: later
   target: deploy_to
 deploy.deploy:
-  description: Point a team's deployment at a published version.
+  description: Point a team's deployment at a published version. If the deployment has a schedule and that version is destructive, it runs through execute_destructive and asks first.
   group: deploying
   kind: write
+  starts_pipe: later
   target: team_id
 deploy.list:
   description: List the deployments you can see.
@@ -204,13 +209,14 @@ deploy.run:
   description: Start one deployed source now. It runs through the execute tool for the deployed pipe's permission, as the pipe does.
   group: deploying
   kind: write
-  starts_pipe: true
+  starts_pipe: now
   target: team_id
   untrusted: true
 deploy.enable:
-  description: Turn a team's disabled deployment back on.
+  description: Turn a team's disabled deployment back on. If it has a schedule and its pipe is destructive, it runs through execute_destructive and asks first.
   group: deploying
   kind: write
+  starts_pipe: later
   target: team_id
 deploy.disable:
   description: Turn off a team's deployment so nothing of it runs.
@@ -227,9 +233,10 @@ deploy.delete:
   group: deploying
   kind: delete
 deploy.set_schedule:
-  description: Set or clear one source's schedule on a deployment.
+  description: Set or clear one source's schedule on a deployment. Setting one for a destructive pipe runs through execute_destructive and asks first.
   group: deploying
   kind: write
+  starts_pipe: later
   target: team_id
 deploy.pause_schedule:
   description: Pause one source's schedule, keeping its settings.
@@ -237,9 +244,10 @@ deploy.pause_schedule:
   kind: write
   target: team_id
 deploy.resume_schedule:
-  description: Resume a paused source schedule.
+  description: Resume a paused source schedule. For a destructive pipe it runs through execute_destructive and asks first.
   group: deploying
   kind: write
+  starts_pipe: later
   target: team_id
 deploy.preview:
   description: Check a schedule and list its next run times.
@@ -250,9 +258,10 @@ deploy.set_source_config:
   group: deploying
   kind: write
 deploy.add_pipe:
-  description: Pack a pipeline folder from your store, with its README, and deploy it as its next version.
+  description: Pack a pipeline folder from your store, with its README, and deploy it as its next version. A deploy_to whose deployment has a schedule is refused; deploy the version there with deploy.deploy.
   group: deploying
   kind: write
+  starts_pipe: later
   target: deploy_to
 deploy.add_app:
   description: Pack an app folder from your store and deploy its source as its next version.

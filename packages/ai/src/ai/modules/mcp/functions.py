@@ -104,7 +104,9 @@ class Function:
         local_engine_only: Offered only on a self-hosted engine.
         targets: The arguments that say whose a change is, for the ask before ``@org`` and ``@public``.
         untrusted: Its result carries text someone else may have written.
-        starts_pipe: It starts a deployed pipe, so the pipe's permission names its tool, not ``kind``.
+        starts_pipe: ``now`` when it starts a deployed pipe (the pipe's permission names its tool, not
+            ``kind``), ``later`` when it can arm one's schedule (the more permissive of the two names it),
+            else ``None``.
         check: ``check(args)`` returns the call's keyword arguments, or raises ``ValidationError``.
         run: ``await run(engine, tasks, kwargs)`` calls the function with checked arguments as the
             caller; ``engine`` is the request's ``EngineClient``.
@@ -118,7 +120,7 @@ class Function:
     local_engine_only: bool
     targets: Tuple[str, ...]
     untrusted: bool
-    starts_pipe: bool
+    starts_pipe: Optional[str]
     check: Callable[[Dict[str, Any]], Dict[str, Any]]
     run: Callable[[Any, Any, Dict[str, Any]], Awaitable[Any]]
 
@@ -149,6 +151,8 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
         unknown = [arg for arg in targets if not isinstance(arg, str) or arg not in (schema.get('properties') or {})]
         if unknown:
             raise ValueError(f'{name}: target {unknown!r} is not one of its arguments')
+        if entry.get('starts_pipe') not in (None, 'now', 'later'):
+            raise ValueError(f'{name}: starts_pipe is now or later, not {entry["starts_pipe"]!r}')
         table[name] = Function(
             name=name,
             description=str(entry.get('description') or ''),
@@ -158,7 +162,7 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
             local_engine_only=name in LOCAL_ENGINE_ONLY,
             targets=targets,
             untrusted=entry.get('untrusted') is True,
-            starts_pipe=entry.get('starts_pipe') is True,
+            starts_pipe=entry.get('starts_pipe'),
             check=check,
             run=run,
         )
@@ -751,6 +755,29 @@ def _zip(entries: List[Tuple[str, bytes]]) -> bytes:
     return buffer.getvalue()
 
 
+async def read_pipe(client: Any, pipe_path: str) -> Tuple[str, Dict[str, Any], bytes]:
+    """The ``.pipe`` file at ``pipe_path`` in the caller's store: its store path, its pipeline and its bytes."""
+    from rocketride._json_numbers import parse_finite_float, reject_json_constant
+
+    path = _store_path(pipe_path)
+    base = path.rpartition('/')[2]
+    if not base.endswith('.pipe'):
+        raise ValueError(f'{pipe_path} is not a .pipe file')
+    [read] = await client.fs_read_many([path])
+    if not read.get('ok'):
+        raise ValueError(f'{pipe_path} does not exist')
+    pipe_bytes = read['data']
+    try:
+        pipe = json.loads(
+            pipe_bytes.decode('utf-8'), parse_float=parse_finite_float, parse_constant=reject_json_constant
+        )
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f'{base} is not valid JSON: {exc}') from exc
+    if not isinstance(pipe, dict):
+        raise ValueError(f'{base} must hold a JSON object')
+    return path, pipe, pipe_bytes
+
+
 async def deploy_add_pipe(
     client: Any, pipe_path: str, comment: Optional[str] = None, deploy_to: Optional[str] = None
 ) -> Any:
@@ -769,7 +796,6 @@ async def deploy_add_pipe(
         ``artifact``, plus ``deployment`` when ``deploy_to`` was given.
     """
     from rocketride._app_pack import MAX_ZIP_BYTES
-    from rocketride._json_numbers import parse_finite_float, reject_json_constant
     from rocketride._pipe_bundle import (
         MAX_ICON_BYTES,
         MAX_PIPE_README_BYTES,
@@ -780,22 +806,8 @@ async def deploy_add_pipe(
         validate_store_block,
     )
 
-    path = _store_path(pipe_path)
+    path, pipe, pipe_bytes = await read_pipe(client, pipe_path)
     folder, _, base = path.rpartition('/')
-    if not base.endswith('.pipe'):
-        raise ValueError(f'{pipe_path} is not a .pipe file')
-    [read] = await client.fs_read_many([path])
-    if not read.get('ok'):
-        raise ValueError(f'{pipe_path} does not exist')
-    pipe_bytes = read['data']
-    try:
-        pipe = json.loads(
-            pipe_bytes.decode('utf-8'), parse_float=parse_finite_float, parse_constant=reject_json_constant
-        )
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise ValueError(f'{base} is not valid JSON: {exc}') from exc
-    if not isinstance(pipe, dict):
-        raise ValueError(f'{base} must hold a JSON object')
 
     if 'store' in pipe:
         packed_pipe, packed_bytes = pipe, pipe_bytes

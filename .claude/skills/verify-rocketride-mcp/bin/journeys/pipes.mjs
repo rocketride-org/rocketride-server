@@ -198,6 +198,64 @@ async function runNow(ctx, s, op) {
 	const own = `=user/${ctx.fixtures.users.alice.userId}`;
 	const [mine] = await ctx.mrtr('alice', [{ tool: 'execute_destructive', arguments: runNowOf(destructive, own), answer: 'decline' }]);
 	ctx.check(`deploy.run of it on her own space as deploy.list names it (=user/<her id>) asks the same question as on @me`, mine.asked?.length === 1 && mine.asked[0].message.includes(`@me/${destructive}`) && mine.body?.error_type === 'Declined', mine.asked?.[0]?.message ?? text(mine));
+	await schedules(ctx, s, op, read, destructive);
+}
+
+// A call that arms a schedule runs the deployed pipe later, unattended, so it runs through the more
+// permissive of execute_write and the pipe's tool, and asks when the pipe is destructive. On the
+// same two scan pipes at @Alpha; each step reads the deployment back with deploy.get.
+async function schedules(ctx, s, op, read, destructive) {
+	const project = (address) => address.split('.').at(-1);
+	const fn = (name, args) => ({ kind: 'function', name, args });
+	const get = async (address) => (await op('deploy.get', { project_id: project(address), team_id: '@Alpha' })).result ?? {};
+	const armed = (dep) => dep.state === 'enabled' && Object.values(dep.schedules ?? {}).some((one) => one?.cron && !one.paused);
+	const cron = '0 3 * * *';
+	const at = (address, extra = {}) => ({ project_id: project(address), team_id: '@Alpha', ...extra });
+	const arming = (address) => ({
+		'deploy.set_schedule': at(address, { source_id: 'source_1', schedule: cron }),
+		'deploy.resume_schedule': at(address, { source_id: 'source_1' }),
+		'deploy.enable': at(address),
+	});
+	// Undo between steps through the SDK, so each step starts from a schedule that doesn't fire.
+	const disarm = (address, how) => ctx.sdk('alice', [{ method: `deploy.${how}`, args: how === 'pause_schedule' ? [project(address), 'source_1', '@Alpha'] : [project(address), '@Alpha'] }]);
+
+	const [readAt] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [path.join(ctx.scratch, 'scanread', 'scanread.pipe')], kwargs: { deploy_to: '@Alpha', comment: 'rrv scanread at Alpha' } }]);
+	ctx.check('alice deploys the read scan pipe at @Alpha too (SDK setup)', readAt.ok, readAt.error ?? `version ${readAt.result?.artifact?.version}`);
+	for (const [name, args] of Object.entries(arming(read))) {
+		if (name === 'deploy.resume_schedule') await disarm(read, 'pause_schedule');
+		if (name === 'deploy.enable') await disarm(read, 'disable');
+		const r = await ctx.call(s, 'execute_write', fn(name, args));
+		ctx.check(`${name} for the read pipe runs through execute_write, unasked, and its schedule fires (deploy.get)`, !r.error && armed(await get(read)), text(r));
+	}
+	await op('deploy.set_schedule', at(read, { source_id: 'source_1', schedule: null }));
+
+	for (const [name, args] of Object.entries(arming(destructive))) {
+		if (name === 'deploy.resume_schedule') await disarm(destructive, 'pause_schedule');
+		if (name === 'deploy.enable') await disarm(destructive, 'disable');
+		const call = (tool, answer) => ({ tool, arguments: fn(name, args), answer });
+		const [write, no] = await ctx.mrtr('alice', [call('execute_write', 'decline'), call('execute_destructive', 'decline')]);
+		ctx.check(`${name} for the destructive pipe through execute_write is refused unasked, naming execute_destructive`, write.body?.error_type === 'WrongTool' && write.body?.tool === 'execute_destructive' && !write.asked?.length, text(write));
+		ctx.check(`${name} through execute_destructive asks first, naming the pipe at @Alpha and its schedule, and the decline stops it`, no.asked?.length === 1 && no.asked[0].message.includes(`@Alpha/${destructive}`) && no.asked[0].message.includes('schedule') && no.body?.error_type === 'Declined', no.asked?.[0]?.message ?? text(no));
+		ctx.check(`after the decline no schedule of it fires (deploy.get)`, !armed(await get(destructive)), JSON.stringify(await get(destructive)));
+		const [yes] = await ctx.mrtr('alice', [call('execute_destructive', 'accept')]);
+		ctx.check(`accepting ${name} arms its schedule (deploy.get)`, yes.body?.ok === true && armed(await get(destructive)), text(yes));
+	}
+
+	const [v2] = await ctx.sdk('alice', [{ method: 'deploy.add_pipe', args: [path.join(ctx.scratch, 'scanfiles', 'scanfiles.pipe')], kwargs: { comment: 'rrv scanfiles v2' } }]);
+	const version = v2.result?.artifact?.version;
+	ctx.check('alice adds a new version of the destructive pipe, deployed nowhere (SDK setup)', v2.ok && version, v2.error ?? `version ${version}`);
+	const moved = fn('deploy.deploy', at(destructive, { version }));
+	const [write, no] = await ctx.mrtr('alice', [{ tool: 'execute_write', arguments: moved, answer: 'decline' }, { tool: 'execute_destructive', arguments: moved, answer: 'decline' }]);
+	ctx.check('deploy.deploy of it onto the scheduled @Alpha deployment through execute_write is refused, naming execute_destructive', write.body?.error_type === 'WrongTool' && write.body?.tool === 'execute_destructive' && write.body?.message?.includes(`:${version}`), text(write));
+	ctx.check('through execute_destructive it asks first, naming the new version, and the decline leaves @Alpha on the old one', no.asked?.[0]?.message?.includes(`@Alpha/${destructive}:${version}`) && no.body?.error_type === 'Declined' && (await get(destructive)).version !== version, no.asked?.[0]?.message ?? text(no));
+	const dir = 'rrv-h2';
+	await op('fs_write', { path: `${dir}/scanfiles.pipe`, content: fs.readFileSync(path.join(ctx.scratch, 'scanfiles', 'scanfiles.pipe'), 'utf8') });
+	await op('fs_write', { path: `${dir}/README.md`, content: '# RRV scan beside the file tool\n\nA pipe the schedule checks deploy.\n' });
+	const before = (await get(destructive)).version;
+	const added = await op('deploy.add_pipe', { pipe_path: `${dir}/scanfiles.pipe`, deploy_to: '@Alpha' });
+	ctx.check('deploy.add_pipe with deploy_to the scheduled @Alpha deployment is refused (Scheduled), pointing to deploy.deploy, and @Alpha stays on its version', added.error && added.body?.error_type === 'Scheduled' && added.body?.hint?.includes('deploy.deploy') && (await get(destructive)).version === before, text(added));
+	const cleared = await op('deploy.set_schedule', at(destructive, { source_id: 'source_1', schedule: null }));
+	ctx.check('clearing its schedule runs through execute_write, unasked', !cleared.error && !armed(await get(destructive)), text(cleared));
 }
 
 // What tool, database.* and restart take to act on a run directly: the reads select 1 as one, and

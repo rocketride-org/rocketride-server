@@ -20,6 +20,7 @@ from mcp.client.extension import ClientExtension, ResultClaim
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.shared.exceptions import MCPError
 from pydantic import TypeAdapter
+from rocketride.core.exceptions import CommandException
 
 from ai.modules.mcp import _transport_security
 from ai.modules.mcp.functions import GROUPS, load_functions
@@ -110,6 +111,9 @@ class FakeSDK(_Anything):
         sdk = self
 
         class Deploy(_Anything):
+            async def get(self, project_id, team_id):
+                return {'projectId': f'dev.{project_id}', 'version': 1, 'state': 'enabled', 'schedules': {}}
+
             async def deploy(self, project_id, version, team_id):
                 sdk.ran.append(('deploy.deploy', team_id))
                 return {'teamId': team_id}
@@ -634,6 +638,161 @@ async def test_a_run_now_starts_only_the_version_it_checked():
         stopped = _payload(await client.call_tool('execute_write', _run_now()))
     assert stopped['error_type'] == 'Changed' and 'version 4' in stopped['message']
     assert sdk.ran == [('deploy.run', '@Alpha'), ('terminate', RUN)]
+
+
+class ScheduledSDK(DeployedSDK):
+    """``DeployedSDK`` whose deployment has ``schedules`` and is ``state``; each change leaves it enabled at
+    version ``armed`` with the schedules ``after`` (one armed unless given).
+
+    ``interfaces()`` of a deployment that isn't enabled is refused, as the engine refuses it.
+    """
+
+    def __init__(self, permission, schedules=None, state='enabled', armed=3, after=None):
+        super().__init__(permission)
+        self.schedules = {'scan_1': {'cron': '0 * * * *'}} if schedules is None else schedules
+        self.after = {'scan_1': {'cron': '0 * * * *'}} if after is None else after
+        self.state, self.armed = state, armed
+
+    async def interfaces(self, address):
+        if self.state != 'enabled':
+            raise CommandException({'message': 'Your pipeline is not running'})
+        return await super().interfaces(address)
+
+    async def get_services(self):
+        return {'services': {'scan': {'permission': 'read'}, 'files': {'permission': self.permission}}}
+
+    async def fs_read_many(self, paths):
+        return [{'ok': True, 'data': self.files[path]} for path in paths]
+
+    @property
+    def deploy(self):
+        sdk, base = self, super().deploy
+
+        class Deploy(type(base)):
+            async def get(self, project_id, team_id):
+                return {**await base.get(project_id, team_id), 'state': sdk.state, 'schedules': sdk.schedules}
+
+            async def artifact(self, project_id, version):
+                sdk.read.append(f'artifact {version}')
+                return {'components': [{'provider': 'scan'}, {'provider': 'files'}]}
+
+            def __getattr__(self, name):
+                async def change(*args, **kwargs):
+                    sdk.ran.append((name, *args))
+                    return {'projectId': 'dev.echo', 'version': sdk.armed, 'state': 'enabled', 'schedules': sdk.after}
+
+                return change
+
+        return Deploy()
+
+
+_ARMING = {
+    'deploy.set_schedule': {'project_id': 'echo', 'source_id': 'scan_1', 'schedule': '0 * * * *', 'team_id': '@Alpha'},
+    'deploy.resume_schedule': {'project_id': 'echo', 'source_id': 'scan_1', 'team_id': '@Alpha'},
+    'deploy.enable': {'project_id': 'echo', 'team_id': '@Alpha'},
+    'deploy.deploy': {'project_id': 'echo', 'version': 3, 'team_id': '@Alpha'},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', sorted(_ARMING))
+@pytest.mark.parametrize('permission', ['read', 'write', 'destructive'])
+async def test_arming_a_schedule_runs_through_the_more_permissive_of_write_and_the_pipe(name, permission):
+    sdk = ScheduledSDK(permission)
+    right = 'execute_destructive' if permission == 'destructive' else 'execute_write'
+    async with Client(_server(sdk), mode='legacy') as client:
+        answers = {
+            tool: _payload(await client.call_tool(tool, _function(name, _ARMING[name]))) for tool in TOOL_FOR.values()
+        }
+
+    for tool, payload in answers.items():
+        if tool == right:
+            assert payload['ok'], payload
+        else:
+            assert payload['error_type'] == 'WrongTool' and payload['tool'] == right, payload
+            assert '@Alpha/dev.echo:3' in payload['message']
+    assert [call[0] for call in sdk.ran] == [name.split('.')[1]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('action', 'ran'), [('decline', False), ('accept', True)])
+async def test_arming_a_destructive_pipe_asks_first(action, ran):
+    sdk = ScheduledSDK('destructive')
+    answer = _Answer(action)
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=answer) as client:
+        result = await client.call_tool(
+            'execute_destructive', _function('deploy.set_schedule', _ARMING['deploy.set_schedule'])
+        )
+
+    assert len(answer.asked) == 1 and '@Alpha/dev.echo:3? Its schedule will then run it unattended' in answer.asked[0]
+    assert bool(sdk.ran) is ran and result.is_error is not ran
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('name', 'args'),
+    [
+        ('deploy.set_schedule', {**_ARMING['deploy.set_schedule'], 'schedule': None}),
+        ('deploy.enable', _ARMING['deploy.enable']),
+        ('deploy.deploy', _ARMING['deploy.deploy']),
+    ],
+)
+async def test_a_call_that_arms_nothing_runs_through_its_kind_unasked(name, args):
+    paused = {'scan_1': {'cron': '0 * * * *', 'paused': True}}
+    sdk = ScheduledSDK('destructive', schedules=paused, after=paused)
+    async with Client(_server(sdk), mode=MODERN, elicitation_callback=_Answer('decline')) as client:
+        wrong = _payload(await client.call_tool('execute_destructive', _function(name, args)))
+        result = await client.call_tool('execute_write', _function(name, args))
+
+    assert wrong['error_type'] == 'WrongTool' and wrong['tool'] == 'execute_write'
+    assert not result.is_error and [call[0] for call in sdk.ran] == [name.split('.')[1]] and sdk.read == []
+
+
+@pytest.mark.asyncio
+async def test_enabling_a_disabled_deployment_reads_its_version_from_the_registry():
+    sdk = ScheduledSDK('destructive', state='disabled')
+    async with Client(_server(sdk), mode='legacy') as client:
+        wrong = _payload(await client.call_tool('execute_write', _function('deploy.enable', _ARMING['deploy.enable'])))
+
+    assert wrong['error_type'] == 'WrongTool' and wrong['tool'] == 'execute_destructive'
+    assert sdk.read == ['artifact 3'] and sdk.ran == []
+
+
+@pytest.mark.asyncio
+async def test_deploy_to_a_scheduled_deployment_is_refused_before_anything_is_added():
+    sdk = ScheduledSDK('read')
+    sdk.files['p/echo.pipe'] = json.dumps({'project_id': 'echo', 'components': []}).encode()
+    calls = {
+        'deploy.add': {'pipeline': {'project_id': 'echo', 'components': []}, 'deploy_to': '@Alpha'},
+        'deploy.add_pipe': {'pipe_path': 'p/echo.pipe', 'deploy_to': '@Alpha'},
+    }
+    async with Client(_server(sdk)) as client:
+        refused = {
+            name: _payload(await client.call_tool('execute_write', _function(name, args)))
+            for name, args in calls.items()
+        }
+
+    for payload in refused.values():
+        assert payload['error_type'] == 'Scheduled' and 'deploy.deploy' in payload['hint']
+    assert sdk.ran == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('name', 'schedules', 'undo', 'says'),
+    [
+        ('deploy.resume_schedule', None, 'pause_schedule', 'checked @Alpha/dev.echo:3'),
+        ('deploy.enable', None, 'disable', 'checked @Alpha/dev.echo:3'),
+        ('deploy.deploy', {}, 'disable', 'saw no schedule there'),
+    ],
+)
+async def test_a_schedule_armed_on_another_version_than_checked_is_disarmed(name, schedules, undo, says):
+    sdk = ScheduledSDK('write', schedules=schedules, armed=4)
+    async with Client(_server(sdk)) as client:
+        payload = _payload(await client.call_tool('execute_write', _function(name, _ARMING[name])))
+
+    assert payload['error_type'] == 'Changed' and 'version 4' in payload['message'] and says in payload['message']
+    assert [call[0] for call in sdk.ran] == [name.split('.')[1], undo]
 
 
 @pytest.mark.asyncio

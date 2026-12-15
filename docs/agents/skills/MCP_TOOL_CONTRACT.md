@@ -74,11 +74,19 @@ Call the tool the search result named, with `{kind, name, args}`:
 A success is `{ok: true, result}`. Each tool runs only its own kind: read functions through
 `execute_read`, write functions through `execute_write`, and delete functions through
 `execute_destructive`. The wrong tool returns `WrongTool` with `tool`, the right one. Call it again
-there with the same arguments. One exception: `deploy.run` starts a deployed pipe, so it runs through
-the tool for that pipe's permission, as `kind: "pipe"` does, and asks first when the pipe is
-destructive. Search names `execute_write` for it, and the wrong tool names the right one. If the
-deployment moves to another version while the call checks it, the run is stopped and the call
-returns `Changed`. Call it again.
+there with the same arguments. Two exceptions follow a deployed pipe's permission, and search names
+`execute_write` for both; the wrong tool names the right one:
+
+- `deploy.run` starts a deployed pipe, so it runs through the tool for that pipe's permission, as
+  `kind: "pipe"` does, and asks first when the pipe is destructive.
+- A call that arms a schedule (`deploy.set_schedule` setting one, `deploy.resume_schedule`, and
+  `deploy.enable` or `deploy.deploy` on a deployment that has one) runs through `execute_destructive`
+  and asks first when the pipe is destructive, else through `execute_write`. `deploy.add` and
+  `deploy.add_pipe` refuse a `deploy_to` whose deployment has a schedule (`Scheduled`): add the
+  version, then `deploy.deploy` it.
+
+If the deployment moves to another version while the call checks it, the run is stopped, or the
+schedule paused or the deployment disabled, and the call returns `Changed`. Call it again.
 
 An execute call waits at most 120 seconds for the engine, then returns `Timeout`. The change may
 still happen, so check before you call again (`get_task_status`, `deploy.list` or `fs_stat`).
