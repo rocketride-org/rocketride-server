@@ -41,7 +41,7 @@ Frames are sampled at `interval` seconds, starting at `start_time`. `duration` o
 
 ### Frame and file limits
 
-`max_frames` defaults to 50 and zero removes that cap. `maxVideoSizeMB` defaults to 500; an oversized video is rejected with a warning and produces no output. Raise either limit only after sizing the worker memory and the downstream index for the added frames.
+`max_frames` defaults to 50 and zero removes that cap. With the default 5-second interval that covers the first 250 seconds; when the cap stops extraction before the end of the video, the node logs a warning with the time it stopped at. `maxVideoSizeMB` defaults to 500; an oversized video is rejected with a warning and produces no output. Raise either limit only after sizing the worker memory and the downstream index for the added frames.
 
 ## Requirements
 
