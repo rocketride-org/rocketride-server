@@ -1418,7 +1418,24 @@ class TaskMetrics:
             self._status.metrics.peak_cpu_memory_mb, self._status.metrics.cpu_memory_mb
         )
 
-    def _accumulate_sample(self, interval: float) -> None:
+    def _take_busy(self) -> bool:
+        """
+        Whether the sample that ends now was busy, taken at the sample's end.
+
+        Busy: a request the server forwarded to this engine was in flight at
+        some point since the last sample (``request_began``), or a private
+        engine runs its own source. Taking it starts the next sample's flag
+        from the requests in flight now, so a request that begins after this
+        moment counts toward the next sample, never toward this one.
+
+        Returns:
+            Whether the sample was busy.
+        """
+        busy = self._in_flight_seen or self._own_source
+        self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
+        return busy
+
+    def _accumulate_sample(self, interval: float, busy: Optional[bool] = None) -> None:
         """
         Accumulate current sample into totals.
 
@@ -1439,14 +1456,18 @@ class TaskMetrics:
 
         Args:
             interval: The seconds to bill: the time since the last sample, from readiness on
+            busy: Whether the sample was busy, when the caller took that at the
+                sample's end (``_take_busy``) and awaited its reading afterwards:
+                a request that began during the read is the next sample's. None
+                takes it now, for a caller that awaited nothing since the end.
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
         if self._sampler is not None:
             self._sample_cpu_ms = self._cpu_percent_raw * interval * 10.0
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
-        busy = self._in_flight_seen or self._own_source
-        self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
+        if busy is None:
+            busy = self._take_busy()
         # The in-flight time so far is time this sample measured the CPU of
         if self._in_flight:
             now = time.monotonic()
@@ -2718,6 +2739,8 @@ class TaskMetrics:
 
         while not self._stop_monitoring.is_set():
             current_time = time.time()
+            # Whether this sample was busy, once taken ahead of an awaited read (None: not taken)
+            busy = None
 
             try:
                 # A runtime's sampler can take a second; read it before taking the lock
@@ -2726,8 +2749,13 @@ class TaskMetrics:
                 current_time = time.time()
                 # Without a sampler the process tree is read with psutil, after the interval's end as
                 # it always was, and on a worker thread: the walk over the children would hold the
-                # event loop for about 12 ms a sample
-                tree = await asyncio.to_thread(self._read_process_tree) if self._sampler is None else None
+                # event loop for about 12 ms a sample. Other tasks run during the read, so whether
+                # the sample was busy is taken first: a request that begins during the read is the
+                # next sample's, not this one's
+                tree = None
+                if self._sampler is None:
+                    busy = self._take_busy()
+                    tree = await asyncio.to_thread(self._read_process_tree)
 
                 async with self._metrics_lock:
                     # Sample current metrics
@@ -2745,7 +2773,8 @@ class TaskMetrics:
                     # during the wait or the read: only the time after it is billed
                     billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
-                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time))
+                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time), busy)
+                        busy = None
                     elif reading is not None:
                         # Shown and kept in the peaks only: whether a request was in
                         # flight stays for the reading that bills this time
@@ -2778,6 +2807,11 @@ class TaskMetrics:
                 # Catch any unexpected errors to keep monitoring loop alive
                 debug(f'[TaskMetrics] Error in monitoring loop: {e}')
                 last_sample_time = current_time  # Still update time to avoid tight loop
+
+            # A sample taken as busy that billed nothing (the process could not be read, or the
+            # sample failed): that a request was in flight stays for the reading that bills this time
+            if busy:
+                self._in_flight_seen = True
 
             # Wait for next sample
             try:
@@ -3557,9 +3591,13 @@ class TaskMetrics:
                     # As in the loop: shown and kept in the peaks, not billed
                     self._track_peaks()
                     return
-            elif not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
+                self._accumulate_sample(interval)
                 return
-            self._accumulate_sample(interval)
+            # As in the loop: whether the sample was busy is taken before the read is awaited
+            busy = self._take_busy()
+            if not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
+                return
+            self._accumulate_sample(interval, busy)
         except Exception as e:
             # The final report still runs on what was sampled before
             debug(f'[TaskMetrics] The final sample failed: {e}')

@@ -304,8 +304,11 @@ export interface TASK_STATUS {
 
 	// Requests In Flight
 
-	/** Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished */
-	requestsInFlight: number;
+	/**
+	 * Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished.
+	 * Absent in a status from a server that does not report it.
+	 */
+	requestsInFlight?: number;
 
 	// Service Health and Operational State
 

@@ -105,7 +105,8 @@ FEATURE_ONE_FRAME = 'process'
 # events (no response) with an acknowledged `write` every STREAM_WINDOW events. Each frame names
 # its place in the pipe's stream (`streamSeq`, from 0); the task puts them in order, and an
 # acknowledged write is answered once every frame before it has reached the pipeline, with the
-# first error any of them hit.
+# first error any of them hit. The last frame of one streamed write is a `write` that says so
+# (`streamEnd`).
 FEATURE_STREAM = 'stream'
 # The event a stream frame travels as. Its fields, the data among them, are in the event's body
 STREAM_EVENT = 'rrext_write_stream'

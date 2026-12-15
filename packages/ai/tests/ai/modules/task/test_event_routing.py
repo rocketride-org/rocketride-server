@@ -328,6 +328,9 @@ def test_a_shared_engines_holder_sees_its_own_requests_in_flight_never_the_engin
     assert control.project_status({'requestsInFlight': 7}, shared=False)['requestsInFlight'] == 7
     control.key = 'ctrl-b'
     assert control.project_status({'requestsInFlight': 7}, shared=True)['requestsInFlight'] == 0
+    # The engine that emits a status passes its own count: the control may be on another engine by now
+    assert control.project_status({'requestsInFlight': 7}, shared=True, in_flight=5)['requestsInFlight'] == 5
+    assert control.project_status({'requestsInFlight': 7}, shared=True, in_flight=0)['requestsInFlight'] == 0
 
 
 def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():

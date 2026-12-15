@@ -25,7 +25,8 @@
 /**
  * `DataPipe.writeStreamed()`: the buffer as `rrext_write_stream` events with an
  * acknowledged `write` every STREAM_WINDOW events, each frame naming its place
- * (`streamSeq`); a stream that fails cancels the pipe's request.
+ * (`streamSeq`) and the last one saying the streamed write ends with it
+ * (`streamEnd`); a stream that fails cancels the pipe's request.
  */
 
 import { DataPipe, RocketRideClient } from '../src/client/client';
@@ -87,6 +88,8 @@ describe('DataPipe.writeStreamed()', () => {
 		expect((stream[0].body as Packet).token).toBe('ctl-1');
 		expect(stream[STREAM_WINDOW].token).toBe('ctl-1');
 		expect(fields(stream[STREAM_WINDOW]).subcommand).toBe('write');
+		// Only the last frame says the streamed write ends with it: a window's write does not
+		expect(stream.map((f) => fields(f).streamEnd === true)).toEqual([...Array(frames).keys()].map((i) => i === frames - 1));
 
 		// The frames put together are the buffer, nothing lost or repeated
 		const joined = new Uint8Array(buffer.length);
@@ -109,6 +112,8 @@ describe('DataPipe.writeStreamed()', () => {
 		await pipe.writeStreamed(new Uint8Array(5));
 
 		expect(sent.slice(1).map((f) => fields(f).streamSeq)).toEqual([0, 1, 2]);
+		// Each call is one streamed write: its own last frame ends it
+		expect(sent.slice(1).map((f) => fields(f).streamEnd === true)).toEqual([false, true, true]);
 	});
 
 	it('cancels the request of the pipe when an acknowledged write is refused, and throws the refusal', async () => {

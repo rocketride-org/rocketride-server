@@ -73,6 +73,58 @@ _ENGINE_RELEASES: Set['asyncio.Task'] = set()
 #: (``TaskServer`` sends it when the last control using the key ends)
 SERVER_ONLY_SUBCOMMANDS = frozenset({'release'})
 
+#: How long a pipe stays in flight on the frames of its stream that went to the engine as events, when
+#: nothing ends that sooner. An event has no answer, so the engine's work on it is in flight until an
+#: acknowledged write sent after it is answered, or the pipe ends; a sender that sends neither is
+#: bounded by this, counted from its last event, by the server's own clock
+STREAM_IN_FLIGHT_SECONDS = 30.0
+
+
+# ==== A stream's events in flight ===================================================
+
+
+def _stream_began(control_key: str, record: OpenPipe, seq: Any) -> None:
+    """
+    A frame of the pipe's stream is going to the engine as an event: the pipe is in flight from now.
+
+    Billing's measure of work in progress is a request the server awaits
+    (``TaskEngine.request_in_flight``), and nothing answers an event: the
+    engine works on it after the send returns. So the pipe keeps one bracket
+    open over its events, ended by ``_stream_settled`` when an acknowledged
+    write sent after every one of them is answered (the engine answers it
+    once every frame before it has been taken), when the pipe ends, or
+    ``STREAM_IN_FLIGHT_SECONDS`` after the last event.
+
+    Args:
+        control_key: The registry key of the control the frame came through.
+        record: The pipe's record.
+        seq: The event's ``streamSeq`` as the client sent it.
+    """
+    if isinstance(seq, int) and not isinstance(seq, bool) and seq > record.stream_high:
+        record.stream_high = seq
+    if record.stream_bracket is None:
+        bracket = record.engine.request_in_flight(control_key)
+        bracket.__enter__()
+        record.stream_bracket = bracket
+    if record.stream_timer is not None:
+        record.stream_timer.cancel()
+    record.stream_timer = asyncio.get_running_loop().call_later(STREAM_IN_FLIGHT_SECONDS, _stream_settled, record)
+
+
+def _stream_settled(record: OpenPipe) -> None:
+    """
+    The pipe's stream events are no longer in flight: end their bracket, if one is open.
+
+    Args:
+        record: The pipe's record.
+    """
+    timer, record.stream_timer = record.stream_timer, None
+    if timer is not None:
+        timer.cancel()
+    bracket, record.stream_bracket = record.stream_bracket, None
+    if bracket is not None:
+        bracket.__exit__(None, None, None)
+
 
 # ==== The binding a frame belongs to ===============================================
 
@@ -631,6 +683,7 @@ class DataCommands(DAPConn):
         # meanwhile, so a request longer than the ttl is never expired
         # mid-flight; another holder of the engine keeps aging
         control.begin_request()
+        seq = arguments.get('streamSeq')
         try:
             # A start that never confirms running is engine_start_failed
             await wait_running(frame.engine)
@@ -638,12 +691,26 @@ class DataCommands(DAPConn):
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle
             with frame.engine.request_in_flight(control.key):
-                # A stream frame goes to the task as the event it came as: nothing answers it
+                # A stream frame goes to the task as the event it came as: nothing answers it,
+                # so the pipe stays in flight on it after the send (_stream_began)
                 if streamed:
+                    if frame.record is not None:
+                        _stream_began(control.key, frame.record, seq)
                     response = await frame.engine._send_data(forwarded, stream=True)
                 else:
                     response = await frame.engine._send_data(forwarded)
         finally:
+            # An acknowledged write of the stream that came back, sent after every event so far:
+            # the engine has taken them all (or the stream failed), so they are in flight no more.
+            # Events sent after this write keep the pipe in flight until the next one
+            if (
+                not streamed
+                and frame.record is not None
+                and frame.record.stream_bracket is not None
+                and isinstance(seq, int)
+                and seq > frame.record.stream_high
+            ):
+                _stream_settled(frame.record)
             control.end_request()
             # The engine the frame went to dates its idle time from it, at the
             # instant the control's own clock just took: a pipe finishing on an
@@ -838,7 +905,9 @@ class DataCommands(DAPConn):
             control.stats.failedCount += 1
             control.stats.failedSize += record.bytes
         # Step 3: the tree is released; it lingers for the grace, then is
-        # forgotten. The binding has ended: its nodes reach no state or files
+        # forgotten. The binding has ended: its nodes reach no state or files,
+        # and no event of its stream is in flight any more
+        _stream_settled(record)
         self._server.trace_owners.release(record.trace_id)
         record.engine.end_binding(record.correlation_id)
 

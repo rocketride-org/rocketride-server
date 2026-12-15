@@ -352,8 +352,12 @@ instruments carry `rocketride.project_id` / `rocketride.source` attributes.
 | `rocketride.cpu.percent.peak`    | gauge           | `%`          | Peak engine CPU utilization              |
 | `rocketride.memory.cpu_mb`       | gauge           | `MBy`        | Engine CPU memory usage                  |
 | `rocketride.memory.cpu_mb.peak`  | gauge           | `MBy`        | Peak engine CPU memory usage             |
-| `rocketride.memory.gpu_mb`       | gauge           | `MBy`        | Deprecated: always 0 (GPU not sampled)   |
-| `rocketride.memory.gpu_mb.peak`  | gauge           | `MBy`        | Deprecated: always 0 (GPU not sampled)   |
+| `rocketride.memory.gpu_mb`       | gauge           | `MBy`        | Deprecated: 0 from a current engine      |
+| `rocketride.memory.gpu_mb.peak`  | gauge           | `MBy`        | Deprecated: 0 from a current engine      |
+
+A current engine does not sample the GPU, so the two `gpu_mb` gauges read 0. The bridge
+forwards whatever the engine reports: connected to an older engine that still samples the
+GPU, they carry its values.
 
 Object counters are fed **per-run deltas** between snapshots, so re-sent snapshots don't
 double-count; a task restart resets the engine's counts, which legitimately produces

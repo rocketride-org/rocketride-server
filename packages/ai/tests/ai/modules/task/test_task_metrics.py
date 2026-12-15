@@ -351,9 +351,17 @@ def test_the_gpu_is_never_read_and_its_status_fields_keep_their_defaults(monkeyp
     """Deprecated: no NVML call at creation or on a sample; GPU memory, its peak and utilization stay 0, 0 and absent."""
     pynvml = MagicMock()
     monkeypatch.setitem(sys.modules, 'pynvml', pynvml)
+    proc = MagicMock(name='proc')
+    proc.cpu_percent.return_value = 40.0
+    proc.memory_info.return_value = SimpleNamespace(rss=64 * 1024 * 1024)
+    _root_cpu(proc, (1.0, 0.0))
+    proc.children.return_value = []
+    fake_psutil.Process.return_value = proc
 
     tm, status = _make_metrics(fake_psutil)
     tm.set_service_up(True)
+    # One sample as the monitoring loop takes it: the read of the process tree, then the totals
+    assert tm._sample_cpu_memory() is True
     tm._accumulate_sample(interval=1.0)
 
     assert pynvml.mock_calls == [], 'the GPU driver was called'
@@ -5115,6 +5123,80 @@ async def test_monitoring_loop_counts_the_time_a_reading_takes(fake_psutil, monk
 
     assert sampler.calls == 1
     assert tm._duration_seconds == pytest.approx(5.0)
+
+
+async def test_a_request_that_begins_while_the_process_tree_is_read_is_the_next_samples(fake_psutil):
+    """The tree is read on a worker thread, so a request can begin during the read: it makes the NEXT sample busy.
+
+    Whether a sample was busy is taken at the sample's end, before the read
+    is awaited. Taken after it, a request that began and ended during the
+    read made this sample's idle CPU billable and left the next sample, which
+    measures the request's own CPU, idle.
+    """
+    tm, _ = _make_metrics(fake_psutil, sample_interval=0.01)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)  # ungate billing accumulators
+    tm._root_cpu_s = 1.0  # the main process's total at the sample before
+
+    def read():
+        """One read of the tree, 0.5 s of CPU since the last; a request comes and goes while it runs."""
+        tm.request_began('a')
+        tm.request_ended('a')
+        tm._stop_monitoring.set()
+        return task_metrics.ProcessTreeReading(10.0, 64.0, 1.5, task_metrics.time.time(), [])
+
+    tm._read_process_tree = read
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    # The sample that ended before the request is idle, and the request is still there for the next one
+    assert (tm._idle_cpu_ms, tm._busy_cpu_ms) == (pytest.approx(500.0), 0.0)
+    assert tm._in_flight_seen is True
+
+
+async def test_a_sample_whose_tree_could_not_be_read_keeps_its_request_for_the_next(fake_psutil):
+    """Busy is taken before the read; a read that bills nothing hands the request in flight back for the reading that does."""
+    tm, _ = _make_metrics(fake_psutil, sample_interval=0.01)
+    tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm._audit_task_usage = MagicMock(side_effect=lambda: asyncio.sleep(0))
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_ended('a')
+
+    def read():
+        """The process cannot be read this time."""
+        tm._stop_monitoring.set()
+        return None
+
+    tm._read_process_tree = read
+    tm.start_monitoring()
+    await asyncio.wait_for(tm._monitoring_task, timeout=5)
+
+    assert tm._sample_count == 0
+    assert tm._in_flight_seen is True
+
+
+def test_what_was_taken_for_a_sample_is_not_changed_by_a_request_after_its_end(fake_psutil):
+    """``_take_busy`` decides the sample and starts the next one's flag; a later request is the next sample's."""
+    tm, _ = _make_metrics(fake_psutil)
+    tm.set_service_up(True)
+    tm.request_began('a')
+    tm.request_ended('a')
+
+    assert tm._take_busy() is True
+    assert tm._in_flight_seen is False, 'taken: the next sample starts from the requests in flight now'
+    # A request that began after the sample's end does not change what was taken for it
+    tm.request_began('b')
+    tm.request_ended('b')
+    tm._sample_cpu_ms = 200.0
+    tm._accumulate_sample(1.0, False)
+    assert (tm._idle_cpu_ms, tm._busy_cpu_ms) == (pytest.approx(200.0), 0.0)
+    assert tm._in_flight_seen is True
+    # The next sample, with nothing taken ahead of it, is busy on that request
+    tm._sample_cpu_ms = 300.0
+    tm._accumulate_sample(1.0)
+    assert (tm._idle_cpu_ms, tm._busy_cpu_ms) == (pytest.approx(200.0), pytest.approx(300.0))
 
 
 def test_a_sampler_reading_is_billed_as_its_percent_over_the_interval_when_busy(fake_psutil, monkeypatch):

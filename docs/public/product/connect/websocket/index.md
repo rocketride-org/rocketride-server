@@ -210,6 +210,66 @@ about why it was rejected. A client therefore cannot tell an invalidated task
 key from any other bad credential at connect time; the codes above appear only
 once a command is in flight.
 
+### Streamed writes (`rrext_write_stream`)
+
+A server that names `stream` in the `serverFeatures` list of its `auth` response
+takes a pipe's data as a **stream of frames**. Most frames are events, which have
+no response, so a large payload does not pay one round trip per chunk. The SDKs'
+`send()` uses this by itself for a payload it sends through a pipe; `write_streamed()` /
+`writeStreamed()` on a pipe does the same for one buffer.
+
+A frame is an event whose fields are in its `body`, followed by the `\n` byte and
+the frame's bytes, as a request's payload is:
+
+```json
+{
+	"type": "event",
+	"seq": 7,
+	"event": "rrext_write_stream",
+	"body": { "token": "$CONTROL_ID", "pipeId": 1, "traceId": "...", "streamSeq": 0 }
+}
+```
+
+- **`streamSeq`** is the frame's place in the pipe's stream: 0 for the pipe's first
+  frame, then 1, 2, ... across every streamed write on that pipe. The server may
+  forward frames in any order; the task writes them to the pipeline in `streamSeq`
+  order.
+- **An acknowledged write** is an ordinary `write` request that also names its
+  `streamSeq`. Its response comes once every frame before it has been written to
+  the pipeline, so it is the sender's flow control and its word on everything
+  sent so far. The SDKs send one after every 32 events, go on sending, and wait
+  only while two are unanswered.
+- **`streamEnd: true`** on a `write` marks the last frame of one streamed write.
+  The last frame is always a `write`, never an event. A lane that takes one value
+  per write (`json`, `questions`, `tags`) receives the frames since the previous
+  end as one value at that point, at most 250 MB; the byte lanes and `text` receive
+  each frame as it comes in order. An ordinary `write` sent after the response
+  therefore lands after the streamed one.
+
+```json
+{
+	"type": "request",
+	"seq": 40,
+	"command": "rrext_process",
+	"arguments": { "subcommand": "write", "pipeId": 1, "traceId": "...", "streamSeq": 33, "streamEnd": true, "token": "$CONTROL_ID" }
+}
+```
+
+**Errors are reported late.** Nothing answers an event, so a frame the server
+refuses, or one the pipeline fails on, fails the stream: the first error is the
+answer to every acknowledged write from then on, and to the pipe's `close`. A
+`streamSeq` sent twice fails the stream. An acknowledged write that waits on a
+frame before it which never arrives fails as incomplete after 30 seconds with
+nothing of the stream being written. The task keeps at most 250 MB of frames it
+has not written yet for one pipe (frames that arrived ahead of a missing one, or
+faster than the pipeline takes them), the size one ordinary write may be; a
+frame past that fails the stream.
+
+**A close finishes only a whole stream.** A `close` on a pipe with a frame
+missing, or with a streamed write begun and no `streamEnd` frame written, fails
+and commits nothing: what arrived is part of the object, not the object. A sender
+that cannot finish a stream sends `cancel`, then `close` to release the pipe.
+
 ### Validation (`rrext_validate`)
 
 Validation accepts a full pipeline or a `{version, component}` payload and

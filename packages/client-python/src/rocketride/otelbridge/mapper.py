@@ -884,12 +884,12 @@ class MetricsMapper:
         self._gpu_memory = meter.create_gauge(
             'rocketride.memory.gpu_mb',
             unit='MBy',
-            description='Deprecated: the server no longer samples the GPU; always 0',
+            description='Deprecated: 0 from an engine that does not sample the GPU; an older engine reports its value',
         )
         self._gpu_memory_peak = meter.create_gauge(
             'rocketride.memory.gpu_mb.peak',
             unit='MBy',
-            description='Deprecated: the server no longer samples the GPU; always 0',
+            description='Deprecated: 0 from an engine that does not sample the GPU; an older engine reports its value',
         )
         self._requests_in_flight = meter.create_gauge(
             'rocketride.requests.in_flight',

@@ -383,7 +383,11 @@ class DataMixin(DAPClient):
             ``write``. Every frame names its place in the pipe's stream
             (``streamSeq``), so the task puts them in order whatever order they
             arrive in. A ``write`` is answered once every frame before it has
-            reached the pipeline, with the first error any of them hit.
+            reached the pipeline, with the first error any of them hit. The last
+            ``write`` says the streamed write ends with it (``streamEnd``): a
+            lane that takes one value per write (JSON, a question) gets the
+            buffer as one value then, so each call is one write to the pipeline
+            and keeps its place among the pipe's other writes.
 
             The sender does not stop at a window's edge: it sends the ``write``
             and goes on with the next window, and waits only while
@@ -395,7 +399,10 @@ class DataMixin(DAPClient):
             A stream that does not finish (a refused frame, a timeout, the caller's own
             cancellation) cancels the pipe's request before the error is raised, so the
             ``close()`` that releases the pipe finishes nothing: the frames that did
-            arrive are never taken for the whole object.
+            arrive are never taken for the whole object. When the caller's own task
+            is cancelled the cancel is sent without being waited for, and a ``close()``
+            that reaches the task first fails too: the task finishes no object whose
+            streamed write did not end.
 
             Args:
                 buffer: Data to send (bytes).
@@ -434,12 +441,12 @@ class DataMixin(DAPClient):
                     last = offset + chunk >= total
 
                     if last or since_ack >= window:
-                        # The acknowledged write of this window: sent, and answered later
-                        request = self._client.build_request(
-                            'rrext_process',
-                            arguments={'subcommand': 'write', **self._binding_args(), 'streamSeq': seq, 'data': piece},
-                            token=self._token,
-                        )
+                        # The acknowledged write of this window: sent, and answered later. The last
+                        # one says the streamed write ends with it
+                        arguments = {'subcommand': 'write', **self._binding_args(), 'streamSeq': seq, 'data': piece}
+                        if last:
+                            arguments['streamEnd'] = True
+                        request = self._client.build_request('rrext_process', arguments=arguments, token=self._token)
                         acks.append(asyncio.ensure_future(self._client.request(request)))
                         since_ack = 0
                         # Wait only while too many acknowledgements are out

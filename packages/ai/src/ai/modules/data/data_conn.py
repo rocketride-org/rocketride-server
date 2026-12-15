@@ -37,24 +37,34 @@ from ai.constants import (
     CONST_DATA_PIPE_TIMEOUT,
     CONST_DATA_SHUTDOWN_TIMEOUT,
     CONST_TASK_CANCELLED_CODE,
+    CONST_WEB_WS_MAX_SIZE,
 )
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
 
-# Whether a stream frame's data reaches the engine's writes as
-# the view it arrived as. False: it is copied to bytes first (the lanes' writes were written for bytes)
-STREAM_WRITES_VIEWS = False
-
-# The lanes whose data is a run of bytes, which a stream's frames are written to one by one. Every other
-# lane takes one write as one value (a JSON document, a question, a text, a tag record), so a stream to
-# one of them is put together and written as one write when the pipe closes, as an unstreamed send is
-STREAM_FRAME_LANES = frozenset({'raw', 'image', 'video', 'audio'})
+# The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
+# text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
+# write as one value (a JSON document, a question, a tag record), so a streamed write to one of them is
+# put together and written as one write when the frame that ends it is in (``streamEnd``)
+STREAM_FRAME_LANES = frozenset({'raw', 'image', 'video', 'audio', 'text'})
 
 # How long an acknowledged write of a stream waits on a frame before it that has not arrived, with
 # nothing of the stream being written meanwhile, before the stream is failed as incomplete. A frame
 # the server refused never arrives, and nothing else tells the client
 STREAM_GAP_SECONDS = 30.0
+
+# The most bytes of a stream's frames a pipe keeps that it has not started to write: the frames that
+# arrived ahead of one still missing, and the ones that arrived while the pipeline took those before
+# them. A sender that waits for its acknowledgements as the SDKs do has two windows out at most (about
+# 16 MB at their settings). The bound is what one unstreamed write may carry, the WebSocket message
+# limit: a stream makes a pipe keep no more than a write already could. A frame that would pass it
+# fails the stream, and what was kept is dropped
+STREAM_PENDING_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
+
+# The most bytes one streamed value may be (a stream to a lane outside STREAM_FRAME_LANES, kept until
+# its last frame): the same limit, as an unstreamed write of the value has
+STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 
 # The engine's own references, taken at import: rebinding a public name of
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
@@ -359,6 +369,21 @@ def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
         raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from exc
 
 
+def _frame_bytes(data: Any) -> int:
+    """
+    The bytes one stream frame's data holds.
+
+    Args:
+        data: The frame's data: a view of the message it came in, bytes, or nothing.
+
+    Returns:
+        The byte count; 0 for a frame with no data.
+    """
+    if isinstance(data, memoryview):
+        return data.nbytes
+    return len(data) if isinstance(data, (bytes, bytearray, str)) else 0
+
+
 #: Worker threads of the data path per engine thread. A request's steps run on the loop's default executor
 #: (``asyncio.to_thread``), whose own size is min(32, CPUs + 4): fewer than the task's engine threads (64), so
 #: the requests the pipe semaphore admits waited for a worker. Two per engine thread: a pipe's step, and the
@@ -447,10 +472,13 @@ class DataConnPipe:
     text_bytes: int = 0  # Text-lane bytes received so far, checked against TEXT_LANE_HOLD_BYTES
     # A streamed pipe's frames, put in order here (DataConn._stream_put)
     stream_next: int = 0  # The streamSeq the pipeline takes next
-    stream_pending: Dict[int, Any] = field(default_factory=dict)  # streamSeq -> (data, future or None), not yet taken
+    stream_pending: Dict[int, Any] = field(default_factory=dict)  # streamSeq -> (data, end, future or None), not taken
+    stream_pending_bytes: int = 0  # The bytes stream_pending holds, kept under STREAM_PENDING_MAX_BYTES
     stream_error: Optional[BaseException] = None  # The first failure of a frame; every later frame is dropped
     stream_task: Any = None  # The asyncio task writing the frames that are in order, while there are any
-    stream_held: List[Any] = field(default_factory=list)  # A value lane's frames, written as one at the close
+    stream_open: bool = False  # A streamed write's frames were written and the frame that ends it was not yet
+    stream_held: List[Any] = field(default_factory=list)  # A value lane's frames, written as one at their last
+    stream_held_bytes: int = 0  # The bytes stream_held holds, kept under STREAM_VALUE_MAX_BYTES
 
 
 @dataclass
@@ -592,6 +620,48 @@ class DataConn(DAPConn):
     # in one worker-thread hand-off. A ``write`` is answered when it has been written,
     # which is after every frame before it. The first failure is the stream's: the frames
     # after it are dropped, and every ``write`` from then on answers with it.
+    #
+    # One streamed write (``write_streamed`` in the SDKs) is a run of frames whose last one,
+    # always a ``write``, says so (``streamEnd``). That is where a lane that takes one value
+    # per write gets its value, so an ordinary write after it lands after it and the next
+    # streamed write is a value of its own; and a close that finds a streamed write begun
+    # and not ended fails, committing nothing: the frames that arrived are part of the
+    # object. What a pipe keeps is bounded: the frames not yet written
+    # (STREAM_PENDING_MAX_BYTES) and a value being put together (STREAM_VALUE_MAX_BYTES).
+
+    @staticmethod
+    def _stream_place(seq: Any, what: str) -> int:
+        """
+        The place in its pipe's stream a frame names, checked.
+
+        Args:
+            seq: The frame's ``streamSeq`` as it arrived.
+            what: What the frame is, for the message (``frame`` or ``write``).
+
+        Returns:
+            The place: an integer from 0.
+
+        Raises:
+            ValueError: ``seq`` is no place in a stream.
+        """
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+            raise ValueError(f'A stream {what} names its place in the stream, not {seq!r}')
+        return seq
+
+    @staticmethod
+    def _stream_incomplete(conn_pipe: DataConnPipe) -> ValueError:
+        """
+        The failure of a stream whose next frame in order never arrived.
+
+        Args:
+            conn_pipe: The pipe.
+
+        Returns:
+            The error, naming the frame.
+        """
+        return ValueError(
+            f'Pipe {conn_pipe.pipe_id}: the stream is incomplete: frame {conn_pipe.stream_next} never arrived'
+        )
 
     def _stream_frame(self, body: Any) -> None:
         """
@@ -609,17 +679,17 @@ class DataConn(DAPConn):
             return
         try:
             conn_pipe = self._binding_for(body.get('pipeId'), body, 'Write')
-            seq = body.get('streamSeq')
-            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
-                raise ValueError(f'A stream frame names its place in the stream, not {seq!r}')
+            seq = self._stream_place(body.get('streamSeq'), 'frame')
             if not conn_pipe.is_open:
                 raise ValueError(f'Write pipe with id {conn_pipe.pipe_id} is not open')
         except Exception as e:
             self.debug_message(f'A stream frame was dropped: {e}')
             return
-        self._stream_put(conn_pipe, seq, body.get('data'), None)
+        self._stream_put(conn_pipe, seq, body.get('data'), body.get('streamEnd') is True, None)
 
-    def _stream_put(self, conn_pipe: DataConnPipe, seq: int, data: Any, answer: Optional[asyncio.Future]) -> None:
+    def _stream_put(
+        self, conn_pipe: DataConnPipe, seq: int, data: Any, end: bool, answer: Optional[asyncio.Future]
+    ) -> None:
         """
         Put one frame in its place in the pipe's stream, and start the pipe's writer if it is not running.
 
@@ -627,6 +697,7 @@ class DataConn(DAPConn):
             conn_pipe: The frame's pipe.
             seq: The frame's place in the stream.
             data: The frame's data.
+            end: Whether the frame is the last of its streamed write (``streamEnd``).
             answer: Resolved when the frame has been written (or failed, or was dropped after a
                 failure): an acknowledged ``write``'s future, None for an event.
         """
@@ -635,14 +706,25 @@ class DataConn(DAPConn):
             if answer is not None and not answer.done():
                 answer.set_exception(conn_pipe.stream_error)
             return
+        error = None
+        size = _frame_bytes(data)
         if seq < conn_pipe.stream_next or seq in conn_pipe.stream_pending:
             # A place already taken: the frame is refused, and it fails the stream
             error = ValueError(f'Pipe {conn_pipe.pipe_id}: stream frame {seq} was sent twice')
+        elif conn_pipe.stream_pending_bytes + size > STREAM_PENDING_MAX_BYTES:
+            # More kept than a sender that waits for its acknowledgements ever has out: a frame is
+            # missing and the ones after it keep coming, or nothing waits. Nothing more is kept
+            error = ValueError(
+                f'Pipe {conn_pipe.pipe_id}: the stream keeps more than {STREAM_PENDING_MAX_BYTES} bytes of frames '
+                f'not yet written, waiting on frame {conn_pipe.stream_next}'
+            )
+        if error is not None:
             self._stream_fail(conn_pipe, error)
             if answer is not None and not answer.done():
                 answer.set_exception(error)
             return
-        conn_pipe.stream_pending[seq] = (data, answer)
+        conn_pipe.stream_pending[seq] = (data, end, answer)
+        conn_pipe.stream_pending_bytes += size
         if conn_pipe.stream_task is None or conn_pipe.stream_task.done():
             conn_pipe.stream_task = asyncio.create_task(self._stream_drain(conn_pipe))
 
@@ -660,9 +742,9 @@ class DataConn(DAPConn):
         """
         if conn_pipe.stream_error is None:
             conn_pipe.stream_error = error
-        waiting, conn_pipe.stream_pending = conn_pipe.stream_pending, {}
-        conn_pipe.stream_held = []
-        for _data, answer in waiting.values():
+        waiting, conn_pipe.stream_pending, conn_pipe.stream_pending_bytes = conn_pipe.stream_pending, {}, 0
+        conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
+        for _data, _end, answer in waiting.values():
             if answer is not None and not answer.done():
                 answer.set_exception(conn_pipe.stream_error)
 
@@ -682,7 +764,9 @@ class DataConn(DAPConn):
             # The frames in order from the next one on; a gap ends the run
             batch = []
             while conn_pipe.stream_next in conn_pipe.stream_pending:
-                batch.append(conn_pipe.stream_pending.pop(conn_pipe.stream_next))
+                frame = conn_pipe.stream_pending.pop(conn_pipe.stream_next)
+                conn_pipe.stream_pending_bytes -= _frame_bytes(frame[0])
+                batch.append(frame)
                 conn_pipe.stream_next += 1
             if not batch:
                 return
@@ -694,20 +778,25 @@ class DataConn(DAPConn):
                 elif not conn_pipe.is_open or conn_pipe.has_failed:
                     conn_pipe.stream_error = ValueError(f'Write pipe with id {conn_pipe.pipe_id} is not open')
             if conn_pipe.stream_error is None:
-                frames = [data for data, _answer in batch]
+                frames = [(data, end) for data, end, _answer in batch]
                 conn_pipe.in_use = True
                 try:
                     await asyncio.to_thread(
                         self._exec_request, conn_pipe.trace_id, lambda: self._stream_write_sync(conn_pipe, frames)
                     )
+                    # A streamed write is open from its first frame until the frame that ends it is written
+                    conn_pipe.stream_open = not frames[-1][1]
                 except Exception as e:
-                    conn_pipe.stream_error = e
+                    # The stream's first failure stays its failure: a frame refused while these
+                    # were being written (a duplicate, a cancel) already is
+                    if conn_pipe.stream_error is None:
+                        conn_pipe.stream_error = e
                 finally:
                     conn_pipe.in_use = False
                     self._reset_pipe_activity(conn_pipe)
 
             # Each acknowledged write of the batch is answered: written, or the stream's failure
-            for _data, answer in batch:
+            for _data, _end, answer in batch:
                 if answer is None or answer.done():
                     continue
                 if conn_pipe.stream_error is None:
@@ -726,17 +815,34 @@ class DataConn(DAPConn):
 
         Args:
             conn_pipe: The pipe.
-            frames: The frames' data, in stream order.
+            frames: Each frame's data and whether it ends its streamed write, in stream order.
+
+        Raises:
+            ValueError: A frame has no data, or a streamed value passes STREAM_VALUE_MAX_BYTES.
         """
-        if conn_pipe.lane not in STREAM_FRAME_LANES:
-            # A lane that takes one write as one value: the frames are kept, and the close writes them as one
-            conn_pipe.stream_held.extend(bytes(data) if isinstance(data, memoryview) else data for data in frames)
-            return
-        for data in frames:
+        framed = conn_pipe.lane in STREAM_FRAME_LANES
+        for data, end in frames:
+            if data is None:
+                raise ValueError('No data specified')
             # A frame's data is a view of the message it came in; the engine's writes take bytes
-            if isinstance(data, memoryview) and not STREAM_WRITES_VIEWS:
+            if isinstance(data, memoryview):
                 data = bytes(data)
-            self._write_sync(conn_pipe, data)
+            if framed:
+                self._write_sync(conn_pipe, data)
+                continue
+            # A lane that takes one write as one value: the frames are kept until the one that ends
+            # the streamed write, then written as one write, as an unstreamed send makes it
+            conn_pipe.stream_held.append(data)
+            conn_pipe.stream_held_bytes += len(data)
+            if conn_pipe.stream_held_bytes > STREAM_VALUE_MAX_BYTES:
+                raise ValueError(
+                    f'Pipe {conn_pipe.pipe_id}: a streamed value is larger than the {STREAM_VALUE_MAX_BYTES} bytes '
+                    'one write may carry'
+                )
+            if end:
+                whole = b''.join(conn_pipe.stream_held)
+                conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
+                self._write_sync(conn_pipe, whole)
 
     async def send_request(
         self,
@@ -2204,32 +2310,7 @@ class DataConn(DAPConn):
         # after every frame before it; a frame that failed before it is this write's answer
         seq = args.get('streamSeq')
         if seq is not None:
-            if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
-                raise ValueError(f'A stream write names its place in the stream, not {seq!r}')
-            answer = asyncio.get_running_loop().create_future()
-            self._stream_put(conn_pipe, seq, args.get('data'), answer)
-            try:
-                # Waited for as long as the stream moves. A whole wait in which the next frame in
-                # order neither arrived nor was being written is a frame that will not arrive
-                stuck_at = None
-                while not answer.done():
-                    await asyncio.wait({answer}, timeout=STREAM_GAP_SECONDS)
-                    if answer.done():
-                        break
-                    writing = conn_pipe.stream_task is not None and not conn_pipe.stream_task.done()
-                    if not writing and stuck_at == conn_pipe.stream_next:
-                        self._stream_fail(
-                            conn_pipe,
-                            ValueError(
-                                f'Pipe {pipe_id}: the stream is incomplete: frame {conn_pipe.stream_next} never arrived'
-                            ),
-                        )
-                        break
-                    stuck_at = None if writing else conn_pipe.stream_next
-                await answer
-            except Exception as exc:
-                _raise_if_cancelled(exc, pipe_id)
-                raise
+            await self._stream_write(conn_pipe, self._stream_place(seq, 'write'), args)
             return self.build_response(request)
 
         if conn_pipe.has_failed:
@@ -2256,6 +2337,79 @@ class DataConn(DAPConn):
             conn_pipe.in_use = False
             self._reset_pipe_activity(conn_pipe)
         return self.build_response(request)
+
+    async def _stream_write(self, conn_pipe: DataConnPipe, seq: int, args: Dict[str, Any]) -> None:
+        """
+        Take the acknowledged write of a stream, and return once it has been written.
+
+        The write takes its place among the stream's frames and is written
+        after every frame before it. It waits for as long as the stream
+        moves: a whole ``STREAM_GAP_SECONDS`` in which the next frame in order
+        neither arrived nor was being written is a frame that will not
+        arrive, and fails the stream.
+
+        Args:
+            conn_pipe: The write's pipe.
+            seq: The write's place in the stream.
+            args: The write's arguments: ``data``, and ``streamEnd`` on the last frame of a streamed write.
+
+        Raises:
+            RequestCancelled: The request was cancelled.
+            Exception: The stream's failure: the first error a frame of it hit.
+        """
+        answer = asyncio.get_running_loop().create_future()
+        self._stream_put(conn_pipe, seq, args.get('data'), args.get('streamEnd') is True, answer)
+        try:
+            # Where the stream stands now: the first wait already measures a frame that does not come
+            stuck_at = conn_pipe.stream_next
+            while not answer.done():
+                await asyncio.wait({answer}, timeout=STREAM_GAP_SECONDS)
+                if answer.done():
+                    break
+                writing = conn_pipe.stream_task is not None and not conn_pipe.stream_task.done()
+                if not writing and stuck_at == conn_pipe.stream_next:
+                    self._stream_fail(conn_pipe, self._stream_incomplete(conn_pipe))
+                    break
+                stuck_at = None if writing else conn_pipe.stream_next
+            await answer
+        except Exception as exc:
+            _raise_if_cancelled(exc, conn_pipe.pipe_id)
+            raise
+
+    async def _stream_finish(self, conn_pipe: DataConnPipe) -> None:
+        """
+        Settle the pipe's stream before its close: a close finishes only a whole stream.
+
+        What is in order is written first. A frame that failed, one that never
+        arrived (the frames after it are still waiting), or a streamed write
+        whose last frame never arrived (the sender stopped part-way) fails the
+        close before the object reaches the pipeline's close, as any close
+        that cannot finish its object does, and the writes still waiting are
+        answered with it. A cancelled request is left to the close's own
+        cancel handling.
+
+        Args:
+            conn_pipe: The pipe being closed.
+
+        Raises:
+            Exception: The stream's failure, unless the request was cancelled.
+        """
+        if conn_pipe.stream_task is not None:
+            await conn_pipe.stream_task
+        if conn_pipe.stream_error is None:
+            if conn_pipe.stream_pending:
+                self._stream_fail(conn_pipe, self._stream_incomplete(conn_pipe))
+            elif conn_pipe.stream_open:
+                self._stream_fail(
+                    conn_pipe,
+                    ValueError(
+                        f'Pipe {conn_pipe.pipe_id}: the stream is incomplete: the frame that ends it never arrived'
+                    ),
+                )
+        if conn_pipe.stream_error is not None and not conn_pipe.cancelled:
+            # A frame the binder refused as cancelled answers with the request's own code, as a write does
+            _raise_if_cancelled(conn_pipe.stream_error, conn_pipe.pipe_id)
+            raise conn_pipe.stream_error
 
     async def _cancel(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -2440,36 +2594,9 @@ class DataConn(DAPConn):
             # Reset activity timer since close is considered activity
             self._reset_pipe_activity(conn_pipe)
 
-            # A streamed pipe closes on a whole stream. What is in order is written first; a
-            # frame that failed, or one that never arrived (the frames after it are still
-            # waiting), fails the close before the object reaches the pipeline's close, as any
-            # close that cannot finish its object does, and the writes still waiting are
-            # answered with it. A cancelled request is left to the cancel handling below
-            if conn_pipe.stream_task is not None:
-                await conn_pipe.stream_task
-            if conn_pipe.stream_pending and conn_pipe.stream_error is None:
-                self._stream_fail(
-                    conn_pipe,
-                    ValueError(
-                        f'Pipe {pipe_id}: the stream is incomplete: frame {conn_pipe.stream_next} never arrived'
-                    ),
-                )
-            if not conn_pipe.cancelled:
-                if conn_pipe.stream_error is not None:
-                    raise conn_pipe.stream_error
-                if conn_pipe.stream_held:
-                    # A value lane's stream, whole: one write, as the unstreamed send makes
-                    whole, conn_pipe.stream_held = b''.join(conn_pipe.stream_held), []
-                    conn_pipe.in_use = True
-                    try:
-                        await asyncio.to_thread(
-                            self._exec_request, conn_pipe.trace_id, lambda: self._write_sync(conn_pipe, whole)
-                        )
-                    except Exception as exc:
-                        _raise_if_cancelled(exc, pipe_id)
-                        raise
-                    finally:
-                        conn_pipe.in_use = False
+            # A streamed pipe closes on a whole stream; a cancelled request is left to the
+            # cancel handling below
+            await self._stream_finish(conn_pipe)
 
             # Write the text lane's body as one text now, outside close_sync's
             # catch-all, so a body that ends inside a UTF-8 character reaches

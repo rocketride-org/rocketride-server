@@ -649,6 +649,12 @@ class OpenPipe:
         opener: Who opened the pipe: ``caller_stamp.caller_identity`` of the
             open's account.
         bytes: The bytes the pipe's writes carried.
+        stream_high: The highest ``streamSeq`` among the stream frames sent
+            to the engine as events; -1 before the first.
+        stream_bracket: The in-flight bracket of those events while no
+            acknowledged write after them has been answered
+            (``DataCommands._stream_began``); None when none is open.
+        stream_timer: The timer that ends that bracket when nothing ends it.
     """
 
     engine: 'TaskEngine'
@@ -656,6 +662,9 @@ class OpenPipe:
     correlation_id: str
     opener: Tuple[str, str, str]
     bytes: int = 0
+    stream_high: int = -1
+    stream_bracket: Any = None
+    stream_timer: Any = None
 
 
 # ==== The engine a spec runs on ==================================================
@@ -1660,6 +1669,7 @@ class TaskControl:
         shared: bool,
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
+        in_flight: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1692,6 +1702,11 @@ class TaskControl:
                 (``TaskEngine.control_tokens``); None shows no tokens.
             advisory: What was measured for this control there
                 (``TaskEngine.control_advisory``); None shows none.
+            in_flight: On a shared engine, this control's requests the engine
+                that produced ``status`` has not answered yet
+                (``TaskEngine.control_in_flight``). The engine passes its own
+                when it emits a status, because the control may have moved to
+                another engine since; None reads the control's current engine.
 
         Returns:
             The projected status body.
@@ -1734,7 +1749,7 @@ class TaskControl:
         )
         # The engine's figure counts every holder's requests: this control reads its own
         if 'requestsInFlight' in body:
-            body['requestsInFlight'] = self.task.control_in_flight(self.key)
+            body['requestsInFlight'] = in_flight if in_flight is not None else self.task.control_in_flight(self.key)
         # Step 2a: a shared engine names nobody; the body names this control
         # (its name already did, above)
         if 'project_id' in body:

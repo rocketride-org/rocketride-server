@@ -88,7 +88,8 @@ export const FEATURE_ONE_FRAME = 'process';
  * STREAM_WINDOW events. Each frame names its place in the pipe's stream
  * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
  * is answered once every frame before it has reached the pipeline, with the
- * first error any of them hit.
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
  * One shared constant with the server and the Python SDK.
  */
 export const FEATURE_STREAM = 'stream';

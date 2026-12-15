@@ -5685,6 +5685,41 @@ def test_a_status_routed_to_a_control_a_restart_moved_carries_none_of_this_engin
     assert t._project_status('ctrl-a', {'tokens': {}})['advisoryUsage'] == {}
 
 
+def test_a_shared_engines_status_counts_the_requests_in_flight_on_that_engine():
+    """The control may run on another engine by the time a status goes out: the count is the emitting engine's own.
+
+    Read through the control's current engine, engine A's status carried
+    engine B's count.
+    """
+    from ai.modules.task.task_control import TaskControl
+
+    emitting = _ending_task(0)
+    emitting.shared = True
+    metrics = MagicMock()
+    metrics.control_in_flight.side_effect = lambda key: {'ctrl-a': 0}.get(key, 0)
+    metrics.control_tokens.return_value = None
+    metrics.control_advisory.return_value = {}
+    emitting._task_metrics = metrics
+    # The engine the control's requests go to now, with one in flight
+    current = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=True,
+        control_in_flight=lambda key: 1,
+        control_advisory=lambda key: {},
+    )
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = current
+    control.engine_starting = False
+    emitting._server.control_by_key = lambda key: control
+
+    assert emitting._project_status('ctrl-a', {'requestsInFlight': 4, 'tokens': {}})['requestsInFlight'] == 0
+    # A direct read of the control's status stays the current engine's
+    assert control.project_status({'requestsInFlight': 4}, shared=True)['requestsInFlight'] == 1
+
+
 async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(monkeypatch):
     """R234: the last run's shares go at the top of start_task, before any status or await, so a launch that
     fails on its way up (here at the engine spawn) leaves no previous charges on show.

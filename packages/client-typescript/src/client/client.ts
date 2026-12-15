@@ -404,7 +404,10 @@ export class DataPipe {
 	 * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
 	 * so the task puts them in order whatever order they arrive in. A `write` is
 	 * answered once every frame before it has reached the pipeline, with the
-	 * first error any of them hit.
+	 * first error any of them hit. The last `write` says the streamed write ends
+	 * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+	 * question) gets the buffer as one value then, so each call is one write to
+	 * the pipeline and keeps its place among the pipe's other writes.
 	 *
 	 * The sender does not stop at a window's edge: it sends the `write` and goes
 	 * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
@@ -459,9 +462,16 @@ export class DataPipe {
 				const last = offset + chunk >= total;
 
 				if (last || sinceAck >= window) {
-					// The acknowledged write of this window: sent, and answered later
+					// The acknowledged write of this window: sent, and answered later. The last one
+					// says the streamed write ends with it
 					const request = this._client.buildRequest('rrext_process', {
-						arguments: { subcommand: 'write', ...binding, streamSeq: seq, data: piece },
+						arguments: {
+							subcommand: 'write',
+							...binding,
+							streamSeq: seq,
+							...(last ? { streamEnd: true } : {}),
+							data: piece,
+						},
 						token: this._token,
 					});
 					const ack = this._client.request(request);

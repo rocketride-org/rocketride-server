@@ -5236,12 +5236,14 @@ class TaskEngine(DAPBase):
         except Exception:
             return body
         # A shared engine's holder sees its own share of the tokens (R107); every holder, the engine's owner
-        # included, sees only its own control's measured counts (R520)
+        # included, sees only its own control's measured counts (R520). The requests in flight are this
+        # engine's too: the control may have moved to another engine while the status waited to go out
         return control.project_status(
             body,
             self.shared,
             tokens=self.control_tokens(key) if self.shared else None,
             advisory=control.own_advisory(),
+            in_flight=self.control_in_flight(key) if self.shared else None,
         )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
