@@ -1,0 +1,1 @@
+- **tool_mcp_client (stdio server that went quiet)**: a stdio MCP server that went quiet hanging the tool call and every later call to it no longer happens: stdout is drained by a reader thread and the call waits on its queue, so its timeout fires (#3857)
