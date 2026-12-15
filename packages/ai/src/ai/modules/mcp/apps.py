@@ -295,9 +295,7 @@ async def handle_upload(request: Request, engine_factory: Callable[[], Any], tas
     declared = _declared_length(request)
     if declared is not None and declared > link.max_bytes:
         return error(f'The file is over the {link.max_bytes}-byte limit of this link.', httpStatus=413)
-    link = tasks.redeem_upload_link(nonce)
-    if link is None:  # a concurrent request used it since the look above
-        return error(_GONE, httpStatus=404)
+    tasks.redeem_upload_link(nonce)  # used from here on; nothing was awaited since the look above
 
     auth_token = identity.CALLER_AUTH.set(link.caller_auth)
     bucket: list = []

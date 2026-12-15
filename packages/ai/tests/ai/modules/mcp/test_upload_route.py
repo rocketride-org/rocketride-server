@@ -182,6 +182,27 @@ async def test_a_chatgpt_file_is_downloaded_into_the_store(monkeypatch):
     assert seen == [('https://files.example/f', True)]
 
 
+@pytest.mark.asyncio
+async def test_a_download_that_drops_part_way_is_a_download_failure_and_saves_nothing(monkeypatch):
+    import requests
+
+    class Response:
+        def iter_content(self, size):
+            yield b'part'
+            raise requests.ConnectionError('Read timed out.')
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(upload_mod, '_get', lambda url, local: (Response(), Response()))
+    attached = {'download_url': 'https://files.example/f', 'file_id': 'file-9'}
+    async with _mcp_app(monkeypatch) as (app, files):
+        result = (await _call(app, {'path': 'up/chat.txt', 'chatgpt_file': attached}))['structuredContent']
+
+    assert result['error_type'] == 'DownloadFailed'
+    assert files == {}
+
+
 def test_off_a_laptop_engine_a_download_link_must_be_https_to_a_public_address():
     with pytest.raises(ValueError, match='https'):
         upload_mod._get('http://files.example/f', False)

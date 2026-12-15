@@ -283,26 +283,30 @@ async def _open_and_close(sdk: Any, path: str, *, discard: bool) -> None:
 
 
 async def _download(sdk: Any, path: str, url: str, local_engine: bool) -> int:
-    """Stream the file at ChatGPT's download link into the store at ``path``; return the bytes stored."""
+    """Stream the file at ChatGPT's download link into the store at ``path``; return the bytes stored.
+
+    A link that can't be opened, and a download that stalls or drops part way (the store discards
+    what arrived), are both ``DownloadFailed``.
+    """
     try:
         session, response = await asyncio.to_thread(_get, url, local_engine)
+        try:
+            parts = response.iter_content(WRITE_BYTES)
+
+            async def chunks():
+                while chunk := await asyncio.to_thread(next, parts, b''):
+                    yield chunk
+
+            return await save_stream(sdk, path, chunks(), max_bytes=MAX_UPLOAD_BYTES)
+        finally:
+            response.close()
+            session.close()
     except (ValueError, requests.RequestException) as exc:
         raise ToolError(
             'DownloadFailed',
             f'Could not download the attached file ({type(exc).__name__}).',
             'Attach the file again, or call upload_file with path only for a link.',
         ) from None
-    try:
-        parts = response.iter_content(WRITE_BYTES)
-
-        async def chunks():
-            while chunk := await asyncio.to_thread(next, parts, b''):
-                yield chunk
-
-        return await save_stream(sdk, path, chunks(), max_bytes=MAX_UPLOAD_BYTES)
-    finally:
-        response.close()
-        session.close()
 
 
 def _get(url: str, local_engine: bool) -> Tuple[requests.Session, requests.Response]:
