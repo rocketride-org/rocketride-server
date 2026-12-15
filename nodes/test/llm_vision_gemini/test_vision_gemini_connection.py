@@ -115,6 +115,50 @@ def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
     assert control.closed and control.aio.closed
 
 
+def test_a_timed_out_request_is_closed_before_the_retry_starts(monkeypatch):
+    """The first request hangs past the timeout; it must be closed before the retry is sent."""
+    import threading
+
+    from rocketlib.process import ProcessApi
+    from ai.common.schema import Question
+
+    glb = _iglobal(monkeypatch, StandInServer({'gemini': {'apikey': KEY}}))
+    monkeypatch.setattr(type(glb), 'process', ProcessApi(), raising=False)
+    glb.beginGlobal()
+    chat = glb._chat
+    module = sys.modules[type(chat).__module__]
+    still_open = []
+
+    class _Hangs(_Client):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.ended = threading.Event()
+            self.models = SimpleNamespace(generate_content=self._generate)
+
+        def close(self):
+            super().close()
+            self.ended.set()
+
+        def _generate(self, **_):
+            if self is BUILT[1]:
+                self.ended.wait(2)  # hangs until its client is closed
+                raise RuntimeError('the request was ended')
+            still_open.extend(client for client in BUILT[1:-1] if not client.closed)
+            return SimpleNamespace(text='seen')
+
+    monkeypatch.setattr(module, 'genai', SimpleNamespace(Client=_Hangs))
+    monkeypatch.setattr(module, '_HARD_TIMEOUT', 0.3)
+
+    question = Question()
+    question.addContext('data:image/png;base64,' + base64.b64encode(b'image').decode('ascii'))
+    question.addQuestion('Describe this image.')
+    with chat.calling(chat.resolve_call(glb.config.overlay({'model': 'models/gemini-2.5-flash'}))):
+        assert chat.chat(question).getText() == 'seen'
+    assert still_open == [], 'the timed-out request was still open when the retry started'
+
+    glb.endGlobal()
+
+
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
     server = StandInServer({'gemini': {'apikey': KEY}})
     server.refuse('gemini', 'not_chosen', 'No connection is chosen for this node')
