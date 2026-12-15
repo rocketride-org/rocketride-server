@@ -5,7 +5,7 @@ This folder is the maintained recipe for verifying what the MCP redesign promise
 ## Baseline preconditions
 
 - `rrv launch` reports ready and `rrv doctor` passes for your instance.
-- The SaaS engine serves the rights fixture: org A (`rrv_org_a`) with teams Alpha and Beta, org B (`rrv_org_b`) with team Gamma; alice admins org A and sits in Alpha and Beta; bob is an org A member in Beta only; carol admins org B; root holds `sys.admin` and `sys.app`; `alice_alpha` is alice's key scoped to Alpha.
+- The SaaS engine serves the rights fixture: org A (`rrv_org_a`) with teams Alpha and Beta, org B (`rrv_org_b`) with team Gamma; alice admins org A and sits in Alpha and Beta; bob is an org A member in Beta only; carol admins org B; root holds `sys.admin` and `sys.app`; `alice_alpha` is alice's key scoped to Alpha. RocketRide's own org holds the user `rocketride`, whose key runs the search pipelines (search.md).
 - The OSS engine answers the key `MYAPIKEY`, as a self-hosted engine does.
 - pgvector and the broker are up, so `rocketride_vector` in a SaaS run gets the org's own database.
 

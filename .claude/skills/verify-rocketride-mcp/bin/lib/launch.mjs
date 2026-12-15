@@ -260,19 +260,41 @@ export async function waitMcp(what, url, token, record) {
 	}, { timeoutMs: 240000, intervalMs: 1500, record });
 }
 
+// The MCP search pipelines (SaaS apps/mcp-search, piece 4b) and where they live once deployed
+// in RocketRide's own org; null for a SaaS source that has none.
+export function searchPipes(state, fixtures) {
+	const app = path.join(state.saas.root, 'apps', 'mcp-search');
+	if (!fs.existsSync(path.join(app, 'src', 'search.pipe'))) return null;
+	if (!fixtures.users.rocketride) throw new Error(`instance ${state.name} has fixtures from before the RocketRide user; run \`rrv cleanup\`, then launch again`);
+	const address = (name) => `${fixtures.orgs.R.developerId}.${JSON.parse(fs.readFileSync(path.join(app, 'src', `${name}.pipe`), 'utf8')).project_id}`;
+	return { app, search: address('search'), index: address('index') };
+}
+
+// The engine runs the search pipeline as RocketRide (catalog search, piece 4c); the index
+// trigger (piece 4d) runs the index pipeline the same way.
+function searchEnv(pipes, fixtures) {
+	return pipes ? { RR_MCP_SEARCH_PIPE: pipes.search, RR_MCP_INDEX_PIPE: pipes.index, RR_MCP_SEARCH_KEY: fixtures.users.rocketride.key } : {};
+}
+
 async function startSaas(state) {
 	const p = instancePaths(state.name);
 	fs.writeFileSync(p.bootstrap, JSON.stringify(bootstrapManifest(), null, 2));
 	await step(state, 'saas-migrate', [engineOf(state.worktree), path.join(PY, 'saas_tool.py'), 'extension.saas.tools.migrate', '--url', pgUrls(state).platform], p.tmp, saasEnv(state));
-	const rec = (await current(state, 'saas')) || (await startEngine(state, { name: 'saas', args: [path.join(PY, 'boot_saas.py'), '--saas'], env: saasEnv(state), port: state.ports.saas, tasks: state.ports.saasTasks }));
-	await waitFor('saas engine port', async () => (await fetch(`http://127.0.0.1:${state.ports.saas}/`).catch(() => null)) !== null, { timeoutMs: 240000, intervalMs: 1000, record: rec });
+	// Users come first: the engine's search settings carry the RocketRide user's key.
 	if (!fs.existsSync(p.fixtures)) {
 		const spec = path.join(p.tmp, 'user-spec.json');
 		fs.writeFileSync(spec, JSON.stringify(userSpec(), null, 2));
 		await step(state, 'saas-users', [engineOf(state.worktree), path.join(PY, 'saas_users.py'), spec, p.fixtures], p.tmp, saasEnv(state));
 	}
 	const fixtures = JSON.parse(fs.readFileSync(p.fixtures, 'utf8'));
+	const pipes = searchPipes(state, fixtures);
+	const rec = (await current(state, 'saas')) || (await startEngine(state, { name: 'saas', args: [path.join(PY, 'boot_saas.py'), '--saas'], env: { ...saasEnv(state), ...searchEnv(pipes, fixtures) }, port: state.ports.saas, tasks: state.ports.saasTasks }));
+	await waitFor('saas engine port', async () => (await fetch(`http://127.0.0.1:${state.ports.saas}/`).catch(() => null)) !== null, { timeoutMs: 240000, intervalMs: 1000, record: rec });
 	await waitMcp('saas engine', `http://127.0.0.1:${state.ports.saas}/mcp`, fixtures.users.alice.key, rec);
+	if (pipes) {
+		const uri = `http://127.0.0.1:${state.ports.saas}`;
+		await step(state, 'search-pipes', [engineOf(state.worktree), path.join(PY, 'platform_pipes.py'), uri, pipes.app, path.join(p.tmp, 'search-pipes')], p.tmp, cleanEnv({ RRV_KEY: fixtures.users.rocketride.key }));
+	}
 }
 
 async function startOss(state) {

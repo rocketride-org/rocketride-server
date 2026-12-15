@@ -1,11 +1,15 @@
 // The rights fixture every SaaS instance starts with: two orgs, three teams, four users and
-// a team-scoped key. The .bootstrap manifest and the user spec both derive from this table.
+// a team-scoped key, plus RocketRide's own org, whose user runs the MCP search pipelines. The
+// .bootstrap manifest and the user spec both derive from this table.
 const WORK_PERMS = ['task.control', 'task.data', 'task.monitor', 'task.store', 'task.debug', 'pipeline.publish'];
 const CREDITS = { plan: 'Pro', credits: { initial: { tokens: 1000000 } } };
 
 export const ORGS = [
 	{ id: 'A', name: 'RRV Org A', developerId: 'rrv_org_a', teams: [{ id: 'alpha', name: 'Alpha' }, { id: 'beta', name: 'Beta' }] },
 	{ id: 'B', name: 'RRV Org B', developerId: 'rrv_org_b', teams: [{ id: 'gamma', name: 'Gamma' }] },
+	// The SaaS bootstrap resolves the name 'Platform' to the platform org (platform_org_id()),
+	// which already holds the rocketride developer id.
+	{ id: 'R', name: 'Platform', developerId: 'rocketride', teams: [{ id: 'search', name: 'Search' }] },
 ];
 
 // Who belongs where. alice administers org A and sits in both of its teams; bob is a plain
@@ -16,6 +20,8 @@ export const USERS = [
 	{ id: 'bob', name: 'Bob Verify', email: 'bob@rrv.test', orgs: [{ org: 'A', role: 'member', devTeam: 'Beta', teams: [{ team: 'Beta', permissions: WORK_PERMS }] }] },
 	{ id: 'carol', name: 'Carol Verify', email: 'carol@rrv.test', orgs: [{ org: 'B', role: 'admin', devTeam: 'Gamma', teams: ['Gamma'], subscription: CREDITS }] },
 	{ id: 'root', name: 'Root Verify', email: 'root@rrv.test', sys: ['sys.admin', 'sys.app'], orgs: [] },
+	// RocketRide itself: its key is the engine's RR_MCP_SEARCH_KEY, and the search pipelines run as it.
+	{ id: 'rocketride', name: 'RocketRide Platform', email: 'platform@rrv.test', orgs: [{ org: 'R', role: 'admin', devTeam: 'Search', teams: ['Search'], subscription: CREDITS }] },
 ];
 
 export const SCOPED_KEYS = [

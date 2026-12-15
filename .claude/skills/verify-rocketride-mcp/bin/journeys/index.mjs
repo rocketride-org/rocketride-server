@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as today from './today.mjs';
 import * as redesign from './redesign.mjs';
+import * as search from './search.mjs';
 import { conformance } from './conformance.mjs';
 import * as system from './system.mjs';
 
@@ -31,8 +32,10 @@ const unwritten = (piece, feature) => async (ctx) => {
 const TABLE = 'packages/client-common/operations.yaml';
 const SEARCH = 'packages/ai/src/ai/modules/mcp/tools/search.py';
 // Pipes in search arrive with piece 4e, when search calls the catalog command.
-const searchesPipes = (c) => has.text(c, SEARCH, 'rrext_public_catalog', `${SEARCH} does not call the catalog command (rrext_public_catalog), so search finds no pipes yet`);
+export const searchesPipes = (c) => has.text(c, SEARCH, 'rrext_public_catalog', `${SEARCH} does not call the catalog command (rrext_public_catalog), so search finds no pipes yet`);
 // Piece 6 makes the upload route write into the store with the Store's streaming writes.
+// The catalog command's search mode (piece 4c): who may find which pipe.
+const catalogSearches = (c) => has.file(c, 'packages/ai/src/ai/modules/task/catalog_search.py');
 const uploadsToStore = (c) => has.text(c, 'packages/ai/src/ai/modules/mcp/apps.py', 'open_write', 'the upload route in apps.py does not write into the store (no open_write), so uploads still go into a run');
 
 export const JOURNEYS = [
@@ -42,7 +45,7 @@ export const JOURNEYS = [
 	{ id: 'p04-node-permission', feature: 'pipes.md', pieces: '3', promise: 'Every node shipped with the engine declares its permission.', built: (c) => has.file(c, 'nodes/test/test_permission.py'), run: redesign.nodePermission },
 	{ id: 'p05-search-params', feature: 'search.md', pieces: '3, 4e', promise: 'Search shows each pipe\'s execute tool and the parameters the model may set, with name, type, default and description. Any other parameter is refused.', built: (c) => has.all(has.surface(c), searchesPipes(c)), run: unwritten('4e', 'search.md') },
 	{ id: 'p06-asks', feature: 'tools.md', pieces: '2', promise: 'Destructive calls, and changes at `@org` or `@public`, ask first in apps that support it. Declining stops the call.', built: (c) => has.all(has.surface(c), has.file(c, TABLE)), run: redesign.asks },
-	{ id: 'p07-search-visibility', feature: 'search.md', pieces: '4c, 4e', promise: 'Search never returns a pipe the caller can\'t see, including in counts. That includes pipes outside a scoped API key and pipes that stopped serving after they were indexed.', built: (c) => has.all(has.surface(c), searchesPipes(c)), run: unwritten('4c and 4e', 'search.md') },
+	{ id: 'p07-search-visibility', feature: 'search.md', pieces: '4c, 4e', promise: 'Search never returns a pipe the caller can\'t see, including in counts. That includes pipes outside a scoped API key and pipes that stopped serving after they were indexed.', built: (c) => has.all(has.surface(c), catalogSearches(c)), run: (ctx) => search.searchVisibility(ctx, searchesPipes) },
 	{ id: 'p08-retrieval-scores', feature: 'search.md', pieces: 'out for now', promise: 'Search retrieval is scored each release: hit rate at 3, recall at 10, MRR and nDCG at 10, plus no-answer questions, across keyword, meaning and merged. A drop from the last release is flagged. Functions still rank in the top 3 with 10,000 pipes in the index.', built: (c) => has.all(has.surface(c), has.file(c, '.claude/skills/verify-rocketride-mcp/retrieval/functions.jsonl'), 'the retrieval scoring sets are out for now (build.md, "Out for now") and the check runs on staging with 10,000 seeded pipes'), run: unwritten('(not scheduled)', 'search.md') },
 	{ id: 'p09-index-lifecycle', feature: 'search.md', pieces: '4d', promise: 'Publishing a pipe makes it findable. Editing its README updates it. Removing the pipe, or switching off the version that serves it, takes it out.', built: (c) => has.all(has.surface(c), has.file(c, 'packages/ai/src/ai/modules/task/search_index.py')), run: unwritten('4d', 'search.md') },
 	{ id: 'p10-index-retry', feature: 'search.md', pieces: '4d', promise: 'A publish that fails to index is retried, and a failure that persists is logged. A re-index command rebuilds the index.', built: (c) => has.file(c, 'packages/ai/src/ai/modules/task/search_index.py'), run: unwritten('4d', 'search.md') },
