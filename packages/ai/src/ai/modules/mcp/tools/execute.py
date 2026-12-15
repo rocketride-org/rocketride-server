@@ -21,8 +21,8 @@ destructive. Then the runner (``runs.py``) runs that rung and version, so the ch
 the same pipe; the 45-second answer, or an MCP task, takes the place of ``CALL_SECONDS`` there.
 ``submit``, ``send``, ``chat`` and ``send_files`` take an inline pipeline or the run token of one,
 never a pipe's address or a published pipe's run, so none of them runs a published pipe or feeds
-its run past that check. Nothing here takes an app's own pipe (``app``) or feeds a run of one:
-running published apps isn't part of this server.
+its run past that check. No function here takes an app's own pipe (``app``), and those four take
+no run of one either: running published apps isn't part of this server.
 """
 
 import asyncio
@@ -48,9 +48,6 @@ TOOL_FOR_PERMISSION = {'read': 'execute_read', 'write': 'execute_write', 'destru
 
 # Arguments through which a function would run a published pipe: by its address, or by a run's token.
 _ADDRESS_ARGS = {'submit': 'name', 'send': 'token', 'chat': 'token', 'send_files': 'token'}
-
-# The functions whose SDK call takes an app's own pipe (``app``), which no schema here offers.
-_APP_PIPE_FUNCTIONS = frozenset({'use', 'submit', 'validate'})
 
 # The most one call waits on the engine; monitor and wait_for_app_build wait at most 45 seconds.
 CALL_SECONDS = 120
@@ -181,7 +178,7 @@ def _executor(tool: str, table: Dict[str, Function]):
         right = TOOL_FOR_KIND[fn.kind]
         if right != tool:
             raise wrong_tool(fn.name, right)
-        if APP_PIPE_PARAM in args.args and fn.name in _APP_PIPE_FUNCTIONS:
+        if APP_PIPE_PARAM in args.args:
             raise _no_app_pipes(fn.name, f"{APP_PIPE_PARAM}, an app's own pipe")
         try:
             kwargs = fn.check(args.args)
