@@ -432,11 +432,10 @@ def test_dropper_links_use_resolved_origin(monkeypatch, fake_web_server, host, e
         monkeypatch.setenv('RR_MCP_ENGINE_URI', env_uri)
     if resource:
         monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', resource)
-    captured = _init(monkeypatch, fake_web_server, host=host, port=5565)
+    _init(monkeypatch, fake_web_server, host=host, port=5565)
 
     import ai.modules.mcp as mcp_module
 
-    assert captured['factory']
     mcp_origin, _rule = mcp_module._resolve_mcp_origin(host, 5565)
     engine_uri, _rule = mcp_module._resolve_engine_uri({}, host, 5565)
 

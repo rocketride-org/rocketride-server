@@ -52,7 +52,8 @@ DESCRIPTION = (
     'it supports file transfers, can send a file the user attached themselves. Otherwise the result gives '
     'upload_url, a link that works once, for one hour: run curl -T <file> "<upload_url>" where the file is, or '
     'the user drops the file in the widget. Never put file bytes in a tool call. A published pipe then takes '
-    'the file by its path, in args.files. Saving into @org or @public asks the user first.'
+    'the file by its path, in args.files. Saving into @org or @public asks the user first in apps that '
+    'can show the question.'
 )
 
 HINTS = ToolHints(

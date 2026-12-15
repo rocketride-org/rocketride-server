@@ -77,7 +77,8 @@ DESCRIPTIONS = {
         'Run a RocketRide function that changes something: start, feed, restart or stop pipeline '
         'runs, save templates and files, deploy, schedule and publish pipelines and apps. Runs spend '
         "credits, and a pipeline's nodes can call outside services. A change aimed at @org or @public "
-        'asks the user first; if they decline, the call stops with error_type Declined. To publish a '
+        'asks the user first in apps that can show the question; if they decline, the call stops with '
+        'error_type Declined. To publish a '
         'pipe, deploy.create_pipe makes its folder; write the pipeline into the .pipe file it returns and a '
         'real README.md beside it, then deploy it with deploy.add_pipe. Also runs published pipes whose nodes '
         'change something. ' + _SHARED

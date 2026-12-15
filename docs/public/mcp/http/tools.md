@@ -53,7 +53,7 @@ deployed engine has 119.
 | `Timeout` | The engine didn't answer in time. The call may still finish. |
 | `UsePipe` | A function that feeds a run was given a published pipe. Run the pipe with `kind: "pipe"`. |
 | `NotAvailable` | The call names a published app's pipe or a run of one. Apps don't run through MCP. |
-| `NotFound` | A file path isn't in your store, or an upload didn't arrive. |
+| `NotFound` | A file path isn't in your store, an upload didn't arrive, or a component, run or trace doesn't exist. |
 | `TooLarge` | A file is over 500 MB. |
 | `DownloadFailed` | The server couldn't download the file ChatGPT attached. |
 | `SearchUnavailable` | The search index didn't answer. |

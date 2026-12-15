@@ -1092,7 +1092,7 @@ async def deploy_verify_app(client: Any, app_root: str) -> Any:
     )
 
 
-# ==== Components, traces and the file-drop run =====================================================
+# ==== Components and traces ========================================================================
 
 
 async def list_components(client: Any) -> Dict[str, Any]:

@@ -45,7 +45,8 @@ succeeded with `ok: false` is a failure, and its `hint` says what to do.
 2. **Push input**, by the **source** node:
    - Text or data: `execute_write` `send` with `{token, data}`. `data` is a string. The result
      comes back inline.
-   - A `chat` source: `execute_write` `chat` with `{token, question}`.
+   - A `chat` source: `execute_write` `chat` with `{token, question}`. `question` is an object,
+     such as `{questions: [{text: "..."}]}`, not a string.
    - Files: over MCP an inline pipeline takes a string only. Files go to a **published pipe** by store path
      (below). `send_files` reads paths on the engine machine and exists only on a self-hosted
      engine bound to loopback.

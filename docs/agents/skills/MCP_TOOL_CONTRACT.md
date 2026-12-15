@@ -96,7 +96,7 @@ A failure is `{ok: false, error_type, message, hint}`. Follow the hint.
 | `Timeout` | The engine didn't answer in time. The call may still finish. |
 | `UsePipe` | A function that feeds a run was given a pipe's address or a published pipe's run. Run the pipe with `kind: "pipe"`. |
 | `NotAvailable` | The call names an app's own pipe (`app`) or a run of one. Published apps don't run through MCP. |
-| `NotFound` | A pipe's `files` path isn't a file in your store, or an upload didn't arrive. |
+| `NotFound` | A pipe's `files` path isn't a file in your store, an upload didn't arrive, or a component, run or trace doesn't exist. |
 | `TooLarge` | A file is over 500 MB. |
 | `DownloadFailed` | The server couldn't download the file ChatGPT attached. |
 | `SearchUnavailable` | The search index didn't answer. |
@@ -154,7 +154,7 @@ All run through the execute tool named. `search` gives the full schema of each.
 | `submit` | write | `pipeline, data` | One input through an inline pipeline, and its result, such as `text`. |
 | `use` | write | `pipeline, use_existing?, ttl?, pipelineTraceLevel?` | `{token, address, projectId, source, ...}`. Starts a run without input. |
 | `send` | write | `token, data, mimetype?, params?` | The result for that input. `data` is a string. |
-| `chat` | write | `token, question` | The answer from a chat pipeline. |
+| `chat` | write | `token, question` | The answer from a chat pipeline. `question` is an object, such as `{questions: [{text: "..."}]}`, not a string. |
 | `terminate` | write | `token` | Stops the run. |
 | `get_task_status` | read | `token` | The run's state, counts, errors and warnings. |
 | `monitor` | read | `token, timeout?` | Waits up to `timeout` seconds (default 30, at most 45). `{token, done, reason, state, status}`. `reason` is `ended`, `finished`, `idle`, `gone` or `timeout`. |
