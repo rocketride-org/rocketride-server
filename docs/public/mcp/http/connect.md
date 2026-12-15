@@ -65,7 +65,8 @@ signs in with `/mcp`, so sign-ins stay per person.
    is off. Sign in from there. The sign-in page opens in your browser, and you
    can create a RocketRide account on it. No key is needed.
 3. Ask Cursor's agent "Which RocketRide components can I use?" It should call
-   `list_components` and list them.
+   `search`, then `execute_read` with the `list_components` function, and list
+   them.
 
 If your team's admin limits which MCP servers you can use, see **Cursor
 Enterprise** below.
@@ -153,6 +154,11 @@ Command Palette → **MCP: Add Server** → **HTTP** → enter the endpoint URL.
 
 Any Streamable-HTTP MCP client works — current and older MCP protocol revisions
 are negotiated on the same endpoint, so no version configuration is needed.
+Clients on protocol 2026-07-28 can also get the server's own question before
+destructive calls, MCP tasks for long pipe runs, and file transfers. Older
+clients get the same tools. Their calls run without the server's question, a
+long pipe run answers "running" after 45 seconds, and files go through an
+upload link (see [Tools](/connect/mcp/http/tools#when-the-server-asks-first)).
 
 ## Authentication
 

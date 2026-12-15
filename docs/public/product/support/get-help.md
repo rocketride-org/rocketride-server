@@ -25,8 +25,8 @@ three:
 - Engine version and how it runs (VS Code local, Docker, Cloud, self-hosted)
 - Client and version (Python/TypeScript SDK, CLI, VS Code extension, MCP)
 - The smallest `.pipe` that reproduces the problem
-- The exact error text, and the output of `validate()` /
-  `validate_pipeline` on your pipeline
+- The exact error text, and the output of `validate()` (the MCP `validate`
+  function) on your pipeline
 - What you expected instead
 
 ## Frequently asked questions
@@ -62,8 +62,9 @@ you're not reusing a stale task token.
 
 ### How do I catch pipeline errors before running?
 
-`validate()` in the SDKs, or the `validate_pipeline` MCP tool, runs the
-engine's own validator server-side without starting a task. See
+`validate()` in the SDKs, or the `validate` function through MCP's
+`execute_read`, runs the engine's own validator server-side without starting a
+task. See
 [Running Pipelines](/clients/python/pipelines).
 
 ### What does "Lane mismatch / lane not supported" mean?
@@ -85,21 +86,22 @@ are addressed by name, so there is no per-run key to copy. See
 
 ### How do I set up credentials for an integration node?
 
-Call the `list_integrations` MCP tool bare for the status of every
-integration, and with a `name` for its detail: a node that runs on a connection
-says whether you have one and where to add it; a node that takes its secret in
-its own setting (`set on the node`) names each secret setting by title and
-path. `list_integrations` returns no secret values (a pipeline you send to
-`validate_pipeline` can still hold a secret setting), and nothing fills a
-`${...}` placeholder in a pipeline. See
-[its reference entry](/connect/mcp/http/tools#list_integrations).
+Over MCP, call the `describe_component` function with the node's name. Its
+`credentials` field says whether a node that runs on a connection has one and
+where to add it, and for a node that takes its secret in its own setting
+(`set on the node`) it names each secret setting by title and path.
+`list_components` lists a node that runs on a connection only once you have one
+of its type. These functions return no secret values (a pipeline you send to
+`validate` can still hold a secret setting), and nothing fills a `${...}`
+placeholder in a pipeline. See [Tools](/connect/mcp/http/tools#the-execute-tools).
 
 ### Why are my replayed traces empty?
 
 The run started with `pipelineTraceLevel: 'none'`: chapters and console
 output survive, traces don't. Start with `summary` (or `full` when
 debugging). See [run logs](/clients/python/logs) and the
-[MCP replay tools](/connect/mcp/http/tools#replay-past-runs).
+MCP run-log functions (`log.chapters`, `log.read`, `log_traces` and `log_trace`, in the
+`watching` group on [Tools](/connect/mcp/http/tools#functions)).
 
 ### How long are run logs kept?
 

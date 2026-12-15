@@ -26,8 +26,9 @@ code.
 ## MCP: the built-in MCP server
 
 RocketRide has a built-in MCP server. It uses Streamable HTTP, is stateless, and serves
-33 tools (32 on an engine that is not bound to localhost, because `send_files` is only
-offered on a local engine). Any MCP client that supports Streamable HTTP can connect.
+five tools: `search`, `execute_read`, `execute_write`, `execute_destructive` and
+`upload_file`. `search` finds the RocketRide function or published pipe for a task, and
+the execute tools run it. Any MCP client that supports Streamable HTTP can connect.
 
 | Where | Address |
 |---|---|
@@ -115,8 +116,8 @@ unencrypted. Three rules apply:
    a self-hosted engine it must equal that URL exactly. `MCP_EXPECTED_AUDIENCE` is also
    needed, but only when the engine is not bound to localhost. API key sign-in needs neither
    to sign in.
-4. Upload links follow `MCP_RESOURCE_IDENTIFIER`, never `RR_MCP_ENGINE_URI`. The link a
-   file-drop tool returns (`upload_url`) names the MCP server's own address. With only
+4. Upload links follow `MCP_RESOURCE_IDENTIFIER`, never `RR_MCP_ENGINE_URI`. The link
+   `upload_file` returns (`upload_url`) names the MCP server's own address. With only
    `RR_MCP_ENGINE_URI=wss://<public host>` set, tool calls reach the engine but the link
    still names this machine (for the Docker image, `http://127.0.0.1:5565`), so a client
    elsewhere sends its upload to itself. For clients on other machines also set
@@ -421,7 +422,7 @@ in on typed lanes, and the pipeline's first answer is automatically sent back to
 3. Author the pipeline with a `telegram` source.
 4. Create or choose an OpenAI connection in Settings > Agent Connections and choose it for the
    LLM node (`llm_openai_1` below): the LLM node takes its key from that connection, and its
-   config sets none. Over MCP, `list_integrations` gives the setup steps. Then start the
+   config sets none. Over MCP, `describe_component` gives the setup steps. Then start the
    pipeline.
 
 Node configuration (fields live under `config.parameters`):

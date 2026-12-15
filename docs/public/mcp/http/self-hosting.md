@@ -68,9 +68,11 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
 | `MCP_AUTHORIZATION_SERVER` | `https://auth.rocketride.ai` | OAuth authorization server advertised in discovery metadata. |
 | `MCP_EXPECTED_AUDIENCE` | _(unset)_ | Audience OAuth tokens must carry. For the default Zitadel setup this is a **project id**, not a URL. When unset, OAuth tokens are accepted only on loopback binds. |
 | `MCP_JWKS_URL` | `<issuer>/oauth/v2/keys` | Where token signing keys are fetched from. |
-| `RR_MCP_ENGINE_URI` | _(derived)_ | Engine address MCP tools connect back to; also the origin of the file-drop page link and the one the widget CSP allows. Upload links never use it: they name this MCP server's own origin, which differs whenever the engine is another host. The engine config key `rocketride_uri` wins over it. When neither is set: `ws://127.0.0.1:<port>` (or `ws://[::1]:<port>`) on a loopback bind, otherwise, when `MCP_RESOURCE_IDENTIFIER` is set, its origin with `https`→`wss` / `http`→`ws`; on a non-loopback bind with neither set (for example the Docker image), `ws://127.0.0.1:<port>`, so tool calls stay on this engine (`ws://[::1]:<port>` for a `::` bind, `ws://<bind address>:<port>` for a bind to one specific IP address, and `ws://127.0.0.1:<port>` for a bind host that is a name, which logs a warning). This server's own origin takes the same defaults: `http://127.0.0.1:<port>` on a loopback bind, the origin of `MCP_RESOURCE_IDENTIFIER` when it is set, and otherwise the `http://` form of the address above, never RocketRide Cloud. When either address is such a default on a non-loopback bind, the engine logs one warning: set `MCP_RESOURCE_IDENTIFIER` to the engine's public address for clients on other machines. The engine logs both resolved values at startup. `ROCKETRIDE_URI` is the address a client connects to and is never read here. |
+| `RR_MCP_ENGINE_URI` | _(derived)_ | Engine address MCP tools connect back to; also the origin the widget CSP allows. Upload links never use it: they name this MCP server's own origin, which differs whenever the engine is another host. The engine config key `rocketride_uri` wins over it. When neither is set: `ws://127.0.0.1:<port>` (or `ws://[::1]:<port>`) on a loopback bind, otherwise, when `MCP_RESOURCE_IDENTIFIER` is set, its origin with `https`→`wss` / `http`→`ws`; on a non-loopback bind with neither set (for example the Docker image), `ws://127.0.0.1:<port>`, so tool calls stay on this engine (`ws://[::1]:<port>` for a `::` bind, `ws://<bind address>:<port>` for a bind to one specific IP address, and `ws://127.0.0.1:<port>` for a bind host that is a name, which logs a warning). This server's own origin takes the same defaults: `http://127.0.0.1:<port>` on a loopback bind, the origin of `MCP_RESOURCE_IDENTIFIER` when it is set, and otherwise the `http://` form of the address above, never RocketRide Cloud. When either address is such a default on a non-loopback bind, the engine logs one warning: set `MCP_RESOURCE_IDENTIFIER` to the engine's public address for clients on other machines. The engine logs both resolved values at startup. `ROCKETRIDE_URI` is the address a client connects to and is never read here. |
 | `RR_MCP_ENGINE_AUTH` | `RR_APIKEY` | Credential of the module's shared engine client (the engine config key `rocketride_auth` wins over it). Unset, the engine's own key `RR_APIKEY` is used. `ROCKETRIDE_AUTH` and `ROCKETRIDE_APIKEY` are what a client sends and are never read here. |
 | `MCP_UI_DOMAIN` | _(unset)_ | ChatGPT's widget domain: an origin such as `https://widgets.example.com`, unique to your app, which ChatGPT requires when you submit an app with widgets. It is sent on every widget resource as `_meta["openai/widgetDomain"]`, ChatGPT's own key, and never as `_meta.ui.domain`: each host has its own domain format, and Claude shows an error instead of the widget when `ui.domain` is not its own hash of the connector URL. Other hosts get no domain and use their default sandbox origin. Unset: no domain is sent. A value that is not an `https` origin (or `http` on a loopback host) is ignored with a warning. Give an internationalized host name in its ASCII (`xn--`) form. |
+| `RR_CORS_WIDGET_ORIGINS` | _(unset)_ | The MCP Apps widget origins allowed to upload, comma-separated, such as `https://*.claudemcpcontent.com,https://*.web-sandbox.oaiusercontent.com`. `*` stands for one host label. They apply to the upload route (`/mcp/upload/...`) only, without credentials, since the link authorizes itself. Unset: no widget origin may upload unless `RR_CORS_ORIGINS` lists it. |
+| `MCP_UPLOAD_LINK_SECONDS` | `3600` | How long an upload link from `upload_file` lives, in seconds. It can only shorten the hour. |
 | `MCP_OPENAI_APPS_CHALLENGE_TOKEN` | _(unset)_ | Served as the plain-text body of `GET /.well-known/openai-apps-challenge` for OpenAI's plugin domain verification. Unset: the route answers 404. |
 
 Three related guards to know about:
@@ -114,22 +116,42 @@ generated. Set `MCP_OPENAI_APPS_CHALLENGE_TOKEN` to that token; the engine serve
 it as plain text, publicly, with surrounding whitespace removed. The route is
 always registered and answers 404 while the variable is unset.
 
+## What differs on a self-hosted engine
+
+A self-hosted engine serves the same five tools as RocketRide Cloud. A few
+things differ:
+
+- **Search matches keywords only.** There is no search index, so `search`
+  matches the words of the query against the functions and your own pipes.
+  RocketRide Cloud also matches by meaning.
+- **`send_files`** is offered only on an engine bound to localhost.
+- **The README rule applies.** A pipe version needs a real README to go live
+  for any audience, as on RocketRide Cloud.
+- **Local requests only.** An engine bound to localhost answers `/mcp` only
+  for loopback host names and its own origin, so a web page that rebinds a
+  name to `127.0.0.1` is refused (`421` or `403`). An engine on any other bind
+  needs a bearer credential on every call instead.
+
 ## Security notes for operators
 
 - **Inline-only pipelines**: no tool accepts a server-local pipeline path, so
   an authenticated caller cannot make the engine read pipeline definitions off
   its host filesystem.
-- **`send_files` is local-engine only.** Unlike the `store_*` tools (which are
-  scoped to the caller's account file store), `send_files` reads its paths on
-  the machine the engine runs on, so it is offered only on a loopback bind.
-  On any other bind it is not listed and calls to it are refused; see its
-  [reference entry](/connect/mcp/http/tools#send_files).
-- **Credential names, never values**: integration-readiness tools report
-  which environment variables are configured; the values never transit MCP.
+- **`send_files` is local-engine only.** Unlike the `fs_*` functions and
+  `upload_file` (which are scoped to the caller's account file store),
+  `send_files` reads its paths on the machine the engine runs on, so it is
+  offered only on a loopback bind. On any other bind `search` doesn't show it
+  and the execute tools answer `UnknownFunction`.
+- **Credential names, never values**: the connection and key functions report
+  which connections and environment keys exist; the values never transit MCP.
 - **No rate limiting** is applied at the MCP layer; put the endpoint behind
   your own gateway if you need throttling.
 - **Stateless transport**: no sessions and no sticky-session requirement, so
-  the endpoint load-balances freely.
+  the endpoint load-balances freely. One exception: the server's question
+  before a destructive call, and an app's file transfer, carry state that only
+  the process that sent it can read. If the app's answer reaches another
+  process, or the engine restarted, it is refused, and the app has to call
+  again. Pipe runs and upload links also live in the process's memory.
 
 ## FAQ
 
@@ -139,5 +161,7 @@ On a non-loopback bind, OAuth tokens are refused until
 of accepting every token. API-key auth is unaffected.
 
 **Do widgets work on my server?**
-Only after the widget bundles are built (`./builder mcp-widgets:build`); see
-[Resources & Widgets](/connect/mcp/http/resources-and-widgets#widgets).
+Only after the widget bundle is built (`./builder mcp-widgets:build`). For
+hosted apps such as Claude and ChatGPT, also list their widget origins in
+`RR_CORS_WIDGET_ORIGINS`. See
+[Resources & Widgets](/connect/mcp/http/resources-and-widgets#the-file-dropper).

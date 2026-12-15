@@ -47,22 +47,25 @@ let the tools be the judge:
 
 Each step has the same fallback ladder — use the **first** option your environment supports:
 
-| Need | Layer | Preferred (MCP tool) | Fallback (bundled shim, uses SDK) | Offline |
+| Need | Layer | Preferred (MCP function) | Fallback (bundled shim, uses SDK) | Offline |
 |---|---|---|---|---|
-| List/select nodes | L1 | `list_components` (names/summaries only — **wire** from the bundled index) | `tools/generate-index.py` | bundled `LAYER1_NODE_INDEX.json` |
-| One node's config schema | L2 | `describe_component` | `../rocketride-configuring-pipelines/tools/fetch-node-schema.py <node>` | `.rocketride/schema/<node>.json` |
-| Validate the whole pipeline | L3 | `validate_pipeline` | `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>` (calls `client.validate`) | `../rocketride-configuring-pipelines/tools/validate-pipeline.py --static <file>` (lint only) |
-| Run it | — | `run_pipeline` → `send_data`/`run_dropper_pipe` → `monitor` | SDK `use()` → `send`/`chat` → `get_task_status` | — |
+| List/select nodes | L1 | `execute_read` `list_components` (names/summaries only — **wire** from the bundled index) | `tools/generate-index.py` | bundled `LAYER1_NODE_INDEX.json` |
+| One node's config schema | L2 | `execute_read` `describe_component` | `../rocketride-configuring-pipelines/tools/fetch-node-schema.py <node>` | `.rocketride/schema/<node>.json` |
+| Validate the whole pipeline | L3 | `execute_read` `validate` | `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>` (calls `client.validate`) | `../rocketride-configuring-pipelines/tools/validate-pipeline.py --static <file>` (lint only) |
+| Run it | — | `execute_write` `submit`, or `use` → `send`/`chat` → `execute_read` `monitor` | SDK `use()` → `send`/`chat` → `get_task_status` | — |
 | Understand a node/SDK/concept in depth | docs | WebFetch one `/path.md` | `tools/fetch-doc.py "<topic>"` (fetches ONE live page) | `ROCKETRIDE_DOC_MAP.md` (this skill dir) + bundled `.rocketride/docs/*` |
 
-> The exact tool names, inputs, and result shapes are frozen in `../MCP_TOOL_CONTRACT.md` —
-> use only names listed there. Every MCP result carries `ok`: **check it**; a successful tool
+> The MCP server has five tools: `search`, `execute_read`, `execute_write`,
+> `execute_destructive` and `upload_file`. Every function above runs through an execute tool as
+> `{kind: "function", name, args}`. Call `search` first: it names the tool and the args schema.
+> Names, inputs and result shapes are in `../MCP_TOOL_CONTRACT.md`. Use only names listed there
+> or returned by `search`. Every MCP result carries `ok`: **check it**; a successful tool
 > call with `ok: false` is a failure. Where the MCP tools aren't wired, the bundled shims in each
 > sub-skill's `tools/` call the real SDK (`get_services`/`get_service`/`validate`/`use`) and work
 > today. `--static` mode validates with no engine connection (a fast pre-flight lint). The
 > `rrext_get_nodes` resource is dead — never use it; discovery is `list_components`/`get_services`.
-> A known node missing from live `list_components` usually means its integration isn't configured —
-> check `list_integrations` (it returns setup steps to relay) before concluding it doesn't exist.
+> A known node missing from live `list_components` usually needs a connection.
+> `describe_component` returns its setup steps to relay. Check before concluding it doesn't exist.
 
 **Each tool enforces a constraint** (see its `--help`/docstring; these become the MCP tool
 descriptions): `fetch-node-schema` → configure only schema-defined fields, one node at a time;
@@ -152,7 +155,7 @@ FIRST. That on-disk line is what makes a gate survive a context reset.**
 ## Supporting files
 
 - `GATE_PROTOCOL.md` — Waiting=STOP, multi-turn gate state, gate wording, the forcing functions
-- `../MCP_TOOL_CONTRACT.md` — frozen MCP tool names, inputs, and result shapes (the only tools that exist)
+- `../MCP_TOOL_CONTRACT.md` — the five MCP tools, the functions these skills call, and their inputs and result shapes
 - `pipeline-patterns.md` — common pipeline shapes (chat/RAG, ingestion, webhook→transform) + lane chains
 - `tools/fetch-doc.py` — fetch ONE doc page on demand (resolves from the doc-map; refuses the monolith)
 - `ROCKETRIDE_DOC_MAP.md` — the bundled docs map (llms.txt); the deep-knowledge index (lives here
