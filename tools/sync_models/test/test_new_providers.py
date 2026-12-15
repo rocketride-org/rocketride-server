@@ -211,6 +211,27 @@ class TestProviderWiring:
         }
         assert held == set()
 
+    def test_a_keyless_run_adds_no_openrouter_id_to_deepseek(self, monkeypatch, config):
+        """OpenRouter's DeepSeek IDs are not the DeepSeek API's, so without its key nothing is added."""
+        monkeypatch.delenv(config['providers']['llm_deepseek']['env_var'], raising=False)
+        monkeypatch.setattr(
+            merger, '_OPENROUTER_CACHE', {'deepseek-v9-new': (163840, 65536, 'DeepSeek: V9 New', None, True)}
+        )
+        monkeypatch.setattr(merger, '_OPENROUTER_AVAILABLE', True)
+
+        report = sync_models.sync_provider(
+            'llm_deepseek',
+            config,
+            _REPO_ROOT,
+            apply=False,
+            model_sources=['openrouter'],
+            enable_discovery=True,
+            allow_fallback_discovery=True,
+        )
+
+        assert report.added == []
+        assert report.warning and 'ROCKETRIDE_DEEPSEEK_KEY' in report.warning
+
 
 class TestRoutingAliases:
     """
