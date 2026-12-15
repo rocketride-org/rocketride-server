@@ -671,20 +671,9 @@ class Store(DocumentStoreBase):
         if not self.doesCollectionExist():
             return []
 
-        # Declare the results list
-        docs: List[Doc] = []
-
-        # Build up the filter
-        filter = self._convertFilter(docFilter)
-
-        # Adding keyword search to filters
-        filter['$and'].append({'content': {'$contains': query.text}})
-
-        # Convert the points into groups
-        docs = self.get(filter)
-
-        # Return them
-        return docs
+        # Pinecone metadata filters have no text match: fetch what the filter
+        # selects, then keep the chunks whose content holds the text
+        return [doc for doc in self.get(docFilter, checkCollection=False) if query.text in doc.page_content]
 
     def searchSemantic(self, query: QuestionText, docFilter: DocFilter) -> List[Doc]:
         """
