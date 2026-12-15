@@ -81,7 +81,7 @@ updates:
       - "/"
       - "/packages/client-python"
       - "/packages/client-mcp"
-      - "/packages/server/engine-lib/rocketlib-python"
+      - "/packages/rocketlib"
     schedule:
       interval: "monthly"
       time: "06:00"

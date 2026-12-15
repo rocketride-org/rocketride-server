@@ -239,10 +239,22 @@ For the Python, `ruff check` and `ruff format --check`, as in
 ./builder nodes:test                     # spawn
 ./builder nodes:test --runtime=docker    # every task in a container
 ./builder nodes:test --runtime=k8s       # every task in a Job
-./builder container:test                 # Linux only: container:build, the image probes, then --runtime=docker
+./builder container:test                 # Linux only: container:build, the image probes, then the tests that start a task, under docker
 ```
 
-Expect the same counts as under spawn, except the database door tests (those
+`container:test` runs only the node tests that reach the test server, the ones
+that can start a task (pytest's `--tasks-only`, which `nodes/test/conftest.py`
+adds): a test that starts no task gives the same result wherever tasks run, and
+`nodes:test` has run it. It leaves out the static checks `nodes:test` ends with
+for the same reason. The whole suite under a runtime is
+`./builder nodes:test --runtime=docker`. A test reaches the server through the
+`client` fixture of `nodes/test/conftest.py` or anything built on it, a `rig`
+fixture, the live Discord tests' `engine` fixture, or, when it connects by
+itself, the `requires_server` marker; mark a new test that way or
+`container:test` will not run it.
+
+For the two `nodes:test` lines, expect the same counts as under spawn, except
+the database door tests (those
 with a `rig` fixture): a task in a container or a pod has no doors yet, so
 they skip. So does the case of each node with the `filesystem` capability
 (`local_text_output`): such a task refuses it before it starts. Unless

@@ -556,6 +556,7 @@ def test_run_executes_on_bridge_loop(bridge):
     assert glb.run(where(), timeout=30) == 'tool_laserdata_memory-loop'
 
 
+@pytest.mark.full
 def test_run_timeout_maps_to_runtime_error(bridge):
     glb = bridge()
 
@@ -567,6 +568,7 @@ def test_run_timeout_maps_to_runtime_error(bridge):
 
 
 @pytest.mark.parametrize('timeout', [0, -0.5])
+@pytest.mark.full
 def test_run_refuses_a_spent_budget_before_the_operation_starts(bridge, timeout):
     # A write submitted with no budget left could run while the caller sees a timeout
     glb = bridge()
@@ -630,6 +632,7 @@ def _bridged(glb, op_timeout):
     return inst, state
 
 
+@pytest.mark.full
 def test_a_cold_call_spends_one_op_timeout_on_its_connect_and_its_operation(bridge, monkeypatch):
     """The first connect counts against the call's op_timeout: the operation waits only on what the connect left."""
     glb = bridge()
@@ -665,6 +668,7 @@ def test_a_cold_call_spends_one_op_timeout_on_its_connect_and_its_operation(brid
     assert len(state['timeouts']) == 3
 
 
+@pytest.mark.full
 def test_a_call_waiting_on_another_calls_connect_gives_up_by_its_own_op_timeout(bridge, monkeypatch):
     """A call queued behind a slow connect fails within its own op_timeout, not the connecting call's."""
     glb = bridge()
@@ -694,6 +698,7 @@ async def _immediate(value):
     return value
 
 
+@pytest.mark.full
 def test_end_global_cancels_in_flight_calls(bridge):
     glb = bridge()
     results = []
@@ -907,6 +912,7 @@ def test_another_scope_naming_the_same_namespace_reaches_another_topic():
     assert out_a['namespace'] == out_b['namespace'] == 'customer:42'
 
 
+@pytest.mark.full
 def test_the_first_call_creates_the_prefix_once_and_later_calls_read_it():
     """An owner with no prefix yet gets one created, with no wait; a later binding reads it and creates nothing."""
     # 1. An owner whose file store holds no prefix yet: the call creates one, at once
@@ -1036,6 +1042,7 @@ def test_two_callers_of_one_team_deployment_get_two_namespaces():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_namespace_resolution_spends_the_calls_op_timeout():
     """A slow file store's time comes out of the op_timeout: the connect and the operation get only what is left."""
     # Each of the two requests reading the settled prefix takes 0.3 s of a 5 s budget
@@ -1048,6 +1055,7 @@ def test_namespace_resolution_spends_the_calls_op_timeout():
     assert state['timeouts'][0] < 4.5
 
 
+@pytest.mark.full
 def test_a_call_whose_op_timeout_is_spent_on_the_namespace_never_reaches_the_sdk():
     """A budget the file store used up fails the call before it connects or writes."""
     # A 0.3 s stat of a 0.2 s budget: the read that would follow is never sent
@@ -1058,6 +1066,7 @@ def test_a_call_whose_op_timeout_is_spent_on_the_namespace_never_reaches_the_sdk
     assert state['calls'] == [] and 'connect_timeouts' not in state
 
 
+@pytest.mark.full
 def test_a_first_use_whose_op_timeout_is_spent_proposes_nothing():
     """A stat of an empty store that takes the whole budget: the create that would follow is never sent."""
     # A 0.3 s stat of a 0.2 s budget, on a store with no prefix yet

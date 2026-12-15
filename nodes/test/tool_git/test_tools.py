@@ -82,7 +82,7 @@ _ai_stub.common = _ai_common_stub
 
 # Make rocketlib importable from this test by adding its lib path to sys.path,
 # then patch tool_git's other (still-stubbed) sibling modules.
-_rocketlib_lib = Path(__file__).resolve().parents[3] / 'packages' / 'server' / 'engine-lib' / 'rocketlib-python' / 'lib'
+_rocketlib_lib = Path(__file__).resolve().parents[3] / 'packages' / 'rocketlib' / 'lib'
 sys.path.insert(0, str(_rocketlib_lib))
 
 # Load only the lightweight production utility modules used by tool_git. Importing
@@ -2709,6 +2709,7 @@ def test_scrubbing_keeps_the_scheme_and_host_of_every_url(url: str) -> None:
 
 
 @pytest.mark.parametrize('tail', ['', '://', '://user:pw@'], ids=['letters', 'then-scheme-separator', 'then-user'])
+@pytest.mark.full
 def test_scrubbing_a_long_run_of_letters_takes_one_pass(tail: str) -> None:
     """A remote's long message is scrubbed in one pass: no regular expression, and no time to speak of.
 

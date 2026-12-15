@@ -88,7 +88,7 @@ WORKDIR /opt/rocketride
 USER rocketride
 
 # Tripwire: the engine must LOAD. libc++.so.1, libc++abi.so.1 and libunwind.so.1
-# are not in the binary; the builder's `server:setup-runtime-libs` stages them
+# are not in the binary; the builder's `engine:setup-runtime-libs` stages them
 # into dist/server/lib, and only on the compile path. A tree without them builds
 # and pushes green and exits 127 in the pod:
 #

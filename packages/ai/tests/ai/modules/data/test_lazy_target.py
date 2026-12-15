@@ -292,6 +292,7 @@ async def test_dataconn_init_with_server_target_None_does_not_AttributeError():
         await conn.disconnect()
 
 
+@pytest.mark.full
 async def test_dataconn_ensure_pipe_sem_fails_when_target_never_bound(monkeypatch):
     """A source that never binds `state.target` ends the wait with a clear error and no semaphore."""
     from ai.modules.data import data_conn as data_conn_mod
@@ -314,6 +315,7 @@ async def test_dataconn_ensure_pipe_sem_fails_when_target_never_bound(monkeypatc
         await conn.disconnect()
 
 
+@pytest.mark.full
 async def test_dataconn_wait_for_target_fails_fast_when_task_is_cancelled(monkeypatch):
     """A task that stops while the open waits ends the wait at once, well before the bound."""
     from ai.modules.data import data_conn as data_conn_mod
@@ -342,6 +344,7 @@ async def test_dataconn_wait_for_target_fails_fast_when_task_is_cancelled(monkey
         await conn.disconnect()
 
 
+@pytest.mark.full
 async def test_dataconn_wait_for_target_fails_fast_when_connection_closes(monkeypatch):
     """A connection that closes while the open waits ends the wait at once."""
     from ai.modules.data import data_conn as data_conn_mod

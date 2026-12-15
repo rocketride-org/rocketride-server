@@ -1083,6 +1083,7 @@ def test_a_statement_that_is_no_bare_end_keeps_the_record_on_a_query_error(gatew
 
 
 @pytest.mark.parametrize('head', ['SELECT', 'COMMIT', 'BEGIN WORK'])
+@pytest.mark.full
 def test_a_statement_full_of_unclosed_comment_marks_is_read_in_linear_time(gateway, head):
     # The node reads every execute's statement before sending it, with no database timeout around the reading: a
     # literal holding thousands of /* with no */ is read at once, not once per mark (a refused statement is read)

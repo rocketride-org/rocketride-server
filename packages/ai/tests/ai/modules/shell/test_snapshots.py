@@ -481,6 +481,7 @@ def test_a_store_that_does_not_answer_in_time_falls_back_uncached(shell_root, mo
     assert 'Pricing plans' in _crawl(client).text
 
 
+@pytest.mark.full
 def test_concurrent_crawler_misses_on_one_path_share_one_store_read(shell_root, monkeypatch, reads):
     # A crawler burst on a cold cache: one stat and one download, not one per request.
     _seed()
@@ -613,6 +614,7 @@ def test_a_shared_read_that_fails_after_its_waiters_left_is_logged_and_backs_off
     assert stats == [path, path]
 
 
+@pytest.mark.full
 def test_reads_of_distinct_paths_hold_at_most_the_read_slots(shell_root, monkeypatch):
     # A crawl across many snapshot pages while the store hangs holds at most
     # _SNAPSHOT_READ_SLOTS worker threads in all, not one per page; the

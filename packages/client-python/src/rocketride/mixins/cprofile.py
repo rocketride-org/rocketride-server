@@ -176,9 +176,9 @@ class CProfileMixin(DAPClient):
     async def cprofile_report_tree(
         self,
         target: Optional[str] = None,
-        max_depth: int = 50,
-        min_pct: float = 0.1,
-        include_system: bool = True,
+        max_depth: Optional[int] = None,
+        min_pct: Optional[float] = None,
+        include_system: Optional[bool] = None,
         thread: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
@@ -190,9 +190,9 @@ class CProfileMixin(DAPClient):
 
         Args:
             target: Task token if querying a pipeline, or None for server.
-            max_depth: Maximum tree depth before pruning (default 50).
-            min_pct: Minimum cumtime percentage threshold for inclusion (default 0.1).
-            include_system: Include stdlib/system functions in the tree (default True).
+            max_depth: Maximum tree depth before pruning (server default: 50).
+            min_pct: Minimum cumtime percentage threshold for inclusion (server default: 0.1).
+            include_system: Include stdlib/system functions in the tree (server default: True).
                 When False, the server filters out system nodes and promotes
                 project-code children.
             thread: Thread id from cprofile_threads() to get that thread's
@@ -213,12 +213,9 @@ class CProfileMixin(DAPClient):
             tree = result['tree']
             print(f"Root has {len(tree['children'])} top-level functions")
         """
-        # Build arguments — only include target if provided, always send depth/pct
-        args: Dict[str, Any] = {
-            'max_depth': max_depth,
-            'min_pct': min_pct,
-            'include_system': include_system,
-        }
+        # Send only what the caller set; the server owns the defaults
+        optional = {'max_depth': max_depth, 'min_pct': min_pct, 'include_system': include_system}
+        args: Dict[str, Any] = {key: value for key, value in optional.items() if value is not None}
         if target:
             args['target'] = target
         # 0 is a real thread id, so test for None rather than truthiness

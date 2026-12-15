@@ -638,6 +638,7 @@ def _best_of(call, *args) -> float:
     return best
 
 
+@pytest.mark.full
 def test_the_scan_costs_a_small_multiple_of_a_plain_pass_over_the_same_text():
     """A megabyte of ordinary pipeline text, bounded as a RATIO rather than in seconds.
 
@@ -675,6 +676,7 @@ COSTLY_SHAPES = [
 
 
 @pytest.mark.parametrize(('label', 'build'), COSTLY_SHAPES, ids=[s[0][:30] for s in COSTLY_SHAPES])
+@pytest.mark.full
 def test_no_shape_makes_the_scan_superlinear(label, build):
     """Four times the input, not twice: one doubling cannot tell 2.5 from noise.
 

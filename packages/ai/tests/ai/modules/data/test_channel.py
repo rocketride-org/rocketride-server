@@ -229,6 +229,7 @@ async def test_request_without_a_server_fails_at_once():
         unbound.request_sync('echo')
 
 
+@pytest.mark.full
 def test_request_sync_gives_up_when_the_server_loop_never_runs_it(monkeypatch):
     monkeypatch.setattr(channel_module, 'CONST_CHANNEL_CONNECT_TIMEOUT', 0.05)
     stalled = TaskChannel()
@@ -357,6 +358,7 @@ def _stalled_store_handler(lock, entered, release):
     return handler
 
 
+@pytest.mark.full
 async def test_by_default_a_handler_past_its_deadline_is_answered_once_it_has_ended(task_side, commands, monkeypatch):
     """Every command not registered outlives_deadline: the timeout comes only after the handler's cleanup, as always."""
     monkeypatch.setattr(registry, 'CONST_CHANNEL_HANDLER_TIMEOUT', 0.1)
@@ -376,6 +378,7 @@ async def test_by_default_a_handler_past_its_deadline_is_answered_once_it_has_en
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_handler_past_its_deadline_in_an_operation_that_must_finish_frees_its_request(
     task_side, commands, monkeypatch
 ):
@@ -601,6 +604,7 @@ async def test_engine_request_completes_while_a_transfer_is_running(task_side, c
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_transfer_longer_than_one_timeout_completes_when_each_chunk_is_on_time(
     task_side, commands, monkeypatch
 ):
@@ -626,6 +630,7 @@ async def test_a_transfer_longer_than_one_timeout_completes_when_each_chunk_is_o
     await client.disconnect()
 
 
+@pytest.mark.full
 async def test_a_reply_that_cannot_be_read_is_refused_at_once(task_side, commands, tmp_path):
     async def handler(task, arguments, data):
         return ChannelReply(data=str(tmp_path / 'gone.bin'))
@@ -724,6 +729,7 @@ async def test_long_handler_in_the_task_does_not_delay_the_signal(task_side, com
         await engine_request
 
 
+@pytest.mark.full
 async def test_refused_handshakes_do_not_signal(task_side):
     for headers in ({}, {'Authorization': 'Bearer nope'}):
         with pytest.raises(ConnectionError):
@@ -744,6 +750,7 @@ async def test_a_stopping_server_does_not_signal(task_side):
     assert task_side.closed == []
 
 
+@pytest.mark.full
 async def test_new_connection_during_the_old_ones_drain_serves_requests(task_side, commands):
     commands('echo', echo)
     task, client = await _connect(task_side)

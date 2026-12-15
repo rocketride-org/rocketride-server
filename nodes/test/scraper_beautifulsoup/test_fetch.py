@@ -476,6 +476,7 @@ class _FakeSession:
         self.closed = True
 
 
+@pytest.mark.full
 def test_hop_session_closes_the_session_and_cancels_the_watchdog():
     session = _FakeSession()
     fetcher = make(open_session=lambda addresses: session)
@@ -525,6 +526,7 @@ def test_transport_error_reports_type_not_url(server):
 
 
 @pytest.mark.parametrize('path', ['/trickle', '/trickle-close'])
+@pytest.mark.full
 def test_timeout_bounds_whole_body_read(server, path):
     # Each byte arrives well inside the per-read timeout; only a whole-fetch
     # deadline stops it.
@@ -535,6 +537,7 @@ def test_timeout_bounds_whole_body_read(server, path):
     assert time.monotonic() - start < 10
 
 
+@pytest.mark.full
 def test_timeout_bounds_slow_response_headers(server):
     start = time.monotonic()
     with pytest.raises(FetchError, match='timed out'):
@@ -566,6 +569,7 @@ def test_redirect_body_does_not_count_against_or_bypass_the_size_cap(server):
     assert result.text() == 'hello'
 
 
+@pytest.mark.full
 def test_dns_lookup_is_bounded_by_the_timeout(server, monkeypatch):
     release = threading.Event()
     finished = threading.Event()
@@ -664,6 +668,7 @@ def test_unsupported_method(server):
         make().fetch(f'{server}/ok', method='DELETE')
 
 
+@pytest.mark.full
 def test_pacing(server):
     fetcher = make(min_interval=0.2)
     start = time.monotonic()
@@ -748,6 +753,7 @@ def https_server(tmp_path_factory):
 
 
 @pytest.mark.parametrize('path', ['/slow-headers', '/slow-body'])
+@pytest.mark.full
 def test_timeout_bounds_slow_https(https_server, monkeypatch, path):
     base, cert = https_server
     # The test server's certificate is trusted as the operator's CA (RR_OUTBOUND_CA_FILE): the pinned session

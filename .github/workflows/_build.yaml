@@ -118,23 +118,32 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4
         with:
           version: 10.33.0
+      # Whether this run compiles is settled first. The engine built from these
+      # C++ sources is taken from the engine cache when it holds one, and then
+      # nothing here installs a native package: vcpkg, its nuget feed and the
+      # macOS build tools below are set up only when no engine arrived
+      # (dist/server holds none after this step). The Build step asks again
+      # and finds the engine already there.
+      - name: Fetch the engine
+        run: ${{ matrix.builder_cmd }} engine:fetch --verbose ${{ inputs.nodownload && '--nodownload' || '' }}
       - name: Set up vcpkg
+        if: hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: ${{ matrix.builder_cmd }} vcpkg:submodule-build
       - name: Install mono / macOS
         # The macos-15 image dropped mono, and both this step and vcpkg itself
         # run nuget.exe through it for the binary cache. Preinstalled on the
         # ubuntu image, so macOS only.
-        if: matrix.platform == 'macos'
+        if: matrix.platform == 'macos' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: brew install mono
       - name: Install Python build tools / macOS
         # compiler-unix.sh requires build + wheel for the python3 on PATH, and
         # its --autoinstall only covers apt. The macos-15 image's Homebrew
         # python3 (3.15 since late Oct 2026) ships without wheel, and it is
         # PEP 668 managed, hence --break-system-packages. macOS only.
-        if: matrix.platform == 'macos'
+        if: matrix.platform == 'macos' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: python3 -m pip install --break-system-packages build wheel
       - name: Set up vcpkg nuget / Linux/macOS
-        if: matrix.platform != 'windows'
+        if: matrix.platform != 'windows' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         run: |
           NUGET_EXE=$(${{ matrix.vcpkg_cmd }} fetch nuget | tail -n1)
           mono $NUGET_EXE sources add \
@@ -146,7 +155,7 @@ jobs:
           mono $NUGET_EXE setapikey "${{ secrets.GITHUB_TOKEN }}" \
             -Source "${{ env.NUGET_FEED_URL }}"
       - name: Set up vcpkg nuget / Windows
-        if: matrix.platform == 'windows'
+        if: matrix.platform == 'windows' && hashFiles('dist/server/engine', 'dist/server/engine.exe') == ''
         shell: pwsh
         run: |
           $NUGET_EXE = $(${{ matrix.vcpkg_cmd }} fetch nuget | Select-Object -Last 1)
@@ -357,6 +366,33 @@ jobs:
           cp scripts/ci/rr_ci_skip_wmi.py scripts/ci/rr_ci_skip_wmi.pth dist/server/Lib/site-packages/
           dist/server/engine.exe -c "import _wmi, sys; sys.exit(0 if getattr(_wmi.exec_query, '_rr_ci_skip_wmi', False) else 'the WMI hook is not active in a new engine process')"
           dist/server/engine.exe -m pytest scripts/ci/test_rr_ci_skip_wmi.py -q -p no:cacheprovider
+
+      # The engine just compiled, packed as its bundle (the engine, the C++ node
+      # libraries and the runtime the engine starts with), then tested with
+      # aptest and engtest. A bundle that passes is uploaded for the engine-cache
+      # job of ci.yml, which publishes it: the next build of the same C++ sources
+      # downloads it instead of compiling. Skipped when this engine was itself
+      # downloaded (no CMake cache): it passed before it was published.
+      - name: Test the engine and pack its bundle
+        if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'server:test')) && hashFiles('build/CMakeCache.txt') != ''
+        env:
+          # As the Test step below sets them
+          RR_APIKEY: MYAPIKEY
+          ROCKETRIDE_APIKEY: MYAPIKEY
+          UV_LINK_MODE: copy
+        run: ${{ matrix.builder_cmd }} engine:test --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
+
+      # Only a bundle that passed is in dist/artifacts/engine
+      - name: Upload the engine bundle
+        if: inputs.codeql == false && inputs.test && hashFiles('dist/artifacts/engine/*') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-bundle-${{ matrix.platform }}
+          path: dist/artifacts/engine/*
+          if-no-files-found: ignore
+          retention-days: 1
+          # The archive is compressed already
+          compression-level: 0
 
       - name: Compile the C++ tests
         if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'server:test')) && hashFiles('build/CMakeCache.txt') != ''

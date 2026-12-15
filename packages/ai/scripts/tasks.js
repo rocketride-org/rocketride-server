@@ -37,6 +37,7 @@ const {
 	runPytest,
 	capXdistArgs,
 	pytestPatternArgs,
+	pytestRanNothing,
 	withoutXdistArgs,
 	syncDir,
 	formatSyncStats,
@@ -216,31 +217,6 @@ function makeRunPytestAction(options = {}, suiteName = 'quick') {
 			}
 		},
 	};
-}
-
-/**
- * Whether pytest's output says it ran no test (its exit 5; the engine exits 1 for any Python error, so the code
- * itself is not the witness): decided by its own final summary line alone (the last
- * "[=== ]... in N.NNs[ (...)][ ===]" line), never by text a test may print. It ran nothing when that line is
- * "no tests ran", "no tests collected ...", or only counts of deselected cases and warnings. Any count of passed,
- * failed, errors, skipped, xfailed or xpassed, or no summary line at all (a crash before it), is a run.
- *
- * @param {string} output  The command's output, as its failure carries it.
- * @returns {boolean}
- */
-function pytestRanNothing(output) {
-	// eslint-disable-next-line no-control-regex -- colour codes, as a terminal run prints them
-	const lines = String(output || '').replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/);
-	const summary = /^(?:[>›]\s*)?=*\s*(.+?) in \d+(?:\.\d+)?s(?: \([^)]*\))?\s*=*$/;
-	let body = null;
-	for (const line of lines) {
-		const match = summary.exec(line.trim());
-		if (match) body = match[1].trim();
-	}
-	if (body === null) return false;
-	if (/\b\d+ (passed|failed|errors?|skipped|xfailed|xpassed)\b/.test(body)) return false;
-	if (/^no tests (ran|collected)\b/.test(body)) return true;
-	return body.split(/,\s*/).every((part) => /^\d+ (deselected|warnings?)$/.test(part));
 }
 
 /** The first line of an error's message. */

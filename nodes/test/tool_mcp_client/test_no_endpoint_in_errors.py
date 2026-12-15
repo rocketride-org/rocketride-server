@@ -369,6 +369,7 @@ def _end(pid):
     [_EXITS_WHILE_A_DESCENDANT_HOLDS_STDERR, _HOLDS_STDERR_ITSELF, _EXITS, _WRITES_UNDECODABLE_BYTES],
     ids=['a-descendant-holds-stderr', 'the-server-holds-stderr', 'an-ordinary-early-exit', 'undecodable-bytes'],
 )
+@pytest.mark.full
 def test_a_server_that_stops_at_start_is_reported_without_its_output_and_stopped_within_the_bound(tmp_path, script):
     """
     The error says the server stopped and where a variable goes, and nothing the server printed, a key included.
@@ -395,6 +396,7 @@ def test_a_server_that_stops_at_start_is_reported_without_its_output_and_stopped
         _end(pid)
 
 
+@pytest.mark.full
 def test_a_server_that_writes_megabytes_to_stderr_keeps_answering():
     """
     A server that logs heavily neither stalls on a full pipe nor fills a disk: its stderr goes nowhere.

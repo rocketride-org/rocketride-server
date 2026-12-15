@@ -51,6 +51,7 @@ const {
 	stopServer,
 	execCommand,
 	runPytest,
+	runPartition,
 	splitPytestOpts,
 	pytestPatternArgs,
 	withoutXdistArgs,
@@ -144,9 +145,13 @@ const CPP_NODES = [...SRC_NODE_DIRS]
 	)
 	.map(([name, srcDir]) => ({ name, srcDir }));
 
-const CPP_NODE_BUILDS = [...SRC_NODE_DIRS]
+// Every node with a CMakeLists.txt, one with a module of its own (parse) included: found, never listed
+const CPP_NODE_DIRS = [...SRC_NODE_DIRS]
 	.filter(([name, srcDir]) => fs.existsSync(path.join(srcDir, name, 'CMakeLists.txt')))
-	.map(([name]) => `${name}:build`);
+	.map(([name, srcDir]) => ({ name, dir: path.join(srcDir, name) }))
+	.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+const CPP_NODE_BUILDS = CPP_NODE_DIRS.map(({ name }) => `${name}:build`);
 
 // ============================================================================
 // Action Factories
@@ -619,6 +624,8 @@ async function removeTaskJobs({ instance, scope, kubectlEnv }) {
  *
  * @param {object} [options]  Builder options: `mode`, and `pytest`, `markers`
  *                            and `pytestPattern`, which select the tests.
+ *                            `tasks_only` (container:test sets it) runs only the
+ *                            tests that reach the server, without the static checks.
  * @returns {object} The action, its run step.
  */
 function makeRunPytestAction(options = {}) {
@@ -660,27 +667,27 @@ function makeRunPytestAction(options = {}) {
 			}
 			// nodes:test-full's own part: only the full tests. nodes:test runs the rest after it
 			const fullOnly = mode === 'run' && options.full_only;
-			if (fullOnly) {
-				const [first, ...rest] = fullTestTargets();
-				if (!first) {
-					task.output = 'No full node tests found';
-					return;
-				}
-				testsDir = first;
-				extraArgs.unshift(...rest);
+			const fullTargets = fullOnly ? fullTestTargets() : [];
+			if (fullTargets.length > 0) {
+				testsDir = fullTargets[0];
+				extraArgs.unshift(...fullTargets.slice(1));
 			}
 
 			if (!options.test_full) {
 				extraArgs.push('--ignore-glob', '**/test_*_full.py', '--ignore-glob', '**/test_*_full/**');
 			}
 
-			// Exclude skip_node tests by default (same as skip_nodes in pytest_generate_tests for dynamic tests)
+			// Exclude skip_node tests by default (same as skip_nodes in pytest_generate_tests for dynamic tests),
+			// and the tests marked full: the long-running and real-time-dependent ones, which nodes:test-full runs
 			const pytestTokens = splitPytestOpts(options.pytest);
 			const hasExplicitMarkers =
 				!!options.markers ||
 				pytestTokens.some((t) => t === '-m' || (t.startsWith('-m') && !t.startsWith('--')));
 			if (!hasExplicitMarkers) {
-				extraArgs.push('-m', 'not skip_node');
+				// A report of the full run (--list-skipped, the warmup) covers the tests marked full too:
+				// they are among what nodes:test-full runs, and a report without them would not say why
+				// one of them is skipped
+				extraArgs.push('-m', mode !== 'run' && options.test_full ? 'not skip_node' : DEFAULT_MARKERS);
 			}
 
 			// Additional pytest options from --pytest="-s -v"; the collect-only
@@ -700,6 +707,9 @@ function makeRunPytestAction(options = {}) {
 			} else if (mode === 'list-skipped') {
 				extraArgs.push(`--list-skipped=${options.listSkipped}`);
 			} else {
+				// container:test's run: only the tests that reach the server (conftest.py's --tasks-only).
+				// No test selected is pytest's exit 5, which fails the step
+				if (options.tasks_only) extraArgs.push('--tasks-only');
 				// Parallel execution via pytest-xdist: 'auto' when the flag is not set, a
 				// number or 'auto' when it is, each held to MAX_TEST_WORKERS
 				// (scripts/lib/test-workers.js: a number capped, 'auto' through
@@ -731,16 +741,53 @@ function makeRunPytestAction(options = {}) {
 				await collectPytestReport(ctx, (reportArg) => pytest([reportArg]));
 				return;
 			}
-			await pytest();
+			// A selection of the caller's own names tests that may all be in one pass (the full files, the
+			// tests marked full, or the rest): a pass that holds none of them is let through, and the last
+			// pass, nodes:test's own, fails only when no pass ran a test (runPartition)
+			const selects = !!(pytestTokens.length || options.pytestPattern || options.markers);
+			// container:test's run keeps a record of its own: it runs only the tests that reach the
+			// server, so a test nodes:test ran in the same invocation is no test of its selection
+			const key = options.tasks_only ? '_nodeTaskTestsRan' : '_nodeTestsRan';
+			const pass = (run) => runPartition({ ctx, key, selects, last: !fullOnly, run });
 
-			// The static checks below belong to nodes:test, which follows a full-only run
-			if (mode !== 'run' || fullOnly) return;
+			// The warmup downloads models and runs no test (its plugin turns pytest's "no tests" into
+			// success), so it is no pass of the selection: counted, it would let an unmatched selection
+			// through the passes that follow
+			if (mode !== 'run') await pytest();
+			else if (!fullOnly || fullTargets.length > 0) await pass(() => pytest());
+			else task.output = 'No full node tests found';
+
+			// nodes:test-full's own part also runs the tests marked full in the ordinary test files, which
+			// nodes:test leaves out. A caller who names markers has made the selection: nodes:test runs it
+			if (fullOnly && !hasExplicitMarkers) {
+				await pass(() =>
+					runPytest({
+						engine: ENGINE,
+						testsDir: TEST_DIR,
+						extraArgs: markedFullArgs(extraArgs.slice(Math.max(fullTargets.length - 1, 0))),
+						execOpts: { task, cwd: PACKAGE_DIR, env: testEnv },
+					})
+				);
+				// And the ones marked full among the static checks, which nodes:test runs without them
+				const [first, ...rest] = STATIC_CHECKS.map((name) => path.join(PROJECT_ROOT, 'tests', name));
+				await runPytest({
+					engine: ENGINE,
+					testsDir: first,
+					extraArgs: [...rest, '-m', 'full'],
+					execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+				});
+			}
+
+			// The static checks below belong to nodes:test, which follows a full-only run and has
+			// run before a tasks-only one
+			if (mode !== 'run' || fullOnly || options.tasks_only) return;
 
 			// The node README schema validator's own tests live at the repo
 			// root; they are part of the node contract, so they run here.
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_validate_node_readme.py'),
+				extraArgs: ['-m', 'not full'],
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 
@@ -749,6 +796,7 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_code.py'),
+				extraArgs: ['-m', 'not full'],
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 
@@ -758,6 +806,7 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_outbound_nodes.py'),
+				extraArgs: ['-m', 'not full'],
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 
@@ -767,6 +816,7 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_no_duplicate_definitions.py'),
+				extraArgs: ['-m', 'not full'],
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 
@@ -777,10 +827,47 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_forms.py'),
+				extraArgs: ['-m', 'not full'],
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 		},
 	};
+}
+
+// The static checks nodes:test runs after the node tests, at the repository root: the node README
+// schema validator's tests, the node-code lint, the outbound-nodes page, the duplicate-definition
+// check and the connection-form lint. Each runs without its tests marked full, which
+// nodes:test-full runs from this list: a check added to the runs is added here
+const STATIC_CHECKS = [
+	'test_validate_node_readme.py',
+	'test_lint_node_code.py',
+	'test_outbound_nodes.py',
+	'test_no_duplicate_definitions.py',
+	'test_lint_node_forms.py',
+];
+
+// What a node test run selects when the caller names no markers: nodes:test's tests
+const DEFAULT_MARKERS = 'not skip_node and not full';
+
+// The tests marked full in the ordinary test files: nodes:test-full's second pass
+const FULL_MARKERS = 'full and not skip_node';
+
+/**
+ * The arguments of the pass over the tests marked `full` in the ordinary test files: those of the run
+ * beside it, with the full marker in place of the default selection and the full files left out (the
+ * pass before it ran them).
+ *
+ * @param {string[]} args  A run's pytest arguments, made with the default markers.
+ * @returns {string[]} The pass's arguments.
+ */
+function markedFullArgs(args) {
+	return [
+		...args.map((arg) => (arg === DEFAULT_MARKERS ? FULL_MARKERS : arg)),
+		'--ignore-glob',
+		'**/test_*_full.py',
+		'--ignore-glob',
+		'**/test_*_full/**',
+	];
 }
 
 /**
@@ -857,7 +944,9 @@ function makeTestAction(options = {}) {
 	if (options.warmup && !['plan', 'off'].includes(options.warmup)) {
 		throw new Error(`--warmup=${options.warmup}: expected 'plan' or 'off'`);
 	}
-	const runName = options.test_full ? 'nodes:run-pytest-full' : 'nodes:run-pytest';
+	// A tasks-only run is its own step: it is not the run nodes:test made earlier in the same invocation
+	const plainName = options.tasks_only ? 'nodes:run-pytest-tasks' : 'nodes:run-pytest';
+	const runName = options.test_full ? 'nodes:run-pytest-full' : plainName;
 	const steps = ['server:build', parallel(['nodes:build', 'ai:build', 'client-python:build'], 'Build dependencies')];
 
 	// Collect-only modes need no test server.
@@ -909,10 +998,12 @@ function makeTestAction(options = {}) {
  * nodes:test-full: the long-running tests first, then everything nodes:test runs.
  *
  * The long-running tests are the full node tests (`fullTestTargets`: the `fulltest` profiles, with their
- * models) and the doors' tests of the ai package (ai:run-pytest-doors), which the door nodes depend on. The
- * doors' tests are left out when the caller selects tests (--pytest, --pytest-pattern, --markers): the
- * selection names node tests. A report-only run (--list-skipped, --warmup=plan) covers the full and the
- * ordinary node tests in one listing, as before.
+ * models), the tests marked `full` in the ordinary node test files and in the static checks (the
+ * real-time-dependent ones, which nodes:test leaves out), and the doors' tests of the ai package
+ * (ai:run-pytest-doors), which the door nodes depend on. The doors' tests are left out when the caller selects
+ * tests (--pytest, --pytest-pattern, --markers): the selection names node tests. The pass over the marked tests
+ * is left out when the caller names markers: nodes:test then runs the caller's selection. A report-only run
+ * (--list-skipped, --warmup=plan) covers the full and the ordinary node tests in one listing, as before.
  *
  * @param {object} [options]  Builder options, as nodes:test takes them.
  * @returns {object} The action, its steps.
@@ -1485,7 +1576,9 @@ function makeSyncFromWslAction(options = {}) {
 	};
 }
 
-// T2's docker arm: nodes:test with every task in a container. Without a daemon it
+// T2's docker arm: the node tests that reach the server, with every task in a container
+// (tasks_only: a test that starts no task gives the result nodes:test already had; the whole
+// suite under the runtime is nodes:test --runtime=docker). Without a daemon it
 // skips loudly, as the image steps before it do; without the image it fails,
 // saying how to get it. The engine takes its daemon and its image from its .env
 // too: it must run the tasks in the image built here, on the daemon it was built on.
@@ -1522,7 +1615,8 @@ function makeContainerRuntimeTestAction(options = {}) {
 					},
 					{
 						name: 'container:test-runtime:run',
-						action: () => makeTestAction({ ...options, test_full: false, runtime: 'docker' }),
+						action: () =>
+							makeTestAction({ ...options, test_full: false, runtime: 'docker', tasks_only: true }),
 					},
 				],
 				else: [
@@ -1592,10 +1686,18 @@ const nodesModule = {
 		{ name: 'nodes:run-contracts', action: makeRunContractTestsAction },
 		{ name: 'nodes:docs-generate', action: makeDocsGenerateAction },
 		{
+			// The C++ node libraries, each built by its own module: the part of the
+			// nodes that engine:build compiles, or takes from the engine bundle
+			name: 'nodes:compile-cpp',
+			action: () => ({
+				steps: [parallel(CPP_NODE_BUILDS, 'Build c++ nodes')],
+			}),
+		},
+		{
 			name: 'nodes:submodule-build',
 			action: () => ({
 				// Each node builds itself; the sync stages every node's sources
-				steps: [parallel(CPP_NODE_BUILDS, 'Build c++ nodes'), 'nodes:sync'],
+				steps: ['nodes:compile-cpp', 'nodes:sync'],
 			}),
 		},
 
@@ -1719,7 +1821,12 @@ module.exports.DIST_DIR = DIST_DIR;
 module.exports.TEST_DIR = TEST_DIR;
 module.exports.readNode = readNode;
 module.exports.isTestNode = isTestNode;
+// The folders the engine signature covers beside the engine's own (packages/server/scripts/tasks.js)
+module.exports.CPP_NODE_DIRS = CPP_NODE_DIRS;
 module.exports.syncNodes = syncNodes;
 module.exports.capture = capture;
 module.exports.fullTestTargets = fullTestTargets;
 module.exports.makeFullTestAction = makeFullTestAction;
+module.exports.makeTestAction = makeTestAction;
+module.exports.makeRunPytestAction = makeRunPytestAction;
+module.exports.makeContainerRuntimeTestAction = makeContainerRuntimeTestAction;

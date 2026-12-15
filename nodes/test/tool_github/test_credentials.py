@@ -847,6 +847,7 @@ def test_secrets_cover_every_credential_and_minted_token(github, rsa_private_key
     assert '' not in secrets
 
 
+@pytest.mark.full
 def test_dropping_one_installations_token_does_not_wait_for_another_slots_mint(github, rsa_private_key_pem):
     github.installations = {'acme/api': 11, 'beta/api': 22}
     with real_node(app_config(rsa_private_key_pem)) as inst:

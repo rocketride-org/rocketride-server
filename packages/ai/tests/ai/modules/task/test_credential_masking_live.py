@@ -309,6 +309,7 @@ def _files_text(root: Path) -> Dict[str, str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_value_a_node_fetched_reaches_no_reader_and_its_data_arrives_as_written(server):
     events: List[Dict[str, Any]] = []
 
