@@ -141,6 +141,7 @@ class Store(DocumentStoreBase):
     port: int = 0
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
+    renderPageSize: int = 1000
     payload_limit: int = 32 * 1024 * 1024
     similarity: str = 'cosine'
     threshold_search: float = 0.0
@@ -742,33 +743,12 @@ class Store(DocumentStoreBase):
         # join them and call the callback
         offset = 0
         while True:
-            # Build query for getting a set of chunks
-            search_body = {
-                'query': {
-                    'bool': {
-                        'must': [
-                            {'term': {'meta.objectId': objectId}},
-                            {'range': {'meta.chunkId': {'gte': offset, 'lt': offset + self.renderChunkSize}}},
-                        ]
-                    }
-                },
-                'size': self.renderChunkSize,
-                'sort': [{'meta.chunkId': {'order': 'asc'}}],
-                '_source': [CONTENT_FIELD, 'meta.chunkId'],
-            }
-
-            # Perform the query (Elasticsearch 8.x uses body parameter)
-            response = self.client.search(index=self.index, body=search_body)
-            hits = response.get('hits', {}).get('hits', [])
-
-            # Create a renderChunkSize array with empty
-            # entries. This will allow us to join even when
-            # a chunk doesn't come back
-            text: List[str] = [''] * self.renderChunkSize
+            # Chunks by their place in the group: one entry per chunk read, a missing one is skipped
+            text: Dict[int, str] = {}
             lastIndex = -1
 
             # Now, add the documents to the results
-            for hit in hits:
+            for hit in self._renderHits(objectId, offset, offset + self.renderChunkSize):
                 # Get the source
                 source = hit.get('_source', {})
                 if source is None:
@@ -805,7 +785,7 @@ class Store(DocumentStoreBase):
                 break
 
             # Join it together
-            fullText = ''.join(text[0:numberOfItems])
+            fullText = ''.join(text[index] for index in sorted(text))
 
             # Call the output function
             callback(fullText)
@@ -815,6 +795,35 @@ class Store(DocumentStoreBase):
                 break
 
             offset += self.renderChunkSize
+
+    def _renderHits(self, objectId: str, start: int, end: int):
+        """Yield the object's chunks with start <= chunkId < end, a page at a time in chunkId order.
+
+        A search may not ask for more than index.max_result_window (10000) hits, so each page
+        starts after the last chunkId read.
+        """
+        while True:
+            search_body = {
+                'query': {
+                    'bool': {
+                        'must': [
+                            {'term': {'meta.objectId': objectId}},
+                            {'range': {'meta.chunkId': {'gte': start, 'lt': end}}},
+                        ]
+                    }
+                },
+                'size': self.renderPageSize,
+                'sort': [{'meta.chunkId': {'order': 'asc'}}],
+                '_source': [CONTENT_FIELD, 'meta.chunkId'],
+            }
+
+            # Perform the query (Elasticsearch 8.x uses body parameter)
+            response = self.client.search(index=self.index, body=search_body)
+            hits = response.get('hits', {}).get('hits', [])
+            yield from hits
+            if len(hits) < self.renderPageSize:
+                return
+            start = hits[-1]['_source']['meta']['chunkId'] + 1
 
     # -------------------------------------------------------------------------
     # Text/Index mode (BM25, no embeddings)

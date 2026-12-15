@@ -38,7 +38,7 @@ from rocketlib.config import resolveConfig
 from ai.common.utils import outbound
 
 import nodes.store_elasticsearch.IInstance as search_instance
-from nodes.store_elasticsearch.constants import BACKEND_ELASTICSEARCH, BACKEND_OPENSEARCH, MODE_INDEX
+from nodes.store_elasticsearch.constants import BACKEND_ELASTICSEARCH, BACKEND_OPENSEARCH, CONTENT_FIELD, MODE_INDEX
 from nodes.store_elasticsearch.IGlobal import IGlobal
 
 #: The caller's question: no log line may carry it, or a word of it.
@@ -242,6 +242,25 @@ def test_the_store_closes_its_elasticsearch_client(monkeypatch):
 
     elasticsearch.Elasticsearch.return_value.close.assert_called_once_with()
     assert store.client is None
+
+
+def test_render_reads_a_document_in_pages_within_the_result_window(monkeypatch):
+    """A render asks for at most max_result_window hits per search and joins every page in order."""
+    _, module = _elasticsearch_py(monkeypatch)
+    hits = [{'_source': {CONTENT_FIELD: f'c{i} ', 'meta': {'chunkId': i}}} for i in range(5)]
+
+    def search(index, body):
+        assert body['size'] <= 10000, 'Elasticsearch refuses a search past index.max_result_window'
+        start = body['query']['bool']['must'][1]['range']['meta.chunkId']['gte']
+        return {'hits': {'hits': [h for h in hits if h['_source']['meta']['chunkId'] >= start][: body['size']]}}
+
+    store = module.Store('elasticsearch', _resolve('elasticsearch', {}), {})
+    store.client.search = search
+    store.renderPageSize = 2
+    out = []
+    store.render('doc', out.append)
+
+    assert out == ['c0 c1 c2 c3 c4 ']
 
 
 def test_end_global_closes_the_opensearch_client(monkeypatch):
