@@ -118,7 +118,45 @@ export async function pipePermission(ctx) {
 	}
 	const [again] = await ctx.mrtr('alice', [{ tool: 'execute_destructive', arguments: pipeCall(hinted[0] ?? pipes.destructive, { text: 'rrv joined' }), answer: 'accept' }]);
 	ctx.check('kind "pipe" with the name the refusal gives joins the same run, asking first again', again.asked?.length === 1 && again.body?.ok === true && token && again.body?.result?.token === token, `${hinted[0]}: ${token} then ${text(again)}`);
+
+	const app = await deployApp(ctx, op, [hook(), step('sleep_1', node, 'webhook_1'), echo('sleep_1')]);
+	const notAvailable = (r, named) => r.error && r.body?.error_type === 'NotAvailable' && r.message.includes("published app's pipes isn't available through MCP") && r.message.includes(named);
+	for (const [name, args] of Object.entries({ use: { app: app.ref }, submit: { app: app.ref, data: 'rrv app unasked' } })) {
+		const r = await op(name, args);
+		ctx.check(`${name} (execute_write) with app, the app's own pipe, is refused: running published apps isn't available through MCP`, notAvailable(r, 'app'), text(r));
+	}
+	const appRuns = ((await op('get_tasks', {})).result ?? []).filter((t) => (t.address ?? '').startsWith(app.address));
+	ctx.check("no run of the app's pipe started (execute_read get_tasks)", appRuns.length === 0, JSON.stringify(appRuns.map((t) => t.token)));
+	const [started] = await ctx.sdk('alice', [{ method: 'use', kwargs: { app: app.ref } }]);
+	const appToken = started.result?.token;
+	tokens.push(appToken);
+	ctx.check("alice starts the app's pipe outside MCP, as the app does (SDK use(app=...))", started.ok && appToken, started.error ?? appToken);
+	const seen = await op('interfaces', { address: appToken });
+	ctx.check('interfaces() of that run names the app version it was loaded from', seen.result?.rung === 'spec' && seen.result?.app?.appId === app.ref.appId && seen.result?.app?.version === app.ref.version, text(seen));
+	const appFeeds = { send: { token: appToken, data: 'sleep 1 rrv fed unasked' }, chat: { token: appToken, question: { questions: [{ text: 'rrv fed unasked' }] } } };
+	for (const [name, args] of Object.entries(appFeeds)) {
+		const r = await op(name, args);
+		ctx.check(`${name} (execute_write) with that run's token is refused, naming the app`, notAvailable(r, app.ref.appId), text(r));
+	}
 	await stop(ctx, op, tokens);
+}
+
+// alice deploys an app whose one pipe has these components, through the execute tools, and waits
+// for its server build: the app's id, its pipe by reference and the pipe's address.
+async function deployApp(ctx, op, components) {
+	const slug = `rrvapp${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+	const folder = (await op('deploy.create_app', { slug })).result?.folder;
+	const pipe = { name: 'RRV app pipe', schema: 2, source: 'webhook_1', project_id: crypto.randomUUID(), components };
+	await op('fs_write', { path: `${folder}/pipelines/app.pipe`, content: JSON.stringify(pipe, null, 2) });
+	const added = await op('deploy.add_app', { app_root: folder, comment: 'rrv app pipe' });
+	const ref = { appId: `${ctx.fixtures.orgs.A.developerId}.${slug}`, pipe: 'pipelines/app.pipe', version: added.result?.artifact?.registryVersion };
+	let build = added.error ? `deploy failed: ${added.message}` : 'queued';
+	for (let i = 0; i < 20 && ['queued', 'building'].includes(build); i++) {
+		const r = await op('wait_for_app_build', { app_id: ref.appId, registry_version: ref.version, timeout: 45 }, { timeoutMs: 90000 });
+		build = r.error ? r.message : r.result?.buildStatus;
+	}
+	ctx.check("alice deploys an app whose one pipe uses her node, and its build finishes (execute_write deploy.add_app, execute_read wait_for_app_build)", build === 'ok', `${ref.appId} v${ref.version}: ${build}`);
+	return { ref, address: `${ctx.fixtures.orgs.A.developerId}.${pipe.project_id}` };
 }
 
 // A pipe runs by address with text, a stored file and the parameter its author exposed; the
