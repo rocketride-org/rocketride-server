@@ -80,8 +80,9 @@ language and the decoding and VAD values travel with each request instead.
 
 ### Language
 
-ISO 639-1 code of the spoken language (default `en`). It must match the
-audio; a mismatch produces garbled, half-translated text.
+ISO 639-1 code of the spoken language, or `auto` (the default) to let
+Whisper detect it from the audio. A code that does not match the audio
+produces garbled, half-translated text.
 
 ### Compute Type
 
@@ -171,7 +172,7 @@ no longer exists: the selector now lists the five models themselves.
 | `transcribe.chunk_duration` | `number` | **Chunk Duration (s)**<br/>Seconds of audio to buffer before sending a chunk to Whisper | `60` |
 | `transcribe.compute_type` | `string` | **Compute Type**<br/>CTranslate2 weight precision. float16 needs a GPU and falls back to int8 on CPU; float32 is the most precise and the slowest | `"float16"` |
 | `transcribe.default.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"base"` |
-| `transcribe.language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de). Must match the audio; a mismatch produces garbled half-translated text | `"en"` |
+| `transcribe.language` | `string` | **Language**<br/>ISO 639-1 code of the spoken language (e.g. en, ru, de), or auto to detect it from the audio. A code that does not match the audio produces garbled half-translated text | `"auto"` |
 | `transcribe.large-v3.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"large-v3"` |
 | `transcribe.medium.model` | `string` | **Model**<br/>The Whisper model to use for transcription. Defaults to the model this profile selects | `"medium"` |
 | `transcribe.profile` | `string` | **Model Profile**<br/>Whisper model preset. Each profile keeps its own copy of the settings below, so switching profiles does not disturb another profile's overrides | `"default"` |

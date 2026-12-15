@@ -138,8 +138,8 @@
 			"param": true,
 			"type": "string",
 			"title": "Language",
-			"description": "ISO 639-1 code of the spoken language (e.g. en, ru, de). Must match the audio; a mismatch produces garbled half-translated text",
-			"default": "en"
+			"description": "ISO 639-1 code of the spoken language (e.g. en, ru, de), or auto to detect it from the audio. A code that does not match the audio produces garbled half-translated text",
+			"default": "auto"
 		},
 		// Honoured by ai.common.models.Whisper: it is part of the model identity,
 		// local and on the model server.
