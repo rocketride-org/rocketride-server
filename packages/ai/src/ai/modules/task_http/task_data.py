@@ -1,11 +1,11 @@
 import asyncio
 import re
 import uuid
-from typing import Dict, List, Union, Optional, Coroutine
+from typing import Any, Dict, List, Union, Optional, Coroutine
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from ai.constants import CONST_HTTP_CHUNK_SIZE
-from ai.web import WebServer, exception, response, Request, Query, Header, formatException
+from ai.web import WebServer, error, exception, response, Request, Query, Header, formatException
 from fastapi.responses import Response
 from starlette.datastructures import UploadFile
 from rocketride import RocketRideClient
@@ -422,11 +422,39 @@ class RequestProcessing:
                 self._client.debug_message('Routing to single request processing')
                 results = await self._processSingle(request)
 
-            return response(results.model_dump())
+            # Every requested item failed → the upload as a whole failed:
+            # answer 400 (same body) so senders see the loss instead of a 200.
+            http_status = (
+                400 if results.objectsRequested > 0 and results.objectsCompleted == 0 and results.objects else 200
+            )
+            return response(results.model_dump(), httpStatus=http_status)
 
         except Exception as e:
             self._client.debug_message(f'Error in request processing: {e}')
             return exception(e)
+
+
+async def _project_registered(request: Request, account: Any, project_id: str) -> bool:
+    """
+    Whether the caller's org deployment registry knows ``project_id``.
+
+    ``get_task_control_by_project`` only sees LIVE runs, so it raises the
+    same NOT_REGISTERED for a stopped pipeline and for a project id that
+    never existed. The deployments registry — the existing project store
+    keyed by project_id — keeps a version row for every published pipeline,
+    so a non-empty pipe rail means the project is known.
+    """
+    org = getattr(account, 'organization', None)
+    org_id = org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')
+    if not org_id:
+        return False
+    try:
+        versions = await request.app.state.server.account.deployments_versions(org_id, project_id)
+    except ValueError:
+        # _safe_id rejects ids that can't be a registry path segment — such a
+        # project can never have been published, i.e. it is unknown.
+        return False
+    return any(isinstance(v, dict) and (v.get('kind') or 'pipe') == 'pipe' for v in versions)
 
 
 async def task_Data(
@@ -520,11 +548,19 @@ async def task_Data(
                             run_kind=runKind or '',
                         )
                         token = control.token
-                    except RuntimeError:
-                        # Documented missing-task case ('Your pipeline is not
-                        # running') — fall back to token=None so the request takes
-                        # the normal auth/404 path. Anything else propagates.
-                        pass
+                    except RuntimeError as e:
+                        # Only the documented missing-task code maps to
+                        # 404/503; other lookup failures (e.g. TASK_AMBIGUOUS)
+                        # keep propagating.
+                        if getattr(e, 'code', None) != 'TASK_NOT_REGISTERED':
+                            raise
+                        # A live-run miss cannot tell a stopped pipeline from a
+                        # project that never existed — the deployments registry
+                        # can. Unknown project → 404; known project whose
+                        # pipeline is not running → 503.
+                        if await _project_registered(request, account, project_id):
+                            return error(f'TASK_NOT_REGISTERED: {e}', httpStatus=503)
+                        return error(f'PROJECT_NOT_FOUND: Unknown project {project_id!r}', httpStatus=404)
 
         # Get the WebServer instance from application state
         server: WebServer = request.app.state.server

@@ -375,3 +375,121 @@ async def test_task_data_runs_full_request_processing(monkeypatch):
     fake_client.disconnect.assert_awaited_once()
     body = result.body.decode() if hasattr(result, 'body') else str(result)
     assert 'OK' in body
+
+
+# ---------------------------------------------------------------------------
+# task_Data — project/source path: 404 unknown project, 503 stopped pipeline
+# ---------------------------------------------------------------------------
+
+
+def _not_registered_error():
+    """A RuntimeError carrying the TaskError NOT_REGISTERED code."""
+    err = RuntimeError('Your pipeline is not running')
+    err.code = 'TASK_NOT_REGISTERED'
+    return err
+
+
+def _project_request(monkeypatch, versions):
+    """
+    Build the MagicMock request for the /{project_id}/{source} branch and
+    stub RocketRideClient so a fall-through never opens a real connection.
+    """
+    from ai.modules.task_http import task_data as task_data_mod
+
+    fake_client_cls = MagicMock()
+    fake_client = MagicMock()
+    fake_client.connect = AsyncMock()
+    fake_client.disconnect = AsyncMock()
+    fake_client_cls.return_value = fake_client
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
+
+    req = MagicMock()
+    req.app.state.server.get_port = MagicMock(return_value=9999)
+    req.app.state.server.account.deployments_versions = AsyncMock(return_value=versions)
+    req.app.state.task.get_task_control_by_project = MagicMock(side_effect=_not_registered_error())
+    req.state.account = SimpleNamespace(auth='ak_x', organization={'id': 'local'})
+    req.path_params = {'project_id': 'proj-1', 'source': 'webhook'}
+    req.headers = {'Content-Type': 'application/octet-stream'}
+    return req
+
+
+@pytest.mark.asyncio
+async def test_task_data_unknown_project_returns_404(monkeypatch):
+    """NOT_REGISTERED + no registry rows for the project id → 404."""
+    req = _project_request(monkeypatch, versions=[])
+
+    result = await task_Data(req, token=None, authorization='Bearer ak_x')
+    assert result.status_code == 404
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'PROJECT_NOT_FOUND' in body
+
+
+@pytest.mark.asyncio
+async def test_task_data_known_project_not_running_returns_503(monkeypatch):
+    """NOT_REGISTERED + registry rows for the project id → 503."""
+    req = _project_request(monkeypatch, versions=[{'version': 1, 'kind': 'pipe'}])
+
+    result = await task_Data(req, token=None, authorization='Bearer ak_x')
+    assert result.status_code == 503
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'TASK_NOT_REGISTERED' in body
+
+
+@pytest.mark.asyncio
+async def test_task_data_unstorable_project_id_returns_404(monkeypatch):
+    """project_id '.unknown' fails the registry's _safe_id → 404, not a 400."""
+    from ai.account.deployment_backend import FileDeploymentBackend
+
+    req = _project_request(monkeypatch, versions=[])
+    req.app.state.server.account.deployments_versions = FileDeploymentBackend(MagicMock()).versions
+    req.path_params['project_id'] = '.unknown'
+
+    result = await task_Data(req, token=None, authorization='Bearer ak_x')
+    assert result.status_code == 404
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'PROJECT_NOT_FOUND' in body
+
+
+# ---------------------------------------------------------------------------
+# process — all-items-failed → 400, success → 200
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_process_all_items_failed_returns_400(monkeypatch):
+    """A plain-body POST whose _send_stream raises records the error and answers 400."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    monkeypatch.setattr(
+        task_data_mod,
+        'getObject',
+        lambda filename=None: SimpleNamespace(objectId='oid', size=0, storeSize=0, toDict=lambda: {'objectId': 'oid'}),
+    )
+
+    client = _make_client()
+    proc = RequestProcessing(client, 'tk_x')
+    proc._send_stream = AsyncMock(side_effect=RuntimeError('boom'))
+
+    req = MagicMock()
+    req.headers = {'Content-Type': 'application/octet-stream'}
+
+    result = await proc.process(req)
+    assert result.status_code == 400
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'Error' in body or 'error' in body
+
+
+@pytest.mark.asyncio
+async def test_process_success_still_returns_200():
+    """A plain-body POST whose single item succeeds keeps the 200 status."""
+    client = _make_client()
+    proc = RequestProcessing(client, 'tk_x')
+    proc._send_stream = AsyncMock(return_value=('body', {'data': 'ok'}, SimpleNamespace(objectId='oid', size=2)))
+
+    req = MagicMock()
+    req.headers = {'Content-Type': 'application/octet-stream'}
+
+    result = await proc.process(req)
+    assert result.status_code == 200
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'OK' in body
