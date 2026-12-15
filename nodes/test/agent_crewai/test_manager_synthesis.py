@@ -477,3 +477,84 @@ class TestFinalizeAnswer:
         result = manager_module._finalize_answer([], '', fake_result)
 
         assert result == 'only usable text'
+
+
+_REQUEST = 'Write a short blog post about solar panels.'
+
+
+def _default_backstory(instructions: List[str]) -> str:
+    """The manager backstory exactly as `CrewManager._run` builds it for a run with a prompt."""
+    merged = CrewManager._merge_instructions(manager_module._MGR_BACKSTORY, instructions)
+    return f'{merged}\n\nBackground context — user request: {_REQUEST}'
+
+
+def _the_rule_line(request: str) -> str:
+    """The line of the synthesis request that says what decides how the findings are used."""
+    lines = [line for line in request.lower().splitlines() if 'instructions' in line and 'goal' in line]
+    assert lines, 'the request must say that the instructions, then the goal, decide how the findings are used'
+    return lines[0]
+
+
+class TestSynthesisFollowsTheManagerSettings:
+    """With two or more findings, the synthesis request used to end with a
+    fixed rule that the answer may never be one finding unchanged. It came
+    after the manager's instructions and overrode them. The request must let
+    the instructions, then the goal, decide how the findings are used, and
+    otherwise combine every finding (#1848).
+    """
+
+    _INSTRUCTION = 'Return the Researcher bullets exactly as they are.'
+
+    def _request(self, manager_backstory: str, manager_goal: str) -> str:
+        manager = _make_manager(call_llm_return='- a\n- b\n- c')
+        manager._synthesize_delegate_findings(
+            context=MagicMock(),
+            tasks_out=[_task_out('Final Answer: - a\n- b\n- c'), _task_out('Final Answer: a draft')],
+            sub_tasks=[_sub_task('Researcher'), _sub_task('Writer')],
+            manager_backstory=manager_backstory,
+            manager_goal=manager_goal,
+        )
+        return manager.call_llm.call_args.args[1]
+
+    def test_an_instruction_outranks_the_built_in_goal(self):
+        # The default setup: built-in goal and backstory, one instruction and a
+        # user request, built the way CrewManager._run builds them.
+        request = self._request(_default_backstory([self._INSTRUCTION]), manager_module._MGR_GOAL)
+
+        assert self._INSTRUCTION in request
+        lowered = request.lower()
+        for rule in ('never return', 'do not return', 'verbatim'):
+            assert rule not in lowered, f'the request still carries a rule against one finding unchanged: {rule!r}'
+        rule_line = _the_rule_line(request)
+        assert rule_line.index('instructions') < rule_line.index('goal')
+
+    def test_a_custom_goal_is_followed_not_overridden(self):
+        goal = 'Return the Researcher bullets exactly as written.'
+
+        request = self._request(manager_module._MGR_BACKSTORY, goal)
+
+        assert goal in request
+        assert 'never return' not in request.lower()
+        assert 'goal' in _the_rule_line(request)
+
+    def test_a_default_run_with_a_user_request_still_combines_every_finding(self):
+        """#1848 stays closed on a real default run: no instructions, the built-in
+        goal and a user request. The user request does not decide how the
+        findings are used, so the request still asks to combine them all.
+        """
+        manager = _make_manager(call_llm_return='combined')
+
+        _, result = manager._synthesize_delegate_findings(
+            context=MagicMock(),
+            tasks_out=[_task_out('Final Answer: finding a'), _task_out('Final Answer: finding b')],
+            sub_tasks=[_sub_task('A'), _sub_task('B')],
+            manager_backstory=_default_backstory([]),
+            manager_goal=manager_module._MGR_GOAL,
+        )
+
+        request = manager.call_llm.call_args.args[1]
+        assert 'finding a' in request and 'finding b' in request
+        assert 'user request' not in _the_rule_line(request)
+        assert 'combine all the findings' in request.lower()
+        assert 'leave none of them out' in request.lower()
+        assert result == 'combined'

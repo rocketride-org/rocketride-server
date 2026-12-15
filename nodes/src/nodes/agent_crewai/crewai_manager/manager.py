@@ -452,7 +452,9 @@ class CrewManager(CrewBase):
         With two or more findings, synthesis is an unconditional extra LLM
         round trip per manager run (the same cost the `planning` flag above
         opts out of by default) -- accepted here because combining findings
-        is the manager's actual job, unlike planning.
+        is the manager's actual job, unlike planning. How the findings are
+        used is left to the manager's instructions, then its goal; only when
+        neither says is every finding combined, none left out.
         """
         findings: List[str] = []
         for sub_task, task_out in zip(sub_tasks, tasks_out):
@@ -471,13 +473,16 @@ class CrewManager(CrewBase):
         if len(findings) == 1:
             return findings, findings[0].split('\n', 1)[1]
 
+        # The manager's instructions, then its goal, decide how the findings
+        # are used (the built-in goal combines them). A fixed rule here would
+        # override both.
         synthesis_prompt = (
             f'{manager_backstory}\n\n'
             f'Your goal: {manager_goal}\n\n'
-            "Your team has finished. Below is each sub-agent's finding for this "
-            'request. Write your own final answer that satisfies your goal by '
-            'synthesizing these findings together -- never return one finding '
-            'verbatim as the final answer.\n\n' + '\n\n'.join(findings)
+            "Your team has finished. Below is each sub-agent's finding for this request.\n"
+            'If your instructions, or else your goal, say how to use these findings (for example, '
+            'return one of them unchanged), follow them, your instructions first. Otherwise combine '
+            'all the findings into one answer and leave none of them out.\n\n' + '\n\n'.join(findings)
         )
         try:
             final_text = safe_str(self.call_llm(context, synthesis_prompt, role=_MGR_ROLE)).strip()
