@@ -30,7 +30,7 @@ DELETE, HEAD, or OPTIONS and must be enabled in configuration. Optional inputs i
 headers, query parameters, path parameters, timeout, advanced authentication and body
 objects, plus `body_json`, `bearer_token`, and `basic_auth` shortcuts. A completed
 response—including a non-2xx HTTP response—returns `status_code`, `status_text`,
-`headers`, `body`, `json`, `elapsed_ms`, and `content_type`.
+`headers`, `body`, `truncated`, `json`, `elapsed_ms`, and `content_type`.
 
 When Authentication is configured on the node, that credential is added to every request
 and per-call credentials (`bearer_token`, `basic_auth`, an `auth` object other than
@@ -323,6 +323,7 @@ configured with authentication, `bearer_token`, `basic_auth`, an `auth` object o
   "status_text": "OK",
   "headers": { ... },
   "body": "...",
+  "truncated": false,
   "json": { ... },
   "elapsed_ms": 142,
   "content_type": "application/json"
@@ -331,6 +332,8 @@ configured with authentication, `bearer_token`, `basic_auth`, an `auth` object o
 
 `json` is populated automatically when the response `Content-Type` contains `json` (or
 `javascript`) and the body parses; otherwise it is `null` and the raw text is in `body`.
+`body` holds at most the first 1 MiB of the response; past that the rest is not read,
+`truncated` is `true` and `json` is `null`.
 `elapsed_ms` is wall-clock request time in milliseconds.
 
 ---

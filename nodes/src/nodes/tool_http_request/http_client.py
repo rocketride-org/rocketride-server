@@ -30,6 +30,7 @@ params) and returns a structured response dict.  Uses the ``requests`` library.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Dict, Optional
@@ -48,6 +49,9 @@ from ai.common.utils import (
 
 DEFAULT_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 300
+# Largest body returned; the rest is not read and the result says `truncated: true`.
+MAX_BODY_BYTES = 1024 * 1024
+_READ_CHUNK_BYTES = 64 * 1024
 
 # (family, socktype, proto, sockaddr) from ai.common.utils.resolve_public_addresses.
 ResolvedAddress = tuple[int, int, int, tuple]
@@ -121,14 +125,14 @@ def execute_request(
 
     transport_error = None
     try:
-        resp = _request_with_validated_addresses(req_kwargs, validated_addresses)
+        resp, body, truncated = _request_with_validated_addresses(req_kwargs, validated_addresses)
     except requests.RequestException as error:
         transport_error = _pinned_refusal(error, ca_pem) or _sanitize_transport_error(error)
     if transport_error is not None:
         raise transport_error
     elapsed_ms = round((time.monotonic() - start) * 1000)
 
-    return _build_response(resp, elapsed_ms)
+    return _build_response(resp, body, truncated, elapsed_ms)
 
 
 # ---------------------------------------------------------------------------
@@ -136,14 +140,25 @@ def execute_request(
 # ---------------------------------------------------------------------------
 
 
-def _request_with_validated_addresses(req_kwargs: Dict[str, Any], addresses: tuple[ResolvedAddress, ...]):
+def _request_with_validated_addresses(
+    req_kwargs: Dict[str, Any], addresses: tuple[ResolvedAddress, ...]
+) -> tuple[requests.Response, bytes, bool]:
     """Execute one request using only the DNS addresses already validated.
 
     The shared pinned session ignores environment proxies and ``.netrc``,
     keeps a custom CA bundle, and connects only to ``addresses``.
+
+    Returns the response, its body read up to ``MAX_BODY_BYTES``, and whether more was left unread.
     """
     with pinned_session(addresses) as session:
-        return session.request(**req_kwargs)
+        resp = session.request(**req_kwargs, stream=True)
+        with resp:
+            body = bytearray()
+            for chunk in resp.iter_content(chunk_size=_READ_CHUNK_BYTES):
+                body += chunk
+                if len(body) > MAX_BODY_BYTES:
+                    break
+        return resp, bytes(body[:MAX_BODY_BYTES]), len(body) > MAX_BODY_BYTES
 
 
 def _pinned_refusal(error: requests.RequestException, ca_pem: str) -> Optional[requests.RequestException]:
@@ -316,14 +331,21 @@ def _apply_body(
         req_kwargs['data'] = urlencoded
 
 
-def _build_response(resp: requests.Response, elapsed_ms: int) -> Dict[str, Any]:
-    """Convert a ``requests.Response`` into a structured dict for the agent."""
+def _build_response(resp: requests.Response, body: bytes, truncated: bool, elapsed_ms: int) -> Dict[str, Any]:
+    """Convert a ``requests.Response`` and its read body into a structured dict for the agent."""
     content_type = resp.headers.get('Content-Type', '')
 
+    # The response's charset, UTF-8 when it names none
+    try:
+        text = str(body, resp.encoding or 'utf-8', errors='replace')
+    except (LookupError, TypeError):
+        text = str(body, errors='replace')
+
+    # A cut body is not parsed
     parsed_json = None
-    if 'json' in content_type or 'javascript' in content_type:
+    if not truncated and ('json' in content_type or 'javascript' in content_type):
         try:
-            parsed_json = resp.json()
+            parsed_json = json.loads(text)
         except Exception:
             pass
 
@@ -331,7 +353,8 @@ def _build_response(resp: requests.Response, elapsed_ms: int) -> Dict[str, Any]:
         'status_code': resp.status_code,
         'status_text': resp.reason or '',
         'headers': dict(resp.headers),
-        'body': resp.text,
+        'body': text,
+        'truncated': truncated,
         'json': parsed_json,
         'elapsed_ms': elapsed_ms,
         'content_type': content_type,

@@ -71,11 +71,11 @@ def _capture_transport(monkeypatch, http_client):
     """Stub DNS validation and the socket send; return the captured request kwargs."""
     sent: dict = {}
     monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
-    monkeypatch.setattr(http_client, '_build_response', lambda resp, elapsed_ms: {'status_code': 200})
+    monkeypatch.setattr(http_client, '_build_response', lambda *_: {'status_code': 200})
 
     def fake_send(req_kwargs, addresses):
         sent.update(req_kwargs)
-        return Mock()
+        return Mock(), b'', False
 
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', fake_send)
     return sent
