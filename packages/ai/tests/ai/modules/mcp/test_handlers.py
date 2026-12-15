@@ -163,7 +163,13 @@ _JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl'
         (f'key {_RR_KEY} refused, token {_JWT}', 'key [redacted] refused, token [redacted]'),
         ('OpenAI: sk-proj-abcdefghijklmnopqrstuvwx; AWS AKIAIOSFODNN7EXAMPLE', 'OpenAI: [redacted]; AWS [redacted]'),
         ('-----BEGIN RSA PRIVATE KEY-----\nMIIab\n-----END RSA PRIVATE KEY-----', '[redacted]'),
+        ('Server=x;Uid=sa;Pwd={abc;def};', 'Server=x;Uid=sa;Pwd=[redacted];'),
+        ('Password=p@ss w0rd;Server=x', 'Password=[redacted];Server=x'),
+        ('lost postgresql://bob:p@ss@db/app', 'lost postgresql://[redacted]@db/app'),
+        ('GET /f?code=abc&state=xyz failed', 'GET /f?code=[redacted]&state=[redacted] failed'),
         # Prose and argument paths are left alone.
+        ('status code=404; state=failed exit code=1', 'status code=404; state=failed exit code=1'),
+        ("auth='oauth' is not supported; key='chat_1'", "auth='oauth' is not supported; key='chat_1'"),
         ('send needs a token: call use first', 'send needs a token: call use first'),
         ('args.token: Field required; Error code: 42', 'args.token: Field required; Error code: 42'),
     ],
@@ -193,6 +199,17 @@ async def test_an_error_result_is_cleaned_whichever_path_built_it(fake_engine):
     assert result.structured_content['message'] == 'as [redacted]'
     assert result.structured_content['hint'] == 'password=[redacted]'
     assert _RR_KEY not in result.content[0].text and 'hunter2' not in result.content[0].text
+
+
+def test_cleaning_stays_linear_on_long_hostile_text():
+    import time
+
+    from ai.modules.mcp.redact import clean_text
+
+    for text in ('There is no tool named ' + 'a.' * 20000, 'a=' * 20000, 'eyJ-' * 10000, 'password=x ' * 4000):
+        started = time.monotonic()
+        clean_text(text)
+        assert time.monotonic() - started < 2, text[:20]
 
 
 # ---- the per-account call limit -------------------------------------------------------------------

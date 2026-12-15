@@ -18,6 +18,7 @@ Some functions are ours rather than the SDK's, kept here under the same names (`
 - ``wait_for_app_build``, the SDK's wait with its time limit capped;
 - ``fs_list_dir``, the SDK's listing a page at a time, since a folder such as ``mcp-runs/`` grows
   without end;
+- ``get_task_status``, the SDK's with its errors cleaned of credentials as ``monitor``'s are;
 - ``send_files``, which takes paths in the caller's store rather than on the engine's disk, and
   runs through the pipe runner;
 - ``list_components``, ``describe_component``, ``scaffold_node``, ``log_traces`` and ``log_trace``,
@@ -416,6 +417,18 @@ def _monitor_answer(token: str, done: bool, reason: str, status: Optional[Dict[s
         # The run's errors can echo a node's connection string, so they are cleaned like any error.
         'status': clean_strings({key: status[key] for key in _STATUS_KEYS if key in status}),
     }
+
+
+async def get_task_status(client: Any, token: str) -> Dict[str, Any]:
+    """Get the current status of a running pipeline: its state, counts, errors and warnings.
+
+    Args:
+        token: The run's token, from use, submit or a "still running" answer.
+
+    Returns:
+        The run's status. Its errors and warnings are cleaned of credentials a node may echo.
+    """
+    return clean_strings(encode(await client.get_task_status(token)))
 
 
 async def monitor(
@@ -1368,5 +1381,6 @@ HELPERS: Dict[str, Callable[..., Any]] = {
     'log_traces': log_traces,
     'log_trace': log_trace,
     'send_files': send_files,
+    'get_task_status': get_task_status,
     'fs_list_dir': fs_list_dir,
 }

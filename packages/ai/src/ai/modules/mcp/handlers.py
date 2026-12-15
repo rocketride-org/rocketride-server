@@ -35,7 +35,7 @@ from .engine import EngineClient
 from .errors import HardError, ToolError, invalid_arguments, normalize_error, rate_limited, unknown_tool
 from .functions import GROUPS, load_functions
 from .ratelimit import SlidingWindow
-from .redact import clean_strings
+from .redact import clean_text
 from .registry import UPLOAD_LINK_SECONDS, TaskRegistry
 from .runs import Runs
 from .tooling import Outcome, ToolCall, ToolRegistry
@@ -293,11 +293,12 @@ def build_mcp_server(
 def _result(outcome: Outcome) -> types.CallToolResult:
     """The wire form of an outcome: its JSON first (widgets read the first block), then any data notice.
 
-    A failure's text is cleaned of credentials (``redact.py``) whichever path built it.
+    A failure's own text (its top-level strings) is cleaned of credentials (``redact.py``),
+    whichever path built it.
     """
     payload = outcome.payload
     if not payload.get('ok'):
-        payload = {key: value if key == 'schema' else clean_strings(value) for key, value in payload.items()}
+        payload = {key: clean_text(value) if isinstance(value, str) else value for key, value in payload.items()}
     text = json.dumps(payload, default=str)
     if len(text) > RESULT_CHARS:
         whole, keep = text, RESULT_CHARS

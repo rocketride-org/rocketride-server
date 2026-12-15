@@ -503,6 +503,19 @@ async def test_log_traces_takes_at_most_50_the_sdk_limit():
 
 
 @pytest.mark.asyncio
+async def test_run_status_errors_are_cleaned_of_credentials():
+    sdk = FakeSdk()
+    sdk.status = {'state': 3, 'errors': ['connect postgresql://bob:pw@db failed'], 'exitMessage': 'Pwd=x;'}
+
+    status = await call('get_task_status', sdk, {'token': 't'})
+    answer = await call('monitor', sdk, {'token': 't', 'timeout': 0})
+
+    for found in (status, answer['status']):
+        assert found['errors'] == ['connect postgresql://[redacted]@db failed']
+        assert found['exitMessage'] == 'Pwd=[redacted];'
+
+
+@pytest.mark.asyncio
 async def test_list_components_and_fs_list_dir_page_with_next_offset():
     sdk = FakeSdk({f'runs/{i:03}.json': b'{}' for i in range(7)})
 
