@@ -270,8 +270,9 @@ class Store(DocumentStoreBase):
         filters = []
         if docFilter.nodeId is not None:
             filters.append({'nodeId': {'$eq': docFilter.nodeId}})
-        if docFilter.isTable:
-            filters.append({'isTable': {'$eq': docFilter.isTable}})
+        if docFilter.isTable is not None:
+            # False is $ne True: addChunks drops a None flag, and a chunk without one is text
+            filters.append({'isTable': {'$eq': True} if docFilter.isTable else {'$ne': True}})
         if docFilter.tableIds is not None:
             filters.append({'tableId': {'$in': docFilter.tableIds}})
         if docFilter.parent is not None:
