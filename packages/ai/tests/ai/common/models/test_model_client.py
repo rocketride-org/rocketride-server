@@ -455,3 +455,42 @@ def test_connect_a_transport_trusts_only_configured_server(monkeypatch, address,
     assert len(created) == 1
     assert client._transport is created[0]
     assert client._trusted_transport is (created[0] if expect_trusted else None)
+
+
+def test_load_model_reports_its_status_until_the_server_answers(monkeypatch, _server_loop):
+    """A model-server load keeps reporting on the run's status while the server loads it, and clears it after."""
+    import rocketlib
+
+    statuses = []
+    reported = threading.Event()
+
+    def _status(text):
+        statuses.append(text)
+        if text.startswith('Loading model org/big-model ('):
+            reported.set()
+
+    monkeypatch.setattr(rocketlib, 'monitorStatus', _status, raising=False)
+    monkeypatch.setattr(models_base, 'CONST_LOAD_STATUS_SECONDS', 0.02)
+
+    async def _reply(transport, request):
+        body = {}
+        if request.get('command') == 'rrext_ms_load_model':
+            # The server answers only once the load has reported while it lasts
+            await asyncio.get_running_loop().run_in_executor(None, reported.wait, 10)
+            body = {'model_id': 'loaded'}
+        await transport.on_receive({'type': 'response', 'request_seq': request['seq'], 'success': True, 'body': body})
+
+    class _ConnectingTransport(_FakeTransport):
+        async def connect(self, timeout=None):
+            self.connected = True
+
+        def get_connection_info(self):
+            return None
+
+    monkeypatch.setattr(models_base, '_TransportWebSocket', lambda uri: _ConnectingTransport(on_send=_reply))
+    client = ModelClient('ws://203.0.113.9:5590')
+    client.load_model('org/big-model', 'transformers')
+
+    assert client.model_id == 'loaded'
+    assert statuses[0] == 'Loading model org/big-model' and statuses[-1] == ''
+    assert reported.is_set()
