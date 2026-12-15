@@ -150,3 +150,11 @@ def test_convert_filter_is_deleted_true_includes_only_deleted() -> None:
     store = Store.__new__(Store)
     converted = store._convertFilter(_doc_filter(isDeleted=True))
     assert converted == {'isDeleted': {'$eq': True}}
+
+
+def test_convert_filter_is_table_false_excludes_table_chunks() -> None:
+    """isTable=False keeps text chunks only, those without the flag included."""
+    Store = _load_store_class()
+    store = Store.__new__(Store)
+    converted = store._convertFilter(_doc_filter(isTable=False))
+    assert converted == {'$and': [{'isTable': {'$ne': True}}, {'isDeleted': {'$ne': True}}]}
