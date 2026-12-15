@@ -319,6 +319,8 @@ export interface PipeInterfaces {
 	name?: string;
 	/** The answering team on the `team` rung. */
 	teamId?: string;
+	/** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+	app?: AppPipeRef;
 	/** The map. */
 	interfaces: PipeInterfaceMap;
 	/** What each source is, by its address; absent on a server that predates it. */

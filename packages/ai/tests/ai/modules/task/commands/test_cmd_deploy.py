@@ -2072,7 +2072,13 @@ def _pin(rung='team', team_id='=team/team-1', version=2, org='org-1', project='d
 def _control(rung='dev', owner_id='user-1', address='acme.docBrain.chat'):
     """A registered control holding the spec it submitted, and the nodes it resolved at its start (none on the rail)."""
     return SimpleNamespace(
-        rung=rung, owner_id=owner_id, address=address, pipeline=ARTIFACT, nodes={}, platform_nodes={}
+        rung=rung,
+        owner_id=owner_id,
+        address=address,
+        pipeline=ARTIFACT,
+        nodes={},
+        platform_nodes={},
+        by_reference=None,
     )
 
 
