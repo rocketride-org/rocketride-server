@@ -10,11 +10,13 @@ app that follows long runs as MCP tasks, or the files extension's upload request
 (``tools/upload.py``).
 
 Each tool passes ``hints=ToolHints(...)``, the three annotation booleans plus the reason for them,
-and may pass ``always_load=True`` to ask Claude Code to load it upfront under tool search.
+and may pass ``always_load=True`` to ask Claude Code to load it upfront under tool search. Display
+titles come from one table, ``tools.TOOL_TITLES``, which ``register_all`` passes to ``set_titles``;
+each is sent as both ``title`` and ``annotations.title``, since hosts read either.
 """
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 
 import mcp.types as types
 from pydantic import BaseModel
@@ -44,9 +46,10 @@ class ToolHints:
         if not self.reason.strip():
             raise ValueError('reason is required')
 
-    def to_annotations(self) -> types.ToolAnnotations:
-        """Return the wire form: the three booleans, nothing else."""
+    def to_annotations(self, title: Optional[str] = None) -> types.ToolAnnotations:
+        """Return the wire form: the three booleans, and the display title when there is one."""
         return types.ToolAnnotations(
+            title=title,
             read_only_hint=self.read_only,
             destructive_hint=self.destructive,
             open_world_hint=self.open_world,
@@ -112,6 +115,11 @@ class ToolRegistry:
 
     def __init__(self) -> None:
         self._tools: Dict[str, Tool] = {}
+        self._titles: Dict[str, str] = {}
+
+    def set_titles(self, titles: Mapping[str, str]) -> None:
+        """Use ``titles`` as each tool's display title, by tool name. A tool with no row has none."""
+        self._titles = dict(titles)
 
     def register(
         self,
@@ -150,11 +158,13 @@ class ToolRegistry:
             meta['ui'] = {'resourceUri': tool.ui_resource_uri}
         if tool.always_load is not None:
             meta[ALWAYS_LOAD_META_KEY] = tool.always_load
+        title = self._titles.get(tool.name)
         return types.Tool(
             name=tool.name,
+            title=title,
             description=tool.description,
             input_schema=tool.schema,
-            annotations=tool.hints.to_annotations(),
+            annotations=tool.hints.to_annotations(title),
             meta=meta or None,
         )
 

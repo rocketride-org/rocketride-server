@@ -16,6 +16,8 @@ Some functions are ours rather than the SDK's, kept here under the same names (`
 - one-call ``fs_read``, ``fs_write`` and ``database.transaction``, whose SDK versions need a
   handle that outlives one MCP call;
 - ``wait_for_app_build``, the SDK's wait with its time limit capped;
+- ``fs_list_dir``, the SDK's listing a page at a time, since a folder such as ``mcp-runs/`` grows
+  without end;
 - ``send_files``, which takes paths in the caller's store rather than on the engine's disk, and
   runs through the pipe runner;
 - ``list_components``, ``describe_component``, ``scaffold_node``, ``log_traces`` and ``log_trace``,
@@ -49,6 +51,7 @@ from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Opt
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
+from .redact import clean_strings
 from .scaffold import scaffold_node
 
 Kind = Literal['read', 'write', 'delete']
@@ -410,7 +413,8 @@ def _monitor_answer(token: str, done: bool, reason: str, status: Optional[Dict[s
         'done': done,
         'reason': reason,
         'state': _STATE_LABELS.get(status.get('state'), 'unknown'),
-        'status': {key: status[key] for key in _STATUS_KEYS if key in status},
+        # The run's errors can echo a node's connection string, so they are cleaned like any error.
+        'status': clean_strings({key: status[key] for key in _STATUS_KEYS if key in status}),
     }
 
 
@@ -548,6 +552,38 @@ async def fs_read(
         'size': size,
         'eof': eof,
     }
+
+
+FS_LIST_DEFAULT = 200
+FS_LIST_MAX = 500
+
+
+def _page(items: List[Any], offset: int, limit: int) -> Dict[str, Any]:
+    """One page of ``items``: ``total``, ``offset`` and ``next_offset`` (null on the last page)."""
+    end = offset + limit
+    return {'total': len(items), 'offset': offset, 'next_offset': end if end < len(items) else None}
+
+
+async def fs_list_dir(
+    client: Any,
+    path: str = '',
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=FS_LIST_MAX)] = FS_LIST_DEFAULT,
+) -> Dict[str, Any]:
+    """List a folder in your store, a page at a time.
+
+    Args:
+        path: The folder's path in your store; empty for your store's root.
+        offset: How many entries to skip (default 0). Pass the last answer's ``next_offset`` to list on.
+        limit: Most entries to return (default 200, at most 500).
+
+    Returns:
+        ``entries`` (``name``, ``type``, and ``size`` and ``modified`` for a file), ``count`` (entries
+        on this page), ``total``, ``offset`` and ``next_offset`` (null when this is the last page).
+    """
+    entries = ((await client.fs_list_dir(path)) or {}).get('entries') or []
+    page = entries[offset : offset + limit]
+    return {'entries': page, 'count': len(page), **_page(entries, offset, limit)}
 
 
 async def fs_write(client: Any, path: str, content: str, encoding: Encoding = 'text') -> Dict[str, Any]:
@@ -1136,15 +1172,28 @@ async def deploy_verify_app(client: Any, app_root: str) -> Any:
 # ==== Components and traces ========================================================================
 
 
-async def list_components(client: Any) -> Dict[str, Any]:
-    """List the components ready to use now, with your connections.
+COMPONENTS_DEFAULT = 50
+COMPONENTS_MAX = 100
+
+
+async def list_components(
+    client: Any,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=COMPONENTS_MAX)] = COMPONENTS_DEFAULT,
+) -> Dict[str, Any]:
+    """List the components ready to use now, with your connections, a page at a time.
 
     Ready means a component needs no connection, takes its secret in its own settings, or runs on
     a connection type you have a connection for.
 
+    Args:
+        offset: How many components to skip (default 0). Pass the last answer's ``next_offset`` to list on.
+        limit: Most components to return (default 50, at most 100).
+
     Returns:
         ``components`` (``name``, ``category``, ``summary``, and ``connection`` for one that runs
-        on a connection), and a ``note`` when some components still need a connection.
+        on a connection), ``total``, ``offset`` and ``next_offset`` (null when this is the last
+        page), and a ``note`` when some components still need a connection.
     """
     from . import credentials as credentials_mod
 
@@ -1165,7 +1214,7 @@ async def list_components(client: Any) -> Dict[str, Any]:
                 continue
             entry['connection'] = spec.connection
         components.append(entry)
-    result: Dict[str, Any] = {'components': components}
+    result: Dict[str, Any] = {'components': components[offset : offset + limit], **_page(components, offset, limit)}
     if waiting:
         result['note'] = (
             f'{waiting} more components need a connection first: get_services lists every component, '
@@ -1210,7 +1259,7 @@ async def log_traces(
     project_id: str,
     source: str,
     team_id: str = '',
-    n: Annotated[int, Field(ge=1, le=100)] = 20,
+    n: Annotated[int, Field(ge=1, le=50)] = 20,
     chapter_begin_seq: Optional[int] = None,
 ) -> Dict[str, Any]:
     """List summaries of a run's traces: one per file or document that went through the pipeline.
@@ -1219,7 +1268,7 @@ async def log_traces(
         project_id: The pipeline's project id.
         source: The source component id.
         team_id: The team whose deployed runs to read; empty for your own runs.
-        n: Most traces to return (default 20, at most 100).
+        n: Most traces to return (default 20, at most 50).
         chapter_begin_seq: A past run's ``beginSeq`` from ``log.chapters``; empty for the latest run.
 
     Returns:
@@ -1319,4 +1368,5 @@ HELPERS: Dict[str, Callable[..., Any]] = {
     'log_traces': log_traces,
     'log_trace': log_trace,
     'send_files': send_files,
+    'fs_list_dir': fs_list_dir,
 }
