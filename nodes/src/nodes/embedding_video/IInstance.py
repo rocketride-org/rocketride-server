@@ -146,7 +146,8 @@ class IInstance(IInstanceBase):
                     fps = 30.0  # Fallback to a reasonable default
 
                 total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                video_duration = total_frames / fps
+                # Some containers (e.g. browser-recorded WebM) report no frame count: read until the stream ends.
+                video_duration = total_frames / fps if total_frames > 0 else float('inf')
 
                 # Determine extraction boundaries (this call's settings).
                 settings = self.settings
@@ -243,6 +244,8 @@ class IInstance(IInstanceBase):
                 # Emit all frame documents in a single call.
                 if documents:
                     self.instance.writeDocuments(documents)
+                else:
+                    warning('Video yielded no frames, nothing was embedded')
 
                 debug(f'Video embedding complete: extracted {frames_extracted} frames, interval={interval:.1f}s')
             finally:
