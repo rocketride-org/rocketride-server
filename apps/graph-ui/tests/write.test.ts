@@ -98,7 +98,7 @@ describe('write console', () => {
 		assert.equal(executeGate(refused.key).off, false);
 	});
 
-	it('keeps a saved-but-cut reply, and never shows an unreadable one as nothing changed', async () => {
+	it('keeps a saved-but-cut reply, and never shows an unreadable or unanswered one as nothing changed', async () => {
 		const cut = node('w_cut', { rows: [{ n: 1 }], affected_rows: 2, truncated: true });
 		await cut.write(true);
 		const shown = cut.seen.finished[0].shown;
@@ -110,5 +110,10 @@ describe('write console', () => {
 		await odd.write(true);
 		assert.equal(odd.seen.failed[0]?.kind, 'malformed');
 		assert.equal(odd.seen.finished[0].shown, null);
+
+		// No answer is not "nothing happened": sending it again could write twice.
+		const lost = node('w_lost', new Error('Request timed out after 30000ms'));
+		await lost.write(true);
+		assert.match(lost.seen.failed[0]?.headline ?? '', /may still have run/);
 	});
 });

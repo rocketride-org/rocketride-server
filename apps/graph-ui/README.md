@@ -261,7 +261,9 @@ than the node's `max_execute_rows` is saved and says only the first rows
 came back; Neo4j rolls such a write back and shows its error, except a
 batched statement, which commits as it runs. **Stop
 waiting**, a reconnect or closing the document stops waiting without
-cancelling the write on the node. Writes are not kept in History.
+cancelling the write on the node; after a reconnect, and when no answer
+comes, the drawer says the write may still have run. Writes are not kept in
+History.
 
 ## Not here yet
 

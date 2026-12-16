@@ -61,7 +61,7 @@ import { HistoryPanel } from '../components/HistoryPanel';
 import { OverviewPanel } from '../components/OverviewPanel';
 import { ResultTable } from '../components/ResultTable';
 import { StylesPanel } from '../components/StylesPanel';
-import { WriteConsole } from '../components/WriteConsole';
+import { WriteConsole, useWriteRunner } from '../components/WriteConsole';
 import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe } from '../connect';
 import type { ICompletionModel } from '../cypher/completion';
@@ -190,6 +190,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
 	const { dropRun } = runner;
 	useEffect(() => () => dropRun('The connection changed, so the answer to the last run was dropped. The query may still be running on the node.'), [session, dropRun]);
+	const writes = useWriteRunner(session, endpoint.key);
 	const shown = runner.selectedRun !== null ? runner.runs[runner.selectedRun] ?? null : null;
 	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
 	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);
@@ -305,7 +306,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
 			<OverviewPanel session={session} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
-			<WriteConsole session={session} endpoint={endpoint} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
+			<WriteConsole runner={writes} endpoint={endpoint} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
 			{pendingLoad !== null && (
 				<ConfirmDialog
 					title="Replace editor text?"

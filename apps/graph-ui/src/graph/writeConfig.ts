@@ -29,7 +29,8 @@
 // refusal included, so a raised failure shows the node's own sentence, and a
 // refusal teaches the connection's execute gate: the write button is then
 // disabled with that sentence. A reply without its `rows` list or a numeric
-// `affected_rows` is `malformed`, never shown as nothing changed. The runner
+// `affected_rows` is `malformed`, never shown as nothing changed; a write with
+// no answer (`timeout`) says it may still have run. The runner
 // for these hooks never supersedes: the replaced write could still commit.
 // =============================================================================
 
@@ -79,7 +80,8 @@ export function writeRunHooks(session: Pick<GraphSession, 'execute'> | null, key
 		settle: (_run, reply) => ({ outcome: 'affected', affected: reply.affected_rows, rowCount: reply.rows.length, reply }),
 		describeFailure: (message, error) => {
 			const { kind, sentence } = describeError(error);
-			return { kind, headline: kind === 'raised' ? message : sentence, verbatim: message };
+			const headline = kind === 'raised' ? message : kind === 'timeout' ? `${sentence} The write may still have run on the node.` : sentence;
+			return { kind, headline, verbatim: message };
 		},
 		onFailure: (notice) => {
 			learnExecuteOff(key, notice.verbatim);

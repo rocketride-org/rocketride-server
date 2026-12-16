@@ -26,7 +26,9 @@
 //
 // Every statement is confirmed first: the app does not classify Cypher, so a
 // read sent here is asked about too. Runs go through the shared statement
-// runner with graph/writeConfig.ts hooks, never superseded. Once the node
+// runner with graph/writeConfig.ts hooks, never superseded; QueryView holds
+// that runner (useWriteRunner) above its connection gate, so a write dropped by
+// a reconnect still says so when the drawer comes back. Once the node
 // refuses `execute`, the button is disabled with the node's sentence until
 // Try again; that is the app's memory of the refusal, not a permission check.
 // Writes are not recorded in History.
@@ -35,9 +37,12 @@
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, ConfirmDialog, DetailPanel, Section } from 'shell';
-import { announce, clearExecuteOff, gatedControl, useExecuteGate, useStatementRunner } from 'shared/explorer';
+import { announce, clearExecuteOff, gatedControl, isExecuteRefusal, useExecuteGate, useStatementRunner } from 'shared/explorer';
+import type { IStatementRunner } from 'shared/explorer';
 import type { GraphEndpoint, GraphSession } from '../connect';
+import type { IGraphFailureNotice } from '../graph/runConfig';
 import { requestWrite, writeRunHooks } from '../graph/writeConfig';
+import type { IWriteRun } from '../graph/writeConfig';
 
 /** Returned rows shown as JSON. */
 const SHOWN_ROWS = 50;
@@ -49,10 +54,33 @@ const styles = {
 	meta: { fontSize: 11.5, lineHeight: 1.5, color: 'var(--rr-text-secondary)' } as CSSProperties,
 };
 
+/** The write runner of one connection. */
+export type WriteRunner = IStatementRunner<IWriteRun, IGraphFailureNotice>;
+
+/**
+ * The write runner, for a view that outlives the drawer across reconnects.
+ *
+ * @param session - The connection's session, or null while not connected.
+ * @param key - The endpoint key whose execute gate a refusal closes.
+ * @returns The runner.
+ */
+export function useWriteRunner(session: GraphSession | null, key: string): WriteRunner {
+	const runner = useStatementRunner({
+		...writeRunHooks(session, key),
+		onFinished: (end) => {
+			if (end.shown) announce(`The write finished: ${end.shown.affected ?? 0} affected`);
+		},
+	});
+	// A new session drops the old one's call, so its answer is never shown.
+	const { dropRun } = runner;
+	useEffect(() => () => dropRun('The connection changed, so the answer to the last write was dropped. The statement may still have run on the node.'), [session, dropRun]);
+	return runner;
+}
+
 /** Props for the {@link WriteConsole} component. */
 export interface WriteConsoleProps {
-	/** The connection's session, whose `execute` a write calls. */
-	session: GraphSession;
+	/** The connection's write runner ({@link useWriteRunner}). */
+	runner: WriteRunner;
 	/** The connection; its key holds the execute gate. */
 	endpoint: GraphEndpoint;
 	/** Whether the drawer is open. */
@@ -69,19 +97,10 @@ export interface WriteConsoleProps {
  * @param props - {@link WriteConsoleProps}.
  * @returns The drawer.
  */
-export const WriteConsole: React.FC<WriteConsoleProps> = ({ session, endpoint, open, onClose, editorText }) => {
+export const WriteConsole: React.FC<WriteConsoleProps> = ({ runner, endpoint, open, onClose, editorText }) => {
 	const gate = useExecuteGate(endpoint.key);
 	// The statement waiting on the confirm prompt, and how to answer it.
 	const [ask, setAsk] = useState<{ cypher: string; answer: (ok: boolean) => void } | null>(null);
-	const runner = useStatementRunner({
-		...writeRunHooks(session, endpoint.key),
-		onFinished: (end) => {
-			if (end.shown) announce(`The write finished: ${end.shown.affected ?? 0} affected`);
-		},
-	});
-	// A new session drops the old one's call, so its answer is never shown.
-	const { dropRun } = runner;
-	useEffect(() => () => dropRun('The connection changed, so the answer to the last write was dropped. The statement may still have run on the node.'), [session, dropRun]);
 
 	const confirm = (cypher: string): Promise<boolean> => new Promise((resolve) => setAsk({ cypher, answer: resolve }));
 	const answer = (ok: boolean): void => {
@@ -119,8 +138,8 @@ export const WriteConsole: React.FC<WriteConsoleProps> = ({ session, endpoint, o
 						</Button>
 					</Banner>
 				)}
-				{/* While the gate is off, its banner already says the node's sentence. */}
-				{failure && !gate.off && (
+				{/* A refusal is the gate's to show: its banner while off, nothing after Try again. */}
+				{failure && !isExecuteRefusal(failure.verbatim) && (
 					<Banner variant="error">
 						{failure.headline}
 						{failure.verbatim !== failure.headline && <pre style={styles.code}>{failure.verbatim}</pre>}
@@ -129,6 +148,7 @@ export const WriteConsole: React.FC<WriteConsoleProps> = ({ session, endpoint, o
 				{runner.abandonNotice && <Banner variant="warning">{runner.abandonNotice}</Banner>}
 				{shown?.reply && (
 					<Section label={`${shown.affected ?? 0} affected · ${rows.length} rows returned`}>
+						<pre style={styles.code}>{shown.cypher}</pre>
 						{shown.reply.truncated && <Banner variant="warning">The write is saved. It returned more rows than the node&apos;s cap, so only the first are shown.</Banner>}
 						{rows.length > SHOWN_ROWS && (
 							<span style={styles.meta}>
