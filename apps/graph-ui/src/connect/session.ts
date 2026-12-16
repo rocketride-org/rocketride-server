@@ -33,7 +33,7 @@
 import { createExplorerSession, endpointKey } from 'shared/explorer';
 import type { ExplorerClient } from 'shared/explorer';
 import type { SavedGraphConnection } from './savedConnections';
-import type { CypherDialect, GetQueryResult, GraphEndpoint, GraphProbe, GraphSession, ReadQueryResult } from './types';
+import type { CypherDialect, ExecuteResult, GetQueryResult, GraphEndpoint, GraphProbe, GraphSession, ReadQueryResult } from './types';
 
 /** The dialects whose nodes run Cypher through `read_query`. */
 const CYPHER_DIALECTS: ReadonlySet<string> = new Set<CypherDialect>(['neo4j', 'falkordb', 'age']);
@@ -104,6 +104,7 @@ export function createGraphSession(client: ExplorerClient, endpoint: GraphEndpoi
 		},
 		getSchema: () => tools.invoke<unknown>('get_schema', {}),
 		getQuery: (question) => tools.invoke<GetQueryResult>('get_query', { question }),
+		execute: (query) => tools.invoke<ExecuteResult>('execute', { query }),
 	};
 }
 

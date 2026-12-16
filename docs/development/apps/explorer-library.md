@@ -255,6 +255,21 @@ string) is `raised`.
 that is not an object, `malformed`) error to throw, or null.
 `{valid: false, answer}` with no error is a prose answer and passes.
 
+## Execute gate
+
+`executeGate.ts` keeps, per endpoint key and module-level, whether a node has
+refused `execute`. Neither the database nor the graph base reports
+`allow_execute` up front, so `learnExecuteOff(key, message, reason?)` learns
+it from a failure that `isExecuteRefusal(message)` matches (the refusal of
+`db_instance_base.py`, `graph_instance_base.py` and db_hotdata), keeps the
+first `reason` (by default the message itself) and returns whether it
+matched. `useExecuteGate(key)` reads `{ off, reason }`,
+`gatedControl(gate, otherwise)` gives a shell Button its `disabled` and
+`disabledReason`, and `clearExecuteOff(key)` is the app's Try again. SQL
+Explorer passes its fixed sentence as the reason; Graph Explorer's write
+console shows the node's. The gate is the app's memory of a refusal, not a
+permission check.
+
 ## Row inspector
 
 `RowInspector({ open, title, fields, json, note, onClose })` shows one

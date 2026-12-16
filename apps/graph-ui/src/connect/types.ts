@@ -65,6 +65,17 @@ export interface GetQueryResult {
 	answer?: string;
 }
 
+/**
+ * What `execute` answers. Every failure, the `allow_execute` refusal
+ * included, is thrown, never sent as a value.
+ */
+export interface ExecuteResult {
+	rows: Array<Record<string, unknown>>;
+	affected_rows: number;
+	/** True when a saved write returned more rows than the node's cap: only the first rows came back. */
+	truncated?: boolean;
+}
+
 /** What a connect probe learned about a node. */
 export type GraphProbe =
 	| { kind: 'cypher'; dialect: CypherDialect }
@@ -84,4 +95,6 @@ export interface GraphSession {
 	getSchema(): Promise<unknown>;
 	/** Ask the node's LLM to write Cypher for a question; nothing runs. */
 	getQuery(question: string): Promise<GetQueryResult>;
+	/** Run a statement through the node's `execute` tool: it can write, and the node refuses it unless `allow_execute` is on. */
+	execute(query: string): Promise<ExecuteResult>;
 }

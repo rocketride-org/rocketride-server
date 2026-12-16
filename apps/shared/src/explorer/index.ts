@@ -36,6 +36,8 @@ export { StatementStrip } from './StatementStrip';
 export type { StatementStripOutcome, StatementStripProps, StatementStripRun } from './StatementStrip';
 export { ExplorerToolError, checkValidFlag, describeError, isStaleError } from './errors';
 export type { ExplorerErrorKind, IExplorerFailure, IExplorerToolErrorInit } from './errors';
+export { clearExecuteOff, executeGate, gatedControl, isExecuteRefusal, learnExecuteOff, subscribeExecuteGate, useExecuteGate } from './executeGate';
+export type { ExecuteGate, GatedControl } from './executeGate';
 export { RowInspector } from './RowInspector';
 export type { IInspectorField, IRowInspectorProps } from './RowInspector';
 export { createSavedQueriesStore } from './savedQueries';
