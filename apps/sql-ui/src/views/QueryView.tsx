@@ -51,7 +51,7 @@ import type { CSSProperties } from 'react';
 import { usePrefs } from 'shell';
 import type { GridCellComponent, GridColumnDefinition } from 'shell';
 import { Banner, Button, Card, CardDataGrid, ConfirmDialog, ContentHeader, EmptyState, StatusBadge, ToggleGroup, commonStyles, monoEl, mutedEl } from 'shell';
-import { StatementStrip } from 'shared/explorer';
+import { SavedQueriesPanel, StatementStrip } from 'shared/explorer';
 import type { SqlEndpoint, SqlDialect } from '../connect';
 import { useSchema } from '../schema/schemaStore';
 import { useSqlEnv } from '../sqlEnv';
@@ -59,7 +59,6 @@ import SqlEditor from '../components/SqlEditor';
 import type { DecorationRange, EditorCursorState, SqlEditorHandle } from '../components/SqlEditor';
 import CellInspector from '../components/CellInspector';
 import HistoryPanel from '../components/HistoryPanel';
-import SavedQueriesPanel from '../components/SavedQueriesPanel';
 import AskBar from '../components/AskBar';
 import ExplainPanel from '../components/ExplainPanel';
 import { announce } from '../a11y/announce';
@@ -83,6 +82,7 @@ import { inferColumnTypes } from '../sql/resultTypes';
 import { buildCompletionModel } from '../sql/completion';
 import { buildExplain } from '../sql/explain';
 import { invalidateCounts } from '../sql/countCache';
+import { SAVED_PRIVACY_NOTICE, savedQueries } from '../sql/savedQueries';
 import { emitRun } from '../history/runEvents';
 import type { HistoryEntry } from '../history/types';
 import { DatabaseIcon } from '../icons';
@@ -1133,11 +1133,14 @@ export const QueryView: React.FC<QueryViewProps> = ({ endpoint, label, initialSq
 
 			{/* Statements saved on this connection. */}
 			<SavedQueriesPanel
+				store={savedQueries}
 				endpoint={endpoint}
 				open={savedOpen}
 				onClose={() => setSavedOpen(false)}
-				editorSql={sql}
+				editorText={sql}
 				onOpen={loadIntoEditor}
+				persistKey="sqlSavedWidth"
+				privacyNotice={SAVED_PRIVACY_NOTICE}
 			/>
 
 			{/* The database's plan for the statement Run would send. Mounted

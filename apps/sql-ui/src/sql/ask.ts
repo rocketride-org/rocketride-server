@@ -35,9 +35,6 @@ import { isDirectEndpointKey } from '../connect';
 import type { SqlEndpoint, SqlGetSqlResult, SqlSession } from '../connect';
 import type { SqlQuerySeed } from '../pageNav';
 
-/** Characters a question may hold. */
-export const MAX_QUESTION_CHARS = 1000;
-
 /** Why Ask is off on a direct connection: its pipeline is the database node alone, with no LLM. */
 export const ASK_DIRECT_TEXT = 'Ask needs a pipeline whose database node has an LLM connected; a direct connection has none.';
 

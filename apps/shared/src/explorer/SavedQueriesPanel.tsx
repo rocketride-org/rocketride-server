@@ -21,47 +21,50 @@
 // SOFTWARE.
 
 // =============================================================================
-// SAVED QUERIES PANEL — save the editor's Cypher, open, rename, delete
+// EXPLORER — SAVED QUERIES PANEL (save the editor's text, open, rename, delete)
 // =============================================================================
 //
 // Every write is synchronous and user-initiated while the drawer is mounted,
-// through userData/savedQueries.ts (fresh read, one edit, write). The list is read
-// when the drawer opens and after each edit; another realm's change shows on
-// the next open.
+// through the app's saved-queries store (fresh read, one edit, write, read
+// back). The list is read when the drawer opens and after each edit; another
+// realm's change shows on the next open.
 // =============================================================================
 
 import React, { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, ConfirmDialog, DetailPanel, EmptyState, InputField, Section, usePrefs } from 'shell';
-import { announce } from 'shared/explorer';
-import type { GraphEndpoint } from '../connect';
-import { MAX_SAVED_NAME_CHARS, SAVED_QUERIES_PREF, editSavedQueries, newSavedQuery, savedQueriesFor, suggestQueryName } from '../userData/savedQueries';
-import type { SavedQuery, SavedQueryEdit } from '../userData/savedQueries';
-
-/** Where saved queries are stored, said plainly. */
-const PRIVACY_NOTICE = 'Saved in your RocketRide workspace file on the server, not in this browser. Queries are stored as typed, including literal values, never their results.';
+import { announce } from './a11y/announce';
+import { MAX_SAVED_NAME_CHARS } from './savedQueries';
+import type { ISavedQueriesStore, SavedQuery, SavedQueryEdit } from './savedQueries';
+import type { ExplorerEndpoint } from './types';
 
 const styles = {
 	field: { width: '100%' } as CSSProperties,
 	block: { display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 12 } as CSSProperties,
 	row: { padding: '8px 0', borderBottom: '1px solid var(--rr-bg-widget)', display: 'flex', flexDirection: 'column', gap: 6 } as CSSProperties,
-	cypher: { fontFamily: 'var(--rr-font-mono, monospace)', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--rr-text-secondary)' } as CSSProperties,
+	text: { fontFamily: 'var(--rr-font-mono, monospace)', fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--rr-text-secondary)' } as CSSProperties,
 	actions: { display: 'flex', flexWrap: 'wrap', gap: 6 } as CSSProperties,
 	meta: { fontSize: 11.5, lineHeight: 1.5, color: 'var(--rr-text-secondary)' } as CSSProperties,
 };
 
 /** Props for the {@link SavedQueriesPanel} component. */
-export interface SavedQueriesPanelProps {
+export interface SavedQueriesPanelProps<F extends string> {
+	/** The app's saved-queries store. */
+	store: ISavedQueriesStore<F>;
 	/** The connection whose saved queries are shown. */
-	endpoint: GraphEndpoint;
+	endpoint: Pick<ExplorerEndpoint, 'key' | 'nodeName'>;
 	/** Whether the drawer is open. */
 	open: boolean;
 	/** Fired when the user dismisses the drawer. */
 	onClose: () => void;
 	/** The editor's text, saved by Save. */
-	editorCypher: string;
-	/** Put a saved query into the editor. */
-	onOpen: (cypher: string) => void;
+	editorText: string;
+	/** Put a saved query into the editor (the view asks before replacing unrun text). */
+	onOpen: (text: string) => void;
+	/** Where the drawer's width is remembered. */
+	persistKey: string;
+	/** Where saved queries are stored, said plainly. */
+	privacyNotice: string;
 }
 
 /**
@@ -70,15 +73,16 @@ export interface SavedQueriesPanelProps {
  * @param props - {@link SavedQueriesPanelProps}.
  * @returns The drawer.
  */
-export const SavedQueriesPanel: React.FC<SavedQueriesPanelProps> = ({ endpoint, open, onClose, editorCypher, onOpen }) => {
+export function SavedQueriesPanel<F extends string>({ store, endpoint, open, onClose, editorText, onOpen, persistKey, privacyNotice }: SavedQueriesPanelProps<F>): React.ReactElement {
 	const prefs = usePrefs();
-	const [queries, setQueries] = useState<SavedQuery[]>([]);
+	const [queries, setQueries] = useState<SavedQuery<F>[]>([]);
 	const [name, setName] = useState('');
 	const [notice, setNotice] = useState<string | null>(null);
 	const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
-	const [deleting, setDeleting] = useState<SavedQuery | null>(null);
+	const [deleting, setDeleting] = useState<SavedQuery<F> | null>(null);
+	const { noun } = store;
 
-	const reload = useCallback(() => setQueries(savedQueriesFor(prefs.getPref(SAVED_QUERIES_PREF), endpoint.key)), [prefs, endpoint.key]);
+	const reload = useCallback(() => setQueries(store.savedQueriesFor(prefs.getPref(store.prefKey), endpoint.key)), [store, prefs, endpoint.key]);
 	// Every prefs write hands out a new accessor: follow it in the list, nothing more.
 	useEffect(() => {
 		if (open) reload();
@@ -89,8 +93,8 @@ export const SavedQueriesPanel: React.FC<SavedQueriesPanelProps> = ({ endpoint, 
 	}, [open, endpoint.key]);
 
 	/** Apply one edit; a refusal is shown and read out, never silent. */
-	const edit = (change: SavedQueryEdit, done: string): boolean => {
-		const refused = editSavedQueries(prefs, endpoint.key, change);
+	const edit = (change: SavedQueryEdit<F>, done: string): boolean => {
+		const refused = store.editSavedQueries(prefs, endpoint.key, change);
 		setNotice(refused);
 		announce(refused ?? done);
 		reload();
@@ -102,33 +106,39 @@ export const SavedQueriesPanel: React.FC<SavedQueriesPanelProps> = ({ endpoint, 
 	};
 
 	const save = (): void => {
-		const chosen = name.trim() || suggestQueryName(editorCypher);
-		if (edit({ action: 'add', query: newSavedQuery(chosen, editorCypher) }, `Saved as ${chosen}`)) setName('');
+		const chosen = name.trim() || store.suggestQueryName(editorText);
+		if (edit({ action: 'add', query: store.newSavedQuery(chosen, editorText) }, `Saved as ${chosen}`)) setName('');
 	};
 
 	return (
 		<>
-			<DetailPanel open={open} onClose={onClose} modeless width={440} persistKey="graphSavedWidth" title="Saved queries" subtitle={`${endpoint.nodeName} · this connection`}>
+			<DetailPanel open={open} onClose={onClose} modeless width={440} persistKey={persistKey} title="Saved queries" subtitle={`${endpoint.nodeName} · this connection`}>
 				<div style={styles.block}>
 					<InputField
 						style={styles.field}
-						aria-label="Name for the editor's query"
-						placeholder={suggestQueryName(editorCypher)}
+						aria-label={`Name for the editor's ${noun}`}
+						placeholder={store.suggestQueryName(editorText)}
 						value={name}
 						maxLength={MAX_SAVED_NAME_CHARS}
 						onChange={(event) => setName(event.target.value)}
-						onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save(); }}
+						onKeyDown={(event) => {
+							if (event.key === 'Enter' && !event.nativeEvent.isComposing) save();
+						}}
 					/>
 					<div style={styles.actions}>
-						<Button variant="primary" small disabled={editorCypher.trim() === ''} disabledReason="The editor holds no query" onClick={save}>
+						<Button variant="primary" small disabled={editorText.trim() === ''} disabledReason={`The editor holds no ${noun}`} onClick={save}>
 							Save editor text
 						</Button>
 					</div>
-					{notice && <div role="alert" style={styles.meta}>{notice}</div>}
+					{notice && (
+						<div role="alert" style={styles.meta}>
+							{notice}
+						</div>
+					)}
 				</div>
 
 				<Section label={`Saved (${queries.length})`}>
-					{queries.length === 0 && <EmptyState title="No saved queries" description="Save the editor's query to keep it here." />}
+					{queries.length === 0 && <EmptyState title="No saved queries" description={`Save the editor's ${noun} to keep it here.`} />}
 					{queries.map((query) => (
 						<div key={query.id} style={styles.row}>
 							{renaming?.id === query.id ? (
@@ -146,24 +156,34 @@ export const SavedQueriesPanel: React.FC<SavedQueriesPanelProps> = ({ endpoint, 
 							) : (
 								<strong>{query.name}</strong>
 							)}
-							<span style={styles.cypher}>{query.cypher.trim().split('\n')[0]}</span>
+							<span style={styles.text}>{query[store.textField].trim().split('\n')[0]}</span>
 							{renaming?.id === query.id ? (
 								<div style={styles.actions}>
-									<Button variant="primary" small onClick={rename}>Save name</Button>
-									<Button variant="ghost" small onClick={() => setRenaming(null)}>Cancel</Button>
+									<Button variant="primary" small onClick={rename}>
+										Save name
+									</Button>
+									<Button variant="ghost" small onClick={() => setRenaming(null)}>
+										Cancel
+									</Button>
 								</div>
 							) : (
 								<div style={styles.actions}>
-									<Button variant="secondary" small ariaLabel={`Open ${query.name} in the editor`} onClick={() => onOpen(query.cypher)}>Open in editor</Button>
-									<Button variant="ghost" small ariaLabel={`Rename ${query.name}`} onClick={() => setRenaming({ id: query.id, name: query.name })}>Rename</Button>
-									<Button variant="ghost" small ariaLabel={`Delete ${query.name}`} onClick={() => setDeleting(query)}>Delete</Button>
+									<Button variant="secondary" small ariaLabel={`Open ${query.name} in the editor`} onClick={() => onOpen(query[store.textField])}>
+										Open in editor
+									</Button>
+									<Button variant="ghost" small ariaLabel={`Rename ${query.name}`} onClick={() => setRenaming({ id: query.id, name: query.name })}>
+										Rename
+									</Button>
+									<Button variant="ghost" small ariaLabel={`Delete ${query.name}`} onClick={() => setDeleting(query)}>
+										Delete
+									</Button>
 								</div>
 							)}
 						</div>
 					))}
 				</Section>
 
-				<div style={styles.meta}>{PRIVACY_NOTICE}</div>
+				<div style={styles.meta}>{privacyNotice}</div>
 			</DetailPanel>
 
 			{deleting && (
@@ -181,6 +201,4 @@ export const SavedQueriesPanel: React.FC<SavedQueriesPanelProps> = ({ endpoint, 
 			)}
 		</>
 	);
-};
-
-export default SavedQueriesPanel;
+}

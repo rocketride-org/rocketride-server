@@ -38,6 +38,12 @@ export { ExplorerToolError, checkValidFlag, describeError, isStaleError } from '
 export type { ExplorerErrorKind, IExplorerFailure, IExplorerToolErrorInit } from './errors';
 export { RowInspector } from './RowInspector';
 export type { IInspectorField, IRowInspectorProps } from './RowInspector';
+export { createSavedQueriesStore } from './savedQueries';
+export type { ISavedQueriesStore, SavedQueriesOptions, SavedQuery, SavedQueryEdit } from './savedQueries';
+export { SavedQueriesPanel } from './SavedQueriesPanel';
+export type { SavedQueriesPanelProps } from './SavedQueriesPanel';
+export { AskBar } from './AskBar';
+export type { AskBarProps, AskBarWording, AskReply } from './AskBar';
 export { createRunTickets } from './runner/types';
 export type { IFailureNotice, IFailureState, IRunTarget, IRunTicket, IRunTickets, IStatementRunBase, RunOutcome } from './runner/types';
 export { abandonRuns, runStatementBatch } from './runner/batch';

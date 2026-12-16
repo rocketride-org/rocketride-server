@@ -50,7 +50,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Banner, Button, ConfirmDialog, EmptyState, TabControl } from 'shell';
 import type { ViewMenu } from 'shell';
-import { RowInspector, announce, useStatementRunner } from 'shared/explorer';
+import { RowInspector, SavedQueriesPanel, announce, useStatementRunner } from 'shared/explorer';
 import { AskBar } from '../components/AskBar';
 import { CypherEditor } from '../components/CypherEditor';
 import type { CypherMark } from '../components/CypherEditor';
@@ -58,7 +58,6 @@ import { GraphView } from '../components/GraphView';
 import { HistoryPanel } from '../components/HistoryPanel';
 import { OverviewPanel } from '../components/OverviewPanel';
 import { ResultTable } from '../components/ResultTable';
-import { SavedQueriesPanel } from '../components/SavedQueriesPanel';
 import { StylesPanel } from '../components/StylesPanel';
 import { probeGraphEndpoint } from '../connect';
 import type { GraphEndpoint, GraphProbe } from '../connect';
@@ -72,6 +71,7 @@ import type { SchemaView } from '../graph/schemaView';
 import { useGraphEnv } from '../graphEnv';
 import { GraphIcon } from '../icons';
 import { emitRun, recordedRunHooks } from '../userData/history';
+import { SAVED_PRIVACY_NOTICE, savedQueries } from '../userData/savedQueries';
 
 const styles = {
 	root: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, padding: 16, gap: 12 } as CSSProperties,
@@ -295,7 +295,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			{resolved && tab === 'graph' && <GraphView entities={resolved.entities} endpointKey={endpoint.key} />}
 			{resolved && tab === 'table' && <div style={styles.results}><ResultTable result={resolved} onRowOpen={openRow} /></div>}
 			<RowInspector open={row !== null} title={row?.title ?? ''} fields={row?.fields ?? []} json={row?.json ?? ''} note={row?.note ?? ''} onClose={() => setInspected(null)} />
-			<SavedQueriesPanel endpoint={endpoint} open={drawer === 'saved'} onClose={() => setDrawer(null)} editorCypher={query} onOpen={openSaved} />
+			<SavedQueriesPanel store={savedQueries} endpoint={endpoint} open={drawer === 'saved'} onClose={() => setDrawer(null)} editorText={query} onOpen={openSaved} persistKey="graphSavedWidth" privacyNotice={SAVED_PRIVACY_NOTICE} />
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
 			<OverviewPanel session={session} open={drawer === 'overview'} onClose={() => setDrawer(null)} />

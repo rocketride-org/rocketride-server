@@ -24,28 +24,26 @@
 // ASK BAR — a question in, SQL to review out (sql/ask.ts); nothing runs
 // =============================================================================
 
-import React, { useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { Button, InputField } from 'shell';
+import React from 'react';
+import { AskBar as SharedAskBar } from 'shared/explorer';
+import type { AskBarWording } from 'shared/explorer';
 import type { SqlEndpoint } from '../connect';
 import { useSqlEnv } from '../sqlEnv';
 import { useSqlPageNav } from '../pageNav';
 import { announce } from '../a11y/announce';
-import { ASK_CONTEXT_TEXT, MAX_QUESTION_CHARS, askRefusal, askSeed, runAsk } from '../sql/ask';
-import type { AskOutcome } from '../sql/ask';
+import { ASK_CONTEXT_TEXT, askRefusal, askSeed, runAsk } from '../sql/ask';
 
-const styles = {
-	row: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 } as CSSProperties,
-	input: { flex: '1 1 320px', minWidth: 0 } as CSSProperties,
-	meta: { fontSize: 11.5, lineHeight: 1.5, color: 'var(--rr-text-secondary)' } as CSSProperties,
-	reply: { margin: 0, fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } as CSSProperties,
-};
-
-/** The sentence before the node's own text, per outcome. */
-const REPLY_LABEL: Record<Exclude<AskOutcome['kind'], 'sql'>, string> = {
-	refused: 'The node did not return SQL:',
-	answer: 'The node answered in words instead of SQL:',
-	failed: 'Ask failed (the node may have no LLM or no get_sql tool):',
+const WORDING: AskBarWording = {
+	inputLabel: 'Ask the database node to write SQL',
+	placeholder: 'Ask in plain words, e.g. orders from the last 7 days',
+	asking: 'Asking the database node for SQL',
+	askTitle: 'The node writes SQL for the question; it opens in a new query and nothing runs',
+	context: ASK_CONTEXT_TEXT,
+	replyLabel: {
+		refused: 'The node did not return SQL:',
+		answer: 'The node answered in words instead of SQL:',
+		failed: 'Ask failed (the node may have no LLM or no get_sql tool):',
+	},
 };
 
 /**
@@ -58,76 +56,19 @@ const REPLY_LABEL: Record<Exclude<AskOutcome['kind'], 'sql'>, string> = {
 export const AskBar: React.FC<{ endpoint: SqlEndpoint }> = ({ endpoint }) => {
 	const env = useSqlEnv();
 	const pageNav = useSqlPageNav();
-	const [question, setQuestion] = useState('');
-	const [asking, setAsking] = useState(false);
-	const [reply, setReply] = useState<Exclude<AskOutcome, { kind: 'sql' }> | null>(null);
-	// An answer to an older question, or one after Stop waiting, is dropped.
-	const turnRef = useRef(0);
-	const refusal = askRefusal(endpoint, env.ready);
-
-	const ask = async (): Promise<void> => {
-		const asked = question.trim();
-		if (asked === '' || asking || refusal !== null) return;
-		const turn = ++turnRef.current;
-		setAsking(true);
-		setReply(null);
-		announce('Asking the database node for SQL');
-		const outcome = await runAsk(env.getSession(endpoint), asked);
-		if (turn !== turnRef.current) return;
-		setAsking(false);
-		if (outcome.kind === 'sql') {
-			pageNav.openQuery(askSeed(asked, outcome.sql));
-			announce('The SQL opened in a new query. Nothing has run.');
-			return;
-		}
-		setReply(outcome);
-		announce(`${REPLY_LABEL[outcome.kind]} ${outcome.text}`);
-	};
-
 	return (
-		<div>
-			<div style={styles.row}>
-				<InputField
-					style={styles.input}
-					aria-label="Ask the database node to write SQL"
-					placeholder="Ask in plain words, e.g. orders from the last 7 days"
-					value={question}
-					maxLength={MAX_QUESTION_CHARS}
-					disabled={refusal !== null}
-					onChange={(event) => setQuestion(event.target.value)}
-					// Not while an input method is composing: its Enter picks a candidate.
-					onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void ask(); }}
-				/>
-				{asking ? (
-					<Button variant="ghost" title="Stop waiting for the answer; the node is not stopped" onClick={() => { turnRef.current += 1; setAsking(false); }}>
-						Stop waiting
-					</Button>
-				) : (
-					<Button
-						variant="secondary"
-						disabled={refusal !== null || question.trim() === ''}
-						disabledReason={refusal ?? undefined}
-						title={refusal ?? 'The node writes SQL for the question; it opens in a new query and nothing runs'}
-						onClick={() => { void ask(); }}
-					>
-						Ask
-					</Button>
-				)}
-				{refusal !== null && <span style={styles.meta}>{refusal}</span>}
-			</div>
-			{refusal === null && (
-				<details style={styles.meta}>
-					<summary>What Ask sends, and what it does not do</summary>
-					{ASK_CONTEXT_TEXT}
-				</details>
-			)}
-			{reply && (
-				<div style={styles.meta}>
-					{REPLY_LABEL[reply.kind]}
-					<pre style={styles.reply}>{reply.text}</pre>
-				</div>
-			)}
-		</div>
+		<SharedAskBar
+			wording={WORDING}
+			refusal={askRefusal(endpoint, env.ready)}
+			ask={async (question, current) => {
+				const outcome = await runAsk(env.getSession(endpoint), question);
+				if (!current()) return null;
+				if (outcome.kind !== 'sql') return outcome;
+				pageNav.openQuery(askSeed(question, outcome.sql));
+				announce('The SQL opened in a new query. Nothing has run.');
+				return null;
+			}}
+		/>
 	);
 };
 
