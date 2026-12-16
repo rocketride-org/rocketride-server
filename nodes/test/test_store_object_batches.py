@@ -248,7 +248,7 @@ def _weaviate(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.collectionObj.data.delete_many.side_effect = lambda where: log.delete([value for _, value in where])
     batch = store.collectionObj.batch.dynamic.return_value.__enter__.return_value
     batch.add_object.side_effect = lambda properties, uuid, vector: log.add(
-        properties['objectId'], properties['chunkId']
+        properties['objectId'], properties['chunkId'], uuid
     )
     return store, log
 
@@ -412,12 +412,15 @@ def test_a_batch_without_chunk_zero_deletes_nothing(store_log):
     assert sorted(log.stored) == [('a', 3), ('a', 4)]
 
 
-@pytest.mark.parametrize('node', ['store_milvus', 'store_pinecone', 'store_postgres'])
+@pytest.mark.parametrize('node', ['store_milvus', 'store_pinecone', 'store_postgres', 'store_weaviate'])
 def test_a_resent_chunk_replaces_its_stored_copy(monkeypatch, node):
-    """A chunk sent again overwrites its stored copy; an object sharing a token is kept, and a batch keeps a repeat."""
+    """A chunk sent again, changed, overwrites its stored copy; an object sharing a token is kept, and a batch keeps a repeat."""
     store, log = _DRIVERS[node](monkeypatch)
     store.addChunks(_chunks('x', [3, 4]) + _chunks('x y', [3, 4]), checkCollection=False)
-    store.addChunks(_chunks('x', [3, 4, 4]), checkCollection=False)
+    resent = _chunks('x', [3, 4, 4])
+    for chunk in resent:
+        chunk.page_content = 'changed'
+    store.addChunks(resent, checkCollection=False)
     assert sorted(log.stored) == [('x', 3), ('x', 4), ('x', 4), ('x y', 3), ('x y', 4)]
 
 

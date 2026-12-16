@@ -28,7 +28,6 @@ requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
 from typing import List, Callable, Dict, Any, Mapping
-from uuid import uuid4
 import re
 
 from astrapy import Collection, Database
@@ -437,16 +436,19 @@ class Store(DocumentStoreBase):
 
             valid_docs = [doc for doc in documents if is_valid_vector(doc.get('$vector', [1]))]
 
-            # Insert the new documents
+            # Insert the new documents, each over its stored copy: the Data API takes at most 100 ids in one $in
             if len(valid_docs):
+                ids = [doc['_id'] for doc in valid_docs]
+                for start in range(0, len(ids), 100):
+                    collection.delete_many({'_id': {'$in': ids[start : start + 100]}})
                 collection.insert_many(valid_docs)
 
             # Clear them
             objectIds = []
             documents = []
 
-        # For each document, prepare the data for insertion
-        for chunk in chunks:
+        # For each document, under its key (chunkKeys): a chunk sent again replaces its stored copy
+        for chunk, key in zip(chunks, self.chunkKeys(chunks)):
             # Get the embedding
             embedding = chunk.embedding
 
@@ -460,7 +462,7 @@ class Store(DocumentStoreBase):
 
             # Create the document structure for AstraDB
             document = {
-                '_id': str(uuid4()),
+                '_id': str(key),
                 '$vector': DataAPIVector(embedding),
                 'content': chunk.page_content,
                 'meta': chunk.metadata.__dict__,  # Convert metadata to dict
