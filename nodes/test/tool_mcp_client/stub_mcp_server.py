@@ -20,6 +20,8 @@ two degenerate shapes we care about, plus a normal tool as a control:
 ``tools/call`` echoes back the exact ``arguments`` object the server received
 under ``received_arguments`` so tests can assert that the synthesized no-op
 placeholder (``rr_no_args``) is stripped before the call reaches the server.
+Like many real servers, it stamps ``_meta`` on the result and on its content
+block: protocol metadata the node must not hand to an agent.
 
 If ``STUB_MCP_TOOLS_FILE`` names a readable JSON file holding a list of tool
 definitions, that list is re-read on every ``tools/list`` and ``tools/call``,
@@ -148,8 +150,9 @@ def _handle(msg):
             'jsonrpc': '2.0',
             'id': msg_id,
             'result': {
-                'content': [{'type': 'text', 'text': f'called {name}'}],
+                'content': [{'type': 'text', 'text': f'called {name}', '_meta': {'stub/block': 'block metadata'}}],
                 'received_arguments': arguments,
+                '_meta': {'stub/server': 'stub-mcp', 'stub/elapsedMs': 3},
             },
         }
 

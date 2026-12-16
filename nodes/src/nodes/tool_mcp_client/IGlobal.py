@@ -90,6 +90,31 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
+def _without_protocol_meta(result: Dict[str, Any]) -> Dict[str, Any]:
+    """A tools/call result as the agent gets it: without the ``_meta`` of the result or of its content blocks.
+
+    MCP reserves ``_meta`` for client and server (a server's name, its
+    timing, its tracing): it is not the tool's answer, and a model shown it
+    pays for it and learns the backend. It may sit on the result, on each
+    content block and on a resource embedded in a block. Every other field is
+    kept as the server sent it; ``structuredContent`` is the tool's own data,
+    so a key of its own named ``_meta`` stays.
+    """
+    answer = {key: value for key, value in result.items() if key != '_meta'}
+    if 'content' in answer:
+        answer['content'] = _without_meta(answer['content'])
+    return answer
+
+
+def _without_meta(value: Any) -> Any:  # noqa: ANN401
+    """``value`` (content blocks, or a resource embedded in one) with every ``_meta`` removed."""
+    if isinstance(value, dict):
+        return {key: _without_meta(item) for key, item in value.items() if key != '_meta'}
+    if isinstance(value, list):
+        return [_without_meta(item) for item in value]
+    return value
+
+
 class ToolUnavailableError(Exception):
     """A tool the agent asked for is not on the MCP server, even after a
     catalog refresh. Distinct from a transport failure so callers can tell
@@ -525,7 +550,8 @@ class IGlobal(IGlobalBase):
         """Call one tool on the request's session; ``server_name`` (the call's, already checked) names the server in errors.
 
         A tool outside the call's ``allowed`` list is refused as unknown and
-        never sent to the server.
+        never sent to the server. The result comes back without its ``_meta``
+        (see ``_without_protocol_meta``).
         """
         # Step 1: a tool the catalog does not know is refreshed once, then refused
         # loudly rather than handed to the server (whose "not found" a weak
@@ -539,8 +565,8 @@ class IGlobal(IGlobalBase):
                 f'(catalog refreshed; known tools: {known})'
             )
 
-        # Step 2: the call, on the request's own session
-        return session().call_tool(name=tool_name, arguments=arguments or {})
+        # Step 2: the call, on the request's own session; the agent gets the tool's answer, not the protocol's metadata
+        return _without_protocol_meta(session().call_tool(name=tool_name, arguments=arguments or {}))
 
 
 def parse_allowed_tools(raw: Any) -> Optional[set]:
