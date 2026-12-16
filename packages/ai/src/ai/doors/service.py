@@ -903,13 +903,17 @@ async def stop() -> None:
     sweeper, _sweeper = _sweeper, None
     if sweeper is not None:
         sweeper.cancel()
-    if active is not None:
-        try:
-            await active[0].aclose()
-        except Exception as error:  # noqa: BLE001 - its type is logged; the stop goes on
-            _log.warning('The doors did not close every handle at the stop: %s', type(error).__name__)
-    with _active_lock:
-        _stopping = False
+    try:
+        if active is not None:
+            try:
+                await active[0].aclose()
+            except Exception as error:  # noqa: BLE001 - its type is logged; the stop goes on
+                _log.warning('The doors did not close every handle at the stop: %s', type(error).__name__)
+    finally:
+        # Also when the close is cancelled: a later request in this process must be able to start the doors
+        # again. The service that was closing is no longer installed, so the next start builds a new one
+        with _active_lock:
+            _stopping = False
 
 
 def retire_target(target_key: str) -> bool:

@@ -385,6 +385,13 @@ def _reaches_the_server(item) -> bool:
     return item.get_closest_marker('requires_server') is not None
 
 
+def _needs_the_test_doors_node(item) -> bool:
+    """Whether a test builds its pipeline from the ``test_doors`` node: one under ``test_doors`` with a ``rig``."""
+    if 'rig' not in getattr(item, 'fixturenames', ()):
+        return False
+    return 'test_doors' in Path(str(item.path)).parts
+
+
 def _worker_count(config) -> int:
     """Number of xdist workers in this session (1 without xdist)."""
     workerinput = getattr(config, 'workerinput', None)
@@ -674,7 +681,8 @@ def pytest_collection_modifyitems(config, items):
     """Leave the door tests out, and skip the cases of nodes that work on the server's files, when nodes:test runs its
     tasks in containers or pods.
 
-    Every door test runs through a ``rig`` fixture, which builds its pipeline from the ``test_doors`` node. A test
+    Every door test under ``test_doors`` runs through a ``rig`` fixture, which builds its pipeline from the
+    ``test_doors`` node (a ``rig`` elsewhere, the vector tools' one, builds from nodes the image holds). A test
     node (a folder named ``test_*``) is left out of the node image, so a task in a container answers "The service
     test_doors was not found". They are deselected, not skipped: no such test can run there, so the run's counts
     are of tests a container can run. The doors themselves work there: they go over the task's connection to the
@@ -695,9 +703,9 @@ def pytest_collection_modifyitems(config, items):
     refused = pytest.mark.skip(
         reason=f"--runtime={runtime}: a node that works on the server's files is refused in a container or a pod"
     )
-    absent = [item for item in items if 'rig' in getattr(item, 'fixturenames', ())]
+    absent = [item for item in items if _needs_the_test_doors_node(item)]
     if absent:
-        items[:] = [item for item in items if 'rig' not in getattr(item, 'fixturenames', ())]
+        items[:] = [item for item in items if not _needs_the_test_doors_node(item)]
         config.hook.pytest_deselected(items=absent)
     for item in items:
         params = getattr(getattr(item, 'callspec', None), 'params', {})

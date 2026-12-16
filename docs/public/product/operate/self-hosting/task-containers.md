@@ -316,7 +316,9 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
 - A task in a container or a pod gets the
   [outbound proxy and CA bundle](/operate/self-hosting/production#outbound-proxy-and-ca-bundle)
   as a spawned task does: the two variables are in its environment, and the CA
-  file is mounted read-only into a container or sent to a pod with the task.
+  file is copied into a container, or sent to a pod, with the task. The copy
+  belongs to the user the task runs as, with mode 0600, and ends with the
+  container; your own file is not changed.
 
 ## Tasks as Kubernetes Jobs
 

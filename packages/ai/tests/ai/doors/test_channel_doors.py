@@ -13,6 +13,8 @@ The doors service is the real one over the doors suite's fake backends (``Rig``)
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from ai.doors import service as service_module
 from ai.doors import channel  # noqa: F401 (registers the doors' channel commands)
 from ai.modules.task.task_channel import ChannelStreams, handle
@@ -176,6 +178,45 @@ def test_no_request_starts_the_doors_while_they_stop():
 
         # Once stopped, the first request starts them again (a test's next server, a restart in one process)
         await _door(engine, 'door.open', {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'})
+        assert service_module._active is not None
+        await service_module.stop()
+
+    service_module.install(None)
+    service_module._engines.clear()
+    asyncio.run(run())
+
+
+def test_a_cancelled_stop_does_not_keep_the_doors_closed():
+    """Failing first: a stop cancelled while it closed the handles left the stopping flag set, so every later request
+    in the process was refused with "this server is stopping".
+    """
+
+    async def run():
+        engine = FakeEngine()
+        engine.id, engine.engine_id, engine.streams = 'task-1', 'e1', ChannelStreams()
+        await _door(engine, 'door.open', {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'})
+        running = service_module._active[0]
+        closing = asyncio.Event()
+        close = running.aclose
+
+        async def slow_close():
+            closing.set()
+            await asyncio.sleep(30)
+
+        running.aclose = slow_close
+        stopping = asyncio.ensure_future(service_module.stop())
+        await closing.wait()
+        stopping.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stopping
+        assert service_module._stopping is False
+        # The handles the cancelled stop left are closed here, as the test's own cleanup
+        await close()
+
+        body = await _door(
+            engine, 'door.open', {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'}
+        )
+        assert 'stopping' not in str(body), body
         assert service_module._active is not None
         await service_module.stop()
 
