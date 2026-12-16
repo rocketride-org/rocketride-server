@@ -78,11 +78,11 @@ The clients built on Python's `urllib` (the Microsoft 365 nodes, the Google Work
 **What stops the start.** The server checks both variables when it starts, and refuses to start, naming the variable, when:
 
 - the proxy is not an `http` or `https` URL with a host and a port from 1 to 65535, or has a path;
-- the CA file cannot be read, holds a private key, holds no PEM certificate, holds one that does not load, or holds more than 256 KiB of certificates (the setting rides every pipeline's launch data, which is capped);
-- either variable is set while the egress service is turned off (`"egress": {"enabled": false}`), because the setting reaches the pipelines on the egress service's launch data alone;
-- either variable is set while pipelines run in containers or pods (`--runtime=docker` or `--runtime=k8s`): for now the setting is only for pipelines under `--runtime=spawn`, the default, because that launch data reaches no container or pod yet (see [Tasks in containers](/operate/self-hosting/task-containers#known-limits)).
+- the CA file cannot be read, holds a private key, holds no PEM certificate, holds one that does not load, or holds more than 256 KiB of certificates.
 
-The message never repeats the value. The proxy's password is never written to a log line, an error, a status reply or a task file. It travels to each pipeline process on its launch line only.
+The message never repeats the value. The proxy's password is never written to a log line, an error, a status reply or a task file.
+
+**How the setting reaches a pipeline.** Each pipeline process is started with the same two variables in its own environment and reads them as the server does, under every runtime. Under `--runtime=docker` the CA file is mounted read-only into the task's container, and under `--runtime=k8s` it travels to the pod with the task, so the path the variable names inside the task is the runtime's own; you set the path once, on the server. The file must be readable by the server.
 
 **Not covered yet:**
 

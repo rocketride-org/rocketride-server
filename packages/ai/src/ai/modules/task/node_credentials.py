@@ -186,7 +186,7 @@ async def _callers_account(
             config names, or it does not allow what the node needs.
     """
     from ai.account.models import home_team
-    from ai.egress.credential_types import credential_types
+    from ai.credentials.credential_types import credential_types
 
     from .task_credentials import (
         CredentialMissing,
@@ -285,7 +285,7 @@ def _reaches_a_public_address(fields: Mapping[str, Any]) -> bool:
         True when any host is, or may be, on a public address.
     """
     from ai.common.database.tls import libpq_hosts
-    from ai.egress.login.lane import TlsPolicy
+    from ai.credentials.login.lane import TlsPolicy
 
     split = libpq_hosts(str(fields.get('host') or ''), fields.get('port'))
     names = [name for name in split['host'].split(',') if name]
@@ -333,10 +333,10 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
         The fields by short name, and the names of those read from the row's sealed secret; None when the row is
         gone, inactive, of another type, or its secret is not in the form every keyring keeps.
     """
-    from ai.egress.credential_types import LOGIN_TYPES, credential_types
-    from ai.egress.origins import effective_fields
-    from ai.egress.credentials_file import CredentialsError
-    from ai.egress.keyring import is_internal_type, keyring_backend, secret_fields
+    from ai.credentials.credential_types import LOGIN_TYPES, credential_types
+    from ai.credentials.origins import effective_fields
+    from ai.credentials.credentials_file import CredentialsError
+    from ai.credentials.keyring import is_internal_type, keyring_backend, secret_fields
 
     # A row of the server's own internal type is never read for a node, even if a choice named it
     if is_internal_type(type_name):
@@ -415,7 +415,7 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
         raise _refused('not_declared', 'the request names no node or no credential type')
     # The server's own internal type (an org's run-log key) is never a node's, whatever its services file declares:
     # refused before any control, choice or row is read
-    from ai.egress.keyring import is_internal_type
+    from ai.credentials.keyring import is_internal_type
 
     if is_internal_type(type_name):
         raise _refused('not_declared', 'the node does not declare this credential type')

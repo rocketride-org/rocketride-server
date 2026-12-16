@@ -112,7 +112,7 @@ from ai.account.roots import (
 if TYPE_CHECKING:
     from ai.account.models import AccountInfo
 
-    from .task_control import TaskControl
+    from ai.modules.task.task_control import TaskControl
 
 # ==== Vocabulary =================================================================
 
@@ -508,8 +508,8 @@ async def resolve_door_scope_live(
     Resolve the scope one door request reaches, reading a person's teams when the word needs them.
 
     THE resolver every door awaits (``self.state``, ``self.files``, the
-    database, vector and graph doors, and the doors probe), so validation
-    and a run never disagree. A person's own run with no caller (a schedule,
+    database, vector and graph doors), so validation and a run never
+    disagree. A person's own run with no caller (a schedule,
     a listener, a scan) that names ``=team/<tid>`` is judged against the
     person's teams as their session would list them, read live from the
     account (``AccountBase.person_teams``) at each call; every other request

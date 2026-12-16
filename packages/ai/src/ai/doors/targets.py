@@ -25,7 +25,7 @@
 Which physical database a resolved scope reaches (R7, plan Appendix K §7.3, §7.7).
 
 One physical database per owner backs all three doors, and only the server
-creates it, on first use. The owner is a :class:`~ai.modules.task.door_scope.DoorScope`
+creates it, on first use. The owner is a :class:`~ai.doors.scope.DoorScope`
 the resolver already decided; this module maps it to a :class:`~.backend.Target`:
 
 ======================  ======================================  ===============================================
@@ -46,18 +46,6 @@ are set: its DSNs come from ``AccountBase.resolve_db_dsn`` and are kept for
 and on a 409 (a retired target). Without one the files live under the store's
 own root, which must be a local disk. A DSN never leaves the server process
 and is never logged.
-
-**Creating nothing** (``create=False``, the doors' probe). A
-door's open creates its database on first use: the OSS folder and file, or
-the provisioner's database (``resolve_db_dsn`` calls ``/provision``, which
-creates a database that does not exist yet). Asked with ``create=False``,
-:meth:`TargetResolver.target_for` creates nothing: a missing OSS file raises
-:class:`TargetNotCreated` (``known``); a broker target whose DSN is not in the
-cache is asked of the provisioner's look-only call
-(``AccountBase.lookup_db_dsn``, ``/lookup``), which answers its DSN, or that
-it does not exist (``known``), and creates nothing. A provisioner that cannot
-say (an older one has no such call; an unreachable one) raises it not
-``known``, as before.
 """
 
 from __future__ import annotations
@@ -73,7 +61,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, Tuple
 from .backend import DoorRefusal, Target
 
 if TYPE_CHECKING:
-    from ai.modules.task.door_scope import DoorScope
+    from ai.doors.scope import DoorScope
 
 # ==== Constants ==================================================================
 
@@ -134,32 +122,6 @@ class TargetRetired(DoorRefusal):
         """
         super().__init__(RETIRED_REFUSAL.format(kind=kind))
         self.key = key
-
-
-class TargetNotCreated(Exception):
-    """
-    ``target_for(..., create=False)``: the target is not there to reach without creating it.
-
-    Never raised to a door's open, which always creates; only the probe asks with ``create=False``.
-
-    Attributes:
-        target: The target the scope names; its ``url`` is '' for a broker
-            target whose DSN is not cached.
-        known: True when the target is known not to exist yet (the OSS file
-            is not there, or the provisioner's look-only call says so); False
-            when that cannot be told (a broker target whose DSN is not cached
-            and the provisioner could not say).
-    """
-
-    def __init__(self, target: Target, *, known: bool) -> None:
-        """
-        Args:
-            target: The target the scope names.
-            known: Whether it is known not to exist yet.
-        """
-        super().__init__(f'the {target.kind} database of this scope is not created yet' if known else 'not cached')
-        self.target = target
-        self.known = known
 
 
 # ==== The SQLAlchemy URL =========================================================
@@ -370,7 +332,7 @@ class TargetResolver:
     The owner-to-target map, and the DSN cache of the broker's targets.
 
     Its cache is read on the server's loop (``target_for``) and dropped from
-    the egress core's (``forget``), so it takes a lock.
+    another thread's (``forget``), so it takes a lock.
     """
 
     def __init__(
@@ -425,16 +387,13 @@ class TargetResolver:
                 self._epoch += 1
                 self._retired[target_key] = self._epoch
 
-    async def target_for(self, account: Any, scope: 'DoorScope', *, create: bool = True) -> Target:
+    async def target_for(self, account: Any, scope: 'DoorScope') -> Target:
         """
         The physical database a resolved scope reaches.
 
         Args:
             account: The account layer (``resolve_db_dsn`` is called on it with a broker).
             scope: The resolved scope.
-            create: False to create nothing (the doors' probe):
-                no OSS folder or file is made, and the provisioner, whose one
-                call creates, is never asked.
 
         Returns:
             The target.
@@ -446,9 +405,6 @@ class TargetResolver:
             RuntimeError: The provisioner failed otherwise (unreachable, 403,
                 a bad answer); its message names no DSN, but is the server's
                 own, not a user's sentence.
-            TargetNotCreated: ``create`` is False, and the OSS file is not
-                there (``known``) or the broker target's DSN is not cached
-                (not ``known``).
         """
         # Step 1: the owner, and the org every target lives in
         kind, owner_id = _owner(scope)
@@ -458,10 +414,10 @@ class TargetResolver:
 
         # Step 2: the broker's target, or the OSS file
         if broker_configured(self._environ):
-            return await self._provisioned(account, kind, owner_id, org_id, create=create)
-        return await self._file(kind, owner_id, org_id, create=create)
+            return await self._provisioned(account, kind, owner_id, org_id)
+        return await self._file(kind, owner_id, org_id)
 
-    async def _provisioned(self, account: Any, kind: str, owner_id: str, org_id: str, *, create: bool = True) -> Target:
+    async def _provisioned(self, account: Any, kind: str, owner_id: str, org_id: str) -> Target:
         """
         A target the provisioner serves: its key, and its DSN from the cache or ``resolve_db_dsn``.
 
@@ -470,10 +426,6 @@ class TargetResolver:
             kind: ``user``, ``team`` or ``org``.
             owner_id: The user, team or org id.
             org_id: The org.
-            create: False to create nothing: a DSN not cached is asked of the
-                provisioner's look-only call (``lookup_db_dsn``), never of
-                ``resolve_db_dsn``, whose ``/provision`` creates a database that
-                does not exist yet.
 
         Returns:
             The target.
@@ -481,9 +433,6 @@ class TargetResolver:
         Raises:
             DoorRefusal: The target is retired (HTTP 409: :class:`TargetRetired`), or the provisioner refused its ids.
             RuntimeError: The provisioner failed otherwise.
-            TargetNotCreated: ``create`` is False and the database is not there
-                (``known``), or no DSN is cached and the provisioner could not
-                say (an older one, an unreachable one: ``known`` False).
         """
         # Step 1: the provisioner's key and the call that names it (provisioner.py:214-224); the key by
         # the one rule a retirement names its target by too
@@ -496,21 +445,6 @@ class TargetResolver:
             cached = self._dsns.get(key)
         if cached is not None and cached[0] > now:
             return Target(key, kind, owner_id, org_id, 'postgresql', cached[1])
-        if not create:
-            # The look-only call: the DSN of a database that exists, None when it does not; it creates nothing. A
-            # provisioner that cannot say (an older one has no such call; an unreachable one) leaves it not known
-            try:
-                dsn = await account.lookup_db_dsn(org_id, scope, owner)
-            except RuntimeError as error:
-                if 'HTTP 409' in str(error):
-                    self.retire(key)
-                    raise TargetRetired(key, kind) from None
-                dsn = ''
-            except (ValueError, NotImplementedError):
-                dsn = ''
-            if not dsn:
-                raise TargetNotCreated(Target(key, kind, owner_id, org_id, 'postgresql', ''), known=dsn is None)
-            return Target(key, kind, owner_id, org_id, 'postgresql', to_sqlalchemy_url(dsn))
 
         # Step 3: the provisioner, through the account; a 409 is a retired target,
         # and drops whatever was cached for it. A retirement the account records meanwhile (retire) is seen in step 4
@@ -547,7 +481,7 @@ class TargetResolver:
                 if not self._asking:
                     self._retired.clear()
 
-    async def _file(self, kind: str, owner_id: str, org_id: str, *, create: bool = True) -> Target:
+    async def _file(self, kind: str, owner_id: str, org_id: str) -> Target:
         """
         The OSS target: one SQLite file per owner under ``<store root>/.node-db/<org>/``.
 
@@ -555,14 +489,12 @@ class TargetResolver:
             kind: ``user``, ``team`` or ``org``.
             owner_id: The user, team or org id.
             org_id: The org.
-            create: False to make no folder, and to answer only a file already there.
 
         Returns:
             The target, its key the file's path.
 
         Raises:
             DoorRefusal: An id cannot name a file, or the store is a bucket.
-            TargetNotCreated: ``create`` is False and the file is not there (``known``).
         """
         # Step 1: the file's name, the kind in it so equal ids of two kinds never meet
         folder = _safe(org_id, 'organization')
@@ -573,18 +505,12 @@ class TargetResolver:
         else:
             name = 'org.sqlite'
 
-        # Step 2: the folder, made on first use (off the loop: it touches the disk). With create False
-        # nothing is made, and a file not there yet is said so: its first connection would create it
+        # Step 2: the folder, made on first use (off the loop: it touches the disk)
         path = self._root() / NODE_DB / folder / name
-        target = Target(str(path), kind, owner_id, org_id, 'sqlite', 'sqlite:///' + path.as_posix())
-        if not create:
-            if not await asyncio.to_thread(path.is_file):
-                raise TargetNotCreated(target, known=True)
-            return target
         await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
 
         # Step 3: the file is created by its first connection
-        return target
+        return Target(str(path), kind, owner_id, org_id, 'sqlite', 'sqlite:///' + path.as_posix())
 
 
 # ==== The process's resolver =====================================================
@@ -592,14 +518,13 @@ class TargetResolver:
 _resolver = TargetResolver()
 
 
-async def target_for(account: Any, scope: 'DoorScope', *, create: bool = True) -> Target:
+async def target_for(account: Any, scope: 'DoorScope') -> Target:
     """
     The physical database a resolved scope reaches, through the process's resolver.
 
     Args:
         account: The account layer.
         scope: The resolved scope.
-        create: False to create nothing (see :meth:`TargetResolver.target_for`).
 
     Returns:
         The target.
@@ -607,9 +532,8 @@ async def target_for(account: Any, scope: 'DoorScope', *, create: bool = True) -
     Raises:
         DoorRefusal: See :meth:`TargetResolver.target_for`.
         RuntimeError: The provisioner failed otherwise.
-        TargetNotCreated: ``create`` is False and the target is not there to reach without creating it.
     """
-    return await _resolver.target_for(account, scope, create=create)
+    return await _resolver.target_for(account, scope)
 
 
 def forget(target_key: str) -> None:
@@ -630,7 +554,6 @@ __all__ = [
     'NODE_DB',
     'RETIRED_REFUSAL',
     'STORE_ROOT_QUERY_REFUSAL',
-    'TargetNotCreated',
     'TargetRetired',
     'TargetResolver',
     'broker_configured',

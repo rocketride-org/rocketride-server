@@ -59,7 +59,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 import sqlite3
 import time
@@ -91,10 +90,8 @@ from .backend import (
     DoorConnectFailure,
     DoorQueryFailure,
     DoorRefusal,
-    DoorTargetMissing,
     Target,
     pg_connect_args,
-    sqlite_probe_uri,
 )
 
 _log = logging.getLogger(__name__)
@@ -817,7 +814,7 @@ class VectorBackend:
     """
     One ``self.vector`` handle's connection to its target; nothing connects until its first operation.
 
-    The operations, as ``gw.vec.<op>`` names them. A chunk sent is ``{objectId, chunkId, content, embedding,
+    The operations, as ``vec.<op>`` names them. A chunk sent is ``{objectId, chunkId, content, embedding,
     parent, nodeId, permissionId, isTable, tableId}``, optionally ``isDeleted``, ``vectorSize`` and ``modelName``.
     A row returned is the whole stored row (with ``id``), its ``embedding`` only with ``withEmbeddings: true``. A
     ``filter`` is ``DocFilter.model_dump(mode='json')``; an operation's own ``limit``/``offset`` wins over the
@@ -861,8 +858,6 @@ class VectorBackend:
         self._postgres = target.dialect == 'postgresql'
         self._url = target.url
         self._key = target.key
-        # A probe (the "Test" on a node's settings) only looks: on SQLite it never creates the file
-        self._probe = target.probe and not self._postgres
         self._sql = PG_SQL if self._postgres else SQLITE_SQL
         self._ph = '%s' if self._postgres else '?'
         self._conn: Any = None
@@ -1745,8 +1740,7 @@ class VectorBackend:
         """
         Open the owner's SQLite file with the OSS pragmas, confined to that file and stopped at its deadline.
 
-        ``sqlite_guard`` denies ``ATTACH``, ``DETACH`` and every pragma off its list. A probe's file is opened only
-        if it is there (``mode=rw``) and keeps its journal mode: the probe creates and changes nothing.
+        ``sqlite_guard`` denies ``ATTACH``, ``DETACH`` and every pragma off its list.
         """
         try:
             path = make_url(self._url).database or ':memory:'
@@ -1755,16 +1749,10 @@ class VectorBackend:
         conn = None
         try:
             # Step 1: open the file; any worker thread may use the connection, one at a time
-            if self._probe:
-                conn = sqlite3.connect(
-                    sqlite_probe_uri(path), timeout=5.0, isolation_level=None, check_same_thread=False, uri=True
-                )
-            else:
-                conn = sqlite3.connect(path, timeout=5.0, isolation_level=None, check_same_thread=False)
-            # Step 2: the pragmas (a probe keeps the file's journal mode), the guard and the deadline
+            conn = sqlite3.connect(path, timeout=5.0, isolation_level=None, check_same_thread=False)
+            # Step 2: the pragmas, the guard and the deadline
             for pragma in SQLITE_PRAGMAS:
-                if not (self._probe and pragma.startswith('PRAGMA journal_mode')):
-                    conn.execute(pragma)
+                conn.execute(pragma)
             sqlite_guard.guard(conn)
             conn.set_progress_handler(
                 lambda: int(self._deadline is not None and time.monotonic() > self._deadline), SQLITE_PROGRESS_STEPS
@@ -1772,8 +1760,6 @@ class VectorBackend:
         except sqlite3.Error as exc:
             if conn is not None:
                 conn.close()
-            if self._probe and not os.path.exists(path):
-                raise DoorTargetMissing() from None
             raise DoorConnectFailure(f'{SQLITE_OPEN_FAILED}: {_sqlite_words(exc)}') from None
         return conn
 

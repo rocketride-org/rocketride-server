@@ -30,7 +30,7 @@ bound to (``scope``, absent for the unscoped door) and the node's own key or
 path. Identity is decided HERE: the engine the request came from is the
 connection's, never the request's; ``TaskEngine.binding_control`` and
 ``TaskEngine.binding_caller`` name the control and the caller of the binding
-from the server's own records, and ``door_scope.resolve_door_scope_live`` turns
+from the server's own records, and ``ai.doors.scope.resolve_door_scope_live`` turns
 them and the word into the scope (a user, a team or an org, always in the
 caller's own org). A node that lies about its caller can mislabel its own
 logs and nothing else. A request with no ``correlationId`` is engine-level
@@ -39,7 +39,7 @@ work, served only on an engine that drives itself (a listener, a scan;
 listener refuses it. Every word but the unscoped door and
 ``@me`` (``@team``, ``@org``, ``@<team name>``, ``=team/<tid>``) is then
 decided by the account, live, as the database, vector and graph doors decide
-it (``ai.egress.doors.authorize``), and audited there; the unscoped door and
+it (``ai.doors.authorize``), and audited there; the unscoped door and
 ``@me``, the caller's own, ask the account nothing.
 
 - ``state.get`` / ``state.put`` / ``state.delete`` / ``state.incr``: JSON values
@@ -71,6 +71,7 @@ it (``ai.egress.doors.authorize``), and audited there; the unscoped door and
   first uses of one file settle on one value.
 """
 
+import functools
 import json
 import secrets
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
@@ -85,7 +86,7 @@ from ai.constants import (
     CONST_STATE_MAX_TTL_SECONDS,
 )
 
-from .door_scope import (
+from .scope import (
     WORD_ME,
     WORD_NAMED,
     WORD_NONE,
@@ -97,14 +98,16 @@ from .door_scope import (
     scope_word,
     split_scope_word,
 )
-from .task_channel import ChannelRefused, ChannelReply, register_channel_command
+from ai.modules.task.task_channel import ChannelRefused, ChannelReply, register_channel_command
+
+from .backend import door_commands
 
 if TYPE_CHECKING:
     from ai.account.file_store import FileStore
     from ai.account.models import AccountInfo
 
-    from .task_control import TaskControl
-    from .task_engine import TaskEngine
+    from ai.modules.task.task_control import TaskControl
+    from ai.modules.task.task_engine import TaskEngine
 
 # ==== Constants ==================================================================
 
@@ -231,7 +234,7 @@ def _binding(
 
 async def _resolve(control: 'TaskControl', caller: Optional['AccountInfo'], word: Any, command: str) -> DoorScope:
     """
-    The scope a request reaches (``door_scope.resolve_door_scope_live``), its refusal worded for the node.
+    The scope a request reaches (``ai.doors.scope.resolve_door_scope_live``), its refusal worded for the node.
 
     A person's own run with no caller that names ``=team/<tid>`` reads the
     person's teams from the account here, live, as the database, vector and
@@ -272,7 +275,7 @@ async def _authorize(
     delegated OAuth token lists every team of its org, and a session outlives
     a membership), so ``@team``, ``@org``, ``@<team name>`` and
     ``=team/<tid>`` are decided again by the account
-    (``ai.egress.doors.authorize.authorize_door``), as the database door
+    (``ai.doors.authorize.authorize_door``), as the database door
     decides every word. Every denial is audited there, and a named team's
     allow once per binding and target a minute. The unscoped door and
     ``@me`` (the caller's own) ask the account nothing. Every state request
@@ -291,7 +294,7 @@ async def _authorize(
         ChannelRefused: The account refused the scope, or the caller's
             credential limits could not be read.
     """
-    from ai.egress.doors.authorize import LIMITS_UNREADABLE, DoorTargetRefused, authorize_door
+    from ai.doors.authorize import LIMITS_UNREADABLE, DoorTargetRefused, authorize_door
 
     # Step 1: every word but the caller's own; the word was already accepted by the resolver
     kind, _ = scope_word(word)
@@ -987,3 +990,33 @@ for _name, _handler in (
     ('fs_get_json', _fs_get_json),
 ):
     register_channel_command(_name, _handler, outlives_deadline=_name in _OUTLIVES_DEADLINE)
+
+
+# ==== self.database, self.vector, self.graph =====================================
+
+
+async def _door(command: str, task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
+    """
+    Answer one database, vector or graph request of the engine the connection belongs to.
+
+    The reply is the door's body: its success body, or ``{error: {class, kind?, message}}`` for a refusal or a
+    failure, which the node's door turns into its exception. Nothing here raises for either, so a refusal
+    reaches the node with its class and kind, not as a line of text.
+
+    Args:
+        command: The command this handler is registered under (``door.open``, ``db.read`` ...).
+        task: The engine the request came from: the connection's, never one the request names.
+        arguments: The command's arguments.
+        data: Its binary payload.
+    """
+    # Imported here: the doors service loads its backends' drivers, and the task engine imports this module
+    from ai.modules.task.task_engine import _is_saas_engine
+
+    from . import service as doors_service
+
+    body, payload = await doors_service.serve(task, command, arguments, data, hosted=_is_saas_engine())
+    return ChannelReply(body=body, data=payload)
+
+
+for _command in door_commands():
+    register_channel_command(_command, functools.partial(_door, _command))

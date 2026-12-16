@@ -25,20 +25,20 @@
 The doors service: the handles a node's database, vector and graph doors hold, and what runs on them.
 
 A request reaches :func:`answer` from the data channel's ``gw`` command
-(``ai.modules.task.node_doors_channel``), with the engine the channel belongs
+(:mod:`.channel`), with the engine the channel belongs
 to. Four kinds of request:
 
-- ``gw.open {correlationId, door, scope, instance}`` decides whose database
+- ``door.open {correlationId, door, scope, instance}`` decides whose database
   the door reaches, on the server's main loop and before anything touches a
   database: the binding's control and caller (of this engine only), the scope
-  (``door_scope``), the account's decision (``authorize``), the physical
+  (``ai.doors.scope``), the account's decision (``authorize``), the physical
   target (``targets``). It answers a handle: one per (engine, binding, door,
   scope, instance), each with a database connection of its own.
 - ``gw.<door>.<op>`` runs one operation on a handle's backend, on a worker
   thread, one at a time per handle. A request or a reply past
   ``MAX_REPLY_BYTES`` is refused in words; an operation past
   ``OPERATION_SECONDS`` is cancelled and answered as a timeout.
-- ``gw.close`` closes a handle, rolling back.
+- ``door.close`` closes a handle, rolling back.
 - A handle also closes when its binding ends, its engine ends, its database is
   retired, or it sits unused for :data:`IDLE_SECONDS`. One closed with a
   transaction open tells its next request what was rolled back.
@@ -61,14 +61,15 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from ..identity import EngineRef
+from .identity import EngineRef
 from .authorize import AUDIT_ALLOW_SECONDS, authorize_door
+from . import backend as door_backend
 from .backend import DOORS, KIND_OVERFLOW, KIND_TIMEOUT, MAX_REPLY_BYTES, OPERATION_SECONDS
 from .backend import Backend, DoorConnectFailure, DoorQueryFailure, DoorRefusal, Target
 from .targets import TargetResolver, TargetRetired
 
 if TYPE_CHECKING:
-    from ai.modules.task.door_scope import DoorScope
+    from ai.doors.scope import DoorScope
 
 _log = logging.getLogger(__name__)
 
@@ -85,10 +86,6 @@ CANCEL_GRACE = 5.0
 #: Handles one binding, and one door object (``instance``) of it, may hold at once.
 MAX_BINDING_HANDLES = 96
 MAX_INSTANCE_HANDLES = 6
-
-#: Probes (the "Test" on a node's settings) that may run at once, and the name they run under.
-MAX_PROBE_OPERATIONS = 2
-PROBE_LANE = 'doors-probe'
 
 #: Seconds the stop waits for a running operation before it closes the connection under it.
 SHUTDOWN_SECONDS = 4.0
@@ -123,7 +120,7 @@ INSTANCE_HANDLES_REFUSAL = (
     '(MAX_INSTANCE_HANDLES); close one of its doors, then open this one again'
 )
 INSTANCE_REFUSAL = (
-    "gw.open: instance is the door object's own name, the same on each of its opens: 1 to 64 characters of "
+    "door.open: instance is the door object's own name, the same on each of its opens: 1 to 64 characters of "
     'A-Z, a-z, 0-9, _ and -'
 )
 STOPPING_REFUSAL = 'the doors are stopping, and closed'
@@ -141,7 +138,7 @@ OPERATION_TIMEOUT = (
 )
 
 _INSTANCE = re.compile(r'[A-Za-z0-9_-]{1,64}')
-_PREFIXES = (('gw.db.', 'database'), ('gw.vec.', 'vector'), ('gw.graph.', 'graph'))
+_PREFIXES = tuple((f'{prefix}.', door) for door, prefix in door_backend.COMMAND_PREFIX.items())
 _REMEMBERED = 1024
 
 
@@ -212,7 +209,6 @@ class DoorsService:
         workers: int = DOORS_WORKERS,
         max_binding_handles: int = MAX_BINDING_HANDLES,
         max_instance_handles: int = MAX_INSTANCE_HANDLES,
-        max_probe_operations: int = MAX_PROBE_OPERATIONS,
         operation_seconds: float = OPERATION_SECONDS,
     ) -> None:
         """
@@ -227,7 +223,6 @@ class DoorsService:
             workers: Threads of the doors' worker pool.
             max_binding_handles: Handles one binding may hold at once.
             max_instance_handles: Handles one door object of a binding may hold at once.
-            max_probe_operations: Probes that may run at once.
             operation_seconds: Seconds an operation may run before the service cancels it (plus the grace).
         """
         self._engine_of = engine_of
@@ -239,10 +234,8 @@ class DoorsService:
         self._idle = idle_seconds
         self._max_handles = max_binding_handles
         self._max_instance_handles = max_instance_handles
-        self._max_probes = max_probe_operations
         self._seconds = operation_seconds
         self._workers = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='rr-doors-work')
-        self._probes = asyncio.Semaphore(max_probe_operations)
         # The open handles by id, and each one's id by its key
         self._handles: Dict[str, _Handle] = {}
         self._keyed: Dict[Tuple[str, str, str, str, str], str] = {}
@@ -271,7 +264,7 @@ class DoorsService:
 
         Args:
             engine: The engine the request's data channel belongs to.
-            command: The command (``gw.open``, ``gw.db.execute`` ...).
+            command: The command (``door.open``, ``db.execute`` ...).
             arguments: Its arguments.
             data: Its binary payload.
 
@@ -287,12 +280,12 @@ class DoorsService:
             if len(data or b'') > MAX_REPLY_BYTES or len(json.dumps(arguments, default=str)) > MAX_REPLY_BYTES:
                 raise DoorRefusal(REQUEST_TOO_LARGE)
             # Step 2: the request, by its command
-            if command == 'gw.open':
+            if command == 'door.open':
                 return await self._open(engine, arguments), None
-            if command == 'gw.close':
+            if command == 'door.close':
                 return await self._close(engine, arguments), None
             if _door_of(command):
-                body, payload = await self._operate(engine, door, command.split('.', 2)[2], arguments, data)
+                body, payload = await self._operate(engine, door, command.split('.', 1)[1], arguments, data)
                 # Step 3: and so does one reply
                 if len(payload or b'') > MAX_REPLY_BYTES or len(json.dumps(body, default=str)) > MAX_REPLY_BYTES:
                     raise DoorQueryFailure(KIND_OVERFLOW, REPLY_TOO_LARGE.format(door=door))
@@ -314,16 +307,16 @@ class DoorsService:
     # ==== Opening =====================================================================
 
     async def _open(self, engine: EngineRef, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """``gw.open``: decide, build the backend, and record the handle: ``{handle, dialect, inTransaction}``."""
+        """``door.open``: decide, build the backend, and record the handle: ``{handle, dialect, inTransaction}``."""
         # Step 1: the arguments, refused before anything is asked
         if self._stopped:
             raise DoorRefusal(STOPPING_REFUSAL)
         correlation_id = _correlation(arguments)
         door, word, instance = arguments.get('door'), arguments.get('scope') or '', arguments.get('instance')
         if door not in DOORS:
-            raise DoorRefusal(f'gw.open: door is one of {", ".join(DOORS)}')
+            raise DoorRefusal(f'door.open: door is one of {", ".join(DOORS)}')
         if not isinstance(word, str):
-            raise DoorRefusal('gw.open: scope is a scope word')
+            raise DoorRefusal('door.open: scope is a scope word')
         if not isinstance(instance, str) or not _INSTANCE.fullmatch(instance):
             raise DoorRefusal(INSTANCE_REFUSAL)
         key = (engine.engine_id, correlation_id, door, word.lower(), instance)
@@ -423,7 +416,7 @@ class DoorsService:
                 itself, a request binding with no caller, a scope refused, the account's denial, or a target
                 that cannot be had.
         """
-        from ai.modules.task.door_scope import ScopeRefused, resolve_door_scope_live
+        from ai.doors.scope import ScopeRefused, resolve_door_scope_live
 
         # Step 1: the binding, of this engine only. Engine-level work (no correlationId) is a self-driven engine's
         # only (a listener, a scan): on any other engine it would reach the engine's one control with no caller
@@ -534,7 +527,7 @@ class DoorsService:
     # ==== Closing =====================================================================
 
     async def _close(self, engine: EngineRef, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """``gw.close``: close a handle, rolling back; one that is not this binding's is ``HandleGone``."""
+        """``door.close``: close a handle, rolling back; one that is not this binding's is ``HandleGone``."""
         handle_id = arguments.get('handle')
         if not isinstance(handle_id, str) or handle_id not in self._handles:
             # Already closed: closing it again is no error
@@ -623,6 +616,37 @@ class DoorsService:
             await asyncio.sleep(SWEEP_SECONDS)
             await self.sweep()
 
+    def _soon(self, call: Callable[..., Any], *args: str) -> None:
+        """Run one of the end calls on the service's loop, from any thread, without waiting for it."""
+        loop = self._server_loop
+        if loop is None:
+            call(*args)
+            return
+        try:
+            loop.call_soon_threadsafe(call, *args)
+        except RuntimeError:
+            # The loop has closed: the server stopped, and its handles with it
+            pass
+
+    def end_engine(self, engine_id: str) -> None:
+        """An engine ended: its handles close, rolling back. Safe from any thread; not waited for."""
+        self._soon(self.end_engine_now, str(engine_id))
+
+    def retire_door_target(self, target_key: str) -> bool:
+        """
+        A database was retired (its team deleted, its user gone from the organization): the doors let go of it.
+
+        Its cached DSN is dropped at once, so its next open asks the provisioner and is refused as retired; every
+        handle open on it closes, rolling back, on the service's loop. Safe from any thread: the server's loop
+        (the account's retirement) and the server bus's thread alike.
+
+        Returns:
+            True: the end was posted.
+        """
+        self.forget_target(target_key)
+        self._soon(self.end_target_now, target_key)
+        return True
+
     async def aclose(self) -> None:
         """Stop: no new door opens, every running operation is cancelled, and every handle is closed."""
         self._stopped = True
@@ -633,18 +657,6 @@ class DoorsService:
         if closes or self._closing:
             await asyncio.wait([*closes, *self._closing], timeout=SHUTDOWN_SECONDS)
         self._workers.shutdown(wait=False, cancel_futures=True)
-
-    async def _work(self, lane: str, door: str, deadline: float, fn: Callable[..., Any], *args: Any) -> Any:
-        """Run a probe's blocking work on a worker, at most ``max_probe_operations`` at once (``probe.py``)."""
-        loop = asyncio.get_running_loop()
-        try:
-            await asyncio.wait_for(self._probes.acquire(), max(0.0, deadline - loop.time()))
-        except asyncio.TimeoutError:
-            raise DoorQueryFailure('busy', f'the {door} door: too many probes are running; try again') from None
-        try:
-            return await loop.run_in_executor(self._workers, fn, *args)
-        finally:
-            self._probes.release()
 
 
 def door_target(
@@ -667,7 +679,7 @@ def door_target(
         are the control's own owner, so the account checks a ``deployment`` target against it with no lookup.
     """
     from ai.account.audience import parse_owner
-    from ai.modules.task.door_scope import WORD_ME, WORD_NAMED, WORD_NONE, WORD_ORG, WORD_TEAM_ID, scope_word
+    from ai.doors.scope import WORD_ME, WORD_NAMED, WORD_NONE, WORD_ORG, WORD_TEAM_ID, scope_word
 
     owner = parse_owner(scope.owner)
     kind, _ = scope_word(word)
@@ -707,7 +719,7 @@ def door_target(
 
 def _may_lose(word: str) -> bool:
     """Whether a scope is one the caller may lose (a named team, ``@team``, ``@org``); their own is not."""
-    from ai.modules.task.door_scope import WORD_ME, WORD_NONE, ScopeRefused, scope_word
+    from ai.doors.scope import WORD_ME, WORD_NONE, ScopeRefused, scope_word
 
     try:
         return scope_word(word)[0] not in (WORD_NONE, WORD_ME)
@@ -731,7 +743,7 @@ def _door_of(command: str) -> str:
 
 # ==== The running service ========================================================
 
-#: The running service and the loop it lives on; set by the egress service.
+#: The running service and the loop it lives on (the server's); set by the first door request (:func:`serve`).
 _active: Optional[Tuple[DoorsService, asyncio.AbstractEventLoop]] = None
 _active_lock = threading.Lock()
 
@@ -778,5 +790,120 @@ def end_binding(engine_id: Any, correlation_id: str) -> None:
 
 
 def end_engine(engine_id: Any) -> None:
-    """An engine ended: its handles close, rolling back. Safe from any thread."""
+    """An engine ended: the doors know it no more and its handles close, rolling back. Safe from any thread."""
+    _engines.pop(str(engine_id), None)
     _post('end_engine_now', str(engine_id))
+
+
+# ==== Starting and stopping, with the server =====================================
+
+#: The running service's idle sweep, a task on its loop.
+_sweeper: Optional[asyncio.Task] = None
+
+
+def _raise_open_files() -> None:
+    """
+    Raise this process's soft open-file limit to its hard one, where there is one to raise (POSIX).
+
+    Every door handle holds its own backend connection (a PostgreSQL socket or a SQLite file), up to
+    :data:`MAX_BINDING_HANDLES` a binding, all in the server's process: a default soft limit of 1024 would be met
+    by about ten busy engines, long before the hard one. Best effort: a limit that cannot be raised is left as it
+    is, and Windows has none to raise.
+    """
+    try:
+        import resource
+    except ImportError:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        # An unlimited hard limit is not a value setrlimit takes everywhere (macOS): a large finite one is
+        target = hard if hard != resource.RLIM_INFINITY else max(soft, 1 << 20)
+        if soft != resource.RLIM_INFINITY and soft < target:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        pass
+
+
+#: The engines whose door requests were answered, by launch id: where a handle's binding and its caller are read.
+#: An engine is put here by its first request (:func:`serve`) and taken out at its end (:func:`end_engine`).
+_engines: Dict[str, Any] = {}
+
+
+def _started(hosted: bool) -> DoorsService:
+    """
+    The process's doors, started by the first door request, on the loop that request runs on (the server's).
+
+    Nothing starts them ahead of time and nothing can be turned off: a server whose nodes never use a door never
+    builds them. A request is decided on this loop, and every call that blocks (a database driver) runs on the
+    service's worker pool, so the loop is never held by a database.
+
+    Args:
+        hosted: True on the hosted server: a door reaches a public PostgreSQL over ``verify-full`` TLS only.
+    """
+    global _sweeper
+    with _active_lock:
+        active = _active
+    if active is not None:
+        return active[0]
+    loop = asyncio.get_running_loop()
+    _raise_open_files()
+    service = DoorsService(engine_of=_engines.get, server_loop=loop)
+    # Said once the doors exist, so a failure building them leaves nothing said (the hosted rule stays)
+    door_backend.set_hosted(hosted)
+    _sweeper = loop.create_task(service.sweep_forever())
+    install(service, loop)
+    return service
+
+
+async def serve(
+    task: Any, command: str, arguments: Dict[str, Any], data: Optional[bytes] = None, *, hosted: bool = True
+) -> Tuple[Dict[str, Any], Optional[bytes]]:
+    """
+    Answer one door request of an engine: the data channel's entry (``doors.channel``).
+
+    The engine is the one the request's connection belongs to, so it is known by the channel and proves nothing.
+
+    Args:
+        task: The ``TaskEngine`` the request came from; its ``engine_id`` is this launch's.
+        command: The door command (``door.open``, ``db.read`` ...).
+        arguments: Its arguments.
+        data: Its binary payload.
+        hosted: Whether this server is the hosted one (the stricter rule by default).
+
+    Returns:
+        The reply body and its binary payload. Never raises for a refusal or a failure: the body says it.
+    """
+    engine_id = str(task.engine_id)
+    _engines[engine_id] = task
+    return await _started(hosted).answer(EngineRef(engine_id), command, arguments, data)
+
+
+async def stop() -> None:
+    """Stop the doors, if they started: every handle closes, rolling back. Safe to call twice."""
+    global _sweeper
+    with _active_lock:
+        active = _active
+    install(None)
+    _engines.clear()
+    # Not said again: a connection opened after the stop takes the hosted rule (fails closed)
+    door_backend.set_hosted(None)
+    sweeper, _sweeper = _sweeper, None
+    if sweeper is not None:
+        sweeper.cancel()
+    if active is not None:
+        try:
+            await active[0].aclose()
+        except Exception as error:  # noqa: BLE001 - its type is logged; the stop goes on
+            _log.warning('The doors did not close every handle at the stop: %s', type(error).__name__)
+
+
+def retire_target(target_key: str) -> bool:
+    """
+    A database was retired: its cached DSN is dropped at once and every handle open on it ends. Safe from any thread.
+
+    Returns:
+        True when the doors run in this process and the end was posted; False when they never started.
+    """
+    with _active_lock:
+        active = _active
+    return active[0].retire_door_target(target_key) if active is not None else False

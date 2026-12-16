@@ -55,6 +55,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir
 
+from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
@@ -1418,11 +1419,15 @@ class DockerLauncher(Launcher):
 
     def mounted_directories(self, spec: LaunchSpec) -> Tuple[List[Tuple[str, str, str]], Dict[str, str]]:
         """
-        The host directories a task is told about through a variable named in ``docker.mounts``.
+        The host directories a task is told about through a variable named in ``docker.mounts``,
+        and the operator's CA file.
 
         Each is mounted read-only at ``/opt/mounts/<NAME>``, and the variable
         points there; one that names no directory stops the task, since the
         host path would reach it unchanged and mean nothing in the container.
+        The file ``RR_OUTBOUND_CA_FILE`` names is mounted the same way whenever
+        the task is given the variable, with nothing to configure: a task reads
+        the operator's certificates from the path its own environment names.
 
         Args:
             spec: What to launch.
@@ -1458,6 +1463,22 @@ class DockerLauncher(Launcher):
             target = f'{CONST_CONTAINER_MOUNT_ROOT}/{name}'
             mounts.append((path, target, 'ro'))
             overrides[name] = target
+
+        # The operator's CA file, when the task is given its variable: the server read it at its start, so it
+        # is a file here; in the container it is the same file, read-only, at a path of the runtime's own
+        ca_file = spec.env.get(CA_FILE_VARIABLE)
+        if ca_file and CA_FILE_VARIABLE not in overrides:
+            path = os.path.abspath(ca_file)
+            if not os.path.isfile(path):
+                raise DockerError(f'{CA_FILE_VARIABLE} is mounted into task containers, but {path} is no file')
+            if os.name != 'nt' and ':' in path:
+                raise DockerError(
+                    f'{CA_FILE_VARIABLE} is mounted into task containers, but {path} has a ":", '
+                    'which a docker mount cannot take'
+                )
+            target = f'{CONST_CONTAINER_MOUNT_ROOT}/{CA_FILE_VARIABLE}'
+            mounts.append((path, target, 'ro'))
+            overrides[CA_FILE_VARIABLE] = target
         return mounts, overrides
 
     async def _wait_started(self, container_id: str, process: asyncio.subprocess.Process) -> None:

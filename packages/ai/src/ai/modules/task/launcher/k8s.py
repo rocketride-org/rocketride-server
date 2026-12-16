@@ -64,6 +64,7 @@ from urllib.parse import quote
 
 from rocketlib import debug, warning
 
+from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, Launch, Launcher, LaunchSpec, check_launch_line
@@ -403,11 +404,17 @@ def env_file(env: Mapping[str, str]) -> bytes:
     return ''.join(lines).encode('utf-8', 'surrogateescape')
 
 
-def payload_tar(task_file: bytes, env: Mapping[str, str], directories: Mapping[str, str]) -> bytes:
+def payload_tar(
+    task_file: bytes,
+    env: Mapping[str, str],
+    directories: Mapping[str, str],
+    files: Optional[Mapping[str, str]] = None,
+) -> bytes:
     """
     The start stream: what a task's pod reads from stdin before it becomes the engine.
 
-    One tar archive with ``task.json``, each directory of ``k8s.mounts`` under
+    One tar archive with ``task.json``, each directory of ``k8s.mounts`` and
+    each single file (the operator's CA file) under
     ``mounts/<NAME>``, and last the environment file, which the bootstrap needs
     before it starts the engine; both files are 0600. It has no member for the
     root: unpacking one would change ``/opt/data`` itself.
@@ -416,6 +423,7 @@ def payload_tar(task_file: bytes, env: Mapping[str, str], directories: Mapping[s
         task_file: The task file.
         env: The task's environment.
         directories: Host directories, by the name of the variable that names each.
+        files: Single host files, by the name of the variable that names each.
 
     Returns:
         The tar archive.
@@ -441,6 +449,19 @@ def payload_tar(task_file: bytes, env: Mapping[str, str], directories: Mapping[s
                     f'The directories named in k8s.mounts take more than {CONST_MOUNT_SIZE_LIMIT // 2**20} MiB '
                     f'(at {source}); they are sent to every task as it starts'
                 )
+        for variable in sorted(files or {}):
+            try:
+                with open(files[variable], 'rb') as handle:
+                    content = handle.read()
+            except OSError as error:
+                raise K8sError(f'The file {variable} names cannot be read ({error.strerror})') from error
+            budget -= len(content)
+            if budget < 0:
+                raise K8sError(
+                    f'The directories named in k8s.mounts and the file {variable} names take more than '
+                    f'{CONST_MOUNT_SIZE_LIMIT // 2**20} MiB; they are sent to every task as it starts'
+                )
+            tar.addfile(tar_member(f'{CONST_MOUNT_DIR}/{variable}', 0o600, len(content)), io.BytesIO(content))
         # Last: a stream cut short lacks this file or fails tar, and the bootstrap does not start the engine
         environment = env_file(env)
         tar.addfile(tar_member(CONST_ENV_FILE, 0o600, len(environment)), io.BytesIO(environment))
@@ -1843,7 +1864,16 @@ class K8sLauncher(Launcher):
             spec, spec.modelserver and self.host_address(spec.modelserver, '--modelserver')
         )
         directories, overrides = self.mounted_directories(spec)
-        payload = await asyncio.to_thread(payload_tar, spec.task_file, self.task_env(spec, overrides), directories)
+        # The operator's CA file, when the task is given its variable: it travels in the start stream as the
+        # directories do, and the variable points at where it lands
+        files: Dict[str, str] = {}
+        ca_file = spec.env.get(CA_FILE_VARIABLE)
+        if ca_file and CA_FILE_VARIABLE not in overrides:
+            files[CA_FILE_VARIABLE] = ca_file
+            overrides[CA_FILE_VARIABLE] = f'{CONST_CONTAINER_DATA_PATH}/{CONST_MOUNT_DIR}/{CA_FILE_VARIABLE}'
+        payload = await asyncio.to_thread(
+            payload_tar, spec.task_file, self.task_env(spec, overrides), directories, files
+        )
 
         job = job_name(spec.task_id)
         # Followed before it exists, so no event of its pod is missed

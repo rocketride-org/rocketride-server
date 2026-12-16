@@ -39,10 +39,9 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     # Store task server in server state for access by other modules if needed
     server.app.state.task = task_server
 
-    # The egress service, before any engine can launch: each launch's task file
-    # carries the doors' address and its launch line a token
-    # (task_server.shutdown() stops it)
-    task_server.start_egress()
+    # The operator's outbound proxy and CA file, checked before any engine can
+    # launch, and the keyring registered
+    task_server.read_outbound_setting()
 
     scheduler = TaskScheduler(task_server)
     server.app.state.scheduler = scheduler

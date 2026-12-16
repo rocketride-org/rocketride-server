@@ -321,15 +321,10 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   A node's credential call, `self.state` and `self.files` go over the task's
   connection to the engine and work. Run such a pipeline with `spawn` until a
   follow-up issue is done.
-- A task in a container or a pod does not get the
+- A task in a container or a pod gets the
   [outbound proxy and CA bundle](/operate/self-hosting/production#outbound-proxy-and-ca-bundle)
-  yet, so the engine refuses to start under `--runtime=docker` or
-  `--runtime=k8s` while `RR_OUTBOUND_PROXY` or `RR_OUTBOUND_CA_FILE` is set,
-  naming the variables and the runtime, never a value. The setting travels to a
-  task together with the doors' address, which the engine hands out only under
-  `--runtime=spawn`; without it, the task's nodes would connect directly,
-  around the proxy and without the CA bundle. Unset both, or run tasks with
-  `spawn`, until the same follow-up issue is done.
+  as a spawned task does: the two variables are in its environment, and the CA
+  file is mounted read-only into a container or sent to a pod with the task.
 
 ## Tasks as Kubernetes Jobs
 
@@ -477,8 +472,7 @@ pods an IPv4 address.
   by the cluster after `RR_K8S_TTL`.
 
 The other [known limits](#known-limits) above hold here too: no GPU, no files
-of the engine host, no database doors, no outbound proxy or CA bundle (the
-engine refuses to start with them set), no custom node the image lacks, a
+of the engine host, no database doors, no custom node the image lacks, a
 crash dump that stays in the container, an exit code that is the container's
 (137 for `SIGKILL`), a pod that is gone before it showed an exit code ending as
 `Stopped unexpectedly` (above), and a task that loses its connection to the

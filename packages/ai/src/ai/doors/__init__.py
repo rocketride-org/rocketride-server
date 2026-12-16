@@ -22,8 +22,24 @@
 # =============================================================================
 
 """
-A database login's client side, for the database doors' PostgreSQL gate.
+The doors: a node's database, vector and graph doors, run by the server.
 
-- :mod:`.lane`: the upstream a login names, its TLS policy, and the checks on a login connection's fields.
-- :mod:`.postgres`: the PostgreSQL protocol's client half: TLS, the login (SCRAM, MD5, cleartext) and its messages.
+An engine's nodes send door operations to the server over the engine's data
+channel, as plain channel commands (``door.open``, ``db.read``, ``vec.search``,
+``graph.query`` ..., registered in :mod:`.channel` beside ``state.*`` and ``fs_*``); the
+server holds the connection to the database, the credential and the
+transaction. The package:
+
+- :mod:`.service`: the doors service, its handles, and the calls the server
+  makes when a binding or an engine ends;
+- :mod:`.targets`: which physical database a resolved scope reaches (§7.3);
+- :mod:`.backend`: what the service and its three backends (:mod:`.database`,
+  :mod:`.vector`, :mod:`.graph`) share.
+
+A request is a door command and its arguments (``door.open``, ``db.read``
+...), with a binary payload when it carries one; its reply is the command's
+body, or ``{error: {class, kind?, message}}``. One request and one reply
+each hold at most ``backend.MAX_REPLY_BYTES``.
 """
+
+from __future__ import annotations

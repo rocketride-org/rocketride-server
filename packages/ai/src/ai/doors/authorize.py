@@ -24,7 +24,7 @@
 """
 The account's live decision on a door's resolved scope: one implementation for every door.
 
-The scope resolver (``door_scope.resolve_door_scope_live``) decides WHICH
+The scope resolver (``ai.doors.scope.resolve_door_scope_live``) decides WHICH
 scope a word names from what the caller's session lists. That list is not
 the live truth for every credential: a delegated OAuth token lists every
 team of its org (without ``team.admin``), so membership in the list alone
@@ -45,7 +45,7 @@ account (C16, C21, C23):
    so a loop of requests on one team writes one row, not one per request.
 
 The database, vector and graph doors (``service.DoorsService._decide``) and
-``self.state`` / ``self.files`` (``node_doors``) take this one path, so a
+``self.state`` / ``self.files`` (``ai.doors.channel``) take this one path, so a
 scope is decided the same way on every door.
 """
 
@@ -61,7 +61,7 @@ from typing import TYPE_CHECKING, Any, Dict, MutableMapping, Tuple
 from .backend import DoorRefusal
 
 if TYPE_CHECKING:
-    from ai.modules.task.door_scope import DoorScope
+    from ai.doors.scope import DoorScope
 
 _log = logging.getLogger(__name__)
 

@@ -334,7 +334,7 @@ jobs:
           # The doors' tenant tests run as a tenant, as on the hosted server: a role that is no superuser, on its own
           # database, with the provisioner's hardening applied. rruser above is the container's superuser and stays
           # the node suites' DSN.
-          docker exec -i rr-pgvector psql -v ON_ERROR_STOP=1 -U rruser -d rrtenant < packages/ai/tests/ai/egress/doors/audit/tenant_provision.sql
+          docker exec -i rr-pgvector psql -v ON_ERROR_STOP=1 -U rruser -d rrtenant < packages/ai/tests/ai/doors/audit/tenant_provision.sql
           # Export test vars only once all databases are live. RR_TEST_AGE_DSN
           # (AGE 1.5.0) is the one the Test step uses; the 1.6.0 address is for
           # the graph step after it.

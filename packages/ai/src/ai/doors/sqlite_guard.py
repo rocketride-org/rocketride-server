@@ -44,7 +44,7 @@ pragmas (journal mode, busy timeout, foreign keys):
 - ``SQLITE_LIMIT_ATTACHED`` is set to 0 where the driver offers it
   (Python 3.11 and later), so an attach fails even past the authorizer;
 - ``SQLITE_LIMIT_LENGTH`` is set to
-  :data:`~ai.egress.doors.backend.MAX_RESULT_BYTES` where the driver offers it:
+  :data:`~ai.doors.backend.MAX_RESULT_BYTES` where the driver offers it:
   no string, blob or row is larger than one result may be, so
   ``SELECT zeroblob(999999999)`` fails in SQLite before it takes the memory.
   Where the driver cannot set it (before Python 3.11), the doors' per-row

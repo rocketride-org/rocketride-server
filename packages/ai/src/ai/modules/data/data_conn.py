@@ -232,8 +232,7 @@ def trace_binding() -> str:
     """
     The binding of the work current on this thread or task (R396).
 
-    The engine's data server installs it as the egress client's binding
-    source (``ai.egress.client.set_binding_source``). With a request current, as
+    With a request current, as
     the engine's billing sees it (the one ``self.process`` carries into
     threads, pools and loops), its binding. With none, the binding of the
     request step that triggered the engine work running (a node global's

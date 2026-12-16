@@ -22,21 +22,24 @@
 # =============================================================================
 
 """
-Credentials and the server-side services that use them.
+Which engine is calling.
 
-- The keyring (:mod:`.keyring`, :mod:`.credentials_file`, :mod:`.origins`):
-  the stored connections and their secrets.
-- The credential types (:mod:`.credential_types`): the fields each type's
-  connection holds and whether it holds scopes. What a connection's scopes
-  admit is :mod:`ai.common.scopes`.
-- A node's credential is read by the plain credential call
-  (``self.server.credentials(type)``), which the server answers from the
-  caller's keyring row.
-- The egress service (:mod:`.service`, :mod:`.core`, :mod:`.identity`),
-  with the login client's pieces they use (:mod:`.login`, :mod:`.trust`).
-  It issues the engines' per-launch tokens and keeps the core the database
-  doors service is to run on. The doors' code (:mod:`.doors`) is present,
-  but the service opens no doors service by default, so an engine's task
-  file names no doors port and a door call is refused until the listener is
-  wired.
+- :class:`EngineRef`: the engine a door request comes from, taken from the
+  data channel the request arrived on.
 """
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class EngineRef:
+    """
+    A calling engine: the one whose data channel carried the request.
+
+    Attributes:
+        engine_id: The engine's id on this server.
+    """
+
+    engine_id: str

@@ -24,7 +24,7 @@
 """
 What the doors service and its three backends share.
 
-The service (:mod:`ai.egress.doors.service`) owns the wire, the handles and
+The service (:mod:`ai.doors.service`) owns the wire, the handles and
 the order of one handle's operations; a backend (:mod:`.database`,
 :mod:`.vector`, :mod:`.graph`) owns one handle's connection to one target and
 runs its operations. A backend is built and called on the service's worker
@@ -48,13 +48,49 @@ that value is the node's own, and the door promises no more.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Dict, Optional, Protocol, Tuple
 
 # ==== The three doors ========================================================
 
-#: The doors a handle opens, as ``gw.open`` names them.
+#: The doors a handle opens, as ``door.open`` names them.
 DOORS = ('database', 'vector', 'graph')
+
+#: Each door's command prefix on the data channel, and its operations (its backend's own table): a node's
+#: ``self.database.read`` is the channel command ``db.read``, as ``self.state.get`` is ``state.get``.
+COMMAND_PREFIX = {'database': 'db', 'vector': 'vec', 'graph': 'graph'}
+OPERATIONS = {
+    'database': ('begin', 'commit', 'execute', 'explain', 'read', 'rollback', 'schema'),
+    'vector': (
+        'begin',
+        'commit',
+        'delete',
+        'drop',
+        'ensure',
+        'get',
+        'info',
+        'keyword',
+        'list',
+        'paths',
+        'render',
+        'rollback',
+        'search',
+        'set_deleted',
+        'upsert',
+    ),
+    'graph': ('ensure', 'explain', 'graphs', 'info', 'query', 'schema'),
+}
+#: Opening and closing a handle of any of the three.
+COMMAND_OPEN = 'door.open'
+COMMAND_CLOSE = 'door.close'
+
+
+def door_commands() -> Tuple[str, ...]:
+    """Every channel command of the database, vector and graph doors."""
+    names = [COMMAND_OPEN, COMMAND_CLOSE]
+    for door in DOORS:
+        names += [f'{COMMAND_PREFIX[door]}.{op}' for op in OPERATIONS[door]]
+    return tuple(names)
+
 
 #: The two dialects a target speaks.
 DIALECTS = ('postgresql', 'sqlite')
@@ -121,7 +157,7 @@ MAX_REPLY_BYTES = 1024 * 1024
 #: Seconds a door operation may run: the database ends its statement there.
 OPERATION_SECONDS = 30.0
 
-# Whether this server is the hosted one, as the egress service says at its start (None: never said)
+# Whether this server is the hosted one, as the doors' start says (None: never said)
 _HOSTED: Optional[bool] = None
 
 
@@ -210,20 +246,6 @@ class DoorConnectFailure(DoorRefusal):
         self.handle_intact = handle_intact
 
 
-class DoorTargetMissing(DoorConnectFailure):
-    """
-    A probe's SQLite file is not there: never created, or removed after the probe looked.
-
-    A probe opens a SQLite file only if it is there (:func:`sqlite_probe_uri`),
-    so this is what its open answers instead of creating the file. Never
-    raised for a run's target, whose first open creates its file.
-    """
-
-    def __init__(self) -> None:
-        """Name the failure in fixed words: never the file's path."""
-        super().__init__('the database file is not there: the first run that uses this door creates it')
-
-
 class DoorQueryFailure(Exception):
     """
     The database refused an operation, or the operation's own bound refused it.
@@ -308,7 +330,7 @@ class Target:
             deployment, which has no person), else ``control/<id>``
             (``service.door_person``). The byte pool caps each person, so one
             person acting in many orgs gets one cap. ''
-            only for a target built with none (a probe, a test); the gate
+            only for a target built with none (a test); the gate
             then names its own.
         owner: The pipeline's owner, as a kinded id: the control's owner,
             ``user/<id>``, ``team/<tid>`` or ``org/<oid>`` by its owner type,
@@ -322,11 +344,6 @@ class Target:
         holder: The binding a handle's backend is built for, ``<engine>:<correlationId>``
             (the listener sets it on the target it builds a backend with), '' for none:
             what the open-transaction slots count by (:attr:`slot_key`).
-        probe: True for the on-demand probe's target, which
-            creates and changes nothing: a SQLite file is opened only if it
-            is there (:func:`sqlite_probe_uri`) and its journal mode is
-            left as it is. A PostgreSQL target is opened as for a run: its
-            connect never creates a database.
     """
 
     key: str
@@ -336,7 +353,6 @@ class Target:
     dialect: str
     url: str = field(repr=False)
     holder: str = ''
-    probe: bool = False
     person: str = ''
     owner: str = ''
 
@@ -347,27 +363,9 @@ class Target:
 
         The binding (:attr:`holder`), so one pipe's transactions are bounded
         and no other pipe of the org shares that bound;
-        the target's key only for a backend built with no binding (a probe).
+        the target's key only for a backend built with no binding.
         """
         return f'binding:{self.holder}' if self.holder else self.key
-
-
-def sqlite_probe_uri(path: str) -> str:
-    """
-    The URI a probe opens a SQLite file by: ``mode=rw``, which never creates the file.
-
-    Not ``mode=ro``: a read-only connection to a WAL database cannot remove
-    the ``-wal`` and ``-shm`` files it opens, so it would leave two files
-    behind; a read-write one removes them when it closes, as a run's does.
-    The probe only reads, and sets no journal mode.
-
-    Args:
-        path: The file's path.
-
-    Returns:
-        A ``file:`` URI, opened with ``uri=True``.
-    """
-    return Path(path).absolute().as_uri() + '?mode=rw'
 
 
 # ==== A backend ==============================================================
@@ -382,7 +380,7 @@ class Backend(Protocol):
     operation at a time.
     """
 
-    #: The target's dialect, answered to ``gw.open``.
+    #: The target's dialect, answered to ``door.open``.
     dialect: str
 
     @property
@@ -432,7 +430,7 @@ class Backend(Protocol):
 
         The gateway calls it on a thread of its own (it may block for the
         grace), when an operation passes its deadline (the watchdog) and when
-        a handle closes under a running operation (``gw.close``, the
+        a handle closes under a running operation (``door.close``, the
         binding's end, the engine's end, the listener's stop).
         """
         ...
@@ -462,10 +460,8 @@ __all__ = [
     'DoorMemoryFailure',
     'DoorQueryFailure',
     'DoorRefusal',
-    'DoorTargetMissing',
     'Target',
     'hosted_rule',
     'pg_connect_args',
     'set_hosted',
-    'sqlite_probe_uri',
 ]

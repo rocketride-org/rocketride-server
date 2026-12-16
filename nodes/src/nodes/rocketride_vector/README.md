@@ -221,16 +221,7 @@ their own organization (`@org`), never the publisher's.
 Access is checked on the first operation of each run, against the run's caller
 and live account facts (membership, a team that still exists). A scope the run
 may not reach fails that operation with a message that says which and why.
-
-Saving or validating the pipeline does not check the scope. To check it before
-a run, press **Test** in the node's settings. The server decides the scope in
-the form, as you, and when the database is already there it opens the vector
-door and says whether it answers. It saves nothing and creates nothing, and an
-empty scope is tested as `@org`. A database that has not been created yet (or,
-on a server with a database broker, one no run has opened in the last few
-minutes) passes on the access check alone, and the row says it was not
-reached: the first run creates or opens it, so a database that cannot be
-provisioned or reached fails on that run, and a Test after it checks it.
+Saving or validating the pipeline does not check the scope.
 
 ## Notes
 

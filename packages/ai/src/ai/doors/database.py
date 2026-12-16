@@ -47,7 +47,6 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-import os
 import time
 from contextlib import contextmanager
 from decimal import Decimal
@@ -235,14 +234,12 @@ class DatabaseBackend:
 
     def __init__(self, target: Target) -> None:
         """Build the target's engine (no pool, one connection a handle); a URL not of its dialect is a ValueError."""
-        # Step 1: what the handle reaches. A probe (the "Test" on a node's settings) only looks: on SQLite it must
-        # never create the file
+        # Step 1: what the handle reaches
         if target.dialect not in door.DIALECTS:
             raise ValueError(f'The database door does not speak the {target.dialect} dialect.')
         self.dialect = target.dialect
         self._key = target.key
         self._postgres = self.dialect == 'postgresql'
-        self._probe = target.probe and not self._postgres
         # The URL is parsed here, so a parse error (whose message quotes it) never leaves
         try:
             # Step 2: the engine. NullPool: the handle has one connection of its own and shares none. hide_parameters
@@ -551,16 +548,9 @@ class DatabaseBackend:
 
     def _on_do_connect(self, dialect: Any, connection_record: Any, cargs: Any, cparams: Any) -> Any:
         """Open a connection; a failure leaves as a fixed sentence, never the driver's text (it names the host)."""
-        path = None
-        if self._probe:
-            # A probe opens the file only if it is there, and never creates it
-            path = cargs[0]
-            cargs, cparams = [door.sqlite_probe_uri(path), *cargs[1:]], {**cparams, 'uri': True}
         try:
             return dialect.connect(*cargs, **cparams)
         except Exception as exc:
-            if path is not None and not os.path.exists(path):
-                raise door.DoorTargetMissing() from None
             _log.warning('database door: cannot connect to target %s (%s)', self._key, type(exc).__name__)
             raise DoorConnectFailure(_CONNECT_FAILED) from None
 
@@ -572,12 +562,11 @@ class DatabaseBackend:
                 dbapi.close()
                 raise DoorConnectFailure(_NOT_CONFORMING)
             return
-        # No implicit BEGIN from the driver; WAL (a probe changes nothing of the file), a 5 s wait on a lock, keys on
+        # No implicit BEGIN from the driver; WAL, a 5 s wait on a lock, keys on
         dbapi.isolation_level = None
         cursor = dbapi.cursor()
         try:
-            if not self._probe:
-                cursor.execute('PRAGMA journal_mode=WAL')
+            cursor.execute('PRAGMA journal_mode=WAL')
             cursor.execute('PRAGMA busy_timeout=5000')
             cursor.execute('PRAGMA foreign_keys=ON')
         finally:
