@@ -119,13 +119,16 @@ The strip above the query box holds the connection's query tabs. **+** after
 the last tab adds one, up to eight per open connection; at eight the strip
 says so and **+** adds nothing. Each tab keeps its own Cypher, result and
 Table or Graph choice, and a query started in one tab finishes while another
-is shown. A tab's close button, or Delete on a focused tab, closes it; a tab
-whose text has not been run asks first, and the last tab cannot be closed.
-The arrow keys, Home and End move between tabs, and the close and **+**
-buttons are in the Tab order. Saved, Styles, History, Overview and Write act
-on the tab in view. Switching tabs draws a graph result again from its seeded
-layout and drops the editor's undo history. Tabs are not kept across a
-reload.
+is shown; its announcement names the tab. A tab's close button, or Delete on
+a focused tab, closes it; a tab whose text has not been run asks first, the
+last tab cannot be closed, and a closed tab's query still waiting for its
+answer goes into History as dropped. The arrow keys, Home and End move
+between tabs, and the close and **+** buttons are in the Tab order. Saved,
+Styles, History, Overview and Write act on the tab in view, and showing
+another tab closes the open drawer and the row inspector. Switching tabs
+draws a graph result again from its seeded layout, drops the editor's undo
+history, and drops an Ask still waiting for its answer along with the
+question typed into Ask. Tabs are not kept across a reload.
 
 Two connection documents sit side by side with **Split editor** on the
 document tabs, or by dragging a document's tab to an edge of the pane. Drag
@@ -208,7 +211,7 @@ says so instead of reporting it done.
 **History** next to Styles opens a drawer listing the queries run on the
 connection, newest first, with when each ran and how it ended (rows and the
 node's row limit, the node's error, or an answer dropped by Stop waiting, a
-newer run or a connection change). **Open in editor**
+newer run, a connection change or closing its query tab). **Open in editor**
 puts one back in the query box (asking first over text that has not been
 run); nothing runs until you press Run. **Recording** turns keeping runs on
 or off for the connection, and **Clear…** forgets them all.
