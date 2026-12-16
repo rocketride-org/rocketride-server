@@ -756,14 +756,14 @@ def test_tokens_are_cached_and_refreshed_per_installation(rsa_private_key_pem):
         expiries = {'11': [2000.0, 5000.0], '22': [3000.0]}
         minted = []
 
-        def mint(app_id, pem, installation, session=None):
+        def mint(app_id, pem, installation, session=None, api_url=None):
             minted.append(installation)
             return f'tok-{installation}-{len(minted)}', expiries[installation].pop(0)
 
         with (
             patch(
                 'tool_github.credentials.github_client.find_repo_installation',
-                side_effect=lambda a, p, r, session=None: installations[r],
+                side_effect=lambda a, p, r, session=None, api_url=None: installations[r],
             ),
             patch('tool_github.credentials.github_client.mint_installation_token', side_effect=mint),
             patch('tool_github.credentials.time.time') as clock,
@@ -796,7 +796,7 @@ def test_two_refreshes_keep_every_token_a_secret(rsa_private_key_pem):
         expiries = iter([2000.0, 3000.0, 4000.0])
         minted = []
 
-        def mint(app_id, pem, installation, session=None):
+        def mint(app_id, pem, installation, session=None, api_url=None):
             minted.append(f'tok-{len(minted) + 1}')
             return minted[-1], next(expiries)
 

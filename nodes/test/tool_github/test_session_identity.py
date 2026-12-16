@@ -215,10 +215,9 @@ def test_a_redirect_to_another_host_carries_neither_cookie_nor_credential(monkey
         from tool_github import github_client
 
         with redirect_server(target_host='localhost', with_auth=True) as (base, seen):
-            monkeypatch.setattr(github_client, 'BASE_URL', base)
             session = github_client.no_cookie_session()
             try:
-                github_client._send('ghs_token_for_this_test', 'GET', '/login', session, timeout=5)
+                github_client._send('ghs_token_for_this_test', 'GET', '/login', session, api_url=base, timeout=5)
             finally:
                 session.close()
 

@@ -28,7 +28,7 @@ from ._stubs import scoped_stubs
 # Imported through the package, inside scoped_stubs like every test file here, so the
 # tool_github.* modules another file keeps in sys.modules are left as they were.
 with scoped_stubs():
-    from tool_github.github_client import call, mint_installation_token
+    from tool_github.github_client import BASE_URL, call, mint_installation_token
 
 APP_ID = os.getenv('GITHUB_APP_ID', '')
 INSTALLATION_ID = os.getenv('GITHUB_APP_INSTALLATION_ID', '')
@@ -47,9 +47,9 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_mint_installation_token_and_call_api():
-    token, expiry = mint_installation_token(APP_ID, PRIVATE_KEY, INSTALLATION_ID)
+    token, expiry = mint_installation_token(APP_ID, PRIVATE_KEY, INSTALLATION_ID, api_url=BASE_URL)
     assert token
     assert expiry > 0
 
-    data = call(token, 'GET', f'/repos/{REPO}')
+    data = call(token, 'GET', f'/repos/{REPO}', api_url=BASE_URL)
     assert data['full_name'] == REPO

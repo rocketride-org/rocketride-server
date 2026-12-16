@@ -51,6 +51,7 @@ def node(monkeypatch):
             get_token=Mock(return_value=TOKEN),
             redactor=github_client.Redactor(),
             session=github_client.no_cookie_session(),
+            api_url=github_client.BASE_URL,
         )
         # The options the call gathers: its own settings and its control's gates
         inst._call_options = call_options(github_client, default_repo='owner/repo', read_only=True)
@@ -460,7 +461,7 @@ def test_an_exhausted_rate_limit_error_chains_to_nothing(node, monkeypatch):
     # Retry-After past the legacy 30-second cap: call() gives up at once and raises.
     request.return_value = response({'message': 'secondary limit'}, 403, {**HEADERS, 'Retry-After': '60'})
     with pytest.raises(client.GitHubAPIError) as error:
-        client.call(TOKEN, 'GET', '/test')
+        client.call(TOKEN, 'GET', '/test', api_url=client.BASE_URL)
     assert error.value.status_code == 403
     # No __context__: the RateLimitError, whose response holds the request headers, is gone.
     assert error.value.__context__ is None
@@ -1026,13 +1027,13 @@ def test_invalid_tree_options_do_not_send_requests(node, args):
 def test_legacy_call_keeps_body_only_and_raises_http_errors(node):
     _, request, client = node
     request.return_value = response([{'name': 'existing-shape'}])
-    assert client.call(TOKEN, 'GET', '/test') == [{'name': 'existing-shape'}]
+    assert client.call(TOKEN, 'GET', '/test', api_url=client.BASE_URL) == [{'name': 'existing-shape'}]
     request.return_value = response({'message': 'Not Found'}, 404)
     with pytest.raises(client.GitHubAPIError, match='Not Found'):
-        client.call(TOKEN, 'GET', '/test')
+        client.call(TOKEN, 'GET', '/test', api_url=client.BASE_URL)
 
 
 def test_legacy_call_keeps_empty_dict_for_204(node):
     _, request, client = node
     request.return_value = response(None, 204, content=b'')
-    assert client.call(TOKEN, 'PUT', '/test') == {}
+    assert client.call(TOKEN, 'PUT', '/test', api_url=client.BASE_URL) == {}

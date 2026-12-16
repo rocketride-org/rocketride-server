@@ -40,7 +40,7 @@ import json
 import re
 from collections.abc import Mapping
 
-from ai.common.utils import decode_data_url
+from ai.common.utils import ConnectionOrigin, ConnectionOriginError, decode_data_url
 
 from . import credentials, github_client
 
@@ -338,6 +338,39 @@ def _map_credential(where: str, value):
     return credentials.AppCredential(app['appId'], app['privateKeyPem'], app['installationId'], app['rawKey'])
 
 
+# ==== API URL ================================================================
+
+
+def read_api_url(value, where: str = 'apiUrl') -> str:
+    """The GitHub API URL a setting names, as its origin's URL; ``''`` when the setting is empty.
+
+    http or https, a host, an optional port and path, no query or fragment: the rule every
+    connection URL follows (``ConnectionOrigin``). The message names ``where``, never the value.
+    """
+    text = _text(value)
+    if not text:
+        return ''
+    try:
+        return ConnectionOrigin.of(text).url
+    except ConnectionOriginError as exc:
+        raise ValueError(f'tool_github: {where} is not a usable API URL: {exc}') from None
+
+
+def connection_api_url(fields: Mapping, node_api_url: str) -> str:
+    """The API URL a node on a GitHub connection sends to: the connection's, github.com's when it names none.
+
+    The connection alone decides where its token goes: a node API URL that names another API is
+    refused rather than either one silently winning.
+    """
+    api_url = read_api_url(fields.get('apiUrl'), "the GitHub connection's API URL") or github_client.BASE_URL
+    if node_api_url and node_api_url != api_url:
+        raise ValueError(
+            "tool_github runs on a GitHub connection, so its API URL is the connection's; clear the node's "
+            'API URL, and set the API URL on the connection'
+        )
+    return api_url
+
+
 # ==== Options ================================================================
 
 
@@ -392,7 +425,8 @@ def read_control_options(cfg) -> dict:
 
     Returns:
         ``readOnly``, ``tools`` (the names; empty means every tool), ``graphqlAllowMutations``,
-        ``rateLimitBudgetSeconds`` and ``rateLimitMaxRetries``.
+        ``rateLimitBudgetSeconds``, ``rateLimitMaxRetries`` and ``apiUrl`` (``''`` when unset).
+        The API URL decides where every credential is sent, so it is the node's too.
 
     Raises:
         ValueError: ``tools`` is not a list of names, or a retry setting is out of its range.
@@ -405,6 +439,7 @@ def read_control_options(cfg) -> dict:
             cfg, 'rateLimitBudgetSeconds', github_client.DEFAULT_RETRY_BUDGET_SECONDS, 600
         ),
         'rateLimitMaxRetries': _whole_number(cfg, 'rateLimitMaxRetries', github_client.DEFAULT_MAX_RETRIES, 10),
+        'apiUrl': read_api_url(cfg.get('apiUrl')),
     }
 
 

@@ -30,8 +30,8 @@ def test_a_netrc_entry_for_github_does_not_replace_the_token(tmp_path, monkeypat
     monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', capture)
 
     with scoped_stubs():
-        from tool_github.github_client import _send
+        from tool_github.github_client import BASE_URL, _send
 
-        _send(TOKEN, 'GET', '/user', timeout=5)
+        _send(TOKEN, 'GET', '/user', api_url=BASE_URL, timeout=5)
 
     assert sent == [f'Bearer {TOKEN}']

@@ -13,6 +13,7 @@ from ._stubs import scoped_stubs
 
 with scoped_stubs(keep_modules=True):
     from tool_github.github_client import (
+        BASE_URL,
         call,
         GitHubAPIError,
         load_app_private_key,
@@ -104,7 +105,7 @@ def test_non_rate_limit_403(mock_request):
     mock_request.return_value = resp_403
 
     with pytest.raises(GitHubAPIError) as exc_info:
-        call('token', 'GET', '/test')
+        call('token', 'GET', '/test', api_url=BASE_URL)
 
     assert exc_info.value.status_code == 403
     assert 'Resource not accessible' in exc_info.value.message
@@ -130,7 +131,7 @@ def test_rate_limit_429_retry_after(mock_request, mock_sleep, mock_time):
 
     mock_request.side_effect = [resp_429, resp_429, resp_success]
 
-    result = call('token', 'GET', '/test')
+    result = call('token', 'GET', '/test', api_url=BASE_URL)
 
     assert result == {'success': True}
     assert mock_request.call_count == 3
@@ -153,7 +154,7 @@ def test_rate_limit_403_reset(mock_request, mock_sleep, mock_time):
     mock_request.side_effect = [resp_403, resp_403, resp_403, resp_403]
 
     with pytest.raises(GitHubAPIError) as exc_info:
-        call('token', 'GET', '/test')
+        call('token', 'GET', '/test', api_url=BASE_URL)
 
     assert exc_info.value.status_code == 403
     assert mock_request.call_count == 3
@@ -181,7 +182,7 @@ def test_rate_limit_retry_after_malformed(mock_request, mock_sleep, mock_time, b
 
     mock_request.side_effect = [resp_429, resp_success]
 
-    result = call('token', 'GET', '/test')
+    result = call('token', 'GET', '/test', api_url=BASE_URL)
 
     assert result == {'success': True}
     assert mock_request.call_count == 2
@@ -206,7 +207,7 @@ def test_rate_limit_excessive_wait_fails_fast(mock_request, mock_sleep, mock_tim
     mock_request.return_value = resp_429
 
     with pytest.raises(GitHubAPIError) as exc_info:
-        call('token', 'GET', '/test')
+        call('token', 'GET', '/test', api_url=BASE_URL)
 
     assert exc_info.value.status_code == 429
     assert 'rate limit' in exc_info.value.message
@@ -250,7 +251,7 @@ def test_mint_installation_token_success(mock_request, rsa_private_key_pem):
 
     mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': '2026-08-24T12:00:00Z'})
 
-    token, expiry = mint_installation_token('12345', rsa_private_key_pem, '67890')
+    token, expiry = mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
     assert token == 'ghs_abc123'
     assert expiry == 1787572800.0  # 2026-08-24T12:00:00Z as epoch seconds
@@ -293,7 +294,7 @@ def test_mint_installation_token_signature_is_bound_to_the_key(mock_request, rsa
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
     mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': '2026-08-24T12:00:00Z'})
-    mint_installation_token('12345', rsa_private_key_pem, '67890')
+    mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
     jwt_token = mock_request.call_args.kwargs['headers']['Authorization'].split(' ', 1)[1]
     signing_input, _, signature_b64 = jwt_token.rpartition('.')
@@ -316,7 +317,7 @@ def test_mint_installation_token_401(mock_request, rsa_private_key_pem):
     mock_request.return_value = resp
 
     with pytest.raises(GitHubAPIError) as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
     assert exc_info.value.status_code == 401
 
@@ -326,7 +327,7 @@ def test_mint_installation_token_network_error_raises_value_error(mock_request, 
     mock_request.side_effect = requests.ConnectionError('dns down')
 
     with pytest.raises(ValueError, match='GitHub App token request failed: dns down') as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
     assert not isinstance(exc_info.value, GitHubAPIError)
     assert isinstance(exc_info.value.__cause__, requests.ConnectionError)
@@ -337,7 +338,7 @@ def test_mint_installation_token_missing_fields(mock_request, rsa_private_key_pe
     mock_request.return_value = _mint_response({'token': 'ghs_abc123'})  # missing expires_at
 
     with pytest.raises(GitHubAPIError, match='missing token/expires_at'):
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
 
 @patch('requests.Session.request')
@@ -347,7 +348,7 @@ def test_mint_installation_token_non_json_body_is_github_error(mock_request, rsa
     mock_request.return_value = resp
 
     with pytest.raises(GitHubAPIError, match='installation token response is not JSON') as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
     assert exc_info.value.status_code == 200
 
@@ -357,7 +358,7 @@ def test_mint_installation_token_non_object_body_is_github_error(mock_request, r
     mock_request.return_value = _mint_response(['not', 'an', 'object'])
 
     with pytest.raises(GitHubAPIError, match='missing token/expires_at'):
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
 
 @patch('requests.Session.request')
@@ -365,7 +366,7 @@ def test_mint_installation_token_malformed_expires_at_is_github_error(mock_reque
     mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': 'soon'})
 
     with pytest.raises(GitHubAPIError, match='invalid expires_at: soon') as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api_url=BASE_URL)
 
     assert exc_info.value.status_code == 201
 
@@ -375,7 +376,7 @@ def test_handed_of_reuses_the_provider_the_node_passes_in():
     with scoped_stubs():
         from tool_github.github_client import Handed
 
-        handed = Handed(lambda: 'ghs_minted')
+        handed = Handed(lambda: 'ghs_minted', api_url=BASE_URL)
         assert Handed.of(handed) is handed
         assert Handed.of('ghs_plain')() == 'ghs_plain'
         handed()

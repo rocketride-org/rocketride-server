@@ -958,10 +958,10 @@ def test_a_transport_failure_in_a_legacy_call_never_quotes_the_header(monkeypatc
     from ._stubs import scoped_stubs
 
     with scoped_stubs():
-        from tool_github.github_client import call
+        from tool_github.github_client import BASE_URL, call
 
         with pytest.raises(ValueError) as error:
-            call(f'{SENTINEL_PAT}\nsecond-half', 'GET', '/repos/acme/api')
+            call(f'{SENTINEL_PAT}\nsecond-half', 'GET', '/repos/acme/api', api_url=BASE_URL)
     shown = f'{error.value} {error.value!r}'
     assert SENTINEL_PAT not in shown
     assert 'second-half' not in shown

@@ -31,6 +31,19 @@
 			"secret": true,
 			"required": true
 		},
+		"github_connection.apiUrl": {
+			"type": "string",
+			"title": "API URL (optional)",
+			"description": "The GitHub API this connection's token is for. Empty is github.com (https://api.github.com). GitHub Enterprise Server: https://HOST/api/v3. GitHub Enterprise Cloud with data residency: https://api.SUBDOMAIN.ghe.com. The node sends the token only to this API.",
+			"format": "url"
+		},
+		"github.apiUrl": {
+			"type": "string",
+			"title": "GitHub API URL",
+			"description": "The GitHub API this node's own credentials (a GitHub App, or a credential map) are for. Empty is github.com (https://api.github.com). GitHub Enterprise Server: https://HOST/api/v3. GitHub Enterprise Cloud with data residency: https://api.SUBDOMAIN.ghe.com. A node on a GitHub connection takes the connection's API URL: leave this empty there.",
+			"default": "",
+			"optional": true
+		},
 		"github.token": {
 			"type": "string",
 			"title": "Personal Access Token (with a credential map)",
@@ -228,23 +241,24 @@
 		"github.graphqlAllowMutations",
 		"github.graphqlMaxResponseBytes",
 		"github.rateLimitBudgetSeconds",
-		"github.rateLimitMaxRetries"
+		"github.rateLimitMaxRetries",
+		"github.apiUrl"
 	],
 	//
 	// Optional:
 	//		The fields of this node's GitHub connection: its personal access
-	//		token. They are this node's own fields, defined above; beginGlobal
-	//		reads them with self.server.credentials('github'). "when": only a
-	//		Personal Access Token node with no credential map asks for a
-	//		connection; a GitHub App node, and a PAT node with a map (its rows
-	//		hold their own credentials), reach GitHub directly and ask for
-	//		none.
+	//		token and its API URL. They are this node's own fields, defined
+	//		above; beginGlobal reads them with self.server.credentials('github').
+	//		"when": only a Personal Access Token node with no credential map
+	//		asks for a connection; a GitHub App node, and a PAT node with a map
+	//		(its rows hold their own credentials), reach GitHub directly and
+	//		ask for none.
 	//
 	"credentials": {
 		"type": "github",
 		"label": "GitHub",
-		"description": "The GitHub REST and GraphQL API (api.github.com), with a personal access token. The connection reaches every repository and organization the token can: give the token only the repositories and permissions the node needs.",
-		"properties": ["github.pat"],
+		"description": "The GitHub REST and GraphQL API (api.github.com, or a GitHub Enterprise API at the connection's API URL), with a personal access token. The connection reaches every repository and organization the token can: give the token only the repositories and permissions the node needs.",
+		"properties": ["github.pat", "github_connection.apiUrl"],
 		"when": { "authType": ["pat"], "credentialMap": [null] }
 	}
 }

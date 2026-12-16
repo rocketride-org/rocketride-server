@@ -180,7 +180,10 @@ def _raise_github_error(resp: requests.Response) -> None:
     raise GitHubAPIError(resp.status_code, msg, headers=resp.headers, body=body)
 
 
+#: The API URL of github.com: the node's start picks it when neither the node nor its GitHub connection names another.
 BASE_URL = 'https://api.github.com'
+#: Where GitHub Enterprise Server serves its REST API; its GraphQL endpoint is /api/graphql, beside it.
+_ENTERPRISE_REST_ROOT = '/api/v3'
 _CALL_TRANSPORT_FAILURE = 'GitHub request failed before an answer arrived. Check connectivity and retry.'
 DEFAULT_TIMEOUT = 30
 
@@ -216,8 +219,22 @@ def _auth_headers(token: str) -> dict:
     return {'Authorization': f'Bearer {token}', **_API_HEADERS}
 
 
-def _send(token: str, method: str, path: str, session=None, **kwargs) -> requests.Response:
-    """Send one request to GitHub with ``token`` as its bearer, through ``session``.
+def _url(api_url: str | None, path: str) -> str:
+    """The URL of ``path`` on the GitHub API at ``api_url``.
+
+    GitHub Enterprise Server serves REST under ``/api/v3`` and GraphQL at ``/api/graphql``, beside
+    it rather than under it; github.com, GHE.com and a test server serve GraphQL under the API URL.
+    The node's start chooses ``api_url``; a request without one is refused, never sent to github.com.
+    """
+    if not api_url:
+        raise RuntimeError('tool_github: this request names no GitHub API URL; the node sets it when it starts')
+    if path == '/graphql' and api_url.endswith(_ENTERPRISE_REST_ROOT):
+        return api_url.removesuffix(_ENTERPRISE_REST_ROOT) + '/api/graphql'
+    return api_url + path
+
+
+def _send(token: str, method: str, path: str, session=None, *, api_url: str | None, **kwargs) -> requests.Response:
+    """Send one request to the GitHub API at ``api_url`` with ``token`` as its bearer, through ``session``.
 
     A call with no session went through ``requests.request``, which builds a session for that one
     request with the environment read and the default cookie policy, and throws it away -- so the
@@ -227,9 +244,9 @@ def _send(token: str, method: str, path: str, session=None, **kwargs) -> request
     the call by the shared helper, which holds both rules, and closed again.
     """
     if session is not None:
-        return session.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+        return session.request(method, _url(api_url, path), headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
     with closing(no_cookie_session()) as own:
-        return own.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+        return own.request(method, _url(api_url, path), headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
 
 
 def load_app_private_key(pem_text: str):
@@ -255,7 +272,9 @@ def sign_app_jwt(app_id: str, private_key_pem: str) -> str:
     return jwt.encode(claims, key, algorithm='RS256')
 
 
-def mint_installation_token(app_id: str, private_key_pem: str, installation_id: str, session=None) -> tuple[str, float]:
+def mint_installation_token(
+    app_id: str, private_key_pem: str, installation_id: str, session=None, *, api_url: str | None
+) -> tuple[str, float]:
     """Mint a short-lived GitHub App installation token.
 
     POSTs to ``/app/installations/{installation_id}/access_tokens`` authenticated
@@ -272,6 +291,7 @@ def mint_installation_token(app_id: str, private_key_pem: str, installation_id: 
             'POST',
             f'/app/installations/{installation_id}/access_tokens',
             session,
+            api_url=api_url,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException as exc:
@@ -307,7 +327,7 @@ def mint_installation_token(app_id: str, private_key_pem: str, installation_id: 
     return token, expiry
 
 
-def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session=None) -> str:
+def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session=None, *, api_url: str | None) -> str:
     """Return the ID of the App's installation on ``repo`` (``GET /repos/{repo}/installation``, App JWT).
 
     ``repo`` must already be a valid ``owner/repo``. Raises ``CredentialError`` naming the
@@ -324,6 +344,7 @@ def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session
             'GET',
             _checked_path(f'/repos/{repo}/installation'),
             session,
+            api_url=api_url,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException:
@@ -362,6 +383,7 @@ def call(
     params: dict | None = None,
     body: dict | None = None,
     session=None,
+    api_url: str | None,
 ) -> Any:
     """Make an authenticated GitHub API call and return the parsed JSON body.
 
@@ -369,7 +391,7 @@ def call(
     Returns an empty dict for 204 No Content responses. ``session`` is the caller's own, which
     reads nothing from the environment and keeps no cookie through a redirect.
     """
-    resp = _exchange(token, method, path, params=params, body=body, session=session)
+    resp = _exchange(token, method, path, params=params, body=body, session=session, api_url=api_url)
     if resp.status_code == 204:
         return {}
     try:
@@ -390,6 +412,7 @@ def _exchange(
     params: dict | None = None,
     body: dict | None = None,
     session=None,
+    api_url: str | None,
 ) -> requests.Response:
     """Send one authenticated request with the node's retry policy and return a 2xx response.
 
@@ -406,6 +429,7 @@ def _exchange(
                 method.upper(),
                 checked,
                 session,
+                api_url=api_url,
                 params={k: v for k, v in (params or {}).items() if v is not None},
                 json=body,
                 timeout=DEFAULT_TIMEOUT,
@@ -809,16 +833,20 @@ class Handed:
     has in hand, so no signature between here and the send has to grow one.
     """
 
-    def __init__(self, credential: Credential, redactor: Redactor | None = None, session=None) -> None:
+    def __init__(
+        self, credential: Credential, redactor: Redactor | None = None, session=None, *, api_url: str | None
+    ) -> None:
         self._credential = credential
         self.tokens: list[str] = []
         self.redactor = redactor
         self.session = session
+        self.api_url = api_url
 
     @classmethod
     def of(cls, credential: Credential | Handed) -> Handed:
         """``credential`` itself when it is already one of these, else a new provider around it."""
-        return credential if isinstance(credential, cls) else cls(credential)
+        # A bare credential names no GitHub API, so a request through the new provider is refused
+        return credential if isinstance(credential, cls) else cls(credential, api_url=None)
 
     def __call__(self) -> str:
         token = self._credential() if callable(self._credential) else self._credential
@@ -827,7 +855,7 @@ class Handed:
 
 
 def request_with_backoff(
-    credential: Credential,
+    credential: Handed,
     method: str,
     path: str,
     *,
@@ -870,7 +898,14 @@ def request_with_backoff(
     while True:
         token = credential() if callable(credential) else credential
         try:
-            resp = _send(token, method.upper(), path, getattr(credential, 'session', None), **kwargs)
+            resp = _send(
+                token,
+                method.upper(),
+                path,
+                getattr(credential, 'session', None),
+                api_url=credential.api_url,
+                **kwargs,
+            )
             content = _read_body(resp, max_bytes)
         except requests.RequestException:
             raise ValueError('GitHub request failed') from None
