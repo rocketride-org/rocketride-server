@@ -31,9 +31,9 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 | Tool | Input | Result / semantics |
 |---|---|---|
-| `run_pipeline` | `{pipeline, inputs?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, task_token, projectId, source, result?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
+| `run_pipeline` | `{pipeline, inputs?, input_type?, ttl?, use_existing?, source?, threads?, pipelineTraceLevel?}` | `{ok, task_token, projectId, source, input_type?, result?, note?}`. Inline pipeline **only** (no filepath). With `inputs` it is a **one-shot**: the string is sent, `result` comes back inline, and the token is finished — don't poll it. A `chat`-source pipeline gets `inputs` as a chat question (`input_type: auto`); the answer is `result.answers`. `input_type: question\|data` forces it (e.g. a `webhook` source that feeds both text and questions). **Keep `projectId` + `source`**: they key the log tools. `pipelineTraceLevel?`: `none\|metadata\|summary\|full`, server default `summary`. |
 | `run_dropper_pipe` | like `run_pipeline` (incl. `pipelineTraceLevel?`), minus `inputs` | `{ok, task_token, upload_url, dropper_url, projectId, source}`. Out-of-band file ingress: multipart-POST files to `upload_url`, or hand the user `dropper_url` (browser drag-drop). URLs carry only the public `pk_` key — never the control token. |
-| `send_data` | `{task_token, input}` | Sends to a running task; result inline. `input` is a **string** — serialize JSON; there is no chat operation (chat pipelines → SDK fallback). |
+| `send_data` | `{task_token, input, input_type?}` | Sends to a running task; result inline. `input` is a **string** — serialize JSON. A chat pipeline's task gets a chat question: routing comes from what `run_pipeline` recorded, else from the pipeline the task runs (needs `task.monitor`); when that can't be read, raw data unless `input_type: question`. An empty or `null` `input_type` is refused. `note` explains an empty result. |
 | `send_files` | `{task_token, files: [path]}` | **Local (loopback-bound) engines only** — paths on the engine host's filesystem. Deployed engines don't list it and refuse it (`Unavailable`); use `run_dropper_pipe`. |
 | `terminate` | `{task_token}` | Stops the task. |
 
@@ -95,7 +95,7 @@ chapters/console but **empty traces**.
 1. **`run_pipeline` does not validate first** — the skills' mandatory `validate_pipeline` +
    re-validate loop is the only guard. Never run without a clean result in hand.
 2. **No cost preflight** — Gate C.5 stays a skills-side estimate and hard stop.
-3. **Strings-only input, no chat tool** — serialize JSON; drive chat pipelines via the SDK.
+3. **Strings-only input** — serialize JSON. Chat questions are text only: no instructions, examples or history (use the SDK's `Question` for those).
 4. **`list_components` has no lanes** — select from it if live, but **wire** from the bundled
    L1 index / `describe_component`.
 5. **No `get_run_result` and none planned** — results are inline; evidence is `log_*`.

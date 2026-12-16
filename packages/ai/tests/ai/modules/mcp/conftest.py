@@ -176,6 +176,14 @@ class FakeEngineClient:
         self._task_statuses = list(task_statuses) if task_statuses is not None else [{'state': 5, 'completed': True}]
         self.get_task_status_calls = []
 
+        # -- routing (get_task_pipeline) --
+        # The pipeline each running task runs, by token; a token not here is unknown to the engine.
+        # An entry may be an Exception instance to raise (no task.monitor permission, say).
+        self.task_pipelines = {}
+        self.get_task_pipeline_calls = []
+        # What use() reports as `reused`: True when use_existing handed back a running task
+        self.reuse = False
+
         # -- per-caller identity (Task 5) --
         # `auth` records the credential this instance was constructed with,
         # for tests asserting engine_factory() built a per-caller client from
@@ -227,6 +235,7 @@ class FakeEngineClient:
             'id': 'abcd1234.websrc',
             'projectId': 'proj-fake',
             'source': 'src-fake',
+            'reused': self.reuse,
             **kwargs,
         }
 
@@ -300,6 +309,13 @@ class FakeEngineClient:
 
     async def deploy_remove(self, project_id, team_id):
         return self._deploy('remove', project_id=project_id, team_id=team_id)
+
+    async def get_task_pipeline(self, token):
+        self.get_task_pipeline_calls.append(token)
+        pipeline = self.task_pipelines.get(token)
+        if isinstance(pipeline, Exception):
+            raise pipeline
+        return pipeline
 
     async def get_task_status(self, token):
         self.get_task_status_calls.append(token)

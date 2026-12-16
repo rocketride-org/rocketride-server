@@ -141,6 +141,340 @@ async def test_run_pipeline_without_inputs_does_not_call_send(fake_engine):
     assert tasks.get(fake_engine._token) is not None
 
 
+# --- chat pipelines: the input goes to the questions lane (#3934) ----------
+
+# A chat pipeline: the chat source's questions lane feeds the LLM, the only lane read from the source
+CHAT_PIPE = {
+    'source': 'chat_1',
+    'components': [
+        {'id': 'chat_1', 'provider': 'chat'},
+        {'id': 'llm_1', 'provider': 'llm_openai', 'input': [{'lane': 'questions', 'from': 'chat_1'}]},
+        {'id': 'response_1', 'provider': 'response', 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
+    ],
+}
+
+# A webhook source feeds text and questions: which one a plain input is meant for is the caller's call
+MIXED_PIPE = {
+    'source': 'webhook_1',
+    'components': [
+        {'id': 'webhook_1', 'provider': 'webhook'},
+        {'id': 'parse_1', 'provider': 'parse', 'input': [{'lane': 'text', 'from': 'webhook_1'}]},
+        {'id': 'llm_1', 'provider': 'llm_openai', 'input': [{'lane': 'questions', 'from': 'webhook_1'}]},
+    ],
+}
+
+
+def _sent_question(sent):
+    """The question text of a send, checked to be a Question on the questions lane."""
+    import json
+
+    assert sent['mimetype'] == execution.QUESTION_MIMETYPE
+    body = json.loads(sent['data'])
+    return [q['text'] for q in body['questions']]
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_sends_a_chat_pipelines_input_as_a_question(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': CHAT_PIPE, 'inputs': 'What is RocketRide?'}
+    )
+
+    assert result['ok'] is True
+    assert result['input_type'] == 'question'
+    assert len(fake_engine.sent) == 1
+    assert _sent_question(fake_engine.sent[0]) == ['What is RocketRide?']
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_sends_raw_data_when_the_source_feeds_other_lanes_too(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': MIXED_PIPE, 'inputs': 'hi'})
+
+    assert result['input_type'] == 'data'
+    assert fake_engine.sent == [{'token': fake_engine._token, 'data': 'hi', 'objinfo': None, 'mimetype': None}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pipeline', [MIXED_PIPE, PIPE])
+async def test_run_pipeline_input_type_question_wins(fake_engine, pipeline):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': pipeline, 'inputs': 'ask', 'input_type': 'question'}
+    )
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['ask']
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_input_type_data_sends_a_chat_pipelines_input_raw(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': CHAT_PIPE, 'inputs': 'raw', 'input_type': 'data'}
+    )
+
+    assert result['input_type'] == 'data'
+    assert fake_engine.sent[0]['mimetype'] is None
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_refuses_a_bad_input_type_before_starting_a_task(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': CHAT_PIPE, 'inputs': 'x', 'input_type': 'chat'}
+    )
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'BadRequest'
+    assert fake_engine.used == [] and fake_engine.sent == []
+
+
+@pytest.mark.asyncio
+async def test_send_data_to_a_chat_task_sends_a_question(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    started = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE})
+
+    result = await registry.handler('send_data')(
+        fake_engine, tasks, {'task_token': started['task_token'], 'input': 'And then?'}
+    )
+
+    assert result['ok'] is True
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['And then?']
+
+
+@pytest.mark.asyncio
+async def test_send_data_to_an_unknown_task_sends_data_unless_asked(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    handler = registry.handler('send_data')
+
+    assert (await handler(fake_engine, tasks, {'task_token': 'other', 'input': 'a'}))['input_type'] == 'data'
+    assert fake_engine.sent[0]['mimetype'] is None
+
+    result = await handler(fake_engine, tasks, {'task_token': 'other', 'input': 'b', 'input_type': 'question'})
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[1]) == ['b']
+
+
+@pytest.mark.asyncio
+async def test_no_output_says_a_chat_question_was_sent_as_data(fake_engine):
+    # The reason sits in the reply, not only in the server log
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    fake_engine._result = {'name': 'x', 'objectId': 'o'}
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': CHAT_PIPE, 'inputs': 'q', 'input_type': 'data'}
+    )
+
+    assert 'no output' in result['note']
+    assert 'input_type "question"' in result['note']
+
+
+@pytest.mark.asyncio
+async def test_an_answer_carries_no_note(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    fake_engine._result = {'answers': ['RocketRide is ...'], 'result_types': {'answers': 'answers'}}
+
+    result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE, 'inputs': 'q'})
+
+    assert result['result']['answers'] == ['RocketRide is ...']
+    assert 'note' not in result
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_reads_the_lanes_of_the_source_the_caller_selects(fake_engine):
+    # The SDK writes the source argument over the definition's: the lanes are the selected source's
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    pipe = {
+        'source': 'chat_1',
+        'components': CHAT_PIPE['components'] + MIXED_PIPE['components'],
+    }
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': pipe, 'source': 'webhook_1', 'inputs': 'raw text'}
+    )
+
+    assert result['input_type'] == 'data'
+    assert fake_engine.sent[0]['data'] == 'raw text' and fake_engine.sent[0]['mimetype'] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['run_pipeline', 'send_data'])
+@pytest.mark.parametrize('value', ['', None])
+async def test_an_empty_or_null_input_type_is_refused_not_taken_as_auto(fake_engine, tool, value):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    args = {'pipeline': CHAT_PIPE, 'inputs': 'x'} if tool == 'run_pipeline' else {'task_token': 't', 'input': 'x'}
+
+    result = await registry.handler(tool)(fake_engine, tasks, {**args, 'input_type': value})
+
+    assert result['ok'] is False and result['error_type'] == 'BadRequest'
+    assert fake_engine.used == [] and fake_engine.sent == [] and fake_engine.get_task_pipeline_calls == []
+
+
+@pytest.mark.asyncio
+async def test_send_data_keeps_asking_questions_after_the_tasks_entry_is_evicted(fake_engine, monkeypatch):
+    from ai.modules.mcp import registry as registry_mod
+
+    monkeypatch.setattr(registry_mod, 'MAX_TASKS', 2)
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    started = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE})
+    token = started['task_token']
+    tasks.add('later-1', pipeline_ref='<inline>')
+    tasks.add('later-2', pipeline_ref='<inline>')
+    assert tasks.get(token) is None  # evicted
+
+    result = await registry.handler('send_data')(fake_engine, tasks, {'task_token': token, 'input': 'Still there?'})
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['Still there?']
+
+
+@pytest.mark.asyncio
+async def test_send_data_after_a_one_shot_run_still_asks_questions(fake_engine):
+    # run_pipeline drops a one-shot run's entry, but the engine task can still take input
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    started = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE, 'inputs': 'first'})
+    token = started['task_token']
+    assert tasks.get(token) is None
+
+    result = await registry.handler('send_data')(fake_engine, tasks, {'task_token': token, 'input': 'second'})
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[1]) == ['second']
+
+
+@pytest.mark.asyncio
+async def test_a_reused_task_is_routed_by_the_pipeline_it_runs_not_the_one_passed(fake_engine):
+    # The engine hands back a running task and ignores the submitted definition
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    fake_engine.reuse = True
+    fake_engine.task_pipelines[fake_engine._token] = MIXED_PIPE
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': CHAT_PIPE, 'use_existing': True, 'inputs': 'hello'}
+    )
+
+    assert result['input_type'] == 'data'
+    assert fake_engine.sent[0]['mimetype'] is None
+    assert tasks.source_lanes(result['task_token']) == ['questions', 'text']
+
+
+@pytest.mark.asyncio
+async def test_a_reused_task_keeps_the_lanes_recorded_when_it_started(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE})
+    fake_engine.reuse = True
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': MIXED_PIPE, 'use_existing': True, 'inputs': 'again'}
+    )
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['again']
+    assert fake_engine.get_task_pipeline_calls == []  # recorded: no engine lookup
+
+
+@pytest.mark.asyncio
+async def test_use_existing_that_starts_a_new_task_is_routed_by_the_definition(fake_engine):
+    # No task was running: the engine launched the submitted pipeline and says reused=False
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': CHAT_PIPE, 'use_existing': True, 'inputs': 'hello'}
+    )
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['hello']
+    assert fake_engine.get_task_pipeline_calls == []
+
+
+@pytest.mark.asyncio
+async def test_send_data_recovers_routing_dropped_at_the_route_limit(fake_engine, monkeypatch):
+    from ai.modules.mcp import registry as registry_mod
+
+    monkeypatch.setattr(registry_mod, 'MAX_ROUTES', 1)
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    started = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE})
+    token = started['task_token']
+    tasks.add('later', source_lanes=['text'])
+    assert tasks.source_lanes(token) is None  # dropped at the limit
+    fake_engine.task_pipelines[token] = CHAT_PIPE
+
+    result = await registry.handler('send_data')(fake_engine, tasks, {'task_token': token, 'input': 'Still there?'})
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['Still there?']
+    assert fake_engine.get_task_pipeline_calls == [token]
+
+
+@pytest.mark.asyncio
+async def test_send_data_sends_data_when_the_pipeline_cannot_be_read(fake_engine):
+    # No task.monitor permission, say: routing falls back to raw data and the send still goes
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    fake_engine.task_pipelines['other'] = PermissionError('task.monitor')
+
+    result = await registry.handler('send_data')(fake_engine, tasks, {'task_token': 'other', 'input': 'x'})
+
+    assert result['ok'] is True and result['input_type'] == 'data'
+
+
+def test_source_lanes_reads_the_lanes_fed_from_the_source():
+    assert execution._source_lanes(CHAT_PIPE, None) == ['questions']
+    assert execution._source_lanes(MIXED_PIPE, None) == ['questions', 'text']
+    # The engine's source id stands in when the definition names none
+    assert execution._source_lanes({'components': CHAT_PIPE['components']}, 'chat_1') == ['questions']
+    # Unknown, not "reads nothing"
+    assert execution._source_lanes(PIPE, None) is None
+    assert execution._source_lanes({'source': 'a', 'components': 'bad'}, None) is None
+    # The caller's source wins over the definition's, as the SDK applies it
+    assert execution._source_lanes(MIXED_PIPE, 'src-fake', 'chat_1') is None
+    assert execution._source_lanes({**MIXED_PIPE, 'source': 'other'}, None, 'webhook_1') == ['questions', 'text']
+    # A definition wrapped as {'pipeline': {...}} is read as the SDK runs it
+    assert execution._source_lanes({'pipeline': CHAT_PIPE}, None) == ['questions']
+
+
 # --- send_data ---------------------------------------------------------------
 
 
@@ -178,7 +512,7 @@ async def test_send_data_returns_result(fake_engine):
 
     result = await registry.handler('send_data')(fake_engine, tasks, {'task_token': 'tok-1', 'input': 'payload'})
 
-    assert result == {'ok': True, 'result': fake_engine._result}
+    assert result == {'ok': True, 'input_type': 'data', 'result': fake_engine._result}
     assert fake_engine.sent == [{'token': 'tok-1', 'data': 'payload', 'objinfo': None, 'mimetype': None}]
 
 

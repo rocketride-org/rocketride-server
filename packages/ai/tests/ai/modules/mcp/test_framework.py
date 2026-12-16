@@ -144,6 +144,44 @@ def test_task_registry_add_get_list_remove():
     assert reg.list() == []
 
 
+def test_task_registry_keeps_source_lanes_past_eviction_until_removed(monkeypatch):
+    from ai.modules.mcp import registry as registry_mod
+
+    monkeypatch.setattr(registry_mod, 'MAX_TASKS', 1)
+    reg = TaskRegistry()
+    reg.add('chat', pipeline_ref='<inline>', source_lanes=['questions'])
+    reg.add('other', pipeline_ref='<inline>')
+
+    assert reg.get('chat') is None
+    assert reg.source_lanes('chat') == ['questions']
+    assert reg.source_lanes('other') is None
+
+    reg.remove('chat')
+    assert reg.source_lanes('chat') is None
+
+
+def test_task_registry_remove_can_keep_routing():
+    reg = TaskRegistry()
+    reg.add('chat', source_lanes=['questions'])
+
+    reg.remove('chat', keep_routing=True)
+
+    assert reg.get('chat') is None
+    assert reg.source_lanes('chat') == ['questions']
+
+
+def test_task_registry_bounds_the_source_lanes_it_keeps(monkeypatch):
+    from ai.modules.mcp import registry as registry_mod
+
+    monkeypatch.setattr(registry_mod, 'MAX_ROUTES', 2)
+    reg = TaskRegistry()
+    for token in ('a', 'b', 'c'):
+        reg.add(token, source_lanes=['questions'])
+
+    assert reg.source_lanes('a') is None
+    assert reg.source_lanes('c') == ['questions']
+
+
 def test_task_registry_get_missing_returns_none():
     reg = TaskRegistry()
 
