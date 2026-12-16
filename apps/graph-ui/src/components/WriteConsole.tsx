@@ -28,8 +28,8 @@
 // read sent here is asked about too. Runs go through the shared statement
 // runner with graph/writeConfig.ts hooks, never superseded; QueryView holds
 // that runner (useWriteRunner) above its connection gate, so a write dropped by
-// a reconnect still says so when the drawer comes back, and a write that
-// answers or fails with the drawer closed opens it again. Once the node
+// a reconnect still says so, and a write that answers, fails or is dropped
+// with the drawer closed opens it again. Once the node
 // refuses `execute`, the button is disabled with the node's sentence until
 // Try again; that is the app's memory of the refusal, not a permission check.
 // Writes are not recorded in History.
@@ -40,9 +40,9 @@ import type { CSSProperties } from 'react';
 import { Banner, Button, ConfirmDialog, DetailPanel, Section } from 'shell';
 import { announce, clearExecuteOff, gatedControl, isExecuteRefusal, useExecuteGate, useStatementRunner } from 'shared/explorer';
 import type { IStatementRunner } from 'shared/explorer';
-import type { GraphEndpoint, GraphSession } from '../connect';
+import type { CypherDialect, GraphEndpoint, GraphSession } from '../connect';
 import type { IGraphFailureNotice } from '../graph/runConfig';
-import { requestWrite, writeRunHooks } from '../graph/writeConfig';
+import { requestWrite, writeRunHooks, writeSummary } from '../graph/writeConfig';
 import type { IWriteRun } from '../graph/writeConfig';
 
 /** Returned rows shown as JSON. */
@@ -63,20 +63,26 @@ export type WriteRunner = IStatementRunner<IWriteRun, IGraphFailureNotice>;
  *
  * @param session - The connection's session, or null while not connected.
  * @param key - The endpoint key whose execute gate a refusal closes.
- * @param onSettled - Fired when a write answers or fails, so the view can open the drawer that shows it.
+ * @param dialect - The node's dialect, which says whether its affected count is real.
+ * @param onSettled - Fired when a write answers, fails or is dropped, so the view can open the drawer that shows it.
  * @returns The runner.
  */
-export function useWriteRunner(session: GraphSession | null, key: string, onSettled: () => void): WriteRunner {
+export function useWriteRunner(session: GraphSession | null, key: string, dialect: CypherDialect | null, onSettled: () => void): WriteRunner {
 	const runner = useStatementRunner({
 		...writeRunHooks(session, key),
 		onFinished: (end) => {
-			if (end.shown) announce(`The write finished: ${end.shown.affected ?? 0} affected`);
+			if (end.shown) announce(`The write finished: ${writeSummary(end.shown, dialect)}`);
 			onSettled();
 		},
 	});
 	// A new session drops the old one's call, so its answer is never shown.
 	const { dropRun } = runner;
 	useEffect(() => () => dropRun('The connection changed, so the answer to the last write was dropped. The statement may still have run on the node.'), [session, dropRun]);
+	// A dropped write opens the drawer too, so its "may still have run" notice is seen.
+	// Keyed on the drop alone: a new onSettled each render must not reopen a drawer the user closed.
+	const dropped = runner.abandonNotice !== null;
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	useEffect(() => { if (dropped) onSettled(); }, [dropped]);
 	return runner;
 }
 
@@ -86,6 +92,8 @@ export interface WriteConsoleProps {
 	runner: WriteRunner;
 	/** The connection; its key holds the execute gate. */
 	endpoint: GraphEndpoint;
+	/** The node's dialect, which says whether its affected count is real. */
+	dialect: CypherDialect | null;
 	/** Whether the drawer is open. */
 	open: boolean;
 	/** Fired when the user dismisses the drawer. */
@@ -100,7 +108,7 @@ export interface WriteConsoleProps {
  * @param props - {@link WriteConsoleProps}.
  * @returns The drawer.
  */
-export const WriteConsole: React.FC<WriteConsoleProps> = ({ runner, endpoint, open, onClose, editorText }) => {
+export const WriteConsole: React.FC<WriteConsoleProps> = ({ runner, endpoint, dialect, open, onClose, editorText }) => {
 	const gate = useExecuteGate(endpoint.key);
 	// The statement waiting on the confirm prompt, and how to answer it.
 	const [ask, setAsk] = useState<{ cypher: string; answer: (ok: boolean) => void } | null>(null);
@@ -150,7 +158,7 @@ export const WriteConsole: React.FC<WriteConsoleProps> = ({ runner, endpoint, op
 				)}
 				{runner.abandonNotice && <Banner variant="warning">{runner.abandonNotice}</Banner>}
 				{shown?.reply && (
-					<Section label={`${shown.affected ?? 0} affected · ${rows.length} rows returned`}>
+					<Section label={writeSummary(shown, dialect)}>
 						<pre style={styles.code}>{shown.cypher}</pre>
 						{shown.reply.truncated && <Banner variant="warning">The write is saved. It returned more rows than the node&apos;s cap, so only the first are shown.</Banner>}
 						{rows.length > SHOWN_ROWS && (

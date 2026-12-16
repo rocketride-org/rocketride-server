@@ -30,13 +30,14 @@
 // refusal teaches the connection's execute gate: the write button is then
 // disabled with that sentence. A reply without its `rows` list or a numeric
 // `affected_rows` is `malformed`, never shown as nothing changed; a write with
-// no answer (`timeout`) says it may still have run. The runner
+// no answer (`timeout`) says it may still have run. The AGE node counts no
+// writes, so on AGE no changed count is shown (writeSummary). The runner
 // for these hooks never supersedes: the replaced write could still commit.
 // =============================================================================
 
 import { ExplorerToolError, describeError, executeGate, learnExecuteOff } from 'shared/explorer';
 import type { IBatchHooks, IRunTarget, IStatementRunBase } from 'shared/explorer';
-import type { ExecuteResult, GraphSession } from '../connect/types';
+import type { CypherDialect, ExecuteResult, GraphSession } from '../connect/types';
 import { pendingRun } from './runConfig';
 import type { IGraphFailureNotice } from './runConfig';
 
@@ -58,6 +59,21 @@ function checkExecuteReply(reply: unknown): ExplorerToolError | null {
 	const record = (reply ?? {}) as Partial<Record<'rows' | 'affected_rows', unknown>>;
 	if (Array.isArray(record.rows) && typeof record.affected_rows === 'number') return null;
 	return new ExplorerToolError({ kind: 'malformed', tool: 'execute', message: 'execute answered without its rows list or affected_rows count.' });
+}
+
+/**
+ * The line that sums up an answered write. The AGE node has no write
+ * counters and sends its returned-row count as `affected_rows`, so on AGE no
+ * changed count is stated: a write without RETURN would read as one that
+ * changed nothing, and sending it again would write twice.
+ *
+ * @param run - The answered write.
+ * @param dialect - The node's dialect, or null while unknown.
+ * @returns The line.
+ */
+export function writeSummary(run: Pick<IWriteRun, 'affected' | 'rowCount'>, dialect: CypherDialect | null): string {
+	const returned = `${run.rowCount ?? 0} rows returned`;
+	return dialect === 'age' ? `${returned} · this node does not count changed items` : `${run.affected ?? 0} affected · ${returned}`;
 }
 
 /**

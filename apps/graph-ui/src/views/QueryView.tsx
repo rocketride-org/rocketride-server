@@ -332,7 +332,7 @@ const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, compl
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
 			<OverviewPanel session={session} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
-			<WriteConsole runner={writes} endpoint={endpoint} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
+			<WriteConsole runner={writes} endpoint={endpoint} dialect={dialect} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
 			{pendingLoad !== null && (
 				<ConfirmDialog
 					title="Replace editor text?"
@@ -398,7 +398,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const completion = useMemo<ICompletionModel | null>(() => (dialect ? { schema, dialect } : null), [schema, dialect]);
 
 	// A write's answer or failure lives in the Write drawer, so it opens when the write settles.
-	const writes = useWriteRunner(session, endpoint.key, () => setDrawer('write'));
+	const writes = useWriteRunner(session, endpoint.key, dialect, () => setDrawer('write'));
 
 	const atCap = tabs.tabs.length >= MAX_QUERY_TABS;
 	const add = (): void => {

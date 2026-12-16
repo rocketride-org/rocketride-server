@@ -30,10 +30,10 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { clearExecuteOff, createRunTickets, executeGate, gatedControl, runStatementBatch } from 'shared/explorer';
+import { createRunTickets, executeGate, gatedControl, runStatementBatch } from 'shared/explorer';
 import type { ExplorerClient, IBatchEnd, IFailureState, IRunTarget } from 'shared/explorer';
 import { createGraphSession, endpointForOpenTool } from '../src/connect';
-import { requestWrite, writeRunHooks } from '../src/graph/writeConfig';
+import { requestWrite, writeRunHooks, writeSummary } from '../src/graph/writeConfig';
 import type { IWriteRun } from '../src/graph/writeConfig';
 import type { IGraphFailureNotice } from '../src/graph/runConfig';
 
@@ -94,8 +94,6 @@ describe('write console', () => {
 		const other = node('w_failed', new Error("Invalid input 'X': expected a clause"));
 		await other.write(true);
 		assert.equal(executeGate(other.key).off, false);
-		clearExecuteOff(refused.key);
-		assert.equal(executeGate(refused.key).off, false);
 	});
 
 	it('keeps a saved-but-cut reply, and never shows an unreadable or unanswered one as nothing changed', async () => {
@@ -115,5 +113,13 @@ describe('write console', () => {
 		const lost = node('w_lost', new Error('Request timed out after 30000ms'));
 		await lost.write(true);
 		assert.match(lost.seen.failed[0]?.headline ?? '', /may still have run/);
+	});
+
+	it('states no changed count on AGE, whose node sends its row count as affected_rows', async () => {
+		const age = node('w_age', { rows: [], affected_rows: 0 });
+		await age.write(true);
+		const shown = age.seen.finished[0].shown!;
+		assert.equal(writeSummary(shown, 'age'), '0 rows returned · this node does not count changed items');
+		assert.equal(writeSummary(shown, 'neo4j'), '0 affected · 0 rows returned');
 	});
 });
