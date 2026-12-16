@@ -1233,10 +1233,12 @@ def _guarded_binop(
     operand's value for it wins (CPython's own union/update semantics never replace a surviving key's object,
     only its paired value), so the key gets the check whenever it survives, independently of whether its paired
     value does too; checking it only when the value also happened to survive let a foreign key that outlived its
-    own value through an override go unchecked (a review of #4428). Membership in the result for the list/tuple/
-    set/frozenset case is by identity, not the operand item's own ``==``: the operator either carries an operand's
-    exact object into the result or it does not, so an item's own, possibly overridden, equality must not decide
-    whether it gets the check (a review of #4428).
+    own value through an override go unchecked (a review of #4428). Survival, for a key as for a list/tuple/set/
+    frozenset item below, is by identity, not by the operand's own ``==``: the operator either carries an
+    operand's exact object into the result or it does not, so an object's own, possibly overridden, equality
+    must not decide whether it gets the check — a right-hand key merely equal to a left-hand one that wins the
+    union (CPython keeps the left object, only the value comes from the right) is never itself in the result,
+    but ``key in result`` would still say it is (a review of #4428).
     """
     if x is _BUILTINS_DICT or y is _BUILTINS_DICT:
         raise SandboxRefusal('The builtins are not available in the sandbox')
@@ -1245,8 +1247,9 @@ def _guarded_binop(
         if not _not_the_scripts(operand, foreign):
             continue
         if type(operand) is dict and type(result) is dict:
+            retained_keys = {id(k) for k in result}
             for key, value in operand.items():
-                if key in result:
+                if id(key) in retained_keys:
                     _outside_item(key, granted, foreign, admitted)
                     if result[key] is value:
                         _outside_item(value, granted, foreign, admitted)

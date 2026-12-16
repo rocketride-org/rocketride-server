@@ -1602,24 +1602,67 @@ def test_plain_operators_and_spread_on_the_scripts_own_values_still_work(code, e
     assert out['result'] == expected
 
 
-def test_operator_checks_a_dict_unions_surviving_key_even_when_its_value_is_overridden(stand_in):
-    """``h.MODKEYS | {mod: "z"}`` keeps MODKEYS's own key (``os``) in the result even though the script's own
-    value for that key wins (CPython's dict union never swaps out a surviving key's object, only its paired
-    value): the key must get the item check in its own right, not only when its paired value also happened to
-    survive, or a foreign key whose value lost to the other operand's would go through unchecked (a review of
-    #4428 found the two gated together).
+def test_operator_checks_a_dict_unions_surviving_key_even_when_its_value_is_overridden():
+    """A dict union keeps a surviving key's own object in the result even where the other operand's value for
+    it wins (CPython's dict union never swaps out a surviving key's object, only its paired value): the key
+    must get the item check in its own right, not only when its paired value also happened to survive, or a
+    foreign key whose value lost to the other operand's would go through unchecked (a review of #4428 found
+    the two gated together).
+
+    Called directly, not through a sandboxed script: extracting a disallowed module's reference into a bare
+    variable first, to build the colliding operand, would itself already be refused on that line, before the
+    union this test is about ever runs (the same review's own finding, about an earlier version of this test).
     """
-    code = f'import {_STAND_IN} as h\nmod = h.MODS[0]\nresult = h.MODKEYS | {{mod: "z"}}'
-    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
-    assert _refused(out)
+    import ai.common.sandbox as sandbox
+
+    key = object()
+    foreign_dict = {key: ['original']}
+    foreign = {id(foreign_dict): foreign_dict}
+    result = sandbox._guarded_binop('|=', foreign_dict, {key: ['overridden']}, foreign=foreign)
+    assert result == {key: ['overridden']}
+    assert id(key) in foreign
 
 
-def test_operator_item_check_tells_survival_by_identity_not_by_the_items_own_eq(stand_in):
+def test_operator_dict_union_does_not_check_a_discarded_equal_but_distinct_key():
+    """CPython's dict union keeps the LEFT operand's key object for a key both operands share (only the value
+    comes from the right operand): a right-hand key that is merely equal, not identical, to a surviving left-hand
+    key is never itself stored in the result. Telling survival by ``key in result`` (equality) instead of by
+    identity would treat that discarded right-hand key as surviving too, checking (and possibly refusing) an
+    object the result never actually exposes (a review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Dupe:
+        """Two instances compare equal and hash alike, but are not the same object."""
+
+        def __eq__(self, other):
+            return isinstance(other, Dupe)
+
+        def __hash__(self):
+            return 42
+
+    left_key, right_key = Dupe(), Dupe()
+    left_dict = {left_key: 'a'}
+    right_dict = {right_key: 'b'}
+    foreign = {id(left_dict): left_dict, id(right_dict): right_dict}
+    result = sandbox._guarded_binop('|=', left_dict, right_dict, foreign=foreign)
+    assert result == {left_key: 'b'}
+    assert id(left_key) in foreign
+    assert id(right_key) not in foreign
+
+
+def test_operator_item_check_tells_survival_by_identity_not_by_the_items_own_eq():
     """The list/tuple/set/frozenset branch must tell whether an operand's item survived into the result by
     identity, never by the item's own, possibly overridden, ``==``: the operator either carries an operand's
     exact object into the result or it does not, so the check must not call an item's own equality to decide
     that (a review of #4428 found the old membership test, ``item in result``, doing exactly that, an O(n)
     scan per item too).
+
+    ``loud`` sits after a distinct, unrelated item in the result (not alone), so the old, equality-based check
+    would have had to compare against that other item first, calling ``loud``'s own ``__eq__``, before ever
+    reaching ``loud`` itself by identity — a version with only one item in the result would pass under either
+    the old or the new code, since the identity shortcut inside Python's own ``==`` already finds a lone item
+    before any ``__eq__`` call (a review of #4428 found an earlier version of this test doing exactly that).
     """
     import ai.common.sandbox as sandbox
 
@@ -1630,11 +1673,12 @@ def test_operator_item_check_tells_survival_by_identity_not_by_the_items_own_eq(
         def __hash__(self):
             return id(self)
 
+    other = object()
     loud = Loud()
     foreign_list = [loud]
     foreign = {id(foreign_list): foreign_list}
-    result = sandbox._guarded_binop('+=', foreign_list, [], foreign=foreign)
-    assert result[0] is loud
+    result = sandbox._guarded_binop('+=', [other], foreign_list, foreign=foreign)
+    assert result[1] is loud
 
 
 def test_operator_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
@@ -1651,12 +1695,22 @@ def test_sum_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in)
     *row* is wrapped in its own list (``[row]``) so it survives, by the same object, as ``t``'s own first item:
     a broken implementation that marked every item of the accumulated total, not just a foreign operand's own
     (CodeRabbit review of #4428), would still pass if *row* itself were summed directly, since ``+`` on plain
-    lists copies ``row``'s contents, not ``row``, into the total.
+    lists copies ``row``'s contents, not ``row``, into the total. ``t[0] is row`` is asserted inside the
+    sandboxed script itself, not only inferred from the later mutation: a test that only mutates and reads
+    *row* back out would still pass even if ``t[0]`` were a copy, since *row* is read from the script's own
+    name, not from ``t`` (CodeRabbit follow-up, 2026-12-16).
     """
-    code = f'import {_STAND_IN} as h\nrow = [1]\nt = sum([[row], h.LISTS], [])\nrow[0] = 2\nresult = row'
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'row = [1]\n'
+        't = sum([[row], h.LISTS], [])\n'
+        'same_object = t[0] is row\n'
+        'row[0] = 2\n'
+        'result = [same_object, row]'
+    )
     out = execute_sandboxed(code, allowed_modules={_STAND_IN})
     assert out['exit_code'] == 0, out['stderr']
-    assert out['result'] == [2]
+    assert out['result'] == [True, [2]]
 
 
 def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
