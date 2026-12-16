@@ -42,6 +42,8 @@ from types import SimpleNamespace
 class _Metadata:
     """Stand-in for ``DocMetadata``: keeps the fields it is given."""
 
+    tableId = 0  # DocMetadata's default
+
     def __init__(self, owner=None, **fields):
         """Keep the fields; the owning instance is not read."""
         self.__dict__.update(fields)
@@ -118,6 +120,33 @@ def test_langchain_flush_without_any_text_emits_nothing(monkeypatch):
     inst.flush()
     inst.flush()
     assert (split, written) == ([], [])
+
+
+def test_langchain_gives_each_table_its_own_id(monkeypatch):
+    """Every chunk of a table carries that table's id; the next table gets the next id."""
+    inst, split, written = _langchain(monkeypatch)
+    inst.writeTable('a b')
+    inst.writeTable('c d')
+    assert _ids(written, 'tableId') == [0, 0, 1, 1]
+
+
+# ==== preprocessor_code ==========================================================
+
+
+def test_code_gives_each_table_its_own_id(monkeypatch):
+    """Every chunk of a table carries that table's id, and text between tables does not reset the count."""
+    module = _recorded(monkeypatch, 'preprocessor_code')
+    written = []
+    inst = module.IInstance()
+    inst.IGlobal = SimpleNamespace(preprocessor=SimpleNamespace(process=lambda text, language: text.split()))
+    inst._settings = SimpleNamespace(language='python')
+    inst.instance = SimpleNamespace(writeDocuments=written.append)
+    inst.open(None)
+
+    inst.writeTable('a b')
+    inst.writeText('x')
+    inst.writeTable('c d')
+    assert [doc.metadata.tableId for batch in written for doc in batch if doc.metadata.isTable] == [0, 0, 1, 1]
 
 
 # ==== preprocessor_llm ===========================================================

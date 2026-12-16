@@ -37,8 +37,8 @@ class IInstance(IInstanceBase):
     text: str = ''
 
     def _writeTableOrText(self, text: str, isTable: bool = False):
-        # Fill in the metadata using new API
-        metadata = DocMetadata(self, isTable=isTable)
+        # Fill in the metadata using new API; every chunk of a table carries its id
+        metadata = DocMetadata(self, isTable=isTable, tableId=self.tableId if isTable else 0)
 
         # Chunk the document
         textChunks = self.IGlobal.preprocessor_for(self.settings).process(text)
@@ -53,12 +53,6 @@ class IInstance(IInstanceBase):
             document.metadata.chunkId = self.chunkId
             self.chunkId = self.chunkId + 1
 
-            # If this is a table or not
-            if isTable:
-                self.tableId = self.tableId
-            else:
-                self.tableId = 0
-
             # Append it to the list
             documents.append(document)
 
@@ -68,7 +62,6 @@ class IInstance(IInstanceBase):
 
         # If this is a table
         if isTable:
-            metadata.tableId = self.tableId
             self.tableId += 1
 
         # Write the documents
