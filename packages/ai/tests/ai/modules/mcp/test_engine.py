@@ -157,6 +157,7 @@ class _FakeUnderlyingClient:
         self.save_template_calls = []
         self.get_template_calls = []
         self.get_task_status_calls = []
+        self.get_task_pipeline_calls = []
         self.fs_stat_calls = []
         self.fs_get_url_calls = []
         self.deploy = _FakeDeployApi()
@@ -232,6 +233,10 @@ class _FakeUnderlyingClient:
     async def get_task_status(self, token: str) -> dict:
         self.get_task_status_calls.append(token)
         return {'state': 5, 'completed': True}
+
+    async def get_task_pipeline(self, token: str) -> dict:
+        self.get_task_pipeline_calls.append(token)
+        return {'source': 'chat_1', 'components': []}
 
     async def fs_stat(self, path: str) -> dict:
         self.fs_stat_calls.append(path)
@@ -461,6 +466,22 @@ async def test_get_task_status_calls_sdk_with_token():
 
     assert fake.get_task_status_calls == ['tok-3']
     assert result == {'state': 5, 'completed': True}
+
+
+async def test_get_task_pipeline_calls_sdk_with_token():
+    client, fake = _make_client_with_fake()
+
+    result = await client.get_task_pipeline('tok-4')
+
+    assert fake.get_task_pipeline_calls == ['tok-4']
+    assert result == {'source': 'chat_1', 'components': []}
+
+
+def test_get_task_pipeline_matches_the_real_sdk():
+    from rocketride import RocketRideClient
+
+    params = list(inspect.signature(RocketRideClient.get_task_pipeline).parameters)
+    assert params == ['self', 'token']
 
 
 async def test_fs_stat_calls_sdk_with_path():

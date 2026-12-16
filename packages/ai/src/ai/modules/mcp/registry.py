@@ -51,9 +51,18 @@ class TaskRegistry:
         self._source_lanes.pop(token, None)
         lanes = metadata.get('source_lanes')
         if lanes is not None:
-            while len(self._source_lanes) >= MAX_ROUTES:
-                self._source_lanes.pop(next(iter(self._source_lanes)))
-            self._source_lanes[token] = list(lanes)
+            self.remember_source_lanes(token, lanes)
+
+    def remember_source_lanes(self, token: str, lanes: List[str]) -> None:
+        """Record the lanes ``token``'s source feeds, without adding a registry entry.
+
+        At ``MAX_ROUTES`` the oldest are dropped; a caller that finds none
+        reads them again from the running task (execution._task_lanes).
+        """
+        self._source_lanes.pop(token, None)
+        while len(self._source_lanes) >= MAX_ROUTES:
+            self._source_lanes.pop(next(iter(self._source_lanes)))
+        self._source_lanes[token] = list(lanes)
 
     def remove(self, token: str, *, keep_routing: bool = False) -> None:
         """Drop ``token`` from the registry. A no-op if it is not present.

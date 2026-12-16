@@ -39,6 +39,9 @@ from ..tooling import ToolHints, ToolRegistry
 # document-processing pipelines; not user-configurable in v1.
 DEFAULT_TIMEOUT_SECONDS = 120
 
+# Reading a running task's pipeline to route its input: short, as the input waits on it
+_LANES_LOOKUP_TIMEOUT_SECONDS = 10
+
 _OPTIONAL_USE_KWARGS = ('ttl', 'use_existing', 'source', 'threads', 'pipelineTraceLevel')
 
 # The MIME type that routes an input to the source's ``questions`` lane, as
@@ -160,15 +163,36 @@ def _source_lanes(pipeline: Any, source: Any, selected: Any = None) -> Optional[
 
 def _input_type(args: Dict[str, Any], source_lanes: Optional[List[str]]) -> Any:
     """Resolve ``input_type`` to ``'question'`` or ``'data'``, or return an error envelope for a bad value."""
-    # Only an absent input_type defaults: an empty or other unknown value is refused
-    requested = args.get('input_type')
-    if requested is None:
-        requested = 'auto'
+    # Only an absent input_type defaults: an empty, null or other unknown value is refused
+    requested = args.get('input_type', 'auto')
     if requested not in ('auto', 'question', 'data'):
         return _bad(f'input_type must be auto, question or data, not {requested!r}', 'omit it to choose automatically')
     if requested != 'auto':
         return requested
     return 'question' if source_lanes == ['questions'] else 'data'
+
+
+async def _task_lanes(client, tasks, token: str) -> Optional[List[str]]:
+    """The lanes a running task reads from its source: as recorded, else read from the pipeline it runs.
+
+    The engine keeps each task's pipeline, so a task this process never
+    recorded (one reused through ``use_existing``, one whose routing was
+    dropped at ``MAX_ROUTES``, one started elsewhere) is routed by the
+    pipeline it actually runs. A lookup that fails (no ``task.monitor``
+    permission, an unknown token, a slow engine) leaves the lanes unknown,
+    so ``auto`` sends raw data, as it did before lanes were tracked.
+    """
+    lanes = tasks.source_lanes(token)
+    if lanes is not None:
+        return lanes
+    try:
+        pipeline = await asyncio.wait_for(client.get_task_pipeline(token), timeout=_LANES_LOOKUP_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 - routing falls back to raw data; the send itself reports a real failure
+        return None
+    lanes = _source_lanes(pipeline, None)
+    if lanes is not None:
+        tasks.remember_source_lanes(token, lanes)
+    return lanes
 
 
 async def _send_input(client, token: str, text: Any, input_type: str):
@@ -257,10 +281,10 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
             'the pipeline may have failed to start, or the engine response was malformed',
         )
     # The lanes it reads from its source, so send_data can pick the same input type later.
-    # A reused task runs its own pipeline, not this definition: its lanes are the ones recorded
-    # when it was started here, or unknown.
-    if args.get('use_existing'):
-        source_lanes = tasks.source_lanes(token)
+    # A task the engine reused runs its own pipeline, not this definition: read its lanes from
+    # that. A use_existing call the engine answered with a new task runs this definition.
+    if args.get('use_existing') and started.get('reused'):
+        source_lanes = await _task_lanes(client, tasks, token)
     else:
         source_lanes = _source_lanes(args.get('pipeline'), started.get('source'), args.get('source'))
     tasks.add(token, pipeline_ref='<inline>', source_lanes=source_lanes)
@@ -361,9 +385,12 @@ async def _send_data(client, tasks, args: Dict[str, Any]) -> dict:
     if data is None:
         return _bad('input is required', 'pass the data to send to the running task')
 
-    # A task run_pipeline started knows its source's lanes; any other is sent as data unless the caller says
-    # Kept for the task's life, not only while its registry entry lasts (see TaskRegistry.source_lanes)
-    source_lanes = tasks.source_lanes(token)
+    # Refuse a bad input_type before asking the engine anything
+    bad = _input_type(args, None)
+    if isinstance(bad, dict):
+        return bad
+    # The lanes recorded when run_pipeline started the task, else those of the pipeline it runs
+    source_lanes = await _task_lanes(client, tasks, token)
     input_type = _input_type(args, source_lanes)
     if isinstance(input_type, dict):
         return input_type

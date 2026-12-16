@@ -206,10 +206,9 @@ optionally send data in the same call and get the result back synchronously.
   model's answer comes back in `result.answers`. With `auto`, a question is
   sent when `questions` is the only lane the pipeline reads from its source
   (a `chat` source); otherwise the input is sent as raw data. The source is the
-  one the task runs: the `source` argument when you pass it. With
-  `use_existing`, the running task's pipeline may differ from the one you
-  pass, so `auto` uses the lanes recorded when that task was started through
-  `run_pipeline`, and sends raw data when there are none. For a source that
+  one the task runs: the `source` argument when you pass it. When
+  `use_existing` hands back a running task, its pipeline may differ from the
+  one you pass, so `auto` reads the lanes of the pipeline that task runs. For a source that
   feeds several lanes, such as `webhook`, pass `input_type` to choose.
 
   ```json
@@ -246,8 +245,11 @@ Send data to a running task and return its result.
   `input_type` (optional: `auto`, `question` or `data`, default `auto`).
 - **Returns:** `{ok, input_type, result, note?}`.
 - **Notable:** with `auto`, a task started by `run_pipeline` gets its input the
-  same way `run_pipeline` would send it (a question for a chat pipeline); any
-  other task gets raw data unless you pass `input_type: question`.
+  same way `run_pipeline` would send it (a question for a chat pipeline). For
+  any other task, `auto` reads the lanes of the pipeline the task runs, which
+  needs `task.monitor` permission on it; when they cannot be read, the input is
+  sent as raw data unless you pass `input_type: question`. `input_type` must be
+  one of the three values: an empty string or `null` is refused.
 
 ### send_files
 
