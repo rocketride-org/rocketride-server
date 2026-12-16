@@ -26,10 +26,12 @@
 // the endpoint's address. This wrapper names the database tools and passes
 // the resolver's hooks — a direct connection's temp pipeline is the one
 // thing that can vanish, and its revival is retried once for idempotent
-// calls.
+// calls. A transaction opens through the SDK's `database.transaction` on the
+// same address, and a pipe that did not open is opened once more after a
+// revival.
 // =============================================================================
 
-import type { RocketRideClient } from 'rocketride';
+import type { DatabaseTransaction, RocketRideClient } from 'rocketride';
 import { createExplorerSession } from 'shared/explorer';
 import type { ExplorerSession } from 'shared/explorer';
 import { invalidateCounts } from '../sql/countCache';
@@ -73,10 +75,12 @@ function toDialect(value: unknown): SqlDialect {
  */
 class SqlToolSession implements SqlSession {
 	readonly endpoint: SqlEndpoint;
+	private readonly client: RocketRideClient;
 	private readonly tools: ExplorerSession;
 
 	constructor(client: RocketRideClient, endpoint: SqlEndpoint) {
 		this.endpoint = endpoint;
+		this.client = client;
 		this.tools = createExplorerSession(client, endpoint, {
 			addressFor: directAddressFor,
 			reviveFor: revivalFor,
@@ -117,6 +121,18 @@ class SqlToolSession implements SqlSession {
 
 	async getSql(question: string): Promise<SqlGetSqlResult> {
 		return this.tools.invoke<SqlGetSqlResult>('get_sql', { question });
+	}
+
+	async transaction(): Promise<DatabaseTransaction> {
+		const open = () => this.client.database.transaction({ token: directAddressFor(this.endpoint.key) ?? this.endpoint.address, nodeId: this.endpoint.nodeId });
+		try {
+			return await open();
+		} catch (err) {
+			const revive = revivalFor(this.endpoint.key);
+			if (!revive) throw err;
+			await revive();
+			return open();
+		}
 	}
 }
 
