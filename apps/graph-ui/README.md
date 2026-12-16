@@ -126,9 +126,10 @@ answer goes into History as dropped. The arrow keys, Home and End move
 between tabs, and the close and **+** buttons are in the Tab order. Saved,
 Styles, History, Overview and Write act on the tab in view, and showing
 another tab closes the open drawer and the row inspector. Switching tabs
-draws a graph result again from its seeded layout, drops the editor's undo
-history, and drops an Ask still waiting for its answer along with the
-question typed into Ask. Tabs are not kept across a reload.
+draws a graph result again from its seeded layout, returns the query box to
+its starting height, drops the editor's undo history, and drops an Ask still
+waiting for its answer along with the question typed into Ask. Tabs are not
+kept across a reload.
 
 Two connection documents sit side by side with **Split editor** on the
 document tabs, or by dragging a document's tab to an edge of the pane. Drag
