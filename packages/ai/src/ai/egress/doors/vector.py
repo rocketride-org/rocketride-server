@@ -222,11 +222,12 @@ MAX_UPSERT_CHUNKS = MAX_ROWS
 #: score (Cormack, Clarke and Buettcher, 2009), so a row high on both lists passes a row first on only one. 60 suits
 #: long lists from many systems; the two lists here are short and their first few rows carry the signal, so a
 #: smaller constant lets a first place count for more than a tenth one.
-RRF_K = 10
+RRF_K = 5
 
 #: The weight of a keyword rank in the merge, a meaning rank's being 1. A word match is weaker evidence than a close
-#: meaning: one shared common word ("file", "report") places a row on the keyword list, so a keyword rank counts half.
-KEYWORD_WEIGHT = 0.5
+#: meaning: one shared common word ("file", "report") places a row on the keyword list, so a keyword rank counts a
+#: little over half (first on the keyword list adds what fifth on the meaning list adds).
+KEYWORD_WEIGHT = 0.6
 
 #: ts_rank_cd's normalization for the keyword list: 1 divides a row's rank by 1 + the log of its length in words,
 #: so a long row does not outrank a short one on the number of times it happens to use the query's words.
