@@ -749,6 +749,33 @@ written in the node's settings (a `token` beside a `credentialMap`, a GitHub App
 token's text (see [Credential map](#credential-map-credentialmap)). A `token` with spaces or line breaks
 stops the run at start.
 
+### GitHub Enterprise and test servers
+
+The node talks to github.com (`https://api.github.com`) unless an **API URL** names another
+GitHub API. Write the API's URL, not the web address:
+
+| Server | API URL |
+| --- | --- |
+| github.com | empty (the default) |
+| GitHub Enterprise Server | `https://HOST/api/v3` |
+| GitHub Enterprise Cloud with data residency | `https://api.SUBDOMAIN.ghe.com` |
+| A test server | its URL, `http://127.0.0.1:8080` say |
+
+REST requests go under the API URL. GraphQL goes to `/graphql` under it, except on GitHub
+Enterprise Server, which serves it at `https://HOST/api/graphql`, beside `/api/v3`. http and
+https are both accepted; a query, a fragment or a `.` or `..` path segment is refused at start.
+
+Where the URL is set follows who holds the credential:
+
+- **On a GitHub connection** (a personal access token node with no `credentialMap`): the
+  connection's **API URL** field. The connection alone decides where its token goes: a node
+  whose own `apiUrl` names another API is refused at start. Changing a connection's API URL
+  needs its token entered again.
+- **Everything else** (a GitHub App, or a `credentialMap`): the node's `apiUrl` setting. Every
+  credential of the node, every map row included, is sent there, and a GitHub App's
+  installation lookups and token requests go there too. It is the node's configuration, not a
+  parameter: a call cannot change where a credential is sent.
+
 ### Credentials never reach a result
 
 No tool result or error message holds a token, private key, App JWT, installation token or
@@ -841,21 +868,22 @@ pytest nodes/test/tool_github/test_app_auth_live.py -v
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `github.appId` | `string` | **App ID**<br/>The numeric App ID from your GitHub App's settings page. | `""` |
-| `github.authType` | `string` | **Authentication method**<br/>Personal Access Token is simplest for individual/dev use: the token is held by a GitHub connection (Settings > Agent Connections), never by the node, unless a credential map is set. GitHub App auth mints short-lived, auto-rotating installation tokens, recommended for unattended pipelines against an org's repos. | `"pat"` |
-| `github.credentialMap` | `array` | **Credential map**<br/>Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token or a GitHub App credential as JSON, written in the row. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts. | `[]` |
-| `github.credentialRepository` | `string` | **Repository or owner**<br/>owner/repo for one repository, owner/* for every repository of that owner, or * for the default used when no other row matches. Not case sensitive. | `""` |
-| `github.credentialValue` | `string` | **Credential**<br/>A personal access token, or the JSON text of a GitHub App credential: {"appId": ..., "privateKey": ..., "installationId": optional}. | `""` |
-| `github.defaultRepo` | `string` | **Default Repository**<br/>Default repo in owner/repo format (e.g. acme/myapp). Tool calls that omit the repo parameter will use this value. | `""` |
-| `github.graphqlAllowMutations` | `boolean` | **GraphQL mutations**<br/>With read-only mode off, lets graphql run a document that contains a mutation operation. Off by default: a mutation can do anything the credential allows, such as merging a pull request, deleting a branch or changing branch protection, far more than the write tools. Read-only mode refuses mutations whatever this says. | `false` |
-| `github.graphqlMaxResponseBytes` | `integer` | **GraphQL response cap (bytes)**<br/>Largest graphql response body the node reads, in bytes after decompression. A larger response returns an error naming this cap instead of the data. Default 4194304 (4 MiB). | `4194304` |
-| `github.installationId` | `string` | **Installation ID**<br/>The installation ID for the org/account where the App is installed (found in the installation's settings URL). Leave empty to find the installation per repository (GET /repos/{owner}/{repo}/installation), so one pipeline can reach repositories in every organization where the App is installed. | `""` |
-| `github.privateKey` | `string` | **App Private Key (.pem)**<br/>Upload the PEM private key generated for your GitHub App. Used to sign short-lived JWTs; never sent to GitHub directly. | `""` |
-| `github.rateLimitBudgetSeconds` | `integer` | **Rate-limit wait budget (seconds)**<br/>Total time one call of graphql, a repository read (repo_tree, repo_contributors, repo_languages, label_list, user_get, installation_repos) or an envelope write (pr_request_reviewers, pr_remove_requested_reviewers, issue_add_labels) may spend waiting out GitHub rate limits, across every request it makes: a repo_tree walk shares it among its subtree reads. A wait that does not fit is not started, and the call returns the rate-limit error with retry_after. When GitHub names no wait the waits are 60, 120, then 240 seconds, so the default allows one such retry; raise it to allow more. 0 never retries after a rate limit. The call blocks for the whole wait, so the maximum is 600 (ten minutes). | `60` |
-| `github.rateLimitMaxRetries` | `integer` | **Rate-limit retries**<br/>Retries of each request after its first attempt when GitHub answers it with a rate limit, within the call's wait budget: 3 retries means up to 4 attempts. 0 never retries. A write is retried only after a rate-limit answer, which GitHub sends instead of processing the request, never after a timeout or any other failure. | `3` |
-| `github.readOnly` | `boolean` | **Read-only mode**<br/>When enabled, all write operations (file create/edit/delete, issue create, PR create, etc.) are blocked. Safe for agents that should only read. | `false` |
-| `github.token` | `string` | **Personal Access Token (with a credential map)**<br/>Read only when the credential map has rows: the token for the repositories no row names (a * row replaces it). Without a credential map the node holds no token: it reaches GitHub through its GitHub connection (Settings > Agent Connections), and this field is not read. | `""` |
-| `github.tools` | `array` | **Tools**<br/>Which tools this node publishes to the agent and accepts calls for: pick them from the list, one checkbox per tool, in the order of the README's tool tables. With none picked every tool is published. Fewer tools keep the agent's prompt small. Read-only mode still blocks the write tools whatever is picked. | `[]` |
+| `authType` | `string (selector)` | **Authentication method**<br/>Personal Access Token is simplest for individual/dev use: the token is held by a GitHub connection (Settings > Agent Connections), never by the node, unless a credential map is set. GitHub App auth mints short-lived, auto-rotating installation tokens, recommended for unattended pipelines against an org's repos.<br/>One of: `pat`, `app` | `"pat"` |
+| `pat.token` | `string` | **Personal Access Token (with a credential map)**<br/>Read only when the credential map has rows: the token for the repositories no row names (a * row replaces it). Without a credential map the node holds no token: it reaches GitHub through its GitHub connection (Settings > Agent Connections), and this field is not read. |  |
+| `app.appId` | `string` | **App ID**<br/>The numeric App ID from your GitHub App's settings page. |  |
+| `app.privateKey` | `upload` | **App Private Key (.pem)**<br/>Upload the PEM private key generated for your GitHub App. Used to sign short-lived JWTs; never sent to GitHub directly. |  |
+| `app.installationId` | `string` | **Installation ID**<br/>The installation ID for the org/account where the App is installed (found in the installation's settings URL). Leave empty to find the installation per repository (GET /repos/{owner}/{repo}/installation), so one pipeline can reach repositories in every organization where the App is installed. | `""` |
+| `credentialMap` | `array<object>` | **Credential map**<br/>Optional. One row per repository or organization that needs its own credential. Repository or owner: owner/repo, owner/* for all of an owner's repositories, or * for the default. Credential: a personal access token or a GitHub App credential as JSON, written in the row. A call uses the most specific row for its repository; repositories no row matches use the node's own token, and a * row replaces that token (the node may not have both). Rows are checked when the pipeline starts. | `[]` |
+| `credentialMap[].credentialRepository` | `string` | **Repository or owner**<br/>owner/repo for one repository, owner/* for every repository of that owner, or * for the default used when no other row matches. Not case sensitive. | `""` |
+| `credentialMap[].credentialValue` | `string` | **Credential**<br/>A personal access token, or the JSON text of a GitHub App credential: {"appId": ..., "privateKey": ..., "installationId": optional}. | `""` |
+| `defaultRepo` | `string` | **Default Repository**<br/>Default repo in owner/repo format (e.g. acme/myapp). Tool calls that omit the repo parameter will use this value. | `""` |
+| `readOnly` | `boolean` | **Read-only mode**<br/>When enabled, all write operations (file create/edit/delete, issue create, PR create, etc.) are blocked. Safe for agents that should only read. | `false` |
+| `tools` | `array<string>` | **Tools**<br/>Which tools this node publishes to the agent and accepts calls for: pick them from the list, one checkbox per tool, in the order of the README's tool tables. With none picked every tool is published. Fewer tools keep the agent's prompt small. Read-only mode still blocks the write tools whatever is picked. | `[]` |
+| `graphqlAllowMutations` | `boolean` | **GraphQL mutations**<br/>With read-only mode off, lets graphql run a document that contains a mutation operation. Off by default: a mutation can do anything the credential allows, such as merging a pull request, deleting a branch or changing branch protection, far more than the write tools. Read-only mode refuses mutations whatever this says. | `false` |
+| `graphqlMaxResponseBytes` | `integer` | **GraphQL response cap (bytes)**<br/>Largest graphql response body the node reads, in bytes after decompression. A larger response returns an error naming this cap instead of the data. Default 4194304 (4 MiB). | `4194304` |
+| `rateLimitBudgetSeconds` | `integer` | **Rate-limit wait budget (seconds)**<br/>Total time one call of graphql, a repository read (repo_tree, repo_contributors, repo_languages, label_list, user_get, installation_repos) or an envelope write (pr_request_reviewers, pr_remove_requested_reviewers, issue_add_labels) may spend waiting out GitHub rate limits, across every request it makes: a repo_tree walk shares it among its subtree reads. A wait that does not fit is not started, and the call returns the rate-limit error with retry_after. When GitHub names no wait the waits are 60, 120, then 240 seconds, so the default allows one such retry; raise it to allow more. 0 never retries after a rate limit. The call blocks for the whole wait, so the maximum is 600 (ten minutes). | `60` |
+| `rateLimitMaxRetries` | `integer` | **Rate-limit retries**<br/>Retries of each request after its first attempt when GitHub answers it with a rate limit, within the call's wait budget: 3 retries means up to 4 attempts. 0 never retries. A write is retried only after a rate-limit answer, which GitHub sends instead of processing the request, never after a timeout or any other failure. | `3` |
+| `apiUrl` | `string` | **GitHub API URL**<br/>The GitHub API this node's own credentials (a GitHub App, or a credential map) are for. Empty is github.com (https://api.github.com). GitHub Enterprise Server: https://HOST/api/v3. GitHub Enterprise Cloud with data residency: https://api.SUBDOMAIN.ghe.com. A node on a GitHub connection takes the connection's API URL: leave this empty there. | `""` |
 
 ## Dependencies
 

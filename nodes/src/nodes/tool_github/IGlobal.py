@@ -77,6 +77,10 @@ class IGlobal(IGlobalBase):
     #: The one HTTP session this control's requests go through; built at start, closed at end.
     session = None
 
+    #: The GitHub API every request goes to: the connection's, or the node's setting; github.com when
+    #: neither names one. Set at start: a request before it, or after the end, is refused
+    api_url: str | None = None
+
     #: Whether every write, and every GraphQL mutation, is refused (the node's setting); on until the start reads it
     read_only: bool = True
     #: The tools the node publishes and accepts calls for; empty means every tool (the node's setting)
@@ -108,6 +112,7 @@ class IGlobal(IGlobalBase):
         self.retry_policy = github_client.RetryPolicy(
             budget_seconds=options['rateLimitBudgetSeconds'], max_retries=options['rateLimitMaxRetries']
         )
+        self.api_url = options['apiUrl'] or github_client.BASE_URL
 
         auth = node_config.read_auth(cfg)
         self.auth_type = auth['authType']
@@ -123,7 +128,7 @@ class IGlobal(IGlobalBase):
         # The map's App rows were built while the configuration was read, with no control to own a
         # session; they get this one, so their mints and installation lookups ride it too
         if self.credential_map is not None:
-            self.credential_map.send_on(self.session)
+            self.credential_map.send_on(self.session, self.api_url)
         self.on_connection = bool(auth.get('connection'))
         # What follows can raise -- the credential call reaches the server, and a connection whose
         # fields are not what this node expects raises on the lookup. A start that raises never
@@ -134,23 +139,26 @@ class IGlobal(IGlobalBase):
                 # The connection's fields, as stored: its personal access token
                 creds = self.server.credentials('github')
                 self.token = creds.fields['pat']
+                # The connection decides where its token goes; a node API URL naming another is refused
+                self.api_url = node_config.connection_api_url(creds.fields, options['apiUrl'])
                 self._credential = credentials.PatCredential(self.token)
             elif 'appId' in auth:
                 self.app_id = auth['appId']
                 self.private_key_pem = auth['privateKeyPem']
                 self.installation_id = auth['installationId']
                 self._credential = credentials.AppCredential(
-                    self.app_id, self.private_key_pem, self.installation_id, auth['rawKey'], self.session
+                    self.app_id, self.private_key_pem, self.installation_id, auth['rawKey'], self.session, self.api_url
                 )
             elif 'token' in auth:
                 self.token = auth['token']
                 self._credential = credentials.PatCredential(self.token)
         except BaseException:
             session, self.session = self.session, None
+            self.api_url = None
             # The map's rows were handed this session above; say so explicitly rather than leave
             # them holding one that is about to be closed
             if self.credential_map is not None:
-                self.credential_map.send_on(None)
+                self.credential_map.send_on(None, None)
             session.close()
             raise
 
@@ -160,6 +168,7 @@ class IGlobal(IGlobalBase):
         self.tools = frozenset()
         self.graphql_allow_mutations = False
         self.retry_policy = None
+        self.api_url = None
         self.auth_type = 'pat'
         self.token = ''
         self.app_id = ''

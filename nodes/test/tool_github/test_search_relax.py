@@ -164,6 +164,7 @@ class _Cfg:
         # session is used. That the session a request rides IS the control's is read in
         # test_session_identity.py, against the real client.
         self.session = None
+        self.api_url = 'https://api.github.com'
 
     def get_token(self, repo=None, owner=None):
         return self.token

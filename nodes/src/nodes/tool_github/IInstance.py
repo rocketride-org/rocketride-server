@@ -395,7 +395,9 @@ class IInstance(IInstanceBase):
         still work -- the client builds a session for the call -- so nothing would fail, and the
         tool would quietly be reading the environment again.
         """
-        return github_client.call(token, method, path, session=self.IGlobal.session, **kwargs)
+        return github_client.call(
+            token, method, path, session=self.IGlobal.session, api_url=self.IGlobal.api_url, **kwargs
+        )
 
     def _token(self, repo: str | None, ctx: _ToolCall | None) -> str:
         """The token for a call on ``repo``, chosen by the credentialMap or the node credential."""
@@ -541,7 +543,7 @@ class IInstance(IInstanceBase):
         # The provider carries this control's pattern store and its session: every client
         # function is given it, so neither has to be threaded through a signature of its own
         return send(
-            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session),
+            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session, api_url=self.IGlobal.api_url),
             self.IGlobal.secrets(),
         )
 
@@ -1491,7 +1493,7 @@ class IInstance(IInstanceBase):
                 'query': {
                     'type': 'string',
                     'description': (
-                        'GraphQL document for https://api.github.com/graphql. Page with first/after and '
+                        "GraphQL document for the GitHub API's /graphql endpoint. Page with first/after and "
                         'pageInfo { hasNextPage endCursor }. Select rateLimit { cost remaining resetAt } '
                         'to see what the query spends.'
                     ),
@@ -2098,7 +2100,8 @@ class IInstance(IInstanceBase):
         results = []
         for i in data.get('items') or []:
             cleaned = clean_issue(i)
-            cleaned['repository'] = i.get('repository_url', '').removeprefix('https://api.github.com/repos/')
+            # owner/repo: the last two segments of GitHub's own .../repos/owner/repo, on any host and path
+            cleaned['repository'] = '/'.join(i.get('repository_url', '').rstrip('/').split('/')[-2:])
             cleaned['is_pull_request'] = 'pull_request' in i
             results.append(cleaned)
         return results

@@ -48,7 +48,7 @@ def test_the_sessionless_calls_are_gone_from_the_client():
         assert verb not in source, f'{verb} sends without a session'
 
 
-def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to(monkeypatch):
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
     """A 302's cookie reaches neither the host the redirect names nor a later call.
 
     The session ``requests`` builds for one call takes the default cookie policy, so a 302's
@@ -60,17 +60,15 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to(monk
         from tool_github import github_client
 
         with redirect_server() as (base, seen):
-            monkeypatch.setattr(github_client, 'BASE_URL', base)
-
             session = github_client.no_cookie_session()
             try:
-                github_client._send('ghs_token_for_this_test', 'GET', '/login', session, timeout=5)
+                github_client._send('ghs_token_for_this_test', 'GET', '/login', session, api_url=base, timeout=5)
             finally:
                 session.close()
             assert seen == [('/login', None), ('/home', None)], "the control's session"
 
             seen.clear()
-            github_client._send('ghs_token_for_this_test', 'GET', '/login', None, timeout=5)
+            github_client._send('ghs_token_for_this_test', 'GET', '/login', None, api_url=base, timeout=5)
             assert seen == [('/login', None), ('/home', None)], 'the session built for one call'
 
 
@@ -83,7 +81,7 @@ def test_the_control_session_is_the_one_every_request_rides():
         try:
             assert session.trust_env is False, 'the helper sets it, so no node has to'
             assert session.cookies.get_policy().allowed_domains() == ()
-            handed = github_client.Handed('ghs_token', None, session)
+            handed = github_client.Handed('ghs_token', None, session, api_url=github_client.BASE_URL)
             assert handed.session is session
         finally:
             session.close()

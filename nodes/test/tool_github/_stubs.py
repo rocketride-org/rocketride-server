@@ -261,6 +261,10 @@ def install_stubs(node_config: dict | None = None) -> None:
     # returning a plain session would read the environment and carry a cookie through a redirect,
     # which is what the node moved off, so the tests of that would pass on the old behaviour
     mod_ai_common_utils.no_cookie_session = _load_real_no_env_http().no_cookie_session
+    # The REAL connection-URL rule, which the node's API URL setting follows
+    origin = real_utils('connection_origin')
+    mod_ai_common_utils.ConnectionOrigin = origin.ConnectionOrigin
+    mod_ai_common_utils.ConnectionOriginError = origin.ConnectionOriginError
     sys.modules['ai.common.utils'] = mod_ai_common_utils
 
 

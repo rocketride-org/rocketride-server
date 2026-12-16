@@ -61,6 +61,7 @@ def node(monkeypatch):
             get_token=Mock(return_value=TOKEN),
             redactor=github_client.Redactor(),
             session=github_client.no_cookie_session(),
+            api_url=github_client.BASE_URL,
         )
         # The options the call gathers: its own settings and its control's gates
         inst._call_options = SimpleNamespace(
