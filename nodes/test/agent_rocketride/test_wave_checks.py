@@ -559,3 +559,57 @@ def test_a_check_tool_added_after_discovery_is_found(wave, monkeypatch):
 
 def _reply_done():
     return {'done': True, 'asked_done': True, 'answer': 'Nothing to change.', 'tool_calls': [], 'remove': []}
+
+
+def test_require_passing_check_wants_the_latest_check_to_pass_even_with_no_change(wave):
+    """Without the setting a run that changed nothing may finish after a failing check; with it, it may not."""
+    rule = _rule(wave, verify_tool=CHECK, require_passing_check=True)
+
+    assert rule.not_checked(last_check=-1, last_change=-1) == (
+        'Not finished: call workspace.compile on its own and fix what it reports before done=true.'
+    )
+    assert rule.not_checked(last_check=2, last_change=-1) == ''
+    assert rule.not_checked(last_check=-1, last_change=1), 'a change still needs a later pass'
+
+
+def test_require_passing_check_without_a_check_tool_stops_the_run(wave):
+    """Ignoring it would let every run finish unchecked while the caller believes a check is enforced."""
+    with pytest.raises(ValueError, match='require_passing_check is on, but verify_tool names no check tool'):
+        _rule(wave, require_passing_check=True)
+
+
+def test_require_passing_check_is_in_the_prompt(wave):
+    prompt = _prompt(wave, verify_tool=CHECK, require_passing_check=True)
+
+    assert 'Even if you change nothing, call workspace.compile and see it pass' in prompt
+    assert 'Even if you change nothing' not in _prompt(wave, verify_tool=CHECK)
+
+
+def test_require_passing_check_sends_done_back_after_a_failing_check_with_no_change(wave, monkeypatch):
+    """The issue's run: only the check is called, it fails, and done is sent back until a check passes."""
+    replies = iter(
+        [
+            {'done': False, 'asked_done': False, 'tool_calls': [_call(CHECK)]},
+            {'done': True, 'asked_done': True, 'answer': 'It compiles.', 'tool_calls': []},
+            {'done': False, 'asked_done': False, 'tool_calls': [_call(CHECK)]},
+            {'done': True, 'asked_done': True, 'answer': 'It compiles now.', 'tool_calls': []},
+        ]
+    )
+    outcomes = iter([{'summary': 'ok: false', 'failed': True}, {'summary': 'ok: true'}])
+
+    def run(calls, wave_name, **kw):
+        return [{'tool': CHECK, 'key': f'{wave_name}.r0', **next(outcomes)}]
+
+    monkeypatch.setattr(wave.rocketride_agent, 'plan_wave', lambda **kw: dict(next(replies), remove=[]))
+    monkeypatch.setattr(wave.rocketride_agent, 'execute_wave', run)
+    driver = _driver(wave)
+    driver.sendSSE = lambda *a, **kw: None
+
+    context = _context(wave, CHECK, verify_tool=CHECK, require_passing_check=True, max_waves=5)
+    answer, trace = driver._run(context=context, question=None)
+
+    refused = trace['waves'][1]['results'][-1]
+    assert refused['key'] == 'wave-1.done'
+    assert refused['error'].startswith('Not finished: call workspace.compile on its own')
+    assert answer == 'It compiles now.'
+    assert trace['stop_reason'] == 'done'

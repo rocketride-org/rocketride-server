@@ -138,6 +138,7 @@ check on its own loop (see [How agents run](/concepts/how-agents-run)):
 | --- | --- |
 | `verify_tool` | Names a connected tool that checks the work. The agent cannot finish with `done` until the check has passed after its last change, but it still answers at `max_waves`. What counts as a failed check, and what the rule does not guarantee, is under [The check tool](/concepts/how-agents-run#the-check-tool). |
 | `verify_args` | The exact arguments of the check, as JSON text. Set it when the check tool can also change things, such as a code runner. |
+| `require_passing_check` | With `verify_tool`, the agent cannot finish with `done` until its latest check passed, even if it changed nothing. |
 | `require_tool_call` | Refuses an answer from a run that called no real tool. |
 | `max_waves` | The most rounds the agent may take. At the limit it writes a best-effort answer and stops with the reason `max_waves`. |
 

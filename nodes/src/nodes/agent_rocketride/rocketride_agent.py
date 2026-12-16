@@ -99,12 +99,14 @@ class WaveSettings:
         max_waves: The most planning steps before the synthesis fallback.
         verify_tool: The tool that checks the work ('' = no check rule).
         verify_args: The check call's exact arguments, or None (any call to the tool).
+        require_passing_check: Finish only after the latest check passed, even with no change.
         tool_timeout_s: Seconds one tool call may take (0: no limit); None uses the executor's default.
     """
 
     max_waves: int = _DEFAULT_MAX_WAVES
     verify_tool: str = ''
     verify_args: Optional[Dict[str, Any]] = None
+    require_passing_check: bool = False
     tool_timeout_s: Optional[float] = None
 
     @classmethod
@@ -116,18 +118,26 @@ class WaveSettings:
             settings: The invoking instance's ``settings``.
 
         Raises:
-            ValueError: ``verify_args`` is not a JSON object.
+            ValueError: ``verify_args`` is not a JSON object, or ``require_passing_check``
+                is on with no ``verify_tool``.
         """
         max_waves = settings.get('max_waves')
+        verify_tool = safe_str(settings.get('verify_tool') or '').strip()
+        # Fail closed: a required check with no check tool would let every run finish unchecked.
+        require_passing_check = bool(settings.get('require_passing_check'))
+        if require_passing_check and not verify_tool:
+            raise ValueError('require_passing_check is on, but verify_tool names no check tool')
         return cls(
             max_waves=_DEFAULT_MAX_WAVES if max_waves is None else max_waves,
             # Optional tool that checks the work (e.g. "workspace.compile"). When set,
             # the planner must run it after its last change before it may finish.
-            verify_tool=safe_str(settings.get('verify_tool') or '').strip(),
+            verify_tool=verify_tool,
             # Optional exact arguments of that check. A general runner (a command or code
             # tool) could otherwise make a change through the check tool and have it count
             # as a passing check; with these set, only this exact call checks the work.
             verify_args=_verify_args(settings.get('verify_args')),
+            # When on, a run that changed nothing must also pass the check before it may finish.
+            require_passing_check=require_passing_check,
             # Seconds one tool call may take (0: no limit); unset uses the executor's default.
             tool_timeout_s=_tool_timeout(settings.get('tool_timeout')),
         )
@@ -163,7 +173,8 @@ class WaveSettings:
         """Return why the run may not finish yet, or '' if it may.
 
         With a check tool configured, the last change must be followed by a passing
-        check in a later step. A check in the same step ran in parallel with the
+        check in a later step; with ``require_passing_check``, the latest check must have
+        passed even when nothing changed. A check in the same step ran in parallel with the
         change, so it may have checked the code before the change landed. And while
         a call the wave gave up on is still running, no check covers it: it may
         still write. When it returns it counts as a change (see _run_waves).
@@ -173,11 +184,10 @@ class WaveSettings:
                 f'Not finished: {running} call(s) that timed out are still running and may still change '
                 f'the work. A check cannot cover them yet; call {self.verify_tool} again after they end.'
             )
-        if self.verify_tool and last_change >= 0 and last_check <= last_change:
-            return (
-                f'Not finished: call {self.check_call()} on its own, after your last change, '
-                'and fix what it reports before done=true.'
-            )
+        # With require_passing_check and no change (last_change -1), done waits for the latest check to pass.
+        if self.verify_tool and (last_change >= 0 or self.require_passing_check) and last_check <= last_change:
+            after = ', after your last change,' if last_change >= 0 else ''
+            return f'Not finished: call {self.check_call()} on its own{after} and fix what it reports before done=true.'
         return ''
 
     def check_call(self) -> str:
@@ -341,6 +351,7 @@ class RocketRideDriver(AgentBase):
                     current_scratch=current_scratch,
                     verify_tool=wave.verify_tool,
                     verify_args=wave.verify_args,
+                    require_passing_check=wave.require_passing_check,
                 )
             except Exception as exc:
                 error(f'rocketride wave plan failed run_id={run_id}: {type(exc).__name__}')
