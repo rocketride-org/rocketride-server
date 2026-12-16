@@ -1029,6 +1029,31 @@ def test_a_private_route_added_after_the_auth_check_refuses_the_request(web_serv
     assert client.get('/raced').status_code == 401
 
 
+def test_a_refusal_on_the_oauth_resource_carries_the_discovery_challenge(web_server, shell_root, monkeypatch):
+    # A client refused by the guard must still learn where to authenticate,
+    # as it would from authenticate_request's 401.
+    monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', 'https://engine.test/raced-oauth')
+    client = _start_engine(web_server, monkeypatch)  # anonymous
+    _register_on_first_ask(web_server, '/raced-oauth', _real_route, ['GET'])
+
+    resp = client.get('/raced-oauth')
+
+    assert resp.status_code == 401 and resp.text != 'real route'
+    challenge = resp.headers['WWW-Authenticate']
+    assert challenge.startswith('Bearer resource_metadata="') and 'error=' not in challenge
+
+
+def test_a_refusal_off_the_oauth_resource_carries_no_challenge(web_server, shell_root, monkeypatch):
+    # Advertising MCP's metadata on an unrelated route would misdirect clients.
+    monkeypatch.setenv('MCP_RESOURCE_IDENTIFIER', 'https://engine.test/mcp')
+    client = _start_engine(web_server, monkeypatch)  # anonymous
+    _register_on_first_ask(web_server, '/raced-elsewhere', _real_route, ['GET'])
+
+    resp = client.get('/raced-elsewhere')
+
+    assert resp.status_code == 401 and 'WWW-Authenticate' not in resp.headers
+
+
 def test_a_raw_route_added_after_the_auth_check_refuses_the_request(web_server, shell_root, monkeypatch):
     client = _start_engine(web_server, monkeypatch)  # anonymous
     is_public_path = pages_mod.is_public_path
