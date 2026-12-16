@@ -34,7 +34,8 @@ before the door is read by the door unchanged, and the other way round.
 Two dialects, one surface (:class:`VectorBackend`):
 
 - ``postgresql``: pgvector, through psycopg2, connected straight to the
-  target. The statements are ``rocketride_vector``'s (:data:`PG_SQL`).
+  target. The statements are ``store_postgres``'s, with the changes
+  :data:`PG_SQL` names.
 - ``sqlite``: the owner's SQLite file, the one the database door opens. The
   embedding is a little-endian float32 blob, and ``search`` ranks the
   filtered rows with numpy, as pgvector's exact search scores them.
@@ -225,10 +226,13 @@ _NUMBER_TOO_LARGE = 'a number in the arguments is larger than a 64-bit integer'
 
 # ==== The statements =========================================================
 
-#: The Postgres statements: ``rocketride_vector.py``'s ``SQL_QUERIES`` and ``pgvector_store.py``'s ``SEARCH_SQL``,
-#: but ``search_keyword`` (it gains ``get_documents``'s stable order and an OFFSET) and ``semantic_search_exact``
-#: (its filter and order name pg_catalog's operators). The door's own catalog and lock SQL names every operator,
-#: function and catalog relation in pg_catalog.
+#: The Postgres statements: ``store_postgres``'s ``SQL_QUERIES`` and ``pgvector_store.py``'s ``SEARCH_SQL``, but
+#: ``search_keyword`` (it gains ``get_documents``'s stable order and an OFFSET), ``check_collection_exists`` and
+#: ``semantic_search_exact`` (they name pg_catalog's operators, types and tables), and ``render_rows``, the node's
+#: ``render_document`` with each row's id, in id order, so render joins and versions. ``create_collection`` and
+#: :data:`CHUNK_COLUMNS` are the table layout and stay the node's: a collection a node built is read by the door
+#: unchanged, and the other way round. The door's own catalog and lock SQL names every operator, function and catalog
+#: relation in pg_catalog.
 PG_SQL = {
     'check_collection_exists': (
         'SELECT EXISTS (SELECT FROM pg_catalog.pg_tables '
