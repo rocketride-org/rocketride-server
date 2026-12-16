@@ -34,8 +34,8 @@ before the door is read by the door unchanged, and the other way round.
 Two dialects, one surface (:class:`VectorBackend`):
 
 - ``postgresql``: pgvector, through psycopg2, connected straight to the
-  target. The statements are ``store_postgres``'s, with the changes
-  :data:`PG_SQL` names.
+  target. The statements are ``store_postgres``'s, ``pgvector_store``'s
+  and the door's own (:data:`PG_SQL`).
 - ``sqlite``: the owner's SQLite file, the one the database door opens. The
   embedding is a little-endian float32 blob, and ``search`` ranks the
   filtered rows with numpy, as pgvector's exact search scores them.
@@ -231,8 +231,8 @@ _NUMBER_TOO_LARGE = 'a number in the arguments is larger than a 64-bit integer'
 #: ``semantic_search_exact`` (they name pg_catalog's operators, types and tables), and ``render_rows``, the node's
 #: ``render_document`` with each row's id, in id order, so render joins and versions. ``create_collection`` and
 #: :data:`CHUNK_COLUMNS` are the table layout and stay the node's: a collection a node built is read by the door
-#: unchanged, and the other way round. The door's own catalog and lock SQL names every operator, function and catalog
-#: relation in pg_catalog.
+#: unchanged, and the other way round. The HNSW index, setup-record, drop and ``SET LOCAL`` statements are the door's
+#: own, and so are its catalog and lock SQL, which names every operator, function and catalog relation in pg_catalog.
 PG_SQL = {
     'check_collection_exists': (
         'SELECT EXISTS (SELECT FROM pg_catalog.pg_tables '
