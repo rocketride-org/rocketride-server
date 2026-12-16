@@ -671,10 +671,13 @@ class _WarmupMode(_CollectMode):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip the cases of nodes that work on the server's files when nodes:test runs its tasks in containers or pods.
+    """Skip the door tests, and the cases of nodes that work on the server's files, when nodes:test runs its tasks in
+    containers or pods.
 
-    A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts. The door
-    tests (a ``rig`` fixture) run there as under spawn: a node's doors go over the task's connection to the engine.
+    Every door test runs through a ``rig`` fixture, which builds its pipeline from the ``test_doors`` node. A test
+    node (a folder named ``test_*``) is left out of the node image, so a task in a container answers "The service
+    test_doors was not found". The doors themselves work there: they go over the task's connection to the engine.
+    A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
 
     With ``--tasks-only``, first deselect every test that does not reach the test server: where the tasks run
     cannot change the result of a test that starts none (container:test, after nodes:test ran them all).
@@ -691,7 +694,10 @@ def pytest_collection_modifyitems(config, items):
     refused = pytest.mark.skip(
         reason=f"--runtime={runtime}: a node that works on the server's files is refused in a container or a pod"
     )
+    absent = pytest.mark.skip(reason=f'--runtime={runtime}: the test_doors node is not in the node image')
     for item in items:
+        if 'rig' in getattr(item, 'fixturenames', ()):
+            item.add_marker(absent)
         params = getattr(getattr(item, 'callspec', None), 'params', {})
         node = params.get('node_test_config') or params.get('node_fulltest_config')
         if node and 'filesystem' in node[0].capabilities:
