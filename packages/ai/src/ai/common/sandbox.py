@@ -1256,14 +1256,18 @@ def _guarded_binop(
     union (CPython keeps the left object, only the value comes from the right) is never itself in the result,
     but ``key in result`` would still say it is (a review of #4428).
 
-    The value's own survival is checked independently of the key's, not nested inside it: for a key both
-    operands share, the LEFT operand's key object is what survives (kept by identity), but the RIGHT operand's
-    value is what wins — so the right operand's winning value would never reach a check nested under "does this
-    operand's own key survive", since it never does. Looking a key up in the result to compare its value can
-    invoke that key's ``__hash__``/``__eq__`` again, after the union itself already relied on them once to
-    succeed: if that second call raises, the value is still remembered (conservatively, as if it had survived)
-    rather than letting the native union's already-completed success turn into an uncaught exception here
-    (a second review of #4428).
+    The value's own survival is checked independently of the key's, not nested inside it, and across the whole
+    result rather than only under the key the operand itself paired it with: a dict union never moves a value
+    from one key to another, but the exact same value object can legitimately sit under two different keys at
+    once (the script aliased a foreign value out through an existing, already-documented gap — a method result
+    such as ``.get()`` is not itself tracked — and placed that alias at a key of its own choosing in the other
+    operand), so an operand's own value can resurface in the result under a key that is not the one it came in
+    with. Checking only ``result[key]`` missed exactly that: a foreign operand's own value, discarded under its
+    own key, that the OTHER operand (the script's own) happened to also hold, verbatim, under a different key
+    (a third review of #4428). Looking the value up this way also needed a key lookup (``result[key]``), which
+    can invoke that key's ``__hash__``/``__eq__`` again after the union itself already relied on them once to
+    succeed; checking survival by identity against the result's own value set, as below, never hashes anything
+    at all, so that concern no longer applies either.
     """
     if x is _BUILTINS_DICT or y is _BUILTINS_DICT:
         raise SandboxRefusal('The builtins are not available in the sandbox')
@@ -1273,14 +1277,11 @@ def _guarded_binop(
             continue
         if type(operand) is dict and type(result) is dict:
             retained_keys = {id(k) for k in result}
+            retained_values = {id(v) for v in result.values()}
             for key, value in operand.items():
                 if id(key) in retained_keys:
                     _outside_item(key, granted, foreign, admitted)
-                try:
-                    value_survives = result[key] is value
-                except Exception:
-                    value_survives = True
-                if value_survives:
+                if id(value) in retained_values:
                     _outside_item(value, granted, foreign, admitted)
         elif type(operand) in (list, tuple, set, frozenset) and type(result) in (list, tuple, set, frozenset):
             retained = {id(r) for r in result}

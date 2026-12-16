@@ -1689,11 +1689,33 @@ def test_operator_dict_union_checks_a_surviving_value_under_a_discarded_key():
     assert id(winning_value) in foreign
 
 
-def test_operator_dict_union_value_check_tolerates_a_key_whose_hash_only_works_once():
-    """A custom key's ``__hash__``/``__eq__`` already had to succeed once, for the union itself to build a
-    result; looking the key up again, to tell whether its paired value survived, can invoke them a second time.
-    If that second call raises, the sandbox must still remember the value conservatively, not let a native
-    union that already succeeded turn into an uncaught exception here (a second review of #4428).
+def test_operator_dict_union_checks_a_foreign_values_survival_under_any_key_not_only_its_own():
+    """A dict union never moves a value from one key to another, but the exact same object can legitimately
+    sit under two different keys in the two operands at once: the script can alias a foreign value out through
+    an existing, already-documented gap (a method result such as ``.get()`` is not itself tracked) and place
+    that alias at a key of its own choosing in the other operand. The foreign operand's own value, discarded
+    under its own key by the union, still ends up in the result verbatim under that other key. Checking
+    survival only via ``result[key]`` (the operand's own key) missed exactly this; checking by identity against
+    the whole result's value set, not only the matching key, catches it (a third review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    aliased = ['shared']
+    foreign_dict = {'a': aliased}
+    foreign = {id(foreign_dict): foreign_dict}
+    # The script's own dict overrides 'a' (discarding the foreign operand's value there) but independently
+    # places that SAME aliased object under a different key of its own choosing.
+    result = sandbox._guarded_binop('|=', foreign_dict, {'a': None, 'b': aliased}, foreign=foreign)
+    assert result == {'a': None, 'b': aliased}
+    assert id(aliased) in foreign
+
+
+def test_operator_dict_union_value_check_never_hashes_a_key_a_second_time():
+    """The value-survival check compares identities against the result's own value set; it never looks a key
+    up in the result (``result[key]``), so it never invokes a key's ``__hash__``/``__eq__`` beyond however many
+    times the union itself already did (a third review of #4428 replaced the key-lookup approach the previous
+    round added specifically to tolerate a second hash call — this test locks in that the lookup is gone, not
+    merely tolerated).
     """
     import ai.common.sandbox as sandbox
 
@@ -1715,9 +1737,8 @@ def test_operator_dict_union_value_check_tolerates_a_key_whose_hash_only_works_o
     left_dict = {key: value}  # the key's one tolerated hash call, spent here
     foreign = {id(left_dict): left_dict}
     result = sandbox._guarded_binop('|=', left_dict, {}, foreign=foreign)
-    # Not `result == {key: value}`: building that literal would hash key a third time (the guard's own lookup
-    # already spent the key's second and last tolerated call). list(...)'s tuple equality compares key to
-    # itself by identity (OnceHashable.__eq__), never by hashing it again.
+    # Not `result == {key: value}`: building that literal would hash key again. list(...)'s tuple equality
+    # compares key to itself by identity (OnceHashable.__eq__), never by hashing it.
     assert list(result.items()) == [(key, value)]
     assert id(value) in foreign
 
