@@ -28,18 +28,24 @@ import assert from 'node:assert/strict';
 import { showFailureMark } from '../src/components/CypherEditor';
 
 describe('showFailureMark', () => {
-	it('sets an error marker on the word and moves the caret there; null clears it', () => {
+	it('sets an error marker on the word and moves the caret there, focusing the editor only when asked; null clears it', () => {
 		const query = 'MATCH (n) RETRUN n';
 		const calls: unknown[][] = [];
 		const model = { getValueLength: () => query.length, getPositionAt: (o: number) => ({ lineNumber: 1, column: o + 1 }) };
-		const editor = { getModel: () => model, setPosition: (p: unknown) => calls.push(['caret', p]), revealPositionInCenterIfOutsideViewport: () => {}, focus: () => {} };
+		const editor = { getModel: () => model, setPosition: (p: unknown) => calls.push(['caret', p]), revealPositionInCenterIfOutsideViewport: () => {}, focus: () => calls.push(['focus']) };
 		const monaco = { MarkerSeverity: { Error: 8 }, editor: { setModelMarkers: (_m: unknown, _o: string, markers: unknown[]) => calls.push(['markers', markers]) } };
-		const show = showFailureMark as (e: unknown, m: unknown, mark: unknown) => void;
-		show(editor, monaco, { start: 10, end: 16, caret: 16, message: 'bad' });
-		assert.deepEqual(calls, [
+		const show = showFailureMark as (e: unknown, m: unknown, mark: unknown, focus?: boolean) => void;
+		const mark = { start: 10, end: 16, caret: 16, message: 'bad' };
+		const marked = [
 			['markers', [{ severity: 8, message: 'bad', startLineNumber: 1, startColumn: 11, endLineNumber: 1, endColumn: 17 }]],
 			['caret', { lineNumber: 1, column: 17 }],
-		]);
+		];
+		show(editor, monaco, mark);
+		assert.deepEqual(calls, [...marked, ['focus']]);
+		// A query tab shown again remounts its editor: the mark comes back, focus stays on the tab strip.
+		calls.length = 0;
+		show(editor, monaco, mark, false);
+		assert.deepEqual(calls, marked);
 		calls.length = 0;
 		show(editor, monaco, null);
 		assert.deepEqual(calls, [['markers', []]]);
