@@ -12,7 +12,7 @@ It can also act as a specialist for a parent agent through its registered `<node
 
 | Connection | Required | Description |
 | --- | --- | --- |
-| `llm` | yes | LLM used for planning and final-answer synthesis. |
+| `llm` | yes | LLM used for planning and final-answer synthesis. Connect more than one to add backups: the first is the primary, and a later one answers only when the one before it fails with a rate limit (429), a server error (5xx), a timeout or a lost connection. A bad key or a bad request is raised at once. |
 | `tool` | no | Tools the agent may call through the control plane. |
 | `memory` | yes | Keyed memory service used to store, retrieve, and clear tool results. |
 

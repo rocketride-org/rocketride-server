@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased] — since 2026-11-04
 
 ### Added
+- **ai, agent_rocketride**: an agent can have more than one `llm` node. The first is the primary; when it fails with a rate limit (429), a server error (5xx), a timeout or a lost connection, the next one answers, in order, and the run's log names the backup that answered. A bad key or a bad request is still raised at once, and with one `llm` node nothing changes. The built-in agent, CrewAI, LangChain, LlamaIndex and Deep Agents all reach the model through the same host, so the failover applies to them (#4434)
 - **nodes**: add experimental `tool_redis` with seven namespaced Redis/Valkey utilities, read-only defaults, bounded results and hosted TLS/public-host guards (#3049).
 - **builder**: `--cmake-config=Sanitize` (Linux only) builds the engine, its C++ test programs and the C++ nodes with ASan and UBSan in one build (#3338)
 - **ci**: an opt-in sanitizer job: a pull request that changes C++ code and has the `ci:sanitize` label, or a manual run, builds with `--cmake-config=Sanitize`, runs `server:test` and `nodes:test`, and shows the sanitizer reports grouped in the job summary. It is not part of `CI OK` (#3338)
