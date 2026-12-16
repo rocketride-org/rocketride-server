@@ -34,15 +34,18 @@
 //   REMOTE (createRemoteSqlEnv) — a dev-tool document frame forwards
 //          resolve/release to the sidebar controller (ops/types.ts).
 //
-// Views only ever call useSqlEnv().
+// Views only ever call useSqlEnv(); an apply goes through applyStatements.
 // =============================================================================
 
 import { createContext, useContext } from 'react';
 import type { RocketRideClient } from 'rocketride';
 import type { ISqlOpsClient } from './ops';
-import { createSqlSession, keyringFromClient, releaseDirectEndpoint, resolveEndpoint } from './connect';
-import type { SqlEndpoint, SqlKeyring, SqlSession, SavedSqlConnection } from './connect';
+import { createSqlSession, endpointKeyForConnection, getSavedConnections, isDirectEndpointKey, keyringFromClient, releaseDirectEndpoint, resolveEndpoint } from './connect';
+import type { SqlDialect, SqlEndpoint, SqlKeyring, SqlSession, SavedSqlConnection } from './connect';
+import { applyBatch } from './sql/apply';
+import type { ApplyResult, ApplyStatement } from './sql/apply';
 import { invalidateCounts } from './sql/countCache';
+import { learnExecuteOff } from './sql/executeGate';
 
 // =============================================================================
 // THE SEAM
@@ -171,4 +174,39 @@ export function createRemoteSqlEnv(ops: ISqlOpsClient, client: RocketRideClient 
 			ops.releaseEndpoint(key);
 		},
 	};
+}
+
+// =============================================================================
+// APPLY — a statement batch, holding a direct connection throughout
+// =============================================================================
+
+/**
+ * Apply a batch on an endpoint (sql/apply.ts). A direct connection takes one
+ * more hold for the whole apply, so a document or the sidebar releasing it
+ * meanwhile only drops its own hold: the temp pipeline is stopped after the
+ * apply, never under it.
+ *
+ * @param env - The realm's environment.
+ * @param endpoint - The endpoint to apply on.
+ * @param dialect - The engine dialect.
+ * @param statements - The batch, in order.
+ * @returns How the batch ended.
+ * @throws When a direct connection's record is gone or its pipeline cannot start; nothing was sent.
+ */
+export async function applyStatements(env: SqlEnv, endpoint: SqlEndpoint, dialect: SqlDialect, statements: readonly ApplyStatement[]): Promise<ApplyResult> {
+	let held = false;
+	if (isDirectEndpointKey(endpoint.key)) {
+		const conn = getSavedConnections().find((c) => endpointKeyForConnection(c) === endpoint.key);
+		if (!conn) throw new Error('This saved connection no longer exists, so nothing was applied.');
+		await env.resolveEndpoint(conn);
+		held = true;
+	}
+	try {
+		const result = await applyBatch(statements, dialect, env.getSession(endpoint));
+		if (result.message) learnExecuteOff(endpoint.key, result.message);
+		return result;
+	} finally {
+		invalidateCounts(endpoint.key);
+		if (held) env.releaseEndpoint(endpoint.key);
+	}
 }
