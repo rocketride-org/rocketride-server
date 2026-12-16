@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
 from ai.account.base import OutOfCreditsError
+from ai.common.close_body import object_failed
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 
@@ -127,23 +128,6 @@ def _stream_settled(record: OpenPipe) -> None:
 
 
 # ==== The binding a frame belongs to ===============================================
-
-
-def _object_failed(body: Any) -> bool:
-    """
-    Whether a close body reports the object as failed.
-
-    ``DataConn._close`` answers normally for an object the pipeline failed and
-    puts the completion error on the body (``error``), so the transport's
-    success says nothing about the object's.
-
-    Args:
-        body: The engine's close response body.
-
-    Returns:
-        True when the body carries the object's error.
-    """
-    return isinstance(body, dict) and 'error' in body
 
 
 def _answered_trace(body: Any) -> str:
@@ -363,12 +347,12 @@ class DataCommands(DAPConn):
                         # when the pipeline failed it. The record retired is the
                         # one the frame resolved to: another engine's pipe on the
                         # same slot stays open
-                        self._retire(control, frame.record, succeeded and not _object_failed(body))
+                        self._retire(control, frame.record, succeeded and not object_failed(body))
                     elif subcommand == 'process':
                         # A binding that opened and closed in the one frame: it
                         # counts in the control's own totals as an open and its
                         # close do, by what the engine answered
-                        self._note_processed(control, arguments, succeeded and not _object_failed(body))
+                        self._note_processed(control, arguments, succeeded and not object_failed(body))
 
                 # Step 4: a successful open is a binding the control now has open,
                 # answered with the control it opened on: an open that named an
@@ -869,7 +853,7 @@ class DataCommands(DAPConn):
         finally:
             # Retiring ends the binding too, as a client's close does
             if frame.record is not None:
-                self._retire(control, frame.record, succeeded and not _object_failed(closed))
+                self._retire(control, frame.record, succeeded and not object_failed(closed))
             if control.draining:
                 await self._server.settle_drains(control)
 

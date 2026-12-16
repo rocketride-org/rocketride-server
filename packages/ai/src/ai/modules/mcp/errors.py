@@ -13,6 +13,8 @@ result dict.
 
 from typing import Any, Optional
 
+from ai.common.close_body import object_failed
+
 HARD_EXC_NAMES = ('ConnectionError', 'AuthenticationException', 'TimeoutError')
 
 
@@ -56,6 +58,30 @@ def _timeout(message: str, hint: str) -> dict:
     (not ``'TimeoutError'``) so it never collides with ``HARD_EXC_NAMES``.
     """
     return {'ok': False, 'error_type': 'Timeout', 'message': message, 'hint': hint}
+
+
+def _pipeline_failure(result: Any) -> dict:
+    """The envelope fields that turn a tool's result into a failure when its pipeline failed the object.
+
+    The engine answers a close normally for an object the pipeline failed and
+    puts the completion error on the body (``ai.common.close_body``), so a
+    tool that returns a ``send()`` result reads it here: ``{}`` for an object
+    that did not fail, else ``ok: False`` with ``error_type: 'PipelineFailed'``
+    and the error's message, to merge over the tool's own result (which keeps
+    the close body, so its ``error`` details and ``traceId`` still reach the
+    caller).
+    """
+    if not object_failed(result):
+        return {}
+    error = result['error']
+    message = error.get('message') if isinstance(error, dict) else error
+    return {
+        'ok': False,
+        'error_type': 'PipelineFailed',
+        'message': str(message or 'the pipeline failed the object'),
+        'hint': 'the pipeline ran and failed this input: result.error names the cause, and '
+        'log_traces (when the run was traced) shows the node that raised it',
+    }
 
 
 def _extract_dap_failure(exc: Exception) -> Optional[str]:
