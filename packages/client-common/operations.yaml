@@ -360,7 +360,7 @@ publish_app:
   group: deploying
   kind: write
   target: target
-  phrasings: [make an app available to my org or the public, share an app with a team]
+  phrasings: [share an app with an audience, share an app with a team]
 remove_app_publish:
   description: Stop an app serving an audience and remove that binding.
   group: deploying
@@ -405,7 +405,7 @@ fs_list_dir:
   description: List a folder in your store, a page at a time.
   group: files
   kind: read
-  phrasings: [what files are in a folder, browse a directory, ls]
+  phrasings: [folder listing, browse a directory, ls]
 fs_stat:
   description: Read a file's or folder's size and dates.
   group: files
