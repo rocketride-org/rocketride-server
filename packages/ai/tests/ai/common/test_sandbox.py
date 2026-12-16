@@ -271,6 +271,64 @@ def test_an_unlisted_module_name_is_refused_through_a_non_module_forwarder_too()
     assert "'calendar.main' is not available in the sandbox" in out['stderr']
 
 
+def _wrapped_in_generic_aliases(depth: int) -> str:
+    """Sandboxed code that wraps re in *depth* nested types.GenericAlias layers, then calls .compile on it."""
+    return (
+        'import re\n'
+        'alias = re\n'
+        f'for _ in range({depth}):\n'
+        '    alias = type(list[int])(alias, ())\n'
+        "alias.compile('a', 128)\n"
+        'result = 1\n'
+    )
+
+
+def test_a_wrapper_chain_within_the_forwarding_limit_is_still_module_checked():
+    """A chain of non-module forwarders right at the chase limit (6 GenericAlias layers around re) must still
+    resolve to the module and be checked by its name list, not raise as "too deep" by mistake: the boundary
+    the fix below (CodeRabbit review of PR #4400, 2026-12-16) must not spill over into.
+    """
+    out = execute_sandboxed(_wrapped_in_generic_aliases(6))
+    assert out['exit_code'] == 1
+    assert "'re.DEBUG' is not available in the sandbox" in out['stderr']
+
+
+def test_a_wrapper_chain_past_the_forwarding_limit_is_refused_not_treated_as_ordinary():
+    """A chain of non-module forwarders one layer past the chase limit (7 GenericAlias layers around re) must
+    still be refused, not fall through as an object with no module check at all (CodeRabbit review of PR
+    #4400, 2026-12-16): the old check gave up silently past a fixed depth and treated the wrapper as an
+    ordinary object, skipping the module allow-list and admitted check entirely, even though the wrapper's own
+    attribute protocol still reaches the wrapped module in a single, unguarded call.
+    """
+    out = execute_sandboxed(_wrapped_in_generic_aliases(7))
+    assert out['exit_code'] == 1
+    assert 'A wrapper chain this deep cannot be checked in the sandbox' in out['stderr']
+
+
+def test_the_warning_sink_stops_growing_past_its_cap():
+    """_sandboxed_showwarning must stop appending once a run's sink already holds the cap's worth, so a run
+    that provokes many distinct warnings cannot grow the host process's own buffer without limit (CodeRabbit
+    review of PR #4400, 2026-12-16). Called directly: triggering this many *distinct* (message, category,
+    line) combinations through real warnings would need as many different call sites, past the warnings
+    module's own per-process dedup.
+    """
+    import threading
+
+    import ai.common.sandbox as sandbox
+
+    ident = threading.get_ident()
+    sink: list = []
+    with sandbox._WARNING_SINKS_LOCK:
+        sandbox._WARNING_SINKS[ident] = sink
+    try:
+        for i in range(sandbox._MAX_WARNINGS_PER_RUN + 10):
+            sandbox._sandboxed_showwarning(f'warning {i}', UserWarning, '<test>', 1)
+    finally:
+        with sandbox._WARNING_SINKS_LOCK:
+            sandbox._WARNING_SINKS.pop(ident, None)
+    assert len(sink) == sandbox._MAX_WARNINGS_PER_RUN
+
+
 def test_attribute_read_does_not_probe_an_ordinary_objects_own_getattr_for_metadata(stand_in):
     """Resolving a wrapper's origin must not call an ordinary object's own __getattr__ (CodeRabbit review of
     PR #4400, 2026-12-16): the old check probed every non-module receiver for a __metadata__ attribute through

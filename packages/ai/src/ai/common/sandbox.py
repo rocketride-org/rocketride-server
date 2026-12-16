@@ -1038,13 +1038,25 @@ def _alias_origin(obj: Any) -> Any:
     return typing.get_origin(obj)
 
 
+_FORWARD_CHASE_LIMIT = 5
+
+
 def _forwarded_module(obj: Any) -> ModuleType | None:
-    """The module *obj* forwards attribute reads to, if any (chased through a short chain of such wrappers)."""
+    """The module *obj* forwards attribute reads to, if any (chased through a short chain of such wrappers).
+
+    A chain that is still an unresolved wrapper once the limit is reached raises instead of falling through as
+    "not a forwarder": the caller skips the module name-list and admitted check for anything this returns as
+    ``None``, so a chain merely too deep to fully chase must never be treated as an ordinary, unguarded object
+    — it can still forward to a module past the limit, through the wrapper's own attribute protocol, with no
+    guard on the way (CodeRabbit review of PR #4400, 2026-12-16).
+    """
     seen = 0
     origin = _alias_origin(obj)
-    while origin is not None and not isinstance(origin, ModuleType) and seen < 5:
+    while origin is not None and not isinstance(origin, ModuleType) and seen < _FORWARD_CHASE_LIMIT:
         origin = _alias_origin(origin)
         seen += 1
+    if origin is not None and not isinstance(origin, ModuleType):
+        raise AttributeError('A wrapper chain this deep cannot be checked in the sandbox')
     return origin if isinstance(origin, ModuleType) else None
 
 
@@ -1396,6 +1408,10 @@ _COMPILE_LOCK = threading.Lock()
 _REAL_SHOWWARNING = warnings.showwarning
 _WARNING_SINKS: Dict[int, list] = {}
 _WARNING_SINKS_LOCK = threading.Lock()
+_MAX_WARNINGS_PER_RUN = 50  # bounds the host process's own diagnostic buffer for one run (CodeRabbit review of
+# PR #4400, 2026-12-16): unlike stdout/stderr text, nothing truncates this list while the run is still going,
+# so a script that provokes many distinct warnings (a different (message, category, line) each time, past the
+# warnings module's own per-process dedup) would otherwise grow it without limit.
 
 
 def _sandboxed_showwarning(
@@ -1405,7 +1421,7 @@ def _sandboxed_showwarning(
         sink = _WARNING_SINKS.get(threading.get_ident())
     if sink is None:
         _REAL_SHOWWARNING(message, category, filename, lineno, file, line)
-    else:
+    elif len(sink) < _MAX_WARNINGS_PER_RUN:
         # No file/line: the module that raises it (re, for instance) may run one of the sandbox's own Python
         # wrappers (_re_wrapper) between the script and itself, so the real file/line the warning machinery
         # reports is the wrapper's, not the script's — misleading rather than useful; the category and message
@@ -1569,36 +1585,49 @@ def execute_sandboxed(
     # Outside _run(), not inside it: a timeout response is built while the thread is still running, so it
     # must be able to read whatever the sink already holds (CodeRabbit review of PR #4400, 2026-12-16).
     warning_sink: list = []
+    # Guards stderr/exit_code themselves, which a timeout response and the worker's own finally can otherwise
+    # write at the same time: without this, a worker that is only slow (not hung) can still be mid-finally —
+    # merging warning_sink into stderr — right as the timeout branch below reads and overwrites the very same
+    # variables, so the published response could carry either thread's half-written value, or the same
+    # warnings merged in twice (CodeRabbit review of PR #4400, 2026-12-16).
+    result_lock = threading.Lock()
+    abandoned = False  # set once the caller has already published a timeout response
 
     def _run() -> None:
         nonlocal stderr, exit_code
         ident = threading.get_ident()
         with _WARNING_SINKS_LOCK:
             _WARNING_SINKS[ident] = warning_sink
+        own_stderr = ''
+        own_exit_code = 0
         try:
             exec(compiled, sandbox_globals)  # noqa: S102
         except SystemExit as e:
             if e.code is None:
-                exit_code = 0
+                own_exit_code = 0
             elif isinstance(e.code, int):
-                exit_code = e.code
+                own_exit_code = e.code
             else:
                 try:
-                    stderr = f'SystemExit: {e.code}'
+                    own_stderr = f'SystemExit: {e.code}'
                 except BaseException:  # noqa: BLE001 - showing e.code itself may raise (e.g. a huge int inside it)
-                    stderr = f'SystemExit: a {type(e.code).__name__} that could not be shown as text'
-                exit_code = 1
+                    own_stderr = f'SystemExit: a {type(e.code).__name__} that could not be shown as text'
+                own_exit_code = 1
         except BaseException:
             # BaseException, not Exception: a script that raises KeyboardInterrupt, GeneratorExit or a bare
             # BaseException is not Exception, so it used to escape here and print its traceback to the
             # process's real stderr instead (the thread's default excepthook), past the sandbox entirely.
-            stderr = traceback.format_exc()
-            exit_code = 1
+            own_stderr = traceback.format_exc()
+            own_exit_code = 1
         finally:
             with _WARNING_SINKS_LOCK:
                 _WARNING_SINKS.pop(ident, None)
             if warning_sink:
-                stderr = (stderr + '\n' if stderr else '') + '\n'.join(warning_sink)
+                own_stderr = (own_stderr + '\n' if own_stderr else '') + '\n'.join(warning_sink)
+            with result_lock:
+                if not abandoned:
+                    stderr = own_stderr
+                    exit_code = own_exit_code
 
     effective_timeout = timeout if timeout is not None else _TIMEOUT
     thread = threading.Thread(target=_run, daemon=True)
@@ -1606,11 +1635,13 @@ def execute_sandboxed(
     thread.join(timeout=effective_timeout)
 
     if thread.is_alive():
-        timed_out = True
-        stderr = f'[Execution timed out after {effective_timeout}s]'
-        if warning_sink:
-            stderr += '\n' + '\n'.join(list(warning_sink))
-        exit_code = -1
+        with result_lock:
+            abandoned = True
+            timed_out = True
+            stderr = f'[Execution timed out after {effective_timeout}s]'
+            if warning_sink:
+                stderr += '\n' + '\n'.join(list(warning_sink))
+            exit_code = -1
 
     # ── 6. Collect output ──────────────────────────────────────────────
     # RestrictedPython stores the PrintCollector instance as '_print';
