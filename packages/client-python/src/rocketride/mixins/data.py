@@ -143,6 +143,7 @@ class DataMixin(DAPClient):
             on_sse=None,
             params: Dict[str, Any] = None,
             pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+            traceparent: Optional[str] = None,
         ):
             """
             Create a new data pipe (usually called via client.pipe()).
@@ -167,11 +168,15 @@ class DataMixin(DAPClient):
                         at it, so the request's flow events follow it even on an
                         engine shared by every caller of a published pipeline.
                         None uses the control's own level
+                traceparent: Your W3C trace context (``00-<trace id>-<span id>-<flags>``) for
+                        this request; it rides the open and every event of the request
+                        carries it, so the run joins your own trace
             """
             self._client = client
             self._token = token
             self._params = dict(params) if params else None
             self._pipeline_trace_level = pipeline_trace_level
+            self._traceparent = traceparent
             self._objinfo = objinfo or {}
             self._mime_type = mime_type or 'application/octet-stream'
             self._provider = provider
@@ -263,6 +268,7 @@ class DataMixin(DAPClient):
                             if self._pipeline_trace_level is not None
                             else {}
                         ),
+                        **({'traceparent': self._traceparent} if self._traceparent else {}),
                     },
                     token=self._token,
                 )
@@ -573,6 +579,7 @@ class DataMixin(DAPClient):
         on_sse=None,
         params: Dict[str, Any] = None,
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
+        traceparent: Optional[str] = None,
     ) -> DataPipe:
         r"""
         Create a data pipe for streaming operations.
@@ -595,6 +602,8 @@ class DataMixin(DAPClient):
             pipeline_trace_level: The trace level of the pipe's transaction
                 ('none', 'metadata', 'summary' or 'full'); it rides the open and
                 the engine binds the pipe at it. None uses the control's own level
+            traceparent: Your W3C trace context for this request (it rides the open);
+                every event of the request carries it
 
         Returns:
             DataPipe: A pipe object for streaming data
@@ -624,6 +633,7 @@ class DataMixin(DAPClient):
             on_sse=on_sse,
             params=params,
             pipeline_trace_level=pipeline_trace_level,
+            traceparent=traceparent,
         )
 
     async def send(
@@ -634,6 +644,7 @@ class DataMixin(DAPClient):
         mimetype: str = None,
         on_sse=None,
         params: Dict[str, Any] = None,
+        traceparent: Optional[str] = None,
     ) -> PIPELINE_RESULT:
         """
         Send data to a running pipeline.
@@ -655,6 +666,9 @@ class DataMixin(DAPClient):
 
             params: Per-call parameter values by public name (the pipeline's
                 ``parameters`` map); an unknown name is refused by the server
+            traceparent: Your W3C trace context (``00-<trace id>-<span id>-<flags>``);
+                every event of this request (flow, SSE) carries it, so the run joins
+                your own trace. A malformed one is refused (``TASK_INVALID_ARGUMENT``)
         Returns:
             Dict: Results from processing your data
 
@@ -704,12 +718,17 @@ class DataMixin(DAPClient):
         # request among its features, keep the pipe below
         if len(buffer) <= SUBMIT_INLINE_MAX and self._one_frame():
             return await self._process(
-                token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse
+                token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, buffer, params, on_sse, traceparent
             )
 
         # Create and use a temporary pipe for the data
         pipe = await self.pipe(
-            token, self._objinfo_with_size(objinfo, len(buffer)), mimetype, on_sse=on_sse, params=params
+            token,
+            self._objinfo_with_size(objinfo, len(buffer)),
+            mimetype,
+            on_sse=on_sse,
+            params=params,
+            traceparent=traceparent,
         )
 
         try:
@@ -750,6 +769,7 @@ class DataMixin(DAPClient):
         buffer: bytes,
         params: Optional[Dict[str, Any]] = None,
         on_sse=None,
+        traceparent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Send a whole small payload in one ``process`` request: what a pipe's open, write and close do together.
@@ -766,6 +786,7 @@ class DataMixin(DAPClient):
             buffer: The payload.
             params: Per-call parameter values by public name.
             on_sse: async ``callback(type, data)`` for the request's SSE events, or None.
+            traceparent: The caller's W3C trace context, or None.
 
         Only for a server that names the request among its ``serverFeatures`` (``_one_frame``).
 
@@ -781,6 +802,7 @@ class DataMixin(DAPClient):
             'object': objinfo if objinfo is not None else {},
             'mimeType': mimetype or 'application/octet-stream',
             **({'params': params} if params else {}),
+            **({'traceparent': traceparent} if traceparent else {}),
             'data': buffer,
         }
         for attempt in range(1, _PIPE_OPEN_RETRY_ATTEMPTS + 1):

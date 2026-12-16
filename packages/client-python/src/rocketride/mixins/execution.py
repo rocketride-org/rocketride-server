@@ -201,6 +201,7 @@ class ExecutionMixin(DAPClient):
         pipeline_trace_level: Optional[PipelineTraceLevel] = None,
         app_id: str = None,
         app: Optional[AppPipeRef] = None,
+        traceparent: Optional[str] = None,
     ) -> SUBMIT_RESULT:
         """
         Run ONE request through a named or inline pipeline: ``use()`` plus one ``send()``.
@@ -258,6 +259,9 @@ class ExecutionMixin(DAPClient):
                 calls only; sent as ``appId``).
             app: An app's own pipe, by reference (XOR):
                 ``{'appId', 'pipe', 'version'}``.
+            traceparent: Your W3C trace context (``00-<trace id>-<span id>-<flags>``)
+                for the request ``data`` makes; every event of it carries the value,
+                so the run joins your own trace.
 
         Returns:
             SUBMIT_RESULT: the pipe close body plus ``token`` (the control
@@ -325,6 +329,7 @@ class ExecutionMixin(DAPClient):
             'ttl': ttl,
             'pipelineTraceLevel': pipeline_trace_level,
             'appId': app_id,
+            'traceparent': traceparent,
         }
         arguments.update({key: value for key, value in optional.items() if value is not None})
 
@@ -371,7 +376,9 @@ class ExecutionMixin(DAPClient):
         # Step 4: stream on the control the server answered with: its id
         # rides the token slot, so the data path lands on that control
         # without a second resolution.
-        result = await self.send(stamps['token'], data, objinfo, sent_type, on_sse=on_sse, params=params)
+        result = await self.send(
+            stamps['token'], data, objinfo, sent_type, on_sse=on_sse, params=params, traceparent=traceparent
+        )
         return {**(result or {}), **stamps}
 
     async def use(

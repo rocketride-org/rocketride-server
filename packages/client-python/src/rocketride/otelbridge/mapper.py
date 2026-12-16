@@ -41,7 +41,10 @@ Span hierarchy (documented contract):
       different canonical id are distinct runs and are never merged.
     - ``apaevt_flow`` ``op='begin'`` opens a pipe root span for that
       ``(run, pipe id)`` segment, parented to the run's task span when one is
-      open (else it is a standalone root).
+      open (else it is a standalone root). A request sent with the caller's
+      W3C ``traceparent`` (the body carries it) joins the caller's trace
+      instead: its root is a child of the caller's span, linked to the task
+      span.
     - ``op='enter'`` opens a child component span whose parent is the nearest
       open component span on that pipe's stack (else the pipe root);
       ``op='leave'`` closes the span paired BY COMPONENT IDENTITY, never by
@@ -290,12 +293,14 @@ class FlowSpanMapper:
         try:
             from opentelemetry import trace as trace_api
             from opentelemetry.trace import SpanKind, Status, StatusCode
+            from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
         except ImportError as exc:  # pragma: no cover - exercised via subprocess test
             raise OtelNotInstalledError(missing_otel_message()) from exc
 
         self._tracer = tracer
         self._include_content = include_content
         self._trace_api = trace_api
+        self._propagator = TraceContextTextMapPropagator()
         self._span_kind = SpanKind
         self._status = Status
         self._status_code = StatusCode
@@ -609,15 +614,26 @@ class FlowSpanMapper:
             return None
         return self._trace_api.set_span_in_context(parent_span)
 
-    def _open_root(self, run: _RunState, pipe_id: int, name: str, *, implicit: bool = False) -> _PipeState:
+    def _open_root(
+        self, run: _RunState, pipe_id: int, name: str, *, implicit: bool = False, traceparent: Any = None
+    ) -> _PipeState:
         attributes = self._pipe_attributes(run, pipe_id)
         if implicit:
             attributes[ATTR_SPAN_IMPLICIT] = True
         start_ns = self._now_ns()
+        # A request the caller sent with its W3C trace context joins the caller's
+        # trace: the root is a child of the caller's span, linked to the run's task span
+        context = self._context_for(run.task_span)
+        links = None
+        if isinstance(traceparent, str) and traceparent:
+            context = self._propagator.extract({'traceparent': traceparent})
+            if run.task_span is not None:
+                links = [self._trace_api.Link(run.task_span.get_span_context())]
         root = self._tracer.start_span(
             name=name,
             kind=self._span_kind.INTERNAL,
-            context=self._context_for(run.task_span),
+            context=context,
+            links=links,
             attributes=attributes,
             start_time=start_ns,
         )
@@ -665,7 +681,7 @@ class FlowSpanMapper:
         # pipeline component id.
         pipes = body.get('pipes') or []
         object_name = component or (pipes[0] if pipes else f'pipe {pipe_id}')
-        state = self._open_root(run, pipe_id, object_name)
+        state = self._open_root(run, pipe_id, object_name, traceparent=body.get('traceparent'))
         state.root.set_attribute(ATTR_OBJECT_NAME, object_name)
 
     def _flow_enter(self, run: _RunState, pipe_id: int, component: str, trace: dict) -> None:

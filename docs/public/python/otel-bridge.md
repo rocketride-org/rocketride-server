@@ -276,6 +276,9 @@ later arrives, never tracked twice. Details worth knowing:
   an error.
 - **Attaching mid-run:** events for pipes the bridge never saw begin get an implicit
   root span marked `rocketride.span.implicit=true`.
+- **A request sent with `traceparent`** (`send()`, `pipe()` or `submit()`) appears inside
+  the caller's own trace: its pipe root span is a child of the caller's span and links to
+  the run's task span.
 - **Errors:** a `trace.error` on a component `leave` event sets span status `ERROR`,
   records an `exception` span event, and sets `error.type` (`_OTHER`, because the wire error
   is a free-form string). The error *text* is treated as payload: by default the

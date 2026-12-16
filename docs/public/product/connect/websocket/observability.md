@@ -248,6 +248,7 @@ component's entry and exit with its lane data and any error.
   pipes: string[],                         // current component stack for this pipe
   component?: string,                      // component this op refers to (on "leave", the leaving one) — pair enter/leave by identity, not stack position
   traceId: string,                         // the request tree (never reused; opaque)
+  traceparent?: string,                    // the caller's W3C trace context, when the request that produced the event sent one
   trace: { lane?: string, data?: object, result?: string, error?: string },
   result?: PIPELINE_RESULT,                // on op === "end", level >= summary
   controlId: string,                       // the receiving control
@@ -283,6 +284,12 @@ Nodes call `self.instance.sendSSE(type, **data)` to send custom updates
 `{ pipeId, traceId, type, data }`, delivered to the control whose request
 produced it and to no other; correlate by `traceId`. The schema of `data` is
 intentionally open: interpret it per node type.
+
+When the request that produced a flow or SSE event was sent with the caller's
+W3C trace context (`traceparent` on the frame that started it), the event body
+carries it as `traceparent`. Only the server sets it: a value a node puts in its
+own event is dropped. Events of the whole run (`apaevt_task`, status, `output`)
+carry none.
 
 Agent nodes add `run_id` to the `data` of every event they send. It identifies one
 agent run and matches `meta.run_id` in that run's result, so it tells a parent agent

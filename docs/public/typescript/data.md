@@ -70,13 +70,23 @@ is `TASK_CANCELLED` once the node running its current step finishes, and a cance
 the last node lets that write complete. `close()` still runs and releases the pipe.
 
 A pipe's trace level is part of its transaction, like its object and MIME type: pass a
-`PipelineTraceLevel` (`'none'`, `'metadata'`, `'summary'` or `'full'`) as `pipe()`'s last
+`PipelineTraceLevel` (`'none'`, `'metadata'`, `'summary'` or `'full'`) as `pipe()`'s eighth
 argument and the engine binds that pipe at it, from `open()` to `close()`, so its FLOW
 events follow it even on an engine every caller of a published pipeline shares. Without
 one the control's own level applies, which is `none` on a published pipeline.
 
 ```typescript
 const pipe = await client.pipe('acme.docBrain', { name: 'q1' }, 'text/plain', undefined, onSSE, undefined, undefined, 'full');
+```
+
+To place a request inside your own trace, pass your W3C trace context
+(`00-<32 hex trace id>-<16 hex span id>-<2 hex flags>`) as the last argument of `send()` or
+`pipe()`, or as `traceparent` in `submit()`'s options. It rides the frame that starts the
+request, and every event of that request (flow, SSE) carries it as `traceparent`. A
+malformed value is refused with `TASK_INVALID_ARGUMENT` naming `traceparent`.
+
+```typescript
+const result = await client.send(token, 'hello', {}, 'text/plain', undefined, undefined, undefined, traceparent);
 ```
 
 Getters: `isOpened` and `pipeId` (server-assigned after `open()`). `pipe()` and the

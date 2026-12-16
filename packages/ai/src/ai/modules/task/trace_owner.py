@@ -37,11 +37,53 @@ left the engine just before the close still routes to the owner, stamped
 ops stream, never to the next holder of the reused slot.
 """
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from ai.constants import CONST_BINDING_GRACE_SECONDS
+
+from .types import TaskError
+
+# ==== The caller's trace context ===================================================
+
+# W3C Trace Context ``traceparent`` (https://www.w3.org/TR/trace-context/#traceparent-header):
+# version-traceid-parentid-flags, lowercase hex, 55 characters
+_TRACEPARENT = re.compile(r'([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})')
+
+
+def traceparent_argument(value: Any) -> str:
+    """
+    A request's ``traceparent`` argument, checked: the caller's W3C trace context, or ``''`` when none was sent.
+
+    The tree's events carry it as they are delivered and recorded, so a caller
+    joins the run to its own trace. It is checked here, not passed on as text:
+    a malformed one would only surface later, as a trace nobody can find. Only
+    the 55-character form is taken (version ``ff`` and all-zero ids are invalid
+    in the specification), so what every event carries is bounded.
+
+    Args:
+        value: The argument as the client sent it (None when absent).
+
+    Returns:
+        The traceparent, or ``''``.
+
+    Raises:
+        TaskError: TASK_INVALID_ARGUMENT naming ``traceparent``.
+    """
+    if value is None:
+        return ''
+    match = _TRACEPARENT.fullmatch(value) if isinstance(value, str) else None
+    if match is None or match.group(1) == 'ff' or set(match.group(2)) == {'0'} or set(match.group(3)) == {'0'}:
+        raise TaskError(
+            TaskError.INVALID_ARGUMENT,
+            'traceparent must be a W3C trace context: <2 hex version>-<32 hex trace id>-<16 hex parent id>-'
+            '<2 hex flags>, lowercase, 55 characters, version not ff and neither id all zeros',
+            field='traceparent',
+        )
+    return value
+
 
 # ==== The record ===================================================================
 
@@ -76,6 +118,9 @@ class TraceOwner:
             are delivered to it stamped with this number, which it holds
             from before it sent the request. None for a tree an open
             started: its opener has the id from the open's answer.
+        traceparent: The W3C trace context the opener sent with the request
+            (``traceparent_argument``), stamped on every event of the tree;
+            ``''`` for none.
     """
 
     control_key: str
@@ -88,6 +133,7 @@ class TraceOwner:
     version: Optional[int] = None
     app_id: str = ''
     request_seq: Optional[int] = None
+    traceparent: str = ''
 
 
 # ==== The registry ===============================================================
@@ -121,6 +167,7 @@ class TraceOwners:
         version: Optional[int] = None,
         app_id: str = '',
         request_seq: Optional[int] = None,
+        traceparent: str = '',
     ) -> None:
         """
         Record that ``trace_id`` belongs to ``control_key``, opened by ``conn_id``, paid by ``billing``.
@@ -136,6 +183,7 @@ class TraceOwners:
             version: The answering artifact version (None on a dev run).
             app_id: The app the control's spec run was started for (``''`` for none).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
+            traceparent: The opener's W3C trace context (``TraceOwner.traceparent``), else ``''``.
         """
         if not trace_id:
             return
@@ -153,6 +201,7 @@ class TraceOwners:
                 version=version,
                 app_id=app_id,
                 request_seq=request_seq,
+                traceparent=traceparent,
             ),
         )
 
@@ -204,6 +253,7 @@ class TraceOwners:
             version=owner.version,
             app_id=owner.app_id,
             request_seq=owner.request_seq,
+            traceparent=owner.traceparent,
         )
 
     def sweep(self, now: Optional[float] = None) -> None:

@@ -72,6 +72,7 @@ FIXTURE_PATH = Path(__file__).parent / 'fixtures' / 'otel_bridge_events.json'
 RUN_ID = '1b4bbac0.webhook_1'
 PROJECT_ID = 'e612b741-748c-4b35-a8b7-186797a8ea42'
 SOURCE = 'webhook_1'
+TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'
 
 DEPRECATED_GENAI_ATTRS = (
     'gen_ai.system',
@@ -459,6 +460,27 @@ def test_task_span_wraps_pipe_roots():
     assert task_span.parent is None
     assert task_span.attributes['rocketride.task.name'] == 'demo.My webhook'
     assert mapper.open_span_count() == 0
+
+
+def test_a_request_sent_with_a_traceparent_joins_the_callers_trace_linked_to_the_task_span():
+    mapper, exporter = make_mapper()
+    mapper.handle_event('apaevt_task', task('begin', name='demo.My webhook'))
+    joined = {**flow('begin', 'probe.txt', pipes=['probe.txt']), 'traceparent': TRACEPARENT}
+    mapper.handle_event('apaevt_flow', joined)
+    mapper.handle_event('apaevt_flow', flow('enter', 'comp_a_1', pipes=['probe.txt', 'comp_a_1']))
+    mapper.handle_event('apaevt_flow', flow('leave', 'comp_a_1', pipes=['probe.txt']))
+    mapper.handle_event('apaevt_flow', flow('end', 'probe.txt'))
+    mapper.handle_event('apaevt_task', task('end', name='demo.My webhook'))
+
+    task_span = spans_by_name(exporter, 'task demo.My webhook')[0]
+    root = spans_by_name(exporter, 'probe.txt')[0]
+    component = spans_by_name(exporter, 'comp_a_1')[0]
+    # The caller's trace and span are the root's; its components follow it
+    assert format(root.context.trace_id, '032x') == '4bf92f3577b34da6a3ce929d0e0e4736'
+    assert format(root.parent.span_id, '016x') == '00f067aa0ba902b7' and root.parent.is_remote
+    assert component.context.trace_id == root.context.trace_id and component.parent.span_id == root.context.span_id
+    # The run's task span is linked, not lost
+    assert [link.context.span_id for link in root.links] == [task_span.context.span_id]
 
 
 def test_running_snapshot_is_idempotent():

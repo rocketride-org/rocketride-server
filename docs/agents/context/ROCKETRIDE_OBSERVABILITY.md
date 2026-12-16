@@ -440,6 +440,7 @@ SHA-256 of those facts; there is no day in it. Nothing per request rides the sta
   pipes: string[],                             // current component stack for this pipe
   component?: string,                          // component this op refers to (on "leave", the leaving one); pair enter/leave by identity, not stack position
   traceId: string,                             // the request tree, `nodeId.engineId.n` (never reused; opaque)
+  traceparent?: string,                        // the caller's W3C trace context, when the request that produced the event sent one
   trace: {                                     // shape depends on pipelineTraceLevel
     lane?: string,
     data?: object,                             // input/intermediate data
@@ -460,6 +461,13 @@ by `traceId`, not by `id`: one request's frames share its `traceId`, while a
 slot serves many requests in turn. The engine emits the underlying `>DBG`
 line only for a binding whose own trace level asked for it, so on an engine
 several controls hold, each one's flow follows its own `pipelineTraceLevel`.
+
+A request sent with the caller's W3C trace context (`traceparent` on the open,
+the one-frame `process` or `rrext_submit`; `traceparent=` on the SDKs' `send()`,
+`pipe()` and `submit()`) has it on every pipe-tagged event (flow, SSE, node
+messages), live, late and in the run log. Only the server sets it: a value a
+node puts in its own event is dropped. Events of the whole run (`apaevt_task`,
+status, `output`) carry none.
 
 ### 5.3b `apaevt_ops`: engine-level output of a SHARED engine (subscribe to `OPS`, `sys.admin` only)
 
@@ -498,6 +506,7 @@ its events would carry that holder's `pipeId` and `traceId`. Body shape:
 {
   pipeId: number,      // the pipe SLOT (reused across bindings)
   traceId: string,     // the request tree, `nodeId.engineId.n` (never reused; opaque)
+  traceparent?: string, // the caller's W3C trace context, when the request that produced the event sent one
   type: string,        // node-defined event type
   data: object         // node-defined payload
 }

@@ -201,6 +201,7 @@ export class DataPipe {
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
+	private _traceparent?: string;
 
 	/**
 	 * Creates a new DataPipe instance.
@@ -222,9 +223,12 @@ export class DataPipe {
 	 *                 the open and the engine binds the pipe at it, so the request's flow
 	 *                 events follow it even on an engine shared by every caller of a
 	 *                 published pipeline. Omitted, the control's own level applies.
+	 * @param traceparent - Your W3C trace context (`00-<trace id>-<span id>-<flags>`) for
+	 *                 this request; it rides the open and every event of the request
+	 *                 carries it, so the run joins your own trace
 	 * @throws Error if `team` is passed (the per-call team option is retired)
 	 */
-	constructor(client: RocketRideClient, token: string, objinfo: Record<string, unknown> = {}, mimeType = 'application/octet-stream', provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, pipelineTraceLevel?: PipelineTraceLevel) {
+	constructor(client: RocketRideClient, token: string, objinfo: Record<string, unknown> = {}, mimeType = 'application/octet-stream', provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, pipelineTraceLevel?: PipelineTraceLevel, traceparent?: string) {
 		refuseTeamOption(team);
 		this._client = client;
 		this._token = token;
@@ -234,6 +238,7 @@ export class DataPipe {
 		this._onSSE = onSSE;
 		this._params = params && Object.keys(params).length > 0 ? { ...params } : undefined;
 		this._pipelineTraceLevel = pipelineTraceLevel;
+		this._traceparent = traceparent;
 	}
 
 	/**
@@ -293,6 +298,7 @@ export class DataPipe {
 				provider: this._provider,
 				...(this._params ? { params: this._params } : {}),
 				...(this._pipelineTraceLevel !== undefined ? { pipelineTraceLevel: this._pipelineTraceLevel } : {}),
+				...(this._traceparent ? { traceparent: this._traceparent } : {}),
 			},
 			token: this._token,
 		});
@@ -2130,6 +2136,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.args - Engine arguments (spec calls only)
 	 * @param options.ttl - Idle ttl in seconds (spec calls only)
 	 * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
+	 * @param options.traceparent - Your W3C trace context (`00-<trace id>-<span id>-<flags>`) for the request `data` makes; every event of it carries the value, so the run joins your own trace
 	 * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
@@ -2156,6 +2163,8 @@ export class RocketRideClient extends DAPClient {
 			args?: string[];
 			ttl?: number;
 			pipelineTraceLevel?: PipelineTraceLevel;
+			/** Your W3C trace context for the request `data` makes; every event of it carries the value. */
+			traceparent?: string;
 			/** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
 			appId?: string;
 			/** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
@@ -2164,7 +2173,7 @@ export class RocketRideClient extends DAPClient {
 	): Promise<SUBMIT_RESULT> {
 		// Step 0: the retired team option, from an untyped caller, is refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
-		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, appId, app } = options;
+		const { name, pipeline, filepath, source, params, objinfo, mimetype, onSSE, threads, args, ttl, pipelineTraceLevel, traceparent, appId, app } = options;
 
 		// Step 1: exactly one of name / pipeline / filepath / app
 		if ([name, pipeline, filepath, app].filter((value) => value !== undefined).length !== 1) {
@@ -2210,7 +2219,7 @@ export class RocketRideClient extends DAPClient {
 		// From the flag captured with the payload, never from `options.data` again (see above) and
 		// never from `data`, which is already encoded and so never a string
 		const sentType = mimetype ?? (sentText ? 'text/plain' : undefined);
-		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, appId };
+		const optional: Record<string, unknown> = { source, params, objinfo, mimetype: sentType, threads, args, ttl, pipelineTraceLevel, traceparent, appId };
 		for (const [key, value] of Object.entries(optional)) {
 			if (value !== undefined) arguments_[key] = value;
 		}
@@ -2252,7 +2261,7 @@ export class RocketRideClient extends DAPClient {
 		// Step 4: stream on the control the server answered with: its id rides
 		// the token slot, so the data path lands on that control without a
 		// second resolution.
-		const result = await this.send(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params);
+		const result = await this.send(stamps.token, data, objinfo ?? {}, sentType, onSSE, undefined, params, traceparent);
 		return { ...(result ?? {}), ...stamps };
 	}
 
@@ -2466,10 +2475,11 @@ export class RocketRideClient extends DAPClient {
 	 * rooted address names the rung. `pipelineTraceLevel` is the trace level of
 	 * the pipe's transaction ('none' | 'metadata' | 'summary' | 'full'): it rides
 	 * the open and the engine binds the pipe at it; omitted, the control's own
-	 * level applies.
+	 * level applies. `traceparent` is your W3C trace context for this request:
+	 * it rides the open, and every event of the request carries it.
 	 */
-	async pipe(token: string, objinfo: Record<string, unknown> = {}, mimeType?: string, provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, pipelineTraceLevel?: PipelineTraceLevel): Promise<DataPipe> {
-		return new DataPipe(this, token, objinfo, mimeType, provider, onSSE, team, params, pipelineTraceLevel);
+	async pipe(token: string, objinfo: Record<string, unknown> = {}, mimeType?: string, provider?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, pipelineTraceLevel?: PipelineTraceLevel, traceparent?: string): Promise<DataPipe> {
+		return new DataPipe(this, token, objinfo, mimeType, provider, onSSE, team, params, pipelineTraceLevel, traceparent);
 	}
 
 	/**
@@ -2477,8 +2487,11 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * `token` is the control id, or an address (bare or rooted) resolved by the open.
 	 * `team` is retired: pass `undefined` (any value throws); a rooted address names the rung.
+	 * `traceparent` is your W3C trace context (`00-<trace id>-<span id>-<flags>`): every
+	 * event of this request (flow, SSE) carries it, so the run joins your own trace. A
+	 * malformed one is refused (`TASK_INVALID_ARGUMENT`).
 	 */
-	async send(token: string, data: string | Uint8Array, objinfo: Record<string, unknown> = {}, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>): Promise<PIPELINE_RESULT | undefined> {
+	async send(token: string, data: string | Uint8Array, objinfo: Record<string, unknown> = {}, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, traceparent?: string): Promise<PIPELINE_RESULT | undefined> {
 		refuseTeamOption(team);
 		// Convert string to bytes if needed
 		let buffer: Uint8Array;
@@ -2503,11 +2516,11 @@ export class RocketRideClient extends DAPClient {
 		if (buffer.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
 			// The retired option is refused here as the pipe's constructor refuses it
 			refuseTeamOption(team);
-			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
+			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE, traceparent);
 		}
 
 		// Create and use a temporary pipe for the data
-		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params);
+		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params, undefined, traceparent);
 
 		try {
 			await pipe.open();
@@ -2541,16 +2554,18 @@ export class RocketRideClient extends DAPClient {
 	 * @param buffer - The payload
 	 * @param params - Per-call parameter values by public name
 	 * @param onSSE - Callback for the request's SSE events
+	 * @param traceparent - The caller's W3C trace context
 	 * @returns The close body
 	 * @throws PipeException when the server refused the request or the pipeline failed it
 	 */
-	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT> {
+	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, traceparent?: string): Promise<PIPELINE_RESULT> {
 		const request = this.buildRequest('rrext_process', {
 			arguments: {
 				subcommand: 'process',
 				object: objinfo,
 				mimeType: mimetype ?? 'application/octet-stream',
 				...(params ? { params } : {}),
+				...(traceparent ? { traceparent } : {}),
 				data: buffer,
 			},
 			token,

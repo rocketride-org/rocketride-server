@@ -4638,6 +4638,12 @@ class TaskEngine(DAPBase):
             body['engineKey'] = self.engine_key
             if isinstance(body.get('traceId'), int):
                 body['traceId'] = self.trace_ref(body['traceId'])
+            # The caller's W3C trace context rides every event of its tree, as the
+            # tree's owner recorded it; only the server names it (TraceOwner.traceparent)
+            body.pop('traceparent', None)
+            owner = self._server.trace_owners.owner(body['traceId']) if isinstance(body.get('traceId'), str) else None
+            if owner is not None and owner.traceparent:
+                body['traceparent'] = owner.traceparent
 
         # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''

@@ -45,6 +45,7 @@ from ai.constants import CONST_DATA_SHUTDOWN_TIMEOUT
 from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
+from ..trace_owner import traceparent_argument
 from ..types import SessionChanged, require_session, session_standing, standing_holds
 from .engine_access import engine_for, wait_running
 
@@ -121,6 +122,8 @@ class _Frame:
         trace_number: The bare trace id the server numbered a new binding's
             request tree with (``TaskEngine.next_trace``); None for a frame
             of an open pipe.
+        traceparent: The caller's W3C trace context for a new binding's tree
+            (``traceparent_argument``); ``''`` for none.
     """
 
     engine: 'TaskEngine'
@@ -128,6 +131,7 @@ class _Frame:
     params: Optional[Dict[str, Dict[str, Any]]] = None
     record: Optional[OpenPipe] = None
     trace_number: Optional[int] = None
+    traceparent: str = ''
 
 
 class DataCommands(DAPConn):
@@ -294,7 +298,7 @@ class DataCommands(DAPConn):
                 # the answer: its events reach it stamped with its own number
                 # of the request, which it has held since before it sent it
                 seq = request.get('seq') if subcommand == 'process' else None
-                self._claim(control, claimed, publication, seq if isinstance(seq, int) else None)
+                self._claim(control, claimed, publication, seq if isinstance(seq, int) else None, frame.traceparent)
                 frame.engine.bind_tree(frame.correlation_id, claimed)
             try:
                 try:
@@ -335,7 +339,7 @@ class DataCommands(DAPConn):
                     # it answered is this control's too, for what arrives late
                     ran_as = _answered_trace(body)
                     if ran_as and ran_as != claimed:
-                        self._claim(control, ran_as, publication)
+                        self._claim(control, ran_as, publication, traceparent=frame.traceparent)
                         self._server.trace_owners.release(ran_as)
                         frame.engine.bind_tree(frame.correlation_id, ran_as)
             finally:
@@ -454,6 +458,9 @@ class DataCommands(DAPConn):
             PermissionError: A scoped key on a publication that is not free.
             SubscriptionRequiredError: No subscription to a paid publication.
         """
+        # Step 0: the caller's trace context is the tree's (TraceOwner.traceparent), checked before anything starts
+        traceparent = traceparent_argument(arguments.pop('traceparent', None))
+
         # Step 1: the store gate (plan 0 S9/S10, 8.4), before a stopped engine
         # is started for a caller who may not use the listing: a binding that
         # names a control id reaches no resolver, so the control's own cached
@@ -480,7 +487,13 @@ class DataCommands(DAPConn):
         # Step 5: a server-minted request id; a client never names another
         # request's binding (ALB seam 7). The request tree is numbered here
         # too: its owner is claimed before the frame goes out
-        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params, trace_number=engine.next_trace())
+        return _Frame(
+            engine=engine,
+            correlation_id=uuid.uuid4().hex,
+            params=params,
+            trace_number=engine.next_trace(),
+            traceparent=traceparent,
+        )
 
     @staticmethod
     def _attached_binding(
@@ -685,7 +698,7 @@ class DataCommands(DAPConn):
             )
         )
         control.stats.totalCount += 1
-        self._claim(control, trace_id, publication)
+        self._claim(control, trace_id, publication, traceparent=frame.traceparent)
         # The tree is the binding's on the engine: it is final when the binding ends (R327)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
@@ -715,6 +728,7 @@ class DataCommands(DAPConn):
         trace_id: str,
         publication: Tuple[str, Optional[int]],
         request_seq: Optional[int] = None,
+        traceparent: str = '',
     ) -> None:
         """
         Claim a request tree for the control, paid by the control's attribution (plan 7.5, 8.3).
@@ -728,6 +742,7 @@ class DataCommands(DAPConn):
             trace_id: The tree's wire traceId.
             publication: The publication the request went out on (``TaskControl.publication`` then).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
+            traceparent: The caller's W3C trace context (``TraceOwner.traceparent``), else ``''``.
         """
         team, version = publication
         self._server.trace_owners.claim(
@@ -741,6 +756,7 @@ class DataCommands(DAPConn):
             version=version,
             app_id=control.app_id,
             request_seq=request_seq,
+            traceparent=traceparent,
         )
 
     async def _close_unanswered(self, control: 'TaskControl', request: Dict[str, Any], body: Any, caller: Any) -> None:
@@ -843,7 +859,7 @@ class DataCommands(DAPConn):
             return
         control.stats.totalCount += 1
         control.stats.completedCount += 1
-        self._claim(control, trace_id, publication)
+        self._claim(control, trace_id, publication, traceparent=frame.traceparent)
         self._server.trace_owners.release(trace_id)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
 

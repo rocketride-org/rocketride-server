@@ -72,9 +72,10 @@ class _Client(ExecutionMixin):
     def did_fail(response):
         return not response.get('success')
 
-    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None, params=None):
+    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None, params=None, traceparent=None):
         self.sent.append((token, data, on_sse))
         self.sent_params.append(params)
+        self.sent_traceparent = traceparent
         return {'answers': ['streamed']}
 
 
@@ -305,3 +306,18 @@ def test_use_sends_the_app_as_appid_and_answers_with_the_stamp():
     assert command == 'execute' and arguments['appId'] == APP and 'app_id' not in arguments
     assert started['appId'] == APP
     assert 'appId' not in client.calls[1][1] and 'appId' not in plain
+
+
+def test_the_callers_traceparent_rides_the_submit_and_the_open_it_streams_on():
+    traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'
+    client = _Client()
+    _run(client.submit(name='acme.docBrain', data='hi', traceparent=traceparent))
+    assert client.calls[0][1]['traceparent'] == traceparent
+
+    client = _Client()
+    _run(client.submit(name='acme.docBrain', data=b'x' * (SUBMIT_INLINE_MAX + 1), traceparent=traceparent))
+    assert client.calls[0][1]['traceparent'] == traceparent and client.sent_traceparent == traceparent
+
+    client = _Client()
+    _run(client.submit(name='acme.docBrain', data='hi'))
+    assert 'traceparent' not in client.calls[0][1]

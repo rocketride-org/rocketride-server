@@ -98,6 +98,21 @@ Without one the control's own level applies, which is `none` on a published pipe
 pipe = await client.pipe('acme.docBrain', mime_type='text/plain', on_sse=on_sse, pipeline_trace_level='full')
 ```
 
+To place a request inside your own trace, pass your W3C trace context as `traceparent`
+(`00-<32 hex trace id>-<16 hex span id>-<2 hex flags>`) to `send()`, `pipe()` or
+`submit()`. It rides the frame that starts the request, and every event of that request
+(flow, SSE) carries it as `traceparent`; the [OpenTelemetry bridge](/clients/python/otel-bridge)
+makes the request's root span a child of your span. A malformed value is refused with
+`TASK_INVALID_ARGUMENT` naming `traceparent`.
+
+```python
+from opentelemetry.propagate import inject
+
+carrier = {}
+inject(carrier)  # the current span's W3C trace context
+result = await client.send(token, 'hello', traceparent=carrier.get('traceparent'))
+```
+
 Properties: `is_opened` and `pipe_id` (server-assigned after `open()`). `pipe()` and
 the pipe itself accept an `on_sse` callback for server-sent events, and
 `DataPipe.tool()` invokes a pipeline tool function through the pipe — see the

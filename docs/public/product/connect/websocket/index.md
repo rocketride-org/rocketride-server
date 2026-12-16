@@ -118,7 +118,17 @@ The open may also carry `pipelineTraceLevel` (`none`, `metadata`, `summary` or
 to close, so its FLOW events follow it even on an engine shared by every caller
 of a published pipe. Without it the control's own level applies (`none` on a
 published pipe); any other value is refused with `TASK_INVALID_ARGUMENT`. A later
-frame cannot change it. For example:
+frame cannot change it.
+
+A frame that starts a request -- the open, a one-frame `process`, a standalone
+`tool`, and `rrext_submit` -- may also carry `traceparent`: the caller's W3C
+Trace Context (`00-<32 hex trace id>-<16 hex parent id>-<2 hex flags>`,
+lowercase, 55 characters). Every pipe-tagged event of that request
+(`apaevt_flow`, `apaevt_sse`, node messages) then carries it as `traceparent`,
+live, late and in the run log, so the run can be placed in the caller's own
+trace. A value of any other form is refused with `TASK_INVALID_ARGUMENT`
+naming `traceparent`, before anything reaches the engine. A later frame cannot
+set it. For example:
 
 ```json
 {

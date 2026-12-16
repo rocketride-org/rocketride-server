@@ -71,6 +71,7 @@ from .engine_access import engine_for, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
+from ..trace_owner import traceparent_argument
 from ..types import TaskError, require_session
 
 if TYPE_CHECKING:
@@ -151,6 +152,8 @@ class SubmitCommands(DAPConn):
                 field='name',
             )
         refuse_team_option(args)
+        # The caller's trace context, for the inline delivery's tree (the SDK's own open carries it when it streams)
+        traceparent = traceparent_argument(args.get('traceparent'))
 
         # Step 2: the inline payload fits, or the SDK streams it
         data = args.get('data')
@@ -185,7 +188,13 @@ class SubmitCommands(DAPConn):
         if data is not None:
             seq = request.get('seq')
             body = await self._deliver(
-                control, args, data, params, session=(info, epoch), request_seq=seq if isinstance(seq, int) else None
+                control,
+                args,
+                data,
+                params,
+                session=(info, epoch),
+                request_seq=seq if isinstance(seq, int) else None,
+                traceparent=traceparent,
             )
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
@@ -270,6 +279,7 @@ class SubmitCommands(DAPConn):
         *,
         session: Optional[Tuple[Any, int]] = None,
         request_seq: Optional[int] = None,
+        traceparent: str = '',
     ) -> Dict[str, Any]:
         """
         Run ``data`` through the control's engine in one ``process`` frame; the close body.
@@ -285,7 +295,8 @@ class SubmitCommands(DAPConn):
         ``request_seq`` is the caller's own number of the submit request: the
         tree's events reach the caller stamped with it
         (``TraceOwner.request_seq``), so an SSE callback is served on an
-        inline delivery too.
+        inline delivery too. ``traceparent`` is the caller's W3C trace
+        context (``TraceOwner.traceparent``): every event of the tree carries it.
 
         ``session`` is the handler's ``(account, epoch)`` snapshot (R314):
         the binding is admitted only while that session is the connection's,
@@ -358,6 +369,7 @@ class SubmitCommands(DAPConn):
                 version=version,
                 app_id=control.app_id,
                 request_seq=request_seq,
+                traceparent=traceparent,
             )
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
@@ -381,6 +393,7 @@ class SubmitCommands(DAPConn):
                         team=team,
                         version=version,
                         app_id=control.app_id,
+                        traceparent=traceparent,
                     )
                     owners.release(ran_as)
                     task.bind_tree(correlation_id, ran_as)
