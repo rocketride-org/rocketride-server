@@ -193,7 +193,11 @@ const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, compl
 			setInspected(null);
 		},
 		onFailure: (notice, failed) => {
-			if (notice.kind !== 'invalid' || !dialect) return;
+			if (notice.kind !== 'invalid' || !dialect) {
+				// A shown tab's error banner announces this; a hidden tab renders none.
+				if (!shownRef.current) say(notice.headline);
+				return;
+			}
 			const at = locateFailure(failed.cypher, notice.verbatim, dialect);
 			const next = failureMark(at, failed.cypher, queryRef.current, notice.verbatim);
 			if (next) setMark(next);
