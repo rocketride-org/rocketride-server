@@ -141,6 +141,25 @@ def test_call_tool_records_invocation_and_forwards():
     assert out == {'ok': True, 'echo': {'city': 'NYC'}}
 
 
+def test_call_llm_turn_sends_the_turn_and_returns_the_answer_whole():
+    """The native path needs the Answer itself (message, stopReason), not its text or JSON."""
+    from ai.common.schema import Answer, AssistantMessage, Question, ToolCallBlock
+
+    sent = []
+    answer = Answer(
+        message=AssistantMessage(content=[ToolCallBlock(id='c1', name='t', args={})]), stopReason='tool_use'
+    )
+    host = _FakeHost()
+    host.llm = type('LLM', (), {'invoke': lambda self, param: sent.append(param) or answer})()
+    question = Question(messages=[{'role': 'user', 'content': 'go'}], tools=[{'name': 't'}])
+    driver = _make_driver(lambda d, c, q: ('', None), require_tool_call=False)
+
+    out = driver.call_llm_turn(_context(host), question)
+
+    assert out is answer
+    assert [(p.op, p.question) for p in sent] == [('ask', question)]
+
+
 def test_call_tool_counts_even_when_tool_raises():
     # A tool that errors is still a genuine grounding attempt, not fabrication.
     class _Boom(_FakeTools):
