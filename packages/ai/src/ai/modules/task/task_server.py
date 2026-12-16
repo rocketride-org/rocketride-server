@@ -2551,14 +2551,10 @@ class TaskServer(DAPBase):
         Returns:
             True for a listener or a scan, or a source whose kind cannot be read.
         """
-        from ai.account.node_deploy import pipeline_node_name
-
         component = next((c for c in components if c.get('id') == source), None)
         if component is None:
             return True
-        # A stored pipeline may name a platform node by its rail id (``rocketride.webhook``); the engine and
-        # the resolved nodes know it by its one form, and an unknown name would read as a source of no kind
-        provider = str(pipeline_node_name(component.get('provider')) or '')
+        provider = str(component.get('provider') or '')
         try:
             if nodes is None:
                 kind = provider_source_kind(provider)
@@ -5798,12 +5794,6 @@ class TaskServer(DAPBase):
             PermissionError: A spec on ``@public`` declares roots, or names a
                 published node no rung serves its owner.
         """
-        from ai.account.node_deploy import with_node_names
-
-        # Step 0: a node of the platform's namespace is named in one form from here on: `rocketride.<type>`
-        # and `<type>` are the same node, and the engine loads it by its type
-        control.pipeline = with_node_names(control.pipeline)
-
         # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
         # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
         # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
@@ -7002,18 +6992,14 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
-            from ai.account.node_deploy import with_node_names
-
             launch_args = args
             kept_roots = None
             kept_nodes = None
             compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
-                # The control's pipeline names its nodes in their one form (``_build_spec``, step 0): the body
-                # is compared in that form, so ``rocketride.<type>`` for ``<type>`` is no change
                 compared = _canonical_pipeline(control.pipeline)
-                if _canonical_pipeline(with_node_names(candidate.pipeline)) != compared:
+                if _canonical_pipeline(candidate.pipeline) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots

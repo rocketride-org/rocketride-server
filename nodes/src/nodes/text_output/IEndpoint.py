@@ -131,7 +131,7 @@ class IEndpoint:
             self.endpoint.taskConfig['wantsPolicies'] = False
             self.endpoint.taskConfig['wantsContext'] = False
             self.endpoint.taskConfig['wantsText'] = True
-            return [Filters.CLASSIFY, 'anonymize_text']
+            return [Filters.CLASSIFY, 'rocketride.anonymize_text']
 
         else:
             return []

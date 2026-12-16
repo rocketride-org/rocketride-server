@@ -28,7 +28,7 @@ class IGlobal(IGlobalBase):
         provider = self.config.node.provider
 
         # The node's connection: the Nebius preset's reaches the Nebius API, any other names its server
-        if provider == 'llm_nebius':
+        if provider == 'rocketride.llm_nebius':
             creds = self.server.credentials('nebius')
             base_url, ca = NEBIUS_URL, ''
         else:

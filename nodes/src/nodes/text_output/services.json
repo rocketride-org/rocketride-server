@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "text_output://",
+	"protocol": "rocketride.text_output://",
 	//
 	// Required:
 	//		Class type of the node - what it does

@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "rocketride_sql://",
+	"protocol": "rocketride.rocketride_sql://",
 	//
 	// Required:
 	//		Class type of the node - what it does
