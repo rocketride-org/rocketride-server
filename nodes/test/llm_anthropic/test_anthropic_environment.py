@@ -7,10 +7,11 @@
 
 LangChain's ``ChatAnthropic`` takes its address from ``ANTHROPIC_API_URL``,
 then ``ANTHROPIC_BASE_URL``, then ``LANGSMITH_GATEWAY`` when it is given none.
-The node names the Anthropic API itself and builds its own HTTP client, which
-reads no proxy from the environment. These tests set every one of those
-variables to a dead local address, build the chat through the node's own
-IGlobal, send one request through a mock transport, and check where it went.
+The node sends to its connection's base URL, or to the Anthropic API when the
+connection names none, and builds its own HTTP client, which reads no proxy
+from the environment. These tests set every one of those variables to a dead
+local address, build the chat through the node's own IGlobal, send one request
+through a mock transport, and check where it went.
 """
 
 import importlib
@@ -54,8 +55,18 @@ def _http_library():
     )
 
 
+#: A model gateway in front of the Anthropic API, at a path of its own.
+GATEWAY = 'https://gateway.example.test/anthropic'
+
+
 @pytest.fixture
-def node(monkeypatch):
+def connection():
+    """The fields of the node's connection: its key, and no base URL."""
+    return {'apikey': KEY}
+
+
+@pytest.fixture
+def node(monkeypatch, connection):
     """The node's IGlobal, begun on its connection, its HTTP client answering from a mock transport."""
     for name in ('ANTHROPIC_API_URL', 'ANTHROPIC_BASE_URL', 'LANGSMITH_GATEWAY'):
         monkeypatch.setenv(name, DEAD)
@@ -82,7 +93,7 @@ def node(monkeypatch):
 
     monkeypatch.setattr(module, 'DefaultHttpxClient', client)
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'anthropic': {'apikey': KEY}})
+    cls.server = StandInServer({'anthropic': connection})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='llm_1', name='llm_1', logicalType='llm_anthropic', physicalType='python',
@@ -117,3 +128,27 @@ def test_the_chat_names_the_anthropic_api_and_builds_a_client_that_trusts_no_env
     assert set(built) == {'trust_env', 'cookies'}
     assert built['trust_env'] is False
     assert built['cookies']._policy.allowed_domains() == ()
+
+
+@pytest.mark.parametrize('connection', [{'apikey': KEY, 'base_url': GATEWAY}])
+def test_the_key_goes_to_the_base_url_the_connection_names(node):
+    """A connection that names a gateway's base URL sends there, path kept, whatever the environment names."""
+    glb, record = node
+
+    reply = glb._chat._llm.bind(model='claude-sonnet-4-6', max_tokens=16).invoke('Say hello.')
+
+    assert reply.content == 'hello'
+    (request,) = record.requests
+    assert str(request.url) == f'{GATEWAY}/v1/messages'
+    assert request.headers['authorization'] == f'Bearer {KEY}'
+
+
+@pytest.mark.parametrize('connection', [{'apikey': KEY, 'base_url': ''}])
+def test_a_connection_with_an_empty_base_url_sends_to_the_anthropic_api(node):
+    """An empty base URL is none: the request goes to api.anthropic.com, not to the environment's address."""
+    glb, record = node
+
+    glb._chat._llm.bind(model='claude-sonnet-4-6', max_tokens=16).invoke('Say hello.')
+
+    (request,) = record.requests
+    assert str(request.url) == 'https://api.anthropic.com/v1/messages'

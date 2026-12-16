@@ -45,7 +45,8 @@ from rocketlib import warning
 from ai.common.utils import close_async_client, parse_bool
 from langchain_anthropic import ChatAnthropic
 
-#: The Anthropic API, named here so the engine's environment (ANTHROPIC_API_URL, ANTHROPIC_BASE_URL) cannot send the key elsewhere
+#: The Anthropic API, where the key goes when the connection names no base URL. Named here so the engine's
+#: environment (ANTHROPIC_API_URL, ANTHROPIC_BASE_URL) cannot send the key elsewhere
 ANTHROPIC_API = 'https://api.anthropic.com'
 
 
@@ -78,7 +79,9 @@ class Chat(ChatBase):
     SUPPORTS_PROMPT_CACHE_PREFIX = True
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
+    def __init__(
+        self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str, base_url: str | None = None
+    ):
         """
         Initialize the Anthropic chat bot.
 
@@ -87,6 +90,8 @@ class Chat(ChatBase):
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
             apikey: The key of the node's Anthropic connection, fetched by the IGlobal.
+            base_url: The connection's base URL (a model gateway in front of the Anthropic API);
+                None or empty for none, which is the Anthropic API.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
@@ -116,7 +121,7 @@ class Chat(ChatBase):
             self._llm = _ChatAnthropic(
                 model=UNBOUND_MODEL,
                 api_key=apikey,
-                base_url=ANTHROPIC_API,
+                base_url=base_url or ANTHROPIC_API,
                 custom_get_token_ids=_estimate_token_ids,
                 http_client=self._http_client,
                 http_async_client=self._http_async_client,

@@ -84,6 +84,13 @@
 			"description": "The key the provider issued for this connection.",
 			"required": true
 		},
+		"llm_anthropic.base_url": {
+			"type": "string",
+			"title": "Base URL",
+			"description": "The address the Anthropic API is reached at. Empty, Anthropic's own (https://api.anthropic.com); set it for a model gateway or proxy that serves the Anthropic Messages API, such as https://gateway.example.com/anthropic (the address before /v1/messages). The node sends the key only to this address.",
+			"format": "url",
+			"default": "https://api.anthropic.com"
+		},
 		"llm_anthropic.extendedThinking": {
 			"param": true,
 			"tool": false,
@@ -302,16 +309,17 @@
 	],
 	//
 	// Optional:
-	//		The field of this node's Anthropic connection: its API key, the
-	//		node's own field defined above on the shared LLM API key definition.
-	//		The node reads it with self.server.credentials('anthropic') when the
-	//		pipeline starts.
+	//		The fields of this node's Anthropic connection: its API key, the
+	//		node's own field defined above on the shared LLM API key definition,
+	//		and an optional base URL for a model gateway in front of the
+	//		Anthropic API. The node reads them with
+	//		self.server.credentials('anthropic') when the pipeline starts.
 	//
 	"credentials": {
 		"type": "anthropic",
 		"label": "Anthropic",
-		"description": "The Anthropic API, with an API key.",
-		"properties": ["llm_anthropic.apikey"]
+		"description": "The Anthropic API, with an API key: Anthropic's own, or a model gateway at the connection's base URL. The node sends the key only to that address.",
+		"properties": ["llm_anthropic.apikey", "llm_anthropic.base_url"]
 	},
 	//
 	// Optional:

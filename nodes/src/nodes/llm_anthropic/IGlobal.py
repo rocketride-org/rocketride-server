@@ -44,11 +44,13 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The node's connection: the key comes from its fields
+        # The node's connection: the key, and where it goes (its base URL, or the Anthropic API when it names none)
         creds = self.server.credentials('anthropic')
 
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'])
+        self._chat = Chat(
+            self.config.node.provider, self.config, bag, creds.fields['apikey'], creds.fields.get('base_url')
+        )
 
     def endGlobal(self):
         """Close the chat's client."""
