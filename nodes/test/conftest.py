@@ -671,13 +671,14 @@ class _WarmupMode(_CollectMode):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip the door tests, and the cases of nodes that work on the server's files, when nodes:test runs its tasks in
-    containers or pods.
+    """Leave the door tests out, and skip the cases of nodes that work on the server's files, when nodes:test runs its
+    tasks in containers or pods.
 
     Every door test runs through a ``rig`` fixture, which builds its pipeline from the ``test_doors`` node. A test
     node (a folder named ``test_*``) is left out of the node image, so a task in a container answers "The service
-    test_doors was not found". The doors themselves work there: they go over the task's connection to the engine.
-    A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
+    test_doors was not found". They are deselected, not skipped: no such test can run there, so the run's counts
+    are of tests a container can run. The doors themselves work there: they go over the task's connection to the
+    engine. A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
 
     With ``--tasks-only``, first deselect every test that does not reach the test server: where the tasks run
     cannot change the result of a test that starts none (container:test, after nodes:test ran them all).
@@ -694,10 +695,11 @@ def pytest_collection_modifyitems(config, items):
     refused = pytest.mark.skip(
         reason=f"--runtime={runtime}: a node that works on the server's files is refused in a container or a pod"
     )
-    absent = pytest.mark.skip(reason=f'--runtime={runtime}: the test_doors node is not in the node image')
+    absent = [item for item in items if 'rig' in getattr(item, 'fixturenames', ())]
+    if absent:
+        items[:] = [item for item in items if 'rig' not in getattr(item, 'fixturenames', ())]
+        config.hook.pytest_deselected(items=absent)
     for item in items:
-        if 'rig' in getattr(item, 'fixturenames', ()):
-            item.add_marker(absent)
         params = getattr(getattr(item, 'callspec', None), 'params', {})
         node = params.get('node_test_config') or params.get('node_fulltest_config')
         if node and 'filesystem' in node[0].capabilities:
