@@ -1228,6 +1228,15 @@ def _guarded_binop(
     foreign operand (a review of #4428 found ``h.MODS * 0``, discarding a withheld module, refused all the same).
     An operand of a type this does not recognise (one that overrides the operator itself, such as UserList or
     OrderedDict) is not walked this way; the whole result is remembered instead, since its shape is not known here.
+
+    For a dict union, a key the operator carries over keeps its own identity in the result even where the other
+    operand's value for it wins (CPython's own union/update semantics never replace a surviving key's object,
+    only its paired value), so the key gets the check whenever it survives, independently of whether its paired
+    value does too; checking it only when the value also happened to survive let a foreign key that outlived its
+    own value through an override go unchecked (a review of #4428). Membership in the result for the list/tuple/
+    set/frozenset case is by identity, not the operand item's own ``==``: the operator either carries an operand's
+    exact object into the result or it does not, so an item's own, possibly overridden, equality must not decide
+    whether it gets the check (a review of #4428).
     """
     if x is _BUILTINS_DICT or y is _BUILTINS_DICT:
         raise SandboxRefusal('The builtins are not available in the sandbox')
@@ -1237,12 +1246,14 @@ def _guarded_binop(
             continue
         if type(operand) is dict and type(result) is dict:
             for key, value in operand.items():
-                if key in result and result[key] is value:
+                if key in result:
                     _outside_item(key, granted, foreign, admitted)
-                    _outside_item(value, granted, foreign, admitted)
+                    if result[key] is value:
+                        _outside_item(value, granted, foreign, admitted)
         elif type(operand) in (list, tuple, set, frozenset) and type(result) in (list, tuple, set, frozenset):
+            retained = {id(r) for r in result}
             for item in operand:
-                if item in result:
+                if id(item) in retained:
                     _outside_item(item, granted, foreign, admitted)
         else:
             _remember(result, foreign)

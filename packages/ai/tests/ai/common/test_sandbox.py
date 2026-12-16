@@ -1602,6 +1602,41 @@ def test_plain_operators_and_spread_on_the_scripts_own_values_still_work(code, e
     assert out['result'] == expected
 
 
+def test_operator_checks_a_dict_unions_surviving_key_even_when_its_value_is_overridden(stand_in):
+    """``h.MODKEYS | {mod: "z"}`` keeps MODKEYS's own key (``os``) in the result even though the script's own
+    value for that key wins (CPython's dict union never swaps out a surviving key's object, only its paired
+    value): the key must get the item check in its own right, not only when its paired value also happened to
+    survive, or a foreign key whose value lost to the other operand's would go through unchecked (a review of
+    #4428 found the two gated together).
+    """
+    code = f'import {_STAND_IN} as h\nmod = h.MODS[0]\nresult = h.MODKEYS | {{mod: "z"}}'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert _refused(out)
+
+
+def test_operator_item_check_tells_survival_by_identity_not_by_the_items_own_eq(stand_in):
+    """The list/tuple/set/frozenset branch must tell whether an operand's item survived into the result by
+    identity, never by the item's own, possibly overridden, ``==``: the operator either carries an operand's
+    exact object into the result or it does not, so the check must not call an item's own equality to decide
+    that (a review of #4428 found the old membership test, ``item in result``, doing exactly that, an O(n)
+    scan per item too).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Loud:
+        def __eq__(self, other):
+            raise AssertionError('the item check must not compare items by value')
+
+        def __hash__(self):
+            return id(self)
+
+    loud = Loud()
+    foreign_list = [loud]
+    foreign = {id(foreign_list): foreign_list}
+    result = sandbox._guarded_binop('+=', foreign_list, [], foreign=foreign)
+    assert result[0] is loud
+
+
 def test_operator_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
     """`[row] + h.ITEMS` pulls h.ITEMS's items in; row, the script's own, is untouched by that (#4304)."""
     code = f'import {_STAND_IN} as h\nrow = [1]\nt = [row] + h.ITEMS\nrow[0] = 2\nresult = row'
