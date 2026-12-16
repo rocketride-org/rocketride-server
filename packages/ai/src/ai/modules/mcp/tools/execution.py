@@ -31,7 +31,7 @@ from typing import Any, Dict
 
 from .. import identity
 from ..apps import DROPPER_URI, upload_url
-from ..errors import _bad, _timeout
+from ..errors import _bad, _pipeline_failure, _timeout
 from ..tooling import ToolHints, ToolRegistry
 
 # Default wall-clock budget for a single blocking `use`/`send`/`terminate`/
@@ -200,6 +200,9 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
                 result_payload['terminated'] = False
                 result_payload['terminate_error'] = f'the task {token} is still running and ends on its ttl: {e}'
 
+        # The run is over either way; a pipeline that failed the object makes the call a failure
+        result_payload.update(_pipeline_failure(result))
+
     return result_payload
 
 
@@ -285,7 +288,7 @@ async def _send_data(client, tasks, args: Dict[str, Any]) -> dict:
             'the task may still be processing; retry send_data or call monitor',
         )
 
-    return {'ok': True, 'result': result}
+    return {'ok': True, 'result': result, **_pipeline_failure(result)}
 
 
 async def _terminate(client, tasks, args: Dict[str, Any]) -> dict:

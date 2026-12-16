@@ -4,15 +4,18 @@
 """
 
 import asyncio
+import json
 
 import pytest
+from mcp.client import Client
 
+from ai.modules.mcp import handlers
 from ai.modules.mcp.registry import TaskRegistry
 from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import execution
 from ai.modules.mcp.tools import register_all
 
-from .conftest import FAKE_ADDRESS
+from .conftest import FAKE_ADDRESS, FakeEngineClient
 
 
 # Minimal inline pipeline used everywhere a definition is required — the
@@ -608,3 +611,63 @@ async def test_run_pipeline_use_timeout_registers_no_token(fake_engine, monkeypa
     assert result['error_type'] == 'Timeout'
     assert 'start the task' in result['message']
     assert tasks.list() == []
+
+
+# --- a pipeline that fails its object ---------------------------------------
+
+# The close body the engine answers for an object the pipeline failed: a
+# normal answer, the object's completion error at the top of the body
+FAILED_CLOSE = {
+    'objectId': 'obj-1',
+    'traceId': 'tr-1',
+    'error': {'message': 'node raised: boom', 'code': 5, 'file': 'n.py', 'line': 1, 'function': 'f'},
+}
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_reports_a_failed_object_as_an_error():
+    """The run failed inside the pipeline: ok is false and isError is set, and the run is still ended."""
+    engine = FakeEngineClient(result=FAILED_CLOSE)
+    tasks = TaskRegistry()
+    server = handlers.build_mcp_server(lambda: engine, task_registry=tasks)
+    async with Client(server) as client:
+        reply = await client.call_tool('run_pipeline', {'pipeline': PIPE, 'inputs': 'hello'})
+
+    payload = json.loads(reply.content[0].text)
+    assert reply.is_error is True
+    assert payload['ok'] is False
+    assert payload['error_type'] == 'PipelineFailed'
+    assert payload['message'] == 'node raised: boom'
+    # Nothing the success shape carries is lost: the address, the close body, the run ended
+    assert payload['address'] == engine._token
+    assert payload['result'] == FAILED_CLOSE
+    assert payload['terminated'] is True
+    assert engine.terminated == [engine._token]
+    assert tasks.get(engine._token) is None
+
+
+@pytest.mark.asyncio
+async def test_send_data_reports_a_failed_object_as_an_error():
+    engine = FakeEngineClient(result={'objectId': 'obj-2', 'error': 'node raised'})
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    result = await registry.handler('send_data')(engine, TaskRegistry(), {'address': 'tok-1', 'input': 'payload'})
+
+    assert result['ok'] is False
+    assert result['error_type'] == 'PipelineFailed'
+    assert result['message'] == 'node raised'
+    assert result['result'] == {'objectId': 'obj-2', 'error': 'node raised'}
+
+
+@pytest.mark.asyncio
+async def test_an_error_field_inside_the_output_is_data_not_a_failure():
+    """Only the close body's own error fails the call; a lane's output may hold a field named error."""
+    output = {'objectId': 'obj-3', 'result_types': {'json': 'json'}, 'json': [{'error': 'a value'}]}
+    engine = FakeEngineClient(result=output)
+    registry = ToolRegistry()
+    execution.register(registry)
+
+    result = await registry.handler('send_data')(engine, TaskRegistry(), {'address': 'tok-1', 'input': 'payload'})
+
+    assert result == {'ok': True, 'result': output}

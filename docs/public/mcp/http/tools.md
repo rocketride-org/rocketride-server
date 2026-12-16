@@ -19,7 +19,9 @@ is not offered (see its entry). This page is the full reference; the
   failures come back in-band as
   `{ok: false, error_type, message, hint}` with the MCP `isError` flag set:
   `BadRequest` (bad or missing arguments), `Timeout` (one engine call ran past
-  its budget; the hint says how to recover), `NotFound`/`TraceExpired` (log
+  its budget; the hint says how to recover), `PipelineFailed` (the pipeline
+  ran and failed the input: `run_pipeline` and `send_data` keep the whole
+  reply, with `result.error` naming the cause), `NotFound`/`TraceExpired` (log
   tools), `Unavailable` (a local-engine-only tool called on a deployed engine),
   `UnknownTool`. Hard failures (lost engine connection, auth) surface
   as MCP protocol errors with the original message preserved.
@@ -218,6 +220,9 @@ get the result back synchronously.
   false` with `terminate_error` says the terminate failed and the task may
   still be running until its ttl (call `terminate` yourself). Keep
   `projectId` and `source`: they key the [replay tools](#replay-past-runs).
+  When the pipeline fails the input, the reply is the same with `ok: false`,
+  `error_type: 'PipelineFailed'` and the error's `message`; `result.error`
+  holds the engine's error and `result.traceId` the run's trace.
 - **Notable:** if the initial send times out, the error hint still reports the
   address so you can `monitor` the task instead of losing it.
 
@@ -266,7 +271,9 @@ separate HTTP channel (bytes cannot ride an MCP tool call).
 Send data to a running task and return its result.
 
 - **Parameters:** `address` (string, required); `input` (string, required).
-- **Returns:** `{ok, result}`.
+- **Returns:** `{ok, result}`. When the pipeline fails the input: `ok: false`,
+  `error_type: 'PipelineFailed'`, the error's `message`, and the same
+  `result`, its `error` naming the cause.
 
 ### send_files
 
