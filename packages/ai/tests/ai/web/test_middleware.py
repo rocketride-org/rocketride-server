@@ -7,7 +7,7 @@ error envelope.
 
 Tests mount the middleware on a minimal FastAPI app with two routes
 (``/public`` and ``/private``), set ``app.state.server`` to a MagicMock
-that exposes ``is_public_route`` and ``authenticate_request``, and drive
+that exposes ``public_route_kind`` and ``authenticate_request``, and drive
 the app via TestClient.
 """
 
@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
@@ -41,7 +41,7 @@ def _build_app(server) -> FastAPI:
 
     Args:
         server: object stored at app.state.server; tests configure its
-            ``is_public_route`` and ``authenticate_request`` mocks.
+            ``public_route_kind`` and ``authenticate_request`` mocks.
 
     Returns:
         FastAPI: ready to be passed to TestClient.
@@ -69,9 +69,9 @@ def _build_app(server) -> FastAPI:
 
 
 def test_public_route_bypasses_authentication():
-    """When is_public_route returns True, authenticate_request is not called."""
+    """When public_route_kind says the path is public, authenticate_request is not called."""
     server = MagicMock()
-    server.is_public_route.return_value = True
+    server.public_route_kind.return_value = 'route'
     server.authenticate_request = AsyncMock()
 
     client = TestClient(_build_app(server))
@@ -79,14 +79,14 @@ def test_public_route_bypasses_authentication():
 
     assert r.status_code == 200
     assert r.json() == {'ok': 'public'}
-    server.is_public_route.assert_called_with('/public')
+    server.public_route_kind.assert_called_with('/public')
     server.authenticate_request.assert_not_called()
 
 
 def test_private_route_calls_authenticate_request():
     """A non-public route triggers authenticate_request."""
     server = MagicMock()
-    server.is_public_route.return_value = False
+    server.public_route_kind.return_value = None
     server.authenticate_request = AsyncMock(return_value=None)  # auth ok → continue
 
     client = TestClient(_build_app(server))
@@ -101,7 +101,7 @@ def test_authentication_failure_short_circuits_with_error_response():
     """When authenticate_request returns an error response, the route handler is skipped."""
     error_response = JSONResponse(content={'error': 'forbidden'}, status_code=403)
     server = MagicMock()
-    server.is_public_route.return_value = False
+    server.public_route_kind.return_value = None
     server.authenticate_request = AsyncMock(return_value=error_response)
 
     client = TestClient(_build_app(server))
@@ -114,7 +114,7 @@ def test_authentication_failure_short_circuits_with_error_response():
 def test_unhandled_exception_in_handler_is_wrapped_in_error_envelope():
     """A handler that raises is converted to the standard error envelope by the middleware."""
     server = MagicMock()
-    server.is_public_route.return_value = True
+    server.public_route_kind.return_value = 'route'
 
     app = FastAPI()
     app.state.server = server
@@ -133,10 +133,10 @@ def test_unhandled_exception_in_handler_is_wrapped_in_error_envelope():
     assert 'handler boom' in body['error']['message']
 
 
-def test_exception_in_is_public_route_is_caught():
-    """Errors from server.is_public_route itself land in the catch-all error envelope."""
+def test_exception_in_public_route_kind_is_caught():
+    """Errors from server.public_route_kind itself land in the catch-all error envelope."""
     server = MagicMock()
-    server.is_public_route.side_effect = RuntimeError('cannot decide')
+    server.public_route_kind.side_effect = RuntimeError('cannot decide')
 
     client = TestClient(_build_app(server), raise_server_exceptions=False)
     r = client.get('/private')
@@ -150,14 +150,14 @@ def test_exception_in_is_public_route_is_caught():
 def test_public_route_check_gets_the_path_the_router_matches():
     """Behind a root_path (uvicorn --root-path), the check sees the route path, not the prefixed one."""
     server = MagicMock()
-    server.is_public_route.return_value = True
+    server.public_route_kind.return_value = 'route'
     server.authenticate_request = AsyncMock()
 
     client = TestClient(_build_app(server), root_path='/api')
     r = client.get('/api/public')
 
     assert r.status_code == 200
-    server.is_public_route.assert_called_with('/public')
+    server.public_route_kind.assert_called_with('/public')
 
 
 @pytest.mark.parametrize(
@@ -182,7 +182,7 @@ def test_route_path_is_the_path_starlettes_router_matches(path, root_path):
 def test_the_router_serves_the_route_the_auth_check_was_asked_about():
     """Behind a root_path, the route that answers is the one whose path the check saw."""
     server = MagicMock()
-    server.is_public_route.return_value = True
+    server.public_route_kind.return_value = 'route'
     server.authenticate_request = AsyncMock()
     app = _build_app(server)
 
@@ -194,4 +194,25 @@ def test_the_router_serves_the_route_the_auth_check_was_asked_about():
     for url, served in (('/api/public', 'public'), ('/api/api/public', 'shadow')):
         r = client.get(url)
         assert r.json() == {'ok': served}, url
-        assert server.is_public_route.call_args.args[0] == ('/public' if served == 'public' else '/api/public')
+        assert server.public_route_kind.call_args.args[0] == ('/public' if served == 'public' else '/api/public')
+
+
+@pytest.mark.parametrize('kind,marked', [('predicate', True), ('route', False)])
+def test_only_a_predicate_decision_marks_the_request(kind, marked):
+    """A path public only through a predicate carries the mark to the router; a public route's does not."""
+    server = MagicMock()
+    server.public_route_kind.return_value = kind
+    server.authenticate_request = AsyncMock()
+    app = FastAPI()
+    app.state.server = server
+    app.add_middleware(AuthMiddleware)
+
+    @app.get('/page')
+    def _page(request: Request):
+        return {'marked': request.scope.get(middleware_mod.PUBLIC_BY_PREDICATE, False)}
+
+    r = TestClient(app).get('/page')
+
+    assert r.status_code == 200
+    assert r.json() == {'marked': marked}
+    server.authenticate_request.assert_not_called()
