@@ -16,8 +16,9 @@ need an LLM (`classType: ["llm"]`, capability `invoke`). Can also be used direct
 in a pipeline via lanes.
 
 Built on **langchain-anthropic** (`ChatAnthropic`) and the **anthropic** SDK,
-reaching Anthropic directly. The configured `modelOutputTokens` is passed to
-the model as `max_tokens`. Token counts for budgeting are estimated at roughly
+reaching Anthropic directly, or the model gateway its connection names (see
+Authentication). The configured `modelOutputTokens` is passed to the model as
+`max_tokens`. Token counts for budgeting are estimated at roughly
 4 characters per token.
 
 ## Example pipelines
@@ -124,6 +125,14 @@ your Anthropic API key, then choose it for the node (for yourself, your team or
 the workspace). The node fetches its key when the pipeline starts.
 A pipeline started with no connection chosen for the node is
 refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+
+The connection's optional **Base URL** (`base_url`) sends the node's requests
+to a model gateway or proxy that serves the Anthropic Messages API, such as
+`https://gateway.example.com/anthropic`: the address before `/v1/messages`.
+Empty, the node reaches Anthropic's own API (`https://api.anthropic.com`).
+The key goes only to the address the connection names; the engine's
+environment (`ANTHROPIC_BASE_URL`, `ANTHROPIC_API_URL`) is never read.
+Changing the base URL of a saved connection needs the key entered again.
 
 ## Notes
 
