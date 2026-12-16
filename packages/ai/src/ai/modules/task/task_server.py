@@ -118,7 +118,7 @@ from ai.constants import (
     CONST_MAX_UNAUTHED_IPS,
 )
 from ai.common.parameters import validate_parameters
-from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
+from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
 from .pipeline import format_marker_problem
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
@@ -208,8 +208,7 @@ from .address import (
 from rocketlib import debug, error, warning
 
 if TYPE_CHECKING:
-    from ai.egress.keyring import KeyringBackend
-    from ai.egress.service import EgressService
+    from ai.credentials.keyring import KeyringBackend
 
 
 def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, Any]:
@@ -299,31 +298,12 @@ def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
     return json.dumps(body, sort_keys=True)
 
 
-class EgressStartError(RuntimeError):
-    """
-    The egress service is enabled (the default) and cannot start, so the server does not boot.
-
-    The message names the setting that is malformed or the error that
-    stopped it. ``eaas`` turns it into the boot's own refusal.
-    """
-
-    def __init__(self, cause: str) -> None:
-        """
-        Args:
-            cause: What stopped it: a setting and what it must be, or an error's kind and text.
-        """
-        super().__init__(
-            f'The egress service cannot start: {cause}. Fix it, or set "egress": {{"enabled": false}} to run without it'
-        )
-
-
-class OutboundStartError(EgressStartError):
+class OutboundStartError(RuntimeError):
     """
     The operator's outbound proxy or CA bundle cannot be used, so the server does not boot.
 
     The message names the variable and what is wrong, never its value (a
-    proxy URL can carry a password). Turning the egress service off is no
-    way around it, so the advice ``EgressStartError`` gives is not given.
+    proxy URL can carry a password). ``eaas`` turns it into the boot's own refusal.
     """
 
     def __init__(self, cause: str) -> None:
@@ -331,24 +311,7 @@ class OutboundStartError(EgressStartError):
         Args:
             cause: The variable and what is wrong with it.
         """
-        RuntimeError.__init__(self, f'The outbound setting cannot be used: {cause}')
-
-
-def _egress_reaches(runtime: str) -> bool:
-    """
-    Whether an engine launched under a runtime gets the egress block: spawn alone for now.
-
-    Docker and k8s also need the address map and, under k8s, TLS.
-    ``egress_admit`` gives the block by it, and ``start_egress`` refuses the
-    outbound setting that rides the block by it, so the two cannot disagree.
-
-    Args:
-        runtime: The runtime's name, as given to ``--runtime``.
-
-    Returns:
-        True when the block reaches an engine of that runtime.
-    """
-    return runtime == 'spawn'
+        super().__init__(f'The outbound setting cannot be used: {cause}')
 
 
 @dataclass
@@ -976,9 +939,6 @@ class TaskServer(DAPBase):
         _release_tasks: Background work cancelled at shutdown: IGlobal releases
             (``TaskEngine.release_globals``) still on their way to an engine,
             and hold bookkeeping (``_in_background``)
-        _egress: The egress service (engine tokens), or None while none runs
-        _egress_engines: The engine launches the egress service knows, by the id
-            each was registered under (``egress_admit``)
         _default_keyring: The keyring this server registered when none was
             (the OSS ``credentials.json``), or None
         _scope_revoked: Teams and orgs whose runs a deletion released, by
@@ -989,18 +949,13 @@ class TaskServer(DAPBase):
         _server: Reference to parent web server for statistics
     """
 
-    # The egress service, None until start_egress() starts one and again once
-    # shutdown() stops it. A class default rather than an __init__ assignment,
-    # so the hold and teardown paths that consult it read None on every server
-    # that never started one, a server built without __init__ included
-    _egress: Optional['EgressService'] = None
-
     # The keyring this server registered (the OSS file), so its stop removes
-    # that one and never an extension's; a class default for the same reason
+    # that one and never an extension's. A class default rather than an __init__ assignment, so a server built
+    # without __init__ reads None
     _default_keyring: Optional['KeyringBackend'] = None
 
-    # The operator's outbound proxy and CA bundle (RR_OUTBOUND_PROXY, RR_OUTBOUND_CA_FILE), read by
-    # start_egress(); every launch's egress block carries it to the engine's nodes. None when unset, and on a
+    # read_outbound_setting(); each task reads the same two variables from its own environment. None when unset,
+    # and on a
     # server built without __init__, for the same reason
     _outbound: Optional[Outbound] = None
 
@@ -1110,10 +1065,6 @@ class TaskServer(DAPBase):
         # one-time work (docker: info and the startup sweep) runs now, before the first task
         self._launcher: Optional[Launcher] = None
         self._bg_tasks.append(asyncio.create_task(self._prepare_launcher()))
-
-        # The engine launches the egress service knows (start_egress() starts
-        # it), by the id each was registered under
-        self._egress_engines: Dict[str, TaskEngine] = {}
 
         # Initialize DAP base class with server identification
         super().__init__('SERVER', **kwargs)
@@ -1481,7 +1432,7 @@ class TaskServer(DAPBase):
             if not task.done():
                 task.cancel()
         await asyncio.gather(*bg_tasks, return_exceptions=True)
-        await self._stop_egress()
+        await self._stop_doors()
 
     def release_unauthed_slot(self, ip: str) -> None:
         """
@@ -3719,7 +3670,7 @@ class TaskServer(DAPBase):
             caller: The request's account (the connection's, the one the
                 binding's ``_caller`` is minted from): recorded with the
                 binding, so a node's doors resolve their scope for this
-                caller (``door_scope``). None for a binding with no caller.
+                caller (``ai.doors.scope``). None for a binding with no caller.
             dispatch: The request came on the trusted in-process deploy
                 dispatch's connection (``TaskConn.deploy_dispatch``), the one
                 start that holds no credential. Taken from the connection,
@@ -4193,124 +4144,55 @@ class TaskServer(DAPBase):
         """This server's node id (plan 7.4): the first segment of every wire traceId, taken once at startup."""
         return self._node_id
 
-    # ==== The egress service ======================================================
+    # ==== The outbound setting, the keyring and the doors ==========================
 
-    def start_egress(self) -> None:
+    def read_outbound_setting(self) -> None:
         """
-        Start the egress service with the server: it runs the database, vector and graph doors on its core.
+        Read and check the operator's outbound proxy and CA file, and register the keyring: once, as the server starts.
 
-        It opens no listener: an engine's door requests arrive on its data
-        channel. Configured by the optional ``egress`` section of the server
-        config (``{"enabled": bool}``): on by default. Enabled and not
-        startable (a malformed setting, or a core that does not start), it
-        raises :class:`EgressStartError` and the server does not boot. Only
-        ``enabled`` false runs the server without it: its engines have no
-        doors, and get no egress block in their task files.
+        ``RR_OUTBOUND_PROXY`` and ``RR_OUTBOUND_CA_FILE`` are checked here, so a value the nodes could not use
+        stops the start (the message names the variable, never the value). Each task reads the same two
+        variables from its own environment, under every runtime (``ai.node``).
+
+        A node's database, vector and graph doors are not started here: they start on the first door request
+        (``ai.doors.service.serve``), and nothing turns them on or off.
 
         Raises:
-            EgressStartError: The service is enabled and cannot start; the
-                message names the setting or the error.
+            OutboundStartError: A value the server cannot use; the message names the variable.
         """
-        # Step 1: the operator's settings; turned off, there is nothing to start
-        settings = self._config.get('egress')
-        if settings is None:
-            settings = {}
-        if not isinstance(settings, dict):
-            raise EgressStartError(f'the "egress" setting must be an object, not {type(settings).__name__}')
-        enabled = settings.get('enabled', True)
-        if not isinstance(enabled, bool):
-            raise EgressStartError('the "egress.enabled" setting must be true or false')
+        from ai.credentials.trust import OperatorBundleError, operator_roots, warn_retired_ca_variables
 
-        # The operator's outbound proxy and CA bundle: checked here, so a value the nodes could not use stops the
-        # start (the message names the variable, never the value). They reach the engines on the egress block
-        # alone, so with the service off they would reach none: refused rather than silently unused
         try:
+            # One form of both, in this process's environment: its tasks inherit what is written here, each
+            # started in a directory of its own, so the CA file is absolute and no symbolic link
+            normalize_environment()
             outbound = read_settings()
-        except OutboundSettingError as e:
+            # The same file as the doors trust it, and a CA variable they once read is named, never silently unread
+            warn_retired_ca_variables()
+            operator_roots()
+        except (OutboundSettingError, OperatorBundleError) as e:
             raise OutboundStartError(str(e)) from None
-        if outbound is not None and not enabled:
-            raise OutboundStartError(
-                'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but the "egress.enabled" setting is false: the '
-                'setting reaches the engines only on their egress block; turn the service on or unset both'
-            )
-        # Nor does the block reach a task in a container or a pod yet (egress_admit), whose nodes would go out
-        # directly, around the proxy and without the CA bundle: refused the same way. The runtime is the one
-        # launcher() is built from, read here without building it
-        runtime = self._config.get('runtime') or 'spawn'
-        if outbound is not None and not _egress_reaches(runtime):
-            raise OutboundStartError(
-                f'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but tasks run under --runtime={runtime}: the '
-                f'setting reaches the engines only on their egress block, which no {runtime} task gets yet; run '
-                'tasks with --runtime=spawn or unset both'
-            )
         self._outbound = outbound
 
-        # The proxy's password rides every engine's launch line and every node client's proxy URL, and the ambient
+        # The proxy's password is in every task's environment and every node client's proxy URL, and the ambient
         # proxy variables often hold the same one: all of them are masked in every control's text from now on
         credential_scrub.register_operator(outbound.proxy_auth if outbound is not None else '', os.environ)
 
-        # The keyring is the connections' store, whatever the egress setting: nodes read their connections
-        # through the credential call, which needs it
+        # The keyring is the connections' store: nodes read their connections through the credential call
         self._register_default_keyring()
 
-        # Settings of the removed egress proxy, which no longer apply: said once, never silently ignored
-        for removed in ('allow_private', 'refused_ranges'):
-            if removed in settings:
-                warning(f'The "egress.{removed}" setting no longer applies: the egress proxy is removed')
-        # Settings of the removed doors service: the doors are reached over each engine's data channel
-        for removed in ('host', 'ports'):
-            if removed in settings:
-                warning(f'The "egress.{removed}" setting no longer applies: the doors open no listener')
-        if not enabled:
-            # It once kept credentials out of engines (a credentialed node was refused at start); it no longer does
-            warning(
-                'The "egress.enabled" setting is false, which no longer keeps credentials out of engines: '
-                'a node reads its connection itself, whatever this setting says'
-            )
-            debug('The egress service is turned off by the server config')
-            return
-
-        # Step 2: build and start it. Imported here, so a module that cannot
-        # load is a service that does not start, not a server that cannot
-        # import its task module
-        try:
-            from ai.egress.service import EgressService
-
-            service = EgressService(
-                hosted=_is_saas_engine(),
-                # The doors (R7) find a request's engine here, for its bindings and their callers
-                engine_of=self._egress_engines.get,
-            )
-            service.start()
-        except Exception as e:
-            # A core that does not start, a library missing: by its kind and text (a server setting,
-            # never a secret)
-            raise EgressStartError(f'{type(e).__name__}: {e}') from e
-
-        # Step 3: set only once it runs: egress_admit assumes a started service
-        self._egress = service
-        debug('The egress service started: it runs the database, vector and graph doors')
-
-    async def _stop_egress(self) -> None:
-        """Stop the egress service, if one runs; every token it knows dies with it, and the keyring this server registered."""
-        # Step 1: the keyring this server registered goes with it; one an
-        # extension registered stays theirs
+    async def _stop_doors(self) -> None:
+        """Stop the doors, if a request ever started them, and drop the keyring this server registered."""
+        # The keyring this server registered goes; one an extension registered stays theirs
         self._unregister_default_keyring()
 
-        # Step 2: nothing running
-        service = self._egress
-        if service is None:
-            return
-
-        # Step 2: no launch may register on a service that is stopping
-        self._egress = None
-        self._egress_engines.clear()
-
-        # Step 3: stop blocks until the core's thread has ended, so off the loop
+        # Every door handle closes, rolling back
         try:
-            await asyncio.to_thread(service.stop)
+            from ai.doors import service as doors
+
+            await doors.stop()
         except Exception as e:
-            warning(f'The egress service did not stop cleanly: {e!r}')
+            warning(f'The doors did not stop cleanly: {e!r}')
 
     def _register_default_keyring(self) -> None:
         """
@@ -4323,7 +4205,7 @@ class TaskServer(DAPBase):
         a module that cannot load is a server with no keyring, every
         credential failing closed, not one that cannot start.
         """
-        from ai.egress.keyring import keyring_backend, set_keyring_backend
+        from ai.credentials.keyring import keyring_backend, set_keyring_backend
 
         # Step 1: an extension's keyring wins
         if keyring_backend() is not None:
@@ -4331,7 +4213,7 @@ class TaskServer(DAPBase):
 
         # Step 2: the file keyring; nothing is read or written until it is used
         try:
-            from ai.egress.credentials_file import FileKeyringBackend
+            from ai.credentials.credentials_file import FileKeyringBackend
 
             backend = FileKeyringBackend(os.path.join(os.path.dirname(sys.executable), 'credentials.json'))
         except Exception as e:
@@ -4345,67 +4227,10 @@ class TaskServer(DAPBase):
         backend, self._default_keyring = self._default_keyring, None
         if backend is None:
             return
-        from ai.egress.keyring import keyring_backend, set_keyring_backend
+        from ai.credentials.keyring import keyring_backend, set_keyring_backend
 
         if keyring_backend() is backend:
             set_keyring_backend(None)
-
-    def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
-        """
-        Make an engine launch known to the doors, and give the ``egress`` block of its task file.
-
-        The doors find a launch by its engine id (``next_engine_id``), minted
-        at every start and never reused while the server runs, so the end of
-        one launch can never end the next launch of the same engine key. A
-        door request names no engine: the server takes it from the data
-        channel the request arrives on, so the launch is handed no token. The
-        block carries only the operator's outbound proxy and CA bundle.
-
-        Args:
-            engine: The engine being launched; its ``engine_id`` is this launch's.
-            runtime: The runtime launching it (``Launcher.name``).
-
-        Returns:
-            The block, or None when there is nothing to carry: no egress
-            service running, no outbound setting, or a runtime the block does
-            not reach yet (docker and k8s).
-        """
-        # Step 1: no egress service: no doors and no block
-        service = self._egress
-        if service is None:
-            return None
-
-        # Step 2: known to the doors under every runtime, before the engine can send its first door
-        # request; egress_revoke forgets it
-        self._egress_engines[str(engine.engine_id)] = engine
-
-        # Step 3: the operator's outbound proxy and CA bundle when set (its credentials in a member the
-        # task file leaves out), under a runtime the block reaches
-        block = launch_members(self._outbound) if _egress_reaches(runtime) else {}
-        return block or None
-
-    def egress_revoke(self, engine: TaskEngine) -> None:
-        """
-        The engine launch ended: the doors close its handles and know it no more.
-
-        Called once per run by the engine's own end (``TaskEngine._terminated``),
-        however it ended. Never raises, so the end it is part of always runs.
-
-        Args:
-            engine: The engine whose launch ended.
-        """
-        # Step 1: a launch the doors never knew has nothing to end
-        service = self._egress
-        engine_id = str(engine.engine_id)
-        if service is None or self._egress_engines.get(engine_id) is not engine:
-            return
-
-        # Step 2: forgotten here, then its handles closed there
-        del self._egress_engines[engine_id]
-        try:
-            service.end_engine(engine_id)
-        except Exception as e:
-            warning(f"The doors did not close engine {engine_id}'s handles: {e!r}")
 
     def retire_door_target(self, target_key: str) -> bool:
         """
@@ -4422,12 +4247,11 @@ class TaskServer(DAPBase):
 
         Returns:
             True when the doors run in this process and the end was posted;
-            False when no egress service or doors service runs here.
+            False when no door request ever started them here.
         """
-        service = self._egress
-        if service is None:
-            return False
-        return service.retire_door_target(target_key)
+        from ai.doors import service as doors
+
+        return doors.retire_target(target_key)
 
     def _revoked_after(self, control: TaskControl, epoch: float) -> Optional[str]:
         """
@@ -5182,7 +5006,7 @@ class TaskServer(DAPBase):
             True unless the keyring answers the row as an active connection.
         """
         # Deferred: the keyring module loads its backend after this one
-        from ai.egress.keyring import is_internal_type, keyring_backend
+        from ai.credentials.keyring import is_internal_type, keyring_backend
 
         try:
             backend = keyring_backend()

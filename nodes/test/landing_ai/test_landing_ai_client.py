@@ -548,7 +548,7 @@ def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, 
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.rglob('*.py'):
-        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
+        assert 'ai.credentials' not in source.read_text(encoding='utf-8'), source.name
 
 
 def test_ending_either_control_closes_the_client_its_calls_sent_through(nodes, monkeypatch):

@@ -132,7 +132,7 @@ def test_the_user_mode_asks_for_no_connection():
 def test_the_node_imports_nothing_of_the_egress_proxy():
     source = REPO / 'nodes' / 'src' / 'nodes' / 'tool_microsoft_365'
     for path in source.rglob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
 # ==== The declaration and the saved pipes (this tree's services.*.json) ==============

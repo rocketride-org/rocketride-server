@@ -78,7 +78,7 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
 
     source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
     for path in source.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
 def test_end_global_forgets_the_connections_token():

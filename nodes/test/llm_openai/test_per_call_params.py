@@ -248,4 +248,4 @@ def test_a_refused_fetch_fails_the_start_with_its_code():
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py', 'openai_client.py'):
         source = (NODE_DIR / name).read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, name

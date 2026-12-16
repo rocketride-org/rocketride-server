@@ -27,17 +27,24 @@ from dataclasses import dataclass
 import engLib
 from hosting import is_hosted
 from starlette.websockets import WebSocketState
-from rocketlib import IEndpointBase, setNodeChannel, setNodeGateway
+from rocketlib import IEndpointBase, setNodeChannel
 from ai.common.dap import DAPBase, TransportWebSocket
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
-from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
+from ai.constants import (
+    CONST_CHANNEL_CHUNK,
+    CONST_CHANNEL_HANDLER_TIMEOUT,
+    CONST_SPEND_ALLOW_SECONDS,
+    CONST_SPEND_CHECK_TIMEOUT,
+)
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
-from .data_conn import DataConn, trace_binding
+from .data_conn import DataConn
 
 if TYPE_CHECKING:
-    from ai.egress.client import NodeGateway
     from ai.web import WebServer
+
+#: Seconds a node's door waits for EaaS's answer: past the longest a handler runs there, so EaaS answers first.
+CONST_NODE_REQUEST_TIMEOUT = CONST_CHANNEL_HANDLER_TIMEOUT + 5.0
 
 # Close code for a refused connection; before accept the client sees HTTP 403
 CONST_DATA_REFUSED = 1008
@@ -121,13 +128,9 @@ class DataServer(DAPBase):
         # start, so node code can never set the gate after
         engLib.setPipeGate(require_credit if is_hosted() else None)
 
-        # A node's self.state and self.files ask EaaS over this channel, which
-        # decides whose state and files those are (plan 5.7)
+        # A node's doors (self.state, self.files, self.database, self.vector and self.graph) ask EaaS over
+        # this channel, which decides whose state, files and databases those are
         setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
-
-        # A node's self.database, self.vector and self.graph ask EaaS over the
-        # same channel, through the gateway: the engine's one call, made here
-        setNodeGateway(_node_gateway())
 
         # Only the token's hash is known here; None fails closed
         self._token_sha256 = token_sha256
@@ -356,13 +359,15 @@ def require_credit() -> None:
 
 def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes]) -> Tuple[Dict[str, Any], Any]:
     """
-    One ``self.state`` / ``self.files`` request from a node, over the task channel (plan 5.7).
+    One request of a node's door, over the task channel: ``self.state``, ``self.files``, ``self.database``,
+    ``self.vector`` and ``self.graph`` alike.
 
-    The node's door already put the binding (``traceId``) and its own key or
-    path in ``arguments``; EaaS decides whose state and files they are.
+    The node's door already put the binding and its own key, path or statement in ``arguments``; EaaS
+    decides whose state, files and databases they are. The wait is a little past the longest EaaS lets a
+    handler run, so EaaS's own answer (a statement's ``timeout``, with its kind) arrives before this gives up.
 
     Args:
-        command: The channel command (``state.get``, ``fs_open``, ...).
+        command: The channel command (``state.get``, ``fs_open``, ``db.read``, ``vec.search`` ...).
         arguments: The request arguments.
         data: A binary payload of at most one channel chunk.
 
@@ -373,26 +378,5 @@ def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes])
         ChannelUnavailable: No channel, or it closed during the request.
         ChannelError: EaaS refused, with its reason.
     """
-    reply = task_channel.request_sync(command, arguments, data=data)
+    reply = task_channel.request_sync(command, arguments, data=data, timeout=CONST_NODE_REQUEST_TIMEOUT)
     return reply.body, reply.data
-
-
-def _node_gateway() -> 'NodeGateway':
-    """
-    This engine's doors gateway: a node's database, vector and graph doors, over the data channel.
-
-    The engine's alone: it is built once, for the engine's one
-    ``setNodeGateway`` call, never handed to node code. It holds nothing of
-    the engine's: the server knows the engine by the data channel a door
-    request arrives on.
-
-    Returns:
-        The gateway.
-    """
-    # Imported only now, so an engine that never starts a data server never loads the doors' client
-    from ai.egress.client import NodeGateway, set_binding_source
-
-    # The binding of the request current where a call is made, from the request
-    # trees this connection opens; engine work names the explicit none
-    set_binding_source(trace_binding)
-    return NodeGateway()

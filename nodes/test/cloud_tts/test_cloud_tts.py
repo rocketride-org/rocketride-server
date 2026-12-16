@@ -431,4 +431,4 @@ class TestConnection:
     def test_the_node_imports_nothing_of_the_egress_proxy(self):
         for path in _DIR.glob('*.py'):
             source = path.read_text(encoding='utf-8')
-            assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+            assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

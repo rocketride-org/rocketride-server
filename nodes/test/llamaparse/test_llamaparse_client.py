@@ -987,7 +987,7 @@ def test_the_api_base_is_the_custom_endpoint_else_the_regions(parser_module, fie
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.glob('*.py'):
-        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
+        assert 'ai.credentials' not in source.read_text(encoding='utf-8'), source.name
 
 
 # =============================================================================

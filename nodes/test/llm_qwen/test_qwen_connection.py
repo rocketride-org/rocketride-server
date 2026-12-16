@@ -143,4 +143,4 @@ def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in (NODES_SRC / _LOGICAL_TYPE).glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

@@ -158,4 +158,4 @@ def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkey
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in (NODES_SRC / _LOGICAL_TYPE).glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

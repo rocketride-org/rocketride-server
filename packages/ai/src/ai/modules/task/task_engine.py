@@ -148,7 +148,6 @@ from .task_home import (
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
 from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR
-from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -165,9 +164,9 @@ from .pipeline import (
 )
 from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
-from . import credential_scrub, node_credentials, node_doors, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
+from . import credential_scrub, node_credentials, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
-from . import node_doors_channel  # noqa: F401 (registers gw: a node's database, vector and graph doors)
+from ai.doors import channel as door_channel  # noqa: E402 (registers state.* and fs_*: a node's state and files doors)
 from . import deployment_failures
 from .task_metrics import TaskMetrics, TraceUsage
 
@@ -324,6 +323,14 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'ALL_PROXY',
         'NO_PROXY',
         'FTP_PROXY',
+        # The operator's outbound proxy and CA file for the nodes' own calls
+        # (ai.common.utils.outbound): the task reads them as the server does.
+        # Not the server's secrets: a node that sends through the proxy holds
+        # its address and password anyway, and a CA certificate is public.
+        # Under docker and k8s the launcher puts the file in the task and
+        # points the variable at it
+        'RR_OUTBOUND_PROXY',
+        'RR_OUTBOUND_CA_FILE',
         # Windows process basics
         'SYSTEMROOT',
         'WINDIR',
@@ -518,12 +525,6 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_ZITADEL_SERVICE_TOKEN',
         'RR_LAMBDA_SERVICE_TOKEN',
         'RR_MODEL_SERVER_AUTH_TOKEN',
-        # The operator's outbound proxy (its URL may carry a user and password) and CA bundle (a path). The
-        # server reads both at start (ai.common.utils.outbound.read_settings) and hands them to each engine on
-        # its launch line's egress section; nothing in an engine or a node reads either from the environment
-        # (outbound.current reads the launch line, egress.cpp the same section), so a task never needs them there
-        'RR_OUTBOUND_PROXY',
-        'RR_OUTBOUND_CA_FILE',
         # The server's settings a task gets only as flags (CONST_SUBPROCESS_ENV_FLAG_ONLY, above)
         *CONST_SUBPROCESS_ENV_FLAG_ONLY,
     }
@@ -775,7 +776,9 @@ def _credentialed_urls(environ: Mapping[str, str]) -> List[str]:
     passing = {
         name: value
         for name, value in _passing_subprocess_env(environ, hosted_or_shared_host=True).items()
-        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED
+        # The operator's outbound proxy is the one URL a task is meant to get with its login: the server
+        # checked it at its start, and every node client sends through it with those credentials
+        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED and name.upper() != 'RR_OUTBOUND_PROXY'
     }
     return [
         f'{name} holds a URL with a user name or password in it, which on a hosted engine, and for a task on the '
@@ -2775,8 +2778,6 @@ class TaskEngine(DAPBase):
         self,
         pipeline: Dict[str, Any],
         data_path: Optional[str] = None,
-        egress: Optional[Dict[str, Any]] = None,
-        line: Optional[LaunchLine] = None,
     ) -> Dict[str, Any]:
         """
         Construct complete task configuration for subprocess: the SHAPE of the spec.
@@ -2797,24 +2798,13 @@ class TaskEngine(DAPBase):
         included (``_self_driven_configs``, which refuses an engine it
         cannot name exactly one such control for).
 
-        The task never carries the launch's secret (R293, R294): its
-        ``config.env`` is empty and its ``egress`` section keeps the egress
-        service's addresses without the token. The whole egress block goes on
-        ``line``, which the runtime writes to the engine's stdin, and the engine
-        merges it into the task in memory. A task that has one says so with
-        ``launchLine``, and the engine refuses it without its line.
+        The task carries no secret of the launch and no environment: its
+        ``config.env`` is empty, and it names no launch line.
 
         Args:
             pipeline: The pipeline dict as the engine runs it. Must not be stored.
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
-            egress: This launch's egress block (``TaskServer.egress_admit``):
-                    the egress service's addresses and the launch's token.
-                    The task gets the addresses, ``line`` the whole block. None
-                    writes no ``egress`` key: no egress service runs, or the
-                    runtime is not wired to it yet.
-            line: Receives the secrets the task does not carry. None drops
-                  them (the task is the same either way).
 
         Returns:
             Complete subprocess task configuration
@@ -2890,21 +2880,6 @@ class TaskEngine(DAPBase):
             'taskId': self.engine_key,
             'type': 'pipeline',
         }
-
-        # Where the engine reaches the server's doors service: the
-        # addresses here, the token that proves this launch to it on
-        # the launch line alone, never the engine's environment. The members
-        # held back are the ones egress.cpp masks in a log line
-        if egress is not None:
-            task['egress'] = {name: value for name, value in egress.items() if not is_secret_egress_key(name)}
-
-        # The launch's secret (R293, R294): the whole egress block rides the
-        # line; the task only says one is due, so the engine refuses to run it
-        # without
-        if egress is not None:
-            task['launchLine'] = LAUNCH_LINE_VERSION
-            if line is not None:
-                line.egress = dict(egress)
 
         # The requirement files of the run's nodes, by node folder: the run installs from them before it
         # has downloaded a node. The engine reads only the members it knows, so this one is the Python
@@ -3000,8 +2975,6 @@ class TaskEngine(DAPBase):
         self,
         pipeline: Dict[str, Any],
         data_path: str,
-        egress: Optional[Dict[str, Any]] = None,
-        line: Optional[LaunchLine] = None,
     ) -> bytes:
         """
         Serialize the task configuration for the runtime.
@@ -3013,14 +2986,11 @@ class TaskEngine(DAPBase):
             pipeline: The pipeline dict as the engine runs it.
                       The caller must not retain a reference after this returns.
             data_path: The engine data directory as the task sees it.
-            egress: This launch's egress block, or None (see ``_build_task``).
-            line: Receives the launch's secret, which the task file never
-                  carries (see ``_build_task``).
 
         Returns:
             The task file, UTF-8 encoded.
         """
-        pipeline_task = self._build_task(pipeline, data_path, egress, line)
+        pipeline_task = self._build_task(pipeline, data_path)
         return (json.dumps(pipeline_task, indent=2) + '\n\n').encode('utf-8')
 
     def _is_debugging(self) -> bool:
@@ -3504,7 +3474,7 @@ class TaskEngine(DAPBase):
             control_key: The registry key of the control the binding runs under.
             caller: The account of the request that opens the binding (the
                 one its ``_caller`` is minted from): whose scope a node's
-                unscoped doors reach (``door_scope``). None for a binding the
+                unscoped doors reach (``ai.doors.scope``). None for a binding the
                 server opens with no caller.
             dispatch: The request came from the trusted in-process deploy
                 dispatch, which holds no credential (``binding_is_dispatch``, R7 C21).
@@ -3585,7 +3555,7 @@ class TaskEngine(DAPBase):
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
         # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
-        from ai.egress.doors.service import end_binding as end_door_binding
+        from ai.doors.service import end_binding as end_door_binding
 
         end_door_binding(self.engine_id, correlation_id)
 
@@ -3605,7 +3575,7 @@ class TaskEngine(DAPBase):
             correlation_id: The binding's request id.
         """
         try:
-            await node_doors.release_binding(self, correlation_id)
+            await door_channel.release_binding(self, correlation_id)
         except Exception as e:
             self.debug_message(f'Error closing the binding file handles: {e}')
 
@@ -3776,7 +3746,7 @@ class TaskEngine(DAPBase):
         Read beside ``binding_control`` (with no await between the two), from
         the same record. A request has a caller; engine-level work (a source's
         scan, a listener: no ``correlationId``) has none, and its doors resolve
-        through the rung its control was started from (``door_scope``).
+        through the rung its control was started from (``ai.doors.scope``).
 
         Args:
             correlation_id: The binding's request id from its frozen caller;
@@ -3904,7 +3874,7 @@ class TaskEngine(DAPBase):
 
         Manages subprocess termination, resource cleanup, connection management,
         and final status updates. The run's channel token is dropped here, and
-        the egress service revokes the launch's token. The launch's own home
+        the doors close the launch's handles. The launch's own home
         folder is removed once the teardown is through, the process
         waited for, whether the teardown completed or raised.
 
@@ -3917,12 +3887,6 @@ class TaskEngine(DAPBase):
         if self._terminated_called:
             return
         self._terminated_called = True
-
-        # The launch's egress token dies first, before any teardown step can
-        # raise: every end of a run comes through here (an exit, a crash, a
-        # kill, a start that failed or was cancelled), and a token left
-        # registered would outlive the engine it proves
-        self._server.egress_revoke(self)
 
         # Run the teardown, then remove the launch's home (after the
         # teardown waited for the process, so nothing is writing to it), then
@@ -4069,13 +4033,13 @@ class TaskEngine(DAPBase):
         # bindings end with it
         self._bindings.clear()
         try:
-            await node_doors.release_engine(self)
+            await door_channel.release_engine(self)
         except Exception as e:
             self.debug_message(f'Error closing the engine file handles: {e}')
 
         # So do its door handles, rolling back, and its doors connections (R7 §7.2)
         try:
-            from ai.egress.doors.service import end_engine as end_door_engine
+            from ai.doors.service import end_engine as end_door_engine
 
             end_door_engine(self.engine_id)
         except Exception as e:
@@ -5940,13 +5904,13 @@ class TaskEngine(DAPBase):
         """
         End the engine-level ('' binding) door and file handles, decided on holds that just changed.
 
-        The database, vector and graph handles close on the egress core's loop, rolling back; the ``self.files`` handles
+        The database, vector and graph handles close on the doors' loop, rolling back; the ``self.files`` handles
         close too, a write still open discarded (the file keeps its old content, as at a binding's end and the
         engine's end: a forced close never publishes a half-written file), and their owner leaves the engine's
         set. With no loop running (a synchronous teardown) the engine's end closes the files handles
         (``release_engine``).
         """
-        from ai.egress.doors.service import end_binding as end_door_binding
+        from ai.doors.service import end_binding as end_door_binding
 
         end_door_binding(self.engine_id, '')
         try:
@@ -6370,24 +6334,10 @@ class TaskEngine(DAPBase):
             # from a copy, which the writer may change
             spec = copy.deepcopy(self._pipeline)
 
-            # The egress service's addresses and this launch's token,
-            # registered before the task file is written; from here on any end
-            # of the run revokes it (_terminated). Held only in this local and
-            # the launch line, never on self or in the task file. None without
-            # the egress service or under a runtime not wired to it yet
-            egress = self._server.egress_admit(self, self._launcher.name)
-
-            # Serialize it for the runtime: the task file without a secret,
-            # and the launch line the runtime writes to the engine's stdin
-            # with the token (R293, R294)
-            line = LaunchLine()
-            task_file = self._task_file_bytes(spec, self._launcher.task_data_path, egress=egress, line=line)
-            launch_line = line.encode() if line.due else None
-
-            # A runtime that cannot deliver the line, or a line over its cap,
-            # refuses the start here, before anything is placed or launched:
-            # the secret has nowhere else to go
-            check_launch_line(self._launcher, launch_line)
+            # Serialize it for the runtime. The server sends no launch line: the
+            # task file holds no secret, and what a task needs of the server
+            # rides its flags, its environment or the data channel
+            task_file = self._task_file_bytes(spec, self._launcher.task_data_path)
 
             # The run fetches its own nodes once it has started, into its launch's own folder: runs share
             # no nodes folder, so two of them may run two versions of one node at once. Every control that
@@ -6395,9 +6345,8 @@ class TaskEngine(DAPBase):
             # Whether the run's own source is a scan, read from what is
             # launched. The answer alone is kept
             own_source = self._runs_own_source(checked)
-            # Let the copies go out of scope (the token's only other copy is
-            # launch_line, dropped once the runtime has it)
-            del checked, spec, egress, line
+            # Let the copies go out of scope
+            del checked, spec
 
             # VS Code subprocess debugging goes through the python shim (subprocess runtime)
             debug_attach = self._is_debugging() and self._get_attach_subprocesses()
@@ -6506,11 +6455,10 @@ class TaskEngine(DAPBase):
                     hosted=_is_saas_engine(),
                     shared_host=self._shares_host(),
                     debug_attach=debug_attach,
-                    launch_line=launch_line,
                     env_dir=env_dir,
                 )
             )
-            del task_file, launch_line
+            del task_file
 
             # A stop that arrived while the runtime started the task found
             # nothing to end: end the task here

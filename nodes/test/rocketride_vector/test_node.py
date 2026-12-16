@@ -83,7 +83,7 @@ SETTINGS = {
 
 
 class FrameTooLong(ValueError):
-    """The door's refusal of a request longer than one frame (ai.egress.doors FrameError)."""
+    """The door's refusal of a request longer than one frame (ai.doors FrameError)."""
 
 
 class FakeVector:
@@ -125,7 +125,7 @@ class FakeVector:
 
     def _rows(self, collection: str) -> List[Dict[str, Any]]:
         # An absent collection holds no rows: the server's search, keyword, get, list, paths, render,
-        # delete and set_deleted each answer it empty (ai.egress.doors.vector, store.exists first)
+        # delete and set_deleted each answer it empty (ai.doors.vector, store.exists first)
         held = self.collections.get(collection)
         return [] if held is None else held['rows']
 

@@ -437,3 +437,16 @@ test('a command that does not finish by its deadline is killed and reported', as
 	assert.match(result.stderr, /did not answer within 0\.2 s/);
 	assert.strictEqual((await capture(process.execPath, ['-e', 'process.stdout.write("ok")'])).stdout, 'ok');
 });
+
+test('the node sync, the node clean and an app register hold one builder lock for the seed manifests', () => {
+	// Failing first: the node sync held no lock, an app register read seed/nodes.json while it was empty,
+	// and the build ended with "Unexpected end of JSON input"
+	const { SEED_LOCK } = require('../../scripts/lib');
+	const { registerApp } = require('../../scripts/lib/registerApp');
+	const actions = require('./tasks')[0].actions;
+	const action = (name) => actions.find((entry) => entry.name === name).action({});
+	assert.ok(SEED_LOCK);
+	assert.deepStrictEqual(registerApp(os.tmpdir()).locks, [SEED_LOCK]);
+	assert.deepStrictEqual(action('nodes:sync').locks, [SEED_LOCK]);
+	assert.deepStrictEqual(action('nodes:clean').locks, [SEED_LOCK]);
+});

@@ -1261,10 +1261,6 @@ def _run_in_order(monkeypatch, order, server):
     monkeypatch.setattr(ai, 'install_node_baseline', lambda: order.append('baseline'), raising=False)
     monkeypatch.setattr(rocketlib, 'monitorStatus', lambda message: None, raising=False)
     monkeypatch.setattr(rocketlib, 'processArguments', lambda argv: order.append('load'), raising=False)
-    # run() closes the tests' way into the egress gateway for good; later tests still need it
-    import rocketlib.gateway
-
-    monkeypatch.setattr(rocketlib.gateway, '_seal_test_gateway', lambda: None)
 
 
 def test_a_run_compiles_its_requirements_before_the_engine_loads_its_nodes(monkeypatch):

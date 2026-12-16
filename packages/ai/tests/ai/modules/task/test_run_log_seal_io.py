@@ -24,8 +24,8 @@ from pathlib import Path
 import pytest
 
 import ai.modules.task.run_log as run_log
-from ai.egress.credentials_file import FileKeyringBackend
-from ai.egress.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
+from ai.credentials.credentials_file import FileKeyringBackend
+from ai.credentials.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
 from ai.modules.task import run_log_seal as seal
 from ai.modules.task.run_log_view import VIEW_FULL, reader_view, reader_view_segment
 
