@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 53ce6aa27ccf381d831bb028653dfd74b3e6603b
+// Source commit: 797bba6501a42c6a59897867a0a61f065a6c951a
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3743,6 +3743,8 @@ export interface DashboardTask {
     rateCount: number;
     /** Current processing rate (bytes/sec). */
     rateSize: number;
+    /** Requests sent to the task's engine process that it has not answered yet (absent from an older server). */
+    requestsInFlight?: number;
 }
 /** Complete response from the rrext_dashboard command. */
 export interface DashboardResponse {
@@ -4665,6 +4667,11 @@ export interface TASK_STATUS {
     rateSize: number;
     /** Current processing rate in items per second (instantaneous) */
     rateCount: number;
+    /**
+     * Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished.
+     * Absent in a status from a server that does not report it.
+     */
+    requestsInFlight?: number;
     /** Service operational status - true when ready to process requests */
     serviceUp: boolean;
     /** Process exit code - 0 for success, non-zero for errors */
@@ -4774,22 +4781,24 @@ export interface TASK_METRICS {
     cpu_percent: number;
     /** Current CPU memory (RAM) usage in megabytes (per-process) */
     cpu_memory_mb: number;
-    /** Current GPU memory (VRAM) usage in megabytes (per-process) */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     gpu_memory_mb: number;
     /**
-     * Current GPU utilization percentage (0-100), or absent.
-     *
-     * It is the utilization of the GPU the task was found running on, which is what NVML
-     * reports: a percentage belongs to the device, not to one process. Absent (or null) when
-     * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
-     * no utilization -- never 0, which would read as an idle GPU.
+     * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
+     * billed from the model timers, not from this field.
      */
     gpu_percent?: number | null;
     /** Peak CPU utilization percentage during task execution */
     peak_cpu_percent: number;
     /** Peak CPU memory usage in megabytes during task execution */
     peak_cpu_memory_mb: number;
-    /** Peak GPU memory usage in megabytes during task execution */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     peak_gpu_memory_mb: number;
     /**
      * Not computed by the server (always 0): status bodies carry counts and bytes only,
@@ -4801,7 +4810,10 @@ export interface TASK_METRICS {
      * never server-side averages or rates; derive from samples client-side.
      */
     avg_cpu_memory_mb: number;
-    /** Average GPU memory usage in megabytes over task lifetime */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     avg_gpu_memory_mb: number;
 }
 /**
@@ -4934,6 +4946,25 @@ export declare const SUBMIT_INLINE_MAX: number;
  * One shared constant with the server and the Python SDK.
  */
 export declare const FEATURE_ONE_FRAME: string;
+/**
+ * What a server names in `serverFeatures` when a pipe's data may be sent as
+ * `rrext_write_stream` events (no response) with an acknowledged `write` every
+ * STREAM_WINDOW events. Each frame names its place in the pipe's stream
+ * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
+ * is answered once every frame before it has reached the pipeline, with the
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_STREAM: string;
+/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
+export declare const STREAM_EVENT: string;
+/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
+export declare const STREAM_CHUNK: number;
+/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
+export declare const STREAM_WINDOW: number;
+/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
+export declare const STREAM_ACKS_OUTSTANDING: number;
 /**
  * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
  * arguments; the server refuses a login whose protocol it does not speak.
@@ -6560,7 +6591,7 @@ declare class DeployApi {
      *   that deploys the pipe attaches its developer id.
      * @param options.workspaceRoot - The workspace folder (default
      *   `process.cwd()`).
-     * @param options.name - Display name (default: the id).
+     * @param options.name - Display name (default, and when empty: the id).
      * @param options.dir - The pipelines directory, workspace-relative
      *   (default `pipelines`).
      * @returns The created folder, pipe path and files, workspace-relative.
@@ -7266,6 +7297,41 @@ export declare class DataPipe {
      */
     write(buffer: Uint8Array): Promise<void>;
     /**
+     * Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+     *
+     * The buffer goes out in frames of `STREAM_CHUNK` bytes. `STREAM_WINDOW` of
+     * them travel as `rrext_write_stream` events, which have no response; the
+     * next is an ordinary acknowledged `write`; and so on, the last frame always
+     * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
+     * so the task puts them in order whatever order they arrive in. A `write` is
+     * answered once every frame before it has reached the pipeline, with the
+     * first error any of them hit. The last `write` says the streamed write ends
+     * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+     * question) gets the buffer as one value then, so each call is one write to
+     * the pipeline and keeps its place among the pipe's other writes.
+     *
+     * The sender does not stop at a window's edge: it sends the `write` and goes
+     * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
+     * writes are unanswered. Every acknowledgement is in before this resolves.
+     *
+     * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
+     *
+     * One write of a pipe runs at a time: a call made while another write of the
+     * pipe is still out starts when that one has settled, so two streamed writes
+     * never mix their frames.
+     *
+     * A stream that does not finish (a refused frame, a timeout) leaves frames
+     * that are part of an object, not the object. The server finishes no such
+     * object: a `close()` on a streamed write it did not take whole fails. The
+     * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+     * of the cancel is ignored.
+     *
+     * @param buffer - Data to send, must be a Uint8Array
+     * @throws Error if the pipe is not opened or buffer is invalid
+     * @throws PipeException if the server reports a write failure, for any frame
+     */
+    writeStreamed(buffer: Uint8Array): Promise<void>;
+    /**
      * Cancel the request this pipe is running.
      *
      * Sets a flag on the pipe inside the engine. The write (or tool call) in flight
@@ -7408,15 +7474,28 @@ export declare class RocketRideClient extends DAPClient {
      */
     get _oneFrame(): boolean;
     /**
+     * Whether the connected server takes streamed writes (`DataPipe.writeStreamed`).
+     *
+     * @returns True when the server named `FEATURE_STREAM` at this login
+     */
+    get _streams(): boolean;
+    /**
+     * Send a message that has no response (the event of a stream frame) as it is.
+     *
+     * @param message - The event to send
+     * @throws Error if the client is not connected
+     */
+    _sendFrame(message: DAPMessage): Promise<void>;
+    /**
      * Creates a new RocketRideClient instance.
      *
      * `config.env` is copied as the configured environment map when provided;
      * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
      * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
      * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
-     * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
-     * `login()` receives no credential and the configured environment has no
-     * `ROCKETRIDE_APIKEY`.
+     * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+     * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+     * `auth` falls through to it), as in the Python client.
      *
      * The client does not load `.env` files; load them into `process.env` before construction
      * (for example, start Node with `--env-file=.env`).
@@ -7531,8 +7610,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - Optional URI override and/or timeout.
      * @returns ConnectResult with user identity on success.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment. The transport stays attached.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7562,8 +7641,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
      * @param options - Optional overrides: uri and/or timeout.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication).
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment.
      */
     connect(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7587,10 +7666,11 @@ export declare class RocketRideClient extends DAPClient {
      * Update the environment variables the client reads for its own connection.
      *
      * Replaces the client's env dictionary (seeded from `config.env` or, in
-     * Node, from `process.env`) with a copy of the given map. `login()`
-     * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
-     * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
-     * `set_env`.
+     * Node, from `process.env`) with a copy of the given map. From this call
+     * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+     * credential the next `login()` sends when it is given none, ahead of the
+     * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+     * SDK's `set_env`.
      *
      * @param env - The new environment map; copied, so later caller-side
      *   mutations have no effect.
@@ -8289,7 +8369,11 @@ export declare class RocketRideClient extends DAPClient {
      *   that replaces the file between the two can have its file deleted. The
      *   version is an OPAQUE string: compare it for equality only, never parse
      *   it. A server that predates versions ignores it and deletes
-     *   unconditionally.
+     *   unconditionally. An empty string or `null` is refused before anything
+     *   is sent: `null` means "only while no file is there" for a write, which
+     *   a delete cannot mean.
+     * @throws Error if `ifVersion` is given but is not a non-empty string
+     *   (nothing is sent)
      * @throws CommandException if the file does not exist or the delete fails;
      *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
      *   or gone (the refused attempt deleted nothing)

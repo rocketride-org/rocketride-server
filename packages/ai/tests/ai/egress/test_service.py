@@ -22,27 +22,23 @@
 # =============================================================================
 
 """
-Tests of ai.egress.service: the engine-token service the server runs.
+Tests of ai.egress.service: the service the server runs its doors on.
 
-It mints each engine launch's token, writes the task file's ``egress``
-section that carries it, and refuses a revoked token. Given the server's
-engines it opens the doors listener, and none without them; opening
-it raises the soft open-file limit to the hard one first, where there is one.
+Given the server's engines it runs the doors, and none without them; starting
+them raises the soft open-file limit to the hard one first, where there is
+one. An engine's end closes its door handles and no other engine's.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import sys
 import types
 
 import pytest
 
-from ai.egress.client import ProxyEndpoints
-from ai.egress.core import ProxyCore, ProxyCoreError
-from ai.egress.identity import IdentityError
+from ai.egress.core import ProxyCoreError
 from ai.egress.service import EgressService, _raise_open_files
 
 
@@ -55,12 +51,10 @@ def service():
     started.stop()
 
 
-def test_an_operator_ca_file_that_does_not_load_refuses_the_start_and_unset_the_gate_trusts_none(monkeypatch, tmp_path):
+def test_an_operator_ca_file_that_does_not_load_refuses_the_start_and_unset_the_service_starts(monkeypatch, tmp_path):
     from ai.common.utils.outbound import CA_FILE_VARIABLE, PROXY_VARIABLE
-    from ai.egress.doors import pg_gate
     from ai.egress.trust import OperatorBundleError
 
-    monkeypatch.setattr(pg_gate, '_ROOTS', None)
     # A developer's own outbound setting is not this test's
     monkeypatch.delenv(PROXY_VARIABLE, raising=False)
     # A file the setting cannot use: the start is refused, nothing started
@@ -70,213 +64,51 @@ def test_an_operator_ca_file_that_does_not_load_refuses_the_start_and_unset_the_
         refused.start()
     refused.stop()
 
-    # Unset: the service starts, and the gate trusts the system's roots alone
+    # Unset: the service starts
     monkeypatch.delenv(CA_FILE_VARIABLE)
     started = EgressService(workers=1)
     started.start()
     try:
-        assert pg_gate._ROOTS is not None and pg_gate._ROOTS.files == ()
+        assert started.running
     finally:
         started.stop()
 
 
-@pytest.mark.parametrize('host', ['192.168.1.5', 'proxy.example', '2001:db8::1'])
-def test_a_bind_address_engines_could_not_be_recognised_from_is_refused(host):
-    with pytest.raises(ValueError):
-        EgressService(host=host)
-
-
-@pytest.mark.parametrize(
-    'host, engine_host',
-    [('0.0.0.0', '127.0.0.1'), ('::0', '::1')],
-)
-def test_a_wildcard_is_reached_at_loopback_whatever_its_spelling(host, engine_host):
-    assert EgressService(host=host)._engine_host == engine_host
-
-
-def test_a_port_for_a_listener_the_service_does_not_open_is_warned_of_and_left_out(monkeypatch):
-    # An install that still maps a proxy listener keeps starting: the mapping is ignored, with a warning
-    name = 'http'
-    said = []
-    monkeypatch.setattr('ai.egress.service.warning', said.append)
-    assert EgressService(ports={name: 7481})._configured == {'doors': 0}
-    assert len(said) == 1 and name in said[0]
-
-
-def test_the_task_file_block_round_trips(service):
-    token = service.register_engine('e-block')
-    block = json.loads(json.dumps(service.task_file_block(token)))
-    assert set(block) == {'runtime', 'host', 'ports', 'token'}
-    endpoints = ProxyEndpoints.from_task_file(block)
-    assert (endpoints.runtime, endpoints.host, endpoints.token, endpoints.ca) == ('spawn', '127.0.0.1', token, None)
-    assert dict(endpoints.ports) == service.ports == {}
-
-
-def test_the_doors_listener_opens_when_the_server_names_its_engines_and_the_task_file_names_its_port():
-    # Started from the server's loop, as the server starts it: the doors decide there
-    service = EgressService(workers=1, engine_of=lambda engine: None)
-
-    async def run():
-        service.start()
-        try:
-            token = service.register_engine('e-doors')
-            block = service.task_file_block(token)
-            assert set(service.ports) == {'doors'} and service.ports['doors'] > 0
-            assert block['ports'] == service.ports
-            # A revoked engine's handles close on the proxy's loop; with none open, nothing is left to close
-            service.revoke_engine('e-doors')
-        finally:
-            service.stop()
-
-    asyncio.run(run())
-
-
-def test_revoking_an_engine_posts_its_doors_end_to_the_proxys_loop_and_nothing_once_stopped():
-    # Pins revoke_engine's hand-written link to the doors: the token is refused, and the doors' end_engine_now runs
-    # once, with the engine's id, on the proxy's loop (posted there with call_soon). Once the service has stopped a
-    # revoke raises nothing and posts nothing, and still refuses the token
-    service = EgressService(workers=1, engine_of=lambda engine: None)
-    ended, on_loop = [], []
-
-    def record(engine_id):
-        ended.append(engine_id)
-        on_loop.append(asyncio.get_running_loop())
-
-    async def flushed():
-        return None
-
-    async def run():
-        # Started from the server's loop, as the server starts it: the doors decide there
-        service.start()
-        try:
-            core, doors = service._core, service._doors
-            doors.end_engine_now = record
-            token = service.register_engine('e-x')
-            service.revoke_engine('e-x')
-            # The proxy's loop runs its callbacks in the order they were posted: once a call posted after the
-            # revoke's has run, the revoke's has too
-            core.call(flushed(), 10)
-            assert ended == ['e-x'] and on_loop == [core.loop]
-            with pytest.raises(IdentityError) as refused:
-                await service._tasks.engine_for(token, '127.0.0.1')
-            assert refused.value.status == 401
-        finally:
-            service.stop()
-
-        # Stopped: no core and no doors, so nothing is posted and nothing raised; the token is refused all the same
-        token = service.register_engine('e-late')
-        service.revoke_engine('e-late')
-        assert ended == ['e-x']
-        with pytest.raises(IdentityError):
-            await service._tasks.engine_for(token, '127.0.0.1')
-
-    asyncio.run(run())
-
-
-def test_revoking_an_engine_ends_its_open_door_handle_and_leaves_another_engines_open(monkeypatch, tmp_path):
-    # Pins the same link with real handles: a revoked engine's door handle is closed and leaves the registry, and
-    # another engine's handle stays open and still answers. The doors are the real DoorsService the real start builds
-    # (its identity, engines and server loop); only what lies past them (the account, the target map, the backends)
-    # is the doors tests' fakes, wired as their Rig wires them. Each handle opens through the in-process entry point
-    # the start installs (doors.service.answer): run on the proxy's loop, decided on the server's, as the listener's
-    from ai.egress.doors import service as doors_service
-    from ai.egress.doors.service import KIND_HANDLE_GONE, DoorsService
-    from ai.egress.doors.targets import TargetResolver
-    from ai.egress.identity import EngineRef
-    from tests.ai.egress.doors.test_service import ALICE, FakeAccount, FakeBackend, FakeEngine, _control
-
-    made, built = [], []
-
-    def backend(target):
-        return FakeBackend(target, made)
-
-    def doors_wired_like_the_rig(**options):
-        doors = DoorsService(
-            account=FakeAccount(),
-            resolver=TargetResolver(environ={}, root=lambda: tmp_path),
-            backends={'database': backend, 'vector': backend, 'graph': backend},
-            **options,
-        )
-        built.append(doors)
-        return doors
-
-    monkeypatch.setattr('ai.egress.service.DoorsService', doors_wired_like_the_rig)
-    engines = {'e-x': FakeEngine(), 'e-y': FakeEngine()}
-    for engine in engines.values():
-        engine.admit('c1', _control(), ALICE)
-    service = EgressService(workers=1, engine_of=engines.get)
-
-    async def ask(engine_id, command, arguments):
-        body, _ = await doors_service.answer(EngineRef(engine_id), command, arguments)
-        return body
-
-    async def run():
-        # Started from the server's loop, as the server starts it: the doors decide there
-        service.start()
-        try:
-            (doors,) = built
-            opening = {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'}
-            mine = (await ask('e-x', 'gw.open', opening))['handle']
-            theirs = (await ask('e-y', 'gw.open', opening))['handle']
-            gone, kept = made
-            assert doors.open_handles('e-x') == doors.open_handles('e-y') == 1
-
-            service.revoke_engine('e-x')
-
-            async def closed():
-                # The end ran before this (the proxy's loop runs its callbacks in the order they were posted) and
-                # started each handle's close as a task: those, to their ends
-                await asyncio.gather(*list(doors._shutters))
-
-            service._core.call(closed(), 10)
-            assert gone.closed and doors.open_handles('e-x') == 0 and mine not in doors._handles
-            assert not kept.closed and doors.open_handles('e-y') == 1 and theirs in doors._handles
-            # The revoked engine's handle is gone to it; the other's still runs its operation
-            body = await ask('e-x', 'gw.db.execute', {'correlationId': 'c1', 'handle': mine})
-            assert body['error']['kind'] == KIND_HANDLE_GONE
-            body = await ask('e-y', 'gw.db.execute', {'correlationId': 'c1', 'handle': theirs})
-            assert 'error' not in body and [op for op, _, _ in kept.calls] == ['execute']
-        finally:
-            service.stop()
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize('hosted', [False, True])
-def test_the_doors_gates_are_told_whether_the_server_is_hosted_and_fail_closed_once_stopped(hosted):
-    # The gate's TLS rule: a process setting must fail closed. The service with doors says it at its
+def test_the_doors_are_told_whether_the_server_is_hosted_and_fail_closed_once_stopped(hosted):
+    # The doors' TLS rule: a process setting must fail closed. The service with doors says it at its
     # start, False on a server of one's own (explicitly, the only lenient value) and True on the hosted one; its
-    # stop unsays it, so a gate opened after takes the hosted rule, as one opened before anything said it does
-    from ai.egress.doors import pg_gate
+    # stop unsays it, so a connection opened after takes the hosted rule, as one opened before anything said it does
+    from ai.egress.doors import backend as doors_backend
 
-    pg_gate.set_hosted(None)
-    assert pg_gate.hosted_rule() is True, 'never said: the hosted rule'
+    doors_backend.set_hosted(None)
+    assert doors_backend.hosted_rule() is True, 'never said: the hosted rule'
     service = EgressService(workers=1, hosted=hosted, engine_of=lambda engine: None)
 
     async def run():
         # Started from the server's loop, as the server starts it: the doors decide there
         service.start()
         try:
-            assert pg_gate._HOSTED is hosted
-            assert pg_gate.hosted_rule() is hosted
+            assert doors_backend._HOSTED is hosted
+            assert doors_backend.hosted_rule() is hosted
         finally:
             service.stop()
 
     asyncio.run(run())
-    assert pg_gate._HOSTED is None and pg_gate.hosted_rule() is True
+    assert doors_backend._HOSTED is None and doors_backend.hosted_rule() is True
 
 
 def test_the_doors_do_not_open_when_the_service_is_started_from_no_loop():
     # The doors decide on bindings and ask the account on the server's loop; started from none, they would decide on
     # the proxy's thread, so the start is refused, nothing is said about hosting, and nothing is left running
-    from ai.egress.doors import pg_gate
+    from ai.egress.doors import backend as doors_backend
     from ai.egress.service import DOORS_NEED_THE_SERVER_LOOP
 
-    pg_gate.set_hosted(None)
+    doors_backend.set_hosted(None)
     service = EgressService(workers=1, hosted=False, engine_of=lambda engine: None)
     with pytest.raises(ProxyCoreError, match=re.escape(DOORS_NEED_THE_SERVER_LOOP)):
         service.start()
-    assert pg_gate._HOSTED is None and pg_gate.hosted_rule() is True
+    assert doors_backend._HOSTED is None and doors_backend.hosted_rule() is True
     service.stop()
 
 
@@ -333,20 +165,6 @@ def _start_with_doors(service, check=None):
     asyncio.run(run())
 
 
-def test_opening_the_doors_raises_the_soft_open_file_limit_to_the_hard_one_before_the_listener_opens(monkeypatch):
-    # Each door handle holds a backend connection in the server's process: 1024 is met by about ten busy engines
-    calls = _fake_resource(monkeypatch, 1024, 65536)
-    opened = ProxyCore.add_tcp_listener
-
-    def add_tcp_listener(self, name, *args, **kwargs):
-        calls.append(('listener', name))
-        return opened(self, name, *args, **kwargs)
-
-    monkeypatch.setattr(ProxyCore, 'add_tcp_listener', add_tcp_listener)
-    _start_with_doors(EgressService(workers=1, engine_of=lambda engine: None))
-    assert calls == [('getrlimit', 7), ('setrlimit', 7, (65536, 65536)), ('listener', 'doors')]
-
-
 def test_an_unlimited_hard_open_file_limit_raises_the_soft_one_to_a_large_finite_one(monkeypatch):
     # setrlimit does not take an unlimited soft limit everywhere (macOS): the soft one goes to 2**20
     calls = _fake_resource(monkeypatch, 1024, _INFINITY)
@@ -361,31 +179,137 @@ def test_a_soft_open_file_limit_already_unlimited_or_at_its_target_is_left_as_it
     assert calls == [('getrlimit', 7)]
 
 
-@pytest.mark.parametrize('fail', [ValueError('not permitted'), OSError('not permitted')])
-def test_an_open_file_limit_that_cannot_be_raised_is_left_and_the_doors_still_open(monkeypatch, fail):
-    calls = _fake_resource(monkeypatch, 1024, 65536, fail=fail)
+def test_starting_the_doors_raises_the_soft_open_file_limit_to_the_hard_one(monkeypatch):
+    # Each door handle holds a backend connection in the server's process: 1024 is met by about ten busy engines
+    calls = _fake_resource(monkeypatch, 1024, 65536)
     service = EgressService(workers=1, engine_of=lambda engine: None)
-    ports = []
-    _start_with_doors(service, lambda: ports.append(service.ports['doors']))
-    assert ports and ports[0] > 0
+    running = []
+    _start_with_doors(service, lambda: running.append(service._doors is not None))
+    assert running == [True]
     assert calls == [('getrlimit', 7), ('setrlimit', 7, (65536, 65536))]
 
 
-def test_without_a_resource_module_the_open_file_limit_is_a_no_op_and_the_doors_open(monkeypatch):
+@pytest.mark.parametrize('fail', [ValueError('not permitted'), OSError('not permitted')])
+def test_an_open_file_limit_that_cannot_be_raised_is_left_and_the_doors_still_run(monkeypatch, fail):
+    calls = _fake_resource(monkeypatch, 1024, 65536, fail=fail)
+    service = EgressService(workers=1, engine_of=lambda engine: None)
+    running = []
+    _start_with_doors(service, lambda: running.append(service._doors is not None))
+    assert running == [True]
+    assert calls == [('getrlimit', 7), ('setrlimit', 7, (65536, 65536))]
+
+
+def test_without_a_resource_module_the_open_file_limit_is_a_no_op_and_the_doors_run(monkeypatch):
     # Windows has no resource module, and no soft open-file limit to raise: a None entry makes the import fail
     monkeypatch.setitem(sys.modules, 'resource', None)
     _raise_open_files()
     service = EgressService(workers=1, engine_of=lambda engine: None)
-    ports = []
-    _start_with_doors(service, lambda: ports.append(service.ports['doors']))
-    assert ports and ports[0] > 0
+    running = []
+    _start_with_doors(service, lambda: running.append(service._doors is not None))
+    assert running == [True]
 
 
-def test_docker_and_k8s_are_not_wired_yet(service):
-    with pytest.raises(ValueError, match='not wired'):
-        service.task_file_block('token', 'docker')
+# ==== An engine's end ===================================================================
 
 
-def test_an_unknown_runtime_is_refused(service):
-    with pytest.raises(ValueError, match='Unknown'):
-        service.task_file_block('token', 'vm')
+def test_ending_an_engine_posts_its_doors_end_to_the_cores_loop_and_nothing_once_stopped():
+    # Pins end_engine's link to the doors: their end_engine_now runs once, with the engine's id, on the core's loop
+    # (posted there with call_soon). Once the service has stopped an end raises nothing and posts nothing
+    service = EgressService(workers=1, engine_of=lambda engine: None)
+    ended, on_loop = [], []
+
+    def record(engine_id):
+        ended.append(engine_id)
+        on_loop.append(asyncio.get_running_loop())
+
+    async def flushed():
+        return None
+
+    async def run():
+        # Started from the server's loop, as the server starts it: the doors decide there
+        service.start()
+        try:
+            core, doors = service._core, service._doors
+            doors.end_engine_now = record
+            service.end_engine('e-x')
+            # The core's loop runs its callbacks in the order they were posted: once a call posted after the
+            # end's has run, the end's has too
+            core.call(flushed(), 10)
+            assert ended == ['e-x'] and on_loop == [core.loop]
+        finally:
+            service.stop()
+
+        # Stopped: no core and no doors, so nothing is posted and nothing raised
+        service.end_engine('e-late')
+        assert ended == ['e-x']
+
+    asyncio.run(run())
+
+
+def test_ending_an_engine_closes_its_open_door_handle_and_leaves_another_engines_open(monkeypatch, tmp_path):
+    # Pins the same link with real handles: an ended engine's door handle is closed and leaves the registry, and
+    # another engine's handle stays open and still answers. The doors are the real DoorsService the real start builds
+    # (its engines and server loop); only what lies past them (the account, the target map, the backends) is the
+    # doors tests' fakes, wired as their Rig wires them. Each handle opens through the in-process entry point the
+    # start installs (doors.service.answer), the one the data channel's gw command answers through
+    from ai.egress.doors import service as doors_service
+    from ai.egress.doors.service import KIND_HANDLE_GONE, DoorsService
+    from ai.egress.doors.targets import TargetResolver
+    from ai.egress.identity import EngineRef
+    from tests.ai.egress.doors.test_service import ALICE, FakeAccount, FakeBackend, FakeEngine, _control
+
+    made, built = [], []
+
+    def backend(target):
+        return FakeBackend(target, made)
+
+    def doors_wired_like_the_rig(**options):
+        doors = DoorsService(
+            account=FakeAccount(),
+            resolver=TargetResolver(environ={}, root=lambda: tmp_path),
+            backends={'database': backend, 'vector': backend, 'graph': backend},
+            **options,
+        )
+        built.append(doors)
+        return doors
+
+    monkeypatch.setattr('ai.egress.service.DoorsService', doors_wired_like_the_rig)
+    engines = {'e-x': FakeEngine(), 'e-y': FakeEngine()}
+    for engine in engines.values():
+        engine.admit('c1', _control(), ALICE)
+    service = EgressService(workers=1, engine_of=engines.get)
+
+    async def ask(engine_id, command, arguments):
+        body, _ = await doors_service.answer(EngineRef(engine_id), command, arguments)
+        return body
+
+    async def run():
+        # Started from the server's loop, as the server starts it: the doors decide there
+        service.start()
+        try:
+            (doors,) = built
+            opening = {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'}
+            mine = (await ask('e-x', 'gw.open', opening))['handle']
+            theirs = (await ask('e-y', 'gw.open', opening))['handle']
+            gone, kept = made
+            assert doors.open_handles('e-x') == doors.open_handles('e-y') == 1
+
+            service.end_engine('e-x')
+
+            async def closed():
+                # The end ran before this (the core's loop runs its callbacks in the order they were posted) and
+                # started each handle's close as a task: those, to their ends
+                await asyncio.gather(*list(doors._closing))
+
+            service._core.call(closed(), 10)
+            assert gone.closed and doors.open_handles('e-x') == 0 and mine not in doors._handles
+            assert not kept.closed and doors.open_handles('e-y') == 1 and theirs in doors._handles
+            # The ended engine's handle is gone to it; the other's still runs its operation
+            body = await ask('e-x', 'gw.db.execute', {'correlationId': 'c1', 'handle': mine})
+            assert body['error']['kind'] == KIND_HANDLE_GONE
+            body = await ask('e-y', 'gw.db.execute', {'correlationId': 'c1', 'handle': theirs})
+            assert 'error' not in body and [op for op, _, _ in kept.calls] == ['execute']
+        finally:
+            service.stop()
+
+    asyncio.run(run())

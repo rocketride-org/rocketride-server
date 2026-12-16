@@ -191,7 +191,7 @@ For the default filesystem backend the absolute path is the `.node-storage` fold
 the scope the server resolved, plus the relative path:
 
 ```text
-<store>/users/<userId>/files/.node-storage/<path>   # a caller's own (every call with a caller)
+<store>/users/<userId>/files/.node-storage/<orgId>/<path>   # a caller's own, one folder an org
 <store>/teams/<teamId>/files/.node-storage/<path>   # a team deployment's run with no caller
 <store>/orgs/<orgId>/files/.node-storage/<path>     # an org deployment's run with no caller
 ```

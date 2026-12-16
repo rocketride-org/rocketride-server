@@ -210,6 +210,83 @@ about why it was rejected. A client therefore cannot tell an invalidated task
 key from any other bad credential at connect time; the codes above appear only
 once a command is in flight.
 
+### Streamed writes (`rrext_write_stream`)
+
+A server that names `stream` in the `serverFeatures` list of its `auth` response
+takes a pipe's data as a **stream of frames**. Most frames are events, which have
+no response, so a large payload does not pay one round trip per chunk. The SDKs'
+`send()` uses this by itself for a payload it sends through a pipe; `write_streamed()` /
+`writeStreamed()` on a pipe does the same for one buffer.
+
+A frame is an event whose fields are in its `body`, followed by the `\n` byte and
+the frame's bytes, as a request's payload is:
+
+```json
+{
+	"type": "event",
+	"seq": 7,
+	"event": "rrext_write_stream",
+	"body": { "token": "$CONTROL_ID", "pipeId": 1, "traceId": "...", "streamSeq": 0 }
+}
+```
+
+- **`streamSeq`** is the frame's place in the pipe's stream: 0 for the pipe's first
+  frame, then 1, 2, ... across every streamed write on that pipe. The server may
+  forward frames in any order; the task writes them to the pipeline in `streamSeq`
+  order.
+- **An acknowledged write** is an ordinary `write` request that also names its
+  `streamSeq`. Its response comes once every frame before it has been written to
+  the pipeline, so it is the sender's flow control and its word on everything
+  sent so far. The SDKs send one after every 32 events, go on sending, and wait
+  only while two are unanswered.
+- **`streamEnd: true`** on a `write` marks the last frame of one streamed write.
+  The last frame is always a `write`, never an event. A lane that takes one value
+  per write (`json`, `questions`, `tags`) receives the frames since the previous
+  end as one value at that point, at most 250 MB; the byte lanes and `text` receive
+  each frame as it comes in order. An ordinary `write` sent after the response
+  therefore lands after the streamed one.
+
+```json
+{
+	"type": "request",
+	"seq": 40,
+	"command": "rrext_process",
+	"arguments": { "subcommand": "write", "pipeId": 1, "traceId": "...", "streamSeq": 33, "streamEnd": true, "token": "$CONTROL_ID" }
+}
+```
+
+**Errors are reported late.** Nothing answers an event, so an error on one
+shows on a later acknowledged write:
+
+- A frame the task takes and the pipeline fails on, or a `streamSeq` sent twice,
+  fails the stream. That first error is the answer to every acknowledged write
+  from then on, and to the pipe's `close`.
+- A frame the server refuses before it reaches the task (a wrong `traceId`, a
+  pipe that is not yours) is dropped, and its refusal is not kept. The next
+  acknowledged write is usually refused for the same reason. When it is not, it
+  waits on the frame that never arrived and fails as incomplete, with that
+  error and not the original refusal.
+- An acknowledged write that waits on a missing frame fails as incomplete once
+  30 seconds pass in which the stream does not move. On a byte lane or `text`,
+  the frames in order before the gap have already reached the pipeline; the
+  failure does not undo them, it keeps the object from being finished. On a lane
+  that takes one value per write, the frames of the unfinished value were being
+  held for its `streamEnd` and are not written.
+- Two limits apply to one pipe, each 250 MB, the size one ordinary write may be,
+  and a frame past either fails the stream. One is on the frames waiting their
+  turn: those that arrived ahead of a missing one, or faster than the pipeline
+  takes them. The other is on the value a `json`, `questions` or `tags` lane is
+  putting together. Neither counts the frames being written at that moment, so
+  250 MB is not the most memory one pipe can hold.
+
+**A close finishes only a whole stream.** A `close` on a pipe with a frame
+missing, or with a streamed write begun and no `streamEnd` frame written, fails,
+and the object is failed, not finished: what arrived is part of the object, not
+the object. The task can only check the frames it saw: a stream whose every
+frame was refused before the task (see above) is one it never knew, and the
+`close` is then an ordinary one. A sender that cannot finish a stream sends
+`cancel`, then `close` to release the pipe.
+
 ### Validation (`rrext_validate`)
 
 Validation accepts a full pipeline or a `{version, component}` payload and

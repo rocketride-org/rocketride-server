@@ -383,7 +383,9 @@ standalone catalog nodes.
      every node that reaches the scope, like one database shared by many
      tables: a node names its files and folders after its provider
      (`tool_gcs/...`, `memory_persistent/redis-namespace.json`). People see it
-     in the file browser as `.node-storage`.
+     in the file browser as `.node-storage`; in a person's own file space it
+     holds one folder an org, named by the org's id, since a person may be a
+     member of several orgs.
    - `self.database`, `self.vector` and `self.graph` (IInstance): the scope's
      managed database, through arbitrary SQL, collection operations and Cypher.
      The server holds the connection and runs every operation; see "The

@@ -873,7 +873,7 @@ class Store:
         return cls.instance()._file_store(ctx, client_id, root)
 
     @classmethod
-    def node_file_store(cls, owner: str, conn_id: str) -> 'FileStore':
+    def node_file_store(cls, owner: str, conn_id: str, org_id: str = '') -> 'FileStore':
         """
         The FileStore behind a node's ``self.files``: the ``.node-storage`` folder of one resolved scope (plan 5.7).
 
@@ -887,9 +887,10 @@ class Store:
             owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``).
             conn_id: Whose handles these are: the engine they were opened
                 from, so they close with it.
+            org_id: The org the scope resolved in: a person's folder is one an org.
 
         Returns:
-            An engine-context FileStore rooted at ``node_storage_root(owner)``.
+            An engine-context FileStore rooted at ``node_storage_root(owner, org_id)``.
 
         Raises:
             ValueError: The owner is not a kind-qualified identity with a path-safe id.
@@ -899,7 +900,7 @@ class Store:
         from .models import RequestContext
 
         # Step 1: the folder, validated (a malformed owner fails here, before any store exists)
-        root = node_storage_root(owner)
+        root = node_storage_root(owner, org_id)
 
         # Step 2: the engine view over it; the scope's id names the namespace
         # only for the record, every path resolves under the root

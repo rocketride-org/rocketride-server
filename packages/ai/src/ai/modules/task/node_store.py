@@ -40,7 +40,10 @@ the bound. A node the engine has itself (a server started
 
 The credential types are settled, process-wide, from the declarations the
 platform's public node versions record (:func:`refresh_declarations`,
-:func:`declarations`), read from the rows alone.
+:func:`declarations`), read from the rows alone: as the server starts, each
+time a public binding of the platform's moves through this server, and when a
+request resolves a node whose credential type is not among them (the rail was
+written by another process: a seed, another server).
 
 The server installs no node: a run downloads the ones its pipeline names once
 it has started (``node_fetch``, ``ai/node.py``).
@@ -54,11 +57,12 @@ import copy
 import io
 import os
 import re
+import time
 import zipfile
 from collections import OrderedDict
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from rocketlib import warning
+from rocketlib import debug, warning
 
 from ai.account import account
 from ai.common.node_summary import engine_entry
@@ -86,6 +90,14 @@ _declarations_unreadable = False
 # How many reads of the declarations have begun, and which of them the declarations kept came from
 _refreshes_begun = 0
 _refresh_kept = 0
+
+#: The least time between two reads of the declarations that an unknown credential type asks for, in seconds:
+#: a node whose type no row declares asks for one read, not one on each request
+UNKNOWN_TYPE_READ_SECONDS = 30.0
+
+# The read an unknown credential type asked for, while it is under way, and when the last one began
+_unknown_type_read: Optional['asyncio.Future[None]'] = None
+_unknown_type_read_at: Optional[float] = None
 
 #: What a caller is told when the declarations could not be read: its code and a fixed sentence, no server detail
 DECLARATIONS_UNREADABLE = (
@@ -637,6 +649,8 @@ async def resolve_kinds(
                     raise
                 warning(f'NODE_REFUSED: {provider} v{node.get("version")} is not served: {e}')
                 del nodes[provider]
+    # A node whose credential type the server does not hold: the rail may have been written since it was read
+    await _learn_types([*published.values(), *seeded.values()])
     return published, seeded
 
 
@@ -716,11 +730,84 @@ async def refresh_declarations() -> None:
     _refresh_kept = begun
     _declarations_unreadable = read is None
     if read is None and _declarations is not None:
-        # Nothing reads the rail again until the next public binding moves: dropping what the last read
-        # found would refuse every platform node's credential type over one rail error until then
+        # The rail is read again only when a public binding moves or a node names a type the server does
+        # not hold: dropping what the last read found would refuse every platform node's credential type
+        # over one rail error until then
         return
     _declarations = read
     forget_credential_types()
+
+
+def _unknown_types(nodes: Iterable[Dict[str, Any]]) -> List[str]:
+    """
+    The credential types the resolved ``nodes`` name that the server does not hold, sorted.
+
+    A type the engine declared and the server cannot read is held (it has a refusal to give), and a node
+    left to the engine has no definition here: its type is the engine's own.
+
+    Args:
+        nodes: Resolved node versions (``resolve_kinds``).
+
+    Returns:
+        The type names, each once.
+    """
+    from ai.egress.credential_types import credential_types
+
+    table = credential_types()
+    unknown: Set[str] = set()
+    for node in nodes:
+        definition = node.get('definition') if 'entry' in node else None
+        block = definition.get('credentials') if isinstance(definition, dict) else None
+        kind = block.get('type') if isinstance(block, dict) else None
+        if isinstance(kind, str) and kind and kind not in table and table.refusal(kind) is None:
+            unknown.add(kind)
+    return sorted(unknown)
+
+
+def _unknown_type_read_ended(done: 'asyncio.Future[None]') -> None:
+    """The read an unknown credential type asked for ended: the next one may begin."""
+    global _unknown_type_read
+    _unknown_type_read = None
+    # A read that raised is answered here, so the loop reports no exception nobody took
+    if not done.cancelled():
+        done.exception()
+
+
+async def _learn_types(nodes: Iterable[Dict[str, Any]]) -> None:
+    """
+    Read the declarations again when a resolved node names a credential type the server does not hold.
+
+    The declarations are a copy of the rail's rows, read as the server starts and each time a public
+    binding moves through this server. A seed writes the rows from a process of its own, and so does
+    another server: a server that read the rail before them holds none of their types, and would refuse
+    every node that runs on a connection until its next start. Requests that meet such a type at the same
+    moment share one read; a type no row declares asks for one read in ``UNKNOWN_TYPE_READ_SECONDS``, not
+    one on each request. A server that never read the declarations (its start has not) reads none here.
+    Never raises: a read that fails leaves the types as they were, and the node is refused as before.
+
+    Args:
+        nodes: The node versions a request resolved (``resolve_kinds``).
+    """
+    global _unknown_type_read, _unknown_type_read_at
+    if _declarations is None:
+        return
+    try:
+        unknown = _unknown_types(nodes)
+    except Exception:  # noqa: BLE001 - the types cannot be asked for: the request's own check says so
+        return
+    if not unknown:
+        return
+    if _unknown_type_read is None:
+        now = time.monotonic()
+        if _unknown_type_read_at is not None and now - _unknown_type_read_at < UNKNOWN_TYPE_READ_SECONDS:
+            return
+        _unknown_type_read_at = now
+        debug(f'[node_store] credential type(s) {", ".join(unknown)} are not known: reading the declarations again')
+        _unknown_type_read = asyncio.ensure_future(refresh_declarations())
+        _unknown_type_read.add_done_callback(_unknown_type_read_ended)
+    # Shielded: a request cancelled while it waits takes the read from no other request
+    with contextlib.suppress(Exception):
+        await asyncio.shield(_unknown_type_read)
 
 
 async def public_binding_changed(org_id: str) -> None:

@@ -719,7 +719,10 @@ async def test_files_land_in_the_callers_node_storage(files):
     engine = _Engine({'c1': (TEAM_PUB, ALICE)})
     await _write(engine, 'c1', 'out/a.txt', b'hello')
     await _ask(engine, 'fs_put_json', correlationId='c1', path='run.json', value={'n': 1})
-    assert _on_disk(files) == ['users/alice/files/.node-storage/out/a.txt', 'users/alice/files/.node-storage/run.json']
+    assert _on_disk(files) == [
+        'users/alice/files/.node-storage/org-1/out/a.txt',
+        'users/alice/files/.node-storage/org-1/run.json',
+    ]
     assert (await _ask(engine, 'fs_get_json', correlationId='c1', path='run.json'))[0] == {'value': {'n': 1}}
 
 
@@ -737,7 +740,7 @@ async def test_each_scope_has_its_own_node_storage(files):
         'teams/team-dev/files/.node-storage/d.txt',
         'teams/team-dev/files/.node-storage/f.txt',
         'teams/team-ops/files/.node-storage/b.txt',
-        'users/alice/files/.node-storage/a.txt',
+        'users/alice/files/.node-storage/org-1/a.txt',
     ]
 
 
@@ -831,7 +834,7 @@ async def test_no_path_leaves_the_node_storage_folder(files, path):
     for command, arguments in calls:
         with pytest.raises(RuntimeError, match=f'{command}: '):
             await _ask(engine, command, correlationId='c1', **arguments)
-    assert _on_disk(files) == ['users/alice/files/.node-storage/inside.txt']
+    assert _on_disk(files) == ['users/alice/files/.node-storage/org-1/inside.txt']
 
 
 async def test_a_leading_separator_stays_inside_the_folder(files):
@@ -839,7 +842,10 @@ async def test_a_leading_separator_stays_inside_the_folder(files):
     engine = _Engine({'c1': (PLAY, ALICE)})
     await _write(engine, 'c1', '/etc/passwd')
     await _write(engine, 'c1', '\\@team\\x.txt')
-    assert _on_disk(files) == ['teams/team-ops/files/.node-storage/x.txt', 'users/alice/files/.node-storage/etc/passwd']
+    assert _on_disk(files) == [
+        'teams/team-ops/files/.node-storage/x.txt',
+        'users/alice/files/.node-storage/org-1/etc/passwd',
+    ]
 
 
 async def test_a_scope_is_named_once_and_a_rename_stays_in_one_scope(files):
@@ -853,7 +859,10 @@ async def test_a_scope_is_named_once_and_a_rename_stays_in_one_scope(files):
     await _ask(engine, 'fs_rename', correlationId='c1', old_path='@me/a.txt', new_path='b.txt')
     await _write(engine, 'c1', 'c.txt', scope='@team')
     await _ask(engine, 'fs_rename', correlationId='c1', old_path='c.txt', new_path='d.txt', scope='@team')
-    assert _on_disk(files) == ['teams/team-ops/files/.node-storage/d.txt', 'users/alice/files/.node-storage/b.txt']
+    assert _on_disk(files) == [
+        'teams/team-ops/files/.node-storage/d.txt',
+        'users/alice/files/.node-storage/org-1/b.txt',
+    ]
 
 
 @pytest.mark.parametrize('scope', [0, 5])
@@ -911,7 +920,7 @@ async def test_a_handle_answers_only_the_binding_that_opened_it_on_one_shared_co
     await _ask(engine, 'fs_write', b'mine', correlationId='c-alice', handle=write)
     await _ask(engine, 'fs_close', correlationId='c-alice', handle=write, mode='w')
     await _ask(engine, 'fs_close', correlationId='c-alice', handle=read, mode='r')
-    assert (files.disk / 'users/alice/files/.node-storage/draft.txt').read_bytes() == b'mine'
+    assert (files.disk / 'users/alice/files/.node-storage/org-1/draft.txt').read_bytes() == b'mine'
     assert not files._shared_handles
 
 
@@ -925,7 +934,7 @@ async def test_a_bindings_handles_close_when_it_ends_and_no_other_bindings_do(fi
     # there, and is not now), Bob's stays open
     await node_doors.release_binding(engine, 'c-alice')
     assert set(files._shared_handles) == {bob}
-    assert not (files.disk / 'users/alice/files/.node-storage/a.txt').exists()
+    assert not (files.disk / 'users/alice/files/.node-storage/org-1/a.txt').exists()
     with pytest.raises(RuntimeError, match='fs_write: Invalid handle'):
         await _ask(engine, 'fs_write', b'x', correlationId='c-alice', handle=alice)
 
@@ -998,7 +1007,7 @@ async def test_an_ended_binding_leaves_the_engines_owner_set_and_an_open_in_flig
 
 @pytest.mark.full
 async def test_a_hold_change_closes_the_engine_level_file_handles_and_forgets_their_owner(files, monkeypatch):
-    # (Failing first: a hold change ended the '' binding for the doors listener only, so
+    # (Failing first: a hold change ended the '' binding for the doors service only, so
     # the engine-level files handle stayed open, its path write-locked and unreachable, until the engine ended)
     from ai.egress.doors import service as doors_service
 
@@ -1085,7 +1094,7 @@ async def test_a_binding_that_ends_while_the_account_decides_its_state_write_wri
 
 
 #: Where Alice's node storage is on disk, and the file the abandoned writes below aim at
-ALICE_DOC = 'users/alice/files/.node-storage/doc.txt'
+ALICE_DOC = 'users/alice/files/.node-storage/org-1/doc.txt'
 
 
 async def test_a_write_abandoned_when_its_binding_ends_leaves_the_files_old_content(files):
@@ -1331,12 +1340,12 @@ async def test_a_link_is_a_bearer_link_to_one_file_of_the_calling_bindings_scope
     alice = claim_of(
         (await _ask(engine, 'fs_geturl', correlationId='c-alice', path='report.txt', expires_in=86400))[0]['url']
     )
-    assert alice['path'].replace('\\', '/').endswith('users/alice/files/.node-storage/report.txt')
+    assert alice['path'].replace('\\', '/').endswith('users/alice/files/.node-storage/org-1/report.txt')
     assert before + 3600 <= alice['exp'] <= int(time.time()) + 3600
 
     # Bob's call naming the same path is linked to his own folder, never Alice's file
     bob = claim_of((await _ask(engine, 'fs_geturl', correlationId='c-bob', path='report.txt', expires_in=60))[0]['url'])
-    assert bob['path'].replace('\\', '/').endswith('users/bob/files/.node-storage/report.txt')
+    assert bob['path'].replace('\\', '/').endswith('users/bob/files/.node-storage/org-2/report.txt')
     assert bob['exp'] <= int(time.time()) + 60
 
 

@@ -388,9 +388,9 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.modules.task import node_store
 
     await node_store.refresh_declarations()
-    # Nothing reads them again until a public binding of the platform's moves, so a server that started
-    # without them would refuse every node that runs on a connection until its next restart: the start
-    # stops here instead, as it does for a store it cannot reach. The reason is in the log line above
+    # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
+    # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
+    # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
     unreadable = node_store.unavailable()
     if unreadable:
         raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')

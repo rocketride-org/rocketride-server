@@ -70,7 +70,6 @@ from .doors import DoorError
 from .doors import DoorMemoryError
 from .doors import DoorQueryError
 from .doors import DoorRefused
-from .doors import DatabaseCursor
 from .doors import NodeDatabase
 from .doors import NodeFiles
 from .doors import NodeGraph
@@ -198,7 +197,6 @@ __all__ = [
     'monitorStatus',
     'monitorDependencyDownload',
     'NO_CALLER',
-    'DatabaseCursor',
     'NodeDatabase',
     'NoConnectionError',
     'NodeFiles',

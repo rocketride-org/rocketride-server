@@ -401,20 +401,23 @@ class ReplicaServer:
         """The one loop every request of this server runs on (a service installed for it runs there too)."""
         return self._loop
 
-    def node_storage(self, kind: str, ident: str) -> Path:
+    def node_storage(self, kind: str, ident: str, org: str = '') -> Path:
         """
         Where one scope's ``.node-storage`` folder lies on this server's disk.
 
         Args:
             kind: ``'user'``, ``'team'`` or ``'org'``.
             ident: The user, team or org id.
+            org: A user's org: a person's folder is one an org.
 
         Returns:
-            ``<root>/users|teams|orgs/<id>/files/.node-storage`` (it may not exist yet).
+            ``<root>/users/<id>/files/.node-storage/<org>`` or
+            ``<root>/teams|orgs/<id>/files/.node-storage`` (it may not exist yet).
         """
         # The physical layout of the filesystem store (file_store.node_storage_root)
         top = {'user': 'users', 'team': 'teams', 'org': 'orgs'}[kind]
-        return Path(self._files_root) / top / ident / 'files' / '.node-storage'
+        folder = Path(self._files_root) / top / ident / 'files' / '.node-storage'
+        return folder / org if kind == 'user' and org else folder
 
     def files_on_disk(self) -> List[Path]:
         """

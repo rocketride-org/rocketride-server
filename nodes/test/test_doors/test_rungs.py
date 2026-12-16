@@ -383,10 +383,12 @@ class Rig:
             kind: ``user``, ``team`` or ``org``: the caller, their default team, their org.
 
         Returns:
-            ``<store>/users|teams|orgs/<id>/files/.node-storage``.
+            ``<store>/users/<id>/files/.node-storage/<org>`` (a person's folder is one an org) or
+            ``<store>/teams|orgs/<id>/files/.node-storage``.
         """
         top, ident = {'user': ('users', self.user), 'team': ('teams', self.team), 'org': ('orgs', self.org)}[kind]
-        return self.store / top / ident / 'files' / NODE_STORAGE
+        folder = self.store / top / ident / 'files' / NODE_STORAGE
+        return folder / self.org if kind == 'user' else folder
 
     def nonce_paths(self) -> List[Path]:
         """

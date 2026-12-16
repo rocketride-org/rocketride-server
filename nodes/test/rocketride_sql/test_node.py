@@ -74,36 +74,6 @@ def _query_error(kind, message):
 # ---------------------------------------------------------------------------
 
 
-class _Pages(list):
-    """The gateway's cursor as the node sees it: its pages, iterable, and a context manager that closes it."""
-
-    columns: list = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-class _OverflowingPages:
-    """A cursor the gateway opened and then cannot serve: its first page holds a row over the 64 MiB page cap."""
-
-    columns: list = []
-
-    def __init__(self, sentence):
-        self.sentence = sentence
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def __iter__(self):
-        raise _query_error('overflow', self.sentence)
-
-
 def _raises(exc):
     """A callable that raises ``exc`` whatever it is called with."""
 
@@ -145,26 +115,18 @@ class SqliteDatabase:
     def execute(self, sql, params=None, *, row_mode='object', max_rows=25000, timeout=300):
         return {'columns': [], **self._run(lambda: self.pipe.execute(sql, params, row_mode, max_rows))}
 
-    def read(self, sql, params=None, *, max_rows=250, timeout=30, generated=False):
+    def read(self, sql, params=None, *, max_rows=250, timeout=30, generated=False, cut=False):
         def run():
             if generated and self.pipe.in_transaction:
                 raise GeneratedQueryInTransactionError('refused')
             with self.pipe.discarded() as conn:
-                return _run_statement(conn, sql, params, 'object', max_rows)
+                # cut: a longer result is answered as its first max_rows rows, as the gateway does
+                return _run_statement(conn, sql, params, 'object', 10**9 if cut else max_rows)
 
-        return {'columns': [], **self._run(run)}
-
-    def cursor(self, sql, params=None, *, generated=False, row_mode='object', timeout=30, page_rows=25000):
-        """The gateway's cursor: one statement read once, handed back in pages of ``page_rows``."""
-
-        def run():
-            if generated and self.pipe.in_transaction:
-                raise GeneratedQueryInTransactionError('refused')
-            with self.pipe.discarded() as conn:
-                return _run_statement(conn, sql, params, row_mode, 10**9)['rows']
-
-        rows = self._run(run)
-        return _Pages([rows[i : i + page_rows] for i in range(0, len(rows), page_rows)])
+        result = self._run(run)
+        if cut:
+            result = {**result, 'rows': result['rows'][:max_rows]}
+        return {'columns': [], **result}
 
     def explain(self, sql, *, generated=False):
         return {'valid': True, 'error': None}
@@ -424,7 +386,7 @@ def test_the_tools_answer_typed_door_rows_as_they_did_on_the_nodes_own_connectio
         in_transaction=False,
         dialect=lambda: 'postgresql',
         execute=lambda sql, params=None, **kwargs: {'columns': list(typed), 'rows': [dict(typed)], 'affected_rows': 0},
-        cursor=lambda sql, params=None, **kwargs: _Pages([[dict(typed)]]),
+        read=lambda sql, params=None, **kwargs: {'columns': list(typed), 'rows': [dict(typed)], 'affected_rows': 0},
         explain=lambda sql, **kwargs: {'valid': True, 'error': None},
     )
     inst = _node(door)
@@ -440,8 +402,7 @@ def test_get_data_returns_its_limit_of_a_result_the_model_left_unlimited_and_say
     """``get_data {"question":"list all orders","limit":25000}`` on 30,000 rows, the model writing no LIMIT.
 
     The tool's limit is applied whatever the query says: 25,000 rows come back and ``truncated`` says there were
-    more. The door's cursor is read only to one row past the limit, then closed: its pages are at most 25,000 rows,
-    so the second is read and cut.
+    more. The door is asked once, for one row past the limit, and for a cut of anything longer.
     """
     with door.engine.connect() as conn:
         conn.exec_driver_sql('CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT)')
@@ -450,15 +411,14 @@ def test_get_data_returns_its_limit_of_a_result_the_model_left_unlimited_and_say
     inst = _node(door, table='orders')
     inst._sqlSession()
     database = door.scoped[0]
-    served = []
-    real_cursor = database.cursor
+    asked = []
+    real_read = database.read
 
-    def paging_cursor(*args, **kwargs):
-        pages = real_cursor(*args, **kwargs)
-        served.extend(len(page) for page in pages)
-        return pages
+    def recording_read(*args, **kwargs):
+        asked.append((kwargs.get('max_rows'), kwargs.get('cut')))
+        return real_read(*args, **kwargs)
 
-    database.cursor = paging_cursor
+    database.read = recording_read
     inst._buildSQLQueryOnce = lambda question_text, **kwargs: {
         'isValid': True,
         'query': 'SELECT id, item FROM orders ORDER BY id',
@@ -472,19 +432,19 @@ def test_get_data_returns_its_limit_of_a_result_the_model_left_unlimited_and_say
         'id': 25000,
         'item': 'item 25000',
     }
-    assert served == [25000, 5000]
+    assert asked == [(25001, True)]
 
 
 def test_get_data_answers_a_result_the_door_cannot_page_as_a_failed_query(door):
-    """One row over the cursor's 64 MiB page cap gives {valid: false, error: <the gateway's sentence>}.
+    """A result over one reply's size gives {valid: false, error: <the gateway's sentence>}.
 
     A database failure answers get_data with {valid: false}; the overflow now does too, in its own words. Fails
     before this change: the overflow was a bare RuntimeError, not a database failure, so get_data raised.
     """
-    sentence = 'a row of this result is over the 64 MiB page limit'
+    sentence = 'the result is larger than one reply may hold'
     inst = _node(door)
     inst._sqlSession()
-    door.scoped[0].cursor = lambda *args, **kwargs: _OverflowingPages(sentence)
+    door.scoped[0].read = _raises(_query_error('overflow', sentence))
     inst._buildSQLQueryOnce = lambda question_text, **kwargs: {'isValid': True, 'query': 'SELECT v FROM t'}
     assert inst.get_data({'question': 'everything'}) == {
         'valid': False,
@@ -496,10 +456,10 @@ def test_get_data_answers_a_result_the_door_cannot_page_as_a_failed_query(door):
 
 def test_the_questions_lane_writes_the_overflow_sentence(door):
     """On the questions lane the overflow is written as the failed question's message, never a raise."""
-    sentence = 'a row of this result is over the 64 MiB page limit'
+    sentence = 'the result is larger than one reply may hold'
     inst = _node(door)
     inst._sqlSession()
-    door.scoped[0].cursor = lambda *args, **kwargs: _OverflowingPages(sentence)
+    door.scoped[0].read = _raises(_query_error('overflow', sentence))
     inst._buildSQLQueryOnce = lambda question_text, **kwargs: {'isValid': True, 'query': 'SELECT v FROM t'}
     written = {}
     inst.instance = SimpleNamespace(

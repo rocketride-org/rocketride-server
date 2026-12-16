@@ -268,7 +268,7 @@ async def test_on_auth_success_sets_account_and_releases_unauthed_slot():
     server.broadcast_server_event.assert_awaited_once()
     # The answer names what this server does beyond the protocol's base: an SDK sends a one-frame request, and
     # drops its per-pipe SSE subscription, only to a server that says so
-    assert response == {'type': 'response', 'body': {'session': 'abc', 'serverFeatures': ['process']}}
+    assert response == {'type': 'response', 'body': {'session': 'abc', 'serverFeatures': ['process', 'stream']}}
 
 
 # ---------------------------------------------------------------------------

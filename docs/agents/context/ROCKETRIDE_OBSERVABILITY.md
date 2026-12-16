@@ -380,6 +380,7 @@ request sends `begin`.
     cpu_percent: number, cpu_memory_mb: number, gpu_memory_mb: number,
     peak_cpu_percent: number, peak_cpu_memory_mb: number, peak_gpu_memory_mb: number,
     avg_cpu_percent:  number, avg_cpu_memory_mb:  number, avg_gpu_memory_mb:  number   // the avg_* fields read 0
+    // the *gpu_memory_mb fields are deprecated: the GPU is not sampled, they read 0
   },
 
   // Cumulative billing tokens (100 tokens = $1)

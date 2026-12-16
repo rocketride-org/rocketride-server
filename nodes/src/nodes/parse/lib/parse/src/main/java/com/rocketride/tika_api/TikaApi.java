@@ -405,6 +405,38 @@ public final class TikaApi {
 	}
 
 	/**
+	 * The parser every document is parsed with: Tika's auto-detecting parser over
+	 * the shared configuration, with our email parser in place of Tika's.
+	 *
+	 * Built once and shared. It was built for every document: a new
+	 * AutoDetectParser, its map of every media type to its parser read out,
+	 * the email entry replaced and the map set back. Nothing in it is a
+	 * document's own (a parse keeps its state in the ParseContext and the
+	 * handler it is given), so one serves every thread.
+	 *
+	 * @return the shared parser
+	 */
+	private static AutoDetectParser documentParser() {
+		AutoDetectParser parser = sharedParser;
+		if (parser == null) {
+			synchronized (TikaApi.class) {
+				parser = sharedParser;
+				if (parser == null) {
+					parser = new AutoDetectParser(tikaConfig);
+					Map<MediaType, Parser> parsers = parser.getParsers(new ParseContext());
+					parsers.put(MediaType.parse(MIME_TYPE_EMAIL), new CustomRFC822Parser());
+					parser.setParsers(parsers);
+					sharedParser = parser;
+				}
+			}
+		}
+		return parser;
+	}
+
+	// volatile: published once it is whole (documentParser)
+	private static volatile AutoDetectParser sharedParser;
+
+	/**
 	 * If this is not called, the JVM will refuse to exit
 	 */
 	public static void deinit() {
@@ -507,7 +539,7 @@ public final class TikaApi {
 			Metadata metadata, long flags, boolean printTables) throws Exception {
 		// If we're only extracting metadata, dump any extracted text
 		BodyContentHandler handler = new BodyContentHandler(writer);
-		AutoDetectParser parser = new AutoDetectParser(tikaConfig);
+		AutoDetectParser parser = documentParser();
 		logger.log(Level.INFO, "The flags value is : " + flags);
 
 		// Set Awt headless mode for the Mac
@@ -534,12 +566,8 @@ public final class TikaApi {
 			String mimeType = mediaType.toString();
 
 			// Configure the parse context, sets the OCR configuration and encoding detectors
+			// (the email parser is already replaced with ours: documentParser)
 			ParseContext context = new ParseContext();
-
-			// Replace email parser with our custom parser
-			Map<MediaType, Parser> parsers = parser.getParsers(context);
-			parsers.put(MediaType.parse(MIME_TYPE_EMAIL), new CustomRFC822Parser());
-			parser.setParsers(parsers);
 
 			// Wrap the handler in our filter to exclude non-printable characters
 			StructureContentHandler filter = new StructureContentHandler(handler, metadata);
@@ -669,9 +697,13 @@ public final class TikaApi {
 	 */
 	private static boolean extractTextForNative(TikaInputStream stream, String extractPath, Metadata metadata,
 			long flags, long nativeHandle) throws Exception {
+		NativeWriter writer = new NativeWriter(nativeHandle);
 		try {
-			return extractInformation(nativeHandle, stream, extractPath, new NativeWriter(nativeHandle), metadata, flags, false);
+			return extractInformation(nativeHandle, stream, extractPath, writer, metadata, flags, false);
 		} finally {
+			// The document is done: the writer's buffer goes back for this
+			// thread's next document (nothing more is written through it)
+			writer.release();
 			onDocumentParsed(nativeHandle, metadata);
 		}
 	}
