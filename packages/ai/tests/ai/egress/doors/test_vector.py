@@ -2201,7 +2201,7 @@ def test_pg_search_statements_are_pgvector_stores():
 def test_pg_door_and_store_postgres_keep_one_table_layout():
     # A collection the node built is read by the door unchanged, and the other way round: the create statement, the
     # chunk columns and the order the DDL declares them in are the node's (the door's other statements stay free)
-    from nodes.store_postgres import postgres as node
+    node = pytest.importorskip('nodes.store_postgres.postgres', reason='the nodes tree is not on the path')
 
     assert PG_SQL['create_collection'] == node.SQL_QUERIES['create_collection']
     assert vector.CHUNK_COLUMNS == node.CHUNK_COLUMNS
