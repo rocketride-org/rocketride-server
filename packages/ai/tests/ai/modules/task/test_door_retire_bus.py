@@ -78,7 +78,7 @@ def core() -> Iterator[ProxyCore]:
 
 
 class _Doors:
-    """The doors listener's two retirement calls, recorded with the thread each ran on."""
+    """The doors service's two retirement calls, recorded with the thread each ran on."""
 
     def __init__(self, fail: bool = False) -> None:
         self.forgotten: List[str] = []
@@ -97,7 +97,7 @@ class _Doors:
 
 
 def _with_doors(ts: TaskServer, core: ProxyCore, doors: _Doors) -> TaskServer:
-    """Give a task server an egress service whose doors listener is ``doors``, on ``core``."""
+    """Give a task server an egress service whose doors service is ``doors``, on ``core``."""
     service = EgressService(workers=1)
     service._core, service._doors = core, doors
     ts._egress = service

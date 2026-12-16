@@ -169,12 +169,10 @@ def test_with_no_doors_service_the_answer_is_not_available():
 
 def test_the_answer_has_the_credential_tests_shape(tmp_path):
     service = DoorsService(
-        identity=None,
         engine_of=lambda engine_id: None,
         resolver=TargetResolver(environ={}, root=lambda: tmp_path),
         account=_AllowAll(),
         workers=1,
-        close_workers=1,
     )
 
     async def run() -> Dict[str, Any]:
@@ -190,7 +188,6 @@ def test_the_answer_has_the_credential_tests_shape(tmp_path):
         body = asyncio.run(run())['body']
     finally:
         service._workers.shutdown(wait=True)
-        service._closers.shutdown(wait=True)
     assert set(body) == {'ok', 'available', 'message', 'results'}
     assert body['ok'] is True and body['available'] is True
     assert [set(row) for row in body['results']] == [{'scope', 'ok', 'message'}]

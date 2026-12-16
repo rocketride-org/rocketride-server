@@ -874,7 +874,7 @@ class TestRedisNamespace:
                 assert second.files.get_json(REDIS_NAMESPACE_PATH) == {'namespace': created}
 
             # 4. The file is the provider's own, inside the caller's .node-storage
-            assert (server.node_storage('user', 'alice') / REDIS_NAMESPACE_PATH).is_file()
+            assert (server.node_storage('user', 'alice', 'org-a') / REDIS_NAMESPACE_PATH).is_file()
 
 
 # =============================================================================

@@ -63,6 +63,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
+from rocketride.core.constants import STREAM_EVENT
 from ai.common.dap import DAPConn, TransportBase
 from ai.constants import (
     CONST_ACCEPT_PROTOCOL_1,
@@ -553,6 +554,12 @@ class TaskConn(
             self._transport.disconnect()
             return
 
+        # A stream frame is an event, so nothing answers it.
+        # It runs as the write it is, by the same handler and the same checks
+        if message.get('type') == 'event' and message.get('event') == STREAM_EVENT:
+            await self._on_write_stream(message)
+            return
+
         # A replacing auth is ending the previous session: nothing is served
         # under the old identity (it could re-create the monitors and handles
         # being cleared) and nothing is created for the new one until the
@@ -575,6 +582,52 @@ class TaskConn(
                 return
 
         await super().on_receive(message)
+
+    async def _on_write_stream(self, message: Dict[str, Any]) -> None:
+        """
+        Forward one frame of a pipe's stream: a write that is sent as an event and has no reply.
+
+        The frame is dispatched as an
+        ``rrext_process`` request with the subcommand ``write_stream``, so the
+        control lookup, the session checks, the pipe's ownership check and the
+        caller stamp are the ones every data frame gets (``on_rrext_process``);
+        only the forward differs (an event to the task, ``_forward``). Nothing
+        is kept per pipe and nothing is put in order here: every frame names
+        its place in the stream (``streamSeq``) and the task orders them.
+
+        A frame refused here never reaches the task, and nothing tells the
+        client: an event has no answer, and nothing is kept here to give it
+        later. What refuses a frame nearly always refuses the pipe's next
+        acknowledged ``write`` too (the same checks run on it). Where it does
+        not, the task fails that write once it has waited on the missing frame
+        for ``STREAM_GAP_SECONDS`` (``DataConn._write``).
+
+        Args:
+            message: The ``rrext_write_stream`` event; its fields are in ``body``.
+        """
+        body = message.get('body')
+        body = dict(body) if isinstance(body, dict) else {}
+        request = {
+            'type': 'request',
+            'seq': message.get('seq'),
+            'command': 'rrext_process',
+            'arguments': {**body, 'subcommand': 'write_stream'},
+        }
+
+        # What a request is refused for before its handler runs refuses the frame too
+        allowed = scoped_key_commands(self._account_info)
+        if self._session_transition:
+            refused = 'Session is changing; retry'
+        elif allowed is not None and 'rrext_process' not in allowed:
+            refused = 'Command not permitted for an API key with an endpoints scope'
+        else:
+            _handled, response = await self._call_method(request, 'on_rrext_process', 'on_command')
+            refused = None
+            if response is not None and self.did_fail(response):
+                refused = response.get('message') or 'A stream frame was refused'
+
+        if refused:
+            self.debug_message(f'A stream frame was refused: {refused}')
 
     async def on_auth(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

@@ -22,19 +22,18 @@
 # =============================================================================
 
 """
-The service core: its own thread, event loop, worker pool and listeners.
+The service core: its own thread, event loop and worker pool.
 
 It lives inside the EaaS server process but never on the server's own event
 loop: a large reply or a slow database must not delay a client's DAP
 traffic. :class:`ProxyCore` owns:
 
-- one thread running one asyncio event loop, on which every listener and every
-  relay runs;
+- one thread running one asyncio event loop, on which the doors service runs;
 - a bounded worker pool (16 threads by default) for calls that block, such as
-  a database driver or a keyring decryption;
-- the listeners, each a plain TCP listener on an address of its own (the
-  database doors'). The doors' listener is not wired by default: the egress
-  service starts the core and opens no listener on it.
+  a database driver or a keyring decryption.
+
+It opens no listener: a door request reaches the doors from the server's
+loop, which hands it to this one.
 
 The server talks to the core from its own thread through :meth:`ProxyCore.call`
 (run a coroutine on the core's loop and wait for it) and
@@ -47,8 +46,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import threading
-from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, List, Optional, Set
+from typing import Any, Awaitable, Callable, Optional
 
 #: Blocking calls the core may run at once ("Where it runs").
 DEFAULT_WORKERS = 16
@@ -56,32 +54,13 @@ DEFAULT_WORKERS = 16
 #: How long start() waits for the loop, and stop() for the thread, in seconds.
 _THREAD_WAIT = 10.0
 
-StreamHandler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
-
 
 class ProxyCoreError(RuntimeError):
-    """The core is not running, or a listener could not start."""
-
-
-@dataclass
-class Listener:
-    """
-    One listener of the core.
-
-    Attributes:
-        name: What it serves (``doors``).
-        host: The address it is bound to.
-        port: The port it is bound to (the real one when 0 was asked for).
-    """
-
-    name: str
-    host: str
-    port: int
-    _close: Callable[[], Awaitable[None]] = field(repr=False, default=None)  # type: ignore[assignment]
+    """The core is not running, or could not start."""
 
 
 class ProxyCore:
-    """The core's own thread, event loop, worker pool and listeners."""
+    """The core's own thread, event loop and worker pool."""
 
     def __init__(self, *, workers: int = DEFAULT_WORKERS, name: str = 'egress') -> None:
         """
@@ -94,7 +73,6 @@ class ProxyCore:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
-        self._listeners: List[Listener] = []
         self._ready = threading.Event()
 
     # ==== Lifecycle ===================================================================
@@ -134,19 +112,14 @@ class ProxyCore:
             raise ProxyCoreError('The proxy core loop did not start')
 
     def stop(self) -> None:
-        """Close every listener, stop the loop, join the thread and shut the pool down. Safe to call twice."""
+        """Stop the loop, join the thread and shut the pool down. Safe to call twice."""
         # Step 1: nothing to stop
         loop, thread = self._loop, self._thread
         if loop is None or thread is None:
             return
 
-        # Step 2: the listeners close on the loop, newest first
+        # Step 2: the loop, and the thread that owns it
         if loop.is_running():
-            future = asyncio.run_coroutine_threadsafe(self._close_listeners(), loop)
-            try:
-                future.result(_THREAD_WAIT)
-            except Exception:
-                pass
             loop.call_soon_threadsafe(loop.stop)
         thread.join(_THREAD_WAIT)
 
@@ -155,15 +128,6 @@ class ProxyCore:
             self._pool.shutdown(wait=False, cancel_futures=True)
         self._loop, self._thread, self._pool = None, None, None
         self._ready.clear()
-
-    async def _close_listeners(self) -> None:
-        """Close the listeners on the loop, newest first."""
-        while self._listeners:
-            listener = self._listeners.pop()
-            try:
-                await listener._close()
-            except Exception:
-                pass
 
     # ==== Crossing into the core's thread =============================================
 
@@ -214,77 +178,3 @@ class ProxyCore:
             An awaitable of its result.
         """
         return self.loop.run_in_executor(self._pool, fn, *args)
-
-    # ==== Listeners ===================================================================
-
-    @property
-    def listeners(self) -> List[Listener]:
-        """The listeners now open."""
-        return list(self._listeners)
-
-    def add_tcp_listener(self, name: str, handler: StreamHandler, host: str, port: int = 0) -> Listener:
-        """
-        Serve plain TCP on the core's loop, for what ASGI cannot carry.
-
-        The listener keeps the task serving each accepted connection: closing
-        it stops accepting, then cancels those tasks and waits for their
-        cleanup, so a connection still logging in or relaying is not left
-        pending on a loop that stops.
-
-        Args:
-            name: What the listener serves.
-            handler: Called with each connection's reader and writer.
-            host: The address to bind.
-            port: The port, or 0 for one the system picks.
-
-        Returns:
-            The listener.
-
-        Raises:
-            ProxyCoreError: The socket could not be bound.
-        """
-        # Step 1: each accepted connection's task, kept while it serves, so
-        # closing the listener can cancel it. A connection whose task first
-        # runs once the close has begun is closed unserved: the close may
-        # already have taken the tasks it cancels, and would miss this one
-        serving: Set[asyncio.Task] = set()
-        closing = False
-
-        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            if closing:
-                writer.close()
-                return
-            task = asyncio.current_task()
-            serving.add(task)
-            try:
-                await handler(reader, writer)
-            finally:
-                serving.discard(task)
-
-        # Step 2: the server, started on the core's loop (asyncio's default
-        # address reuse: on off Windows, off on it, for the reason above)
-        async def start() -> asyncio.base_events.Server:
-            return await asyncio.start_server(serve, host, port)
-
-        try:
-            server = self.call(start(), _THREAD_WAIT)
-        except OSError as error:
-            raise ProxyCoreError(f'The {name} listener could not bind {host}:{port}: {error}') from None
-
-        # Step 3: recorded with its real port, closed on stop: no new
-        # connection first, then the open ones cancelled and their cleanup
-        # awaited, since wait_closed waits for every connection to end
-        async def close() -> None:
-            nonlocal closing
-            closing = True
-            server.close()
-            tasks = list(serving)
-            for task in tasks:
-                task.cancel()
-            if tasks:
-                await asyncio.wait(tasks, timeout=_THREAD_WAIT)
-            await server.wait_closed()
-
-        listener = Listener(name, host, server.sockets[0].getsockname()[1], close)
-        self._listeners.append(listener)
-        return listener

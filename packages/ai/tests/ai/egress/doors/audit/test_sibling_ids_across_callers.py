@@ -82,26 +82,6 @@ def test_a_door_handle_is_refused_to_another_orgs_binding_of_the_same_control(tm
     asyncio.run(run())
 
 
-def test_a_parked_page_is_refused_to_another_orgs_binding_of_the_same_control(tmp_path):
-    """Alice's result is parked in pages; Bob's binding presents her handle and cursor: refused, alive or ended."""
-
-    async def run():
-        rig = Rig(tmp_path, page_bytes=200)
-        control, _ = rig.engines['e1'].bindings['c1']
-        rig.engines['e1'].admit('bob1', control, BOB)
-        held = await rig.open(cid='c1')
-        body, _ = await rig.ask('e1', 'gw.db.execute', {'correlationId': 'c1', 'handle': held, 'count': 20})
-        cursor = body['cursor']
-        page, _ = await rig.ask('e1', 'gw.page', {'correlationId': 'bob1', 'handle': held, 'cursor': cursor})
-        assert 'rows' not in page and _error(page)['class'] == 'refused', f'while alive: {page}'
-        rig.service.end_binding_now('e1', 'c1')
-        await rig.settle()
-        page, _ = await rig.ask('e1', 'gw.page', {'correlationId': 'bob1', 'handle': held, 'cursor': cursor})
-        assert 'rows' not in page and _error(page)['class'] == 'refused', f'after her end: {page}'
-
-    asyncio.run(run())
-
-
 # ==== state: a lock token ==========================================================
 
 ALICE = AccountInfo(

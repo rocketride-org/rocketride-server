@@ -1,7 +1,7 @@
 """
 Task Metrics: Real-time resource utilization tracking for pipeline tasks.
 
-This module provides comprehensive metrics collection for CPU, memory, and GPU
+This module provides comprehensive metrics collection for CPU and memory
 resources during task execution. Metrics are sampled at configurable intervals
 and accumulated for billing and monitoring purposes.
 
@@ -9,7 +9,8 @@ Features:
 - Per-task CPU and memory tracking using psutil, or a runtime's own sampler
   (a container's ``docker stats``) when the task is not a local process
 - Monitors entire process tree (parent + all children recursively)
-- Per-process GPU memory tracking using nvidia-ml-py (NVIDIA GPUs only)
+- No GPU sampling: the status fields for GPU memory and utilization are deprecated and
+  never set (GPU usage is billed from the timers ``ai.common.models`` reports)
 - Thread-safe metrics accumulation via asyncio
 - Automatic cleanup on task completion
 
@@ -21,6 +22,7 @@ Classes:
 import asyncio
 import hashlib
 import math
+import threading
 import time
 import uuid
 import psutil
@@ -148,6 +150,26 @@ CONST_ADVISORY_PREFIXES = ('llm.',)
 #: that holds the engine again shows what it showed before (F75, display
 #: only); the oldest go first
 CONST_CARRIED_CONTROLS_MAX = 1024
+
+
+@dataclass(frozen=True)
+class ProcessTreeReading:
+    """
+    One psutil reading of an engine's process tree, as ``TaskMetrics._read_process_tree`` took it.
+
+    Attributes:
+        cpu_percent: The main process's CPU percentage since its previous reading.
+        memory_mb: Resident memory of the whole tree, in MB.
+        root_cpu_s: The main process's running CPU total (user + system), in seconds.
+        at: When the children were read (``time.time()``).
+        children: Each child as ``((pid, start time), its running CPU total in seconds)``.
+    """
+
+    cpu_percent: float
+    memory_mb: float
+    root_cpu_s: float
+    at: float
+    children: List[Tuple[Tuple[int, float], float]]
 
 
 def _finite(value: Any) -> Optional[float]:
@@ -884,7 +906,7 @@ class TaskMetrics:
     """
     Real-time metrics collector for task resource utilization.
 
-    Tracks CPU, memory, and GPU usage with per-second sampling and provides
+    Tracks CPU and memory usage with per-second sampling and provides
     accumulated totals for billing and monitoring. Monitors the main process
     and all its child processes (recursive). Metrics are collected in a
     background asyncio task and updated atomically.
@@ -948,7 +970,7 @@ class TaskMetrics:
                 the identity above. False on a shared engine, which has no
                 single owner to charge (see ``_report_to_billing_system``).
             sampler: CPU and memory from the runtime when the task has no local PID
-                     (a container); the GPU half then reads zero
+                     (a container)
             ops: Puts a line on the engine's ops stream (``kind``, body): the
                 health line, when a report measured too little of the engine's CPU
             attribute_control: Who a control that has no entry on this engine
@@ -1166,7 +1188,6 @@ class TaskMetrics:
         self._sample_count: int = 0
         self._cpu_seconds: float = 0.0
         self._memory_mb_seconds: float = 0.0
-        self._gpu_memory_mb_seconds: float = 0.0
 
         # The runtime sampler's raw CPU percent (summed over cores): its
         # sample's CPU is this percent of the interval
@@ -1176,13 +1197,9 @@ class TaskMetrics:
         # sample, by pid and start time (a pid the system hands to a new
         # child is a new child), and when that sample was taken (epoch seconds)
         self._child_cpu: Dict[Tuple[int, float], float] = {}
+        # One thread reads the process tree at a time (_read_process_tree)
+        self._process_read_lock = threading.Lock()
         self._last_child_sample: Optional[float] = None
-
-        # GPU detection using pynvml (required for accurate per-process billing)
-        self._gpu_available: bool = False
-        self._gpu_count: int = 0
-        self._pynvml_available: bool = False
-        self._gpu_baseline_memory_mb: list[float] = []  # Baseline memory per GPU at start
 
         # Periodic billing report tracking (from constants)
         self._report_interval_seconds: float = CONST_BILLING_REPORT_INTERVAL
@@ -1191,7 +1208,6 @@ class TaskMetrics:
         # Track values at last report for delta calculation
         self._last_report_cpu_seconds: float = 0.0
         self._last_report_memory_mb_seconds: float = 0.0
-        self._last_report_gpu_memory_mb_seconds: float = 0.0
         self._last_report_tokens_cpu: float = 0.0
         self._last_report_tokens_memory: float = 0.0
         self._last_report_tokens_gpu: float = 0.0
@@ -1209,61 +1225,6 @@ class TaskMetrics:
         # Subprocess-reported metrics (absolute snapshots from >MET* protocol)
         self._subprocess_counters: dict[str, float] = {}
         self._subprocess_timers: dict[str, float] = {}
-
-        # Detect GPU capabilities using pynvml
-        self._detect_gpu()
-
-    def _detect_gpu(self) -> None:
-        """
-        Detect available NVIDIA GPUs using pynvml.
-
-        Uses NVIDIA Management Library (NVML) to detect GPU count. This is required
-        for accurate per-process GPU memory billing. If pynvml is not available or
-        no GPUs are found, GPU billing will be disabled for this task.
-        """
-        try:
-            import pynvml
-
-            # Initialize NVML
-            pynvml.nvmlInit()
-
-            # Get GPU count
-            self._gpu_count = pynvml.nvmlDeviceGetCount()
-            self._gpu_available = self._gpu_count > 0
-            self._pynvml_available = True
-
-            if self._gpu_available:
-                # Get driver version
-                driver_version = pynvml.nvmlSystemGetDriverVersion()
-
-                # Capture baseline memory for each GPU (for fallback billing)
-                for gpu_index in range(self._gpu_count):
-                    try:
-                        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-                        mem_info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-                        baseline_mb = float(mem_info.used // (1024 * 1024))
-                        self._gpu_baseline_memory_mb.append(baseline_mb)
-                    except Exception:
-                        self._gpu_baseline_memory_mb.append(0.0)
-
-                # Log GPU detection for debugging
-                debug(f'[TaskMetrics] Detected {self._gpu_count} NVIDIA GPU(s) for billing')
-                debug(f'[TaskMetrics] NVIDIA Driver Version: {driver_version}')
-                debug(f'[TaskMetrics] GPU baseline memory: {self._gpu_baseline_memory_mb} MB')
-
-        except ImportError:
-            # pynvml not available - GPU billing will be disabled
-            debug('[TaskMetrics] NVidia management library not installed')
-            self._gpu_available = False
-            self._gpu_count = 0
-            self._pynvml_available = False
-
-        except Exception as e:
-            # NVML initialization failed - GPU billing will be disabled
-            debug(f'[TaskMetrics] GPU detection failed: {e}')
-            self._gpu_available = False
-            self._gpu_count = 0
-            self._pynvml_available = False
 
     def set_service_up(self, value: bool) -> None:
         """Signal that the pipeline is ready (or no longer ready) to accept data.
@@ -1340,63 +1301,98 @@ class TaskMetrics:
             sampler reading, it is not billed, and a later sample that reads
             the process bills the gap.
         """
-        try:
-            # Step 1: the main process: its percentage for the dashboard, its
-            # running CPU total for billing
-            cpu_percent = self._process.cpu_percent(interval=None)
-            mem_info = self._process.memory_info()
-            memory_mb = mem_info.rss / (1024 * 1024)  # Resident Set Size
-            root_times = self._process.cpu_times()
-            root_total = float(root_times.user) + float(root_times.system)
-            root_previous, self._root_cpu_s = self._root_cpu_s, root_total
-            root_cpu_seconds = max(0.0, root_total - root_previous) if root_previous is not None else 0.0
+        return self._apply_process_tree(self._read_process_tree())
 
-            # Step 2: every child process (recursive), CPU as seconds used since the last sample
-            now = time.time()
-            last = self._last_child_sample
-            child_cpu_seconds = 0.0
-            seen: Dict[Tuple[int, float], float] = {}
+    def _read_process_tree(self) -> Optional[ProcessTreeReading]:
+        """
+        Read the process tree's CPU and memory from the operating system; nothing of this object's state changes.
+
+        This is the slow half of a sample: walking the children takes about
+        12 ms on Windows (psutil builds the whole system's parent map). The
+        monitoring loop runs it on a worker thread, so the event loop is not
+        held for it; ``_apply_process_tree`` then records the reading on the
+        loop. One read at a time (``_process_read_lock``): psutil's percentage
+        compares against the previous call on the same ``Process`` object.
+
+        Returns:
+            The reading, or None when the main process could not be read (it has exited, or access is denied).
+        """
+        with self._process_read_lock:
             try:
-                for child in self._process.children(recursive=True):
-                    try:
-                        times = child.cpu_times()
-                        # Its own CPU only, never children_user / children_system on top: the
-                        # walk is recursive, so a grandchild is measured live by its own deltas,
-                        # and adding what its parent reaped would bill it a second time
-                        total = float(times.user) + float(times.system)
-                        created = child.create_time()
-                        identity = (child.pid, created)
-                        previous = self._child_cpu.get(identity)
-                        if previous is not None:
-                            child_cpu_seconds += max(0.0, total - previous)
-                        elif last is not None and created >= last:
-                            # Started since the last sample: all it has used is new
-                            child_cpu_seconds += total
-                        seen[identity] = total
-                        memory_mb += child.memory_info().rss / (1024 * 1024)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        # Child died or no access - skip it
-                        continue
+                # Step 1: the main process: its percentage for the dashboard, its
+                # running CPU total for billing
+                cpu_percent = self._process.cpu_percent(interval=None)
+                memory_mb = self._process.memory_info().rss / (1024 * 1024)  # Resident Set Size
+                root_times = self._process.cpu_times()
+                root_total = float(root_times.user) + float(root_times.system)
+
+                # Step 2: every child process (recursive): its running CPU total and its memory
+                now = time.time()
+                children: List[Tuple[Tuple[int, float], float]] = []
+                try:
+                    for child in self._process.children(recursive=True):
+                        try:
+                            times = child.cpu_times()
+                            # Its own CPU only, never children_user / children_system on top: the
+                            # walk is recursive, so a grandchild is measured live by its own deltas,
+                            # and adding what its parent reaped would bill it a second time
+                            total = float(times.user) + float(times.system)
+                            children.append(((child.pid, child.create_time()), total))
+                            memory_mb += child.memory_info().rss / (1024 * 1024)
+                        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                            # Child died or no access - skip it
+                            continue
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    # Main process died while getting children
+                    pass
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                # Main process died while getting children
-                pass
-            self._child_cpu = seen
-            self._last_child_sample = now
-            child_percent = child_cpu_seconds / (now - last) * 100.0 if last is not None and now > last else 0.0
+                # Process died or no access
+                return None
+        return ProcessTreeReading(cpu_percent, memory_mb, root_total, now, children)
 
-            # Step 3: normalize to 0-100% by the core count (a raw percent can
-            # exceed 100% on a multi-core system)
-            tree_percent = cpu_percent + child_percent
-            self._status.metrics.cpu_percent = tree_percent / self._cpu_count if self._cpu_count > 0 else tree_percent
-            self._status.metrics.cpu_memory_mb = memory_mb
+    def _apply_process_tree(self, reading: Optional[ProcessTreeReading]) -> bool:
+        """
+        Record one reading of the process tree: the status figures, and the CPU that billing accumulates.
 
-            # Step 4: the tree's CPU since the last sample, in ms, for billing
-            # (_accumulate_sample takes it)
-            self._sample_cpu_ms += (root_cpu_seconds + child_cpu_seconds) * 1000.0
+        Args:
+            reading: What ``_read_process_tree`` returned.
 
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            # Process died or no access
+        Returns:
+            Whether there was a reading (see ``_sample_cpu_memory``).
+        """
+        if reading is None:
             return False
+
+        # Step 1: the main process's CPU since the previous sample (the first sample is its baseline)
+        root_previous, self._root_cpu_s = self._root_cpu_s, reading.root_cpu_s
+        root_cpu_seconds = max(0.0, reading.root_cpu_s - root_previous) if root_previous is not None else 0.0
+
+        # Step 2: every child's CPU as seconds used since the last sample
+        now = reading.at
+        last = self._last_child_sample
+        child_cpu_seconds = 0.0
+        seen: Dict[Tuple[int, float], float] = {}
+        for identity, total in reading.children:
+            previous = self._child_cpu.get(identity)
+            if previous is not None:
+                child_cpu_seconds += max(0.0, total - previous)
+            elif last is not None and identity[1] >= last:
+                # Started since the last sample: all it has used is new
+                child_cpu_seconds += total
+            seen[identity] = total
+        self._child_cpu = seen
+        self._last_child_sample = now
+        child_percent = child_cpu_seconds / (now - last) * 100.0 if last is not None and now > last else 0.0
+
+        # Step 3: normalize to 0-100% by the core count (a raw percent can
+        # exceed 100% on a multi-core system)
+        tree_percent = reading.cpu_percent + child_percent
+        self._status.metrics.cpu_percent = tree_percent / self._cpu_count if self._cpu_count > 0 else tree_percent
+        self._status.metrics.cpu_memory_mb = reading.memory_mb
+
+        # Step 4: the tree's CPU since the last sample, in ms, for billing
+        # (_accumulate_sample takes it)
+        self._sample_cpu_ms += (root_cpu_seconds + child_cpu_seconds) * 1000.0
         return True
 
     def _apply_sampler_reading(self, reading: Optional[SamplerReading]) -> None:
@@ -1413,132 +1409,33 @@ class TaskMetrics:
         self._status.metrics.cpu_memory_mb = memory_bytes / (1024 * 1024)
         self._cpu_percent_raw = cpu_percent
 
-    def _sample_gpu(self) -> None:
-        """
-        Sample current GPU memory usage (per-process tree, across all GPUs), and the utilization
-        of the GPUs it runs on.
-
-        Queries all available NVIDIA GPUs using pynvml and sums memory for the main process
-        and all its children (recursive). A pipeline may spawn child processes that use GPUs,
-        and may use multiple GPUs, so we aggregate memory usage from all GPUs where our
-        process tree is found.
-
-        If pynvml is not available or fails, GPU memory is set to 0 (no GPU billing).
-
-        Utilization is a PERCENTAGE OF A DEVICE, which is all NVML reports -- there is no
-        per-process percent -- so it is read only for a GPU this process tree was found on, and
-        the highest of those is the one figure the status carries. Where there is nothing to
-        report it is left ABSENT (None) rather than 0, because 0 is a real reading: an idle GPU.
-        """
-        if not self._pynvml_available or self._process is None:
-            # No pynvml - GPU billing disabled (warning already logged at init).
-            # No local PID (a container) - nothing to match against NVML's processes.
-            self._status.metrics.gpu_memory_mb = 0.0
-            self._status.metrics.gpu_percent = None
-            return
-
-        try:
-            import pynvml
-
-            # Build set of PIDs to track (main process + all children)
-            pids_to_track = {self.pid}
-            try:
-                for child in self._process.children(recursive=True):
-                    try:
-                        pids_to_track.add(child.pid)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        continue
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                # Main process died while getting children
-                pass
-
-            # Query all GPUs and sum memory for our process tree
-            total_gpu_memory_mb = 0.0
-            gpu_percent: Optional[float] = None
-
-            for gpu_index in range(self._gpu_count):
-                try:
-                    # Get handle for this GPU
-                    handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-                    compute_procs = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)
-
-                    # Sum per-process memory for our process tree
-                    gpu_memory_this_gpu = 0.0
-                    found_our_process = False
-
-                    for proc in compute_procs:
-                        if proc.pid in pids_to_track:
-                            found_our_process = True
-                            if proc.usedGpuMemory is not None:
-                                # Per-process memory available (Linux, Windows TCC)
-                                gpu_memory_this_gpu += float(proc.usedGpuMemory // (1024 * 1024))
-
-                    # If we found our process but got no memory (all returned None)
-                    # Check if this is a driver limitation or genuinely zero usage
-                    if found_our_process and gpu_memory_this_gpu == 0.0:
-                        # Check if ANY process has memory reporting
-                        driver_supports_memory = any(p.usedGpuMemory is not None for p in compute_procs)
-
-                        if not driver_supports_memory:
-                            # Driver limitation (Windows WDDM) - use fallback
-                            if not hasattr(self, '_logged_fallback_billing'):
-                                debug('[TaskMetrics] WARNING: Driver does not support per-process GPU memory')
-                                debug('[TaskMetrics] Using total GPU memory minus baseline (approximation)')
-                                self._logged_fallback_billing = True
-
-                            # Fallback: total GPU memory - baseline
-                            mem_info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-                            current_total_mb = float(mem_info.used // (1024 * 1024))
-                            baseline_mb = (
-                                self._gpu_baseline_memory_mb[gpu_index]
-                                if gpu_index < len(self._gpu_baseline_memory_mb)
-                                else 0.0
-                            )
-                            gpu_memory_this_gpu = max(0.0, current_total_mb - baseline_mb)
-                        # else: driver supports it, our process truly has 0 memory
-
-                    total_gpu_memory_mb += gpu_memory_this_gpu
-
-                    if found_our_process:
-                        # This GPU is running something of ours, so its utilization is the
-                        # figure that stands for the task; the highest wins when the tree is on
-                        # more than one. A driver that does not answer leaves it absent.
-                        try:
-                            rate = pynvml.nvmlDeviceGetUtilizationRates(handle).gpu
-                        except Exception:
-                            rate = None
-                        if rate is not None:
-                            rate = float(rate)
-                            gpu_percent = rate if gpu_percent is None else max(gpu_percent, rate)
-
-                except Exception:
-                    # This GPU failed, continue to next one
-                    continue
-
-            self._status.metrics.gpu_memory_mb = total_gpu_memory_mb
-            self._status.metrics.gpu_percent = gpu_percent
-
-        except Exception as e:
-            # NVML sampling failed - log error once but don't crash
-            if not hasattr(self, '_logged_sampling_error'):
-                debug(f'[TaskMetrics] WARNING: GPU sampling failed: {e}')
-                self._logged_sampling_error = True
-            self._status.metrics.gpu_memory_mb = 0.0
-            self._status.metrics.gpu_percent = None
-
     def _track_peaks(self) -> None:
-        """Keep the current CPU, memory and GPU figures in the peaks: user-facing, whatever the billing gate."""
+        """Keep the current CPU and memory figures in the peaks: user-facing, whatever the billing gate."""
         self._status.metrics.peak_cpu_percent = max(
             self._status.metrics.peak_cpu_percent, self._status.metrics.cpu_percent
         )
         self._status.metrics.peak_cpu_memory_mb = max(
             self._status.metrics.peak_cpu_memory_mb, self._status.metrics.cpu_memory_mb
         )
-        self._status.metrics.peak_gpu_memory_mb = max(
-            self._status.metrics.peak_gpu_memory_mb, self._status.metrics.gpu_memory_mb
-        )
 
-    def _accumulate_sample(self, interval: float) -> None:
+    def _take_busy(self) -> bool:
+        """
+        Whether the sample that ends now was busy, taken at the sample's end.
+
+        Busy: a request the server forwarded to this engine was in flight at
+        some point since the last sample (``request_began``), or a private
+        engine runs its own source. Taking it starts the next sample's flag
+        from the requests in flight now, so a request that begins after this
+        moment counts toward the next sample, never toward this one.
+
+        Returns:
+            Whether the sample was busy.
+        """
+        busy = self._in_flight_seen or self._own_source
+        self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
+        return busy
+
+    def _accumulate_sample(self, interval: float, busy: Optional[bool] = None) -> None:
         """
         Accumulate current sample into totals.
 
@@ -1559,14 +1456,18 @@ class TaskMetrics:
 
         Args:
             interval: The seconds to bill: the time since the last sample, from readiness on
+            busy: Whether the sample was busy, when the caller took that at the
+                sample's end (``_take_busy``) and awaited its reading afterwards:
+                a request that began during the read is the next sample's. None
+                takes it now, for a caller that awaited nothing since the end.
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
         if self._sampler is not None:
             self._sample_cpu_ms = self._cpu_percent_raw * interval * 10.0
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
-        busy = self._in_flight_seen or self._own_source
-        self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
+        if busy is None:
+            busy = self._take_busy()
         # The in-flight time so far is time this sample measured the CPU of
         if self._in_flight:
             now = time.monotonic()
@@ -1592,9 +1493,6 @@ class TaskMetrics:
         else:
             self._idle_cpu_ms += cpu_ms
         self._memory_mb_seconds += self._status.metrics.cpu_memory_mb * interval
-
-        if self._gpu_available:
-            self._gpu_memory_mb_seconds += self._status.metrics.gpu_memory_mb * interval
 
         # No averages are computed here: the status body is summable (ALB
         # seam 3, plan 7.5), so avg_* stay on the frozen contract at 0 and
@@ -1831,6 +1729,19 @@ class TaskMetrics:
             return
         self._advance(record, time.monotonic())
         record.in_flight -= 1
+
+    def control_in_flight(self, control_key: str) -> int:
+        """
+        The frames of one control this engine has not answered yet (``request_began`` less ``request_ended``).
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            The count; 0 for a control with nothing in flight here.
+        """
+        record = self._in_flight.get(control_key)
+        return max(0, record.in_flight) if record is not None else 0
 
     @staticmethod
     def _advance(record: InFlightTime, now: float) -> None:
@@ -2703,7 +2614,6 @@ class TaskMetrics:
         # internal tracking state stays consistent for tests and consumers.
         self._last_report_cpu_seconds = self._cpu_seconds
         self._last_report_memory_mb_seconds = self._memory_mb_seconds
-        self._last_report_gpu_memory_mb_seconds = self._gpu_memory_mb_seconds
         self._last_report_tokens_cpu = self._status.tokens.cpu_utilization
         self._last_report_tokens_memory = self._status.tokens.cpu_memory
         self._last_report_tokens_gpu = self._status.tokens.gpu_memory
@@ -2829,12 +2739,30 @@ class TaskMetrics:
 
         while not self._stop_monitoring.is_set():
             current_time = time.time()
+            # Whether this sample was busy, once taken ahead of an awaited read (None: not taken)
+            busy = None
 
             try:
                 # A runtime's sampler can take a second; read it before taking the lock
                 reading = await self._sampler.sample() if self._sampler is not None else None
                 # The interval ends when the reading arrives, so the read itself is counted
                 current_time = time.time()
+                # Without a sampler the process tree is read with psutil, after the interval's end as
+                # it always was, and on a worker thread: the walk over the children would hold the
+                # event loop for about 12 ms a sample. Other tasks run during the read, so whether
+                # the sample was busy is taken first: a request that begins during the read is the
+                # next sample's, not this one's
+                tree = None
+                if self._sampler is None:
+                    busy = self._take_busy()
+                    try:
+                        tree = await asyncio.to_thread(self._read_process_tree)
+                    except asyncio.CancelledError:
+                        # The stop cancelled the loop during the read: what was taken for this
+                        # sample goes back, for the final sample that covers its interval
+                        if busy:
+                            self._in_flight_seen = True
+                        raise
 
                 async with self._metrics_lock:
                     # Sample current metrics
@@ -2842,8 +2770,7 @@ class TaskMetrics:
                         self._apply_sampler_reading(reading)
                         read = reading is not None
                     else:
-                        read = self._sample_cpu_memory()
-                    self._sample_gpu()
+                        read = self._apply_process_tree(tree)
 
                     # Accumulate into totals; a sampler with no reading, or a process
                     # psutil cannot read, left the last values in place, which are not
@@ -2853,7 +2780,8 @@ class TaskMetrics:
                     # during the wait or the read: only the time after it is billed
                     billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
-                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time))
+                        self._accumulate_sample(self._ready_seconds(last_sample_time, current_time), busy)
+                        busy = None
                     elif reading is not None:
                         # Shown and kept in the peaks only: whether a request was in
                         # flight stays for the reading that bills this time
@@ -2886,6 +2814,11 @@ class TaskMetrics:
                 # Catch any unexpected errors to keep monitoring loop alive
                 debug(f'[TaskMetrics] Error in monitoring loop: {e}')
                 last_sample_time = current_time  # Still update time to avoid tight loop
+
+            # A sample taken as busy that billed nothing (the process could not be read, or the
+            # sample failed): that a request was in flight stays for the reading that bills this time
+            if busy:
+                self._in_flight_seen = True
 
             # Wait for next sample
             try:
@@ -3511,7 +3444,6 @@ class TaskMetrics:
             self._last_report_time = time.time()
             self._last_report_cpu_seconds = 0.0
             self._last_report_memory_mb_seconds = 0.0
-            self._last_report_gpu_memory_mb_seconds = 0.0
             self._last_report_tokens_cpu = 0.0
             self._last_report_tokens_memory = 0.0
             self._last_report_tokens_gpu = 0.0
@@ -3666,9 +3598,13 @@ class TaskMetrics:
                     # As in the loop: shown and kept in the peaks, not billed
                     self._track_peaks()
                     return
-            elif not self._sample_cpu_memory():
+                self._accumulate_sample(interval)
                 return
-            self._accumulate_sample(interval)
+            # As in the loop: whether the sample was busy is taken before the read is awaited
+            busy = self._take_busy()
+            if not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
+                return
+            self._accumulate_sample(interval, busy)
         except Exception as e:
             # The final report still runs on what was sampled before
             debug(f'[TaskMetrics] The final sample failed: {e}')

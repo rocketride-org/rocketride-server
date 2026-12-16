@@ -29,7 +29,7 @@ import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
 import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
@@ -198,6 +198,10 @@ export class DataPipe {
 	private _closed = false;
 	/** True while this pipe holds the SSE subscription a server without one-frame requests needs. */
 	private _subscribed = false;
+	/** The next frame's place in this pipe's stream (writeStreamed). */
+	private _streamSeq = 0;
+	/** The pipe's last write, settled or not: the next one starts after it (_oneWrite). */
+	private _writes: Promise<void> = Promise.resolve();
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -385,11 +389,162 @@ export class DataPipe {
 			token: this._token,
 		});
 
-		const response = await this._client.request(request);
+		// After the pipe's earlier writes: a streamed write still sending its frames ends first
+		const response = await this._oneWrite(() => this._client.request(request));
 
 		if (this._client.didFail(response)) {
 			const msg = response.message || 'Failed to write to a data pipe.';
 			throw new PipeException({ ...response, message: msg });
+		}
+	}
+
+	/**
+	 * Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+	 *
+	 * The buffer goes out in frames of `STREAM_CHUNK` bytes. `STREAM_WINDOW` of
+	 * them travel as `rrext_write_stream` events, which have no response; the
+	 * next is an ordinary acknowledged `write`; and so on, the last frame always
+	 * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
+	 * so the task puts them in order whatever order they arrive in. A `write` is
+	 * answered once every frame before it has reached the pipeline, with the
+	 * first error any of them hit. The last `write` says the streamed write ends
+	 * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+	 * question) gets the buffer as one value then, so each call is one write to
+	 * the pipeline and keeps its place among the pipe's other writes.
+	 *
+	 * The sender does not stop at a window's edge: it sends the `write` and goes
+	 * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
+	 * writes are unanswered. Every acknowledgement is in before this resolves.
+	 *
+	 * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
+	 *
+	 * One write of a pipe runs at a time: a call made while another write of the
+	 * pipe is still out starts when that one has settled, so two streamed writes
+	 * never mix their frames.
+	 *
+	 * A stream that does not finish (a refused frame, a timeout) leaves frames
+	 * that are part of an object, not the object. The server finishes no such
+	 * object: a `close()` on a streamed write it did not take whole fails. The
+	 * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+	 * of the cancel is ignored.
+	 *
+	 * @param buffer - Data to send, must be a Uint8Array
+	 * @throws Error if the pipe is not opened or buffer is invalid
+	 * @throws PipeException if the server reports a write failure, for any frame
+	 */
+	async writeStreamed(buffer: Uint8Array): Promise<void> {
+		if (!this._opened) {
+			throw new Error('Pipe not opened');
+		}
+		if (!(buffer instanceof Uint8Array)) {
+			throw new Error('Buffer must be Uint8Array');
+		}
+		if (this._closed) {
+			throw new Error('Pipe is closed');
+		}
+
+		return this._oneWrite(() => this._streamFrames(buffer));
+	}
+
+	/**
+	 * Run one write of the pipe after the writes called before it have settled.
+	 *
+	 * A pipe's writes reach the pipeline in the order they were called. Two
+	 * calls that overlap (`Promise.all` over one pipe) would otherwise
+	 * interleave: the frames of two streamed writes share the pipe's numbering,
+	 * so the frame that ends one would end a value holding frames of both.
+	 *
+	 * @param work - The write: its frames, and their answers
+	 * @returns What the write resolves to
+	 */
+	private _oneWrite<T>(work: () => Promise<T>): Promise<T> {
+		const run = this._writes.then(work);
+		// The next write waits for this one whether it resolved or rejected
+		this._writes = run.then(
+			() => undefined,
+			() => undefined
+		);
+		return run;
+	}
+
+	/**
+	 * Send one buffer as the frames of a streamed write (`writeStreamed`, in its turn).
+	 *
+	 * @param buffer - Data to send
+	 * @throws PipeException if the server reports a write failure, for any frame
+	 */
+	private async _streamFrames(buffer: Uint8Array): Promise<void> {
+		const chunk = Math.max(1, STREAM_CHUNK);
+		const window = Math.max(0, STREAM_WINDOW);
+		const outstanding = Math.max(1, STREAM_ACKS_OUTSTANDING);
+
+		const check = (response: DAPMessage): void => {
+			if (this._client.didFail(response)) {
+				throw new PipeException({ ...response, message: response.message || 'Failed to write to a data pipe.' });
+			}
+		};
+
+		// The binding every frame after the open names: the slot, and the request tree the open answered with
+		const binding = {
+			pipeId: this._pipeId,
+			...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
+		};
+
+		const total = buffer.length;
+		const acks: Promise<DAPMessage>[] = [];
+		try {
+			let sinceAck = 0;
+			for (let offset = 0; offset < Math.max(total, 1); offset += chunk) {
+				// A view of the caller's buffer: nothing is copied to cut it
+				const piece = buffer.subarray(offset, offset + chunk);
+				const seq = this._streamSeq++;
+				const last = offset + chunk >= total;
+
+				if (last || sinceAck >= window) {
+					// The acknowledged write of this window: sent, and answered later. The last one
+					// says the streamed write ends with it
+					const request = this._client.buildRequest('rrext_process', {
+						arguments: {
+							subcommand: 'write',
+							...binding,
+							streamSeq: seq,
+							...(last ? { streamEnd: true } : {}),
+							data: piece,
+						},
+						token: this._token,
+					});
+					const ack = this._client.request(request);
+					// Observed when it is awaited below; a rejection meanwhile is not an unhandled one
+					ack.catch(() => undefined);
+					acks.push(ack);
+					sinceAck = 0;
+					// Wait only while too many acknowledgements are out
+					while (acks.length >= outstanding && !last) {
+						check(await (acks.shift() as Promise<DAPMessage>));
+					}
+				} else {
+					const event = this._client.buildEvent(STREAM_EVENT, {
+						body: { token: this._token, ...binding, streamSeq: seq, data: piece },
+					});
+					await this._client._sendFrame(event);
+					sinceAck += 1;
+				}
+			}
+
+			// Every acknowledgement, in order: the first failure is the stream's
+			while (acks.length > 0) {
+				check(await (acks.shift() as Promise<DAPMessage>));
+			}
+		} catch (error) {
+			// What arrived is part of the object, not the object: the request is cancelled, so
+			// the close that releases the pipe commits nothing. The stream's own error is the
+			// one thrown, whatever the cancel answers
+			try {
+				await this.cancel();
+			} catch {
+				// The pipe may already have ended; the stream's own error is what the caller gets
+			}
+			throw error;
 		}
 	}
 
@@ -684,6 +839,25 @@ export class RocketRideClient extends DAPClient {
 	 */
 	get _oneFrame(): boolean {
 		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_ONE_FRAME);
+	}
+
+	/**
+	 * Whether the connected server takes streamed writes (`DataPipe.writeStreamed`).
+	 *
+	 * @returns True when the server named `FEATURE_STREAM` at this login
+	 */
+	get _streams(): boolean {
+		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_STREAM);
+	}
+
+	/**
+	 * Send a message that has no response (the event of a stream frame) as it is.
+	 *
+	 * @param message - The event to send
+	 * @throws Error if the client is not connected
+	 */
+	async _sendFrame(message: DAPMessage): Promise<void> {
+		await this._send(message);
 	}
 
 	// Desired state model — replaces old flag soup
@@ -2511,7 +2685,13 @@ export class RocketRideClient extends DAPClient {
 
 		try {
 			await pipe.open();
-			await pipe.write(buffer);
+			// A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
+			// gets the payload as a stream of frames; any other, one write of the whole payload
+			if (this._streams && buffer.length > STREAM_CHUNK) {
+				await pipe.writeStreamed(buffer);
+			} else {
+				await pipe.write(buffer);
+			}
 			return await pipe.close();
 		} catch (error) {
 			// Clean up pipe on any error

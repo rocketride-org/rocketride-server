@@ -110,39 +110,16 @@ class _LaunchStop(Exception):
 
 
 class _Service:
-    """A recording stand-in for ``EgressService``: tokens by engine id, and every call the server made."""
+    """A recording stand-in for ``EgressService``: every engine the server told it has ended."""
 
-    def __init__(self, *, fail_revoke: bool = False) -> None:
-        self.tokens: Dict[str, str] = {}
-        self.registered: List[str] = []
-        self.revoked: List[str] = []
-        self.forgotten: List[str] = []
-        self.fail_revoke = fail_revoke
-        self._minted = itertools.count(1)
+    def __init__(self, *, fail_end: bool = False) -> None:
+        self.ended: List[str] = []
+        self.fail_end = fail_end
 
-    def register_engine(self, engine_id: str) -> str:
-        token = f'token-{engine_id}-{next(self._minted)}'
-        self.tokens[engine_id] = token
-        self.registered.append(engine_id)
-        return token
-
-    def revoke_engine(self, engine_id: str) -> None:
-        self.revoked.append(engine_id)
-        if self.fail_revoke:
-            raise RuntimeError('the proxy loop is gone')
-        self.tokens.pop(engine_id, None)
-
-    def forget_control(self, control_id: str) -> None:
-        self.forgotten.append(control_id)
-
-    def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
-        if runtime != 'spawn':
-            raise ValueError(f'The {runtime} runtime is not wired to the egress proxy yet; only spawn is')
-        return {'runtime': runtime, 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7489}, 'token': token}
-
-    def recognises(self, token: str) -> Optional[str]:
-        """The engine id a live token proves, or None."""
-        return next((engine_id for engine_id, live in self.tokens.items() if live == token), None)
+    def end_engine(self, engine_id: str) -> None:
+        self.ended.append(engine_id)
+        if self.fail_end:
+            raise RuntimeError('the doors loop is gone')
 
 
 def _server(service: Optional[_Service] = None, config: Optional[Dict[str, Any]] = None) -> TaskServer:
@@ -213,98 +190,95 @@ def _line_egress(spec: Any) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_spawn_launch_carries_the_proxys_block_with_the_token_it_registered():
-    """The block sits beside the task file's own keys, and its token is the one the proxy minted for this launch."""
+async def test_a_launch_with_no_outbound_setting_carries_no_egress_block_and_no_launch_line():
+    """A door request names no engine and proves nothing, so a launch is handed no token: nothing rides its line."""
     service = _Service()
-    t, launches = _launchable(_server(service))
+    ts = _server(service)
+    t, launches = _launchable(ts)
+    known = []
+    record = t._launcher.start
 
+    async def start(spec):
+        # The doors know the launch before the engine can send its first door request
+        known.append(dict(ts._egress_engines))
+        await record(spec)
+
+    t._launcher.start = start
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
 
     (spec,) = launches
-    task = json.loads(spec.task_file)
-    assert set(task) == {'config', 'paths', 'nodeId', 'taskId', 'type', 'egress', 'launchLine'}
-    block = _line_egress(spec)
-    assert block['runtime'] == 'spawn' and block['host'] == '127.0.0.1'
-    # The file keeps the addresses, the line the token
-    assert task['egress'] == {key: value for key, value in block.items() if key != 'token'}
-    # The launch is known by its engine id, minted at this start
-    assert service.registered == [str(t.engine_id)]
-    assert block['token'] == f'token-{t.engine_id}-1'
-    # Only on the launch line: not in the task file, on the command line, in the environment, or on the engine
-    assert block['token'].encode('utf-8') not in spec.task_file
-    assert not any(block['token'] in arg for arg in spec.args)
-    assert not any(block['token'] in value for value in spec.env.values())
-    assert not any(block['token'] in repr(value) for value in vars(t).values())
+    assert set(json.loads(spec.task_file)) == {'config', 'paths', 'nodeId', 'taskId', 'type'}
+    assert spec.launch_line is None
+    assert known == [{str(t.engine_id): t}]
 
 
-async def test_every_launch_registers_under_its_own_engine_id():
-    """A relaunch is a new engine id and a new token, so the end of one launch never revokes the next."""
+async def test_every_launch_is_known_to_the_doors_under_its_own_engine_id():
+    """A relaunch is a new engine id, so the end of one launch never ends the next."""
     service = _Service()
     ts = _server(service)
-    tokens = []
     for _ in range(2):
-        t, launches = _launchable(ts)
+        t, _launches = _launchable(ts)
         with pytest.raises(_LaunchStop):
             await TaskEngine.start_task(t)
-        tokens.append(_line_egress(launches[0])['token'])
 
-    assert service.registered == ['1', '2']
-    assert tokens[0] != tokens[1]
+    assert service.ended == ['1', '2']
 
 
-@pytest.mark.parametrize(
-    'case',
-    ['no proxy started', 'turned off by the config', 'docker runtime', 'k8s runtime'],
-)
-async def test_no_block_without_a_proxy_or_under_a_runtime_not_wired_yet(monkeypatch, case):
-    """No proxy, or a runtime the proxy does not serve yet: the task file has no egress key and nothing registers."""
+@pytest.mark.parametrize('runtime', ['docker', 'k8s'])
+async def test_a_launch_under_any_runtime_is_known_to_the_doors(runtime):
+    """The doors are reached over the data channel, which every runtime has: no runtime is left without them."""
     service = _Service()
-    if case == 'no proxy started':
+    ts = _server(service)
+    t, launches = _launchable(ts, runtime=runtime)
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    assert 'egress' not in json.loads(launches[0].task_file) and launches[0].launch_line is None
+    assert service.ended == [str(t.engine_id)] and ts._egress_engines == {}
+
+
+@pytest.mark.parametrize('case', ['no service started', 'turned off by the config'])
+async def test_without_the_egress_service_a_launch_is_known_to_nothing(monkeypatch, case):
+    """No service: no doors, no block, and nothing to end."""
+    if case == 'no service started':
         ts = _server()
-    elif case == 'turned off by the config':
+    else:
         ts = _server(config={'egress': {'enabled': False}})
         built = MagicMock()
         monkeypatch.setattr(ai.egress.service, 'EgressService', built)
         ts.start_egress()
         built.assert_not_called()
-    else:
-        ts = _server(service)
-    t, launches = _launchable(ts, runtime=case.split()[0] if case.endswith('runtime') else 'spawn')
-
-    with pytest.raises(_LaunchStop):
-        await TaskEngine.start_task(t)
-
-    assert 'egress' not in json.loads(launches[0].task_file)
-    # Nothing secret to carry either: no launch line
-    assert launches[0].launch_line is None
-    assert service.registered == [] and service.revoked == []
-    assert ts._egress_engines == {}
-
-
-# ---------------------------------------------------------------------------
-# Revocation: every end of the run
-# ---------------------------------------------------------------------------
-
-
-async def test_a_start_that_fails_after_registering_revokes_the_token():
-    """The runtime refused the launch: the start ends the run, and the proxy no longer knows the token."""
-    service = _Service()
-    ts = _server(service)
     t, launches = _launchable(ts)
 
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
 
-    token = _line_egress(launches[0])['token']
-    assert service.revoked == [str(t.engine_id)]
-    assert service.recognises(token) is None
+    assert 'egress' not in json.loads(launches[0].task_file) and launches[0].launch_line is None
     assert ts._egress_engines == {}
+
+
+# ---------------------------------------------------------------------------
+# The engine's end: every end of the run
+# ---------------------------------------------------------------------------
+
+
+async def test_a_start_that_fails_ends_the_launch_at_the_doors():
+    """The runtime refused the launch: the start ends the run, and the doors know the launch no more."""
+    service = _Service()
+    ts = _server(service)
+    t, _launches = _launchable(ts)
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    assert service.ended == [str(t.engine_id)] and ts._egress_engines == {}
     t._teardown.assert_awaited_once()
 
 
-async def test_a_start_that_fails_before_the_runtime_revokes_the_token():
-    """A step between the registration and the runtime fails (the environment): the token goes all the same."""
+async def test_a_start_that_fails_before_the_runtime_ends_the_launch_at_the_doors():
+    """A step between the admission and the runtime fails (the environment): the launch is ended all the same."""
     service = _Service()
     ts = _server(service)
     t, launches = _launchable(ts)
@@ -314,17 +288,17 @@ async def test_a_start_that_fails_before_the_runtime_revokes_the_token():
         await TaskEngine.start_task(t)
 
     assert launches == []
-    assert service.registered == service.revoked == [str(t.engine_id)]
-    assert service.tokens == {} and ts._egress_engines == {}
+    assert service.ended == [str(t.engine_id)] and ts._egress_engines == {}
 
 
-async def test_the_engines_end_revokes_its_token_once():
-    """The process ended (an exit, a crash or a kill all close its output): the token is revoked, once."""
-    service = _Service()
+@pytest.mark.parametrize('fail_end', [False, True])
+async def test_the_engines_end_ends_it_at_the_doors_once(fail_end):
+    """The process ended (an exit, a crash or a kill): the doors are told once, and a failure there never fails the end."""
+    service = _Service(fail_end=fail_end)
     ts = _server(service)
     t, _ = _launchable(ts)
     t.engine_id = ts.next_engine_id()
-    token = ts.egress_admit(t, 'spawn')['token']
+    assert ts.egress_admit(t, 'spawn') is None
     t._terminated_called = False
     t._teardown_done = asyncio.Event()
 
@@ -332,8 +306,7 @@ async def test_the_engines_end_revokes_its_token_once():
     await TaskEngine.TaskDbgStdio.on_disconnected(SimpleNamespace(_parent_task=t))
     await TaskEngine._terminated(t)
 
-    assert service.revoked == [str(t.engine_id)]
-    assert service.recognises(token) is None
+    assert service.ended == [str(t.engine_id)]
     assert ts._egress_engines == {}
     t._teardown.assert_awaited_once()
     assert t._teardown_done.is_set()
@@ -408,22 +381,22 @@ async def test_a_proxy_whose_listeners_cannot_bind_stops_the_boot(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ('config', 'host', 'ports'),
-    [
-        ({}, '127.0.0.1', None),
-        ({'egress': {'enabled': True, 'host': '0.0.0.0', 'ports': {'http': 7480}}}, '0.0.0.0', {'http': 7480}),
-    ],
+    ('config', 'warned'),
+    [({}, []), ({'egress': {'enabled': True, 'host': '0.0.0.0', 'ports': {'doors': 7480}}}, ['host', 'ports'])],
 )
-async def test_the_egress_service_starts_with_the_server_and_stops_on_shutdown(monkeypatch, config, host, ports):
-    """Started from the config's egress section (defaults: loopback, ports the system picks) and stopped on shutdown."""
+async def test_the_egress_service_starts_with_the_server_and_stops_on_shutdown(monkeypatch, config, warned):
+    """Started with the server's engines and nothing to bind (a listener's old settings are named and ignored)."""
     built = MagicMock()
     monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    said = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', said.append)
     ts = _server(config=config)
 
     ts.start_egress()
 
     built.assert_called_once()
-    assert built.call_args.kwargs['host'] == host and built.call_args.kwargs['ports'] == ports
+    assert set(built.call_args.kwargs) == {'hosted', 'engine_of'}
+    assert [name for name in ('host', 'ports') if any(f'"egress.{name}"' in line for line in said)] == warned
     service = built.return_value
     service.start.assert_called_once_with()
     assert ts._egress is service
@@ -573,14 +546,14 @@ async def test_an_outbound_setting_with_spawn_tasks_starts_the_server_as_before(
     await ts.shutdown()
 
 
-async def test_unset_the_launch_block_is_what_it_was(monkeypatch):
+async def test_unset_a_launch_carries_no_block(monkeypatch):
     monkeypatch.delenv('RR_OUTBOUND_PROXY', raising=False)
     monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
     t, launches = _launchable(_server(_Service()))
     with pytest.raises(_LaunchStop):
         await TaskEngine.start_task(t)
     (spec,) = launches
-    assert set(_line_egress(spec)) == {'runtime', 'host', 'ports', 'token'}
+    assert 'egress' not in json.loads(spec.task_file) and spec.launch_line is None
 
 
 def _operator_pem(directory) -> str:

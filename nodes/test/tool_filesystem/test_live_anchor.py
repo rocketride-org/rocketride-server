@@ -62,7 +62,8 @@ _RUN_ID = uuid.uuid4().hex[:8]
 _WORKDIR = f'e2e_anchor_{_RUN_ID}'
 
 # The reserved folder of the caller's file space the node works in, as the session sees it.
-_NODE_STORAGE = '.node-storage'
+#: A caller's own node storage, as the session sees it: one folder an org, and a standalone server's one org is ``local``
+_NODE_STORAGE = '.node-storage/local'
 
 
 # The 'tools' endpoint holds the pipeline open; the tool node attaches via

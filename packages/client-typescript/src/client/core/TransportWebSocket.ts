@@ -24,7 +24,7 @@
 
 import { TransportBase } from './TransportBase.js';
 import { DAPMessage } from '../types/index.js';
-import { CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT } from '../constants.js';
+import { CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT, STREAM_EVENT } from '../constants.js';
 
 let NodeWebSocket: typeof import('ws') | undefined;
 let NodeWebSocketPromise: Promise<typeof import('ws') | undefined> | null = null;
@@ -581,7 +581,10 @@ export class TransportWebSocket extends TransportBase {
 		}
 
 		let binaryData: Uint8Array | undefined;
-		const args = message.arguments || {};
+		// A write_stream event carries its data in `body`, as a DAP event carries its fields.
+		// Only that event: another event's body may hold a `data` member that is plain JSON
+		const holder: 'arguments' | 'body' = message.event === STREAM_EVENT && message.body !== undefined && 'data' in message.body ? 'body' : 'arguments';
+		const args = message[holder] || {};
 
 		try {
 			if ('data' in args) {
@@ -597,16 +600,17 @@ export class TransportWebSocket extends TransportBase {
 				// the receive path — otherwise every send pays for a walk it throws away.
 				if (this._onCallerDebugProtocol) {
 					const debugMessage = { ...message };
-					if (debugMessage.arguments) {
-						debugMessage.arguments = { ...debugMessage.arguments, data: `<${binaryData.length} bytes>` };
+					if (debugMessage[holder]) {
+						debugMessage[holder] = { ...debugMessage[holder], data: `<${binaryData.length} bytes>` };
 					}
 					this._debugProtocol(`SEND: ${JSON.stringify(this._redactProtocolMessage(debugMessage))}`);
 				}
 
 				const headerMessage = { ...message };
-				if (headerMessage.arguments) {
-					headerMessage.arguments = { ...headerMessage.arguments };
-					delete headerMessage.arguments.data;
+				if (headerMessage[holder]) {
+					const fields = { ...headerMessage[holder] };
+					delete fields.data;
+					headerMessage[holder] = fields;
 				}
 
 				const jsonHeader = new TextEncoder().encode(JSON.stringify(headerMessage));

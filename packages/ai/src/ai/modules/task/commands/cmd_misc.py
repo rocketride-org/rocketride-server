@@ -1174,6 +1174,8 @@ class MiscCommands(DAPConn):
                         'completedCount': task_status.get('completedCount', 0),
                         'rateCount': task_status.get('rateCount', 0),
                         'rateSize': task_status.get('rateSize', 0),
+                        # The requests not answered yet (this control's own on a shared engine)
+                        'requestsInFlight': task_status.get('requestsInFlight', 0),
                     }
                 )
             except Exception as e:

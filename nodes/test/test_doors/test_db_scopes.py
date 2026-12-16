@@ -204,11 +204,9 @@ def doors(tmp_path):
     with ReplicaServer() as server:
         # The service finds a token's engine among the harness's launches, as the server finds
         # it in TaskServer._egress_engines; its OSS files live under this test's own root. The
-        # hello is skipped (answer is the in-process entry), so no identity proves a token
+        # answer is the in-process entry: the harness names the engine it marks as serving
         # No broker in its environment, whatever this machine sets: the scopes' SQLite files
-        service = DoorsService(
-            identity=None, engine_of=server.engine_of, resolver=TargetResolver(environ={}, root=lambda: tmp_path)
-        )
+        service = DoorsService(engine_of=server.engine_of, resolver=TargetResolver(environ={}, root=lambda: tmp_path))
         install(service, server.loop)
         rocketlib.setNodeGateway(_HarnessGateway(server))
         try:

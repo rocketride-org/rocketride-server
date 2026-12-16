@@ -1,0 +1,334 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+``DataPipe.write_streamed()``: the buffer as ``rrext_write_stream`` events with an
+acknowledged ``write`` every ``STREAM_WINDOW`` events, each frame naming its place
+(``streamSeq``) and the last one saying the streamed write ends with it
+(``streamEnd``); a stream that fails cancels the pipe's request. And ``send()``,
+which streams to a server that names the feature and writes once to any other.
+
+The cases mirror the TypeScript SDK's (``pipe-stream.test.ts``).
+"""
+
+import asyncio
+
+import pytest
+
+from rocketride.core import constants
+from rocketride.core.constants import FEATURE_STREAM, STREAM_EVENT
+from rocketride.core.exceptions import PipeException
+from rocketride.mixins.data import DataMixin
+
+CONTROL_ID = '=control/' + '1234abcd' * 4
+
+# Small frames and a small window: the pattern is the same at any size
+CHUNK = 4
+WINDOW = 3
+
+
+class StreamTransport:
+    """Record every frame in the order sent; answer the open, and every other request from ``answer``."""
+
+    def __init__(self, answer=None):
+        self.client = None
+        self.sent = []
+        self._answer = answer or (lambda message: ('ok', {}))
+
+    def bind(self, **handlers):
+        self.handlers = handlers
+
+    def is_connected(self):
+        return True
+
+    async def send(self, message):
+        self.sent.append(message)
+        # Nothing answers an event
+        if message.get('type') != 'request':
+            return
+        if message['arguments'].get('subcommand') == 'open':
+            kind, payload = 'ok', {'pipeId': 7, 'traceId': '1.2.9', 'controlId': CONTROL_ID}
+        else:
+            answered = self._answer(message)
+            if answered is None:
+                return  # never answered: the request stays in flight
+            kind, payload = answered
+        response = {'type': 'response', 'request_seq': message['seq'], 'success': kind == 'ok'}
+        if kind == 'ok':
+            response['body'] = payload
+        else:
+            response['message'] = payload
+        await self.client.on_receive(response)
+
+
+@pytest.fixture
+def small_frames(monkeypatch):
+    """Frames of four bytes, three events to a window: the stream's settings are read at each call."""
+    monkeypatch.setattr(constants, 'STREAM_CHUNK', CHUNK)
+    monkeypatch.setattr(constants, 'STREAM_WINDOW', WINDOW)
+
+
+def _make_pipe(answer=None, features=()):
+    """A pipe on a client whose transport records the frames; the client and the transport beside it."""
+    transport = StreamTransport(answer)
+    client = DataMixin(module='TEST', transport=transport)
+    transport.client = client
+    client._connect_result = {'serverFeatures': list(features)}
+    pipe = DataMixin.DataPipe(client, token='@Production/acme.docBrain', mime_type='application/octet-stream')
+    return pipe, client, transport
+
+
+def _run(coro):
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def _fields(frame):
+    """The fields of a frame, wherever it carries them: a request's arguments, an event's body."""
+    return frame['body'] if frame['type'] == 'event' else frame['arguments']
+
+
+def _requests(transport):
+    """The subcommands of the requests sent, in order."""
+    return [frame['arguments']['subcommand'] for frame in transport.sent if frame['type'] == 'request']
+
+
+def test_a_window_of_events_then_an_acknowledged_write_and_the_last_frame_ends_the_write(small_frames):
+    """Events, except the frame after each full window and the last; every frame names its place and its binding."""
+    pipe, _client, transport = _make_pipe()
+    # One whole window, its write, and two frames more: the last a write
+    frames = WINDOW + 3
+    buffer = bytes(range(1, CHUNK * (frames - 1) + 2 + 1))
+
+    async def run():
+        await pipe.open()
+        await pipe.write_streamed(buffer)
+
+    _run(run())
+    # By place in the stream: an acknowledged write is sent on a task of its own, so the event
+    # after it may reach the wire first, which is why every frame names its place
+    stream = sorted(transport.sent[1:], key=lambda frame: _fields(frame)['streamSeq'])
+    assert len(stream) == frames
+    assert [_fields(frame)['streamSeq'] for frame in stream] == list(range(frames))
+    # The last frame of the streamed write is the last one sent, whatever the order before it
+    assert _fields(transport.sent[-1])['streamSeq'] == frames - 1
+    for frame in stream:
+        assert _fields(frame)['pipeId'] == 7 and _fields(frame)['traceId'] == '1.2.9'
+        assert _fields(frame)['token'] == CONTROL_ID
+    assert [frame['type'] for frame in stream] == [
+        'request' if place in (WINDOW, frames - 1) else 'event' for place in range(frames)
+    ]
+    assert stream[0]['event'] == STREAM_EVENT
+    assert stream[WINDOW]['arguments']['subcommand'] == 'write'
+    # Only the last frame says the streamed write ends with it: a window's write does not
+    assert [_fields(frame).get('streamEnd') is True for frame in stream] == [
+        place == frames - 1 for place in range(frames)
+    ]
+    # The frames put together are the buffer, nothing lost or repeated
+    assert b''.join(bytes(_fields(frame)['data']) for frame in stream) == buffer
+
+
+def test_numbering_goes_on_where_the_pipes_last_streamed_write_ended(small_frames):
+    """One pipe, one stream: a second streamed write continues the numbering, and each ends with its own last frame."""
+    pipe, _client, transport = _make_pipe()
+
+    async def run():
+        await pipe.open()
+        await pipe.write_streamed(b'12345')
+        await pipe.write_streamed(b'678')
+
+    _run(run())
+    stream = transport.sent[1:]
+    assert [_fields(frame)['streamSeq'] for frame in stream] == [0, 1, 2]
+    assert [_fields(frame).get('streamEnd') is True for frame in stream] == [False, True, True]
+
+
+def test_an_empty_buffer_is_one_frame_that_ends_the_write(small_frames):
+    """Nothing to send is still one streamed write: one acknowledged, empty, last frame."""
+    pipe, _client, transport = _make_pipe()
+
+    async def run():
+        await pipe.open()
+        await pipe.write_streamed(b'')
+
+    _run(run())
+    (frame,) = transport.sent[1:]
+    assert frame['type'] == 'request' and frame['arguments']['streamEnd'] is True
+    assert bytes(frame['arguments']['data']) == b''
+
+
+def test_a_refused_acknowledged_write_cancels_the_pipes_request_and_raises_the_refusal(small_frames):
+    """What arrived is part of the object, not the object: the request is cancelled before the error is raised."""
+
+    def answer(message):
+        if message['arguments']['subcommand'] == 'write':
+            return 'error', 'frame 3 never arrived'
+        return 'ok', {}
+
+    pipe, _client, transport = _make_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        with pytest.raises(PipeException, match='frame 3 never arrived'):
+            await pipe.write_streamed(b'12345678')
+        with pytest.raises(PipeException, match='frame 3 never arrived'):
+            await pipe.write_streamed(b'9')
+        # The pipe stays open for the close that releases it
+        assert pipe.is_opened
+
+    _run(run())
+    assert _requests(transport) == ['open', 'write', 'cancel', 'write', 'cancel']
+
+
+def test_the_streams_error_is_the_one_raised_when_the_cancel_is_refused_too(small_frames):
+    """A refused cancel changes nothing: the pipe may already have ended."""
+    pipe, _client, _transport = _make_pipe(lambda message: ('error', 'refused'))
+
+    async def run():
+        await pipe.open()
+        with pytest.raises(PipeException, match='refused'):
+            await pipe.write_streamed(b'123')
+
+    _run(run())
+
+
+def test_the_senders_own_cancellation_sends_the_cancel_without_waiting_for_it(small_frames):
+    """A task cancelled while it waits for an acknowledgement cannot wait again: the cancel goes on its own."""
+    # The acknowledged write is never answered: the sender waits on it
+    pipe, _client, transport = _make_pipe(
+        lambda message: None if message['arguments']['subcommand'] == 'write' else ('ok', {})
+    )
+
+    async def run():
+        await pipe.open()
+        sending = asyncio.ensure_future(pipe.write_streamed(b'123'))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not sending.done()
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sending
+        # The cancel was scheduled, not awaited: it goes out once the loop runs
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+    _run(run())
+    assert _requests(transport) == ['open', 'write', 'cancel']
+
+
+def test_overlapping_writes_of_one_pipe_run_one_at_a_time(small_frames):
+    """Two streamed writes and an ordinary one, started together: each sends all its frames before the next starts.
+
+    The frames of a pipe share one numbering, so interleaved frames would put
+    parts of two writes into one value at the first ``streamEnd``.
+    """
+    pipe, _client, transport = _make_pipe()
+
+    async def run():
+        await pipe.open()
+        await asyncio.gather(pipe.write_streamed(b'AAAAAA'), pipe.write_streamed(b'BBBBBB'), pipe.write(b'CC'))
+
+    _run(run())
+    sent = [(bytes(_fields(frame)['data']), _fields(frame).get('streamSeq')) for frame in transport.sent[1:]]
+    assert sent == [(b'AAAA', 0), (b'AA', 1), (b'BBBB', 2), (b'BB', 3), (b'CC', None)]
+    assert [_fields(frame).get('streamEnd') is True for frame in transport.sent[1:]] == [
+        False,
+        True,
+        False,
+        True,
+        False,
+    ]
+
+
+def test_a_write_that_fails_lets_the_pipes_next_write_run(small_frames):
+    """The pipe's writes wait for each other, not for each other's success."""
+
+    def answer(message):
+        refused = message['arguments'].get('streamSeq') == 0
+        return ('error', 'refused') if refused else ('ok', {})
+
+    pipe, _client, transport = _make_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        results = await asyncio.gather(pipe.write_streamed(b'A'), pipe.write(b'B'), return_exceptions=True)
+        assert isinstance(results[0], PipeException) and results[1] is None
+
+    _run(run())
+    assert _requests(transport) == ['open', 'write', 'cancel', 'write']
+
+
+def test_a_pipe_that_is_not_open_and_a_buffer_that_is_not_bytes_are_refused():
+    """Refused locally: no frame is sent."""
+    pipe, _client, transport = _make_pipe()
+
+    async def run():
+        with pytest.raises(RuntimeError, match='Pipe not opened'):
+            await pipe.write_streamed(b'1')
+        await pipe.open()
+        with pytest.raises(ValueError, match='Buffer must be bytes'):
+            await pipe.write_streamed('text')
+
+    _run(run())
+    assert _requests(transport) == ['open']
+
+
+def _send(features, payload):
+    """``client.send()`` of ``payload`` to a server that names ``features``; the frames it sent."""
+    transport = StreamTransport()
+    client = DataMixin(module='TEST', transport=transport)
+    transport.client = client
+    client._connect_result = {'serverFeatures': list(features)}
+    _run(client.send(CONTROL_ID, payload))
+    return transport.sent
+
+
+def test_send_streams_to_a_server_that_names_the_feature(small_frames):
+    """A payload larger than one frame goes as a stream: events, and the write that ends it, between open and close."""
+    sent = _send([FEATURE_STREAM], b'123456789')
+
+    assert [frame['type'] for frame in sent] == ['request', 'event', 'event', 'request', 'request']
+    assert [frame['arguments']['subcommand'] for frame in sent if frame['type'] == 'request'] == [
+        'open',
+        'write',
+        'close',
+    ]
+    assert sent[3]['arguments']['streamSeq'] == 2 and sent[3]['arguments']['streamEnd'] is True
+
+
+def test_send_writes_once_to_a_server_that_does_not_name_the_feature(small_frames):
+    """Any other server gets one write of the whole payload, with no place in a stream."""
+    sent = _send([], b'123456789')
+
+    assert [frame['arguments']['subcommand'] for frame in sent] == ['open', 'write', 'close']
+    assert 'streamSeq' not in sent[1]['arguments'] and bytes(sent[1]['arguments']['data']) == b'123456789'
+
+
+def test_send_writes_once_when_the_payload_fits_one_frame(small_frames):
+    """Nothing to gain from a stream of one frame."""
+    sent = _send([FEATURE_STREAM], b'1234')
+
+    assert [frame['arguments']['subcommand'] for frame in sent] == ['open', 'write', 'close']
+    assert 'streamSeq' not in sent[1]['arguments']

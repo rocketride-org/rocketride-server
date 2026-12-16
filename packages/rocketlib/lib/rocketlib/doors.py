@@ -96,7 +96,7 @@ door bound with ``at()`` refuses a path that names a second one.
 The transport is installed by the process hosting the engine. ``self.state``
 and ``self.files`` ride the per-run data channel the data server binds with
 ``setNodeChannel``; ``self.database``, ``self.vector`` and ``self.graph`` ride
-the egress proxy's doors listener, through the gateway the data server
+the server's doors service, through the gateway the data server
 installs with ``setNodeGateway``. Each of those three opens a handle on its
 first operation (``gw.open``, which the server answers only after resolving
 the scope and authorizing its target) and closes it with ``close()``, which
@@ -116,7 +116,7 @@ import uuid
 from array import array
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Type, TypeVar, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypeVar, Union
 
 # ==== Constants ==============================================================
 
@@ -1105,12 +1105,12 @@ def _rows(body: Any) -> List[Any]:
     return list((body or {}).get('rows') or [])
 
 
-# ==== The doors listener =====================================================
+# ==== The doors service =====================================================
 
 
 def _gateway_request(command: str, arguments: Dict[str, Any], data: Optional[bytes] = None) -> Tuple[Any, Any]:
     """
-    Send one request over the installed gateway's doors listener.
+    Send one request over the installed gateway's doors service.
 
     Args:
         command: The doors command (``gw.open``, ``gw.db.read``, ...).
@@ -1151,7 +1151,7 @@ def _handle_gone(error: DoorError) -> bool:
 
 class _HandleDoor(_ScopeWords):
     """
-    A door that works through a handle on the proxy's doors listener: the base of ``NodeDatabase``, ``NodeVector`` and ``NodeGraph``.
+    A door that works through a handle on the server's doors service: the base of ``NodeDatabase``, ``NodeVector`` and ``NodeGraph``.
 
     The handle is opened on the door's first operation (``gw.open`` with the
     binding, the door's name and its scope word, which the server resolves
@@ -1469,12 +1469,12 @@ class _TransactionDoor(_HandleDoor):
                 self.close()
                 if effect == 'begin':
                     raise DoorError(
-                        f'begin: no answer came from the doors listener ({e}). The door closed its handle, so the '
+                        f'begin: no answer came from the doors service ({e}). The door closed its handle, so the '
                         'server rolls back whatever the begin opened: no transaction is open. Begin again.'
                     ) from None
                 applied = ' (the commit may have been applied)' if effect == 'commit' else ''
                 raise DoorQueryError(
-                    f'{effect}: no answer came from the doors listener ({e}) while a transaction was open. The door '
+                    f'{effect}: no answer came from the doors service ({e}) while a transaction was open. The door '
                     f'closed its handle, so the server rolls the transaction back if it is still open, but how it '
                     f'ended is not known{applied}. Check what is in the database before repeating its work, then '
                     'begin again.',
@@ -1520,168 +1520,6 @@ class _TransactionDoor(_HandleDoor):
 
 
 # ==== self.database ==========================================================
-
-#: The kind of a failure naming a database cursor that is no more.
-CURSOR_GONE = 'cursor_gone'
-
-#: What every fetch after one whose rows never arrived is told, after that fetch's failure.
-_FETCH_LOST = (
-    "This cursor's last fetch did not arrive ({error}), and the database may already have moved the cursor past "
-    'its rows, which a cursor cannot go back to, so it is not read on: open the cursor again (it reads from the '
-    'first row).'
-)
-
-#: What a fetch whose page could not be decoded here is told, and every fetch after it.
-_PAGE_UNREAD = (
-    "This cursor's last page arrived but could not be read here ({error}): its rows are lost, and the database has "
-    'already moved the cursor past them, which a cursor cannot go back to, so it is not read on: open the cursor '
-    'again (it reads from the first row).'
-)
-
-
-class DatabaseCursor:
-    """
-    A query's whole result, read page by page through the door's caps (``NodeDatabase.cursor``).
-
-    One read-only transaction and one snapshot on the server from the open to
-    the close, on a connection of its own (not the door's transaction). Each
-    page is one ``cursor_fetch``, sent when the iteration asks for it::
-
-        with self.database.cursor('SELECT id, body FROM notes') as pages:
-            names = pages.columns
-            for page in pages:
-                for row in page:
-                    ...
-
-    It closes when it is read to its end, on ``close()``, when a ``with``
-    block ends, and (best effort) when it is garbage-collected. A handle the
-    server dropped under it is not reopened: the next page raises
-    ``DoorQueryError`` with kind ``cursor_gone``.
-
-    Attributes:
-        columns: The result's columns.
-    """
-
-    def __init__(self, door: 'NodeDatabase', handle: str, cursor_id: str, columns: List[str], page_rows: int):
-        """
-        Hold an open cursor; built by ``NodeDatabase.cursor``.
-
-        Args:
-            door: The door it was opened through.
-            handle: The door's handle when it opened; the cursor lives on that one alone.
-            cursor_id: The server's id for it.
-            columns: The result's columns.
-            page_rows: The most rows one page holds.
-        """
-        self._door = door
-        self._handle = handle
-        self._id = cursor_id
-        self.columns = list(columns)
-        self._page_rows = page_rows
-        # Ended: read to its end (the server closed it) or closed here
-        self._ended = False
-        # Why a failed fetch ended it, (class, words, kind): every later fetch is told so in the same class, never a
-        # silent end of the result that would read as every row received, and a memory refusal stays a
-        # DoorMemoryError, so a node that reopens on that class does so on any later fetch too
-        self._gone: Optional[Tuple[Type[DoorQueryError], str, str]] = None
-
-    def __iter__(self) -> 'DatabaseCursor':
-        """The pages, read lazily."""
-        return self
-
-    def __next__(self) -> List[Any]:
-        """
-        The next page of rows, decoded as ``read`` decodes them.
-
-        Raises:
-            StopIteration: The result is read to its end, or the cursor was closed.
-            DoorQueryError: ``cursor_gone`` (the server dropped it or its
-                handle, or a fetch's rows never arrived), ``overflow`` (one row
-                over the page's byte cap), ``cursor_gone`` too for a page this
-                process could not decode; after a failed fetch, every later
-                one raises its failure again, in the same class
-                (``DoorMemoryError`` stays one), never a silent end.
-        """
-        if self._gone is not None:
-            cls, words, kind = self._gone
-            raise cls(words, kind)
-        # A page cut short by the server's byte cap is never empty; an empty one is only the end
-        while not self._ended:
-            try:
-                body = self._door._cursor_request(
-                    'cursor_fetch', self._handle, cursorId=self._id, maxRows=self._page_rows
-                )
-            except DoorQueryError as e:
-                # busy: the fetch waited out its turn and never ran, so the cursor is open as it was;
-                # the server closed it on any other failure, and nothing is left to close here
-                if e.kind != 'busy':
-                    self._ended = True
-                    self._gone = (type(e), str(e.args[0]) if e.args else '', e.kind)
-                raise
-            except DoorError as e:
-                # The fetch's rows never arrived (the connection dropped, no answer in time): the server may have
-                # moved the cursor past them, so it is closed there, at best effort, and never read on
-                self._ended = True
-                self._gone = (
-                    DoorQueryError,
-                    _FETCH_LOST.format(error=str(e.args[0]) if e.args else 'the request failed'),
-                    CURSOR_GONE,
-                )
-                self._close_quietly()
-                raise
-            # The page is decoded before its done is taken: a page this process cannot read has lost
-            # its rows, and the server has moved the cursor past them, so the cursor ends here, closed on the server
-            # unless the page said it was the last, and every later fetch is told why: never readable again
-            try:
-                rows = _decode_value(_rows(body))
-                done = bool(body.get('done')) if isinstance(body, dict) else False
-            except Exception as e:
-                self._ended = True
-                # The error's class only: its text may quote a value of the page, which the words never carry
-                self._gone = (DoorQueryError, _PAGE_UNREAD.format(error=type(e).__name__), CURSOR_GONE)
-                if not (isinstance(body, dict) and body.get('done')):
-                    self._close_quietly()
-                cls, words, kind = self._gone
-                raise cls(words, kind) from e
-            if done:
-                self._ended = True
-            if rows:
-                return rows
-        raise StopIteration
-
-    def _close_quietly(self) -> None:
-        """Close the server's cursor after a failed fetch, at best effort (its time bound closes one never told)."""
-        try:
-            self._door._cursor_request('cursor_close', self._handle, cursorId=self._id)
-        except DoorError:
-            pass
-
-    def close(self) -> None:
-        """Close the cursor; idempotent, and never raises (the server's bound closes one it could not be told of)."""
-        if self._ended:
-            return
-        self._ended = True
-        try:
-            self._door._cursor_request('cursor_close', self._handle, cursorId=self._id)
-        except DoorError:
-            pass
-
-    def __enter__(self) -> 'DatabaseCursor':
-        """The cursor itself; the block's end closes it."""
-        return self
-
-    def __exit__(self, *exc_info: Any) -> None:
-        """Close the cursor."""
-        self.close()
-
-    def __del__(self) -> None:
-        """Close an open cursor that is garbage-collected; best effort, never raises."""
-        try:
-            if not getattr(self, '_ended', True):
-                self.close()
-        except Exception:
-            pass
-
 
 #: Whitespace as the server's statement scanner reads it.
 _SQL_SPACE = re.compile('[ \t\n\r\f\v]+')
@@ -1955,6 +1793,7 @@ class NodeDatabase(_TransactionDoor):
         timeout: float = 30,
         generated: bool = False,
         row_mode: str = 'object',
+        cut: bool = False,
     ) -> Dict[str, Any]:
         """
         Run one statement read-only, with a statement timeout.
@@ -1971,6 +1810,8 @@ class NodeDatabase(_TransactionDoor):
                 a transaction is open.
             row_mode: ``'object'`` for rows as ``{column: value}``, ``'array'``
                 for rows as lists.
+            cut: A result of more than ``max_rows`` rows is answered as its
+                first ``max_rows``, not refused as an overflow.
 
         Returns:
             ``{columns: [str], rows: [...], affected_rows: int}``.
@@ -1983,6 +1824,7 @@ class NodeDatabase(_TransactionDoor):
         """
         body = self._call(
             'read',
+            cut=bool(cut),
             sql=sql,
             params=self._params(params),
             rowMode=row_mode,
@@ -1991,113 +1833,6 @@ class NodeDatabase(_TransactionDoor):
             generated=bool(generated),
         )
         return self._result(body)
-
-    def cursor(
-        self,
-        sql: str,
-        params: Optional[List[Any]] = None,
-        *,
-        generated: bool = False,
-        row_mode: str = 'object',
-        timeout: float = 30,
-        page_rows: int = 25000,
-    ) -> DatabaseCursor:
-        """
-        Open a cursor that reads a query's whole result, page by page, through the door's caps.
-
-        The query runs read-only in one transaction and one snapshot of its
-        own, opened now, on a connection apart from the door's transaction
-        (it does not see that transaction's uncommitted writes). Each page is
-        one request, sent as the iteration reaches it; a page holds at most
-        ``page_rows`` rows (25,000 at most) and stays under the reply's byte
-        cap, the rows it could not carry starting the next page. The server
-        closes a cursor 600 s after its open, and holds one per handle; an
-        open cursor counts against the transactions its database may hold at
-        once.
-
-        Args:
-            sql: The query, with ``$1..$n`` placeholders.
-            params: Its values, in placeholder order.
-            generated: The query was generated (by a model): refused while a
-                transaction is open.
-            row_mode: ``'object'`` for rows as ``{column: value}``, ``'array'``
-                for rows as lists.
-            timeout: The statement timeout of the open and of every page, in
-                seconds (300 at most).
-            page_rows: The most rows one page holds.
-
-        Returns:
-            The cursor: iterate it for pages (lists of rows); ``columns``
-            names the result's columns.
-
-        Raises:
-            ValueError: ``page_rows`` is not a positive whole number.
-            DoorRefused: The handle already holds a cursor, or the database
-                its most transactions and cursors.
-            DoorQueryError: The database refused the query, it returns no
-                rows, or it is generated inside a transaction
-                (``generated_in_transaction``).
-        """
-        if isinstance(page_rows, bool) or not isinstance(page_rows, int) or page_rows < 1:
-            raise ValueError('page_rows must be a positive whole number')
-        with self._lock:
-            body = (
-                self._call(
-                    'cursor_open',
-                    sql=sql,
-                    params=self._params(params),
-                    generated=bool(generated),
-                    rowMode=row_mode,
-                    timeout=timeout,
-                )
-                or {}
-            )
-            cursor_id = body.get('cursorId')
-            if not cursor_id or self._handle is None:
-                raise DoorError('cursor_open: the server answered no cursor')
-            return DatabaseCursor(self, self._handle, str(cursor_id), list(body.get('columns') or []), page_rows)
-
-    def _cursor_request(self, op: str, handle: str, **arguments: Any) -> Dict[str, Any]:
-        """
-        One request of a cursor, on the handle it was opened on and no other.
-
-        A cursor's transaction lives on the server under that handle: a
-        handle this door forgot or replaced (a new binding, a close), or one
-        the server says is gone, takes the cursor with it, and no new handle
-        is opened for it. The door's own record of the handle is left as it
-        is, so its next operation meets the gone handle itself (and is told
-        when a transaction went with it).
-
-        Args:
-            op: ``cursor_fetch`` or ``cursor_close``.
-            handle: The cursor's handle.
-            **arguments: The request's arguments.
-
-        Returns:
-            The reply body, every page of it.
-
-        Raises:
-            DoorQueryError: ``cursor_gone`` for its handle gone; the server's own failures as they come.
-            DoorError: The transport failed.
-        """
-        with self._lock:
-            if self._handle != handle or self._opened_for != self._binding:
-                raise DoorQueryError(
-                    "This cursor's handle is closed or was replaced, and the cursor with it. Open a new one.",
-                    CURSOR_GONE,
-                )
-            try:
-                body, _ = _gateway_request(
-                    f'{self._PREFIX}.{op}', {'correlationId': self._binding, 'handle': handle, **arguments}
-                )
-            except DoorRefused as e:
-                if not _handle_gone(e):
-                    raise
-                raise DoorQueryError(
-                    "This cursor's handle is gone on the server, and the cursor with it. Open a new one.",
-                    CURSOR_GONE,
-                ) from None
-            return body if isinstance(body, dict) else {}
 
     def explain(self, sql: str, *, generated: bool = False) -> Dict[str, Any]:
         """

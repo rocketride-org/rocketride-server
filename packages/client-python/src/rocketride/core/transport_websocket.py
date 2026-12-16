@@ -56,7 +56,13 @@ Usage (Internal):
 import json
 import asyncio
 from typing import Dict, Any, Union, Optional
-from .constants import CONST_DEFAULT_SERVICE, CONST_SOCKET_TIMEOUT, CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT
+from .constants import (
+    CONST_DEFAULT_SERVICE,
+    CONST_SOCKET_TIMEOUT,
+    CONST_WS_PING_INTERVAL,
+    CONST_WS_PING_TIMEOUT,
+    STREAM_EVENT,
+)
 
 # Optional dependency handling for websockets library
 try:
@@ -260,16 +266,24 @@ class TransportWebSocket(TransportBase):
                 else:
                     # DAP binary format: JSON header + newline + binary data
                     json_header = data[:newline_pos]
-                    binary_data = data[newline_pos + 1 :]
 
                     # Parse JSON header
                     json_message = json.loads(json_header.decode('utf-8'))
 
-                    # Add binary data to message arguments
-                    if 'arguments' not in json_message:
-                        json_message['arguments'] = {}
+                    # A stream frame's data goes on as a view of the message, never a copy of it:
+                    # a write_stream event (its fields, DAP's way, are in ``body``) and the
+                    # acknowledged write of a stream (it names its ``streamSeq``). Any other
+                    # message's data is cut out of it, as before
+                    holder = 'body' if json_message.get('event') == STREAM_EVENT else 'arguments'
+                    if holder not in json_message:
+                        json_message[holder] = {}
+                    if holder == 'body' or 'streamSeq' in json_message[holder]:
+                        binary_data = memoryview(data)[newline_pos + 1 :]
+                    else:
+                        binary_data = data[newline_pos + 1 :]
 
-                    json_message['arguments']['data'] = binary_data
+                    # Add binary data to the message's arguments (a stream event's body)
+                    json_message[holder]['data'] = binary_data
                     await super()._transport_receive(json_message)
 
         except asyncio.CancelledError:
@@ -597,20 +611,25 @@ class TransportWebSocket(TransportBase):
 
         binary_data = None
         arguments = message.get('arguments', {})
+        # A write_stream event carries its data in ``body``, as a DAP event carries its fields.
+        # Only that event: another event's body may hold a ``data`` member that is plain JSON
+        if message.get('event') == STREAM_EVENT and 'data' in (message.get('body') or {}):
+            arguments = message['body']
 
         try:
             if 'data' in arguments:
-                # Binary message - use DAP binary format
-                binary_data = bytes(arguments['data'])
-
-                # Convert to bytes if needed
+                # Binary message - use DAP binary format. The type is looked at before anything is
+                # converted: bytes(...) first would raise on a str, turn an int into that many zero
+                # bytes, and copy a bytearray or memoryview that can be sent as it is
+                binary_data = arguments['data']
                 if isinstance(binary_data, str):
                     binary_data = binary_data.encode('utf-8')
-                elif not isinstance(binary_data, bytes):
+                elif not isinstance(binary_data, (bytes, bytearray, memoryview)):
                     binary_data = json.dumps(binary_data).encode('utf-8')
 
-                # Create debug version for logging
-                arguments['data'] = f'<{len(binary_data)} bytes>'
+                # Create debug version for logging (a memoryview's len counts items, not bytes)
+                size = binary_data.nbytes if isinstance(binary_data, memoryview) else len(binary_data)
+                arguments['data'] = f'<{size} bytes>'
                 if self._debug_protocol_on():
                     self._debug_protocol(traced('SEND', message))
                 arguments.pop('data', None)

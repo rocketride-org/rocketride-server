@@ -24,108 +24,56 @@
 """
 Unit tests for ai.egress.client.NodeGateway.door_request: the engine's side of the doors.
 
-A stub listener on loopback speaks the doors' framing (:mod:`ai.egress.doors`):
-it checks the hello's token and answers each request as the test scripts it,
-each reply on a thread of its own, so replies can come back out of order.
+The data channel is stood in: each ``gw`` request the gateway sends is handed to the test's script, which
+answers the door command it carries as the server's doors would (a success body, an error body, or no answer
+at all: the channel dropped). Both ends joined are ``test_client_channel``'s.
 """
 
 from __future__ import annotations
 
 import pickle
-import socket
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
-from rocketlib.doors import DoorError, DoorMemoryError, DoorQueryError, DoorRefused, NodeDatabase
-from rocketlib.gateway import _test_gateway
+from rocketlib.doors import DoorError, DoorMemoryError, DoorQueryError, DoorRefused
 
-from ai.egress import doors as frames
-from ai.egress.client import NodeGateway, ProxyEndpoints, _recv_frame
-from ai.egress.doors import MAX_FRAME, encode_message
-
-TOKEN = 'engine-token'
+from ai.egress.client import CHANNEL_COMMAND, NodeGateway
+from ai.modules.data import channel as data_channel
 
 Answer = Callable[[str, Dict[str, Any], Optional[bytes]], Optional[Tuple[bool, Dict[str, Any], Optional[bytes]]]]
 
 
 class StubListener:
-    """A doors listener on loopback whose answers the test scripts; None from the script drops the connection."""
+    """The server's end of the data channel, scripted; None from the script is a channel that dropped."""
 
     def __init__(self, answer: Answer) -> None:
         self.answer = answer
-        self.hellos: List[Dict[str, Any]] = []
+        self.commands: List[str] = []
         self.requests: List[Tuple[str, Dict[str, Any], Optional[bytes]]] = []
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.bind(('127.0.0.1', 0))
-        self.sock.listen(16)
-        self.port = self.sock.getsockname()[1]
-        self.open = True
-        threading.Thread(target=self._accept, daemon=True).start()
 
-    def close(self) -> None:
-        self.open = False
-        self.sock.close()
-
-    def _accept(self) -> None:
-        while self.open:
-            try:
-                conn, _ = self.sock.accept()
-            except OSError:
-                return
-            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
-
-    def _serve(self, conn: socket.socket) -> None:
-        sending = threading.Lock()
-        try:
-            hello, _ = _recv_frame(conn, MAX_FRAME)
-            self.hellos.append(hello)
-            if hello.get('command') != 'gw.hello' or hello.get('arguments', {}).get('token') != TOKEN:
-                error = {'class': 'refused', 'message': 'The request does not come from an engine of this server'}
-                conn.sendall(encode_message({'seq': hello.get('seq'), 'success': False, 'body': {'error': error}}))
-                conn.close()
-                return
-            conn.sendall(encode_message({'seq': hello.get('seq'), 'success': True, 'message': '', 'body': {}}))
-            while True:
-                header, data = _recv_frame(conn, MAX_FRAME)
-                self.requests.append((header['command'], header['arguments'], data))
-                threading.Thread(target=self._reply, args=(conn, sending, header, data), daemon=True).start()
-        except (OSError, ConnectionError, ValueError):
-            conn.close()
-
-    def _reply(self, conn: socket.socket, sending: threading.Lock, header: Dict[str, Any], data: Any) -> None:
-        result = self.answer(header['command'], header['arguments'], data)
+    def request_sync(self, command, arguments=None, *, data=None, sink=None, timeout=30.0):
+        """What ``task_channel.request_sync`` does for a ``gw`` request, the server's answer scripted."""
+        self.commands.append(command)
+        door, door_arguments = arguments['command'], arguments['arguments']
+        self.requests.append((door, door_arguments, data))
+        result = self.answer(door, door_arguments, data)
         if result is None:
-            try:
-                conn.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            conn.close()
-            return
-        time.sleep(float(header['arguments'].get('delay', 0)))
-        success, body, payload = result
-        frame = encode_message({'seq': header['seq'], 'success': success, 'message': '', 'body': body}, payload)
-        with sending:
-            try:
-                conn.sendall(frame)
-            except OSError:
-                pass
+            raise data_channel.ChannelUnavailable('the engine disconnected')
+        time.sleep(float(door_arguments.get('delay', 0)))
+        _success, body, payload = result
+        return data_channel.ChannelReply(body=dict(body), data=payload)
 
 
 @pytest.fixture
-def listen():
-    made: List[StubListener] = []
-
+def listen(monkeypatch):
     def start(answer: Answer) -> Tuple[StubListener, NodeGateway]:
         listener = StubListener(answer)
-        made.append(listener)
-        endpoints = ProxyEndpoints('spawn', '127.0.0.1', {'doors': listener.port}, TOKEN)
-        return listener, NodeGateway(endpoints)
+        monkeypatch.setattr(data_channel.task_channel, 'request_sync', listener.request_sync)
+        return listener, NodeGateway()
 
     yield start
-    for listener in made:
-        listener.close()
 
 
 def _ok(body: Dict[str, Any], data: Optional[bytes] = None) -> Tuple[bool, Dict[str, Any], Optional[bytes]]:
@@ -139,46 +87,26 @@ def _err(cls: str, message: str, kind: Optional[str] = None) -> Tuple[bool, Dict
     return False, {'error': error}, None
 
 
-# ==== The connection =============================================================
+# ==== The channel ================================================================
 
 
-def test_the_first_frame_is_the_hello_with_the_engines_token_and_one_connection_serves_all(listen):
+def test_every_door_request_travels_as_the_one_channel_command(listen):
     listener, gateway = listen(lambda command, args, data: _ok({'handle': 'h1', 'dialect': 'sqlite'}))
     body, _ = gateway.door_request('gw.open', {'correlationId': 'c1', 'door': 'database', 'scope': ''})
     gateway.door_request('gw.open', {'correlationId': 'c2', 'door': 'vector', 'scope': '@org'})
     assert body == {'handle': 'h1', 'dialect': 'sqlite'}
-    assert listener.hellos == [{'seq': 0, 'command': 'gw.hello', 'arguments': {'token': TOKEN}}]
+    assert listener.commands == [CHANNEL_COMMAND, CHANNEL_COMMAND]
     assert [r[0] for r in listener.requests] == ['gw.open', 'gw.open']
 
 
-def test_a_refused_token_raises_door_refused():
-    listener = StubListener(lambda *_: _ok({}))
-    try:
-        gateway = NodeGateway(ProxyEndpoints('spawn', '127.0.0.1', {'doors': listener.port}, 'wrong'))
-        with pytest.raises(DoorRefused):
-            gateway.door_request('gw.open', {'correlationId': 'c1', 'door': 'database'})
-    finally:
-        listener.close()
-
-
-def test_an_engine_with_no_doors_listener_raises_door_error():
-    gateway = NodeGateway(ProxyEndpoints('spawn', '127.0.0.1', {'http': 1}, TOKEN))
+def test_a_process_with_no_data_channel_raises_door_error():
+    # The real channel, unbound: this process is no engine with a data server
     with pytest.raises(DoorError) as raised:
-        gateway.door_request('gw.open', {'correlationId': 'c1', 'door': 'database'})
-    assert 'no doors' in str(raised.value) and not isinstance(raised.value, DoorRefused)
+        NodeGateway().door_request('gw.open', {'correlationId': 'c1', 'door': 'database'})
+    assert not isinstance(raised.value, (DoorRefused, DoorQueryError))
 
 
-def test_an_unreachable_listener_raises_door_error():
-    sock = socket.socket()
-    sock.bind(('127.0.0.1', 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    gateway = NodeGateway(ProxyEndpoints('spawn', '127.0.0.1', {'doors': port}, TOKEN))
-    with pytest.raises(DoorError):
-        gateway.door_request('gw.open', {'correlationId': 'c1', 'door': 'database'})
-
-
-def test_a_dropped_connection_fails_its_request_and_the_next_one_reconnects(listen):
+def test_a_dropped_channel_fails_its_request_and_the_next_one_is_answered(listen):
     def answer(command, args, data):
         if args.get('drop'):
             return None
@@ -186,16 +114,10 @@ def test_a_dropped_connection_fails_its_request_and_the_next_one_reconnects(list
 
     listener, gateway = listen(answer)
     assert gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h'})[0] == {'ok': True}
-    with pytest.raises(DoorError):
+    with pytest.raises(DoorError) as raised:
         gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h', 'drop': True})
-    for _ in range(50):
-        try:
-            body, _ = gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h'})
-            break
-        except DoorError:
-            time.sleep(0.02)
-    assert body == {'ok': True}
-    assert len(listener.hellos) == 2
+    assert not isinstance(raised.value, (DoorRefused, DoorQueryError))
+    assert gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h'})[0] == {'ok': True}
 
 
 def test_requests_from_many_threads_each_get_their_own_reply(listen):
@@ -214,7 +136,6 @@ def test_requests_from_many_threads_each_get_their_own_reply(listen):
     for thread in threads:
         thread.join(10)
     assert results == {n: {'n': n} for n in range(8)}
-    assert len(listener.hellos) == 1
 
 
 def test_a_binary_payload_rides_both_ways(listen):
@@ -224,77 +145,20 @@ def test_a_binary_payload_rides_both_ways(listen):
     assert listener.requests[0][2] == b'\x01\x02\n\x03'
 
 
-def test_a_request_that_fails_to_encode_leaves_nothing_waiting_and_the_connection_serves_on(listen, monkeypatch):
-    listener, gateway = listen(lambda command, args, data: _ok({'ok': True}))
-    assert gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h'})[0] == {'ok': True}
-    connection = gateway._doors._connection
+def test_a_payload_the_channel_refuses_is_a_transport_failure_and_the_next_request_is_answered(listen):
+    def answer(command, args, data):
+        if data is not None and len(data) > 4:
+            # The channel's own refusal of a payload over one chunk
+            raise ValueError('request data is larger than one chunk (4 bytes)')
+        return _ok({'ok': True})
 
-    # A frame over the limit, then a value JSON cannot hold: neither is sent
-    with monkeypatch.context() as patch:
-        patch.setattr(frames, 'MAX_FRAME', 256)
-        with pytest.raises(DoorError):
-            gateway.door_request('gw.vec.upsert', {'correlationId': 'c1', 'handle': 'h'}, b'x' * 1024)
-    with pytest.raises(TypeError):
-        gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h', 'params': [object()]})
-
-    # Nothing of either is left waiting, and the same connection answers the next request
-    assert connection._pending == {}
+    listener, gateway = listen(answer)
+    with pytest.raises(DoorError, match='gw.vec.upsert: request data is larger than one chunk'):
+        gateway.door_request('gw.vec.upsert', {'correlationId': 'c1', 'handle': 'h'}, b'x' * 1024)
     assert gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h'})[0] == {'ok': True}
-    assert gateway._doors._connection is connection and len(listener.requests) == 2
 
 
 # ==== Pages ======================================================================
-
-
-def test_a_paged_result_is_read_to_its_last_page_and_returned_whole(listen):
-    pages = {'p1': ([3, 4], 'p2'), 'p2': ([5], None)}
-
-    def answer(command, args, data):
-        if command == 'gw.page':
-            rows, cursor = pages[args['cursor']]
-            return _ok({'rows': rows, **({'cursor': cursor} if cursor else {})})
-        return _ok({'columns': ['n'], 'rows': [1, 2], 'affectedRows': 0, 'cursor': 'p1'})
-
-    listener, gateway = listen(answer)
-    body, _ = gateway.door_request('gw.db.execute', {'correlationId': 'c1', 'handle': 'h1', 'sql': 'select'})
-    assert body == {'columns': ['n'], 'rows': [1, 2, 3, 4, 5], 'affectedRows': 0}
-    assert [r[1] for r in listener.requests[1:]] == [
-        {'correlationId': 'c1', 'handle': 'h1', 'cursor': 'p1'},
-        {'correlationId': 'c1', 'handle': 'h1', 'cursor': 'p2'},
-    ]
-
-
-def test_a_page_refused_midway_raises(listen):
-    def answer(command, args, data):
-        if command == 'gw.page':
-            return _err('refused', "gw.page: this cursor is not the handle's next page")
-        return _ok({'rows': [1], 'cursor': 'p1'})
-
-    _, gateway = listen(answer)
-    with pytest.raises(DoorRefused):
-        gateway.door_request('gw.db.read', {'correlationId': 'c1', 'handle': 'h1'})
-
-
-def test_a_gone_handle_on_a_later_page_is_a_lost_result_and_the_statement_never_runs_again(listen):
-    # The statement ran and answered its first page; the handle is gone before the next page is read
-    def answer(command, args, data):
-        if command == 'gw.open':
-            return _ok({'handle': f'h{len(listener.requests)}', 'dialect': 'postgresql'})
-        if command == 'gw.page':
-            return _err('refused', "this door's handle is not open", 'handle_gone')
-        return _ok({'columns': ['id'], 'rows': [[1]], 'affectedRows': 2, 'cursor': 'p1'})
-
-    listener, gateway = listen(answer)
-    _test_gateway(gateway)
-    try:
-        with pytest.raises(DoorQueryError) as raised:
-            NodeDatabase('c1').execute('INSERT INTO t (n) SELECT n FROM s RETURNING id', row_mode='array')
-    finally:
-        _test_gateway(None, unset=True)
-
-    # A lost result, never the gone handle the door reopens for: the INSERT was sent once, never again
-    assert raised.value.kind == 'lost' and not isinstance(raised.value, DoorRefused)
-    assert [r[0] for r in listener.requests] == ['gw.open', 'gw.db.execute', 'gw.page']
 
 
 # ==== Errors =====================================================================

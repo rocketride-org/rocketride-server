@@ -1013,7 +1013,7 @@ def test_the_callers_namespace_against_the_real_door_and_file_store(monkeypatch)
             assert NodeFiles(one).get_json(NAMESPACE_PATH) == {'namespace': prefix}
 
         # 4. The file is the provider's own, inside the caller's .node-storage
-        assert (server.node_storage('user', 'alice') / NAMESPACE_PATH).is_file()
+        assert (server.node_storage('user', 'alice', 'org-a') / NAMESPACE_PATH).is_file()
 
 
 def test_two_callers_of_one_team_deployment_get_two_namespaces():

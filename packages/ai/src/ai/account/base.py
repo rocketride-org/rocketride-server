@@ -1006,7 +1006,7 @@ class AccountBase(ABC):
         """
         Decide whether a door handle may open on a target the scope rule already picked (R7 §7.5).
 
-        Called by the server's doors listener once per handle open, after
+        Called by the server's doors service once per handle open, after
         ``door_scope.resolve_door_scope`` decided WHICH target, and before any
         database is provisioned or reached. It decides only whether that
         target is still live for the actor (C16): the actor an enabled member
@@ -1058,7 +1058,7 @@ class AccountBase(ABC):
         """
         What the credential a caller presented may reach, for the doors' ``target.limits`` (R7 C21).
 
-        Called by the server's doors listener on the server's loop when a
+        Called by the server's doors service on the server's loop when a
         handle of a binding with a caller opens, before
         ``authorize_door_target``. The doors never see the credential: only
         the limits this returns, which are not secret, travel on.

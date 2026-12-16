@@ -80,6 +80,14 @@ async with await client.pipe(token, mime_type='application/json') as pipe:
     await pipe.write(b'{"key": "value2"}')
 ```
 
+A large buffer you already hold goes faster as a stream of frames:
+`await pipe.write_streamed(buffer)` cuts it into frames and waits for an
+acknowledgement per window of frames instead of one per chunk. One call is one write
+to the pipeline, in its place among the pipe's other writes. It needs a server that
+names `stream` in `serverFeatures`; `send()` checks that and streams by itself, so
+call it only on a pipe of your own. See
+[Streamed writes](/connect/websocket#streamed-writes-rrext_write_stream) for the protocol.
+
 A request has no timeout of its own: a write returns when the pipeline has processed
 it, however long that takes (a `request_timeout` configured on the client still
 applies). To stop one, call `cancel()` from another task. Cancellation is cooperative

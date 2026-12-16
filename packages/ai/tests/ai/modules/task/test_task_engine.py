@@ -4913,20 +4913,41 @@ async def test_completed_is_set_with_the_end_state(exit_code, reported, stop_rea
 
 
 @pytest.mark.asyncio
-async def test_the_final_status_carries_no_gpu_reading():
-    """The last status of a task reads zero for the gauges that are zero by data, and ABSENT for the GPU nobody can read any more.
+async def test_a_status_broadcast_carries_the_requests_not_answered_yet():
+    """Every status names the requests sent to the engine's process and not answered yet."""
+    t = _ending_task(0)
+    t._an_open_by_pipe = {}
+    t._an_idle_total = t._an_idle_longest = t._an_idle_longest_at = t._an_idle_since = 0.0
+    t._data_client = SimpleNamespace(_pending_requests={1: object(), 2: object(), 3: object()})
 
-    A task that ended at 97% used to emit ``final: true`` carrying that 97:
-    the process is gone, so no device reading belongs to it, and a chart whose
-    last known value is 97 draws a finished task still burning a GPU. The
-    process's own gauges are different - its CPU and its memory really are
-    zero now, and are stated as zero.
+    await TaskEngine._send_status_update(t)
+    t._data_client._pending_requests.pop(1)
+    await TaskEngine._send_status_update(t)
+
+    sent = [call.args[1]['body']['requestsInFlight'] for call in t._forward_task_event.await_args_list]
+    assert sent == [3, 2]
+
+
+def test_a_controls_requests_in_flight_come_from_the_running_metrics():
+    """A shared engine's holder reads its own count: the metrics' record of it, and 0 once the run ended."""
+    t = SimpleNamespace(_task_metrics=SimpleNamespace(control_in_flight=lambda key: {'c-a': 2}.get(key, 0)))
+    assert TaskEngine.control_in_flight(t, 'c-a') == 2
+    assert TaskEngine.control_in_flight(t, 'c-b') == 0
+    t._task_metrics = None
+    assert TaskEngine.control_in_flight(t, 'c-a') == 0
+
+
+@pytest.mark.asyncio
+async def test_the_final_status_reads_zero_for_the_process_gauges():
+    """The last status of a task reads zero for the gauges that are zero by data: the process is gone.
+
+    The GPU fields are deprecated: the server never sets them, so they keep
+    their defaults (0 and absent) in every status, the final one included.
     """
     t = _ending_task(0)
     t._status.metrics.cpu_percent = 42.0
     t._status.metrics.cpu_memory_mb = 1024.0
-    t._status.metrics.gpu_memory_mb = 2048.0
-    t._status.metrics.gpu_percent = 97.0
+    t._status.requestsInFlight = 3
 
     await TaskEngine._terminated(t)
 
@@ -4936,9 +4957,10 @@ async def test_the_final_status_carries_no_gpu_reading():
         if call.args[1]['event'] == 'apaevt_status_update' and call.args[1]['body'].get('final')
     ]
     assert len(final) == 1, 'the final status is the last status-shaped broadcast of the task'
+    assert final[0]['requestsInFlight'] == 0, 'nothing runs in a process that is gone'
     metrics = final[0]['metrics']
-    assert (metrics['cpu_percent'], metrics['cpu_memory_mb'], metrics['gpu_memory_mb']) == (0.0, 0.0, 0.0)
-    assert metrics['gpu_percent'] is None, 'no reading, not a measured zero'
+    assert (metrics['cpu_percent'], metrics['cpu_memory_mb']) == (0.0, 0.0)
+    assert (metrics['gpu_memory_mb'], metrics['gpu_percent']) == (0.0, None), 'deprecated: never set'
 
 
 # ---------------------------------------------------------------------------
@@ -5661,6 +5683,41 @@ def test_a_status_routed_to_a_control_a_restart_moved_carries_none_of_this_engin
     assert t._project_status('ctrl-a', {'tokens': {}})['advisoryUsage'] == {'llm.input:openai:gpt-4o': 1500}
     control.moved_to = SimpleNamespace(key='enginehash:new')
     assert t._project_status('ctrl-a', {'tokens': {}})['advisoryUsage'] == {}
+
+
+def test_a_shared_engines_status_counts_the_requests_in_flight_on_that_engine():
+    """The control may run on another engine by the time a status goes out: the count is the emitting engine's own.
+
+    Read through the control's current engine, engine A's status carried
+    engine B's count.
+    """
+    from ai.modules.task.task_control import TaskControl
+
+    emitting = _ending_task(0)
+    emitting.shared = True
+    metrics = MagicMock()
+    metrics.control_in_flight.side_effect = lambda key: {'ctrl-a': 0}.get(key, 0)
+    metrics.control_tokens.return_value = None
+    metrics.control_advisory.return_value = {}
+    emitting._task_metrics = metrics
+    # The engine the control's requests go to now, with one in flight
+    current = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=True,
+        control_in_flight=lambda key: 1,
+        control_advisory=lambda key: {},
+    )
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = current
+    control.engine_starting = False
+    emitting._server.control_by_key = lambda key: control
+
+    assert emitting._project_status('ctrl-a', {'requestsInFlight': 4, 'tokens': {}})['requestsInFlight'] == 0
+    # A direct read of the control's status stays the current engine's
+    assert control.project_status({'requestsInFlight': 4}, shared=True)['requestsInFlight'] == 1
 
 
 async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(monkeypatch):

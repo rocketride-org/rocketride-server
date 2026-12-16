@@ -1043,6 +1043,7 @@ async def test_on_rrext_dashboard_filters_to_caller_user_id(monkeypatch):
         completedCount=0,
         rateCount=0,
         rateSize=0,
+        requestsInFlight=2,
         metrics=None,
     )
     own_task = SimpleNamespace(
@@ -1099,6 +1100,8 @@ async def test_on_rrext_dashboard_filters_to_caller_user_id(monkeypatch):
     assert len(body['tasks']) == 1
     assert body['tasks'][0]['id'] == 'acme.proj-1.reader'
     assert body['tasks'][0]['engineState'] == 'running'
+    # The one load figure a row carries: the requests not answered yet, as the control's status has it
+    assert body['tasks'][0]['requestsInFlight'] == 2
 
 
 @pytest.mark.asyncio

@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-``self.database``, ``self.vector`` and ``self.graph`` from the node's side: one handle per door, opened on first use, over the gateway's doors listener.
+``self.database``, ``self.vector`` and ``self.graph`` from the node's side: one handle per door, opened on first use, over the gateway's doors service.
 
 Two gateways: a recording one, whose answers each test scripts, for the
 transport's behaviour (handles, retries, lost answers, the transaction
@@ -167,6 +167,7 @@ def test_the_database_arguments_go_out_in_camel_case(gateway):
             'maxRows': 7,
             'timeout': 3,
             'generated': True,
+            'cut': False,
         },
         {'correlationId': 'cid', 'handle': 'h1', 'sql': 'SELECT', 'generated': True},
         {'correlationId': 'cid', 'handle': 'h1', 'tables': ['t'], 'refresh': True},
@@ -814,120 +815,6 @@ def _cursor_requests(gateway):
     ]
 
 
-def test_a_cursor_reads_its_pages_lazily_one_fetch_each(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': ['a']})
-    gateway.answer(
-        'gw.db.cursor_fetch',
-        {'rows': [{'a': 1}, {'a': 2}], 'done': False},
-        {'rows': [{'a': {'$decimal': '2.5'}}], 'done': True},
-    )
-    db = NodeDatabase('cid')
-    with db.cursor('SELECT a FROM t WHERE b = $1', [5], page_rows=2, timeout=12) as pages:
-        assert pages.columns == ['a']
-        # Opened now; nothing fetched until the iteration asks
-        assert [command for command, _ in _cursor_requests(gateway)] == ['gw.db.cursor_open']
-        first = next(pages)
-        assert first == [{'a': 1}, {'a': 2}]
-        assert [page for page in pages] == [[{'a': Decimal('2.5')}]]
-    assert _cursor_requests(gateway) == [
-        (
-            'gw.db.cursor_open',
-            {
-                'sql': 'SELECT a FROM t WHERE b = $1',
-                'params': [5],
-                'generated': False,
-                'rowMode': 'object',
-                'timeout': 12,
-            },
-        ),
-        ('gw.db.cursor_fetch', {'cursorId': 'c1', 'maxRows': 2}),
-        ('gw.db.cursor_fetch', {'cursorId': 'c1', 'maxRows': 2}),
-    ]
-    # Read to its end, the server closed it: the block's end sends nothing more
-    assert all(arguments.get('handle') == 'h1' for command, arguments in gateway.requests if command != 'gw.open')
-
-
-def test_a_cursor_closes_once_on_close_or_the_blocks_end(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []}, {'cursorId': 'c2', 'columns': []})
-    gateway.answer('gw.db.cursor_fetch', {'rows': [[1]], 'done': False})
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1', row_mode='array')
-    assert next(cursor) == [[1]]
-    cursor.close()
-    cursor.close()
-    with pytest.raises(StopIteration):
-        next(cursor)
-    with db.cursor('SELECT 2'):
-        pass
-    closes = [arguments for command, arguments in _cursor_requests(gateway) if command == 'gw.db.cursor_close']
-    assert closes == [{'cursorId': 'c1'}, {'cursorId': 'c2'}]
-
-
-def test_a_cursor_left_open_is_closed_when_collected(gateway):
-    import gc
-
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1')
-    del cursor
-    gc.collect()
-    assert ('gw.db.cursor_close', {'cursorId': 'c1'}) in _cursor_requests(gateway)
-
-
-def test_an_empty_last_page_ends_the_iteration(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', {'rows': [], 'done': True})
-    assert list(NodeDatabase('cid').cursor('SELECT a FROM empty')) == []
-
-
-def test_a_lost_handle_under_a_cursor_is_cursor_gone_and_not_reopened(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    gateway.answer('gw.db.cursor_fetch', _gone('the handle h1 is unknown'))
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1')
-    with pytest.raises(DoorQueryError) as caught:
-        next(cursor)
-    assert caught.value.kind == 'cursor_gone'
-    assert ('gw.open', None) == gateway.commands()[0] and gateway.commands().count(('gw.open', None)) == 1
-    # The cursor is over; nothing more is sent for it, and a later fetch is told why, never a silent end
-    with pytest.raises(DoorQueryError) as again:
-        next(cursor)
-    assert again.value.kind == 'cursor_gone' and str(again.value) == str(caught.value)
-    cursor.close()
-    assert [command for command, _ in _cursor_requests(gateway)] == ['gw.db.cursor_open', 'gw.db.cursor_fetch']
-
-
-def test_a_cursor_whose_handle_the_door_closed_is_gone_without_a_request(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1')
-    db.close()
-    sent = len(gateway.requests)
-    with pytest.raises(DoorQueryError) as caught:
-        next(cursor)
-    assert caught.value.kind == 'cursor_gone'
-    assert len(gateway.requests) == sent
-
-
-def test_the_servers_cursor_failures_pass_as_they_come(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    gateway.answer('gw.db.cursor_fetch', DoorQueryError('One row is larger than 64 MiB', kind='overflow'))
-    cursor = NodeDatabase('cid').cursor('SELECT 1')
-    with pytest.raises(DoorQueryError) as caught:
-        next(cursor)
-    assert caught.value.kind == 'overflow'
-
-
-def test_a_cursor_open_needs_a_positive_page_size_and_an_id(gateway):
-    db = NodeDatabase('cid')
-    for page_rows in (0, -1, 1.5, True):
-        with pytest.raises(ValueError):
-            db.cursor('SELECT 1', page_rows=page_rows)
-    gateway.answer('gw.db.cursor_open', {'columns': []})
-    with pytest.raises(DoorError):
-        db.cursor('SELECT 1')
-
-
 def test_schema_passes_the_keys_through(gateway):
     gateway.answer(
         'gw.db.schema',
@@ -1222,109 +1109,6 @@ def test_busy_on_the_graph_door_keeps_its_handle(gateway):
     assert gateway.commands() == [('gw.open', None), ('gw.graph.query', 'h1'), ('gw.graph.query', 'h1')]
 
 
-def test_a_busy_cursor_fetch_keeps_the_cursor_and_any_other_failure_ends_it(gateway):
-    # Failing first: the cursor ended itself on any failure, so a fetch that never ran orphaned the server's
-    # cursor and the node lost the rest of its result
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'k1', 'columns': ['a']})
-    gateway.answer(
-        'gw.db.cursor_fetch',
-        DoorQueryError('every worker was busy; it never ran', 'busy'),
-        {'rows': [{'a': 1}], 'done': True},
-    )
-    with NodeDatabase('cid').cursor('SELECT a FROM t') as pages:
-        with pytest.raises(DoorQueryError):
-            next(pages)
-        assert next(pages) == [{'a': 1}]
-    # The mutation pair: a failure that ran (the server closed the cursor) ends it here too
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'k2', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorQueryError('it failed while reading', 'cursor_gone'))
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorQueryError):
-        next(pages)
-    sent = len(gateway.requests)
-    # Ended, and said so again: never a silent end, which would read as every row received; nothing sent
-    with pytest.raises(DoorQueryError, match='it failed while reading'):
-        next(pages)
-    assert len(gateway.requests) == sent
-
-
-def test_a_fetch_whose_rows_never_arrived_closes_the_cursor_and_every_later_fetch_says_so(gateway):
-    # The node's side: the listener answered, but the reply never reached the node (the
-    # connection dropped, or it came after DOOR_REPLY_TIMEOUT). The server may have moved the cursor past those
-    # rows, so the node closes it there and never reads on: a later fetch is told why, not a silent end
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'k3', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorError('the connection to the doors listener dropped'))
-    gateway.answer('gw.db.cursor_close', {})
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorError, match='dropped'):
-        next(pages)
-    assert ('gw.db.cursor_close', {'cursorId': 'k3'}) in _cursor_requests(gateway)
-    sent = len(gateway.requests)
-    with pytest.raises(DoorQueryError) as later:
-        next(pages)
-    assert later.value.kind == 'cursor_gone'
-    assert 'did not arrive (the connection to the doors listener dropped)' in str(later.value)
-    assert 'open the cursor again' in str(later.value)
-    assert len(gateway.requests) == sent
-
-
-def test_a_memory_refusal_that_ended_the_cursor_is_raised_again_as_a_memory_refusal(gateway):
-    # Failing first: the first fetch raised DoorMemoryError, every later one a plain DoorQueryError,
-    # so a node that reopens on DoorMemoryError met the plain class on its next next()
-    from rocketlib import DoorMemoryError
-
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'm1', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorMemoryError("The server's memory for door results is full", 'cursor_gone'))
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorMemoryError) as first:
-        next(pages)
-    sent = len(gateway.requests)
-    for _ in range(2):
-        with pytest.raises(DoorMemoryError) as later:
-            next(pages)
-        assert type(later.value) is DoorMemoryError
-        assert later.value.kind == first.value.kind == 'cursor_gone' and str(later.value) == str(first.value)
-    assert len(gateway.requests) == sent
-    # The mutation pair: a plain failure stays plain
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'm2', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorQueryError('it failed while reading', 'cursor_gone'))
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    for _ in range(2):
-        with pytest.raises(DoorQueryError) as plain:
-            next(pages)
-        assert type(plain.value) is DoorQueryError
-
-
-@pytest.mark.parametrize('done', [False, True])
-def test_a_page_that_cannot_be_decoded_ends_the_cursor_and_is_never_read_past(gateway, done):
-    # Failing first: done was taken before the decode, and a decode error was no DoorError, so the
-    # cursor stayed readable: the next next() read the NEXT page (the failed page's rows lost), or, when the failed
-    # page carried done, ended in a silent StopIteration
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'd1', 'columns': ['a']})
-    gateway.answer(
-        'gw.db.cursor_fetch',
-        {'rows': [{'a': {'$decimal': 'not a number'}}], 'done': done},
-        {'rows': [{'a': 2}], 'done': True},
-    )
-    gateway.answer('gw.db.cursor_close', {})
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorQueryError) as caught:
-        next(pages)
-    assert caught.value.kind == 'cursor_gone' and 'could not be read here (InvalidOperation)' in str(caught.value)
-    assert 'open the cursor again' in str(caught.value) and 'not a number' not in str(caught.value)
-    # Closed on the server unless the page said it was the last (the server closed that one itself)
-    closes = [arguments for command, arguments in _cursor_requests(gateway) if command == 'gw.db.cursor_close']
-    assert closes == ([] if done else [{'cursorId': 'd1'}])
-    sent = len(gateway.requests)
-    # Never readable again: told why, in the same words, never the next page, never a silent end
-    for _ in range(2):
-        with pytest.raises(DoorQueryError) as later:
-            next(pages)
-        assert later.value.kind == 'cursor_gone' and str(later.value) == str(caught.value)
-    pages.close()
-    assert len(gateway.requests) == sent
-
-
 def test_a_vector_handle_carried_into_another_binding_is_forgotten_with_its_transaction(gateway):
     binding = ['cid-1']
     gateway.answer('gw.vec.begin', {'inTransaction': True})
@@ -1417,7 +1201,7 @@ def test_a_reply_without_warnings_gives_none(gateway, warned):
 #
 # door_request runs in this process: gw.open builds the real backend for the door (DatabaseBackend and
 # VectorBackend on SQLite files in tmp_path, GraphBackend on a stand-in psycopg2 connection), every operation is
-# its call(), and the failures map as the doors listener and the client map them. So every door method is read
+# its call(), and the failures map as the doors service and the client map them. So every door method is read
 # against the body the backend really answers, not a hand-written one.
 
 #: The AGE version the stand-in database reports: one without Cypher rules of its own, so it warns.
@@ -1482,11 +1266,7 @@ class _AgeConnection:
         self.closed = 1
 
     def answer(self, text, binds):
-        """The rows a statement returns: the AGE version, the graphs created, two names for every Cypher read.
-
-        A Cypher read is the backend's byte-guarded select (``graph._size_guarded``), so each of its rows ends
-        in the guard's flag that the result passed the cap; these two never do.
-        """
+        """The rows a statement returns: the AGE version, the graphs created, two names for every Cypher read."""
         if 'extversion' in text:
             return [(AGE_VERSION,)]
         if 'create_graph' in text:
@@ -1498,8 +1278,9 @@ class _AgeConnection:
             return [(1,)] if binds[0] in self.graphs else []
         if 'ag_catalog.ag_graph ORDER BY name' in text:
             return [(name,) for name in sorted(self.graphs)]
-        if 'cypher(' in text and not text.startswith('EXPLAIN'):
-            return [('"Ann"', False), ('"Bob"', False)]
+        # The graph backend sends each statement after its time bound (SET LOCAL statement_timeout = <ms>; ...)
+        if 'cypher(' in text and 'EXPLAIN ' not in text:
+            return [('"Ann"',), ('"Bob"',)]
         return None
 
 
@@ -1507,11 +1288,9 @@ class _Loopback:
     """A gateway whose door_request runs the real backends, mapping failures as the listener and the client do."""
 
     def __init__(self, tmp_path, monkeypatch):
-        from ai.egress.doors import encode_message
         from ai.egress.doors import graph as graph_backend
         from ai.egress.doors.backend import DoorQueryFailure, DoorRefusal, Target
 
-        self._encode = encode_message
         from ai.egress.doors.database import DatabaseBackend
         from ai.egress.doors.vector import VectorBackend
 
@@ -1565,9 +1344,7 @@ class _Loopback:
                 return {}, None
             op = command.split('.', 2)[2]
             body, payload = self.handles[arguments['handle']].call(op, args, data)
-            # As the listener frames the body and the client reads it: rows a backend keeps as their JSON (RawJSON,
-            # the graph door's) reach the node decoded, as every other value does
-            return json.loads(self._encode(body)[4:]), payload
+            return json.loads(json.dumps(body)), payload
         except self._refusal as e:
             refused = DoorRefused(str(e))
             if getattr(e, 'kind', None):
@@ -1620,10 +1397,7 @@ def test_loopback_database_every_method_on_the_real_backend(loopback):
     db.execute("INSERT INTO notes VALUES (3, 'kept')")
     db.commit()
     assert db.in_transaction is False
-    # A cursor reads the whole result, page by page
-    with db.cursor('SELECT id FROM notes ORDER BY id', page_rows=1) as pages:
-        assert pages.columns == ['id']
-        assert [row for page in pages for row in page] == [{'id': 1}, {'id': 3}]
+    assert db.read('SELECT id FROM notes ORDER BY id')['rows'] == [{'id': 1}, {'id': 3}]
     db.close()
     assert loopback.handles == {}
 
@@ -1639,8 +1413,9 @@ def test_loopback_database_refuses_a_chain_and_transaction_control(loopback):
     assert db.read('SELECT count(*) AS n FROM t')['rows'] == [{'n': 0}]
 
 
-def test_loopback_a_timeout_in_the_transaction_keeps_it_open_until_its_end(loopback):
-    # End to end on SQLite: aborted keeps in_transaction, nothing runs alone after it, the commit is refused
+def test_loopback_a_timeout_in_the_transaction_ends_it_and_nothing_of_it_is_committed(loopback):
+    # End to end on SQLite: a statement stopped for time inside the transaction rolls the whole transaction back,
+    # the node is told so (not_committed), and what it sends next is no part of it
     db = NodeDatabase('cid')
     db.execute('CREATE TABLE t (n INTEGER)')
     db.begin()
@@ -1648,14 +1423,11 @@ def test_loopback_a_timeout_in_the_transaction_keeps_it_open_until_its_end(loopb
     endless = 'INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c'
     with pytest.raises(DoorQueryError) as caught:
         db.execute(endless, timeout=0.3)
-    assert caught.value.kind == 'aborted' and db.in_transaction is True
-    with pytest.raises(DoorQueryError) as again:
-        db.execute('INSERT INTO t VALUES (2)')
-    assert again.value.kind == 'aborted' and db.in_transaction is True
+    assert caught.value.kind == 'not_committed' and db.in_transaction is False
+    assert db.read('SELECT count(*) AS n FROM t')['rows'] == [{'n': 0}]
     with pytest.raises(DoorQueryError) as commit:
         db.commit()
-    assert commit.value.kind == 'aborted_commit' and db.in_transaction is False
-    assert db.read('SELECT count(*) AS n FROM t')['rows'] == [{'n': 0}]
+    assert commit.value.kind == 'no_transaction' and db.in_transaction is False
 
 
 def _chunk(object_id, chunk_id, content, embedding, parent):
