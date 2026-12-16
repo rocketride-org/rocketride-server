@@ -35,8 +35,10 @@
 // the whole batch is kept; a commit refused with TRANSACTION_NOT_COMMITTED
 // saved nothing; any other commit failure leaves the outcome unknown, so
 // nothing is cleared. One at a time, each applied statement leaves the batch
-// and the first failure or wrong count stops it. Nothing is ever re-sent, and
-// nothing here waits on a person: the server reaps a pipe silent for 60 s.
+// and the first failure or wrong count stops it; one that got no readable
+// answer may have run, so it stays in the batch and the outcome is unknown.
+// Nothing is ever re-sent, and nothing here waits on a person: the server
+// reaps a pipe silent for 60 s.
 // =============================================================================
 
 import type { SqlDialect, SqlSession } from '../connect';
@@ -92,7 +94,7 @@ export interface ApplyStatement {
  *
  * - `applied` — every statement ran, and a transaction committed.
  * - `nothing-saved` — the transaction did not commit; the batch is kept whole.
- * - `unknown` — the commit failed without saying nothing was saved; the batch is kept whole.
+ * - `unknown` — the commit failed without saying nothing was saved, or a statement sent by itself got no readable answer; nothing unsure is cleared.
  * - `stopped` — one at a time, a statement failed or reported another count; the ones before it are saved.
  */
 export type ApplyOutcome = 'applied' | 'nothing-saved' | 'unknown' | 'stopped';
@@ -121,8 +123,8 @@ const NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
 const UNKNOWN_SENTENCE = 'The outcome is unknown: the commit may or may not have been saved. Nothing was cleared; check the data before applying again.';
 
 /** The marks of a batch that stopped at `failedAt` (all `affected` when it equals the length). */
-function marksTo(total: number, failedAt: number): RunOutcome[] {
-	return Array.from({ length: total }, (_, i) => (i < failedAt ? 'affected' : i === failedAt ? 'error' : 'skipped'));
+function marksTo(total: number, failedAt: number, at: RunOutcome = 'error'): RunOutcome[] {
+	return Array.from({ length: total }, (_, i) => (i < failedAt ? 'affected' : i === failedAt ? at : 'skipped'));
 }
 
 /** The failure text of a reported row count the statement did not expect, or null. */
@@ -196,13 +198,24 @@ async function applyOneByOne(statements: readonly ApplyStatement[], session: Pic
 		message,
 	});
 
+	const unknown = (at: number, message: string): ApplyResult => ({
+		outcome: 'unknown',
+		remaining: statements.slice(at),
+		marks: marksTo(statements.length, at, 'abandoned'),
+		sentence: `Statement ${at + 1} got no answer, so it may have been saved: ${at} saved before it and left the batch, nothing after it was sent. Check the data before applying again.`,
+		message,
+	});
+
 	for (const [i, statement] of statements.entries()) {
-		let affected: number;
+		let affected: unknown;
 		try {
-			affected = (await session.execute(statement.sql, { params: statement.params })).affected_rows;
+			affected = (await session.execute(statement.sql, { params: statement.params }))?.affected_rows;
 		} catch (err) {
-			return stopped(i, i, describeError(err).message);
+			const failure = describeError(err);
+			if (failure.kind === 'timeout') return unknown(i, failure.message);
+			return stopped(i, i, failure.message);
 		}
+		if (typeof affected !== 'number') return unknown(i, 'The answer did not say how many rows changed.');
 		// It committed with the wrong count: it leaves the batch, and nothing after it is sent
 		const mismatch = countMismatch(statement, affected);
 		if (mismatch) return stopped(i, i + 1, mismatch);

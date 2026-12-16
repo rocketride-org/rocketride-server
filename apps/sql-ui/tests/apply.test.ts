@@ -30,10 +30,11 @@ import type { DatabaseTransaction } from 'rocketride';
 import type { SqlSession } from '../src/connect';
 import { applyBatch } from '../src/sql/apply';
 
-/** What the fake does: the statement that fails, the counts it answers, what commit throws. */
+/** What the fake does: the statement that fails and how, the counts it answers, what commit throws. */
 interface IScript {
 	failAt?: number;
-	affected?: number[];
+	failWith?: Error;
+	affected?: Array<number | undefined>;
 	commitError?: Error;
 }
 
@@ -44,8 +45,8 @@ function fake(script: IScript = {}): { session: Pick<SqlSession, 'transaction' |
 	const run = async (verb: string, sql: string, params?: unknown[]) => {
 		log.push(`${verb} ${sql}${params ? ` ${JSON.stringify(params)}` : ''}`);
 		const index = sent++;
-		if (index === script.failAt) throw new Error('duplicate key');
-		return { rows: [], affected_rows: script.affected?.[index] ?? 1 };
+		if (index === script.failAt) throw script.failWith ?? new Error('duplicate key');
+		return { rows: [], affected_rows: script.affected ? script.affected[index] : 1 };
 	};
 	const tx = {
 		query: ({ sql, params }: { sql: string; params?: unknown[] }) => run('query', sql, params),
@@ -125,9 +126,18 @@ describe('applying a batch one statement at a time', () => {
 		assert.deepEqual(counted.remaining, [UPDATE]);
 	});
 
-	it('ClickHouse never opens a transaction', async () => {
+	it('a statement with no answer, or an unreadable one, is neither cleared nor called unsaved', async () => {
+		for (const script of [{ failAt: 1, failWith: new Error('Request timed out after 30000ms') }, { affected: [1, undefined] }]) {
+			const result = await applyBatch([INSERT, UPDATE, DELETE], 'clickhouse', fake(script).session);
+			assert.equal(result.outcome, 'unknown');
+			assert.deepEqual(result.remaining, [UPDATE, DELETE]);
+		}
+	});
+
+	it('ClickHouse, and a MySQL batch with TRUNCATE, never open a transaction', async () => {
 		const { session, log } = fake();
 		assert.equal((await applyBatch([INSERT, DELETE], 'clickhouse', session)).outcome, 'applied');
+		await applyBatch([INSERT, { sql: 'TRUNCATE t' }], 'mysql', session);
 		assert.ok(!log.includes('begin'));
 	});
 });
