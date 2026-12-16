@@ -93,12 +93,18 @@ agent_1 → (answers lane) → guardrails_1 → target_1 (response)
 
 The guardrails node can check for:
 
-- Harmful or policy-violating content.
-- Outputs that fail a format constraint (e.g. must be valid JSON).
-- Answers that contain PII when they should not.
+- Prompt injection in questions, and PII in answers (every profile).
+- Harmful content, ungrounded answers and oversized input (the **Strict**
+  profile, or each one switched on under **Custom**).
+- Outputs that fail a format constraint (`json`, `markdown`, `bullet_list` or
+  `numbered_list`), set under **Strict** or **Custom**.
 
-If a check fails, the guardrails node blocks the output. The pipeline run
-stops cleanly rather than returning an invalid answer to the caller.
+What a failed check does is the node's **Policy mode**. Under **Block** (the
+Strict profile's default) the node does not pass the question or answer on and
+logs a warning naming the rule; the run goes on, and the caller gets no answer
+from that output. Under **Warn** (the default of the Basic and Custom profiles)
+it logs the warning and passes the output on unchanged; under **Log** it passes
+it on. Choose Block when an invalid answer must never reach the caller.
 
 ## Limiting agent scope
 

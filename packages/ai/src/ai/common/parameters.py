@@ -216,7 +216,8 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
     Returns:
         [{name, type, title, description, default, enum?, minimum?,
-        maximum?}]; an entry whose target does not resolve to a
+        maximum?, items?}] (``items`` is ``{type}``, a list parameter's
+        single-value item type); an entry whose target does not resolve to a
         param-flagged leaf is left out (the map's own validation reports
         it at validate and publish).
     """
@@ -253,16 +254,52 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         # (a leaf of a branch the config does not select) the node's default
         default = descriptor.get('default')
         values = view.to_dict()
+        leaf = None
         for short in values:
             if short != 'node' and view.path_of(short) == path:
                 default = values[short]
+                leaf = view.descriptor_of(short)
                 break
         entry: Dict[str, Any] = {'name': name, 'default': default}
         for member in _DESCRIBED:
             if descriptor.get(member) is not None:
                 entry[member] = descriptor[member]
+
+        # Step 4: a list names the type of its items, so a caller that can
+        # only send text (the HTTP doors' query string) converts each one.
+        # The params descriptor does not carry the item; the leaf the active
+        # branch resolved does. An item that is a group of fields, or a leaf
+        # of a branch the config does not select, names none
+        item = _item_type(leaf) if descriptor.get('type') == 'array' else None
+        if item is not None:
+            entry['items'] = {'type': item}
         out.append(entry)
     return out
+
+
+def _item_type(leaf: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """
+    The single-value type of an array leaf's items.
+
+    Args:
+        leaf: The array leaf's resolved descriptor, or None when it is not
+            in the active branch set.
+
+    Returns:
+        The item's ``type`` (``string``, ``integer``, ``number``,
+        ``boolean`` ...), or None when the leaf is unknown, declares no item,
+        or its item is an object or a group of fields.
+    """
+    # Step 1: the item, under either name a schema gives it
+    item = (leaf.get('item') or leaf.get('items')) if leaf is not None else None
+    if not isinstance(item, Mapping):
+        return None
+
+    # Step 2: only a single value has a type a text item converts to
+    kind = item.get('type')
+    if not isinstance(kind, str) or kind == 'object' or 'properties' in item:
+        return None
+    return kind
 
 
 # ==== The per-call values ======================================================

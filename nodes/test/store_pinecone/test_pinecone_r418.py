@@ -100,11 +100,13 @@ def test_a_bad_collection_name_still_warns_with_its_words(no_network, warnings):
     ]
 
 
-def test_a_key_of_spaces_is_named_at_save_in_the_start_s_words(no_network, warnings):
-    """The schema refuses an empty key but passes spaces; the save names it as the start would."""
-    _validator(apikey='   ').validateConfig()
+@pytest.mark.parametrize('syntax_only', [False, True])
+def test_a_key_of_spaces_is_refused_at_save_as_a_missing_key(no_network, warnings, syntax_only):
+    """The schema's required check counts a key of nothing but whitespace as missing, as it counts an empty one."""
+    with pytest.raises(ConfigError, match='"apikey" is required'):
+        _validator(apikey='   ').validateConfig(syntaxOnly=syntax_only)
 
-    assert warnings == ["Pinecone: no API key: set the node's API key."]
+    assert warnings == []
 
 
 def test_a_collection_that_is_not_text_is_a_warning_not_an_exception(warnings):
@@ -426,15 +428,17 @@ def test_a_description_pinecone_does_not_give_never_fails_the_call(monkeypatch):
     assert captured == []
 
 
-def test_a_blank_key_is_refused_before_any_client_is_built():
-    """The schema refuses an empty key; a key of spaces is refused at start, naming the field."""
+@pytest.mark.parametrize('apikey', ['', '   '], ids=['empty', 'spaces'])
+def test_a_blank_key_is_refused_before_any_client_is_built(apikey):
+    """A start resolves the config before it builds anything, and the schema refuses a blank key, naming the field."""
     glb = IGlobal()
     glb.glb = types.SimpleNamespace(
-        logicalType=_LOGICAL_TYPE, connConfig={'apikey': '   '}, id='store_1', name='store_1'
+        logicalType=_LOGICAL_TYPE, connConfig={'apikey': apikey}, id='store_1', name='store_1'
     )
 
-    with pytest.raises(ValueError, match=r"^Pinecone: no API key: set the node's API key\.$"):
+    with pytest.raises(ConfigError, match='"apikey" is required'):
         glb.beginGlobal()
+    assert glb.client is None
 
 
 def test_a_failed_open_is_tried_again_and_the_index_is_kept_once_open():

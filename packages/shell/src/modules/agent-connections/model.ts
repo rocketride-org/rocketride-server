@@ -474,13 +474,13 @@ export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsCont
  * rule for a run (`needs additional access`). The server always says what a
  * connection allows, and one that lists nothing allows nothing; only a
  * connection with no `grants` at all (a stand-in's) is taken to allow anything.
- * On a type that takes patterns (a storage type), `*` covers every bucket
- * ({@link scopeAdmitted}); on any other type each is a name, allowed only by
- * itself.
+ * On every type, an entry holding a pattern character is a pattern (`*`
+ * covers every bucket) and any other entry admits only its own name
+ * ({@link scopeAdmitted}).
  *
  * @param connection - The connection.
  * @param node - The node.
- * @param type - The connection's type, when known (whether it takes patterns).
+ * @param type - The connection's type, when known.
  * @returns The missing scopes, in the node's order.
  */
 export function missingScopes(connection: IConnection, node: Pick<IAgentNode, 'scopes'>, type: IConnectionType | undefined): string[] {
@@ -1273,21 +1273,188 @@ export function keptScopes(kept: readonly unknown[], scopes: unknown): unknown[]
 	return next;
 }
 
+/** The characters reserved for patterns on every type: an entry holding one is a pattern, a target holding one is admitted by nothing. */
+const PATTERN_CHARS = '*?[]';
+
+/** What a pattern's class may list: the characters a bucket's, a container's or a GCS bucket's name holds. */
+const CLASS_MEMBERS = new Set(Array.from('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._$'));
+
+/** The kinds a class's range stays within: `a-z`, `A-Z`, `0-9`. */
+const RANGE_KINDS = ['abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '0123456789'];
+
+/** One part of a pattern: a literal character, `*` (any run), `?` (one character), or a class (`[a-z]`, `[!x]`). */
+type PatternToken = { kind: 'lit'; char: string } | { kind: 'any' } | { kind: 'one' } | { kind: 'class'; negated: boolean; members: ReadonlySet<string> };
+
 /**
- * Whether what a connection allows admits one scope, as far as the panel can
- * tell without the server's pattern rule: a scope it lists, or, on a type
- * that takes patterns, `*` (every bucket in the account, the one pattern the
- * panel writes). A connection listing a narrower pattern (`logs-*`, set
- * through the API) is judged by the server alone (`rules.scopes_admit`); the
- * panel does not copy that rule, so it may show such a scope as missing
- * while a run is admitted.
+ * Whether a target is a name a connection may list: the server's
+ * `usable_target`. Not empty, not `.` or `..`, and no `/`, `\`, `%` or
+ * control character, any of which would reach another path than its own
+ * where a node puts it in a URL.
+ *
+ * @param target - The scope a node needs.
+ * @returns True when it can be admitted.
+ */
+function usableTarget(target: string): boolean {
+	// A dot segment or nothing names no bucket, collection or database
+	if (!target || target === '.' || target === '..') return false;
+	// A path separator, an escape or a control character is never matched, whatever the list holds
+	return !Array.from(target).some((char) => {
+		const code = char.codePointAt(0) ?? 0;
+		return '/\\%'.includes(char) || code < 0x20 || code === 0x7f;
+	});
+}
+
+/**
+ * Whether a text holds `*`, `?`, `[` or `]`: a pattern as a connection's
+ * entry, admitted by nothing as a target. The server's `is_scope_pattern`.
+ *
+ * @param text - An entry or a target.
+ * @returns True when it holds a pattern character.
+ */
+function isScopePattern(text: string): boolean {
+	return Array.from(text).some((char) => PATTERN_CHARS.includes(char));
+}
+
+/**
+ * A pattern read into its parts, the server's `_pattern_tokens`: `*` any
+ * run of characters (runs of `*` are one), `?` one character, `[abc]` /
+ * `[a-z]` one of those listed and `[!x]` one not listed. A class lists
+ * letters, digits, `-`, `.`, `_` and `$`; a `-` first or last in it is
+ * itself; a range runs forward between two letters of one case or two digits.
+ *
+ * @param pattern - The entry.
+ * @returns The parts in order, or null when it is not a well-formed pattern (it then admits nothing).
+ */
+function patternTokens(pattern: string): PatternToken[] | null {
+	const chars = Array.from(pattern);
+	const tokens: PatternToken[] = [];
+	let at = 0;
+	while (at < chars.length) {
+		const char = chars[at];
+		// A star: a run of stars is one
+		if (char === '*') {
+			if (tokens[tokens.length - 1]?.kind !== 'any') tokens.push({ kind: 'any' });
+			at += 1;
+			continue;
+		}
+		// A question mark: one character
+		if (char === '?') {
+			tokens.push({ kind: 'one' });
+			at += 1;
+			continue;
+		}
+		// A "]" that closes no class makes it no pattern
+		if (char === ']') return null;
+		// Any other character but "[" is itself
+		if (char !== '[') {
+			tokens.push({ kind: 'lit', char });
+			at += 1;
+			continue;
+		}
+
+		// A class: closed, listing something, no "[" inside, only characters a name holds
+		const end = chars.indexOf(']', at + 1);
+		if (end < 0) return null;
+		let body = chars.slice(at + 1, end);
+		const negated = body[0] === '!';
+		if (negated) body = body.slice(1);
+		if (body.length === 0 || body.includes('[') || !body.every((member) => CLASS_MEMBERS.has(member))) return null;
+
+		// Its members: each listed character, and every one a range runs over
+		const members = new Set<string>();
+		let index = 0;
+		while (index < body.length) {
+			if (index + 2 < body.length && body[index + 1] === '-') {
+				const low = body[index];
+				const high = body[index + 2];
+				const kind = RANGE_KINDS.find((candidate) => candidate.includes(low));
+				if (kind === undefined || !kind.includes(high) || kind.indexOf(low) > kind.indexOf(high)) return null;
+				for (const member of kind.slice(kind.indexOf(low), kind.indexOf(high) + 1)) members.add(member);
+				index += 3;
+			} else {
+				members.add(body[index]);
+				index += 1;
+			}
+		}
+		tokens.push({ kind: 'class', negated, members });
+		at = end + 1;
+	}
+	return tokens;
+}
+
+/**
+ * Whether a pattern names a whole target, the server's `pattern_matches`.
+ * The target reaching here is usable (not empty, no `/`), so the server's
+ * `*` that never crosses a `/` and lone `*` that needs one character give
+ * the same answer as this.
+ *
+ * The match keeps only the last `*` to fall back to, so its time is the
+ * target's length times the pattern's, never the backtracking a regular
+ * expression of many stars (`*a*a*a*b`) would spend on a long name.
+ *
+ * @param pattern - The entry (`logs-*`).
+ * @param target - A usable target.
+ * @returns True when the pattern is well formed and matches the whole target.
+ */
+function patternMatches(pattern: string, target: string): boolean {
+	const tokens = patternTokens(pattern);
+	if (!tokens) return false;
+	const chars = Array.from(target);
+
+	// Whether one single-character part takes this character
+	const takes = (token: PatternToken, char: string): boolean => {
+		if (token.kind === 'lit') return token.char === char;
+		if (token.kind === 'class') return token.members.has(char) !== token.negated;
+		return token.kind === 'one';
+	};
+
+	// Walk the target; on a miss, let the last star take one more character and try again from after it
+	let part = 0;
+	let at = 0;
+	let star = -1;
+	let resume = 0;
+	while (at < chars.length) {
+		const token = tokens[part];
+		if (token && token.kind !== 'any' && takes(token, chars[at])) {
+			part += 1;
+			at += 1;
+		} else if (token?.kind === 'any') {
+			star = part;
+			resume = at;
+			part += 1;
+		} else if (star >= 0) {
+			resume += 1;
+			at = resume;
+			part = star + 1;
+		} else {
+			return false;
+		}
+	}
+
+	// The target is used up: only a trailing star may remain
+	while (tokens[part]?.kind === 'any') part += 1;
+	return part === tokens.length;
+}
+
+/**
+ * Whether what a connection allows admits one scope: the server's
+ * `ai.common.scopes.scopes_admit`, the one rule for every type. An entry
+ * holding `*`, `?`, `[` or `]` is a pattern and admits the names it matches
+ * (`*`, `logs-*`), never the text it spells; an entry holding none admits
+ * exactly its own name. A target holding a pattern character, or one no
+ * connection may list (`.`, `..`, a `/`, `\`, `%` or control character),
+ * is admitted by nothing.
  *
  * @param allowed - What the connection allows.
  * @param target - The scope a node needs.
- * @param patterns - The type takes patterns (`scopePatterns`); else each is a name.
+ * @param _patterns - Not read: every type reads an entry holding a pattern character as a pattern.
  * @returns True when admitted.
  */
-export function scopeAdmitted(allowed: readonly string[], target: string, patterns: boolean): boolean {
+export function scopeAdmitted(allowed: readonly string[], target: string, _patterns: boolean): boolean {
+	// A target no connection may list, or one holding a pattern character, is admitted by nothing
+	if (!usableTarget(target) || isScopePattern(target)) return false;
+	// The target holds no pattern character, so an entry equal to it is a name
 	if (allowed.includes(target)) return true;
-	return patterns && allowed.includes(EVERY_SCOPE);
+	// Otherwise only a pattern among the entries admits it
+	return allowed.some((entry) => isScopePattern(entry) && patternMatches(entry, target));
 }

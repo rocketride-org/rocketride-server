@@ -289,6 +289,21 @@ async def test_usr_message_empty_payload_defaults_to_empty_list():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['DL', 'USR', 'MET', 'INF'])
+async def test_a_json_line_nested_too_deeply_is_reported_as_malformed(kind):
+    """json.loads raises RecursionError, not ValueError, past its depth limit: the line is malformed all the same."""
+    depth = 10_000
+    try:
+        events, _ = await _drive(f'>{kind}*' + '[' * depth + ']' * depth)
+    except RecursionError:
+        events = None
+    assert events is not None, f'a deeply nested {kind} line escaped the parser'
+    event = _single_event(events)
+    assert event['event'] == 'output'
+    assert f'Malformed {kind} message' in event['body']['output']
+
+
+@pytest.mark.asyncio
 async def test_met_message_parses_json_metrics():
     """MET yields apaevt_status_metrics with the parsed JSON."""
     metrics = {'cpu': 12.5, 'memory_mb': 128}

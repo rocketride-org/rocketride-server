@@ -3,7 +3,7 @@ import threading
 from abc import abstractmethod, ABC
 from typing import List, Callable, Dict, Any, Optional, Set, Tuple
 from rocketlib import IInstanceBase, tool_function, warning
-from ..schema import Doc, DocFilter, DocMetadata, Question, QuestionText, QuestionType, Answer
+from ..schema import Doc, DocFilter, DocMetadata, Question, QuestionText, QuestionType, Answer, node_attachments
 
 # The objectId of the control row createCollection writes to every collection
 # (model name and vector size, read on every collection check). DocumentStoreBase,
@@ -356,8 +356,10 @@ class DocumentStoreBase(ABC):
         # Keep track of the documents by objectId/chunkId
         documents: Dict[Tuple[str, int], Doc] = {}
 
-        # Add the pending documents to our list
-        for doc in question.documents:
+        # Add the pending documents a node attached to our list. Those the caller
+        # sent are not the store's: emitted on the documents or answers lane they
+        # would reach a prompt node as found documents
+        for doc in node_attachments(question, 'documents'):
             # Add the doc to the list
             key = self._getDocKey(doc)
             documents[key] = doc

@@ -320,13 +320,15 @@ reason telling you what to fix.
   workspace and app. The app's own `prefs`/`appState` are not preview
   preferences: they are saved in the connected server's file store under
   the app id; see [State & Persistence](#state--persistence).
-- **Code** — file tree + editor (web App Builder only; in VS Code files are
-  native and a strip links to them).
 - **Components** — the stock UI component gallery: live examples of
   everything importable from `'shell'`.
-- **Events** — the platform event feed (`shell:*`) as it fires.
-- **Console** — your app's console output (`console.log` lands here).
-- **Errors** — runtime errors with source locations.
+- **Console** — not a pane of its own but docked under the preview (opened
+  from the toolbar), so it never hides the app: your app's console output
+  (`console.log` lands here), runtime errors and the platform event feed
+  (`shell:*`) as one log.
+
+There is no Code pane: the files are edited where they live (the web
+workspace's Explorer and editor tabs, or VS Code's own editors).
 
 ### Preview toolbar extras
 
@@ -335,8 +337,9 @@ reason telling you what to fix.
   preview run its own sign-in cycle (testing the logged-out experience).
 - **Theme** — flip the preview between light and dark without touching
   your own shell theme.
-- **Reload** — manual preview reload; **Debug** (VS Code) — F5 launches a
-  real external browser against the same dev session, with full devtools.
+- **Reload** — manual preview reload. VS Code has no debug verb for an app
+  (no F5 launch); the web App Builder can open the live preview in a
+  browser tab of its own, where the browser's devtools debug it.
 
 The preview URL is a deep link into the shell — `?appid=<your.app>&rrdev=1`
 served through your app's dev proxy: the same shell your users see, locked
@@ -378,8 +381,8 @@ Work down this checklist:
 Declared in your app's `package.json` under the `appManifest` key. This
 metadata is available to the platform without loading your bundle — it
 drives the app store listing, authentication gating, packaging, and billing.
-The Package and Store tabs are editors over this block; you can also edit it
-by hand.
+The Package tab's side tabs (Store among them) are editors over this block;
+you can also edit it by hand.
 
 ### Complete field reference
 
@@ -394,12 +397,15 @@ by hand.
 | `categories` | `string[]` | `[]` | Store filter categories (e.g. `["tools"]`). |
 | `mode` | `string` | `'free'` | Billing mode: `'free'`, `'subscription'`, or `'paywall'`. |
 | `authenticated` | `boolean` | `true` | `false` lets the app run signed-out (`isConnected: false`, `identity: null`). |
-| `showStatusBar` | `boolean` | `true` | `false` hides the shell status bar for this app. |
 | `shells` | `string[]` | all | Compatible shells: any of `'saas'`, `'oss'`, `'vscode'`. Omitted = all. |
 | `include` | `string[]` | — | Extra workspace-relative paths packed into the deploy zip — see [below](#packaging-extra-directories-include). |
 | `typecheck` | `boolean` | `true` | `false` = the server build skips the `tsc` gate and deploys even with type errors — a visible waiver, not a default. |
-| `billing.plans` | `object[]` | — | Pricing plans for paid modes: `{ nickname, amountCents, currency, interval, metadata? }` (Stripe-shaped). A *proposal* that rides every deploy and goes live when a version is approved for the store. Edited on the Store tab. |
+| `billing.plans` | `object[]` | — | Pricing plans for paid modes: `{ nickname, amountCents, currency, interval, metadata? }` (Stripe-shaped). A *proposal* that rides every deploy and goes live when a version is approved for the store. Edited on the Package tab's Store side tab. |
 | `contributes.configuration` | `object` | — | Settings declaration in the VS Code `contributes.configuration` shape (below). |
+
+The manifest has no status-bar or header switch: an app shows the status bar
+with `<AppLayout showStatus>`, and a `showStatusBar` or `showHeader` key in
+the manifest is not read.
 
 Two validators apply to the slug. The scaffold and the New App wizard
 require `^[a-z][a-zA-Z0-9_-]*$` (a lowercase first letter: `s3-explorer`,
@@ -1064,9 +1070,8 @@ or `rocketride_graph` belong to the organization, team or person the node's
   place. Only a member leaving, a team being deleted or an organization being
   deleted retains a database; after 30 days it is dumped and deleted.
 - An open transaction holds one of the database's server connections until
-  it ends, and each server process allows 3 open transactions per database
-  at once (a `begin` past that is refused, naming the limit); there are no
-  storage, table or query-rate quotas. Backups cover the whole cluster
+  it ends; one operation runs 30 seconds at most and one result holds 1 MiB
+  and 25,000 rows at most; there are no storage, table or query-rate quotas. Backups cover the whole cluster
   only, and there is no export: read data out through the nodes.
 
 Full rules: https://docs.rocketride.ai/operate/cloud-databases
@@ -1235,8 +1240,12 @@ before authoring the `.pipe` content itself, and
 
 **Catalog nodes only.** A store app's pipelines may use only catalog nodes:
 the nodes that ship with the engine (`nodes/src/nodes` in the server repo;
-the node catalog on the docs site). A custom node (written into an
-engine's `nodes/` directory) exists only on that engine. RocketRide
+the node catalog on the docs site). A custom node (published to one
+server with `rocketride deploy add <node>.rrnode --kind node`, or read
+from the node sources a server is started with, `--nodes=<folder>`)
+exists only on that server. A node folder written by hand into the
+engine's own `nodes/` directory is never loaded: that directory holds
+the nodes runs download from the server. RocketRide
 Cloud loads none, and also refuses the few catalog nodes marked `nosaas`,
 so being in the catalog is necessary, not sufficient. Store reviewers
 reject a submission whose pipelines reference a provider outside the
@@ -1295,13 +1304,15 @@ await client.terminate(token);
 `use()` is expensive — start the pipeline once per session and keep the
 token; never start/stop around every request. `ttl` controls the idle
 shutdown window (`0` disables the timeout; the default is 15 minutes).
-The idle clock restarts on pipeline data requests and on `apaevt_*` events
-from the pipeline. Status polling, raw stdout, and debugger events do not
-reset it. The task stops after approximately `ttl` seconds without that
-activity, and its billing ends when the task stops. The engine checks idle
-time once a minute in 60-second steps, so the stop can come up to a minute
-before `ttl`. A long step that emits nothing can still hit it: size `ttl`
-to your longest quiet step plus at least a minute of margin.
+The idle clock restarts on pipeline data requests, on `apaevt_*` events
+from the pipeline, on a `use()` that returns the live task (the same spec,
+or `useExisting: true`) and on a `restart()`. Status polling, raw stdout,
+and debugger events do not reset it. The task stops after approximately
+`ttl` seconds without that activity, and its billing ends when the task
+stops. The server checks a task's idle time when its `ttl` runs out, so
+the stop begins within a fraction of a second after `ttl`, never before
+it. A long step that emits nothing can still hit it:
+size `ttl` to your longest quiet step.
 
 ### One task for everyone vs a task per user
 
@@ -1503,8 +1514,8 @@ terminated. To apply a configured timeout, start it through its schedule
 (see 'The team-service pattern' below). The scheduled timeout counts
 from the last pipeline data request; emitted events do not reset it. A
 long processing step can therefore be cut off even while emitting events.
-The timeout is approximate, using the same minute-by-minute checks
-described above. The `apaevt_task` end event carries `reason: 'ttl'`
+The timeout is checked as described above: the stop begins within a
+fraction of a second after it. The `apaevt_task` end event carries `reason: 'ttl'`
 when a timeout ended the run. An absent reason does not establish a crash:
 normal completion can also omit it. Check task status and exit information
 to distinguish other outcomes.

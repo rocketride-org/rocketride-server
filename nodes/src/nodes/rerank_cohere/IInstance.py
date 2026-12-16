@@ -27,7 +27,7 @@
 import copy
 
 from rocketlib import IInstanceBase
-from ai.common.schema import Answer, Doc, Question
+from ai.common.schema import Answer, Doc, Question, node_attachments
 from .IGlobal import IGlobal
 
 
@@ -42,6 +42,18 @@ class IInstance(IInstanceBase):
         then filtered by the configured min_score threshold. The reranked
         documents are written to the documents output lane, and an answer
         with the reranked documents is written to the answers output lane.
+
+        Only the documents an upstream node attached are reranked. Those the
+        caller put on the question they sent are not: re-emitted as new
+        documents they would reach a prompt node as if a node had found them.
+
+        Args:
+            question: The incoming question.
+
+        Raises:
+            RuntimeError: The reranker was not initialized.
+            ValueError: The question has no text, no node-attached documents,
+                or none with content.
         """
         # Deep copy to avoid mutating the shared question object in fan-out pipelines
         question = copy.deepcopy(question)
@@ -63,13 +75,16 @@ class IInstance(IInstanceBase):
         if not isinstance(query_text, str) or not query_text.strip():
             raise ValueError('No query text found in question')
 
-        # Extract document texts from the question's documents
-        if not question.documents:
+        # The documents a node attached, never those the caller sent: what this
+        # node emits reaches a prompt node as a node's documents
+        documents = node_attachments(question, 'documents')
+        if not documents:
             raise ValueError('No documents found in question to rerank')
 
+        # Extract document texts from those documents
         doc_texts = []
         original_indices = []
-        for idx, doc in enumerate(question.documents):
+        for idx, doc in enumerate(documents):
             if hasattr(doc, 'page_content'):
                 content = doc.page_content
             elif isinstance(doc, dict):
@@ -101,9 +116,9 @@ class IInstance(IInstanceBase):
         reranked_docs = []
         for result in reranked:
             # Map the rerank result index (into doc_texts) back to the
-            # original question.documents index.
+            # index into the documents that were reranked.
             original_idx = original_indices[result['index']]
-            original_doc = question.documents[original_idx]
+            original_doc = documents[original_idx]
 
             # Build a new Doc with the updated score
             if hasattr(original_doc, 'metadata'):

@@ -23,7 +23,7 @@
 
 from rocketlib import IInstanceBase
 from .IGlobal import IGlobal
-from ai.common.schema import Question
+from ai.common.schema import Question, node_attachments
 from rocketlib import debug, error, Entry
 
 
@@ -51,10 +51,45 @@ class IInstance(IInstanceBase):
 
     def writeQuestions(self, question: Question):
         """
-        Collect questions for merging; the raw question is not passed downstream.
+        Collect a question for merging; the raw question is not passed downstream.
+
+        Carried forward: its questions, its conversation, and the context,
+        documents and instructions an upstream NODE attached to it. A prompt fed
+        by another prompt (a chain, or a join of two branches) therefore refines
+        what came before it instead of dropping it. Upstream items keep their
+        arrival order and come before this node's own instructions, which flush
+        adds last.
+
+        Not carried: the context, documents and instructions the caller put on
+        the question they sent (recorded where it entered the pipeline). In a
+        published agent they would otherwise reach the model ahead of the
+        publisher's instructions. The caller's question text and conversation
+        are carried.
+
+        Args:
+            question: The incoming question.
+
+        Raises:
+            The engine's PreventDefault error, always (preventDefault), so the
+            engine does not forward the raw question.
         """
+        # The questions it asks, in arrival order
         for q in question.questions:
             self.question.addQuestion(q.text)
+
+        # What an upstream node attached, never what the caller attached to
+        # their own question. Two branches of a diamond carry the same input,
+        # so an item already held (equal as the Question type stores it) is
+        # held once.
+        for context in node_attachments(question, 'context'):
+            if context not in self.question.context:
+                self.question.addContext(context)
+        for document in node_attachments(question, 'documents'):
+            if document not in self.question.documents:
+                self.question.addDocuments(document)
+        for instruction in node_attachments(question, 'instructions'):
+            self._add_instruction_once(instruction.subtitle, instruction.instructions)
+
         # Chat clients send the conversation so far as the question's history, and
         # the raw question no longer goes downstream, so the merged one keeps it.
         # A turn has one conversation, so only the first history is kept.
@@ -93,9 +128,34 @@ class IInstance(IInstanceBase):
         self.question.addContext(table)
         return self.preventDefault()
 
+    def _add_instruction_once(self, title: str, text: str):
+        """
+        Add an instruction unless an equal one is already held.
+
+        The instruction is built by the Question type itself, so "equal" means
+        equal as that type stores it: same title and same text.
+
+        Args:
+            title: The instruction's title.
+            text: The instruction's text.
+        """
+        # Build it the way the type does, then drop it if an earlier one equals it
+        self.question.addInstruction(title, text)
+        added = self.question.instructions[-1]
+        if added in self.question.instructions[:-1]:
+            self.question.instructions.pop()
+
     def _received_input(self):
-        """Whether anything at all was written to this node during the turn."""
-        return any(getattr(self.question, lane, None) for lane in ('context', 'questions', 'documents', 'messages'))
+        """
+        Whether anything at all was written to this node during the turn.
+
+        Instructions count: before flush adds this node's own, the only ones
+        held are those an upstream node attached, and they are input.
+        """
+        return any(
+            getattr(self.question, lane, None)
+            for lane in ('context', 'questions', 'documents', 'messages', 'instructions')
+        )
 
     def _shape(self) -> str:
         """
@@ -135,10 +195,12 @@ class IInstance(IInstanceBase):
             # caller's parameter or environment may set them per call)
             instructions = list(self.settings.instructions)
 
-            # Add each instruction to the question
+            # Add each instruction after the upstream ones, so this node refines
+            # what came before it; one an upstream prompt already attached is
+            # not repeated
             for i, instruction in enumerate(instructions):
                 instruction_name = f'User Instruction {i + 1}' if len(instructions) > 1 else 'User Instruction'
-                self.question.addInstruction(instruction_name, instruction)
+                self._add_instruction_once(instruction_name, instruction)
 
             # The question's shape, never its words: the prompt is the caller's
             # question, conversation, documents and text, never the engine log's

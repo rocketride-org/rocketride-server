@@ -42,6 +42,14 @@ from rocketlib.types import IInvokeLLM
 from .IGlobal import DEFAULT_MAX_EXECUTE_ROWS, IGlobal
 from .utils import _parse_is_valid
 
+# What the caller gets for a question failure whose text the node did not write; the cause goes to
+# the log only, since an exception's text can carry the LLM's reply or a driver's internals
+_QUESTION_FAILED = 'Failed to answer the question'
+
+
+class _QuestionFailed(RuntimeError):
+    """A question failure with a message this node wrote for the caller, raised when no lane can carry it."""
+
 
 class IInstance(IInstanceBase):
     """ArangoDB-specific instance state."""
@@ -318,6 +326,10 @@ class IInstance(IInstanceBase):
 
         lanes = self.instance.getListeners()
 
+        # The lanes this question's answer has already reached: a failure after
+        # them goes only to the others, never after a real answer on the same lane
+        written = set()
+
         try:
             query_json = self._buildAqlQuery(question_text)
             is_valid = _parse_is_valid(query_json.get('isValid', False))
@@ -328,16 +340,23 @@ class IInstance(IInstanceBase):
 
             if executed:
                 result = self.IGlobal._run_query(aql, max_rows=self.settings['max_execute_rows'])
+            elif query_json.get('error'):
+                # Exhausted validation -> the EXPLAIN error, reported as the failure
+                # it is (never the rejected query as an answer)
+                self._emitFailure(str(query_json['error']), lanes)
+                return
             else:
-                # Off-topic question -> the LLM's text answer; exhausted validation
-                # -> the EXPLAIN error (don't emit the rejected query as an answer).
-                result = query_json.get('error') or aql
+                # Off-topic question -> the LLM's text answer
+                result = aql
 
+            # Each lane is recorded once its write has gone out
             if 'text' in lanes:
                 self.instance.writeText(str(result))
+                written.add('text')
 
             if 'table' in lanes and executed and result:
                 self.instance.writeTable(self._formatResultAsMarkdown(result))
+                written.add('table')
 
             if 'answers' in lanes:
                 answer = Answer()
@@ -346,9 +365,43 @@ class IInstance(IInstanceBase):
                 else:
                     answer.setAnswer(str(result))
                 self.instance.writeAnswers(answer)
+                written.add('answers')
 
         except Exception as e:
+            # A rejection above already failed the question with its own message
+            if isinstance(e, _QuestionFailed):
+                raise
+
+            # Any other failure: the cause goes to the log, and the caller learns the
+            # question failed, on the wired lanes the answer has not reached yet or
+            # (with none left to carry it) by the raise
             error(f'Error handling question: {e}')
+            self._emitFailure(_QUESTION_FAILED, [lane for lane in lanes if lane not in written])
+
+    def _emitFailure(self, message: str, lanes) -> None:
+        """
+        Report a failed question on the wired text and answers lanes.
+
+        Args:
+            message: The sentence the caller reads.
+            lanes: The wired output lanes.
+
+        Raises:
+            _QuestionFailed: Neither the text nor the answers lane is wired, so no
+                lane carries the failure; the question fails with ``message``
+                instead of completing with no output.
+        """
+        # A table carries no error: with no text or answers lane the object itself fails
+        if 'text' not in lanes and 'answers' not in lanes:
+            raise _QuestionFailed(message)
+
+        # The message goes out the way this node writes any text answer
+        if 'text' in lanes:
+            self.instance.writeText(message)
+        if 'answers' in lanes:
+            answer = Answer()
+            answer.setAnswer(message)
+            self.instance.writeAnswers(answer)
 
     # ------------------------------------------------------------------
     # AQL query building

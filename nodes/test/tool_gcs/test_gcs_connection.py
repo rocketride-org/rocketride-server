@@ -418,6 +418,7 @@ def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by(gcs,
         assert iglobal.may_read('bucketx') is False, 'a cross-kind range is not a pattern of this grammar'
         assert iglobal.may_read('bucket1') is False, 'a POSIX negation is not this grammar either'
         assert iglobal.may_read('') is False, 'no bucket is named by no name'
+        assert iglobal.may_read('logs-*') is False, 'a pattern is a list entry, never a bucket a call names'
     finally:
         iglobal.endGlobal()
 

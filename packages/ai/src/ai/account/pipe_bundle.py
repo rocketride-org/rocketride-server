@@ -56,6 +56,7 @@ from rocketlib import debug
 
 from ai.account.deployment_backend import artifact_content_dir
 from ai.account.roots import KIND_ORG, format_root
+from ai.account.store import fold_path
 
 # ==== Limits ==================================================================
 
@@ -67,6 +68,23 @@ MAX_PIPE_ICON_BYTES = 256 * 1024
 
 #: The cap on any other bundled file, a readme image for one (the app packer's bound).
 MAX_PIPE_FILE_BYTES = 10 * 1024 * 1024
+
+#: The listing's title (a pipe's root ``name``, an app's ``appManifest.name``), a tagline and a link's label, in
+#: characters (code points): one line on a store card, the bound the shell contract puts on a page title.
+MAX_LISTING_TITLE = 300
+
+#: The listing's description (a pipe's root ``description``, an app's ``appManifest.description``), in characters:
+#: the bound the shell contract puts on a page description. The long form is the readme.
+MAX_LISTING_DESCRIPTION = 1000
+
+#: The most entries ``categories`` and ``tags`` each hold, and the most ``links``.
+MAX_LISTING_ENTRIES = 20
+
+#: One category or tag, in characters: a word or two on a chip.
+MAX_LISTING_TERM = 64
+
+#: One link's URL, in characters: the bound the shell contract puts on a URL.
+MAX_LISTING_URL = 2048
 
 #: The dir under a pipe version's content dir that holds the bundle's files: its serving root.
 PIPE_STORE_DIR = 'store'
@@ -141,8 +159,64 @@ def _check_billing(value: Any) -> Dict[str, Any]:
     return {'plans': [dict(plan) for plan in plans]}
 
 
+def listing_text_problems(fields: Dict[str, Any], prefix: str) -> List[str]:
+    """
+    Why a listing's text fields do not fit the store: one line per field past its bound, naming it.
+
+    The one rule for both kinds: a pipe's store block and root keys, and an
+    app's ``appManifest``. Only the bounds are checked here; a field of the
+    wrong type is the caller's own shape check's to refuse, and is skipped.
+    Lengths are characters (code points).
+
+    Args:
+        fields: The listing's fields as given: any of ``name`` and
+            ``tagline`` (:data:`MAX_LISTING_TITLE`), ``description``
+            (:data:`MAX_LISTING_DESCRIPTION`), ``categories`` and ``tags``
+            (:data:`MAX_LISTING_ENTRIES` entries of :data:`MAX_LISTING_TERM`)
+            and ``links`` (:data:`MAX_LISTING_ENTRIES` labels of
+            :data:`MAX_LISTING_TITLE`, URLs of :data:`MAX_LISTING_URL`).
+        prefix: What names a field in a message (``store.``, ``appManifest.``).
+
+    Returns:
+        ``<prefix><field>: ...`` for each field past its bound; empty when every one fits.
+    """
+    problems: List[str] = []
+
+    # Step 1: the one-line and the paragraph texts
+    texts = (('name', MAX_LISTING_TITLE), ('tagline', MAX_LISTING_TITLE), ('description', MAX_LISTING_DESCRIPTION))
+    for key, bound in texts:
+        value = fields.get(key)
+        if isinstance(value, str) and len(value) > bound:
+            problems.append(f'{prefix}{key}: at most {bound} characters ({len(value)} given)')
+
+    # Step 2: the term lists, by count and by entry
+    for key in ('categories', 'tags'):
+        value = fields.get(key)
+        if not isinstance(value, list):
+            continue
+        if len(value) > MAX_LISTING_ENTRIES:
+            problems.append(f'{prefix}{key}: at most {MAX_LISTING_ENTRIES} entries ({len(value)} given)')
+        elif any(isinstance(term, str) and len(term) > MAX_LISTING_TERM for term in value):
+            problems.append(f'{prefix}{key}: each entry at most {MAX_LISTING_TERM} characters')
+
+    # Step 3: the links, by count, then each label and URL
+    links = fields.get('links')
+    if isinstance(links, dict):
+        if len(links) > MAX_LISTING_ENTRIES:
+            problems.append(f'{prefix}links: at most {MAX_LISTING_ENTRIES} links ({len(links)} given)')
+        elif any(isinstance(label, str) and len(label) > MAX_LISTING_TITLE for label in links):
+            problems.append(f'{prefix}links: each label at most {MAX_LISTING_TITLE} characters')
+        elif any(isinstance(url, str) and len(url) > MAX_LISTING_URL for url in links.values()):
+            problems.append(f'{prefix}links: each URL at most {MAX_LISTING_URL} characters')
+    return problems
+
+
 def validate_store_block(pipeline: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The pipe's root ``store`` block, checked, or None when the pipe carries none.
+
+    The listing's text is bounded with it (:func:`listing_text_problems`):
+    the block's own fields, and the pipe's root ``name`` and ``description``,
+    which are the listing's title and description.
 
     Args:
         pipeline: The pipe's JSON.
@@ -155,7 +229,8 @@ def validate_store_block(pipeline: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     Raises:
         ValueError: The block is not an object, carries an unknown key, a
             value of the wrong type, a mode outside :data:`STORE_MODES`, a
-            declared path outside the folder, or a malformed billing block.
+            declared path outside the folder, a malformed billing block, or
+            a listing text past its bound.
     """
     if 'store' not in pipeline:
         return None
@@ -195,6 +270,12 @@ def validate_store_block(pipeline: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         out['mode'] = block['mode']
     if 'billing' in block:
         out['billing'] = _check_billing(block['billing'])
+
+    # Step 3: the listing's text within its bounds: the pipe's title and description, then the block's fields
+    root = {key: pipeline[key] for key in ('name', 'description') if key in pipeline}
+    problems = listing_text_problems(root, 'pipeline.') + listing_text_problems(out, 'store.')
+    if problems:
+        raise ValueError('; '.join(problems))
     return out
 
 
@@ -226,6 +307,26 @@ def declared_files(block: Optional[Dict[str, Any]]) -> Dict[str, str]:
     return {key: block[key] for key in ('icon', 'readme') if block and block.get(key)}
 
 
+def _role_key(name: str) -> str:
+    """
+    The one spelling of a bundle path for every spelling some store writes as the same file.
+
+    The store's path rule (``file_store.normalize_path``) turns ``\\`` into
+    ``/`` and drops empty and ``.`` segments, and a store on a volume that
+    folds names (``store.fold_path``) writes ``README.md`` and ``readme.MD``
+    as one file. The key does both, on every store, so a bundle is judged
+    the same wherever it is deployed.
+
+    Args:
+        name: A zip entry name or a declared path.
+
+    Returns:
+        The path, ``/``-joined without empty or ``.`` segments, folded.
+    """
+    parts = [part for part in name.replace('\\', '/').split('/') if part not in ('', '.')]
+    return fold_path('/'.join(parts))
+
+
 # ==== Read ====================================================================
 
 
@@ -234,7 +335,9 @@ def read_pipe_bundle(data: bytes) -> PipeBundle:
 
     The caps are per role: the file the block names as ``readme`` may hold
     :data:`MAX_PIPE_README_BYTES`, the ``icon`` :data:`MAX_PIPE_ICON_BYTES`,
-    every other entry :data:`MAX_PIPE_FILE_BYTES`. Presence of a declared
+    every other entry :data:`MAX_PIPE_FILE_BYTES`. An entry takes a role's
+    cap when the store would write it as that role's file (:func:`_role_key`),
+    whatever its spelling in the zip. Presence of a declared
     file is NOT checked here: that is the content stage's job
     (:func:`write_pipe_content`), so a missing file fails the version
     instead of refusing the deploy.
@@ -275,14 +378,17 @@ def read_pipe_bundle(data: bytes) -> PipeBundle:
     if not isinstance(pipeline, dict) or not pipeline:
         raise ValueError(f'{pipes[0]} must hold a non-empty JSON object')
 
-    # Step 2: every other entry under its role's cap
+    # Step 2: every other entry under its role's cap. The role is the file the store writes: an entry that is
+    # another spelling of the declared readme or icon (another case, a './' or '//', a backslash) lands on that
+    # same file on a store that folds names or paths, so it takes that role's cap whatever its spelling
     declared = declared_files(validate_store_block(pipeline))
-    caps = {declared.get('readme'): MAX_PIPE_README_BYTES, declared.get('icon'): MAX_PIPE_ICON_BYTES}
+    roles = (('readme', MAX_PIPE_README_BYTES), ('icon', MAX_PIPE_ICON_BYTES))
+    caps = {_role_key(declared[key]): cap for key, cap in roles if declared.get(key)}
     entries: List[str] = []
     for name in names:
         if name == pipes[0]:
             continue
-        cap = caps.get(name, MAX_PIPE_FILE_BYTES)
+        cap = caps.get(_role_key(name), MAX_PIPE_FILE_BYTES)
         if archive.getinfo(name).file_size > cap:
             raise ValueError(f'{name} exceeds {cap} bytes')
         entries.append(name)
