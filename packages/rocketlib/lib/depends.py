@@ -483,7 +483,23 @@ def _get_scope_path() -> str:
 
 
 def _uv_relpath(path: str, exe_dir: str) -> str:
-    """``path`` relative to exe_dir (the uv subprocess's cwd); as given when it is on another drive than the engine."""
+    """
+    ``path`` relative to exe_dir (the uv subprocess's cwd); as given when it is on another drive than the engine.
+
+    Every file named to uv through a file-list option (``-c``/``--constraints``,
+    ``--override``, ``--excludes``) goes through here: uv splits those values on
+    whitespace, so an absolute path under a folder with a space names files that
+    do not exist. The engine's cache lies under exe_dir, so its relative form holds
+    no space. Single-path values (the compile's input, ``--output-file``, ``-r``,
+    ``--target``) and include lines inside a requirements file are read whole.
+
+    Args:
+        path: The file to name to uv.
+        exe_dir: The folder uv runs in.
+
+    Returns:
+        The path relative to exe_dir, or ``path`` itself when it has no relative form.
+    """
     try:
         return os.path.relpath(path, exe_dir)
     except ValueError:
@@ -1314,7 +1330,8 @@ def _compile_constraints(
     ]
     args.extend(_override_args(exe_dir, overrides_path))
     if base_path:
-        args.extend(['--constraints', base_path])
+        # Relative to cwd (exe_dir): uv splits the value on whitespace, as for -c and --override
+        args.extend(['--constraints', _uv_relpath(base_path, exe_dir)])
     debug(f'Compile: {args}')
 
     def compile_once() -> subprocess.CompletedProcess:
@@ -2178,7 +2195,7 @@ def _write_excludes_args(names: list[str], exe_dir: str) -> list[str]:
     with open(path, 'w', encoding='utf-8') as f:
         f.write(''.join(f'{name}\n' for name in names))
     # Relative to cwd (exe_dir) — uv splits the value on whitespace (#1256).
-    return ['--excludes', os.path.relpath(path, exe_dir)]
+    return ['--excludes', _uv_relpath(path, exe_dir)]
 
 
 def _install_dry_run(requirements_path: str, constraints_path: str) -> list[str]:
@@ -2210,7 +2227,7 @@ def _install_dry_run(requirements_path: str, constraints_path: str) -> list[str]
     # uv splits --excludes on whitespace, so an absolute path with a space (macOS
     # "Application Support") breaks resolution; pass it relative to the cwd (exe_dir).
     # See #1256.
-    args.extend(['--excludes', os.path.relpath(_write_excludes_file(), exe_dir)])
+    args.extend(['--excludes', _uv_relpath(_write_excludes_file(), exe_dir)])
 
     args.extend(_constraints_args(constraints_path, exe_dir))
     args.extend(_override_args(exe_dir))
@@ -2343,7 +2360,7 @@ def _install_requirements_inner(requirements_path: str, constraints_path: str):
     ]
 
     # Relative to cwd (exe_dir) — see the --excludes note in _install_dry_run (#1256).
-    uv_args.extend(['--excludes', os.path.relpath(_write_excludes_file(), exe_dir)])
+    uv_args.extend(['--excludes', _uv_relpath(_write_excludes_file(), exe_dir)])
 
     uv_args.extend(_constraints_args(constraints_path, exe_dir))
     uv_args.extend(_write_excludes_args(hook_excludes, exe_dir))

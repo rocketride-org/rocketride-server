@@ -38,6 +38,8 @@ them:
   other writes;
 * a close finishes only a whole stream: a frame missing, or a streamed write
   that never ended, fails the close;
+* a close waits for a write, or a tool call, still running on its pipe, and a
+  frame that arrives for a pipe already closed is refused;
 * a cancel answers the waiting writes with the request's own code;
 * what a pipe keeps is bounded: the frames not yet written, and a value being
   put together.
@@ -448,6 +450,195 @@ async def test_a_cancelled_stream_closes_with_the_requests_code_not_the_streams_
 
     with pytest.raises(RequestCancelled):
         await conn._close({}, {'pipeId': 1})
+
+
+async def test_a_close_waits_for_an_ordinary_write_still_running_on_the_pipe(monkeypatch):
+    """A write runs on a worker thread: the close gives the object to the engine only once that thread is done with it."""
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    started, release = threading.Event(), threading.Event()
+    order = []
+
+    def slow(data):
+        """The pipeline takes the write slowly; the close arrives meanwhile."""
+        started.set()
+        release.wait(5)
+        order.append('written')
+
+    conn_pipe.pipe.writeTagData.side_effect = slow
+    conn_pipe.pipe.writeTagEndObject.side_effect = lambda: order.append('ended')
+    conn_pipe.pipe.close.side_effect = lambda: order.append('closed')
+
+    writing = asyncio.ensure_future(conn._write({}, {'pipeId': 1, 'data': b'a'}))
+    await asyncio.to_thread(started.wait, 5)
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    await _settle()
+    assert order == [], 'the close reached the engine while the write was still running'
+    assert not closing.done()
+
+    release.set()
+    await writing
+    body = await closing
+
+    assert order == ['written', 'ended', 'closed']
+    assert body['objectId'] == 'obj-1' and 'error' not in body
+
+
+async def test_a_close_waits_for_a_write_that_fails_and_still_closes_the_pipe(monkeypatch):
+    """The wait is for the write to end, not to succeed: its error is the write's answer, and the close goes on."""
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    started, release = threading.Event(), threading.Event()
+    order = []
+
+    def failing(data):
+        """The pipeline fails the write, after the close arrived."""
+        started.set()
+        release.wait(5)
+        order.append('failed')
+        raise RuntimeError('node blew up')
+
+    conn_pipe.pipe.writeTagData.side_effect = failing
+    conn_pipe.pipe.close.side_effect = lambda: order.append('closed')
+
+    writing = asyncio.ensure_future(conn._write({}, {'pipeId': 1, 'data': b'a'}))
+    await asyncio.to_thread(started.wait, 5)
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    await _settle()
+    assert order == [], 'the close reached the engine while the write was still running'
+
+    release.set()
+    with pytest.raises(RuntimeError, match='node blew up'):
+        await writing
+    await closing
+
+    assert order == ['failed', 'closed']
+    assert 1 not in conn._closing
+
+
+async def test_a_close_waits_for_a_tool_call_still_running_on_the_pipe(monkeypatch):
+    """A tool call on the caller's pipe is work on that pipe too: the close waits for it as for a write."""
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    started, release = threading.Event(), threading.Event()
+    order = []
+
+    def slow_tool(call, pipe, caller):
+        """The tool takes its time; the close arrives meanwhile."""
+        started.set()
+        release.wait(5)
+        order.append('tool')
+        return 'done', 21
+
+    monkeypatch.setattr(conn, '_tool_call', slow_tool)
+    conn_pipe.pipe.close.side_effect = lambda: order.append('closed')
+
+    calling = asyncio.ensure_future(conn._tool({}, {'tool': 'ask', 'pipeId': 1}))
+    await asyncio.to_thread(started.wait, 5)
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    await _settle()
+    assert order == [], 'the close reached the engine while the tool call was still running'
+
+    release.set()
+    assert await calling == {'result': 'done', 'traceId': 21}
+    await closing
+
+    assert order == ['tool', 'closed']
+
+
+async def test_a_cancel_ends_the_write_a_close_is_waiting_for(monkeypatch):
+    """A cancel reaches the pipe while its close waits for the write, and decides the close."""
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    started = threading.Event()
+    cancelled = threading.Event()
+    order = []
+
+    def until_cancelled(data):
+        """A node's work, which stops when the request is cancelled."""
+        started.set()
+        cancelled.wait(5)
+        order.append('stopped')
+        raise RuntimeError('stopped')
+
+    conn_pipe.pipe.writeTagData.side_effect = until_cancelled
+    conn_pipe.pipe.cancel.side_effect = lambda: cancelled.set() or True
+    conn_pipe.pipe.close.side_effect = lambda: order.append('closed')
+
+    writing = asyncio.ensure_future(conn._write({}, {'pipeId': 1, 'data': b'a'}))
+    await asyncio.to_thread(started.wait, 5)
+    closing = asyncio.ensure_future(conn._close({}, {'pipeId': 1}))
+    await _settle()
+    assert order == [], 'the close reached the engine while the write was still running'
+
+    await conn._cancel({}, {'pipeId': 1})
+
+    with pytest.raises(RuntimeError, match='stopped'):
+        await writing
+    with pytest.raises(RequestCancelled):
+        await closing
+    assert order == ['stopped', 'closed']
+    conn_pipe.pipe.writeTagEndObject.assert_not_called()
+
+
+async def test_a_close_whose_write_never_returns_answers_at_its_deadline_and_the_write_frees_the_slot(monkeypatch):
+    """The close answers an error at its deadline; the pipe goes back and the slot is freed once, when the write ends."""
+    monkeypatch.setattr(data_conn, 'CONST_DATA_PIPE_TIMEOUT', 0.1)
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    entry = conn_pipe.entry
+    conn._pipe_sem = asyncio.Semaphore(1)
+    await conn._pipe_sem.acquire()
+    conn_pipe.semaphore_acquired = True
+    started, release = threading.Event(), threading.Event()
+    order = []
+
+    def stuck(data):
+        """A node's write that does not return until the test lets it."""
+        started.set()
+        release.wait(5)
+        order.append('written')
+
+    conn_pipe.pipe.writeTagData.side_effect = stuck
+    conn_pipe.pipe.writeTagEndObject.side_effect = lambda: order.append('ended')
+    conn_pipe.pipe.close.side_effect = lambda: order.append('closed')
+    put_back = conn._server._target.putPipe
+    put_back.side_effect = lambda pipe: order.append('put back')
+
+    writing = asyncio.ensure_future(conn._write({}, {'pipeId': 1, 'data': b'a'}))
+    await asyncio.to_thread(started.wait, 5)
+    try:
+        # The close answers at its deadline, with nothing run beside the write and the slot still held
+        with pytest.raises(TimeoutError, match='did not finish'):
+            await asyncio.wait_for(conn._close({}, {'pipeId': 1}), 3)
+        await _settle()
+        assert order == [], 'the close reached the engine while the write was still running'
+        assert conn._pipe_sem._value == 0 and put_back.call_count == 0
+        # The request is cancelled so a slow write stops at its next node, and a cancel frame still reaches it
+        conn_pipe.pipe.cancel.assert_called()
+        assert conn._closing[1] is conn_pipe
+    finally:
+        release.set()
+
+    # The write ends: the pipe goes back failed, with no END framing, and the slot is released once
+    await writing
+    await _settle()
+    assert order == ['written', 'put back']
+    assert put_back.call_count == 1 and conn._pipe_sem._value == 1
+    entry.completionCode.assert_called()
+    assert conn_pipe.has_failed and 1 not in conn._closing
+
+
+async def test_a_frame_for_a_pipe_already_closed_is_refused_at_its_acknowledged_write(monkeypatch):
+    """Nothing answers an event, so the refusal a sender gets is its next acknowledged write's: every streamed write ends on one."""
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+
+    await conn._close({}, {'pipeId': 1})
+    conn.debug_message.reset_mock()
+
+    # The frames of a write whose close overtook it: the event is dropped with a debug line
+    _event(conn, 0, b'a')
+    assert conn_pipe.stream_pending == {}
+    assert any('A stream frame was dropped' in str(call) for call in conn.debug_message.call_args_list)
+    # and the write that ends the streamed write answers with an error
+    with pytest.raises(ValueError, match='Write pipe with id 1 not found'):
+        await conn._write({}, {'pipeId': 1, 'streamSeq': 1, 'data': b'b', 'streamEnd': True})
+    assert _raw_written(conn_pipe) == []
 
 
 # ---------------------------------------------------------------------------

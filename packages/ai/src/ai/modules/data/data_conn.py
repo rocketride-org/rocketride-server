@@ -29,6 +29,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from email.message import Message
+from email.utils import collapse_rfc2231_value
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
 from starlette.websockets import WebSocketDisconnect
 from rocketride.core.constants import STREAM_EVENT
@@ -41,7 +43,7 @@ from ai.constants import (
 )
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
-from ai.common.schema import Question, Doc, Answer
+from ai.common.schema import Question, Doc, Answer, mark_caller_attachments
 
 # The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
 # text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
@@ -461,12 +463,17 @@ class DataConnPipe:
     created_time: float = field(default_factory=time.time)  # Track when pipe was created
     last_activity_time: float = field(default_factory=time.time)  # Track last write/close activity
     in_use: bool = False  # True while a sync operation (write) is actively running in a thread
+    # One future per write or tool call running on the pipe in a worker thread, done when it has
+    # ended: what a close waits for before the object goes to the engine (DataConn._work_settles)
+    in_flight: Any = field(default_factory=set)
+    # The task that puts the pipe back once the work a timed-out close left running ends (DataConn._release_after_work)
+    released_after_work: Any = None
     cancelled: bool = False  # Set when the engine accepted a cancel frame; read by the close and the tool dispatch
     trace_id: int = None  # The request tree this binding started (plan 7.4)
     correlation_id: str = None  # The server-minted request id this pipe was opened for (ALB seam 7)
     caller: Optional[Dict[str, Any]] = None  # The server-set caller context stamped on the pipe (plan 5.3)
     hold_started: float = None  # perf_counter at getPipe(): the billable hold starts after admission (plan 8.1)
-    text_decoder: Any = None  # Incremental UTF-8 decoder for the text lane, created on the first write
+    text_decoder: Any = None  # Incremental decoder for the text lane in the declared charset, made on the first write
     text_parts: Any = None  # Text-lane body decoded so far, written as one text when the pipe closes
     text_bytes: int = 0  # Text-lane bytes received so far, checked against TEXT_LANE_HOLD_BYTES
     # A streamed pipe's frames, put in order here (DataConn._stream_put)
@@ -488,6 +495,89 @@ class ToolCall:
     node_id: str  # The node that owns it, or '' for the first node of the chain that does
     input: Dict[str, Any]  # The arguments forwarded to the tool
     label: str  # 'node.tool()' or 'tool()': the document name of the call's BEGIN/END
+
+
+def _declared_charset(mime_type: Optional[str]) -> Optional[str]:
+    """
+    The charset a MIME type declares (``text/plain; charset=ISO-8859-1``), or None.
+
+    Args:
+        mime_type: The MIME type the pipe was opened with.
+
+    Returns:
+        The charset as declared, unquoted; None when the type declares none.
+    """
+    # No type, no declaration
+    if not mime_type:
+        return None
+
+    # The parameters as the standard library reads a Content-Type header: a quoted value is taken whole,
+    # so a ';' or a 'charset=' inside another parameter's quotes is never read as a declaration
+    header = Message()
+    header['content-type'] = mime_type
+    value = header.get_param('charset')
+
+    # An RFC 2231 value (charset*=) arrives as (encoding, language, text): the text is the charset
+    if isinstance(value, tuple):
+        value = collapse_rfc2231_value(value)
+
+    # Single quotes are no MIME quoting, but senders write them; an empty value declares nothing
+    charset = (value or '').strip().strip('"\'')
+    return charset or None
+
+
+#: Charset names senders write that Python knows only under another name, keyed lowercase with ``_`` for ``-``.
+#: ``windows-874`` (the Thai Windows code page) is Python's ``cp874``.
+_CHARSET_NAMES = {'windows_874': 'cp874'}
+
+
+#: Text codecs a body is never decoded in, by canonical name (``codecs.lookup(...).name``, ``-`` read as ``_``).
+#: The escape codecs and UTF-7 let ASCII bytes stand for any character, so a body could carry text that no
+#: byte of it shows; IDNA and Punycode are host-name encodings, not charsets; ``undefined`` refuses every
+#: byte; ``mbcs`` and ``oem`` are the Windows code pages of whatever host runs the engine. The codecs that are
+#: not text encodings at all (zlib, bz2, base64, ...) are refused by ``_is_text_encoding`` instead.
+REFUSED_TEXT_CODECS = frozenset(
+    {'unicode_escape', 'raw_unicode_escape', 'utf_7', 'idna', 'punycode', 'undefined', 'mbcs', 'oem'}
+)
+
+
+def _text_decoder(charset: str) -> Any:
+    """
+    An incremental decoder for a body in ``charset``, when it is a plain text charset.
+
+    The charset is whatever the sender declared, so it is checked before it
+    is used: a codec that is no text encoding (``zlib``, ``bz2``, ``base64``)
+    would decompress or transform the body, with no bound on what it
+    expands to, and those in ``REFUSED_TEXT_CODECS`` would read ASCII bytes as
+    other characters. Each is refused. A name Python does not know at all
+    (``unknown-8bit`` and ``binary`` from libmagic, a vendor's own name) is
+    read as UTF-8, the charset of a type that declares none: senders declare
+    such names for bodies that are UTF-8 or ASCII, and invalid bytes still
+    fail the write.
+
+    Args:
+        charset: The declared charset, as written.
+
+    Returns:
+        A fresh ``codecs.IncrementalDecoder`` for it, UTF-8's for a name Python does not know.
+
+    Raises:
+        LookupError: Python knows the codec, and it is not one a body is decoded in; the message names it.
+    """
+    # The one name senders write that Python knows only under another
+    name = _CHARSET_NAMES.get(charset.strip().lower().replace('-', '_'), charset)
+
+    # A name no codec answers to is read as UTF-8, as an undeclared charset is (a name holding a NUL
+    # character raises ValueError rather than LookupError, and is no codec's name either)
+    try:
+        info = codecs.lookup(name)
+    except (LookupError, ValueError):
+        info = codecs.lookup('utf-8')
+
+    # A text encoding, and not one of the refused ones, under any of its aliases
+    if not info._is_text_encoding or info.name.replace('-', '_') in REFUSED_TEXT_CODECS:
+        raise LookupError(f'{charset!r} is not a text charset a body can be decoded in')
+    return info.incrementaldecoder()
 
 
 class DataConn(DAPConn):
@@ -669,7 +759,11 @@ class DataConn(DAPConn):
         Nothing answers an event, so a frame that names no open pipe, or a
         pipe open for another request, is dropped with a debug line: the
         server checked the pipe before it forwarded the frame, and the
-        stream's next ``write`` would be refused the same way.
+        stream's next ``write`` would be refused the same way. A pipe that
+        was closed, or whose close is running, is such a pipe: the binding
+        left the map when its close began, so the frame is dropped here and
+        the acknowledged ``write`` every streamed write ends on answers its
+        sender with ``Write pipe with id N not found`` (``_binding_for``).
 
         Args:
             body: The event's body: ``pipeId``, ``streamSeq``, ``data``, and the server's ``_caller``.
@@ -1039,21 +1133,25 @@ class DataConn(DAPConn):
             mime_type: MIME type of the content. Can be a standard MIME type or
                       a special 'lane/*' format to directly target a specific lane
                       (e.g., 'lane/text', 'lane/questions', 'lane/documents').
+                      Parameters after the type (``; charset=...``) never
+                      take part in routing: only the text decoder reads them.
             pipe_instance: The pipe instance to check for available listeners
         """
+        # The type without its parameters (a declared charset is the text decoder's alone), and its
+        # lowercase form, which every comparison below reads
+        mime_bare = mime_type.split(';', 1)[0].strip()
+        mime_base = mime_bare.lower()
+
         # Direct lane specification: 'lane/{lane_name}' bypasses MIME type detection
         # This allows callers to directly target a specific lane (useful for testing)
-        if mime_type.startswith('lane/'):
-            return mime_type[5:]  # Extract lane name after 'lane/'
+        if mime_base.startswith('lane/'):
+            return mime_bare[5:]  # Extract lane name after 'lane/', as the caller wrote it
 
         # Get the listeners on this pipe
         listeners = pipe_instance.getListeners()
 
-        # The MIME type without parameters such as charset
-        mime_base = mime_type.split(';', 1)[0].strip().lower()
-
         # If this is rocketlib tag data, we can send it out directly on the tag lane
-        if mime_type == 'application/rocketlib-tag':
+        if mime_base == 'application/rocketlib-tag':
             return 'tag'
 
         # If this is question and we have a question listener
@@ -1080,15 +1178,15 @@ class DataConn(DAPConn):
             return 'text'
 
         # If this is image content and we have an image listener
-        elif mime_type.startswith('image/') and 'image' in listeners:
+        elif mime_base.startswith('image/') and 'image' in listeners:
             return 'image'
 
         # If this is video content and we have a video listener
-        elif mime_type.startswith('video/') and 'video' in listeners:
+        elif mime_base.startswith('video/') and 'video' in listeners:
             return 'video'
 
         # If this is audio content and we have an audio listener
-        elif mime_type.startswith('audio/') and 'audio' in listeners:
+        elif mime_base.startswith('audio/') and 'audio' in listeners:
             return 'audio'
 
         # It is either an unrecognized type or no listener is available, so we
@@ -1405,8 +1503,13 @@ class DataConn(DAPConn):
         The text lane gets the body as ONE text (see _flush_text): a node such as
         `question` turns every writeText into its own question, so a body that
         arrives in two chunks would otherwise become two half-questions. The
-        decoder keeps a UTF-8 character split between chunks intact, and invalid
-        bytes still fail this write.
+        decoder decodes in the charset the sender declared with the MIME type
+        (``text/plain; charset=ISO-8859-1``), UTF-8 when it declared none; it keeps
+        a character split between chunks intact, and invalid bytes still fail
+        this write. A charset name Python does not know at all is read as
+        UTF-8; a codec Python knows that is no plain text charset (``zlib``,
+        ``base64``, ``unicode_escape``, ...: see _text_decoder) fails the first
+        write, naming it (LookupError).
 
         A body larger than TEXT_LANE_HOLD_BYTES is not held whole: the chunk that
         crosses the limit writes everything held so far, and each later chunk is
@@ -1415,13 +1518,22 @@ class DataConn(DAPConn):
         Args:
             conn_pipe: The pipe being written. Holds the decoder and the text so far.
             data: The raw bytes of this chunk.
+
+        Raises:
+            UnicodeDecodeError: The chunk holds bytes that are invalid in the body's charset.
+            LookupError: The charset the MIME type declares is a codec Python knows that is not a text charset.
         """
         if conn_pipe.text_decoder is None:
-            conn_pipe.text_decoder = codecs.getincrementaldecoder('utf-8')()
+            # The charset the sender declared with the type, else UTF-8: a body is decoded the way it was encoded
+            conn_pipe.text_decoder = _text_decoder(_declared_charset(conn_pipe.mime_type) or 'utf-8')
             conn_pipe.text_parts = []
             conn_pipe.text_bytes = 0
+
+        # The incremental decoder holds back the bytes of a character the chunk cuts, until the next chunk completes it
         text = conn_pipe.text_decoder.decode(data)
         conn_pipe.text_bytes += len(data)
+
+        # Past the hold limit everything held goes out now, and later chunks as they arrive; below it the text waits
         if conn_pipe.text_bytes > TEXT_LANE_HOLD_BYTES:
             conn_pipe.text_parts.append(text)
             text = ''.join(conn_pipe.text_parts)
@@ -1447,7 +1559,7 @@ class DataConn(DAPConn):
         binding reachable for cancel while it runs (``_closing``).
 
         Raises:
-            UnicodeDecodeError: The body ends inside a UTF-8 character.
+            UnicodeDecodeError: The body ends inside a character of its charset.
         """
         decoder = conn_pipe.text_decoder
         if decoder is None:
@@ -1936,7 +2048,9 @@ class DataConn(DAPConn):
 
         Raises:
             ValueError: The request has no data, the lane is unknown, or the data does not parse for its lane.
-            UnicodeDecodeError: Text-lane data is not valid UTF-8.
+            UnicodeDecodeError: Text-lane data is not valid in its declared charset (UTF-8 when none is declared).
+            LookupError: The text lane's declared charset is a codec Python knows that is not a text charset
+                (_text_decoder); a name Python does not know is read as UTF-8.
         """
         # Get the data to write
         if data is None:
@@ -1988,6 +2102,8 @@ class DataConn(DAPConn):
                     question = Question.model_validate_json(question_str)
                 except Exception as e:
                     raise ValueError(str(e))
+                # What the caller attached is the caller's: a prompt node carries forward only what nodes attach
+                mark_caller_attachments(question)
                 pipe.writeQuestions(question)
 
             elif lane == 'documents':
@@ -2286,6 +2402,119 @@ class DataConn(DAPConn):
             # Step 4: the pipe goes back and its hold is booked, whatever happened
             self._cleanup_pipe(conn_pipe)
 
+    @staticmethod
+    def _work_begins(conn_pipe: DataConnPipe) -> asyncio.Future:
+        """
+        Record that a write or a tool call starts running on the pipe in a worker thread.
+
+        Called on the event loop before the work is handed to its thread, so a
+        close that arrives at any moment after it finds the work recorded.
+
+        Args:
+            conn_pipe: The pipe the work runs on.
+
+        Returns:
+            The work's marker, to hand to ``_work_ends`` when the thread has returned.
+        """
+        # A future of this loop, so a close waiting on the loop wakes when the work's finally resolves it
+        running = asyncio.get_running_loop().create_future()
+
+        # In the pipe's set before the work's thread starts, so no close can miss it
+        conn_pipe.in_flight.add(running)
+        return running
+
+    @staticmethod
+    def _work_ends(conn_pipe: DataConnPipe, running: asyncio.Future) -> None:
+        """
+        Record that the work ``_work_begins`` marked has ended, whether it returned or raised.
+
+        Args:
+            conn_pipe: The pipe the work ran on.
+            running: The marker ``_work_begins`` returned.
+        """
+        # Out of the set first, so whoever the marker wakes no longer finds it there
+        conn_pipe.in_flight.discard(running)
+        if not running.done():
+            running.set_result(None)
+
+    @staticmethod
+    async def _work_settles(conn_pipe: DataConnPipe, timeout: Optional[float] = None) -> bool:
+        """
+        Wait until no write and no tool call is running on the pipe, or until ``timeout`` passes.
+
+        A write runs on a worker thread while the event loop takes the next
+        frame, so a close can arrive while the write is still inside the
+        pipeline. The engine pipe is one request's, worked by one thread at a
+        time: END framing, the nodes' close hooks and putPipe must not run
+        beside a write.
+
+        What ends a write ends the wait: its own return or failure, and a
+        cancel, which reaches a binding whose close is in flight (``_cancel``).
+        A write that never returns (a node blocked in its thread, which no
+        cancel interrupts) ends a wait that has a ``timeout``; the work is
+        still running then, and nothing may be done to the pipe until it ends.
+
+        Args:
+            conn_pipe: The pipe being closed, already out of the pipe map, so
+                no new write can start on it.
+            timeout: Seconds to wait at most; None waits for as long as the work runs.
+
+        Returns:
+            True once no work runs on the pipe; False when ``timeout`` passed with work still running.
+        """
+        # The moment the wait gives up, on the loop's clock; none without a timeout
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+
+        # Until none is left: the set is copied, since each marker leaves it as its work ends
+        while conn_pipe.in_flight:
+            remaining = None if deadline is None else deadline - loop.time()
+            if remaining is not None and remaining <= 0:
+                return False
+            await asyncio.wait(set(conn_pipe.in_flight), timeout=remaining)
+        return True
+
+    async def _release_after_work(self, conn_pipe: DataConnPipe, error: BaseException) -> None:
+        """
+        Put back a pipe whose close answered before the work on it ended, once that work has ended.
+
+        A close whose wait for the pipe's work timed out (``_close``) has
+        already answered its caller with ``error``, so nobody will close this
+        binding: when the work's thread returns (its marker resolved in its
+        ``finally``), the object is failed and the request cancelled
+        (``_abandon``), the pipe goes back (``_cleanup_pipe``), and the slot
+        the open took is released. Until then the binding stays reachable for
+        a cancel and keeps its slot, so nothing runs beside the work. A work
+        that never returns keeps the slot, as it would with no deadline.
+
+        Args:
+            conn_pipe: The binding the close left, out of the pipe map and still in ``_closing``.
+            error: What the close answered, for the object's message.
+        """
+        pipe_id = conn_pipe.pipe_id
+        try:
+            # Step 1: until the work's thread has returned; no deadline, nothing may run beside it
+            await self._work_settles(conn_pipe)
+
+            # Step 2: no longer reachable for cancel, before the pipe goes back (as a close does)
+            if self._closing.get(pipe_id) is conn_pipe:
+                del self._closing[pipe_id]
+
+            # Step 3: nobody is left to answer: failed and cancelled before putPipe closes it, so no
+            # node flushes or commits it, and counted failed; then the pipe goes back
+            self._abandon(conn_pipe, error)
+            await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
+        except Exception as e:
+            # Nobody awaits this task: the failure is logged, and the slot is still released below
+            self.debug_message(f'Error releasing pipe {pipe_id} after its work ended: {e}')
+        finally:
+            # Step 4: the binding is gone from _closing whatever failed above, and the slot goes back, once
+            if self._closing.get(pipe_id) is conn_pipe:
+                del self._closing[pipe_id]
+            if conn_pipe.semaphore_acquired:
+                self._pipe_sem.release()
+                self.debug_message(f'Released semaphore for pipe {pipe_id} after its work ended')
+
     async def _write(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle write command (no semaphore operations needed).
@@ -2325,8 +2554,10 @@ class DataConn(DAPConn):
         if conn_pipe.has_failed:
             raise ValueError(f'Write pipe with id {pipe_id} has failed')
 
-        # Execute in thread, marking pipe as in-use so the zombie detector skips it
+        # Execute in thread, marking pipe as in-use so the zombie detector skips it,
+        # and recorded on the pipe so a close that arrives meanwhile waits for it
         conn_pipe.in_use = True
+        running = self._work_begins(conn_pipe)
         try:
             await asyncio.to_thread(
                 self._exec_request, conn_pipe.trace_id, lambda: self._write_sync(conn_pipe, args.get('data', None))
@@ -2342,7 +2573,8 @@ class DataConn(DAPConn):
             # now, as a tool call's does. The clock was last set when the write
             # started, so a write longer than the timeout would otherwise leave
             # the pipe already expired and the next sweep would reap it before
-            # the client's close arrives
+            # the client's close arrives. A close waiting for this write goes on
+            self._work_ends(conn_pipe, running)
             conn_pipe.in_use = False
             self._reset_pipe_activity(conn_pipe)
         return self.build_response(request)
@@ -2555,10 +2787,24 @@ class DataConn(DAPConn):
         This operation:
         1. Validates pipe_id and removes pipe from map
         2. Resets activity timer (close is considered activity)
-        3. Closes the pipe and extracts results in thread
-        4. Cleans up resources and releases semaphore
+        3. Waits for a write or a tool call still running on the pipe
+        4. Closes the pipe and extracts results in thread
+        5. Cleans up resources and releases semaphore
 
         The semaphore acquired in _open() is released here.
+
+        A write (or a tool call) that is still running on the pipe when the
+        close arrives ends first (``_work_settles``): the close and the write
+        never work the engine pipe from two threads. A cancel ends the write,
+        and the close then answers ``TASK_CANCELLED``. The wait lasts at most
+        the pipe idle timeout (``CONST_DATA_PIPE_TIMEOUT``): a write still
+        running then (a node blocked in its thread) gets the request
+        cancelled, so the work stops at its next node boundary, and the close
+        answers ``TimeoutError``; the binding keeps its slot and goes back
+        failed when the work's thread returns (``_release_after_work``), never
+        beside it. A frame that arrives once the close has begun finds no
+        binding: an acknowledged write is refused with ``Write pipe with id N
+        not found``, an event is dropped (``_stream_frame``).
 
         A request its caller cancelled (``_cancel``) is not finished, and the
         close answers ``TASK_CANCELLED``, so the binding counts as failed here
@@ -2582,6 +2828,8 @@ class DataConn(DAPConn):
             UnicodeDecodeError: A text body ends inside a UTF-8 character.
             RequestCancelled: The request was cancelled before the engine's
                 close pass began.
+            TimeoutError: A write or a tool call on the pipe did not end within
+                ``CONST_DATA_PIPE_TIMEOUT``.
         """
         # The slot the frame names; a frame without one names nothing to close
         pipe_id = args.get('pipeId', None)
@@ -2599,9 +2847,30 @@ class DataConn(DAPConn):
         # engine decides what becomes of it, and this close fails nothing
         handed_off = False
 
+        # Whether the work on the pipe outlived this close's wait: its release
+        # is then the work's own, when its thread returns
+        work_left_running = False
+
         try:
             # Reset activity timer since close is considered activity
             self._reset_pipe_activity(conn_pipe)
+
+            # A write or a tool call still running on the pipe ends first: its worker thread
+            # is inside the pipeline, and nothing below may work the pipe beside it. The
+            # binding is out of the map, so no new one starts while this waits. The wait
+            # lasts at most the pipe idle timeout (CONST_DATA_PIPE_TIMEOUT), the time the
+            # zombie reaper gives a pipe with nothing running before it reclaims it
+            if not await self._work_settles(conn_pipe, CONST_DATA_PIPE_TIMEOUT):
+                # The work is still inside the pipeline: the request is cancelled, so a work
+                # that is only slow stops at its next node boundary (a cancel is one atomic
+                # exchange, safe beside the work), and the close answers now
+                work_left_running = True
+                if conn_pipe.pipe is not None:
+                    conn_pipe.pipe.cancel()
+                raise TimeoutError(
+                    f"Pipe {pipe_id}: the request's work did not finish within {CONST_DATA_PIPE_TIMEOUT}s; "
+                    'its pipe is released when that work ends'
+                )
 
             # A streamed pipe closes on a whole stream; a cancelled request is left to the
             # cancel handling below
@@ -2681,24 +2950,34 @@ class DataConn(DAPConn):
             # cancelled is still open, and putPipe (below) closes it with the
             # nodes' hooks: failed first, so none commits an object the
             # caller is told failed. Nothing is awaited from the cancel check
-            # to here, so no cancel lands in between
-            if not handed_off and conn_pipe.is_open:
+            # to here, so no cancel lands in between. An object whose work is
+            # still running is failed when that work ends, not beside it
+            if not handed_off and conn_pipe.is_open and not work_left_running:
                 self._fail_unfinished(conn_pipe, e)
             self.debug_message(f'Error handling close request: {e}')
+
+            # The work still running releases the pipe when its thread returns:
+            # the binding stays reachable for cancel and keeps its slot until
+            # then, and the task is held on the binding, which _closing holds
+            if work_left_running:
+                conn_pipe.released_after_work = asyncio.ensure_future(self._release_after_work(conn_pipe, e))
             raise
 
         finally:
-            # No longer reachable for cancel, before the slot goes back
-            if self._closing.get(pipe_id) is conn_pipe:
-                del self._closing[pipe_id]
+            # A binding whose work outlived the wait is released by that work
+            # (_release_after_work, above), never here beside it
+            if not work_left_running:
+                # No longer reachable for cancel, before the slot goes back
+                if self._closing.get(pipe_id) is conn_pipe:
+                    del self._closing[pipe_id]
 
-            # Always clean up and release semaphore
-            await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
+                # Always clean up and release semaphore
+                await asyncio.to_thread(self._cleanup_pipe, conn_pipe)
 
-            # Release semaphore if it was acquired in open()
-            if conn_pipe.semaphore_acquired:
-                self._pipe_sem.release()
-                self.debug_message(f'Released semaphore for pipe {pipe_id}')
+                # Release semaphore if it was acquired in open()
+                if conn_pipe.semaphore_acquired:
+                    self._pipe_sem.release()
+                    self.debug_message(f'Released semaphore for pipe {pipe_id}')
 
     def _emit_tool_trace(self, op: str, pipe: Any, component: str, trace: Dict[str, Any]) -> None:
         """
@@ -2799,9 +3078,12 @@ class DataConn(DAPConn):
         call_label = f'{node_id}.{tool_name}()' if node_id else f'{tool_name}()'
         call = ToolCall(name=tool_name, node_id=node_id, input=tool_input, label=call_label)
 
-        # Execute in thread, marking pipe as in-use so the zombie detector skips it
+        # Execute in thread, marking pipe as in-use so the zombie detector skips it,
+        # and recorded on the caller's pipe so a close that arrives meanwhile waits for it
+        running = None
         if conn_pipe is not None:
             conn_pipe.in_use = True
+            running = self._work_begins(conn_pipe)
         try:
             # From before a borrowed pipe is taken: a node global it builds names this request (R396)
             result, trace_id = await asyncio.to_thread(
@@ -2814,6 +3096,8 @@ class DataConn(DAPConn):
             raise
         finally:
             if conn_pipe is not None:
+                # The call is over: a close waiting for it goes on
+                self._work_ends(conn_pipe, running)
                 conn_pipe.in_use = False
                 self._reset_pipe_activity(conn_pipe)
             if borrowed:
@@ -2904,6 +3188,11 @@ class DataConn(DAPConn):
         # BEGIN/ENTER/LEAVE/END sequence, exactly like a document traversal
         # (the END in the finally below closes it)
         self._emit_tool_trace('BEGIN', pipe, call.label, {})
+        # The binding's trace level decides what the lines carry: from metadata
+        # up, which tool ran on which node, how it ended and how long it took;
+        # its input and output (user data, credentials) only at full, as the
+        # engine's own invoke trace carries its payload only at full
+        payloads = getattr(pipe, 'traceLevel', None) == 'full'
         try:
             # Invoke the tool on the first node that handles it
             for node in self._tool_candidates(pipe, call.node_id):
@@ -2918,29 +3207,21 @@ class DataConn(DAPConn):
                 component = node.pipeType.id
                 param = IInvokeTool.Invoke(tool_name=call.name, input=call.input)
 
-                # Trace the attempt: enter the node with the tool + input,
-                # leave with the outcome (return / skip / error) + timing.
-                self._emit_tool_trace(
-                    'ENTER',
-                    pipe,
-                    component,
-                    {'lane': 'tool', 'data': {'tool': call.name, 'input': _trim_tool_data(call.input)}},
-                )
+                # Trace the attempt: enter the node with the tool (+ input at
+                # full), leave with the outcome (return / skip / error) + timing
+                # (+ output at full)
+                entered: Dict[str, Any] = {'tool': call.name}
+                if payloads:
+                    entered['input'] = _trim_tool_data(call.input)
+                self._emit_tool_trace('ENTER', pipe, component, {'lane': 'tool', 'data': entered})
                 started = time.perf_counter()
                 try:
                     py_instance.invoke(param)
+                    returned: Dict[str, Any] = {'durationMs': round((time.perf_counter() - started) * 1000, 1)}
+                    if payloads:
+                        returned['output'] = _trim_tool_data(param.output)
                     self._emit_tool_trace(
-                        'LEAVE',
-                        pipe,
-                        component,
-                        {
-                            'lane': 'tool',
-                            'result': 'continue',
-                            'data': {
-                                'durationMs': round((time.perf_counter() - started) * 1000, 1),
-                                'output': _trim_tool_data(param.output),
-                            },
-                        },
+                        'LEAVE', pipe, component, {'lane': 'tool', 'result': 'continue', 'data': returned}
                     )
                     # The result and the tree it ran in
                     return param.output, pipe.traceId

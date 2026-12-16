@@ -54,6 +54,7 @@ import asyncio
 import hashlib
 import json
 import time
+import unicodedata
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
 from rocketlib import error
@@ -318,6 +319,26 @@ def kind_mismatch_message(project_id: str, existing_kind: str, wanted_kind: str)
     )
 
 
+def name_collision_message(project_id: str, existing_id: str) -> str:
+    """The refusal when a name's registry files are another name's on this server's storage.
+
+    A name is kept as written, and a volume that folds letter case (Windows,
+    macOS by default) holds two names that differ only there as ONE
+    directory: the second name has no registry of its own to write.
+
+    Args:
+        project_id: The name being written.
+        existing_id: The name the registry files at its path belong to.
+
+    Returns:
+        The message for the ValueError.
+    """
+    return (
+        f"'{project_id}' cannot be told apart from '{existing_id}', which already exists in this organization: "
+        f"this server's storage holds names that differ only by letter case as one name — choose another name"
+    )
+
+
 def _an(kind: str) -> str:
     """'an app', 'a pipe', 'a node' — the kind with its article."""
     return f'an {kind}' if kind[:1] in 'aeiou' else f'a {kind}'
@@ -453,8 +474,13 @@ class FileDeploymentBackend:
 
         Returns:
             The new registry entry (version, sha256, publishedBy, ...). A pipe
-            without its format marker (the root ``schema: 2``) is refused, and
-            so is one holding ``$ENV[...]``. A ``${...}`` is text, published as written.
+            is refused for what can never start (``component_checks.publish_problem``):
+            no format marker (the root ``schema: 2``), a ``$ENV[...]``, a NaN or
+            an infinity, a shape the engine refuses at every start (a duplicate
+            component id, a connection naming no component), no source any
+            address can start, lanes deeper than the engine calls. A wiring
+            fault only validate names (a lane a node does not take) is not
+            refused. A ``${...}`` is text, published as written.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
@@ -470,45 +496,17 @@ class FileDeploymentBackend:
         # ai.modules.task's package init pulls the task server, which imports
         # this account layer.)
         if str(pipeline.get('kind') or 'pipe') == 'pipe':
-            from ai.common.parameters import validate_parameters
             from ai.modules.task.address import validate_component_ids, validate_pipe_name
-            from ai.modules.task.component_checks import (
-                component_problems,
-                entry_sources,
-                node_rule_problems,
-                reached_ids,
-            )
-            from ai.modules.task.pipeline import (
-                engine_env_macro_errors,
-                format_marker_problem,
-            )
+            from ai.modules.task.component_checks import publish_problem
 
             name = validate_pipe_name(project_id, 'project_id')
             _assert_file_id_matches(pipeline, name.pipe_id)
             validate_component_ids(pipeline)
-            # A pipe without its format marker is no artifact: nothing reads its format
-            problem = format_marker_problem(pipeline)
+            # Every check a pipe's content must pass before it is a version, the one every backend runs: what its
+            # first start would refuse, what no start can enter, what the engine never calls, the parameters map
+            problem = publish_problem(pipeline)
             if problem is not None:
                 raise ValueError(problem)
-            # Every start refuses the engine's $ENV[...] macro, so publish refuses it too, in validate's words
-            macros = engine_env_macro_errors(pipeline)
-            if macros:
-                raise ValueError('; '.join(e['message'] for e in macros))
-            # What its first start would refuse in a component refuses the publish, in validate's words:
-            # no provider, one no node serves, a config its node's schema refuses
-            refused = component_problems(pipeline.get('components'), structural=True)
-            # A node's own rules (a reserved value) for every node a call can reach: a published pipe is entered by
-            # any of its sources, so the nodes any of them reaches
-            if not refused:
-                reached = reached_ids(pipeline, entry_sources(pipeline))
-                refused = node_rule_problems(pipeline.get('components'), reached)
-            if refused:
-                raise ValueError('; '.join(entry['message'] for entry in refused))
-            # The parameters map is frozen into the artifact: it must be valid
-            # against the nodes it names (plan 5.4 item 4)
-            parameter_errors = validate_parameters(pipeline)
-            if parameter_errors:
-                raise ValueError('parameters: ' + '; '.join(e['message'] for e in parameter_errors))
         who = _actor_record(actor)
 
         # The artifact bytes are canonical: stable key order so the sha256 is
@@ -1796,8 +1794,28 @@ class FileDeploymentBackend:
             return []
         return [d.rstrip('/').rsplit('/', 1)[-1] for d in dirs]
 
+    @staticmethod
+    def _other_name_of(meta: Any, project_id: str) -> str:
+        """The name a meta was written under, when that is not ``project_id``; '' when it is this name's.
+
+        The meta's path is built from the name, and a volume that folds
+        letter case (or a Unicode form) answers the path of one name with the
+        file of another: the ``projectId`` the file stores says whose it is.
+        A meta written before the field existed stores none and is this
+        name's.
+
+        Args:
+            meta: The parsed meta.json.
+            project_id: The name whose path was read.
+
+        Returns:
+            The other name, or ''.
+        """
+        stored = meta.get('projectId') if isinstance(meta, dict) else None
+        return stored if isinstance(stored, str) and stored and stored != project_id else ''
+
     async def _read_meta(self, org_id: str, project_id: str) -> Optional[Dict[str, Any]]:
-        """Load and shape-check a project's meta.json; None when absent."""
+        """Load and shape-check a project's meta.json; None when absent, or when the file is another name's."""
         # Only a MISSING file is 'no project'; any other storage failure
         # propagates, so a name is never reported unpublished because the
         # store was down (the resolver's row source reads through here)
@@ -1806,7 +1824,12 @@ class FileDeploymentBackend:
         except StorageNotFoundError:
             return None
         try:
-            return self._normalize_meta(json.loads(data), org_id, project_id)
+            meta = json.loads(data)
+            # The file at this name's path belongs to a name the volume folds onto it: this name has no
+            # registry, exactly as on a volume that keeps the two apart
+            if self._other_name_of(meta, project_id):
+                return None
+            return self._normalize_meta(meta, org_id, project_id)
         except Exception as e:
             error(f'deployments: corrupt meta for {org_id}/{project_id}: {e}')
             return None
@@ -1877,9 +1900,15 @@ class FileDeploymentBackend:
         one name could otherwise both accept their kind and both take
         version 1 (plan 2.3). The CAS cycle inside still guards the update
         path against writers outside this process.
+
+        Raises:
+            ValueError: The meta at this name's path is another name's (``name_collision_message``).
         """
         locks = self.__dict__.setdefault('_meta_locks', {})
-        key = f'{org_id}/{project_id}'
+        # The key is folded as the filesystem store folds its own lock key (NFC, then case-folded): two names a
+        # volume holds as one meta file share one lock, so their first deploys cannot both create it. Where the
+        # volume keeps them apart they only wait for each other
+        key = unicodedata.normalize('NFC', f'{org_id}/{project_id}').casefold()
         lock = locks.get(key)
         if lock is None:
             lock = locks[key] = asyncio.Lock()
@@ -1893,6 +1922,10 @@ class FileDeploymentBackend:
         concurrent publish/deploy/schedule calls serialize correctly on any
         backend that honors expected_version. Only a MISSING meta is a new
         project; any other storage failure propagates.
+
+        Raises:
+            ValueError: The meta at this name's path is another name's (``name_collision_message``).
+            StorageError: Every attempt lost its compare-and-swap.
         """
         last: Exception | None = None
         for _ in range(_CAS_ATTEMPTS):
@@ -1905,6 +1938,11 @@ class FileDeploymentBackend:
             if meta is None:
                 meta = {'projectId': project_id, 'orgId': org_id, 'versions': [], 'publishes': {}, 'history': []}
             else:
+                # A file another name wrote is never mutated as this name's: the write is refused before
+                # ``mutate`` stores anything, naming the name that holds the files
+                other = self._other_name_of(meta, project_id)
+                if other:
+                    raise ValueError(name_collision_message(project_id, other))
                 meta = self._normalize_meta(meta, org_id, project_id)
 
             result = await mutate(meta)

@@ -126,9 +126,29 @@ SENSITIVE_PARAM_SUFFIXES: Tuple[str, ...] = (
 _FETCH_PATH_TOKEN = re.compile(r'(/task/fetch/)[^/?]+')
 
 # ``user:password@`` after the scheme of an absolute URL, plain or as h11 logs it
-# (``http%3A//user%3Apass%40host``). Stops at the first ``/`` so an ``@`` in the
-# path is left alone; takes the last ``@`` before it.
-_USERINFO = re.compile(r'(?i)\b([a-z][a-z0-9+.-]*(?::|%3a)//)[^/?#\s]*(@|%40)')
+# (``http%3A//user%3Apass%40host``), is found in three steps, each of which reads
+# a stretch of the target once, so the whole scan is linear in the target's
+# length. One pattern for all of it
+# (``\b([a-z][a-z0-9+.-]*(?::|%3a)//)[^/?#\s]*(@|%40)``) is not: on a long run of
+# scheme characters with no ``://`` behind it (``/a.a.a.a...``) it reads to the end
+# of the run from every word boundary in it, and one request line of a few hundred
+# kilobytes then holds the event loop for minutes.
+#
+# Step 1, ``_SCHEME_RUN``: every maximal run of scheme characters, together with the
+# ``://`` or ``%3a//`` that follows it when one does. The separator is optional, so a
+# run with none behind it is one match that is passed over, not a failure to retry
+# from the run's next character.
+_SCHEME_RUN = re.compile(r'(?i)([a-z0-9+.-]+)((?::|%3a)//)?')
+
+# Step 2, ``_SCHEME_START``: a scheme begins with a letter at a word boundary, so
+# ``1http://`` and ``_http://`` name none. Searched inside one run only.
+_SCHEME_START = re.compile(r'(?i)\b[a-z]')
+
+# Step 3, ``_AUTHORITY``: what follows the separator up to the first ``/``, ``?``,
+# ``#`` or white space, so an ``@`` in the path is left alone. The userinfo ends at
+# the last ``@`` or ``%40`` in it.
+_AUTHORITY = re.compile(r'[^/?#\s]*')
+_USERINFO_ENDS = ('@', '%40')
 
 # A word of free text, for records of unknown shape. Quotes and brackets end it,
 # so a URL inside a quoted or bracketed value is found.
@@ -162,10 +182,61 @@ def redact_query_string(query: str) -> str:
     return '&'.join(out)
 
 
+def redact_userinfo(text: str) -> str:
+    """
+    Replace the ``user:password`` of every absolute URL in ``text``, in time linear in its length.
+
+    A URL is a scheme (a letter at a word boundary, then letters, digits, ``+``,
+    ``.`` or ``-``), then ``://`` or ``%3a//``, then an authority. The userinfo is
+    the authority up to its last ``@`` or ``%40``; the scheme, the separator and
+    that marker are kept.
+
+    Args:
+        text: A request target's path part, or any text without a ``?``.
+
+    Returns:
+        ``text`` with each userinfo replaced by ``REDACTED``; ``text`` itself when it holds none.
+    """
+    out = []
+    copied = 0
+    for run in _SCHEME_RUN.finditer(text):
+        # A run with no separator behind it is not a scheme. One that begins inside
+        # the userinfo just replaced (the ``40`` of its ``%40``) belongs to that URL.
+        if run.group(2) is None or run.end(1) <= copied:
+            continue
+
+        # A scheme needs a letter at a word boundary somewhere in the run; which one
+        # does not matter, since the scheme is kept whole either way. The search is
+        # bounded by the run, and runs do not overlap, so all of them together read
+        # the text once.
+        if _SCHEME_START.search(text, max(run.start(1), copied), run.end(1)) is None:
+            continue
+
+        # The authority ends at the first ``/``, so it cannot reach the next
+        # separator: the authorities read here do not overlap either.
+        authority = _AUTHORITY.match(text, run.end()).group(0)
+        cut, marker = max((authority.rfind(end), end) for end in _USERINFO_ENDS)
+        if cut < 0:
+            continue
+
+        # Keep everything up to and including the separator, drop the userinfo,
+        # keep its closing marker, and go on from behind it.
+        out.append(text[copied : run.end()])
+        out.append(REDACTED)
+        out.append(marker)
+        copied = run.end() + cut + len(marker)
+
+    # No URL with userinfo: the text is returned as it came
+    if not out:
+        return text
+    out.append(text[copied:])
+    return ''.join(out)
+
+
 def redact_request_target(target: str) -> str:
     """Redact userinfo, the fetch path token and sensitive query values of a request target of any form."""
     path, sep, query = target.partition('?')
-    path = _USERINFO.sub(rf'\g<1>{REDACTED}\g<2>', path)
+    path = redact_userinfo(path)
     path = _FETCH_PATH_TOKEN.sub(rf'\g<1>{REDACTED}', path)
     return f'{path}{sep}{redact_query_string(query)}'
 

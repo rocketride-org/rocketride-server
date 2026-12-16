@@ -20,8 +20,19 @@ addresses that tree directly and wins over `team_id`; `version` opens a pinned
 run's continuum). Individual runs are
 **chapters** (tracks) inside the stream; there are no per-run log files. The log
 survives disconnects and server restarts, powers replay of past runs through the
-same panels that render live monitoring, and is retained on a ring (last ~1 GB)
-plus a history age (7 days dev / 30 days deploy).
+same panels that render live monitoring, and is retained by size (the last ~1 GB
+of the stream, however many runs that is) plus a history age (7 days dev /
+30 days deploy). The oldest data goes first: a run larger than the budget keeps
+its newest part, and a read from its beginning returns `truncatedAtSeq`.
+
+A status event that has grown past the per-event cap (64 KB) is stored cut: it
+carries `__truncated: true`, keeps the newest `errors` and `warnings`, and
+every message cut short ends with `…[truncated]`. Every entry a list keeps is a
+real message: the body's `__truncatedCount` says how many of each list's
+oldest entries were left out (`{"errors": 985}`). A status still too large
+after that keeps every count, its state and its other scalar fields, and loses
+its largest lists (emptied, and counted in `__truncatedCount`) and maps
+(`{"__truncated": true}`) until it fits.
 
 Streams are addressed by the plain identity tuple, never by task token (tokens
 are credentials and appear nowhere in the log system).
