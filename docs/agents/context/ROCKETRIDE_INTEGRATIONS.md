@@ -174,8 +174,8 @@ pipeline starts:
 ```json
 {
 	"id": "webhook_1",
-	"provider": "webhook",
-	"config": { "hideForm": true, "mode": "Source", "type": "webhook" }
+	"provider": "rocketride.webhook",
+	"config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" }
 }
 ```
 
@@ -336,7 +336,7 @@ As a pipeline step (adapted from the shipped round-trip template):
 ```json
 {
 	"id": "tool_n8n_1",
-	"provider": "tool_n8n",
+	"provider": "rocketride.tool_n8n",
 	"config": {
 		"type": "tool_n8n",
 		"authMode": "connection",
@@ -442,9 +442,9 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 	"components": [
 		{
 			"id": "telegram_1",
-			"provider": "telegram",
+			"provider": "rocketride.telegram",
 			"config": {
-				"type": "telegram",
+				"type": "rocketride.telegram",
 				"authMode": "connection",
 				"parameters": {
 					"mode": "polling"
@@ -453,19 +453,19 @@ A complete minimal Q&A bot (`telegram -> question -> llm -> response_answers`; t
 		},
 		{
 			"id": "question_1",
-			"provider": "question",
+			"provider": "rocketride.question",
 			"config": {},
 			"input": [{ "lane": "text", "from": "telegram_1" }]
 		},
 		{
 			"id": "llm_openai_1",
-			"provider": "llm_openai",
+			"provider": "rocketride.llm_openai",
 			"config": { "model": "gpt-4o" },
 			"input": [{ "lane": "questions", "from": "question_1" }]
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": { "laneName": "answers" },
 			"input": [{ "lane": "answers", "from": "llm_openai_1" }]
 		}
@@ -535,7 +535,7 @@ to any agent it is attached to. It has no data lanes — attach it on the contro
 ```json
 {
 	"id": "tool_http_request_1",
-	"provider": "tool_http_request",
+	"provider": "rocketride.tool_http_request",
 	"config": { "type": "tool_http_request" },
 	"control": [{ "classType": "tool", "from": "agent_rocketride_1" }]
 }
@@ -583,7 +583,7 @@ returned to the agent as it is. The whitelist is optional there and only narrows
 ```json
 {
 	"id": "tool_http_request_1",
-	"provider": "tool_http_request",
+	"provider": "rocketride.tool_http_request",
 	"config": {
 		"type": "tool_http_request",
 		"authType": "connection",

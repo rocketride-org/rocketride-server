@@ -229,7 +229,11 @@ class TestPipelineBuilder:
         from .framework import NodeTestConfig, PipelineBuilder
 
         config = NodeTestConfig(
-            node_name='question', provider='question', service_file='test.json', chain=['*'], outputs=['questions']
+            node_name='question',
+            provider='rocketride.question',
+            service_file='test.json',
+            chain=['*'],
+            outputs=['questions'],
         )
 
         builder = PipelineBuilder(config)
@@ -252,7 +256,7 @@ class TestPipelineBuilder:
 
         config = NodeTestConfig(
             node_name='milvus',
-            provider='milvus',
+            provider='rocketride.milvus',
             service_file='test.json',
             chain=['preprocessor_langchain', 'embedding_transformer', '*'],
             outputs=['documents', 'answers'],

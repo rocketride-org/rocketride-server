@@ -2,11 +2,11 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -23,7 +23,7 @@
     },
     {
       "id": "agent_llamaindex_1",
-      "provider": "agent_llamaindex",
+      "provider": "rocketride.agent_llamaindex",
       "config": {
         "agent_description": "General-purpose assistant that can call tools to answer questions.",
         "instructions": [
@@ -51,7 +51,7 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
@@ -74,7 +74,7 @@
     },
     {
       "id": "tool_http_request_1",
-      "provider": "tool_http_request",
+      "provider": "rocketride.tool_http_request",
       "config": {
         "type": "tool_http_request"
       },
@@ -99,7 +99,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },

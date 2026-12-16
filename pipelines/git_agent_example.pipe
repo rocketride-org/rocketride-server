@@ -4,12 +4,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Trigger",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -26,7 +26,7 @@
     },
     {
       "id": "agent_langchain_1",
-      "provider": "agent_langchain",
+      "provider": "rocketride.agent_langchain",
       "name": "Git Agent",
       "config": {
         "instructions": [
@@ -61,7 +61,7 @@
     },
     {
       "id": "llm_gemini_1",
-      "provider": "llm_gemini",
+      "provider": "rocketride.llm_gemini",
       "name": "Gemini LLm",
       "config": {
         "custom": {
@@ -91,7 +91,7 @@
     },
     {
       "id": "tool_git_1",
-      "provider": "tool_git",
+      "provider": "rocketride.tool_git",
       "name": "Git",
       "config": {
         "type": "tool_git",
@@ -120,7 +120,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {
         "laneName": "answers"
       },

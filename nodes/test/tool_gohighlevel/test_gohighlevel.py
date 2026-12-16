@@ -2227,7 +2227,9 @@ class TestTheSurfaceIsTheNodesSetting:
 
         pipeline = {
             'schema': 2,
-            'components': [{'id': 'ghl_1', 'provider': 'tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}],
+            'components': [
+                {'id': 'ghl_1', 'provider': 'rocketride.tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}
+            ],
         }
         sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         for key in _SURFACE_KEYS:

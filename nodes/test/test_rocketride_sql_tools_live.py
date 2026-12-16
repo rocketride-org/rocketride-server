@@ -80,10 +80,10 @@ def _pipeline(*, allow_execute: bool = True, scope: str = '@org') -> Dict[str, A
         'project_id': f'pr_rrsql_door_{uuid.uuid4().hex[:8]}',
         'source': 'tools_1',
         'components': [
-            {'id': 'tools_1', 'provider': 'tools', 'config': {}, 'input': []},
+            {'id': 'tools_1', 'provider': 'rocketride.tools', 'config': {}, 'input': []},
             {
                 'id': NODE_ID,
-                'provider': 'rocketride_sql',
+                'provider': 'rocketride.rocketride_sql',
                 'config': {'scope': scope, 'allow_execute': allow_execute},
                 'input': [],
                 'control': [{'classType': 'tool', 'from': 'tools_1'}],

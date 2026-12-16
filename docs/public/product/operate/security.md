@@ -20,7 +20,7 @@ more than one provider. The pipeline names no key:
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_openai",
+  "provider": "rocketride.llm_openai",
   "config": {
     "model": "gpt-4o"
   }

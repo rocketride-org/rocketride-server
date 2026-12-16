@@ -1228,7 +1228,7 @@ class TestTheSurfaceIsTheNodesSetting:
 
         pipeline = {
             'schema': 2,
-            'components': [{'id': 'pd_1', 'provider': 'tool_pipedrive', 'config': {'apiToken': 'k1'}}],
+            'components': [{'id': 'pd_1', 'provider': 'rocketride.tool_pipedrive', 'config': {'apiToken': 'k1'}}],
         }
         sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         for key in _SURFACE_KEYS:

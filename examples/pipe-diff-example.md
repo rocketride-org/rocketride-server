@@ -69,7 +69,7 @@ elided):
 +    },
 +    {
        "id": "prompt_1",
-       "provider": "prompt",
+       "provider": "rocketride.prompt",
        "config": {
          "instructions": [
 -          "Answer using only the retrieved context."
@@ -87,8 +87,8 @@ elided):
 @@ -113,9 +140,9 @@
      {
        "id": "llm_1",
--      "provider": "llm_openai",
-+      "provider": "llm_anthropic",
+-      "provider": "rocketride.llm_openai",
++      "provider": "rocketride.llm_anthropic",
        "config": {
 -        "profile": "openai-4o",
 -        "openai-4o": {},

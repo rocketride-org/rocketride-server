@@ -22,12 +22,12 @@ Save this as `chat.pipe`:
   "components": [
     {
       "id": "source_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {}
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
         "model": "gpt-4o-mini"
       },
@@ -37,7 +37,7 @@ Save this as `chat.pipe`:
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [
         { "lane": "answers", "from": "llm_1" }
@@ -58,7 +58,7 @@ requirement it recorded for `llm_1` and refuses an Anthropic connection.
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_anthropic",
+  "provider": "rocketride.llm_anthropic",
   "config": {
     "model": "claude-sonnet-4-6"
   },
@@ -171,7 +171,7 @@ Swap `webhook` for `chat` to get a browser-based chat window instead of a raw
 HTTP endpoint, no `curl` required:
 
 ```json
-{ "id": "source_1", "provider": "chat" }
+{ "id": "source_1", "provider": "rocketride.chat" }
 ```
 
 Restart the pipeline. `start` does not print an address. You chat with it in
@@ -197,7 +197,7 @@ Give the LLM a persona by adding a `prompt` node:
 ```json
 {
   "id": "prompt_1",
-  "provider": "prompt",
+  "provider": "rocketride.prompt",
   "config": {
     "instructions": ["You are a helpful assistant that answers questions concisely."]
   },

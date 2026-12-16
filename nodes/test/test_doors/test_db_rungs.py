@@ -556,7 +556,7 @@ def _source_pipeline(project_id: str, kind: str, script: str) -> Dict[str, Any]:
             },
             {
                 'id': NODE_ID,
-                'provider': 'test_doors',
+                'provider': 'rocketride.test_doors',
                 'config': {'label': 'doors'},
                 'input': [{'lane': 'text', 'from': SOURCE_ID}],
             },

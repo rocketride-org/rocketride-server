@@ -833,7 +833,7 @@ class _TextLanes(_Lanes):
 class _Settings(dict):
     """A call's resolved settings as the IGlobal reads them: the values, and the node's provider."""
 
-    node = SimpleNamespace(provider='llamaparse')
+    node = SimpleNamespace(provider='rocketride.llamaparse')
 
 
 def _logged(monkeypatch, *modules) -> List[str]:

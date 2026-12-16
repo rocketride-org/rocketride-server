@@ -181,18 +181,18 @@ def _pipeline(project_id: str, *, label: str = 'doors', node_id: str = NODE_ID) 
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': node_id,
-                'provider': 'test_doors',
+                'provider': 'rocketride.test_doors',
                 'config': {'label': label},
                 'input': [{'lane': 'text', 'from': 'webhook_1'}],
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {'lanes': []},
                 'input': [{'lane': 'text', 'from': node_id}],
             },

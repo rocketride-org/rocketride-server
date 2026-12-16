@@ -49,9 +49,9 @@ bottom. This is the canonical layout the editor tooling expects and every shippe
 ```json
 {
 	"components": [
-		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
-		{ "id": "response_1", "provider": "response_text", "config": { "laneName": "text" },
+		{ "id": "webhook_1", "provider": "rocketride.webhook",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+		{ "id": "response_1", "provider": "rocketride.response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "webhook_1" }] }
 	],
 	"project_id": "echo",
@@ -478,7 +478,7 @@ to the wrong source is a common integration failure — see the SDK docs.
 Source node `config` must include all three fields, with `type` set to the provider name:
 
 ```json
-"config": { "hideForm": true, "mode": "Source", "type": "chat" }
+"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" }
 ```
 
 Why it matters mechanically: when a pipeline has **no top-level `source` field**, the server
@@ -487,7 +487,7 @@ case). The visual editor also keys off these fields to render the node correctly
 whose schema declares no `mode` (`telegram`, `filestore_source`) refuses `hideForm` and
 `mode` as unknown keys: name it in the top-level `source` field instead.
 
-> **Pitfall 7 — empty source config.** `{ "id": "chat_1", "provider": "chat", "config": {} }`
+> **Pitfall 7 — empty source config.** `{ "id": "chat_1", "provider": "rocketride.chat", "config": {} }`
 > can fail source resolution and renders incorrectly on the canvas. Always write the full
 > three-field source config.
 
@@ -513,7 +513,7 @@ lane-specific — `response_answers`, `response_text`, `response_documents`,
 `response_video` — use the one matching your output lane.
 
 ```json
-{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
+{ "id": "response_answers_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
 ```
 
 - `laneName` sets the **key in the JSON response**. Default config `{}` yields the standard
@@ -539,15 +539,15 @@ LLM/tool/memory node declares which component invokes it — `from` points at th
 
 ```json
 // The AGENT has no control array — only input lanes:
-{ "id": "agent_rocketride_1", "provider": "agent_rocketride",
+{ "id": "agent_rocketride_1", "provider": "rocketride.agent_rocketride",
   "config": { "instructions": [], "max_waves": 10 },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
 // The LLM declares it is controlled BY the agent:
-{ "id": "llm_openai_1", "provider": "llm_openai",
+{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
   "config": { "model": "gpt-5" },
   "control": [{ "classType": "llm", "from": "agent_rocketride_1" }] },
 // So do the tool and the memory (classType "tool" / "memory"):
-{ "id": "tool_http_request_1", "provider": "tool_http_request",
+{ "id": "tool_http_request_1", "provider": "rocketride.tool_http_request",
   "config": { "type": "tool_http_request" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
@@ -659,7 +659,7 @@ message points straight at the wiring to fix:
 `tool_pipe` turns an inline sub-pipeline into an agent tool:
 
 ```json
-{ "id": "pipe_tool_1", "provider": "tool_pipe",
+{ "id": "pipe_tool_1", "provider": "rocketride.tool_pipe",
   "config": {
       "tool_description": "Runs the input through the sub-pipeline and returns the merged answer.",
       "return_type": "answers" },
@@ -767,10 +767,10 @@ chat → agent_deepagent → response_answers
 ```
 
 ```json
-{ "id": "agent_deepagent_1", "provider": "agent_deepagent",
+{ "id": "agent_deepagent_1", "provider": "rocketride.agent_deepagent",
   "config": { "instructions": ["Plan, delegate to sub-agents when useful, synthesize."], "agent_description": "Orchestrator" },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "agent_deepagent_subagent_1", "provider": "agent_deepagent_subagent",
+{ "id": "agent_deepagent_subagent_1", "provider": "rocketride.agent_deepagent_subagent",
   "config": { "description": "Researches topics on the web and reports findings.", "instructions": [] },
   "control": [{ "classType": "deepagent", "from": "agent_deepagent_1" }] }
 ```
@@ -790,10 +790,10 @@ chat → agent_crewai_manager → response_answers
 ```
 
 ```json
-{ "id": "agent_crewai_manager_1", "provider": "agent_crewai_manager",
+{ "id": "agent_crewai_manager_1", "provider": "rocketride.agent_crewai_manager",
   "config": { "instructions": ["Delegate to the right specialist and synthesize one answer."] },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "agent_crewai_subagent_1", "provider": "agent_crewai_subagent",
+{ "id": "agent_crewai_subagent_1", "provider": "rocketride.agent_crewai_subagent",
   "config": { "role": "Financial Analyst", "instructions": [] },
   "control": [{ "classType": "crewai", "from": "agent_crewai_manager_1" }] }
 ```
@@ -818,7 +818,7 @@ pointing at `agent_llamaindex_1`.
 ### Pattern 13: MCP tools via `mcp_client`
 
 ```json
-{ "id": "mcp_client_1", "provider": "mcp_client",
+{ "id": "mcp_client_1", "provider": "rocketride.mcp_client",
   "config": { "serverName": "mcp", "transport": "streamable-http", "streamable-http": { "endpoint": "https://mcp.example.com/mcp" }, "authMode": "connection" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
@@ -839,7 +839,7 @@ call: a pipeline can expose it in its `parameters` map so each caller narrows th
 differently; an agent cannot set it. Stdio servers do not run on RocketRide Cloud.
 
 ```json
-{ "id": "mcp_client_1", "provider": "mcp_client",
+{ "id": "mcp_client_1", "provider": "rocketride.mcp_client",
   "config": { "serverName": "files", "transport": "stdio",
     "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-filesystem /data" },
     "allowedTools": [{ "toolName": "list_directory" }, { "toolName": "read_file" }] },
@@ -944,7 +944,7 @@ returning partial results). It reaches Landing.ai on its own `landing_ai` connec
 for it as for the parser, and holds no key:
 
 ```json
-{ "id": "landing_ai_extract_1", "provider": "landing_ai_extract",
+{ "id": "landing_ai_extract_1", "provider": "rocketride.landing_ai_extract",
   "config": { "schema_file": "data:application/json;base64,...", "strict": false },
   "input": [{ "lane": "text", "from": "landing_ai_parse_1" }] }
 ```
@@ -1039,7 +1039,7 @@ validation (`expected_format`: `json`, `markdown`, lists), and a hallucination c
 answers against whatever `documents` you also wire in (e.g. from the RAG store):
 
 ```json
-{ "id": "guard_out_1", "provider": "guardrails",
+{ "id": "guard_out_1", "provider": "rocketride.guardrails",
   "config": { "profile": "strict", "strict": { "policy_mode": "block" } },
   "input": [
     { "lane": "answers", "from": "llm_openai_1" },
@@ -1099,7 +1099,7 @@ Connections), never its config. Config is flat (other fields: `search_type`, `to
 `request_timeout`, `allow_dataset_override`):
 
 ```json
-{ "id": "tool_cognee_1", "provider": "tool_cognee",
+{ "id": "tool_cognee_1", "provider": "rocketride.tool_cognee",
   "config": { "type": "tool_cognee", "dataset": "shared-research" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
@@ -1114,7 +1114,7 @@ Connections), never its config. Config is flat (other fields: `search_type`, `to
 ### Pattern 23: Agent running Python safely (`tool_python`)
 
 ```json
-{ "id": "tool_python_1", "provider": "tool_python", "config": { "type": "tool_python" },
+{ "id": "tool_python_1", "provider": "rocketride.tool_python", "config": { "type": "tool_python" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -1203,7 +1203,7 @@ emitted per object at close — on `answers` as a single answer, and/or on `docu
 document per extracted row (feed that to embedding → store to index rows):
 
 ```json
-{ "id": "extract_data_1", "provider": "extract_data",
+{ "id": "extract_data_1", "provider": "rocketride.extract_data",
   "config": { "fields": [
       { "column": "invoice_number", "type": "text", "defval": "" },
       { "column": "total", "type": "decimal", "defval": "" } ] },
@@ -1281,7 +1281,7 @@ use `db_postgres` for SQL, PostgreSQL (pgvector), provider `postgres`, for vecto
 ### Pattern 30: Custom skills for an agent (`tool_skills`)
 
 ```json
-{ "id": "tool_skills_1", "provider": "tool_skills",
+{ "id": "tool_skills_1", "provider": "rocketride.tool_skills",
   "config": { "folder": "skills", "skills": [
     { "skillName": "release-notes",
       "skillDescription": "Write release notes from merged changes. Use when asked for release notes or a changelog.",
@@ -1313,20 +1313,20 @@ through `ocr`, whose text merges into the same `ner` node.
 ```json
 {
 	"components": [
-		{ "id": "webhook_1", "provider": "webhook",
-		  "config": { "hideForm": true, "mode": "Source", "type": "webhook" } },
-		{ "id": "parse_1", "provider": "parse", "config": {},
+		{ "id": "webhook_1", "provider": "rocketride.webhook",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.webhook" } },
+		{ "id": "parse_1", "provider": "rocketride.parse", "config": {},
 		  "input": [{ "lane": "tags", "from": "webhook_1" }] },
-		{ "id": "ocr_1", "provider": "ocr", "config": {},
+		{ "id": "ocr_1", "provider": "rocketride.ocr", "config": {},
 		  "input": [{ "lane": "image", "from": "parse_1" }] },
-		{ "id": "ner_1", "provider": "ner", "config": {},
+		{ "id": "ner_1", "provider": "rocketride.ner", "config": {},
 		  "input": [
 			{ "lane": "text", "from": "parse_1" },
 			{ "lane": "text", "from": "ocr_1" }
 		  ] },
-		{ "id": "anonymize_text_1", "provider": "anonymize_text", "config": {},
+		{ "id": "anonymize_text_1", "provider": "rocketride.anonymize_text", "config": {},
 		  "input": [{ "lane": "text", "from": "ner_1" }] },
-		{ "id": "response_text_1", "provider": "response_text", "config": { "laneName": "text" },
+		{ "id": "response_text_1", "provider": "rocketride.response_text", "config": { "laneName": "text" },
 		  "input": [{ "lane": "text", "from": "anonymize_text_1" }] }
 	],
 	"project_id": "6744c740-0cdb-4667-b471-6c31d17d92d2",
@@ -1344,24 +1344,24 @@ before the LLM. Ingest documents separately (Pattern 3) into the same collection
 ```json
 {
 	"components": [
-		{ "id": "chat_1", "provider": "chat",
-		  "config": { "hideForm": true, "mode": "Source", "type": "chat" } },
-		{ "id": "embedding_transformer_1", "provider": "embedding_transformer",
+		{ "id": "chat_1", "provider": "rocketride.chat",
+		  "config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" } },
+		{ "id": "embedding_transformer_1", "provider": "rocketride.embedding_transformer",
 		  "config": { "profile": "miniLM" },
 		  "input": [{ "lane": "questions", "from": "chat_1" }] },
-		{ "id": "qdrant_1", "provider": "qdrant",
+		{ "id": "qdrant_1", "provider": "rocketride.qdrant",
 		  "config": { "collection": "documents" },
 		  "input": [{ "lane": "questions", "from": "embedding_transformer_1" }] },
-		{ "id": "prompt_1", "provider": "prompt",
+		{ "id": "prompt_1", "provider": "rocketride.prompt",
 		  "config": { "instructions": ["Use the provided context to answer the question. If the context is not relevant, say so."] },
 		  "input": [
 			{ "lane": "documents", "from": "qdrant_1" },
 			{ "lane": "questions", "from": "qdrant_1" }
 		  ] },
-		{ "id": "llm_openai_1", "provider": "llm_openai",
+		{ "id": "llm_openai_1", "provider": "rocketride.llm_openai",
 		  "config": { "model": "gpt-5" },
 		  "input": [{ "lane": "questions", "from": "prompt_1" }] },
-		{ "id": "response_answers_1", "provider": "response_answers", "config": { "laneName": "answers" },
+		{ "id": "response_answers_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" },
 		  "input": [{ "lane": "answers", "from": "llm_openai_1" }] }
 	],
 	"project_id": "1327e7c0-8479-4ab7-a319-c4dc944daeb5",

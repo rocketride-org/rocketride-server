@@ -101,11 +101,11 @@ const pipeline = {
 	project_id: '{guid}', // Replace with your unique GUID
 	source: 'webhook_1',
 	components: [
-		{ id: 'webhook_1', provider: 'webhook', config: { hideForm: true, mode: 'Source', type: 'webhook' } },
-		{ id: 'parse_1', provider: 'parse', config: {}, input: [{ lane: 'tags', from: 'webhook_1' }] },
+		{ id: 'webhook_1', provider: 'rocketride.webhook', config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' } },
+		{ id: 'parse_1', provider: 'rocketride.parse', config: {}, input: [{ lane: 'tags', from: 'webhook_1' }] },
 		{
 			id: 'qdrant_1',
-			provider: 'qdrant',
+			provider: 'rocketride.qdrant',
 			// One of the collections the node's Qdrant connection lists (a call may choose another it lists)
 			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],

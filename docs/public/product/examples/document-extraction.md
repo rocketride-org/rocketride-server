@@ -23,7 +23,7 @@ Save this as `extract.pipe`:
   "components": [
     {
       "id": "source_1",
-      "provider": "filesys",
+      "provider": "rocketride.filesys",
       "config": {
         "include": [
           "/data/invoices"
@@ -32,7 +32,7 @@ Save this as `extract.pipe`:
     },
     {
       "id": "parser_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         { "lane": "tags", "from": "source_1" }
@@ -40,7 +40,7 @@ Save this as `extract.pipe`:
     },
     {
       "id": "extract_1",
-      "provider": "extract_data",
+      "provider": "rocketride.extract_data",
       "config": {
         "fields": [
           { "column": "invoice_number", "type": "text", "defval": "" },
@@ -55,7 +55,7 @@ Save this as `extract.pipe`:
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
         "model": "gpt-4o-mini"
       },
@@ -65,7 +65,7 @@ Save this as `extract.pipe`:
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [
         { "lane": "answers", "from": "extract_1" }
@@ -93,7 +93,7 @@ OpenAI requirement it recorded for `llm_1` and refuses an Anthropic connection.
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_anthropic",
+  "provider": "rocketride.llm_anthropic",
   "config": {
     "model": "claude-sonnet-4-6"
   },
@@ -164,7 +164,7 @@ Swap the `filesys` source for a `webhook` source to process files as they
 arrive rather than scanning a directory:
 
 ```json
-{ "id": "source_1", "provider": "webhook" }
+{ "id": "source_1", "provider": "rocketride.webhook" }
 ```
 
 Then upload files via the CLI:
@@ -176,7 +176,7 @@ rocketride upload --pipeline ./extract.pipe ./invoice-001.pdf ./invoice-002.pdf
 Or via the Drag & Drop UI by using the `dropper` provider:
 
 ```json
-{ "id": "source_1", "provider": "dropper" }
+{ "id": "source_1", "provider": "rocketride.dropper" }
 ```
 
 The run you started earlier still reads the `filesys` source: editing the file

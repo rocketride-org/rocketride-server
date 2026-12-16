@@ -66,7 +66,7 @@ from test.framework.discovery import get_node_test_config
 # `basic` keeps policy_mode at `warn`, so nothing is ever blocked and every
 # payload reaches the sink. A blocking profile would make a missing delivery
 # ambiguous: dropped on purpose, or lost?
-GUARDRAILS = {'id': 'guard_1', 'provider': 'guardrails', 'config': {'profile': 'basic'}}
+GUARDRAILS = {'id': 'guard_1', 'provider': 'rocketride.guardrails', 'config': {'profile': 'basic'}}
 
 # The mock OpenAI SDK under RR_MOCK answers without a network call. The node
 # is converted (an `openai_compatible` connection), so its config holds no
@@ -74,7 +74,7 @@ GUARDRAILS = {'id': 'guard_1', 'provider': 'guardrails', 'config': {'profile': '
 # the node's own `test.connection` and chooses for it.
 LLM = {
     'id': 'llm_1',
-    'provider': 'llm_openai_api',
+    'provider': 'rocketride.llm_openai_api',
     'config': {'model': 'mock-model'},
 }
 
@@ -113,7 +113,9 @@ def _chain(hops: List[Tuple[Dict[str, Any], str]], out_lane: str) -> Dict[str, A
     Returns:
         A pipeline dict ready for `client.use()`.
     """
-    components: List[Dict[str, Any]] = [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}, 'input': []}]
+    components: List[Dict[str, Any]] = [
+        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}, 'input': []}
+    ]
 
     prev = 'webhook_1'
     for component, in_lane in hops:

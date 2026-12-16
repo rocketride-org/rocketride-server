@@ -134,7 +134,7 @@ def _build_instance(node_config):
     node = NodeInfo(
         id='convert_1',
         name='convert_1',
-        provider='currency_convert_explicit',
+        provider='rocketride.currency_convert_explicit',
         physicalType='python',
         capabilities=0,
         controlId='control-1',

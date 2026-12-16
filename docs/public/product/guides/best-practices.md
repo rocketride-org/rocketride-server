@@ -19,7 +19,7 @@ connection for the node. The pipeline itself names no key:
 
 ```json
 {
-  "provider": "llm_openai",
+  "provider": "rocketride.llm_openai",
   "config": {
     "model": "gpt-4o"
   }

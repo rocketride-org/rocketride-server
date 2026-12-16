@@ -61,12 +61,12 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
        ``secretKey``); otherwise fall back to ``attr.lower()``
        (e.g. ``SERVERBASE`` → ``serverbase``).
 
-    Examples (provider='llm_openai'):
+    Examples (provider='rocketride.llm_openai'):
         ROCKETRIDE_OPENAI_KEY         → 'apikey'
         ROCKETRIDE_LLM_OPENAI_KEY     → 'apikey'   (full form also OK)
         ROCKETRIDE_ANTHROPIC_KEY      → None       (wrong provider)
 
-    Examples (provider='llm_gmi_cloud'):
+    Examples (provider='rocketride.llm_gmi_cloud'):
         ROCKETRIDE_GMI_CLOUD_KEY           → 'apikey'
         ROCKETRIDE_LLM_GMI_CLOUD_SECRET_KEY → 'secretKey'
         ROCKETRIDE_GMICLOUD_KEY            → None       (missing underscore)
@@ -503,7 +503,7 @@ class PipelineBuilder:
             components.append(
                 {
                     'id': response_id,
-                    'provider': 'response',
+                    'provider': 'rocketride.response',
                     'config': {},
                     'input': [{'lane': output_lane, 'from': input_from}],
                 }
@@ -518,7 +518,7 @@ class PipelineBuilder:
             components.append(
                 {
                     'id': response_id,
-                    'provider': 'response',
+                    'provider': 'rocketride.response',
                     'config': {},
                     'input': [{'lane': 'text', 'from': input_from}],
                 }
@@ -538,7 +538,7 @@ class PipelineBuilder:
 
         # Start with webhook
         webhook_id = self._next_id('webhook')
-        components.append({'id': webhook_id, 'provider': 'webhook', 'config': {}, 'input': []})
+        components.append({'id': webhook_id, 'provider': 'rocketride.webhook', 'config': {}, 'input': []})
 
         # Process chain, finding where * (node under test) goes
         chain = self.config.chain if self.config.chain else ['*']

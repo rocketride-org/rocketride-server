@@ -30,12 +30,12 @@ Save this as `rag.pipe`:
   "components": [
     {
       "id": "source_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "config": {}
     },
     {
       "id": "parser_1",
-      "provider": "parse",
+      "provider": "rocketride.parse",
       "config": {},
       "input": [
         { "lane": "tags", "from": "source_1" }
@@ -43,7 +43,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "prep_1",
-      "provider": "preprocessor_langchain",
+      "provider": "rocketride.preprocessor_langchain",
       "config": {},
       "input": [
         { "lane": "text", "from": "parser_1" }
@@ -51,7 +51,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "embed_1",
-      "provider": "embedding_openai",
+      "provider": "rocketride.embedding_openai",
       "config": {},
       "input": [
         { "lane": "documents", "from": "prep_1" },
@@ -60,7 +60,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "store_1",
-      "provider": "qdrant",
+      "provider": "rocketride.qdrant",
       "config": {
         "collection": "rag-docs"
       },
@@ -71,7 +71,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "llm_1",
-      "provider": "llm_openai",
+      "provider": "rocketride.llm_openai",
       "config": {
         "model": "gpt-4o"
       },
@@ -81,7 +81,7 @@ Save this as `rag.pipe`:
     },
     {
       "id": "target_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "config": {},
       "input": [
         { "lane": "answers", "from": "llm_1" }
@@ -123,7 +123,7 @@ vectors:
 ```json
 {
   "id": "llm_1",
-  "provider": "llm_anthropic",
+  "provider": "rocketride.llm_anthropic",
   "config": {
     "model": "claude-sonnet-4-6"
   },

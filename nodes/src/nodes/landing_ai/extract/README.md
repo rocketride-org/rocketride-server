@@ -48,7 +48,7 @@ Wire the node after Parse on the `text` lane:
 ```json
 {
   "id": "extract_1",
-  "provider": "landing_ai_extract",
+  "provider": "rocketride.landing_ai_extract",
   "config": { "schema_file": "{\"type\":\"object\",\"properties\":{\"invoice_number\":{\"type\":\"string\"},\"total\":{\"type\":\"number\"}}}" },
   "input": [{ "lane": "text", "from": "parse_1" }]
 }

@@ -38,7 +38,7 @@ the fingerprint, on the `tags` lane:
 ```json
 {
   "id": "hash_1",
-  "provider": "hash",
+  "provider": "rocketride.hash",
   "config": {},
   "input": [{ "lane": "tags", "from": "source_1" }]
 }

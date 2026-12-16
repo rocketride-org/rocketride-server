@@ -44,7 +44,7 @@ _STUBBED = (
 class _Config(dict):
     """The control's resolved config as the IGlobal reads it: keys, and the node's identity."""
 
-    node = SimpleNamespace(provider='weaviate')
+    node = SimpleNamespace(provider='rocketride.weaviate')
 
 
 def _load(monkeypatch):

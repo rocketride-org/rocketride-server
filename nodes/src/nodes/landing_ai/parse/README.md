@@ -33,7 +33,7 @@ source node that matches how your files arrive.
 ```json
 {
   "id": "parse_1",
-  "provider": "landing_ai_parse",
+  "provider": "rocketride.landing_ai_parse",
   "config": {},
   "input": [{ "lane": "tags", "from": "source_1" }]
 }

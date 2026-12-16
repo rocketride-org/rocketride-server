@@ -97,9 +97,9 @@ loop with its LLM, memory and tools, then returns its answer.
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "agent_2", "provider": "agent_rocketride",
+  { "id": "agent_2", "provider": "rocketride.agent_rocketride",
     "config": { "agent_description": "Specialist: does arithmetic with its Python tool." },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
@@ -162,10 +162,10 @@ live:
 
 ```json
 [
-  { "id": "agent_1", "provider": "agent_rocketride",
+  { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
     "input": [{ "lane": "questions", "from": "chat_1" }] },
-  { "id": "fs_1", "provider": "tool_filesystem",
+  { "id": "fs_1", "provider": "rocketride.tool_filesystem",
     "config": { "pathWhitelist": [{ "whitelistPattern": "^memory/" }] },
     "control": [{ "classType": "tool", "from": "agent_1" }] }
 ]
@@ -241,27 +241,27 @@ pipeline = {
     'project_id': 'agent-example',
     'source': 'chat_1',
     'components': [
-        {'id': 'chat_1', 'provider': 'chat', 'config': {}},
+        {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}},
         {
             'id': 'agent_1',
-            'provider': 'agent_rocketride',
+            'provider': 'rocketride.agent_rocketride',
             'config': {'max_waves': 10},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
         {
             'id': 'llm_1',
-            'provider': 'llm_anthropic',
+            'provider': 'rocketride.llm_anthropic',
             'config': {'model': 'claude-haiku-4-5'},
             'control': [{'classType': 'llm', 'from': 'agent_1'}],
         },
         {
             'id': 'mem_1',
-            'provider': 'memory_internal',
+            'provider': 'rocketride.memory_internal',
             'config': {},
             'control': [{'classType': 'memory', 'from': 'agent_1'}],
         },
-        {'id': 'py_1', 'provider': 'tool_python', 'config': {}, 'control': [{'classType': 'tool', 'from': 'agent_1'}]},
-        {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'agent_1'}]},
+        {'id': 'py_1', 'provider': 'rocketride.tool_python', 'config': {}, 'control': [{'classType': 'tool', 'from': 'agent_1'}]},
+        {'id': 'response_1', 'provider': 'rocketride.response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'agent_1'}]},
     ],
 }
 

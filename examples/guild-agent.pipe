@@ -2,12 +2,12 @@
   "components": [
     {
       "id": "webhook_1",
-      "provider": "webhook",
+      "provider": "rocketride.webhook",
       "name": "Webhook",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "webhook"
+        "type": "rocketride.webhook"
       },
       "ui": {
         "position": {
@@ -24,7 +24,7 @@
     },
     {
       "id": "tool_guild_1",
-      "provider": "tool_guild",
+      "provider": "rocketride.tool_guild",
       "name": "Guild.ai",
       "config": {
         "type": "tool_guild",
@@ -56,7 +56,7 @@
     },
     {
       "id": "response_text_1",
-      "provider": "response_text",
+      "provider": "rocketride.response_text",
       "name": "Return Text",
       "config": {
         "laneName": "text"

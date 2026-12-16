@@ -68,7 +68,12 @@ def _schema():
 def _config(stored=None):
     """A control's config as its IGlobal would hold it."""
     node = NodeInfo(
-        id=_NODE_ID, name=_NODE_ID, provider='frame_grabber', physicalType='python', capabilities=0, controlId=''
+        id=_NODE_ID,
+        name=_NODE_ID,
+        provider='rocketride.frame_grabber',
+        physicalType='python',
+        capabilities=0,
+        controlId='',
     )
     return resolveConfig(_schema(), stored or {}, node=node)
 

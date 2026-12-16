@@ -29,7 +29,7 @@ SENTINEL = 'RocketRideLaneForwardSentinel'
 TEXT_PAYLOAD = f'{SENTINEL} moves data through pipelines.'.encode('utf-8')
 DOCUMENT_PAYLOAD = json.dumps([{'page_content': f'{SENTINEL} document body.'}]).encode('utf-8')
 
-DETECTOR = {'id': 'detect_1', 'provider': 'anomaly_detector', 'config': {'method': 'z_score'}}
+DETECTOR = {'id': 'detect_1', 'provider': 'rocketride.anomaly_detector', 'config': {'method': 'z_score'}}
 
 
 def _chain(lane: str, middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
@@ -44,7 +44,7 @@ def _chain(lane: str, middle: Dict[str, Any] | None = None) -> Dict[str, Any]:
         A pipeline dict for `client.use()`, with a fresh `project_id` so repeated runs
         never collide with a still-registered pipeline.
     """
-    components = [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}, 'input': []}]
+    components = [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}, 'input': []}]
 
     prev = 'webhook_1'
     if middle is not None:
