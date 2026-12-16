@@ -256,8 +256,13 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
             'engine did not return a task token',
             'the pipeline may have failed to start, or the engine response was malformed',
         )
-    # The lanes it reads from its source, so send_data can pick the same input type later
-    source_lanes = _source_lanes(args.get('pipeline'), started.get('source'), args.get('source'))
+    # The lanes it reads from its source, so send_data can pick the same input type later.
+    # A reused task runs its own pipeline, not this definition: its lanes are the ones recorded
+    # when it was started here, or unknown.
+    if args.get('use_existing'):
+        source_lanes = tasks.source_lanes(token)
+    else:
+        source_lanes = _source_lanes(args.get('pipeline'), started.get('source'), args.get('source'))
     tasks.add(token, pipeline_ref='<inline>', source_lanes=source_lanes)
 
     result_payload: Dict[str, Any] = {'ok': True, 'task_token': token}
@@ -286,8 +291,9 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
             result_payload['note'] = note
         # One-shot run: inputs were sent and a result came back synchronously,
         # so this token is done -- drop it rather than leak it in the
-        # registry for the life of the process (see registry.py).
-        tasks.remove(token)
+        # registry for the life of the process (see registry.py). The engine
+        # task still runs, so its routing stays for a later send_data.
+        tasks.remove(token, keep_routing=True)
 
     return result_payload
 

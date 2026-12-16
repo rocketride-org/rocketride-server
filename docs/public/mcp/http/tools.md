@@ -206,7 +206,10 @@ optionally send data in the same call and get the result back synchronously.
   model's answer comes back in `result.answers`. With `auto`, a question is
   sent when `questions` is the only lane the pipeline reads from its source
   (a `chat` source); otherwise the input is sent as raw data. The source is the
-  one the task runs: the `source` argument when you pass it. For a source that
+  one the task runs: the `source` argument when you pass it. With
+  `use_existing`, the running task's pipeline may differ from the one you
+  pass, so `auto` uses the lanes recorded when that task was started through
+  `run_pipeline`, and sends raw data when there are none. For a source that
   feeds several lanes, such as `webhook`, pass `input_type` to choose.
 
   ```json

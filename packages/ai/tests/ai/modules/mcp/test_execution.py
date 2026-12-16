@@ -358,6 +358,53 @@ async def test_send_data_keeps_asking_questions_after_the_tasks_entry_is_evicted
     assert _sent_question(fake_engine.sent[0]) == ['Still there?']
 
 
+@pytest.mark.asyncio
+async def test_send_data_after_a_one_shot_run_still_asks_questions(fake_engine):
+    # run_pipeline drops a one-shot run's entry, but the engine task can still take input
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    started = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE, 'inputs': 'first'})
+    token = started['task_token']
+    assert tasks.get(token) is None
+
+    result = await registry.handler('send_data')(fake_engine, tasks, {'task_token': token, 'input': 'second'})
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[1]) == ['second']
+
+
+@pytest.mark.asyncio
+async def test_a_reused_task_is_not_routed_by_the_definition_it_ignores(fake_engine):
+    # use_existing hands back a running task: the submitted definition does not say what it reads
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': CHAT_PIPE, 'use_existing': True, 'inputs': 'hello'}
+    )
+
+    assert result['input_type'] == 'data'
+    assert fake_engine.sent[0]['mimetype'] is None
+    assert tasks.source_lanes(result['task_token']) is None
+
+
+@pytest.mark.asyncio
+async def test_a_reused_task_keeps_the_lanes_recorded_when_it_started(fake_engine):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE})
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': MIXED_PIPE, 'use_existing': True, 'inputs': 'again'}
+    )
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['again']
+
+
 def test_source_lanes_reads_the_lanes_fed_from_the_source():
     assert execution._source_lanes(CHAT_PIPE, None) == ['questions']
     assert execution._source_lanes(MIXED_PIPE, None) == ['questions', 'text']

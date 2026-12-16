@@ -55,10 +55,17 @@ class TaskRegistry:
                 self._source_lanes.pop(next(iter(self._source_lanes)))
             self._source_lanes[token] = list(lanes)
 
-    def remove(self, token: str) -> None:
-        """Drop ``token`` from the registry. A no-op if it is not present."""
+    def remove(self, token: str, *, keep_routing: bool = False) -> None:
+        """Drop ``token`` from the registry. A no-op if it is not present.
+
+        Args:
+            token: The task's token.
+            keep_routing: Keep its source lanes: the entry is done with, but the
+                engine task still runs and can take more input.
+        """
         self._tasks.pop(token, None)
-        self._source_lanes.pop(token, None)
+        if not keep_routing:
+            self._source_lanes.pop(token, None)
 
     def source_lanes(self, token: str) -> Optional[List[str]]:
         """The lanes ``token``'s source feeds, as registered, or ``None`` if unknown.

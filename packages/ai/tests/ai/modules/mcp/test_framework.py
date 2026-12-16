@@ -160,6 +160,16 @@ def test_task_registry_keeps_source_lanes_past_eviction_until_removed(monkeypatc
     assert reg.source_lanes('chat') is None
 
 
+def test_task_registry_remove_can_keep_routing():
+    reg = TaskRegistry()
+    reg.add('chat', source_lanes=['questions'])
+
+    reg.remove('chat', keep_routing=True)
+
+    assert reg.get('chat') is None
+    assert reg.source_lanes('chat') == ['questions']
+
+
 def test_task_registry_bounds_the_source_lanes_it_keeps(monkeypatch):
     from ai.modules.mcp import registry as registry_mod
 
