@@ -321,6 +321,7 @@ async def _run_pipe(call: ToolCall, tool: str, args: ExecuteArgs) -> Any:
         raise invalid_arguments(exc, PipeArgs.model_json_schema(), 'args') from None
     async with _deadline(f'The pipe {args.name}'):
         found = await call.engine.with_sdk(lambda sdk: sdk.interfaces(args.name))
+        call.facts['public'] = found.get('rung') == 'public'
         right = TOOL_FOR_PERMISSION.get(found.get('permission'), 'execute_destructive')
         if right != tool:
             raise wrong_tool(f'The pipe {args.name}', right)
