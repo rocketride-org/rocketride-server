@@ -26,6 +26,12 @@ question.addExample('Summarize X', {'summary': '...', 'keywords': ['a', 'b']})
 question.addQuestion('Summarize the main points and list keywords.')
 ```
 
+An agent node honours `expectJson`: its final answer arrives as the parsed JSON
+object or array, without a code fence, as from an LLM node. Unlike an LLM node,
+an agent does not ask its model again to repair a reply that is not JSON: if the
+agent's final answer is not a JSON object or array, the run fails and the answer
+is an error message that names `expectJson`.
+
 If you send the same question again and again with only its context, documents,
 goals or questions changing (an agent loop does), set `question.cachePrefix = True`.
 A provider that supports prompt caching (the Anthropic node, and Claude models on

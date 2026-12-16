@@ -872,6 +872,7 @@ def _resolve_refs(
     *,
     agent_base: AgentBase,
     context: AgentContext,
+    mark_missing: bool = False,
 ) -> Any:
     """
     Recursively walk *value* and replace ``{{memory.ref:key}}``,
@@ -887,6 +888,11 @@ def _resolve_refs(
     2. Substring substitution — the string contains one or more template tags
        mixed with literal text.  Each tag is replaced with its string
        representation and the surrounding text is preserved.
+
+    A tag inside text that names no stored key becomes ``[missing data: key]``.
+    A whole-string tag that names none raises ``_MissingRef`` (a tool must not
+    run on data that is not there), or, with *mark_missing* (an answer, which
+    is shown, not run), becomes the same marker.
     """
     if isinstance(value, str):
         # Check for an exact full-string match first — avoids unnecessary
@@ -898,9 +904,11 @@ def _resolve_refs(
             path = exact.group(3)
             v = _memory_get(key, context)
             if v is _MISSING:
+                if mark_missing:
+                    debug(f'rocketride wave unresolved memory ref key={key!r}')
+                    return f'[missing data: {key}]'
                 # A tool must not run on data that is not there (the model removed the
-                # key, mistyped it, or the call that stored it timed out). A whole
-                # answer that is one tag never gets here: resolve_answer_refs marks it.
+                # key, mistyped it, or the call that stored it timed out).
                 raise _MissingRef(f'{{{{memory.ref:{key}}}}} names no stored key, so the call did not run')
             # Apply JMESPath extraction before formatting so format receives
             # the narrowed slice, not the full stored object.
@@ -949,17 +957,20 @@ def _resolve_refs(
     # Recurse into dicts and lists so template tags nested inside tool
     # argument objects are resolved before the tool is invoked.
     if isinstance(value, dict):
-        return {k: _resolve_refs(v, agent_base=agent_base, context=context) for k, v in value.items()}
+        return {
+            k: _resolve_refs(v, agent_base=agent_base, context=context, mark_missing=mark_missing)
+            for k, v in value.items()
+        }
 
     if isinstance(value, list):
-        return [_resolve_refs(v, agent_base=agent_base, context=context) for v in value]
+        return [_resolve_refs(v, agent_base=agent_base, context=context, mark_missing=mark_missing) for v in value]
 
     # Non-string scalar — nothing to resolve
     return value
 
 
 def resolve_answer_refs(
-    answer: str,
+    answer: str | Dict[str, Any] | List[Any],
     *,
     agent_base: AgentBase,
     context: AgentContext,
@@ -970,19 +981,22 @@ def resolve_answer_refs(
     bulk data the LLM referenced (but never loaded into context) is fetched,
     optionally JMESPath-extracted, formatted, and substituted before the
     answer is delivered to the user.
+
+    An answer the model wrote as an object or array (the caller asked for JSON)
+    is resolved field by field, before it becomes JSON text: a field that is one
+    whole tag gets the stored value itself, so stored rows arrive as JSON rows,
+    not as text pasted between quotes.
     """
-    if not isinstance(answer, str) or not _REF_PATTERN.search(answer):
+    if isinstance(answer, str) and not _REF_PATTERN.search(answer):
         # Fast exit — no template references to resolve
         return answer
-    exact = _REF_PATTERN.fullmatch(answer)
-    if exact and _memory_get(exact.group(1), context) is _MISSING:
-        return f'[missing data: {exact.group(1)}]'
-    resolved = _resolve_refs(answer, agent_base=agent_base, context=context)
+    resolved = _resolve_refs(answer, agent_base=agent_base, context=context, mark_missing=True)
     if isinstance(resolved, str):
         return resolved
-    # The whole answer was one tag, which resolves to the stored value itself
-    # (a dict, a list, a number, or a stored null). An answer is text: render it as
-    # JSON, or as plain text when the data cannot be JSON (tuple keys, a cycle).
+    # The answer is an object or array, or it was one whole tag, which resolves to
+    # the stored value itself (a dict, a list, a number, or a stored null). An answer
+    # is text: render it as JSON, or as plain text when the data cannot be JSON
+    # (tuple keys, a cycle).
     try:
         return json.dumps(resolved, ensure_ascii=False, default=str)
     except (TypeError, ValueError, RecursionError):
