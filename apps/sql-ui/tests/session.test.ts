@@ -389,3 +389,30 @@ describe('data browser counts', () => {
 		assert.equal(getCachedCount(otherKey, 'orders', REQ), 9);
 	});
 });
+
+// =============================================================================
+// TRANSACTIONS
+// =============================================================================
+
+describe('transactions', () => {
+	it('opens a pipe that failed to open once more after a revival', async () => {
+		const opened: Array<{ token: string; nodeId?: string }> = [];
+		const fake = fakeClient(() => undefined);
+		Object.assign(fake.client, {
+			database: {
+				transaction: async (options: { token: string; nodeId?: string }) => {
+					opened.push(options);
+					if (opened.length === 1) throw new Error('pipe open failed');
+					return {};
+				},
+			},
+		});
+		const endpoint = await resolveEndpoint(fake.client, DIRECT);
+		await createSqlSession(fake.client, endpoint).transaction();
+		assert.equal(fake.starts, 2);
+		assert.deepEqual(opened, [
+			{ token: 'acme.sqlconn-c1.tools_1', nodeId: 'db_mysql_1' },
+			{ token: 'acme.sqlconn-c1.tools_1', nodeId: 'db_mysql_1' },
+		]);
+	});
+});
