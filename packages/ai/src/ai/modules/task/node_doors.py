@@ -115,7 +115,7 @@ CONST_DEFAULT_LEASE_SECONDS = 30.0
 _NODE_ERRORS = (StorageError, StateError, PermissionError, FileNotFoundError, ValueError)
 
 #: The refusal of engine-level work (no ``correlationId``) on an engine that does not drive itself (R7 review A2,
-#: as the doors listener refuses it).
+#: as the doors service refuses it).
 NO_BINDING_REFUSAL = (
     '{command}: this request names no binding (its correlationId is empty); only an engine that drives itself '
     '(a listener or a scan) does engine-level work, and every other request reaches self.state and self.files '
@@ -633,7 +633,7 @@ async def _files(
     # control or not (DA-6), and closes with its binding (release_binding)
     conn_id = _binding_conn(task, control, correlation_id)
     try:
-        store = Store.node_file_store(scope.owner, conn_id)
+        store = Store.node_file_store(scope.owner, conn_id, scope.org_id)
     except ValueError as e:
         raise ChannelRefused(f'{command}: {e}') from None
     return store, rests

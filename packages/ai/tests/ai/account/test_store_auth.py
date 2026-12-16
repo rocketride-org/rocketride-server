@@ -544,6 +544,19 @@ class TestEngineIdentity:
     def test_node_storage_root_of_each_scope(self, owner, root):
         assert file_store.node_storage_root(owner) == root
 
+    def test_a_persons_node_storage_is_one_folder_an_org_and_a_teams_and_an_orgs_name_none(self):
+        # Failing first: a person's folder named no org, so a member of two orgs had one folder for both
+        root = file_store.node_storage_root
+        assert root('=user/user-1', 'org-1') == 'users/user-1/files/.node-storage/org-1'
+        assert root('=user/user-1', 'org-2') == 'users/user-1/files/.node-storage/org-2'
+        # A team and an org belong to one org already
+        assert root('=team/team-1', 'org-1') == 'teams/team-1/files/.node-storage'
+        assert root('=org/org-1', 'org-1') == 'orgs/org-1/files/.node-storage'
+        # An org id that is no path segment is refused, never joined
+        for bad in ('../org-2', 'a/b', '..', '@org'):
+            with pytest.raises(ValueError):
+                root('=user/user-1', bad)
+
     @pytest.mark.parametrize('owner', ['user-1', '', '@me', '=public', '=user/', '=control/' + '0' * 32, '=user/a/b'])
     def test_node_storage_root_refuses_what_is_no_scope(self, owner):
         with pytest.raises(ValueError):

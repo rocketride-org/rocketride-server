@@ -22,21 +22,21 @@
 # =============================================================================
 
 """
-What the doors listener and its three backends share.
+What the doors service and its three backends share.
 
-The listener (:mod:`ai.egress.doors.service`) owns the wire, the handles and
+The service (:mod:`ai.egress.doors.service`) owns the wire, the handles and
 the order of one handle's operations; a backend (:mod:`.database`,
 :mod:`.vector`, :mod:`.graph`) owns one handle's connection to one target and
-runs its operations. A backend is built and called on the listener's worker
+runs its operations. A backend is built and called on the service's worker
 pool, never on its event loop, and never sees two operations of one handle at
-once (the listener runs them in order).
+once (the service runs them in order).
 
 A target (:class:`Target`) is a physical database the server picked for a
 resolved scope (§7.3): its DSN, as a SQLAlchemy URL, never leaves the server
 process and is never logged.
 
 A refusal or a database failure is raised as :class:`DoorRefusal` or
-:class:`DoorQueryFailure`; the listener answers it as the error reply of the
+:class:`DoorQueryFailure`; the service answers it as the error reply of the
 interface (§2), whose ``class`` and ``kind``
 the node's rocketlib maps to its own exceptions. Neither ever carries a
 statement, a DSN, a password, or the server's address, port, role or database
@@ -47,11 +47,9 @@ that value is the node's own, and the door promises no more.
 
 from __future__ import annotations
 
-import inspect
-import types
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
+from typing import Any, Dict, Optional, Protocol, Tuple
 
 # ==== The three doors ========================================================
 
@@ -84,9 +82,6 @@ KIND_GENERATED_IN_TRANSACTION = 'generated_in_transaction'
 KIND_OVERFLOW = 'overflow'
 #: A statement over its timeout; its unit rolled back.
 KIND_TIMEOUT = 'timeout'
-#: A database cursor that is no more: never opened on this handle, closed, read to its end, past
-#: ``MAX_CURSOR_SECONDS``, closed with its handle, or failed while reading. The words say which.
-KIND_CURSOR_GONE = 'cursor_gone'
 
 #: Every kind a failure may carry.
 #: A request that waited its whole timeout for one of the doors' workers and never ran (its engine at
@@ -106,7 +101,6 @@ KINDS = (
     KIND_GENERATED_IN_TRANSACTION,
     KIND_OVERFLOW,
     KIND_TIMEOUT,
-    KIND_CURSOR_GONE,
     KIND_BUSY,
 )
 
@@ -121,137 +115,60 @@ KINDS = (
 #: Rows a result may hold at most (``DEFAULT_MAX_EXECUTE_ROWS``, C15); a larger ``maxRows`` is an overflow.
 MAX_ROWS = 25000
 
-#: Bytes one result may hold (C15); past it the result fails as an overflow and its unit is rolled back.
+#: Bytes one door reply holds at most, and one door request: a channel chunk. A larger result is refused in words.
+MAX_REPLY_BYTES = 1024 * 1024
+
+#: Seconds a door operation may run: the database ends its statement there.
+OPERATION_SECONDS = 30.0
+
+# Whether this server is the hosted one, as the egress service says at its start (None: never said)
+_HOSTED: Optional[bool] = None
+
+
+def set_hosted(hosted: Optional[bool]) -> None:
+    """Say whether this server is the hosted one; None unsays it, and the hosted rule applies (it fails closed)."""
+    global _HOSTED
+    _HOSTED = None if hosted is None else bool(hosted)
+
+
+def hosted_rule() -> bool:
+    """Whether the hosted server's TLS rule applies: unless the server said it is one's own."""
+    return _HOSTED is not False
+
+
+def pg_connect_args(host: str) -> Dict[str, str]:
+    """
+    The TLS arguments a door's PostgreSQL connection adds to its target's own.
+
+    On the hosted server a database at a public address is reached over ``verify-full`` TLS only, whatever its
+    URL's sslmode, its certificate checked against the operator's CA file (``RR_OUTBOUND_CA_FILE``) when there is
+    one and the system's roots otherwise. A loopback or private address, and any address on a server of one's own,
+    connects as its URL says.
+
+    Args:
+        host: The target's host name or address.
+
+    Returns:
+        ``{}``, or ``{'sslmode': 'verify-full', 'sslrootcert': ...}``.
+    """
+    import ipaddress
+    import os
+    import socket
+
+    if not hosted_rule() or not host or host.startswith('/'):
+        return {}
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
+        # A name that does not resolve is not known to be private: the rule applies
+        addresses = {'8.8.8.8'}
+    if not any(ipaddress.ip_address(address.split('%')[0]).is_global for address in addresses):
+        return {}
+    return {'sslmode': 'verify-full', 'sslrootcert': os.environ.get('RR_OUTBOUND_CA_FILE', '').strip() or 'system'}
+
+
+#: Bytes one SQLite value may hold (``sqlite_guard``); a reply is held to :data:`MAX_REPLY_BYTES` besides.
 MAX_RESULT_BYTES = 64 * 1024 * 1024
-
-#: A row this large or larger, received whole on a connection, has it dropped once its operation ends.
-#: libpq's input buffer doubles to hold the largest single message a connection receives and never shrinks
-#: while the connection lives: a large row would leave a buffer up to twice its size behind on an idle handle,
-#: outside what the byte pool counts. The graph and vector doors receive a row whole (the
-#: database door's chunk guard never lets one message pass a part's size), so a connection that received a
-#: row past this is closed and the next operation reconnects. Below it a connection keeps at most twice
-#: this, 2 MiB, which needs no reconnect.
-DROP_CONNECTION_AFTER_ROW_BYTES = 1024 * 1024
-
-#: libpq's input buffer at its start (``PQ_BUFFER_SIZE`` in libpq-int.h, 16 KiB); it doubles from there.
-LIBPQ_BUFFER_START = 16 * 1024
-
-
-def forget_frames(error: BaseException) -> None:
-    """
-    Clear the finished frames a failure's traceback keeps, once the door is done with the failure.
-
-    A traceback keeps every frame the failure passed through, with their
-    locals, which can be rows the door read. The door calls this when it has
-    answered a failure (the listener's answer, the probe) and wherever it
-    handles a driver's or the database layer's failure and carries on (a
-    rollback, a close, a retry), so those frames and what they hold are freed
-    at once, whatever else still refers to the failure. The frames of plain
-    functions in the failure and in its causes are cleared. A frame still
-    running refuses to clear and is left; so is a coroutine's or a
-    generator's, since clearing one that is only suspended would close it.
-
-    Args:
-        error: The failure the door is done with.
-    """
-    suspendable = (
-        inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR | inspect.CO_ITERABLE_COROUTINE
-    )
-    seen: Set[int] = set()
-    pending: List[Optional[BaseException]] = [error]
-    while pending:
-        failure = pending.pop()
-        if failure is None or id(failure) in seen:
-            continue
-        seen.add(id(failure))
-        tb: Optional[types.TracebackType] = failure.__traceback__
-        while tb is not None:
-            frame = tb.tb_frame
-            if not frame.f_code.co_flags & suspendable:
-                try:
-                    frame.clear()
-                except RuntimeError:
-                    # Still running (the answer's own frame, a worker thread's loop)
-                    pass
-            tb = tb.tb_next
-        pending.extend((failure.__cause__, failure.__context__))
-
-
-def wire_length(values: Any) -> int:
-    """
-    At least the bytes a row's values took as one protocol message, read without copying any value.
-
-    A text value counts its characters, or four bytes a character when it holds one past ASCII (UTF-8's
-    widest, so never less than the wire); bytes count themselves; anything else (a number, a boolean, a NULL)
-    a few bytes.
-
-    Args:
-        values: The row's values, as the driver gave them.
-
-    Returns:
-        The bytes, an upper bound.
-    """
-    total = 0
-    for value in values:
-        if value.__class__ is str:
-            total += len(value) if value.isascii() else 4 * len(value)
-        elif isinstance(value, (bytes, bytearray, memoryview)):
-            total += len(value)
-        else:
-            total += 16
-    return total
-
-
-def retained_buffer(largest: int) -> int:
-    """
-    The bytes libpq's input buffer keeps after receiving a message of ``largest`` bytes.
-
-    It starts at :data:`LIBPQ_BUFFER_START` and doubles until the message and its header fit: the next power
-    of two at or above it.
-
-    Args:
-        largest: The largest message's bytes (:func:`wire_length` of its row).
-
-    Returns:
-        The buffer's bytes.
-    """
-    size = LIBPQ_BUFFER_START
-    while size < largest + 1024:
-        size *= 2
-    return size
-
-
-#: The longest statement timeout a ``read`` (and an ``explain``) may ask for, in seconds.
-MAX_TIMEOUT = 300.0
-
-#: The longest statement timeout an ``execute`` may ask for, in seconds: the execute ceiling, while
-#: :data:`WRITE_DEADLINE` names one; the commit's own bound (``database.COMMIT_TIMEOUT``) and the longest an
-#: operation waits for a worker.
-MAX_EXECUTE_TIMEOUT = 300.0
-
-#: The door's own deadline on a WRITE: every database ``execute`` (the execute path, as against the read-only path
-#: of read, explain, cursor and schema; the door does not read a statement's text to judge whether it writes, as
-#: R10 does not: a SELECT can call a function that writes), but an execute of a bare COMMIT, END, ROLLBACK or ABORT,
-#: which is the door's commit or rollback and keeps its own. None, by decision: no
-#: deadline of the door's own, no watchdog, and the node's own ``timeout`` sent as its statement timeout, held to
-#: nothing of the door's (300 s when the node names none, as before). A write lives as long as its request: its
-#: binding's end, its engine's end, ``gw.close`` and the request's own end cancel it (``Backend.cancel``). A
-#: number gives a write what every other operation has: its timeout held to it, one deadline across its statements,
-#: and the watchdog.
-WRITE_DEADLINE: Optional[float] = None
-
-#: The whole life of a database cursor from its open, in seconds: the pooler's ``idle_transaction_timeout``.
-#: Past it the cursor is closed, and its next fetch answers ``cursor_gone`` naming
-#: this bound; no fetch runs past it, and on PostgreSQL its transaction may sit idle only until it
-#: (``idle_in_transaction_session_timeout``), so it ends on the server even if no fetch or close ever comes.
-MAX_CURSOR_SECONDS = 600.0
-
-#: Database cursors one handle may hold open at once; a second open is refused.
-MAX_OPEN_CURSORS_PER_HANDLE = 1
-
-#: Seconds :meth:`Backend.cancel` waits, after the driver's own cancel, for the running operation to return before it
-#: closes the operation's socket under it (the gateway's watchdog and closes).
-CANCEL_GRACE_SECONDS = 2.0
 
 
 # ==== Errors =================================================================
@@ -486,8 +403,8 @@ class Backend(Protocol):
 
         Returns:
             The reply body and its binary payload. A body holding ``rows``
-            is paged by the listener; the backend returns the whole result,
-            already within :data:`MAX_ROWS` and :data:`MAX_RESULT_BYTES`.
+            fits one reply; the backend returns the whole result,
+            already within :data:`MAX_ROWS` and :data:`MAX_REPLY_BYTES`.
 
         Raises:
             DoorRefusal: A refusal for the user.
@@ -508,7 +425,7 @@ class Backend(Protocol):
         never raises; a backend with nothing running does nothing. The
         driver's own cancel first (psycopg2's ``connection.cancel()``, the
         graph and vector drivers' equivalent); then, if the operation has not
-        returned within :data:`CANCEL_GRACE_SECONDS`, the operation's socket is
+        returned soon after, the operation's socket is
         closed under it, so its blocked call returns. The connection it ran on
         is unusable after that: the gateway closes the backend (rolling back)
         and the handle's next operation opens a new one, or the handle ends.
@@ -522,14 +439,12 @@ class Backend(Protocol):
 
 
 __all__ = [
-    'CANCEL_GRACE_SECONDS',
     'DIALECTS',
     'DOORS',
     'KINDS',
     'KIND_ABORTED',
     'KIND_BUSY',
     'KIND_ABORTED_COMMIT',
-    'KIND_CURSOR_GONE',
     'KIND_GENERATED_IN_TRANSACTION',
     'KIND_LOST',
     'KIND_NOT_COMMITTED',
@@ -538,13 +453,10 @@ __all__ = [
     'KIND_OVERFLOW',
     'KIND_QUERY',
     'KIND_TIMEOUT',
-    'MAX_CURSOR_SECONDS',
-    'MAX_EXECUTE_TIMEOUT',
-    'MAX_OPEN_CURSORS_PER_HANDLE',
+    'MAX_REPLY_BYTES',
     'MAX_RESULT_BYTES',
+    'OPERATION_SECONDS',
     'MAX_ROWS',
-    'MAX_TIMEOUT',
-    'WRITE_DEADLINE',
     'Backend',
     'DoorConnectFailure',
     'DoorMemoryFailure',
@@ -552,5 +464,8 @@ __all__ = [
     'DoorRefusal',
     'DoorTargetMissing',
     'Target',
+    'hosted_rule',
+    'pg_connect_args',
+    'set_hosted',
     'sqlite_probe_uri',
 ]

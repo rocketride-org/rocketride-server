@@ -74,7 +74,7 @@ from ai.egress.doors.probe import (
     _ProbeGate,
     probe,
 )
-from ai.egress.doors.service import MAX_PROBE_OPERATIONS, PROBE_LANE, DoorsService, install
+from ai.egress.doors.service import MAX_PROBE_OPERATIONS, DoorsService, install
 from ai.egress.doors.targets import TargetResolver
 from ai.egress.doors.vector import PG_CONNECT_FAILED
 from ai.modules.task.door_scope import DoorScope
@@ -236,13 +236,11 @@ def _probe(
     if environ and opened:
         asyncio.run(resolver.target_for(account, DoorScope('org-1', '=org/org-1')))
     service = DoorsService(
-        identity=None,
         engine_of=lambda engine_id: None,
         account=account,
         resolver=resolver,
         backends=backends,
         workers=2,
-        close_workers=1,
     )
     if stop_pool:
         service._workers.shutdown(wait=True)
@@ -258,7 +256,6 @@ def _probe(
         answer = asyncio.run(run())
     finally:
         service._workers.shutdown(wait=True)
-        service._closers.shutdown(wait=True)
     return SimpleNamespace(answer=answer, account=account, resolver=resolver)
 
 
@@ -812,7 +809,6 @@ def _probes(
     made: List[FakeBackend] = []
     gate = threading.Event()
     service = DoorsService(
-        identity=None,
         engine_of=lambda engine_id: None,
         account=account or FakeAccount(),
         resolver=RecordingResolver(environ={}, root=lambda: tmp_path),
@@ -836,7 +832,6 @@ def _probes(
         return asyncio.run(run())
     finally:
         service._workers.shutdown(wait=True)
-        service._closers.shutdown(wait=True)
 
 
 async def _until(condition: Any, seconds: float = 5.0) -> None:
@@ -847,39 +842,12 @@ async def _until(condition: Any, seconds: float = 5.0) -> None:
     raise AssertionError('the condition never held')
 
 
-def test_a_probe_takes_its_turn_and_counts_as_a_running_operation(tmp_path):
-    # Failing first: the checks were submitted to the doors' workers outside the operation line, so a running
-    # probe was not counted and the line's free-worker count read low
-    async def check(service: DoorsService, made: List[FakeBackend], probes: Any) -> None:
-        await _until(lambda: made and made[0].reading.is_set())
-        assert service.running() == 1 and service.running(PROBE_LANE) == 1
-
-    [answer] = _probes(tmp_path, 1, check, workers=4)
-    assert answer['ok'] is True
-
-
-def test_a_burst_of_probes_runs_at_most_its_share_of_the_workers(tmp_path):
-    # Failing first: every probe took a worker of its own, so a burst took the pool from the engines. All probes
-    # together are one share, MAX_PROBE_OPERATIONS; the rest wait their turn
-    async def check(service: DoorsService, made: List[FakeBackend], probes: Any) -> None:
-        await _until(lambda: len(made) == 2 and all(b.reading.is_set() for b in made))
-        await _until(lambda: len(service._waiting) == 3)
-        await asyncio.sleep(0.1)
-        assert len(made) == 2 and service.running(PROBE_LANE) == 2 and len(service._waiting) == 3
-        # The pool's other workers stay free for the engines
-        assert service._may_start('e1')
-
-    answers = _probes(tmp_path, 5, check, workers=8, max_probe_operations=2)
-    assert [answer['ok'] for answer in answers] == [True] * 5
-
-
 def test_the_probes_share_is_max_probe_operations_by_default(tmp_path):
-    service = DoorsService(identity=None, engine_of=lambda engine_id: None)
+    service = DoorsService(engine_of=lambda engine_id: None)
     try:
         assert service._max_probes == MAX_PROBE_OPERATIONS
     finally:
         service._workers.shutdown(wait=True)
-        service._closers.shutdown(wait=True)
 
 
 def test_a_probe_that_waits_out_its_turn_never_runs_and_says_so(tmp_path, monkeypatch):
@@ -955,7 +923,7 @@ def test_a_persons_probes_past_max_user_probes_per_minute_are_refused_until_the_
     monkeypatch.setattr(probe_module, '_gate', _ProbeGate(clock=clock))
     account = FakeAccount()
     resolver = RecordingResolver(environ={}, root=lambda: tmp_path)
-    service = DoorsService(identity=None, engine_of=lambda engine_id: None, account=account, resolver=resolver)
+    service = DoorsService(engine_of=lambda engine_id: None, account=account, resolver=resolver)
 
     async def run() -> List[Dict[str, Any]]:
         install(service, asyncio.get_running_loop())
@@ -974,8 +942,6 @@ def test_a_persons_probes_past_max_user_probes_per_minute_are_refused_until_the_
         answers = asyncio.run(run())
     finally:
         service._workers.shutdown(wait=True)
-        service._committers.shutdown(wait=True)
-        service._closers.shutdown(wait=True)
     assert MAX_USER_PROBES_PER_MINUTE == 10 and PROBE_WINDOW == 60.0
     oks = [answer['ok'] for answer in answers]
     assert oks == [True] * 10 + [False, False] + [True, True]
@@ -1052,43 +1018,3 @@ class _HoldingBackend:
 
     def close(self) -> None:
         pass
-
-
-@pytest.mark.parametrize('door', ['database', 'vector', 'graph'])
-def test_a_failed_check_keeps_nothing_its_frames_held_with_the_cycle_collector_off(door):
-    """
-    On the probe's own path: a failed check keeps nothing its frames held.
-
-    The probe calls a backend past the listener, so it lets a failure's frames
-    go itself (forget_frames), as the listener's answer does.
-    """
-    import gc
-    import tracemalloc
-
-    from ai.egress.doors.probe import run_checks
-
-    held = 32 * 1024 * 1024
-    target = Target(
-        key='probe:org-1', kind='org', owner_id='org-1', org_id='org-1', dialect='postgresql', url='postgresql://x/y'
-    )
-
-    def factory(_door):
-        return lambda built_target: _HoldingBackend(built_target, held)
-
-    run_checks(door, target, '@org', None, factory)
-    enabled = gc.isenabled()
-    gc.collect()
-    gc.disable()
-    tracemalloc.start()
-    try:
-        before, _ = tracemalloc.get_traced_memory()
-        for _ in range(3):
-            rows, _ = run_checks(door, target, '@org', None, factory)
-            assert rows and rows[-1]['ok'] is False, rows
-        after, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-        if enabled:
-            gc.enable()
-    assert peak - before >= held
-    assert after - before < 4 * 1024 * 1024, f'{(after - before) / 2**20:.1f} MiB still held after 3 probes'

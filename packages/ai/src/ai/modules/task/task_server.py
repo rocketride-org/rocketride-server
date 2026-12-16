@@ -4197,17 +4197,15 @@ class TaskServer(DAPBase):
 
     def start_egress(self) -> None:
         """
-        Start the egress service with the server: it issues the engines' tokens and runs the doors on its core.
+        Start the egress service with the server: it runs the database, vector and graph doors on its core.
 
-        The service opens the database doors' listener (R7) on its core, and
-        an engine's task file names its ``doors`` port. Configured by the optional ``egress`` section of the server
-        config (``{"enabled": bool, "host": str, "ports": {...}}``): on by
-        default, with 127.0.0.1 as its host. Enabled and not startable (a
-        malformed setting, such as a host that is neither loopback nor a
-        wildcard, or a core that does not start), it raises
-        :class:`EgressStartError` and the server does not boot. Only
-        ``enabled`` false runs the server without it: its engines get no
-        egress block in their task files.
+        It opens no listener: an engine's door requests arrive on its data
+        channel. Configured by the optional ``egress`` section of the server
+        config (``{"enabled": bool}``): on by default. Enabled and not
+        startable (a malformed setting, or a core that does not start), it
+        raises :class:`EgressStartError` and the server does not boot. Only
+        ``enabled`` false runs the server without it: its engines have no
+        doors, and get no egress block in their task files.
 
         Raises:
             EgressStartError: The service is enabled and cannot start; the
@@ -4259,6 +4257,10 @@ class TaskServer(DAPBase):
         for removed in ('allow_private', 'refused_ranges'):
             if removed in settings:
                 warning(f'The "egress.{removed}" setting no longer applies: the egress proxy is removed')
+        # Settings of the removed doors service: the doors are reached over each engine's data channel
+        for removed in ('host', 'ports'):
+            if removed in settings:
+                warning(f'The "egress.{removed}" setting no longer applies: the doors open no listener')
         if not enabled:
             # It once kept credentials out of engines (a credentialed node was refused at start); it no longer does
             warning(
@@ -4275,21 +4277,19 @@ class TaskServer(DAPBase):
             from ai.egress.service import EgressService
 
             service = EgressService(
-                host=settings.get('host') or '127.0.0.1',
-                ports=settings.get('ports') or None,
                 hosted=_is_saas_engine(),
-                # The doors listener (R7) finds a token's engine here, for its bindings and their callers
+                # The doors (R7) find a request's engine here, for its bindings and their callers
                 engine_of=self._egress_engines.get,
             )
             service.start()
         except Exception as e:
-            # A bad host, a core that does not start, a library missing: by its kind and text (a server setting,
+            # A core that does not start, a library missing: by its kind and text (a server setting,
             # never a secret)
             raise EgressStartError(f'{type(e).__name__}: {e}') from e
 
-        # Step 3: set only once it runs: task_file_block and register_engine assume a started service
+        # Step 3: set only once it runs: egress_admit assumes a started service
         self._egress = service
-        debug('The egress service started: it issues engine tokens and runs the doors listener')
+        debug('The egress service started: it runs the database, vector and graph doors')
 
     async def _stop_egress(self) -> None:
         """Stop the egress service, if one runs; every token it knows dies with it, and the keyring this server registered."""
@@ -4352,41 +4352,41 @@ class TaskServer(DAPBase):
 
     def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
         """
-        Register an engine launch with the egress service: the ``egress`` block of its task file.
+        Make an engine launch known to the doors, and give the ``egress`` block of its task file.
 
-        The service mints the launch's token and keeps only its hash; the token
-        goes into the block and from there into the task file alone. The
-        launch is known by its engine id (``next_engine_id``), minted at every
-        start and never reused while the server runs, so the end of one launch
-        can never revoke the next launch of the same engine key.
+        The doors find a launch by its engine id (``next_engine_id``), minted
+        at every start and never reused while the server runs, so the end of
+        one launch can never end the next launch of the same engine key. A
+        door request names no engine: the server takes it from the data
+        channel the request arrives on, so the launch is handed no token. The
+        block carries only the operator's outbound proxy and CA bundle.
 
         Args:
             engine: The engine being launched; its ``engine_id`` is this launch's.
             runtime: The runtime launching it (``Launcher.name``).
 
         Returns:
-            The block, or None with no egress service running or under a
-            runtime the service is not wired for yet (docker and k8s, which
-            also need the address map and, under k8s, TLS).
+            The block, or None when there is nothing to carry: no egress
+            service running, no outbound setting, or a runtime the block does
+            not reach yet (docker and k8s).
         """
-        # Step 1: no egress service, or a runtime it does not serve yet: no block
+        # Step 1: no egress service: no doors and no block
         service = self._egress
-        if service is None or not _egress_reaches(runtime):
+        if service is None:
             return None
 
-        # Step 2: known before the token exists, so the doors' first question
-        # about this launch has its answer; egress_revoke forgets it
-        engine_id = str(engine.engine_id)
-        self._egress_engines[engine_id] = engine
+        # Step 2: known to the doors under every runtime, before the engine can send its first door
+        # request; egress_revoke forgets it
+        self._egress_engines[str(engine.engine_id)] = engine
 
-        # Step 3: the token, and the block that carries it with the addresses, and the operator's outbound
-        # proxy and CA bundle when set (its credentials in a member the task file leaves out)
-        token = service.register_engine(engine_id)
-        return {**service.task_file_block(token, runtime), **launch_members(self._outbound)}
+        # Step 3: the operator's outbound proxy and CA bundle when set (its credentials in a member the
+        # task file leaves out), under a runtime the block reaches
+        block = launch_members(self._outbound) if _egress_reaches(runtime) else {}
+        return block or None
 
     def egress_revoke(self, engine: TaskEngine) -> None:
         """
-        The engine launch ended: the egress service refuses its token from now on.
+        The engine launch ended: the doors close its handles and know it no more.
 
         Called once per run by the engine's own end (``TaskEngine._terminated``),
         however it ended. Never raises, so the end it is part of always runs.
@@ -4394,18 +4394,18 @@ class TaskServer(DAPBase):
         Args:
             engine: The engine whose launch ended.
         """
-        # Step 1: a launch the egress service never registered has nothing to revoke
+        # Step 1: a launch the doors never knew has nothing to end
         service = self._egress
         engine_id = str(engine.engine_id)
         if service is None or self._egress_engines.get(engine_id) is not engine:
             return
 
-        # Step 2: forgotten here, then refused there
+        # Step 2: forgotten here, then its handles closed there
         del self._egress_engines[engine_id]
         try:
-            service.revoke_engine(engine_id)
+            service.end_engine(engine_id)
         except Exception as e:
-            warning(f'The egress service did not revoke engine {engine_id}: {e!r}')
+            warning(f"The doors did not close engine {engine_id}'s handles: {e!r}")
 
     def retire_door_target(self, target_key: str) -> bool:
         """
@@ -4422,7 +4422,7 @@ class TaskServer(DAPBase):
 
         Returns:
             True when the doors run in this process and the end was posted;
-            False when no egress service or doors listener runs here.
+            False when no egress service or doors service runs here.
         """
         service = self._egress
         if service is None:

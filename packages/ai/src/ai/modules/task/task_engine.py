@@ -167,6 +167,7 @@ from .types import LAUNCH_TYPE, EngineState, TaskError
 from .task_conn import TaskConn
 from . import credential_scrub, node_credentials, node_doors, run_log, run_log_seal  # noqa: F401 (node_credentials registers credential.get)
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
+from . import node_doors_channel  # noqa: F401 (registers gw: a node's database, vector and graph doors)
 from . import deployment_failures
 from .task_metrics import TaskMetrics, TraceUsage
 
@@ -2890,7 +2891,7 @@ class TaskEngine(DAPBase):
             'type': 'pipeline',
         }
 
-        # Where the engine reaches the egress service's doors listener: the
+        # Where the engine reaches the server's doors service: the
         # addresses here, the token that proves this launch to it on
         # the launch line alone, never the engine's environment. The members
         # held back are the ones egress.cpp masks in a log line

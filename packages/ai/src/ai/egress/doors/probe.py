@@ -103,7 +103,7 @@ graph is named, that graph's existence. ``ok`` is the AND of the rows,
 ``message`` a one-line summary, and each row's ``scope`` the resolved word
 (``@org``). A refused scope, an authorization denial or a target that cannot
 be had is one failing row in the refusal's own words. ``available`` is false
-only when this server runs no doors listener; then no row is answered.
+only when this server runs no doors service; then no row is answered.
 
 It never raises, and no answer or log line carries a DSN, a host, an
 address, a port, a role, a database name or a driver's text: a connect
@@ -129,10 +129,8 @@ from .backend import (
     DoorRefusal,
     DoorTargetMissing,
     Target,
-    forget_frames,
 )
 from .authorize import AUDIT_UNWRITTEN, audit_door
-from .charge import release_reply
 from .service import MAX_PROBE_OPERATIONS
 from .targets import TargetNotCreated
 
@@ -155,7 +153,7 @@ NO_AGE = 'The tenant database does not have the Apache AGE extension installed'
 #: The row of a named graph the target does not hold (the name repr-quoted).
 NO_GRAPH = 'AGE graph {graph!r} does not exist yet in the tenant database'
 
-#: The answer when this server runs no doors listener.
+#: The answer when this server runs no doors service.
 NO_SERVICE = 'This server runs no doors service, so a door cannot be probed here'
 
 #: The row of a failure that is the server's own, never its text.
@@ -561,7 +559,7 @@ def _not_there(label: str, door: str, missing: TargetNotCreated) -> Dict[str, An
 
 
 def _installed() -> Optional[Tuple['DoorsService', asyncio.AbstractEventLoop]]:
-    """The doors listener :func:`~.service.install` made current and the core loop it lives on, or None when this server runs none."""
+    """The doors service :func:`~.service.install` made current and the core loop it lives on, or None when this server runs none."""
     from . import service as doors_service
 
     with doors_service._active_lock:
@@ -612,7 +610,7 @@ async def _decide(service: 'DoorsService', info: 'AccountInfo', door: str, word:
     target = door_target(control, info, scope, word, door, limits)
     decision = await account.authorize_door_target(target)
     if not decision:
-        await service._audit(account, 'door_denied', target, getattr(decision, 'reason', ''))
+        await audit_door(account, 'door_denied', target, getattr(decision, 'reason', ''))
         raise DoorRefusal(
             f'the {door} door may not reach the {target["kind"]} database of this scope '
             f'({getattr(decision, "reason", "") or "denied"})'
@@ -806,8 +804,6 @@ def run_checks(
             rows.append(_row(word, False, NO_AGE))
             return rows, False
         except Exception as error:  # noqa: BLE001 - answered as the reach's row
-            # Its frames hold what the failed operation read: let them go now, as the listener does (forget_frames)
-            forget_frames(error)
             return [_row(word, False, _words(door, error, reach=True))], isinstance(error, DoorConnectFailure)
         rows.append(_row(word, True, reached))
 
@@ -816,7 +812,6 @@ def run_checks(
             try:
                 installed = _pgvector(factory, target, built)
             except Exception as error:  # noqa: BLE001 - answered as the extension's row
-                forget_frames(error)
                 rows.append(_row(word, False, _words(door, error)))
                 return rows, isinstance(error, DoorConnectFailure)
             if installed is None:
@@ -835,12 +830,9 @@ def run_checks(
                 try:
                     body, _ = backend.call('graphs', {}, None)
                 except Exception as error:  # noqa: BLE001 - answered as the graph's row
-                    forget_frames(error)
                     rows.append(_row(word, False, _words(door, error)))
                     return rows, isinstance(error, DoorConnectFailure)
                 found = graph in (body.get('graphs') or [])
-                # The reply counts its bytes in the doors' pool: given back once read, as the listener's write does
-                release_reply(body)
                 if found:
                     rows.append(_row(word, True, f'AGE graph {graph!r} exists'))
                 else:
@@ -877,17 +869,16 @@ def _reach(door: str, backend: Backend) -> Tuple[str, str]:
     """
     # Each reply counts its bytes in the doors' pool: given back as soon as it is read, never left to collection
     if door == 'database':
-        release_reply(backend.call('read', {'sql': 'SELECT 1', 'maxRows': 1, 'timeout': READ_SECONDS}, None)[0])
+        backend.call('read', {'sql': 'SELECT 1', 'maxRows': 1, 'timeout': READ_SECONDS}, None)[0]
         return f'reached ({backend.dialect}): SELECT 1 answered', ''
     if door == 'vector':
-        release_reply(backend.call('info', {'collection': PROBE_COLLECTION}, None)[0])
+        backend.call('info', {'collection': PROBE_COLLECTION}, None)[0]
         return f'reached ({backend.dialect})', ''
     from .graph import NO_AGE_EXTENSION
 
     try:
         body, _ = backend.call('info', {}, None)
         version = str(body.get('version') or '')
-        release_reply(body)
     except DoorConnectFailure:
         raise
     except DoorRefusal as refusal:
@@ -917,7 +908,6 @@ def _pgvector(
     built.append(database)
     body, _ = database.call('read', {'sql': PGVECTOR_SQL, 'maxRows': 1, 'timeout': READ_SECONDS}, None)
     installed = bool(body.get('rows'))
-    release_reply(body)
     return installed
 
 

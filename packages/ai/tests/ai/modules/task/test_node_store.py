@@ -100,6 +100,8 @@ def store(monkeypatch):
     monkeypatch.setattr(rocketlib, 'nodesSourceDir', lambda: '', raising=False)
     monkeypatch.setattr(node_store, '_declarations', None)
     monkeypatch.setattr(node_store, '_declarations_unreadable', False)
+    monkeypatch.setattr(node_store, '_unknown_type_read', None, raising=False)
+    monkeypatch.setattr(node_store, '_unknown_type_read_at', None, raising=False)
     monkeypatch.setattr(node_store, 'warning', calls['warnings'].append)
 
     def engine(definition):
@@ -879,3 +881,127 @@ async def test_a_public_binding_moved_on_the_platforms_org_alone_reads_the_decla
 
     await node_store.public_binding_changed('platform')
     assert len(asked) == 1 and node_store.declarations() == (True, [DECLARATION])
+
+
+# ==== A credential type the server does not hold ======================================
+
+
+class _Types:
+    """The server's credential types as the declarations read so far settle them: each declared type, by name."""
+
+    def __contains__(self, name):
+        return any(d['credentials']['type'] == name for d in node_store.declarations()[1])
+
+    def refusal(self, name):
+        return None
+
+
+def _keyed_node(monkeypatch):
+    """A rail that serves provider_x, whose definition names the credential type ``xkey``; the server's types."""
+    from ai.egress import credential_types
+
+    monkeypatch.setattr(credential_types, 'credential_types', lambda: _Types())
+    _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})
+    keyed = {**SEEDED_DEFINITION, 'credentials': {'type': 'xkey', 'label': 'X'}}
+    path = f'{_seeded()["artifactPath"][:-5]}/dist/services.json'
+    return path, str(keyed).encode()
+
+
+X_PIPELINE = {'schema': 2, 'components': [{'id': 'x', 'provider': 'provider_x'}]}
+
+
+@pytest.mark.asyncio
+async def test_a_node_whose_credential_type_was_seeded_after_the_start_is_learnt_when_a_request_names_it(
+    store, monkeypatch
+):
+    """A seed writes the rail from a process of its own: the server that started before it reads the rail again."""
+    path, definition = _keyed_node(monkeypatch)
+    store['files'].files[path] = definition
+    # The server started on an empty rail: the read succeeded and found no declaration
+    asked = _public_rows(monkeypatch, [])
+    await node_store.refresh_declarations()
+    assert node_store.declarations() == (True, [])
+
+    # The seed has run since: the row is there, and nothing told this server
+    asked = _public_rows(monkeypatch, [_row('rocketride.provider_x', DECLARATION)])
+    nodes = await node_store.resolve(None, X_PIPELINE)
+
+    assert sorted(nodes) == ['provider_x']
+    assert len(asked) == 1 and node_store.declarations() == (True, [DECLARATION])
+
+    # The type is held now: the next request reads nothing
+    await node_store.resolve(None, X_PIPELINE)
+    assert len(asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_credential_type_no_row_declares_asks_for_one_read_not_one_on_each_request(store, monkeypatch):
+    path, definition = _keyed_node(monkeypatch)
+    store['files'].files[path] = definition
+    asked = _public_rows(monkeypatch, [])
+    await node_store.refresh_declarations()
+    assert len(asked) == 1
+
+    # No row declares xkey: the first request reads the rail again, the ones after it do not
+    for _ in range(3):
+        assert sorted(await node_store.resolve(None, X_PIPELINE)) == ['provider_x']
+    assert len(asked) == 2 and node_store.declarations() == (True, [])
+
+    # Once the time between two such reads has passed, a request asks again
+    monkeypatch.setattr(node_store, '_unknown_type_read_at', node_store._unknown_type_read_at - 3600)
+    await node_store.resolve(None, X_PIPELINE)
+    assert len(asked) == 3
+
+
+@pytest.mark.asyncio
+async def test_requests_that_meet_an_unknown_credential_type_together_share_one_read(store, monkeypatch):
+    import asyncio
+
+    path, definition = _keyed_node(monkeypatch)
+    store['files'].files[path] = definition
+    _public_rows(monkeypatch, [])
+    await node_store.refresh_declarations()
+
+    answered = asyncio.Event()
+    reads = []
+
+    async def publish_list(org_id, kind, audiences):
+        reads.append(kind)
+        await answered.wait()
+        return [_row('rocketride.provider_x', DECLARATION)]
+
+    monkeypatch.setattr(node_store.account, 'publish_list', publish_list)
+    both = [asyncio.ensure_future(node_store.resolve(None, X_PIPELINE)) for _ in range(2)]
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert len(reads) == 1 and not any(one.done() for one in both)
+
+    answered.set()
+    await asyncio.gather(*both)
+    # One read answered both, and both went on with the type held
+    assert len(reads) == 1 and node_store.declarations() == (True, [DECLARATION])
+
+
+@pytest.mark.asyncio
+async def test_a_read_for_an_unknown_credential_type_that_fails_refuses_no_request(store, monkeypatch):
+    path, definition = _keyed_node(monkeypatch)
+    store['files'].files[path] = definition
+    _public_rows(monkeypatch, [])
+    await node_store.refresh_declarations()
+
+    _public_rows(monkeypatch, [], error=OSError('the rail is away'))
+    nodes = await node_store.resolve(None, X_PIPELINE)
+
+    # The node is resolved as before; the failed read is reported and the types stay as they were
+    assert sorted(nodes) == ['provider_x']
+    assert node_store.declarations() == (True, []) and node_store.unavailable() == node_store.DECLARATIONS_UNREADABLE
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_never_read_the_declarations_reads_none_for_an_unknown_credential_type(store, monkeypatch):
+    path, definition = _keyed_node(monkeypatch)
+    store['files'].files[path] = definition
+    asked = _public_rows(monkeypatch, [_row('rocketride.provider_x', DECLARATION)])
+
+    assert sorted(await node_store.resolve(None, X_PIPELINE)) == ['provider_x']
+    assert asked == [] and node_store.declarations() == (False, [])

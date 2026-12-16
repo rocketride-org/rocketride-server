@@ -301,10 +301,8 @@ def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
 def _start_warnings(monkeypatch, caplog, environ):
     """The egress service's start with ``environ`` its only CA and proxy setting: the warnings of an unread variable."""
     from ai.common.utils.outbound import PROXY_VARIABLE
-    from ai.egress.doors import pg_gate
     from ai.egress.service import EgressService
 
-    monkeypatch.setattr(pg_gate, '_ROOTS', None)
     for name in (*RETIRED, CA_FILE_VARIABLE, PROXY_VARIABLE):
         monkeypatch.delenv(name, raising=False)
     for name, value in environ.items():

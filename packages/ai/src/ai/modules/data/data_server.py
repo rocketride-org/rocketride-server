@@ -17,11 +17,9 @@ Primary Responsibilities:
 Designed for integration with a FastAPI application and built on top of the ai.web debug server stack.
 """
 
-import json
-import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 import hashlib
 import hmac
 from fastapi import WebSocket
@@ -29,11 +27,10 @@ from dataclasses import dataclass
 import engLib
 from hosting import is_hosted
 from starlette.websockets import WebSocketState
-from rocketlib import IEndpointBase, debug, setNodeChannel, setNodeGateway, warning
+from rocketlib import IEndpointBase, setNodeChannel, setNodeGateway
 from ai.common.dap import DAPBase, TransportWebSocket
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.constants import CONST_CHANNEL_CHUNK, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_CHECK_TIMEOUT
-from ai.task_file import task_file_path
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
 from .data_conn import DataConn, trace_binding
@@ -128,9 +125,8 @@ class DataServer(DAPBase):
         # decides whose state and files those are (plan 5.7)
         setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
 
-        # A node's door calls reach the doors with the egress section of the
-        # launch line, or of the task file for an engine started without one;
-        # with neither, every door call raises
+        # A node's self.database, self.vector and self.graph ask EaaS over the
+        # same channel, through the gateway: the engine's one call, made here
         setNodeGateway(_node_gateway())
 
         # Only the token's hash is known here; None fails closed
@@ -381,72 +377,22 @@ def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes])
     return reply.body, reply.data
 
 
-def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
+def _node_gateway() -> 'NodeGateway':
     """
-    This engine's doors gateway, from the ``egress`` section of its launch line, else of its task file.
+    This engine's doors gateway: a node's database, vector and graph doors, over the data channel.
 
-    The server's launch puts the section, this launch's token included, on
-    the launch line the engine read from its stdin at start-up, and
-    the engine hands it over in memory (``engLib.launchEgress()``): the task
-    file holds the addresses only. The file is read only for a task without
-    a launch line (an engine started by hand with a task file of its own).
-    It is read here because nothing else has it yet: ``rocketlib.getTask()``
-    answers only on the engine's main task thread inside the task's window,
-    which opens when ``processArguments`` runs, after this server started.
-    Only the section is kept; the rest of the file is dropped at return.
-
-    The engine's alone: the gateway it builds carries the engine's
-    token and aims at the server's doors listener, so it is built once, for
-    the engine's one ``setNodeGateway`` call, never handed to node code.
-
-    Args:
-        argv: The command line; ``sys.argv`` when None.
+    The engine's alone: it is built once, for the engine's one
+    ``setNodeGateway`` call, never handed to node code. It holds nothing of
+    the engine's: the server knows the engine by the data channel a door
+    request arrives on.
 
     Returns:
-        The gateway, or None when there is no launch line's section and no
-        readable task file, the file has no egress section (the egress
-        service is off, or this runtime is not wired to it yet), the file says
-        a launch line is due (its section is the line's alone), or the section
-        is not usable (warned). Without one, a node's door call
-        (``self.database``, ``self.vector``, ``self.graph``) raises
-        ``DoorError``: it fails closed, never around the doors.
+        The gateway.
     """
-    # Step 1: the launch line's section, held by the engine in memory
-    section = engLib.launchEgress()
-    if section is not None:
-        task: Any = {'egress': section}
-    else:
-        # Step 2: no line: the task file, if this process was started with one
-        path = task_file_path(sys.argv if argv is None else argv)
-        if path is None:
-            return None
-        try:
-            with open(path, 'r', encoding='utf-8') as f:
-                task = json.load(f)
-        except (OSError, ValueError) as e:
-            debug(f'egress: no task file to read the proxy from ({type(e).__name__})')
-            return None
-        if not isinstance(task, dict) or task.get('egress') is None:
-            return None
+    # Imported only now, so an engine that never starts a data server never loads the doors' client
+    from ai.egress.client import NodeGateway, set_binding_source
 
-        # A task whose secrets ride a launch line has no token in its file:
-        # the engine holds no line for it, and refuses the task when it loads
-        if task.get('launchLine') is not None:
-            debug('egress: the task file expects a launch line this engine does not hold; no proxy')
-            return None
-
-    # Step 3: the gateway; imported only now, so an engine with no egress
-    # section never loads the egress client and its dependencies
-    from ai.egress.client import EgressConfigError, NodeGateway, set_binding_source
-
-    try:
-        gateway = NodeGateway.from_task(task)
-    except EgressConfigError as e:
-        # The messages name a field or a listener, never the token
-        warning(f'egress: the engine names a proxy it cannot use: {e}')
-        return None
-
-    # Step 4: the binding of the request current where a call is made, from
-    # the request trees this connection opens; engine work names the explicit none
+    # The binding of the request current where a call is made, from the request
+    # trees this connection opens; engine work names the explicit none
     set_binding_source(trace_binding)
-    return gateway
+    return NodeGateway()

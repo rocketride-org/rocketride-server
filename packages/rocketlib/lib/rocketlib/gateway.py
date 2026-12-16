@@ -37,7 +37,7 @@ builds it from the task file's ``egress`` section and calls
 call that needs it raises ``GatewayError``.
 
 The same gateway carries ``self.database``, ``self.vector`` and ``self.graph``
-(``rocketlib.doors``) over the egress service's doors listener, with
+(``rocketlib.doors``) over the server's doors service, with
 ``door_request``. With no gateway, or one whose task file names no doors
 listener, every door call raises ``DoorError``.
 
@@ -78,7 +78,7 @@ class NodeGatewayLike(Protocol):
         self, command: str, arguments: Dict[str, Any], data: Optional[bytes] = None
     ) -> Tuple[Dict[str, Any], Optional[bytes]]:
         """
-        One door operation over the proxy's doors listener.
+        One door operation over the server's doors service.
 
         The gateway holds one connection per engine process, presents the
         engine's token in ``gw.hello``, reads paged replies until the last
@@ -93,7 +93,7 @@ class NodeGatewayLike(Protocol):
             ``(body, data)``: the reply body, every page of it, and its binary payload.
 
         Raises:
-            DoorError: The transport failed, or the task file names no doors listener.
+            DoorError: The transport failed, or this process has no gateway.
             DoorRefused: The server refused the request (scope, authorization, a limit).
             DoorQueryError: The database refused the statement; ``kind`` names how.
         """
@@ -240,8 +240,8 @@ def _door_request(
     request = getattr(gateway, 'door_request', None) if gateway is not None else None
     if not callable(request):
         raise DoorError(
-            f'this engine has no doors: its task file names no egress service, so {command} cannot be sent; '
-            'self.database, self.vector and self.graph work inside a task engine whose server opened a doors listener'
+            f'this engine has no doors: no gateway is installed in this process, so {command} cannot be sent; '
+            'self.database, self.vector and self.graph work inside a task engine'
         )
 
     # Step 2: the request; the gateway raises the door errors itself, and anything else is the transport's

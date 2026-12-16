@@ -31,9 +31,10 @@ argument as agtype and has no casts), and that no schema-qualified function
 runs on the RAW path either (pg_backend_pid(), txid_current(), random(),
 inet_server_port()).
 
-One large ``collect()`` value is decoded in Python. At 1M and 4M elements the
-process's peak growth stays under 512 MiB, the operation ends within its
-timeout plus 10 s, and another caller's reads stay under 2.5 s.
+One large ``collect()`` value is past the 1 MiB reply cap. At 1M and 4M
+elements it is refused as an overflow, the process's peak growth stays under
+512 MiB, the operation ends within its timeout plus 10 s, and another caller's
+reads stay under 2.5 s.
 
 Live: ``RR_AUDIT_GRAPH_DSN_A`` and ``RR_AUDIT_GRAPH_DSN_B`` (two tenants' AGE
 databases on one server, NOSUPERUSER roles with the provisioner's grants, a
@@ -47,6 +48,8 @@ import threading
 import time
 
 import pytest
+
+from ai.egress.doors.backend import MAX_REPLY_BYTES
 
 _REFUSED_CALLS = [
     "RETURN pg_catalog.query_to_xml('SELECT current_user', true, false, '')",
@@ -143,11 +146,10 @@ def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_anothe
     print(
         f'\ncollect({count}): {took:.1f}s -> {outcome}; peak +{grew / 2**20:.0f} MiB; another caller, worst {worst:.2f}s'
     )
-    # A plain value goes through json and is bounded by the 64 MiB result cap, so it is ANSWERED; a value whose
-    # shaping bound passes the party's cap is refused in memory words before it is decoded ("read in parts").
-    # Either outcome passes, provided the refusal is that one and the bounds below hold
-    shaped_refusal = outcome.startswith('DoorMemoryFailure') and 'too large for the server to hold' in outcome
-    assert outcome == 'answered' or shaped_refusal, f'collect({count}) of plain values was not answered: {outcome}'
+    # A million ints are several MiB of JSON, past the 1 MiB reply cap (backend.MAX_REPLY_BYTES): refused as an
+    # overflow in words naming the limit, never cut
+    overflow = outcome.startswith('DoorQueryFailure') and str(MAX_REPLY_BYTES) in outcome
+    assert overflow, f'collect({count}) was not refused as over the reply cap: {outcome}'
     assert grew < 512 * 2**20, f'one collect() of {count} grew the server process {grew / 2**20:.0f} MiB'
     assert took < timeout + 10, f'the operation ran {took:.0f}s against its {timeout}s timeout'
     assert worst < 2.5, f"another caller's read waited {worst:.1f}s"
