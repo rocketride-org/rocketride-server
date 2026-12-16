@@ -1,0 +1,488 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""Native tool calling in the Wave planner (node setting ``native_tools``, issue 4464).
+
+By default the planner asks the model to write its tool calls as JSON in its reply.
+With ``native_tools`` on, it sends the tools in a turn-mode Question and reads the
+calls from the model's turn, the way LLM nodes do since native tool calling landed.
+
+The end-to-end tests run the real LLM node path: LLMBase.ask, ChatBase.chat_turn,
+bind_tools and the LangChain codec in ai.common.llm_tools. Only the LangChain chat
+model is a fake, replying from a script, so no network and no key is involved. The
+host LLM channel passes errors on as the engine does: as a plain Exception that keeps
+only the message.
+
+The ``wave`` fixture in conftest.py loads the node's modules from source.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, List
+
+import pytest
+
+from ai.common.schema import Answer, AssistantMessage, QuestionHistory, TextBlock, ToolCallBlock
+
+langchain_core = pytest.importorskip('langchain_core')
+from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
+from langchain_core.outputs import ChatGeneration, ChatResult  # noqa: E402
+
+TOOLS = [
+    {
+        'name': 'db.query',
+        'description': 'Run a SQL query.',
+        'inputSchema': {'type': 'object', 'required': ['sql'], 'properties': {'sql': {'type': 'string'}}},
+    },
+    {'name': 'web.get', 'description': 'Fetch a URL.', 'inputSchema': {'type': 'object', 'properties': {'url': {}}}},
+]
+
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
+
+
+class ScriptedChatModel(BaseChatModel):
+    """A LangChain chat model that replies from a script and records what it was sent."""
+
+    replies: List[Any] = []
+    requests: List[Any] = []
+    bound: List[Any] = []
+
+    @property
+    def _llm_type(self) -> str:
+        return 'scripted'
+
+    def bind_tools(self, tools, **kwargs):
+        self.bound.append(tools)
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.requests.append(messages)
+        return ChatResult(generations=[ChatGeneration(message=self.replies.pop(0))])
+
+
+class JsonChat:
+    """An LLM driver without native tool calling. It answers JSON questions from a script."""
+
+    _model = 'json-only-model'
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    def chat(self, question, on_chunk=None, on_finish=None, on_reasoning_chunk=None):
+        assert question.expectJson and not question.isTurn(), 'only JSON questions reach this driver'
+        answer = Answer(expectJson=True)
+        answer.setAnswer(self.replies.pop(0))
+        return answer
+
+
+def _native_chat(replies):
+    """A ChatBase driver with native tool calling, over a scripted LangChain model."""
+    from ai.common.chat import ChatBase
+
+    chat = ChatBase.__new__(ChatBase)
+    chat.SUPPORTS_NATIVE_TOOLS = True
+    chat._model = 'native-model'
+    chat._llm = ScriptedChatModel(replies=list(replies), requests=[], bound=[])
+    return chat
+
+
+class Host:
+    """The host LLM channel: an engine invoke into an LLM node built on LLMBase."""
+
+    def __init__(self, chat):
+        from ai.common.llm_base import LLMBase
+
+        self.node = LLMBase.__new__(LLMBase)
+        self.node.IGlobal = SimpleNamespace(_chat=chat)
+        self.turns = self.texts = 0
+
+    def invoke(self, param):
+        if param.question.isTurn():
+            self.turns += 1
+        else:
+            self.texts += 1
+        try:
+            return self.node.ask(param)
+        except Exception as exc:
+            # The engine re-raises a node's exception as a plain Exception with its text.
+            raise Exception(f'Exception: {exc} at (call.hpp:83)') from None
+
+
+class Memory:
+    """The memory channel over a dict."""
+
+    def __init__(self):
+        self.data = {}
+
+    def put(self, key, value):
+        self.data[key] = value
+        return {'ok': True}
+
+    def get(self, key):
+        return {'ok': True, 'value': self.data[key]} if key in self.data else {'ok': False, 'error': 'missing'}
+
+    def list(self):
+        return {'ok': True, 'keys': list(self.data)}
+
+    def clear(self, key=None):
+        self.data.pop(key, None)
+        return {'ok': True}
+
+
+def _driver(wave, **config):
+    """The driver, built from node config through the real Config merge, with its tools faked."""
+    glb = SimpleNamespace(logicalType='agent_rocketride', connConfig=config)
+    driver = wave.rocketride_agent.RocketRideDriver(SimpleNamespace(glb=glb))
+    driver.sendSSE = lambda *a, **kw: None
+    driver.tool_calls = []
+
+    def call_tool(context, tool, args):
+        driver.tool_calls.append((tool, args))
+        return {'ok': True, 'rows': [{'tool': tool, 'n': len(driver.tool_calls)}]}
+
+    driver.call_tool = call_tool
+    return driver
+
+
+def _context(wave, llm=None, tools=TOOLS):
+    return wave.rocketride_agent.AgentContext(
+        invoker=None,
+        llm=llm,
+        tools=SimpleNamespace(list=tools),
+        memory=Memory(),
+        run_id='run-1',
+        pipe_id=0,
+        framework='wave',
+        started_at='',
+    )
+
+
+def _question(wave, text='How many orders were placed today?'):
+    q = wave.planner.Question()
+    q.addQuestion(text)
+    return q
+
+
+def _turn(*blocks, stop='tool_use'):
+    """An Answer holding one model turn."""
+    return Answer(message=AssistantMessage(content=list(blocks)), stopReason=stop)
+
+
+def _call(name, args, call_id='c1'):
+    return ToolCallBlock(id=call_id, name=name, args=args)
+
+
+# ---------------------------------------------------------------------------
+# The setting
+# ---------------------------------------------------------------------------
+
+
+def test_native_tool_calling_is_off_unless_set(wave):
+    """The node default, the services.json default and a stored "false" all keep the JSON path."""
+    services = json.loads((Path(wave.planner.__file__).parent / 'services.json').read_text())
+
+    assert services['preconfig']['profiles']['default']['native_tools'] is False
+    assert services['fields']['native_tools']['default'] is False
+    assert 'native_tools' in services['fields']['agent_rocketride.default']['properties']
+    assert _driver(wave)._native_tools is False
+    assert _driver(wave, native_tools='false')._native_tools is False
+    assert _driver(wave, native_tools=True)._native_tools is True
+
+
+def test_a_default_run_never_sends_a_turn(wave):
+    """Off by default: the planner asks for JSON replies, exactly as before."""
+    host = Host(JsonChat([{'done': True, 'answer': 'Twelve.'}]))
+    driver = _driver(wave)
+
+    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+
+    assert answer == 'Twelve.'
+    assert (host.turns, host.texts) == (0, 1)
+    assert 'native_fallback' not in trace
+
+
+# ---------------------------------------------------------------------------
+# The planning Question
+# ---------------------------------------------------------------------------
+
+
+def _build(wave, native, **kw):
+    q = _question(wave)
+    q.history = [QuestionHistory(role='user', content='Use the orders table.')]
+    waves = [{'wave_num': 0, 'calls': [], 'results': [{'tool': 'db.query', 'key': 'wave-0.r0', 'summary': 'rows: 3'}]}]
+    return wave.planner._build_wave_question(
+        context=_context(wave), question=q, waves=waves, scratch='orders table found', native=native, **kw
+    )
+
+
+def test_the_native_question_is_a_turn_that_carries_the_tools(wave):
+    q = _build(wave, native=True)
+
+    q.checkTurn()
+    assert q.isTurn() and not q.expectJson and not q.questions and not q.history
+    assert [t.name for t in q.tools] == ['db.query', 'web.get', 'memory.peek']
+    assert q.tools[0].inputSchema == TOOLS[0]['inputSchema']
+    assert q.tools[2].inputSchema['required'] == ['key']
+    system = q.getSystemPrompt()
+    # The tools are bound natively, not written into the prompt.
+    assert 'Available Tools' not in [i.subtitle for i in q.instructions]
+    assert 'Run a SQL query.' not in system and 'JMESPath expression to extract' not in system
+    assert '"tool_calls"' not in system and '{"tool":' not in system, 'no call is shown as JSON'
+    assert 'make no tool call and reply with the final answer' in system
+    # Goals, history, scratch and the previous results reach the model in the one user message.
+    last = ''.join(block.text for block in q.getTurnMessages()[-1].content)
+    for text in ('How many orders were placed today?', 'Use the orders table.', 'orders table found', 'wave-0.r0'):
+        assert text in last
+
+
+def test_the_json_question_is_unchanged(wave):
+    q = _build(wave, native=False)
+
+    assert not q.isTurn() and q.expectJson and not q.tools
+    prompt = q.getPrompt()
+    assert 'Available Tools' in prompt and '"tool_calls"' in prompt
+    assert 'Plan the next set of tool calls, or set done=true if the goal is already met.' in prompt
+
+
+def test_the_native_question_keeps_the_check_rule(wave):
+    system = _build(wave, native=True, verify_tool='workspace.compile').getSystemPrompt()
+
+    assert 'call workspace.compile on its own' in system
+
+
+# ---------------------------------------------------------------------------
+# Reading the model's turn
+# ---------------------------------------------------------------------------
+
+
+def test_several_calls_in_one_turn_make_one_wave(wave):
+    turn = _turn(
+        TextBlock(text='Count orders and fetch the rate.'),
+        _call('db.query', {'sql': 'select count(*) from orders'}, 'c1'),
+        _call('web.get', {'url': 'https://example.com/rate'}, 'c2'),
+    )
+
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert plan['tool_calls'] == [
+        {'tool': 'db.query', 'args': {'sql': 'select count(*) from orders'}},
+        {'tool': 'web.get', 'args': {'url': 'https://example.com/rate'}},
+    ]
+    assert plan['thought'] == 'Count orders and fetch the rate.'
+    assert not plan['done'] and problems == []
+
+
+def test_notes_beside_the_calls_carry_scratch_and_remove(wave):
+    notes = '```json\n{"thought": "Peek it.", "scratch": "key wave-0.r0", "remove": ["wave-0.r1"]}\n```'
+    turn = _turn(TextBlock(text=notes), _call('memory.peek', {'key': 'wave-0.r0', 'path': 'rows[0]'}))
+
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert (plan['thought'], plan['scratch'], plan['remove']) == ('Peek it.', 'key wave-0.r0', ['wave-0.r1'])
+    assert plan['tool_calls'] == [{'tool': 'memory.peek', 'args': {'key': 'wave-0.r0', 'path': 'rows[0]'}}]
+    assert problems == []
+
+
+def test_a_call_with_malformed_arguments_is_dropped_and_named(wave):
+    """The provider passes arguments it could not parse as the raw text: never guessed at."""
+    turn = _turn(
+        _call('db.query', '{"sql": "select', 'c1'),
+        _call('web.get', '["not", "an", "object"]', 'c2'),
+        _call('web.get', '{"url": "https://example.com"}', 'c3'),
+    )
+
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert plan['tool_calls'] == [{'tool': 'web.get', 'args': {'url': 'https://example.com'}}]
+    assert problems == [
+        'the call to db.query was dropped: its arguments were not valid JSON',
+        'the call to web.get was dropped: its arguments were not an object',
+    ]
+
+
+def test_a_turn_whose_only_call_was_malformed_is_not_read_as_an_answer(wave):
+    """Its text was written beside a call, so it is not a final answer for the user."""
+    turn = _turn(TextBlock(text='Querying the orders table now.'), _call('db.query', 'select *'))
+
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert not plan['done'] and not plan['tool_calls']
+    assert problems == ['the call to db.query was dropped: its arguments were not valid JSON']
+
+
+@pytest.mark.parametrize(
+    'text, answer',
+    [
+        ('Twelve orders were placed today.', 'Twelve orders were placed today.'),
+        ('```json\n{"done": true, "answer": "Twelve.", "scratch": "n=12"}\n```', 'Twelve.'),
+        ('{"orders": 12}', '{"orders": 12}'),
+    ],
+    ids=['text', 'reply-shape-json', 'json-the-user-asked-for'],
+)
+def test_a_turn_without_a_call_is_the_final_answer(wave, text, answer):
+    plan, problems = wave.planner.normalize_turn(_turn(TextBlock(text=text), stop='end_turn'))
+
+    assert plan['done'] and plan['answer'] == answer and plan['tool_calls'] == []
+    assert problems == []
+
+
+@pytest.mark.parametrize(
+    'turn, problem',
+    [
+        (_turn(stop='end_turn'), 'it made no tool call and wrote no final answer'),
+        (
+            _turn(TextBlock(text='{"thought": "thinking"}'), stop='end_turn'),
+            'it made no tool call and wrote no final answer',
+        ),
+        (
+            _turn(TextBlock(text='The orders are'), stop='max_tokens'),
+            'it was cut off at the output limit before it finished',
+        ),
+    ],
+    ids=['blank', 'notes-only', 'cut-off'],
+)
+def test_a_turn_with_no_call_and_no_usable_answer_is_reported(wave, turn, problem):
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert not plan['done'] and not plan['tool_calls']
+    assert problems == [problem]
+
+
+def test_an_unusable_turn_is_asked_for_once_more(wave):
+    """The retry is the JSON path's, with the native fix in the CRITICAL instruction."""
+    replies = iter([_turn(stop='end_turn'), _turn(TextBlock(text='Twelve.'), stop='end_turn')])
+    sent = []
+
+    def call_llm_turn(context, q):
+        sent.append(q.getSystemPrompt())
+        return next(replies)
+
+    agent = SimpleNamespace(call_llm_turn=call_llm_turn)
+    result = wave.planner.plan(
+        agent_base=agent, context=_context(wave), question=_question(wave), waves=[], native=True
+    )
+
+    assert result['done'] and result['answer'] == 'Twelve.'
+    assert 'CRITICAL' not in sent[0]
+    assert (
+        'it made no tool call and wrote no final answer. Call at least one tool, or reply with the final answer'
+        in sent[1]
+    )
+
+
+# ---------------------------------------------------------------------------
+# End to end, through the real LLM node path
+# ---------------------------------------------------------------------------
+
+
+def test_a_native_run_calls_tools_feeds_results_back_and_answers(wave):
+    """Two calls in one turn run as one wave; their results reach the next turn; a text turn ends the run."""
+    chat = _native_chat(
+        [
+            AIMessage(
+                content='',
+                tool_calls=[
+                    {'id': 'c1', 'name': 'db__query', 'args': {'sql': 'select count(*) from orders'}},
+                    {'id': 'c2', 'name': 'web__get', 'args': {'url': 'https://example.com/rate'}},
+                ],
+                response_metadata={'stop_reason': 'tool_use'},
+            ),
+            AIMessage(content='Twelve orders were placed today.', response_metadata={'stop_reason': 'end_turn'}),
+        ]
+    )
+    host = Host(chat)
+    driver = _driver(wave, native_tools=True)
+
+    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+
+    assert answer == 'Twelve orders were placed today.'
+    assert trace['stop_reason'] == 'done' and 'native_fallback' not in trace
+    assert (host.turns, host.texts) == (2, 0), 'never the JSON path'
+    # The provider names were mapped back to the tools' own names before they ran.
+    assert driver.tool_calls == [
+        ('db.query', {'sql': 'select count(*) from orders'}),
+        ('web.get', {'url': 'https://example.com/rate'}),
+    ]
+    # Every request bound the tools, memory.peek included, under provider-legal names.
+    assert [spec['name'] for spec in chat._llm.bound[0]] == ['db__query', 'web__get', 'memory__peek']
+    # The second request carries the first wave's results in its user message.
+    second = [m for m in chat._llm.requests[1] if isinstance(m, HumanMessage)][-1]
+    shown = ''.join(part['text'] for part in second.content)
+    assert 'Previous tool results' in shown and 'wave-0.r0' in shown and 'wave-0.r1' in shown
+
+
+def test_a_node_without_native_tools_falls_back_to_json_for_the_whole_run(wave, monkeypatch):
+    """The refusal costs no tokens, is logged, is kept in the trace, and is not asked for again."""
+    warnings = []
+    monkeypatch.setattr(wave.planner, 'warning', warnings.append)
+    host = Host(
+        JsonChat(
+            [
+                {'thought': 'Count.', 'tool_calls': [{'tool': 'db.query', 'args': {'sql': 'select 1'}}]},
+                {'done': True, 'answer': 'Twelve.'},
+            ]
+        )
+    )
+    driver = _driver(wave, native_tools=True)
+
+    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+
+    assert answer == 'Twelve.'
+    assert driver.tool_calls == [('db.query', {'sql': 'select 1'})]
+    assert (host.turns, host.texts) == (1, 2), 'one refused turn, then JSON for every step'
+    assert 'json-only-model does not support native tool calling' in trace['native_fallback']
+    assert len(warnings) == 1 and 'using JSON tool calls' in warnings[0]
+
+
+def test_a_text_answer_to_a_turn_falls_back_to_json(wave, monkeypatch):
+    """A node that predates turn mode answers with text and no turn: that is no tool call, not an answer."""
+    monkeypatch.setattr(wave.planner, 'warning', lambda message: None)
+    calls = []
+
+    def call_llm_turn(context, q):
+        calls.append('turn')
+        answer = Answer()
+        answer.setAnswer('I would query the orders table.')
+        return answer
+
+    def call_llm_json(context, q):
+        calls.append('json')
+        return {'done': True, 'answer': 'Twelve.'}
+
+    agent = SimpleNamespace(call_llm_turn=call_llm_turn, call_llm_json=call_llm_json)
+    result = wave.planner.plan(
+        agent_base=agent, context=_context(wave), question=_question(wave), waves=[], native=True
+    )
+
+    assert calls == ['turn', 'json']
+    assert result['answer'] == 'Twelve.'
+    assert result['native_fallback'] == 'the LLM node answered with text, not a model turn'
+
+
+def test_a_provider_failure_on_the_native_path_is_not_hidden(wave):
+    """Only a refusal of native tool calling falls back. A provider error fails the step as on the JSON path."""
+
+    class Down(ScriptedChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raise ValueError('invalid api key')
+
+    chat = _native_chat([])
+    chat._llm = Down(replies=[], requests=[], bound=[])
+    chat.map_exception = lambda e: e
+    host = Host(chat)
+    driver = _driver(wave, native_tools=True)
+
+    answer, trace = driver._run(context=_context(wave, host), question=_question(wave))
+
+    assert answer.startswith('LLM error:') and 'invalid api key' in answer
+    assert trace['stop_reason'] == 'error' and 'native_fallback' not in trace
+    assert (host.turns, host.texts) == (1, 0), 'no silent retry on the JSON path'

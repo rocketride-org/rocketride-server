@@ -39,7 +39,8 @@
 				"require_tool_call": false,
 				"tool_timeout": 300,
 				"verify_tool": "",
-				"verify_args": ""
+				"verify_args": "",
+				"native_tools": false
 			}
 		}
 	},
@@ -99,7 +100,13 @@
 			"optional": true,
 			"description": "The exact arguments of the check, as a JSON object (e.g. {\"command\": \"npm test\"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks."
 		},
-		"agent_rocketride.default": { "object": "default", "properties": ["agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"] },
+		"native_tools": {
+			"type": "boolean",
+			"title": "Native tool calling",
+			"default": false,
+			"description": "Send the tools to the model through its provider's native tool calling instead of asking for tool calls written as JSON in the reply. An LLM node that does not support native tool calling falls back to JSON tool calls, with a warning in the log. Off by default."
+		},
+		"agent_rocketride.default": { "object": "default", "properties": ["agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args", "native_tools"] },
 		"agent_rocketride.profile": {
 			"title": "Profile",
 			"type": "string",
@@ -112,7 +119,7 @@
 		{
 			"section": "Pipe",
 			"title": "RocketRide Wave",
-			"properties": ["agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"]
+			"properties": ["agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args", "native_tools"]
 		}
 	]
 }

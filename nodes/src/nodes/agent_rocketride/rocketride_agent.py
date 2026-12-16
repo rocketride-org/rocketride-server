@@ -40,7 +40,7 @@ from ai.common.agent.types import AgentRunResult
 from ai.common.config import Config
 from ai.common.schema import Question
 
-from ai.common.utils import safe_str
+from ai.common.utils import parse_bool, safe_str
 
 from .planner import plan as plan_wave
 from .executor import execute_wave, resolve_answer_refs
@@ -109,6 +109,7 @@ class RocketRideDriver(AgentBase):
     _verify_tool: str = ''
     _verify_args: Optional[Dict[str, Any]] = None
     _tool_timeout_s: Optional[float] = None
+    _native_tools: bool = False
 
     def __init__(self, iGlobal) -> None:
         """Initialize the Wave driver and load host services."""
@@ -124,6 +125,9 @@ class RocketRideDriver(AgentBase):
         self._verify_args = _verify_args(config.get('verify_args'))
         # Seconds one tool call may take (0: no limit); unset uses the executor's default.
         self._tool_timeout_s = _tool_timeout(config.get('tool_timeout'))
+        # Send the tools natively (a turn-mode Question) instead of asking for JSON tool
+        # calls in the reply. Off unless set; parse_bool so a stored "false" stays off.
+        self._native_tools = parse_bool(config.get('native_tools'), False)
 
     # ------------------------------------------------------------------
     # Main driver
@@ -218,6 +222,10 @@ class RocketRideDriver(AgentBase):
         # (remembered memory keys, extracted values, intermediate calculations).
         current_scratch = ''
 
+        # Native tool calling for this run. Turned off for the rest of the run when the
+        # LLM node cannot do it, so the refusal is not asked for again every step.
+        native = self._native_tools
+
         for wave_num in range(self._max_waves):
             debug(f'rocketride wave wave_num={wave_num} run_id={run_id}')
             self.sendSSE(context, 'thinking', message=f'Planning step {wave_num + 1}...')
@@ -234,6 +242,7 @@ class RocketRideDriver(AgentBase):
                     current_scratch=current_scratch,
                     verify_tool=self._verify_tool,
                     verify_args=self._verify_args,
+                    native=native,
                 )
             except Exception as exc:
                 error(f'rocketride wave plan failed run_id={run_id}: {exc}')
@@ -254,6 +263,11 @@ class RocketRideDriver(AgentBase):
                     stop_reason='error',
                 )
                 return self._synthesize(question=question, waves=waves, context=context, scratch=current_scratch), trace
+
+            if result.get('native_fallback'):
+                # The planner already logged it; the trace keeps why this run used JSON.
+                native = False
+                trace['native_fallback'] = result['native_fallback']
 
             # Update scratch from the LLM response.  Fall back to the previous
             # scratch if the LLM returned an empty string — we never want to
