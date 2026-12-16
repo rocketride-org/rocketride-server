@@ -46,6 +46,7 @@ const {
 	PROJECT_ROOT,
 	DIST_ROOT,
 	SEED_DIR,
+	SEED_LOCK,
 	OVERLAY_ROOT,
 	startServer,
 	stopServer,
@@ -159,6 +160,8 @@ const CPP_NODE_BUILDS = CPP_NODE_DIRS.map(({ name }) => `${name}:build`);
 
 function makeSyncNodesAction() {
 	return {
+		// Shared with every app's register step: each reads the other's seed manifest
+		locks: [SEED_LOCK],
 		run: async (ctx, task) => {
 			task.output = 'Scanning for changes...';
 			const stats = {};
@@ -1722,6 +1725,8 @@ const nodesModule = {
 			name: 'nodes:clean',
 			action: () => ({
 				description: 'Cleaning nodes',
+				// It removes seed/nodes.json, which an app's register step reads
+				locks: [SEED_LOCK],
 				run: async (ctx, task) => {
 					await removeDir(DIST_DIR);
 					await removeDir(path.join(SEED_DIR, 'nodes'));
