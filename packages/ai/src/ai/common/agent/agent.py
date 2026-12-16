@@ -407,8 +407,22 @@ class AgentBase(ABC):
         # Forward stop words to the provider API (via the node's ask handler) so the model
         # actually stops generating at e.g. "\nObservation:", and keep the post-hoc
         # truncation below as a defense-in-depth net against any marker drift.
-        result = context.llm.invoke(IInvokeLLM.Ask(question=q, stop=stop_words))
+        result = self._invoke_llm(context, IInvokeLLM.Ask(question=q, stop=stop_words))
         return truncate_at_stop_words(extract_text(result), stop_words)
+
+    def _invoke_llm(self, context: AgentContext, param: Any) -> Any:
+        """
+        Invoke the host LLM and note in the log when a backup model answered.
+
+        With one llm node connected this is exactly ``context.llm.invoke``. With backups
+        connected, ``context.llm`` fails over to the next node on a rate limit, a server
+        error, a timeout or a lost connection; the run's log then names the node that
+        answered, so cost and quality can be traced back to it.
+        """
+        result, node_id = context.llm.invoke_with_node(param)
+        if node_id != context.llm.node_ids[0]:
+            debug(f'agent base run_id={context.run_id} answered by backup llm node {node_id}')
+        return result
 
     def call_llm_json(
         self,
@@ -449,7 +463,7 @@ class AgentBase(ABC):
             q = Question(role=role or '')
             q.addQuestion(transcript)
 
-        result = context.llm.invoke(IInvokeLLM.Ask(question=q))
+        result = self._invoke_llm(context, IInvokeLLM.Ask(question=q))
         return result.getJson()
 
     def call_tool(
