@@ -118,6 +118,9 @@ def _written_value(logicalType: str, connConfig: Any, field: str) -> Optional[st
 # of the known-key set so a near-miss cannot be answered with one of them.
 _CATALOGUE_METADATA = frozenset({'title', 'modelSource', 'deprecated', 'deprecatedBy', 'deprecatedSince', 'migration'})
 
+# Set on a config Config.getNodeConfig has resolved, so resolving it again is a no-op.
+_RESOLVED_MARKER = '_resolved'
+
 
 class Config:
     """
@@ -383,6 +386,13 @@ class Config:
         if 'preconfig' not in service:
             raise Exception(f'The service {logicalType} does not have a preconfig section')
 
+        # A config this method already resolved has no "profile" key (the overlay
+        # drops it), so resolving it again would take the *default* profile and fill
+        # every key the chosen profile left out: a Custom profile would inherit the
+        # default model's reasoning flag and output limit (#2532). Hand it back as is.
+        if connConfig.get(_RESOLVED_MARKER) is True:
+            return IJson.toDict(connConfig)
+
         # See if there is a profile key in the configuration
         profile = connConfig.get('profile', None)
 
@@ -439,7 +449,9 @@ class Config:
         # IJson.toDict recursively normalizes to native list/dict and is a
         # no-op on values that are already native, so this is safe to apply
         # unconditionally rather than pushing the conversion onto every node.
-        return IJson.toDict(config)
+        resolved = IJson.toDict(config)
+        resolved[_RESOLVED_MARKER] = True
+        return resolved
 
     @staticmethod
     def getProviderConfig(providerConfig: Dict[str, any]):
