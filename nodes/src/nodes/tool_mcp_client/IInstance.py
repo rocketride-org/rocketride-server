@@ -143,7 +143,7 @@ class IInstance(IInstanceBase):
     def _rejoin(self, session_id: str) -> Any:  # noqa: ANN401
         """A client of the caller's kept remote session ``session_id``, attached to it without initializing."""
         # Step 1: every request of the client names the session; the server answers 404 if it ended
-        client = self.IGlobal.new_client()
+        client = self.IGlobal.new_client(self._tool_timeout())
         client.attach(session_id)
         return client
 
@@ -162,7 +162,7 @@ class IInstance(IInstanceBase):
         # Step 1: start it; one that fails half way (a stdio process that never
         # answered initialize) is stopped at once, so no process is left behind
         glb = self.IGlobal
-        client = glb.new_client()
+        client = glb.new_client(self._tool_timeout())
         try:
             client.start()
         except Exception:
@@ -291,6 +291,11 @@ class IInstance(IInstanceBase):
     def _server_name(self) -> str:
         """This call's namespace for the server's tools."""
         return self.settings.serverName.strip()
+
+    def _tool_timeout(self) -> Optional[float]:
+        """This call's Tool time limit in seconds, or None where the node has none (the Butterbase preset)."""
+        limit = getattr(self.settings, 'toolTimeout', None)
+        return None if limit is None else float(limit)
 
     def _allowed_tools(self) -> Optional[set]:
         """This call's allow list: the tool names it may see and call, or None for every tool."""

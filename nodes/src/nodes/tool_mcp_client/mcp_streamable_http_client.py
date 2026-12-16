@@ -55,14 +55,18 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional
 
+import httpx
+
 if TYPE_CHECKING:
-    import httpx
+    from rocketlib.process import ProcessApi
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
+    from .mcp_timeout import timed_out
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
+    from mcp_timeout import timed_out
     from mcp_tools_list import fetch_all_tool_entries
 
 
@@ -175,6 +179,7 @@ class McpStreamableHttpClient:
     def __init__(
         self,
         *,
+        process: ProcessApi,
         endpoint: str,
         http_client: 'httpx.Client',
         headers: Optional[Dict[str, str]] = None,
@@ -182,14 +187,21 @@ class McpStreamableHttpClient:
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
+        call_timeout_s: Optional[float] = None,
     ) -> None:
-        """Create an MCP streamable HTTP client on ``http_client``, the node's pooled HTTP client, which it never closes."""
+        """Create an MCP streamable HTTP client on ``http_client``, the node's pooled HTTP client, which it never closes.
+
+        ``process`` is the node's ``self.process``, which starts the thread that cancels a request past its time.
+        ``timeout_s`` bounds every request but a tool call, which waits ``call_timeout_s`` (``timeout_s`` when None).
+        """
+        self._process = process
         self._endpoint = str(endpoint).strip()
         if not self._endpoint:
             raise ValueError('endpoint is required')
 
         self._http = http_client
         self._timeout_s = float(timeout_s)
+        self._call_timeout_s = self._timeout_s if call_timeout_s is None else float(call_timeout_s)
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
@@ -294,7 +306,7 @@ class McpStreamableHttpClient:
         return out
 
     def call_tool(self, *, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        result = self._request('tools/call', {'name': name, 'arguments': arguments or {}})
+        result = self._request('tools/call', {'name': name, 'arguments': arguments or {}}, self._call_timeout_s)
         if not isinstance(result, dict):
             raise McpProtocolError(f'tools/call result expected object, got {type(result)}')
         return result
@@ -308,11 +320,13 @@ class McpStreamableHttpClient:
             msg['params'] = params
         self._post_notification(msg)
 
-    def _request(self, method: str, params: Any) -> Any:  # noqa: ANN401
-        result, _headers = self._request_with_headers(method, params)
+    def _request(self, method: str, params: Any, timeout_s: Optional[float] = None) -> Any:  # noqa: ANN401
+        result, _headers = self._request_with_headers(method, params, timeout_s)
         return result
 
-    def _request_with_headers(self, method: str, params: Any) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
+    def _request_with_headers(
+        self, method: str, params: Any, timeout_s: Optional[float] = None
+    ) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
         """Send one JSON-RPC request and wait for its response and the response's headers.
 
         Every request gets an id of its own: a random string, never a
@@ -321,6 +335,9 @@ class McpStreamableHttpClient:
         protocol forbids reusing a request id within a session; a counter
         would start again at 1 on each of them, and is not safe across the
         parallel calls of one client either.
+
+        It waits ``timeout_s`` (the client's ``timeout_s`` when None); a request with no answer by then fails with
+        ``TimeoutError``, and the server is asked to cancel it (``timed_out``).
         """
         # Step 1: the request, under an id no other request of the session has
         req_id = uuid.uuid4().hex
@@ -329,7 +346,12 @@ class McpStreamableHttpClient:
             msg['params'] = params
 
         # Step 2: post it and wait for the response that names the same id
-        return self._post_request_and_wait(req_id=req_id, payload=msg)
+        wait_s = self._timeout_s if timeout_s is None else timeout_s
+        try:
+            return self._post_request_and_wait(req_id=req_id, payload=msg, timeout_s=wait_s)
+        except (TimeoutError, httpx.ReadTimeout) as e:
+            # Only the wait for the answer: a request that could not be connected or sent keeps its own error
+            raise timed_out(self._process, self._notify, method=method, req_id=req_id, limit_s=wait_s) from e
 
     def _post_notification(self, payload: Dict[str, Any]) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
@@ -343,15 +365,19 @@ class McpStreamableHttpClient:
         if not 200 <= resp.status_code < 300:
             raise McpHttpStatusError(status=resp.status_code, body=resp.content)
 
-    def _post_request_and_wait(self, *, req_id: str, payload: Dict[str, Any]) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
+    def _post_request_and_wait(
+        self, *, req_id: str, payload: Dict[str, Any], timeout_s: float
+    ) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         headers = self._build_headers()
         set_header(headers, 'Content-Type', 'application/json')
         if self._session_id:
             set_header(headers, 'Mcp-Session-Id', self._session_id)
 
-        # Streamed: the answer may be an SSE stream, read only until the response to this request arrives
-        with self._http.stream('POST', self._endpoint, content=data, headers=headers, timeout=self._timeout_s) as resp:
+        # Streamed: the answer may be an SSE stream, read only until the response to this request arrives; only the
+        # wait for it is the request's own, connecting and sending are bounded as every request's
+        timeout = httpx.Timeout(self._timeout_s, read=timeout_s)
+        with self._http.stream('POST', self._endpoint, content=data, headers=headers, timeout=timeout) as resp:
             status = resp.status_code
             if not 200 <= status < 300:
                 raise McpHttpStatusError(status=status, body=_safe_read(resp))
@@ -362,15 +388,15 @@ class McpStreamableHttpClient:
 
             ctype = (resp.headers.get('Content-Type') or '').lower()
             if 'text/event-stream' in ctype:
-                result = self._read_sse_until_response(ResponseLines(resp), req_id=req_id)
+                result = self._read_sse_until_response(ResponseLines(resp), req_id=req_id, timeout_s=timeout_s)
                 return result, resp_headers
 
             body = resp.read() or b''
             result = _parse_jsonrpc_response_body(body=body, req_id=req_id)
             return result, resp_headers
 
-    def _read_sse_until_response(self, resp: ResponseLines, *, req_id: str) -> Any:  # noqa: ANN401
-        deadline = time.time() + self._timeout_s
+    def _read_sse_until_response(self, resp: ResponseLines, *, req_id: str, timeout_s: float) -> Any:  # noqa: ANN401
+        deadline = time.time() + timeout_s
 
         event_data_lines: List[str] = []
         # Note: Streamable HTTP doesn't require named events; parse "data:" generically.
@@ -379,8 +405,8 @@ class McpStreamableHttpClient:
                 raise TimeoutError(f'SSE stream timed out waiting for response id={req_id}')
             raw = resp.readline()
             if not raw:
-                # Stream ended; if no response seen, error.
-                raise TimeoutError(f'SSE stream ended before response id={req_id}')
+                # Stream ended with no response: the server closed it, not a timeout
+                raise McpProtocolError(f'SSE stream ended before response id={req_id}')
 
             try:
                 line = raw.decode('utf-8', errors='replace')

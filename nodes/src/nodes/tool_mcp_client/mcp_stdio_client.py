@@ -51,9 +51,11 @@ if TYPE_CHECKING:
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
+    from .mcp_timeout import timed_out
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
+    from mcp_timeout import timed_out
     from mcp_tools_list import fetch_all_tool_entries
 
 
@@ -109,14 +111,19 @@ class McpStdioClient:
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
+        call_timeout_s: Optional[float] = None,
     ) -> None:
-        """Create an MCP stdio client; ``process`` is the node's ``self.process``, which starts the server."""
+        """Create an MCP stdio client; ``process`` is the node's ``self.process``, which starts the server.
+
+        ``timeout_s`` bounds every request but a tool call, which waits ``call_timeout_s`` (``timeout_s`` when None).
+        """
         self._process = process
         self._command = command
         self._args = list(args)
         self._env = env
         self._cwd = cwd
         self._timeout_s = float(timeout_s)
+        self._call_timeout_s = self._timeout_s if call_timeout_s is None else float(call_timeout_s)
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
@@ -126,6 +133,8 @@ class McpStdioClient:
         # line-by-line by whichever thread is receiving, and a foreign id is
         # dropped — so two concurrent requests would starve each other.
         self._request_lock = threading.Lock()
+        # One line written at a time: a request past its time is cancelled from a thread of its own
+        self._write_lock = threading.Lock()
 
     def start(self) -> None:
         if self._proc is not None:
@@ -241,7 +250,7 @@ class McpStdioClient:
         return out
 
     def call_tool(self, *, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        result = self._request('tools/call', {'name': name, 'arguments': arguments or {}})
+        result = self._request('tools/call', {'name': name, 'arguments': arguments or {}}, self._call_timeout_s)
         if not isinstance(result, dict):
             raise McpProtocolError(f'tools/call result expected object, got {type(result)}')
         return result
@@ -255,7 +264,8 @@ class McpStdioClient:
             msg['params'] = params
         self._send(msg)
 
-    def _request(self, method: str, params: Any) -> Any:  # noqa: ANN401
+    def _request(self, method: str, params: Any, timeout_s: Optional[float] = None) -> Any:  # noqa: ANN401
+        """Send one request and wait ``timeout_s`` for its answer (the client's ``timeout_s`` when None)."""
         with self._request_lock:
             req_id = self._next_id
             self._next_id += 1
@@ -263,7 +273,11 @@ class McpStdioClient:
             if params is not None:
                 msg['params'] = params
             self._send(msg)
-            return self._recv_response(req_id=req_id)
+            wait_s = self._timeout_s if timeout_s is None else timeout_s
+            try:
+                return self._recv_response(req_id=req_id, timeout_s=wait_s)
+            except TimeoutError as e:
+                raise timed_out(self._process, self._notify, method=method, req_id=req_id, limit_s=wait_s) from e
 
     def _send(self, msg: Dict[str, Any]) -> None:
         proc = self._proc
@@ -271,8 +285,9 @@ class McpStdioClient:
             raise RuntimeError('MCP stdio client not started')
         line = json.dumps(msg, ensure_ascii=False)
         try:
-            proc.stdin.write(line + '\n')
-            proc.stdin.flush()
+            with self._write_lock:
+                proc.stdin.write(line + '\n')
+                proc.stdin.flush()
         except OSError:
             # The server closed its stdin, as a server that stopped at start does (a missing variable, before the
             # initialize request is written): the same error as an exit while waiting
@@ -284,12 +299,12 @@ class McpStdioClient:
         poll = getattr(proc, 'poll', None)
         return poll() if poll is not None else None
 
-    def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
+    def _recv_response(self, *, req_id: int, timeout_s: float) -> Any:  # noqa: ANN401
         proc = self._proc
         if proc is None or proc.stdout is None:
             raise RuntimeError('MCP stdio client not started')
 
-        deadline = time.time() + self._timeout_s
+        deadline = time.time() + timeout_s
 
         while True:
             if time.time() > deadline:

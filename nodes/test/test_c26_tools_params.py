@@ -146,8 +146,8 @@ SCHEMAS = {
     'aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
     'tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
     'mcp_client': (
-        ['serverName', 'allowedTools'],
-        ['serverName', 'allowedTools'],
+        ['serverName', 'allowedTools', 'toolTimeout'],
+        ['serverName', 'allowedTools', 'toolTimeout'],
         {'streamable-http': {'endpoint': 'https://mcp.example'}},
     ),
     'tool_butterbase': (['serverName'], ['serverName'], {'bearer': 'k1'}),

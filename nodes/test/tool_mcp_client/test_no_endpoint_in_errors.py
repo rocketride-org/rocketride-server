@@ -104,7 +104,7 @@ class _Config(dict):
 def test_a_refused_streamable_request_names_the_status_not_the_endpoint_or_body():
     """A JSON-RPC request refused with 401: the error says 401, and neither the URL nor the body."""
     streamable = _module('mcp_streamable_http_client')
-    client = streamable.McpStreamableHttpClient(endpoint=_ENDPOINT, http_client=_RefusingHttp(401))
+    client = streamable.McpStreamableHttpClient(process=None, endpoint=_ENDPOINT, http_client=_RefusingHttp(401))
     with pytest.raises(streamable.McpHttpStatusError) as raised:
         client.start()
     _assert_clean(str(raised.value))
@@ -115,7 +115,7 @@ def test_a_refused_streamable_request_names_the_status_not_the_endpoint_or_body(
 def test_a_refused_streamable_notification_names_the_status_not_the_endpoint_or_body():
     """A notification refused with 403: the error says 403, and neither the URL nor the body."""
     streamable = _module('mcp_streamable_http_client')
-    client = streamable.McpStreamableHttpClient(endpoint=_ENDPOINT, http_client=_RefusingHttp(403))
+    client = streamable.McpStreamableHttpClient(process=None, endpoint=_ENDPOINT, http_client=_RefusingHttp(403))
     client.attach('s-1')
     with pytest.raises(streamable.McpHttpStatusError) as raised:
         client._notify('notifications/initialized', None)
@@ -213,7 +213,7 @@ def test_a_server_that_exits_before_answering_is_told_where_the_variable_goes():
     """The RocketRide MCP server needs its URI and key, which no engine passes: the error names the node's setting."""
     stdio = _module('mcp_stdio_client')
     with pytest.raises(RuntimeError) as raised:
-        _stopped_client(code=1)._recv_response(req_id=1)
+        _stopped_client(code=1)._recv_response(req_id=1, timeout_s=20.0)
 
     assert str(raised.value) == (
         'MCP server exited while waiting for response (id=1) with code 1. ' + stdio.ENV_SETTING_HINT
