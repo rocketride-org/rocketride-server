@@ -30,6 +30,7 @@ on:
       - 'tests/test_validate_node_readme.py'
       - 'tests/test_validate_cli_docs.py'
       - 'tests/test_mcp_install_links.py'
+      - 'tests/test_client_install_docs.py'
       - 'pnpm-lock.yaml'
       - '.github/workflows/docs-schemas.yml'
   push:
@@ -48,6 +49,7 @@ on:
       - 'tests/test_validate_node_readme.py'
       - 'tests/test_validate_cli_docs.py'
       - 'tests/test_mcp_install_links.py'
+      - 'tests/test_client_install_docs.py'
       - 'pnpm-lock.yaml'
       - '.github/workflows/docs-schemas.yml'
 
@@ -84,7 +86,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install validator test dependencies
-        run: python3 -m pip install --disable-pip-version-check pytest==8.4.1
+        run: python3 -m pip install --disable-pip-version-check pytest==8.4.1 packaging==26.4
       - name: Docs unit tests
         run: node scripts/build.js docs:test
       - name: Build docs site
