@@ -518,6 +518,32 @@ class TestThreadTable:
         table.end(frame)
         assert meter.total(6, 'cpu_thread') == 20.0  # never the 1000 ms before it
 
+    def test_an_edge_left_unread_gives_neither_frame_the_others_cpu(self, meter):
+        """A read that fails where a frame begins or ends inside another: the CPU around that edge is nobody's."""
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        outer = table.begin(5)
+        clocks.use(100.0)
+        table.sample()  # 5: 100
+        clocks.use(10.0)  # 5's, but its edge is left unread
+        clocks.failing = True
+        inner = table.begin(6)
+        clocks.failing = False
+        clocks.use(20.0)  # 6's, before its first read
+        table.sample()  # the first read inside 6: its mark
+        clocks.use(30.0)
+        table.sample()  # 6: 30
+        clocks.use(5.0)  # 6's, but its end is left unread
+        clocks.failing = True
+        table.end(inner)
+        clocks.failing = False
+        clocks.use(40.0)  # 5's again, before the next read
+        table.sample()  # the first read after the edge: its mark
+        clocks.use(60.0)
+        table.end(outer)  # 5: 60
+        assert meter.total(5, 'cpu_thread') == 160.0  # never 6's 5 ms
+        assert meter.total(6, 'cpu_thread') == 30.0  # never 5's 10 ms
+
     def test_a_frame_ended_out_of_turn_leaves_the_frame_inside_it_running(self, meter):
         clocks = _HandClocks()
         table = process._ThreadTable(clocks)

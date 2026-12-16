@@ -875,7 +875,9 @@ class _ThreadTable:
             thread = self._local.thread = _MeasuredThread(self._clock())
         frame = _ThreadFrame(request, thread)
         with self._lock:
-            self._settle(thread)
+            # An edge left unread: the CPU on its two sides cannot be told apart, so neither frame gets it
+            if not self._settle(thread):
+                thread.marked = None
             thread.frames.append(frame)
             self._open.add(thread)
         return frame
@@ -890,8 +892,10 @@ class _ThreadTable:
         thread = frame.thread
         with self._lock:
             # A frame is ended where it began; a clock only the thread reads is read only there
-            if thread.remote or getattr(self._local, 'thread', None) is thread:
-                self._settle(thread)
+            settled = (thread.remote or getattr(self._local, 'thread', None) is thread) and self._settle(thread)
+            # An edge left unread: as in begin, neither the frame nor the one that takes over gets the CPU around it
+            if not settled:
+                thread.marked = None
             if thread.frames and thread.frames[-1] is frame:
                 thread.frames.pop()
             elif frame in thread.frames:
@@ -912,7 +916,7 @@ class _ThreadTable:
                     self._settle(thread)
 
     @staticmethod
-    def _settle(thread: _MeasuredThread) -> None:
+    def _settle(thread: _MeasuredThread) -> bool:
         """
         Book the thread's CPU since the last settling to its innermost frame (caller holds the lock).
 
@@ -922,6 +926,9 @@ class _ThreadTable:
 
         Args:
             thread: The thread.
+
+        Returns:
+            Whether the clock was read.
         """
         try:
             now = thread.read()
@@ -929,14 +936,15 @@ class _ThreadTable:
             # Mid-frame, the next settling books it; before the first frame, the CPU since the last one is nobody's
             if not thread.frames:
                 thread.marked = None
-            return
+            return False
         used = now - thread.marked if thread.frames and thread.marked is not None else 0.0
         if used < 0:
-            return
+            return True
         thread.marked = now
         request = thread.frames[-1].request if thread.frames else None
         if request is not None and used > 0:
             _meter.add_time_to(request, {'cpu_thread': used})
+        return True
 
 
 #: The threads working for a request now, settled at every snapshot (``ai.web.metrics.cpu``)
