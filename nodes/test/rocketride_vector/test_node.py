@@ -314,9 +314,15 @@ class FakeVector:
             metric=metric,
             with_embeddings=with_embeddings,
         )
+        # The first row is also the nearest, with its similarity score
         found = [row for row in reversed(self._rows(collection)) if self._match(row, filter)][:limit]
         return [
-            dict(self._out(row, with_embeddings, score=1 / (61 + rank)), keywordRank=rank + 1, meaningRank=None)
+            dict(
+                self._out(row, with_embeddings, score=1 / (61 + rank)),
+                keywordRank=rank + 1,
+                meaningRank=1 if rank == 0 else None,
+                meaningScore=0.75 if rank == 0 else None,
+            )
             for rank, row in enumerate(found)
         ]
 
@@ -1529,12 +1535,14 @@ def test_hybrid_search_makes_the_table_with_keywords_and_answers_in_the_doors_me
     # Merged scores order the list and sit far below the threshold, which the server already applied
     (answer,) = answers
     assert [doc['metadata']['objectId'] for doc in json.loads(answer.getText())] == ['b', 'a']
-    # Each hit keeps its rank in both lists, for the retrieval scores (p08-local)
+    # Each hit keeps its rank in both lists, for the retrieval scores (p08-local), and its similarity score
+    # in the meaning list, for MCP search's relevance floor
     assert [
-        (doc['metadata']['keywordRank'], doc['metadata'].get('meaningRank')) for doc in json.loads(answer.getText())
+        (doc['metadata']['keywordRank'], doc['metadata'].get('meaningRank'), doc['metadata'].get('meaningScore'))
+        for doc in json.loads(answer.getText())
     ] == [
-        (1, None),
-        (2, None),
+        (1, 1, 0.75),
+        (2, None, None),
     ]
 
 

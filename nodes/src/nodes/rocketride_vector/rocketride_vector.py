@@ -141,9 +141,11 @@ _METADATA_KEYS = frozenset(
         'vectorSize',
         'id',
         # A hybrid search's rank in its keyword and meaning lists (None: not in that list), so the
-        # retrieval scores can compare each list alone with the merge; absent on any other search
+        # retrieval scores can compare each list alone with the merge, and its similarity score in the
+        # meaning list (None: not in it), which MCP search's relevance floor reads; absent on any other search
         'keywordRank',
         'meaningRank',
+        'meaningScore',
     }
 )
 

@@ -2346,8 +2346,9 @@ class NodeVector(_TransactionDoor):
             with_embeddings: Return each chunk's embedding too (left out by default).
 
         Returns:
-            The chunks, best first, each with its merged ``score`` and its ``keywordRank`` and ``meaningRank``
-            (None for a list that does not hold it).
+            The chunks, best first, each with its merged ``score``, its ``keywordRank`` and ``meaningRank``
+            (None for a list that does not hold it), and its ``meaningScore``, the similarity score a ``search``
+            gives it (None when the meaning list does not hold it).
         """
         body = self._call(
             'hybrid',

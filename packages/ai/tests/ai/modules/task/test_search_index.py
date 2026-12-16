@@ -289,6 +289,53 @@ async def test_the_function_rows_are_replaced_only_when_the_function_table_chang
 
 
 @pytest.mark.asyncio
+async def test_a_function_row_holds_its_phrasings_and_a_changed_phrasing_rewrites_the_rows(
+    world, monkeypatch, tmp_path
+):
+    _, pipeline, _ = world
+    from ai.modules.mcp import functions
+
+    table = tmp_path / 'operations.yaml'
+    monkeypatch.setattr(functions, 'table_path', lambda: table)
+    table.write_text(
+        'fs_read:\n  description: Read a file.\n  phrasings: [view a file, " cat a file ", ""]\n'
+        'fs_list_dir:\n  description: List a folder.\n'
+    )
+    await _started()
+    # The name and description first, then each phrasing on its own line, trimmed, blanks dropped
+    assert pipeline.rows['function:fs_read'] == ('@functions', 'fs_read: Read a file.\nview a file\ncat a file')
+    assert pipeline.rows['function:fs_list_dir'] == ('@functions', 'fs_list_dir: List a folder.')
+    (marker,) = [k for k, v in pipeline.rows.items() if v[0] == '@index']
+
+    # A phrasing alone changed, the description the same: the digest moves and the row is rewritten
+    table.write_text(
+        'fs_read:\n  description: Read a file.\n  phrasings: [view a file, open a text file]\n'
+        'fs_list_dir:\n  description: List a folder.\n'
+    )
+    await _started()
+    assert pipeline.rows['function:fs_read'] == ('@functions', 'fs_read: Read a file.\nview a file\nopen a text file')
+    (moved,) = [k for k, v in pipeline.rows.items() if v[0] == '@index']
+    assert moved != marker
+
+
+def test_every_function_in_the_table_has_phrasings_its_row_holds():
+    """All functions are covered, not only those a question missed; each row holds its description and phrasings."""
+    import yaml
+
+    from ai.modules.mcp.functions import table_path
+
+    table = yaml.safe_load(table_path().read_text(encoding='utf-8'))
+    rows = search_index.function_rows()
+    assert len(rows) == len(table)
+    for name, entry in table.items():
+        phrasings = entry.get('phrasings')
+        assert isinstance(phrasings, list) and len(phrasings) >= 1, name
+        assert all(isinstance(text, str) and text.strip() for text in phrasings), name
+        lines = rows[f'function:{name}'].text.split('\n')
+        assert lines == [f'{name}: {entry["description"]}', *phrasings], name
+
+
+@pytest.mark.asyncio
 async def test_reindex_rebuilds_every_pipe_and_drops_rows_nothing_serves(world, monkeypatch, tmp_path):
     registry, pipeline, _ = world
     from ai.modules.mcp import functions

@@ -4975,8 +4975,13 @@ def test_live_pgvector_hybrid_merges_an_exact_keyword_hit_and_a_close_meaning_hi
     assert by_id['close']['keywordRank'] is None and by_id['close']['meaningRank'] is not None
     assert by_id['both']['keywordRank'] is not None and by_id['both']['meaningRank'] is not None
     assert [row['score'] for row in rows] == sorted((row['score'] for row in rows), reverse=True)
+    # A meaning hit carries the similarity score a search gives it (cosine 1 - distance); a keyword-only hit none
+    assert by_id['exact']['meaningScore'] is None
+    for name in ('both', 'close'):
+        near = np.array(dict((row[0], row[1]) for row in _HYBRID_ROWS)[name])
+        assert by_id[name]['meaningScore'] == pytest.approx(near[0] / np.linalg.norm(near), abs=1e-6)
     # Each hit is the whole stored row, the keyword column never among its fields
-    assert set(rows[0]) == ROW_FIELDS | {'score', 'keywordRank', 'meaningRank'}
+    assert set(rows[0]) == ROW_FIELDS | {'score', 'keywordRank', 'meaningRank', 'meaningScore'}
 
 
 def test_live_pgvector_a_parents_filter_reads_only_rows_under_those_parents(live_pgvector):

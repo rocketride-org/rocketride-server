@@ -236,8 +236,22 @@ async def pipe_rows(org_id: str, address: str) -> Tuple[Optional[Dict[str, Row]]
     return rows, audiences
 
 
+def function_text(name: str, entry: Dict[str, Any]) -> str:
+    """
+    A function's index text: ``name: description``, then its search phrasings, one per line.
+
+    The phrasings (``phrasings`` in the function table) are plain ways to ask
+    for the function, so a question in everyday words finds it. Only the
+    index holds them: the model reads the description alone.
+    """
+    phrasings = entry.get('phrasings') or []
+    lines = [f'{name}: {entry.get("description") or ""}']
+    lines += [str(text).strip() for text in phrasings if str(text).strip()]
+    return '\n'.join(lines)
+
+
 def function_rows() -> Dict[str, Row]:
-    """One row per function a hosted engine offers, from the function table."""
+    """One row per function a hosted engine offers, from the function table (:func:`function_text`)."""
     import yaml
 
     from ai.modules.mcp.functions import LOCAL_ENGINE_ONLY, table_path
@@ -246,9 +260,7 @@ def function_rows() -> Dict[str, Row]:
     rows = {}
     for name, entry in entries.items():
         if name not in LOCAL_ENGINE_ONLY:
-            rows[function_row_id(name)] = Row(
-                function_row_id(name), FUNCTIONS_AUDIENCE, f'{name}: {entry.get("description") or ""}'
-            )
+            rows[function_row_id(name)] = Row(function_row_id(name), FUNCTIONS_AUDIENCE, function_text(name, entry))
     return rows
 
 
