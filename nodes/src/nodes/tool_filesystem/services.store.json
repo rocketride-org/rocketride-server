@@ -11,7 +11,7 @@
 	"prefix": "fs",
 	"icon": "file-system.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_filesystem",
-	"description": ["File Store pipeline sink. Persists incoming lane data (documents, text, tables, and streamed image/audio/video) to the node storage folder (.node-storage) of the RocketRide file store (the same store exposed via the client SDK's fs_* methods).", "All writes land in the .node-storage folder of the caller's own files (for a run with no caller, of the rung it was started from), resolved by the server; nothing outside that folder is reachable.", "For each persisted file a JSON reference {path, url?} is emitted on the json lane; the signed url is included when 'Emit download URL' is enabled."],
+	"description": ["File Store pipeline sink. Persists incoming lane data (documents, text, tables, and streamed image/audio/video) to the node storage folder (.node-storage) of the RocketRide file store (the same store exposed via the client SDK's fs_* methods).", "All writes land in the .node-storage folder of the caller's own files (for a run with no caller, of the rung it was started from), resolved by the server; nothing outside that folder is reachable.", "For each persisted file a JSON reference {path, url?} is emitted on the json lane: path is where the caller's own fs_* calls read the file as-is (.node-storage/output/report.md); the signed url is included when 'Emit download URL' is enabled."],
 	"lanes": {
 		"documents": ["json"],
 		"text": ["json"],
