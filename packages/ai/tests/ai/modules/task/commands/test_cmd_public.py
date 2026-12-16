@@ -477,11 +477,19 @@ def _publish_world(monkeypatch):
 
 
 class _SearchPipeline:
-    """The search pipeline behind the SDK client: the index rows whose audience the question names, best first."""
+    """
+    The search pipeline behind the SDK client: the index rows whose audience the question names, best first.
 
-    def __init__(self, fail=None):
+    ``meaning`` is the similarity score of the best row in the meaning list (each later row 0.01 lower), or
+    None when every row matched by its words only; ``old_node`` leaves ``meaningScore`` out, as a vector node
+    from before it did.
+    """
+
+    def __init__(self, fail=None, meaning=0.6, old_node=False):
         self.questions = []
         self.fail = fail
+        self.meaning = meaning
+        self.old_node = old_node
 
     def client(self, uri, auth, env=None):
         pipeline = self
@@ -505,6 +513,7 @@ class _SearchPipeline:
                     for i in INDEX
                     if (FUNCTIONS_AUDIENCE if i.startswith('function:') else i.split('|')[1]) in parents
                 ]
+                near = pipeline.meaning is not None
                 documents = [
                     {
                         'page_content': f'README of {row}',
@@ -512,6 +521,13 @@ class _SearchPipeline:
                         'metadata': {
                             'objectId': row,
                             'parent': FUNCTIONS_AUDIENCE if row.startswith('function:') else row.split('|')[1],
+                            'keywordRank': rank + 1,
+                            'meaningRank': rank + 1 if near else None,
+                            **(
+                                {}
+                                if pipeline.old_node
+                                else {'meaningScore': pipeline.meaning - rank / 100 if near else None}
+                            ),
                         },
                     }
                     for rank, row in enumerate(rows)
@@ -608,6 +624,63 @@ async def test_the_audience_filter_comes_from_the_session_and_is_always_sent(mon
     pipeline.questions.clear()
     assert await catalog_search.query_index('ws://engine', 'rocketride.mcpSearch', [], 'invoices', 5) == []
     assert pipeline.questions == []
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_best_meaning_match_is_under_the_floor_finds_nothing(monkeypatch):
+    """The relevance floor: no row close enough in meaning, nothing found; keyword-only hits never carry a search."""
+    monkeypatch.delenv(catalog_search.MIN_SCORE_ENV, raising=False)
+    floor = catalog_search.DEFAULT_MIN_SCORE
+    # Just under the default floor: nothing, and nothing counted
+    _hosted(monkeypatch, _SearchPipeline(meaning=floor - 0.001))
+    found, body = await _search('alice', query='what is the weather in Paris', count=20)
+    assert (found, body['count'], body['match']) == ([], 0, 'hybrid')
+    # Every row matched by its words alone: nothing
+    _hosted(monkeypatch, _SearchPipeline(meaning=None))
+    found, body = await _search('alice', query='what is the weather in Paris', count=20)
+    assert (found, body['count']) == ([], 0)
+    # At the floor: the whole merged list, keyword-ranked rows under the floor included
+    _hosted(monkeypatch, _SearchPipeline(meaning=floor))
+    found, body = await _search('alice', query='invoices', count=20)
+    assert found[:2] == ['fs_read', 'acme.mineTool'] and body['count'] == len(found) == 7
+
+
+@pytest.mark.asyncio
+async def test_the_relevance_floor_is_a_setting(monkeypatch):
+    """RR_MCP_SEARCH_MIN_SCORE moves the floor; 0 turns it off; a value that is not a number keeps the default."""
+    _hosted(monkeypatch, _SearchPipeline(meaning=0.5))
+    monkeypatch.setenv(catalog_search.MIN_SCORE_ENV, '0.55')
+    assert (await _search('alice', query='invoices'))[0] == []
+    monkeypatch.setenv(catalog_search.MIN_SCORE_ENV, '0.45')
+    assert (await _search('alice', query='invoices'))[0][0] == 'fs_read'
+    _hosted(monkeypatch, _SearchPipeline(meaning=None))
+    monkeypatch.setenv(catalog_search.MIN_SCORE_ENV, '0')
+    assert (await _search('alice', query='invoices'))[0][0] == 'fs_read'
+    for text, value in (
+        ('', catalog_search.DEFAULT_MIN_SCORE),
+        ('high', catalog_search.DEFAULT_MIN_SCORE),
+        ('nan', catalog_search.DEFAULT_MIN_SCORE),
+        (' 0.42 ', 0.42),
+        ('-1', -1.0),
+    ):
+        monkeypatch.setenv(catalog_search.MIN_SCORE_ENV, text)
+        assert catalog_search.min_score() == value, text
+
+
+@pytest.mark.asyncio
+async def test_rows_from_a_vector_node_without_meaning_scores_count_by_their_meaning_rank(monkeypatch):
+    """A node that sends no meaningScore: a row in the meaning list (the pipeline's own cut) clears the floor."""
+    monkeypatch.delenv(catalog_search.MIN_SCORE_ENV, raising=False)
+    _hosted(monkeypatch, _SearchPipeline(meaning=0.1, old_node=True))
+    assert (await _search('alice', query='invoices'))[0][0] == 'fs_read'
+    _hosted(monkeypatch, _SearchPipeline(meaning=None, old_node=True))
+    assert (await _search('alice', query='invoices'))[0] == []
+    # And the rule itself, row by row
+    row = lambda **meta: {'metadata': {'objectId': 'function:fs_read', **meta}}  # noqa: E731
+    assert catalog_search.relevant([row(meaningScore=None, meaningRank=None), row(meaningScore=0.31)], 0.3)
+    assert not catalog_search.relevant([row(meaningScore=0.29, meaningRank=1), row(keywordRank=1)], 0.3)
+    assert catalog_search.relevant([row(meaningRank=4)], 0.3) and not catalog_search.relevant([row()], 0.3)
+    assert catalog_search.relevant([], 0) and not catalog_search.relevant([], 0.3)
 
 
 @pytest.mark.asyncio

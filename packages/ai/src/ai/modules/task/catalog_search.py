@@ -31,10 +31,19 @@ within them, and each pipe hit is re-checked with the resolver a run uses
 (``reachable_pipe_entry``), so a pipe outside a scoped key, or one that
 stopped serving after it was indexed, never reaches the results or the count.
 
+A search finds nothing unless some row is close to the query in meaning:
+its similarity score in the meaning list (``meaningScore``) at least the
+relevance floor (:func:`min_score`, ``RR_MCP_SEARCH_MIN_SCORE``). Keyword
+matches alone are not enough: every question shares a word with some README,
+so without the floor a question nothing answers still returns a full list.
+When the floor is met, the merged list is returned whole, keyword-only hits
+included, so a right answer found only by its words is kept.
+
 Without one (self-hosted engines), the caller's own pipes are matched by
 keyword with ``catalog_filter``, one word of the query at a time, and ranked
 by how many of its words they hold; functions are searched by the MCP server
-with the same words (:func:`keyword_words`).
+with the same words (:func:`keyword_words`). No floor applies there: a word
+count has no meaning score to hold it to.
 
 Index rows, written by the engine's index trigger (piece 4d):
 
@@ -57,6 +66,12 @@ MAX_COUNT = 20
 #: Index rows fetched per hit asked for: a pipe has a row for each audience
 #: that serves it, and rows that fail the re-check are skipped.
 _ROWS_PER_HIT = 5
+
+#: The setting that holds the relevance floor, and its default: the lowest meaning similarity
+#: (cosine, the search pipeline's metric) the best row of a search must reach for it to return
+#: anything. 0 turns the floor off. Chosen on the retrieval scores' no-answer questions (piece h6).
+MIN_SCORE_ENV = 'RR_MCP_SEARCH_MIN_SCORE'
+DEFAULT_MIN_SCORE = 0.3
 
 _STOP_WORDS = frozenset(
     'a an and are as at be by can do for from how i in is it me my of on or so the this to what with you your'.split()
@@ -113,7 +128,42 @@ async def search_catalog(account: Any, account_info: Any, query: str, count: int
         return {'match': 'keyword', 'results': await _keyword_hits(account, account_info, query, count)}
     audiences = search_audiences(account_info) + [FUNCTIONS_AUDIENCE]
     rows = await query_index(engine_uri, pipe, audiences, query, count * _ROWS_PER_HIT)
+    if not relevant(rows, min_score()):
+        return {'match': 'hybrid', 'results': []}
     return {'match': 'hybrid', 'results': await _visible(account, account_info, rows, count)}
+
+
+def min_score() -> float:
+    """The relevance floor: ``RR_MCP_SEARCH_MIN_SCORE`` when it is a number, else :data:`DEFAULT_MIN_SCORE`."""
+    text = os.environ.get(MIN_SCORE_ENV, '').strip()
+    try:
+        value = float(text) if text else DEFAULT_MIN_SCORE
+    except ValueError:
+        return DEFAULT_MIN_SCORE
+    return value if value == value else DEFAULT_MIN_SCORE  # NaN: the default
+
+
+def relevant(rows: Sequence[Dict[str, Any]], floor: float) -> bool:
+    """
+    Whether a search's rows clear the relevance floor: some row's meaning similarity is at least ``floor``.
+
+    A row's similarity is its ``meaningScore`` (None when only its words
+    matched). A row from a vector node too old to send it counts by its
+    ``meaningRank``: the search pipeline's own threshold already cut that
+    list. A floor of 0 or less passes any rows.
+    """
+    if floor <= 0:
+        return True
+    for row in rows:
+        meta = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
+        if 'meaningScore' not in meta:
+            if meta.get('meaningRank') is not None:
+                return True
+            continue
+        score = meta.get('meaningScore')
+        if isinstance(score, (int, float)) and score >= floor:
+            return True
+    return False
 
 
 async def query_index(

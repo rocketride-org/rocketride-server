@@ -484,24 +484,25 @@ PG_SQL = {
     # Ranked hybrid search. The keyword list: rows holding any of the text's words (plainto_tsquery's own output
     # with its ANDs made ORs), best ts_rank_cd first. The meaning list: the nearest rows, as a bounded search reads
     # them, that {keep} keeps. Each list's first %s rows, ranked 1, 2, ...; a row's merged score adds
-    # 1 / ({k} + rank) for each list that holds it; the first %s rows by merged score, each whole.
+    # 1 / ({k} + rank) for each list that holds it; the first %s rows by merged score, each whole, with
+    # the distance of each meaning hit (the caller's relevance floor reads its score).
     'hybrid_search': (
         "WITH q AS (SELECT pg_catalog.replace(pg_catalog.plainto_tsquery('pg_catalog.english'::pg_catalog.regconfig, "
         "%s)::pg_catalog.text, ' & ', ' | ')::pg_catalog.tsquery AS query), "
         'keyword AS (SELECT id, pg_catalog.row_number() OVER '
         '(ORDER BY pg_catalog.ts_rank_cd(keywords, q.query) DESC, id) AS rank '
         'FROM {collection}, q WHERE (keywords OPERATOR(pg_catalog.@@) q.query) {and_filter} ORDER BY rank LIMIT %s), '
-        'meaning AS (SELECT id, pg_catalog.row_number() OVER (ORDER BY distance, id) AS rank '
+        'meaning AS (SELECT id, distance, pg_catalog.row_number() OVER (ORDER BY distance, id) AS rank '
         'FROM (SELECT id, embedding {similarity_operator} %s AS distance FROM {collection} {where_clause} '
         'ORDER BY distance LIMIT %s) AS nearest WHERE {keep}), '
         'fused AS (SELECT COALESCE(keyword.id, meaning.id) AS hit, keyword.rank AS keyword_rank, '
-        'meaning.rank AS meaning_rank, '
+        'meaning.rank AS meaning_rank, meaning.distance AS meaning_distance, '
         'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
         '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) keyword.rank), 0) OPERATOR(pg_catalog.+) '
         'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
         '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) meaning.rank), 0) AS fused '
         'FROM keyword FULL JOIN meaning ON (keyword.id OPERATOR(pg_catalog.=) meaning.id)) '
-        'SELECT found.*, fused.fused, fused.keyword_rank, fused.meaning_rank '
+        'SELECT found.*, fused.fused, fused.keyword_rank, fused.meaning_rank, fused.meaning_distance '
         'FROM fused JOIN {collection} AS found ON (found.id OPERATOR(pg_catalog.=) fused.hit) '
         'ORDER BY fused.fused DESC, found.id LIMIT %s'
     ),
@@ -2805,8 +2806,10 @@ class _PgStore(_Store):
         filter applied in both. The meaning list is read as a bounded
         ``search`` reads it (an HNSW scan that continues past filtered rows on
         pgvector 0.8+) and keeps the rows scoring at least ``floor``. Each hit
-        is ``out``'s row with its merged ``score`` and its ``keywordRank`` and
-        ``meaningRank`` (None for a list that does not hold it), best first.
+        is ``out``'s row with its merged ``score``, its ``keywordRank`` and
+        ``meaningRank`` (None for a list that does not hold it), and its
+        ``meaningScore``: the similarity score a ``search`` gives it (None when
+        the meaning list does not hold it), best first.
         """
         where_sql, params = self.where(doc_filter)
         and_filter = ('AND ' + where_sql.split('WHERE ', 1)[1]) if where_sql else ''
@@ -2827,9 +2830,11 @@ class _PgStore(_Store):
 
         def hit(record: Dict[str, Any]) -> Dict[str, Any]:
             ranks = {'keywordRank': record['keyword_rank'], 'meaningRank': record['meaning_rank']}
-            return dict(out(record), score=float(record['fused']), **ranks)
+            distance = record['meaning_distance']
+            meaning = None if distance is None else score_of(float(distance), metric)
+            return dict(out(record), score=float(record['fused']), meaningScore=meaning, **ranks)
 
-        shape = _Shape(out.columns + ('fused', 'keyword_rank', 'meaning_rank'))
+        shape = _Shape(out.columns + ('fused', 'keyword_rank', 'meaning_rank', 'meaning_distance'))
         values = (text, *params, depth, _pg_vector(query), *params, depth, limit)
         return self.rows(cur, statement, values, hit, shape)
 
@@ -3748,7 +3753,8 @@ class VectorBackend:
         Ranked hybrid search: the rows holding ``text``'s words and the rows nearest ``embedding``, merged by rank.
 
         Each row is a ``search`` row whose ``score`` is its merged score
-        (:data:`RRF_K`), with its rank in each list. ``minScore`` is the
+        (:data:`RRF_K`), with its rank in each list and its similarity score in
+        the meaning list (``meaningScore``, None outside it). ``minScore`` is the
         meaning list's lowest similarity score, never under the 0.20 floor; a
         keyword match needs no score. The filter applies to both lists. A
         collection made without ``keywords`` is refused.
