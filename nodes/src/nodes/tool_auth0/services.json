@@ -1,0 +1,59 @@
+{
+	"title": "Auth0",
+	"version": "1.0.0",
+	"protocol": "tool_auth0://",
+	"classType": [
+		"tool"
+	],
+	"capabilities": [
+		"invoke",
+		"experimental"
+	],
+	"register": "filter",
+	"node": "python",
+	"path": "nodes.tool_auth0",
+	"prefix": "auth0",
+	"icon": "auth0.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/tool_auth0",
+	"description": [
+		"Investigate Auth0 sign-in failures with read-only agent tools.",
+		"Inspect user profiles, authentication events, and brute-force blocks."
+	],
+	"tile": [],
+	"lanes": {},
+	"propertyDefinitions": {
+		"tool_auth0.domain": {
+			"type": "string",
+			"title": "Domain",
+			"description": "Auth0-managed tenant hostname.",
+			"required": true
+		},
+		"tool_auth0.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "Read-only M2M application client ID.",
+			"required": true
+		},
+		"tool_auth0.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "Client secret for the read-only Auth0 application.",
+			"secret": true,
+			"trim": false,
+			"required": true
+		}
+	},
+	"properties": [
+		"type"
+	],
+	"credentials": {
+		"type": "auth0",
+		"label": "Auth0",
+		"description": "Investigate Auth0 sign-in failures with read-only agent tools.",
+		"properties": [
+			"tool_auth0.domain",
+			"tool_auth0.clientId",
+			"tool_auth0.clientSecret"
+		]
+	}
+}
