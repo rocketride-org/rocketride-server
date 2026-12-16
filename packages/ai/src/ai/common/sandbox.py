@@ -1372,35 +1372,37 @@ def execute_sandboxed(
 
     # ── 5. Run in a daemon thread with timeout ─────────────────────────
     timed_out = False
-    stderr = ''
-    exit_code = 0
+    # The worker's own outcome. The caller reads it only once the worker has finished, so
+    # a worker still running after the timeout cannot overwrite the timeout's message.
+    run_stderr = ''
+    run_exit_code = 0
     # The run's result as plain data, copied in the run's thread (see _plain); unset if the run never got that far
     plain_result: Any = _UNRECORDED
     # Set when the run times out, so a copy still going stops instead of running on unbounded
     copy_stop = threading.Event()
 
     def _run() -> None:
-        nonlocal stderr, exit_code, plain_result
+        nonlocal run_stderr, run_exit_code, plain_result
         try:
             exec(compiled, sandbox_globals)  # noqa: S102
         except SystemExit as e:
             if e.code is None:
-                exit_code = 0
+                run_exit_code = 0
             elif isinstance(e.code, int):
-                exit_code = e.code
+                run_exit_code = e.code
             else:
-                stderr = f'SystemExit: {e.code}'
-                exit_code = 1
+                run_stderr = f'SystemExit: {e.code}'
+                run_exit_code = 1
         except Exception:
-            stderr = traceback.format_exc()
-            exit_code = 1
+            run_stderr = traceback.format_exc()
+            run_exit_code = 1
         # Copy the result here, under the run's timeout: the script's own methods run in this thread or not at all
         try:
             plain_result = _plain(sandbox_globals.get('result'), copy_stop)
         except BaseException:
             # A copy cut short (a SystemExit from a __repr__, a RecursionError, a result too large or a timeout) hands back no result
-            stderr = stderr or traceback.format_exc()
-            exit_code = exit_code or 1
+            run_stderr = run_stderr or traceback.format_exc()
+            run_exit_code = run_exit_code or 1
 
     effective_timeout = timeout if timeout is not None else _TIMEOUT
     thread = threading.Thread(target=_run, daemon=True)
@@ -1412,6 +1414,9 @@ def execute_sandboxed(
         copy_stop.set()
         stderr = f'[Execution timed out after {effective_timeout}s]'
         exit_code = -1
+    else:
+        stderr = run_stderr
+        exit_code = run_exit_code
 
     # ── 6. Collect output ──────────────────────────────────────────────
     # RestrictedPython stores the PrintCollector instance as '_print';

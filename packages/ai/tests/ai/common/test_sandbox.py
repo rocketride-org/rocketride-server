@@ -209,6 +209,39 @@ def test_a_run_that_timed_out_hands_back_no_result_even_if_its_copy_finished(mon
     assert 'result' not in out
 
 
+def test_a_run_that_fails_after_the_timeout_keeps_the_timeout_message(monkeypatch):
+    """A worker that ends after the timeout cannot replace the timeout's message with its own traceback."""
+    deferred = []
+
+    class StalledThread:
+        # Never runs before the timeout: its run is left for the moment after the timeout's message is set
+        def __init__(self, target, daemon):
+            deferred.append(target)
+
+        def start(self):
+            pass
+
+        def join(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return True
+
+    truncate = sandbox_mod._truncate
+
+    def late_run_then_truncate(text):
+        # The first call (stdout) comes after the timeout's message is written and before it is read
+        while deferred:
+            deferred.pop()()
+        return truncate(text)
+
+    monkeypatch.setattr(sandbox_mod, 'threading', types.SimpleNamespace(Thread=StalledThread, Event=threading.Event))
+    monkeypatch.setattr(sandbox_mod, '_truncate', late_run_then_truncate)
+    out = execute_sandboxed('raise ValueError("late")', timeout=5)
+    assert out['timed_out'] is True and out['exit_code'] == -1
+    assert out['stderr'] == '[Execution timed out after 5s]'
+
+
 # ---------------------------------------------------------------------------
 # Compilation errors
 # ---------------------------------------------------------------------------
