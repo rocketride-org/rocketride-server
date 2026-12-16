@@ -24,7 +24,7 @@
 		"filesystem.targetDir": {
 			"type": "string",
 			"title": "Target directory",
-			"description": "Base directory (relative to the .node-storage folder) that lane-written files are placed under.",
+			"description": "Base directory (relative to the .node-storage folder) that lane-written files are placed under. To write to a team's folder, begin it with @<team name>/ or =team/<team id>/, not @team/: the path reported for @team/ is one the caller's fs_* calls refuse.",
 			"default": "output/"
 		},
 		"filesystem.onConflict": {

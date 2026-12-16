@@ -11,7 +11,7 @@ import sys
 from unittest.mock import MagicMock
 
 import pytest
-from test_sink_naming import _fs, _sink_instance
+from test_sink_naming import _fs, _install_iinstance_stubs, _sink_instance
 
 
 # ---------------------------------------------------------------------------
@@ -651,3 +651,29 @@ def test_failed_cleanup_is_reported_not_swallowed():
     (attempted,), _ = fs.delete.call_args
     assert attempted == 'output/o8.png.part-o8', 'the staging path is what cleanup must try to remove'
     assert any('o8.png.part-o8' in m for m in said), f'the leftover path must be named: {said}'
+
+
+# ---------------------------------------------------------------------------
+# the reported path (nodes/test/test_filestore_path.py reads it back end to end)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('store_path', 'reported'),
+    [
+        ('output/a.md', '.node-storage/output/a.md'),
+        ('deep/er/a.md', '.node-storage/deep/er/a.md'),
+        ('@me/out/a.md', '@me/.node-storage/out/a.md'),
+        ('@Alpha/out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('=team/t-1/out/a.md', '=team/t-1/.node-storage/out/a.md'),
+        # Spelled as the server normalizes before it reads the scope word
+        ('/@Alpha/out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('./@Alpha//out/a.md', '@Alpha/.node-storage/out/a.md'),
+        ('\\@Alpha\\out\\a.md', '@Alpha/.node-storage/out/a.md'),
+    ],
+)
+def test_caller_path_puts_the_folder_after_any_scope_word(store_path, reported):
+    _install_iinstance_stubs()
+    from tool_filesystem.IInstance import caller_path
+
+    assert caller_path(store_path) == reported

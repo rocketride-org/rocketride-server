@@ -97,6 +97,9 @@ def caller_path(store_path: str) -> str:
     ``.node-storage/output/x.md`` and ``@Alpha/out/x.md`` is
     ``@Alpha/.node-storage/out/x.md``. Nothing is widened: the path names the
     same file in the same scope, in the spelling the caller's file tree uses.
+    The one word that spelling lacks is ``@team`` (the caller's default team),
+    which the caller's paths retired: ``@team/...`` comes back as written and
+    the caller's ``fs_*`` refuses it.
 
     Args:
         store_path: The path the node wrote, relative to ``self.files``.
@@ -104,13 +107,11 @@ def caller_path(store_path: str) -> str:
     Returns:
         The path in the caller's files.
     """
-    # A path beginning with a scope word keeps it first: one '@' word, or '=team/<tid>'
-    segments = store_path.split('/')
-    word = 0
-    if segments[0].startswith('@'):
-        word = 1
-    elif segments[0].startswith('=') and len(segments) > 2:
-        word = 2
+    # Step 1: the segments as the server reads them (file_store.normalize_path): '/' only, no empty or '.' ones
+    segments = [part for part in store_path.replace('\\', '/').split('/') if part not in ('', '.')]
+
+    # Step 2: a path beginning with a scope word keeps it first: one '@' word, or '=team/<tid>'
+    word = 1 if segments[0].startswith('@') else 2 if segments[0].startswith('=') else 0
     return '/'.join(segments[:word] + [NODE_STORAGE_FOLDER] + segments[word:])
 
 

@@ -146,7 +146,9 @@ not by itself cause a skip.
 `path` is where the caller's own `fs_*` calls (the SDK's, MCP's `fs_read`) find the
 file as given: the `.node-storage` folder, then the path the sink wrote, e.g.
 `.node-storage/output/report.md` (`@Alpha/.node-storage/out/report.md` for a target
-directory that begins with a scope word). A run with no caller writes in its rung's
+directory that begins with a scope word). Name a team as `@<team name>/` or
+`=team/<team id>/`: `@team/` writes to the caller's default team, but callers' paths
+no longer take `@team`, so `fs_*` refuses the path reported for it. A run with no caller writes in its rung's
 files, so there the path is relative to that team's or org's files. To hand the file
 to the File Store Source or the File System tool, which work inside `.node-storage`,
 drop the `.node-storage/` segment. `url` is a time-limited signed download URL, only

@@ -39,10 +39,7 @@ a session does (``Store.file_store`` with the caller's account, as
 
 from __future__ import annotations
 
-import sys
 from typing import Any, List, Optional, Tuple
-
-import pytest
 
 from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import Store, StorageNotFoundError
@@ -124,23 +121,3 @@ def test_a_target_directory_naming_a_team_reports_the_teams_folder():
         assert path.startswith('@Alpha/.node-storage/team-out/'), path
         # Not in her own tree under any spelling of it
         assert _read(server, _account(ALICE, ('task.store',)), path.removeprefix('@Alpha/')) is None
-
-
-@pytest.mark.parametrize(
-    ('store_path', 'reported'),
-    [
-        ('output/a.md', '.node-storage/output/a.md'),
-        ('a.md', '.node-storage/a.md'),
-        ('deep/er/a.md', '.node-storage/deep/er/a.md'),
-        ('@me/out/a.md', '@me/.node-storage/out/a.md'),
-        ('@Alpha/out/a.md', '@Alpha/.node-storage/out/a.md'),
-        ('@org/out/a.md', '@org/.node-storage/out/a.md'),
-        ('=team/t-1/out/a.md', '=team/t-1/.node-storage/out/a.md'),
-    ],
-)
-def test_caller_path_puts_the_folder_after_any_scope_word(store_path, reported):
-    """The folder goes first, or right after the scope word the path begins with."""
-    with ReplicaServer() as server:
-        replica = Replica(server, NODE_DIR, 'filestore', NODE_ID)
-        node = sys.modules[replica._instance_class.__module__]
-        assert node.caller_path(store_path) == reported
