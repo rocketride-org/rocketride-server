@@ -23,6 +23,8 @@ import urllib.request
 from pathlib import Path
 
 import httpx
+import os
+
 import pytest
 
 from ai.common.utils import outbound
@@ -140,7 +142,7 @@ def test_only_the_certificate_blocks_are_carried_and_a_private_key_is_refused(ca
     assert 'BEGIN' not in str(refused.value)
 
 
-def test_a_bundle_larger_than_a_launch_carries_is_refused_at_start_naming_the_limit(ca, tmp_path, monkeypatch):
+def test_a_bundle_larger_than_the_setting_holds_is_refused_at_start_naming_the_limit(ca, tmp_path, monkeypatch):
     _cert, _key, pem = ca
     monkeypatch.setattr(outbound, 'MAX_CA_BYTES', len(pem) - 1)
     path = tmp_path / 'big.pem'
@@ -1064,7 +1066,7 @@ def test_a_process_has_no_setting_until_it_sets_one_and_a_task_sets_its_own_from
     assert outbound.current() is None
     # Having the variables in the environment is not enough: the task's entry sets it (ai.node)
     monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pw@proxy.corp.example:3128')
-    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(ca))
+    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(ca[0]))
     assert outbound.current() is None
     set_current(read_settings())
     try:
@@ -1072,3 +1074,47 @@ def test_a_process_has_no_setting_until_it_sets_one_and_a_task_sets_its_own_from
         assert outbound.current().proxy_auth == 'ops:pw' and 'BEGIN CERTIFICATE' in outbound.current().ca_pem
     finally:
         set_current(None)
+
+
+def test_the_two_variables_are_put_in_one_form_where_they_are_read(ca, tmp_path, monkeypatch):
+    """Stripped; the CA file absolute and no symbolic link; a value of spaces alone is no value.
+
+    Failing first: the server read the stripped value and its tasks the padded one, a relative path meant another
+    file in a task (started in another directory), and the engine's C++ reader, which follows no link, read no CA.
+    """
+    from ai.common.utils import outbound
+
+    folder = tmp_path / 'certs'
+    folder.mkdir()
+    cert = folder / 'operator.pem'
+    cert.write_text(ca[2], encoding='ascii')
+    monkeypatch.chdir(tmp_path)
+    environ = {'RR_OUTBOUND_PROXY': '  http://proxy.corp.example:3128 ', 'RR_OUTBOUND_CA_FILE': ' certs/operator.pem '}
+
+    outbound.normalize_environment(environ)
+
+    assert environ['RR_OUTBOUND_PROXY'] == 'http://proxy.corp.example:3128'
+    assert environ['RR_OUTBOUND_CA_FILE'] == os.path.realpath(str(cert)) and os.path.isabs(
+        environ['RR_OUTBOUND_CA_FILE']
+    )
+    # What a task started in another directory reads is the same file
+    monkeypatch.chdir(folder)
+    assert read_settings(environ).ca_pem.strip() == ca[2].strip()
+
+    # A symbolic link is resolved to its file, where the platform lets one be made
+    link = tmp_path / 'link.pem'
+    try:
+        link.symlink_to(cert)
+    except OSError:
+        pass
+    else:
+        linked = {'RR_OUTBOUND_CA_FILE': str(link)}
+        outbound.normalize_environment(linked)
+        assert linked['RR_OUTBOUND_CA_FILE'] == os.path.realpath(str(cert)) and not os.path.islink(
+            linked['RR_OUTBOUND_CA_FILE']
+        )
+
+    # Spaces alone are no value; an unset variable stays unset
+    blank = {'RR_OUTBOUND_PROXY': '   ', 'RR_OUTBOUND_CA_FILE': ' '}
+    outbound.normalize_environment(blank)
+    assert blank == {} and read_settings(blank) is None

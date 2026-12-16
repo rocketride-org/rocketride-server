@@ -118,7 +118,7 @@ from ai.constants import (
     CONST_MAX_UNAUTHED_IPS,
 )
 from ai.common.parameters import validate_parameters
-from ai.common.utils.outbound import Outbound, OutboundSettingError, read_settings
+from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
 from .pipeline import format_marker_problem
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
@@ -4163,6 +4163,9 @@ class TaskServer(DAPBase):
         from ai.credentials.trust import OperatorBundleError, operator_roots, warn_retired_ca_variables
 
         try:
+            # One form of both, in this process's environment: its tasks inherit what is written here, each
+            # started in a directory of its own, so the CA file is absolute and no symbolic link
+            normalize_environment()
             outbound = read_settings()
             # The same file as the doors trust it, and a CA variable they once read is named, never silently unread
             warn_retired_ca_variables()

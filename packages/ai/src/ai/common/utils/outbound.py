@@ -59,6 +59,7 @@ __all__ = [
     'PROXY_VARIABLE',
     'current',
     'httpx_kwargs',
+    'normalize_environment',
     'outbound_session',
     'read_settings',
     'requests_kwargs',
@@ -198,6 +199,31 @@ def _ca_pem(path: str) -> str:
             f'{CA_FILE_VARIABLE} names a file whose certificates do not load ({type(e).__name__})'
         ) from None
     return pem
+
+
+def normalize_environment(environ: Any = os.environ) -> None:
+    """
+    Put the two variables in the one form every reader takes, in the environment they are read from.
+
+    The server calls it as it starts and a task as it starts, before either reads the setting. The proxy is
+    stripped of surrounding space. The CA file is stripped, made absolute against this process's working
+    directory and resolved to the file a symbolic link names: a task is started in another directory than the
+    server, a container is handed the path as it is written here, and the engine's C++ reader follows no link.
+    A value of spaces alone is no value: the variable is removed.
+
+    Args:
+        environ: The environment, changed in place.
+    """
+    for name in (PROXY_VARIABLE, CA_FILE_VARIABLE):
+        if name not in environ:
+            continue
+        value = str(environ[name] or '').strip()
+        if not value:
+            del environ[name]
+        elif name == CA_FILE_VARIABLE:
+            environ[name] = os.path.realpath(value)
+        else:
+            environ[name] = value
 
 
 def read_settings(environ: Mapping[str, str] = os.environ) -> Optional[Outbound]:

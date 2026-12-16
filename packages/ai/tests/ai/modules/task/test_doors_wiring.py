@@ -387,13 +387,19 @@ async def test_the_outbound_setting_reaches_a_task_in_its_environment_and_on_no_
 
     (spec,) = launches
     assert spec.env['RR_OUTBOUND_PROXY'] == 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128'
-    assert spec.env['RR_OUTBOUND_CA_FILE'] == str(cert)
+    # As the server normalised it: absolute, and no symbolic link
+    assert spec.env['RR_OUTBOUND_CA_FILE'] == os.path.realpath(str(cert))
     assert spec.launch_line is None
     task = json.loads(spec.task_file)
     assert 'egress' not in task and 'launchLine' not in task and b'S3cret' not in spec.task_file
-    # On a hosted engine the existing rule for every proxy variable holds: a URL with a password in it is
-    # refused for a task, in words, never dropped in silence
-    with pytest.raises(ValueError, match='RR_OUTBOUND_PROXY holds a URL with a user name or password'):
+    # A hosted task is given them as well, the proxy's login included: it is the one URL a task is meant to
+    # get with its credentials. Failing first: the hosted check for URLs with a login refused the server's boot
+    hosted = filter_subprocess_env(os.environ, hosted_or_shared_host=True)
+    assert hosted['RR_OUTBOUND_PROXY'] == os.environ['RR_OUTBOUND_PROXY']
+    assert hosted['RR_OUTBOUND_CA_FILE'] == os.environ['RR_OUTBOUND_CA_FILE']
+    # Any other URL with a login is still refused there
+    monkeypatch.setenv('HTTPS_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    with pytest.raises(ValueError, match='HTTPS_PROXY holds a URL with a user name or password'):
         filter_subprocess_env(os.environ, hosted_or_shared_host=True)
 
 
@@ -412,22 +418,42 @@ async def test_an_outbound_setting_with_tasks_in_containers_or_pods_starts(
     assert ts._outbound is not None and 'BEGIN CERTIFICATE' in ts._outbound.ca_pem
 
 
-def test_the_docker_runtime_mounts_the_operators_ca_file_and_points_the_variable_at_it(tmp_path):
-    from ai.modules.task.launcher.docker import DockerError, DockerLauncher
+def test_the_docker_runtime_copies_the_operators_ca_file_in_owned_by_the_tasks_user(tmp_path):
+    """Copied in with the task file, never bind mounted: a CA file readable by root alone is readable by the task.
+
+    Failing first: the file was bind mounted, which keeps the host's owner and mode, so a root-owned 0600 file
+    stopped every task of a server that had started on it.
+    """
+    import io
+    import tarfile
+
+    from ai.modules.task.launcher.docker import CONST_IMAGE_GID, CONST_IMAGE_UID, DockerError, DockerLauncher, task_tar
 
     cert = tmp_path / 'operator.pem'
-    cert.write_text('-----BEGIN CERTIFICATE-----\n', encoding='ascii')
+    cert.write_bytes(b'-----BEGIN CERTIFICATE-----\nabc\n')
     launcher = DockerLauncher.__new__(DockerLauncher)
     launcher.config = {'mounts': ''}
 
-    mounts, overrides = launcher.mounted_directories(SimpleNamespace(env={'RR_OUTBOUND_CA_FILE': str(cert)}))
-    assert mounts == [(os.path.abspath(str(cert)), '/opt/mounts/RR_OUTBOUND_CA_FILE', 'ro')]
-    assert overrides == {'RR_OUTBOUND_CA_FILE': '/opt/mounts/RR_OUTBOUND_CA_FILE'}
+    # Surrounding space is not part of the path
+    spec = SimpleNamespace(env={'RR_OUTBOUND_CA_FILE': f' {cert} '})
+    mounts, overrides = launcher.mounted_directories(spec)
+    staged = launcher.staged_files(spec, overrides)
+    assert mounts == [] and overrides == {'RR_OUTBOUND_CA_FILE': '/opt/data/mounts/RR_OUTBOUND_CA_FILE'}
+    assert staged == {'mounts/RR_OUTBOUND_CA_FILE': cert.read_bytes()}
 
-    # Unset: nothing is mounted; a path that is no file stops the task in words
-    assert launcher.mounted_directories(SimpleNamespace(env={})) == ([], {})
-    with pytest.raises(DockerError, match='RR_OUTBOUND_CA_FILE is mounted into task containers, but .* is no file'):
-        launcher.mounted_directories(SimpleNamespace(env={'RR_OUTBOUND_CA_FILE': str(tmp_path / 'gone.pem')}))
+    archive = tarfile.open(fileobj=io.BytesIO(task_tar(b'{}', files=staged)))
+    member = archive.getmember('mounts/RR_OUTBOUND_CA_FILE')
+    assert archive.extractfile(member).read() == cert.read_bytes()
+    assert (member.uid, member.gid, member.mode) == (CONST_IMAGE_UID, CONST_IMAGE_GID, 0o600)
+    assert archive.getmember('mounts').isdir() and archive.getnames()[0] == 'task.json'
+
+    # Unset, or spaces alone: nothing is copied; a file that cannot be read stops the task in words
+    for value in ({}, {'RR_OUTBOUND_CA_FILE': '   '}):
+        assert launcher.staged_files(SimpleNamespace(env=value), {}) == {}
+    with pytest.raises(
+        DockerError, match='RR_OUTBOUND_CA_FILE is copied into task containers, but its file cannot be read'
+    ):
+        launcher.staged_files(SimpleNamespace(env={'RR_OUTBOUND_CA_FILE': str(tmp_path / 'gone.pem')}), {})
 
 
 def test_the_k8s_start_stream_carries_the_operators_ca_file(tmp_path):

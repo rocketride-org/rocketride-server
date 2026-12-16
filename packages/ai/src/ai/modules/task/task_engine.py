@@ -776,7 +776,9 @@ def _credentialed_urls(environ: Mapping[str, str]) -> List[str]:
     passing = {
         name: value
         for name, value in _passing_subprocess_env(environ, hosted_or_shared_host=True).items()
-        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED
+        # The operator's outbound proxy is the one URL a task is meant to get with its login: the server
+        # checked it at its start, and every node client sends through it with those credentials
+        if name not in CONST_SUBPROCESS_ENV_DB_SCRUBBED and name.upper() != 'RR_OUTBOUND_PROXY'
     }
     return [
         f'{name} holds a URL with a user name or password in it, which on a hosted engine, and for a task on the '

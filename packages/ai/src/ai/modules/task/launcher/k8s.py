@@ -1867,7 +1867,7 @@ class K8sLauncher(Launcher):
         # The operator's CA file, when the task is given its variable: it travels in the start stream as the
         # directories do, and the variable points at where it lands
         files: Dict[str, str] = {}
-        ca_file = spec.env.get(CA_FILE_VARIABLE)
+        ca_file = str(spec.env.get(CA_FILE_VARIABLE) or '').strip()
         if ca_file and CA_FILE_VARIABLE not in overrides:
             files[CA_FILE_VARIABLE] = ca_file
             overrides[CA_FILE_VARIABLE] = f'{CONST_CONTAINER_DATA_PATH}/{CONST_MOUNT_DIR}/{CA_FILE_VARIABLE}'

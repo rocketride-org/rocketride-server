@@ -982,6 +982,9 @@ def run():
     # name the variable, not on its first call out
     from ai.common.utils import outbound
 
+    # Normalised first, in this process's environment: the engine's C++ connectors read the CA file's
+    # path from there (engLib/egress), with no stripping and following no symbolic link
+    outbound.normalize_environment()
     outbound.set_current(outbound.read_settings())
 
     # Start the global event loop for async operations

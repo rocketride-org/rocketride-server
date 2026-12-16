@@ -671,12 +671,10 @@ class _WarmupMode(_CollectMode):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip the database-door tests, and the cases of nodes that work on the server's files, when nodes:test runs
-    its tasks in containers or pods.
+    """Skip the cases of nodes that work on the server's files when nodes:test runs its tasks in containers or pods.
 
-    A docker or k8s task gets no doors yet: its engine refuses the first call with "this engine has no doors"
-    (docs/public/product/operate/self-hosting/task-containers.md). Every door test runs through a ``rig`` fixture.
-    A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
+    A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts. The door
+    tests (a ``rig`` fixture) run there as under spawn: a node's doors go over the task's connection to the engine.
 
     With ``--tasks-only``, first deselect every test that does not reach the test server: where the tasks run
     cannot change the result of a test that starts none (container:test, after nodes:test ran them all).
@@ -690,13 +688,10 @@ def pytest_collection_modifyitems(config, items):
     runtime = os.environ.get('RR_TEST_TASK_RUNTIME', '')
     if runtime not in ('docker', 'k8s'):
         return
-    skip = pytest.mark.skip(reason=f'--runtime={runtime}: a task in a container or a pod has no database doors yet')
     refused = pytest.mark.skip(
         reason=f"--runtime={runtime}: a node that works on the server's files is refused in a container or a pod"
     )
     for item in items:
-        if 'rig' in getattr(item, 'fixturenames', ()):
-            item.add_marker(skip)
         params = getattr(getattr(item, 'callspec', None), 'params', {})
         node = params.get('node_test_config') or params.get('node_fulltest_config')
         if node and 'filesystem' in node[0].capabilities:

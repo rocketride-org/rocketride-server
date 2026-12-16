@@ -82,7 +82,7 @@ The clients built on Python's `urllib` (the Microsoft 365 nodes, the Google Work
 
 The message never repeats the value. The proxy's password is never written to a log line, an error, a status reply or a task file.
 
-**How the setting reaches a pipeline.** Each pipeline process is started with the same two variables in its own environment and reads them as the server does, under every runtime. Under `--runtime=docker` the CA file is mounted read-only into the task's container, and under `--runtime=k8s` it travels to the pod with the task, so the path the variable names inside the task is the runtime's own; you set the path once, on the server. The file must be readable by the server.
+**How the setting reaches a pipeline.** Each pipeline process is started with the same two variables in its own environment and reads them as the server does, under every runtime. Under `--runtime=docker` and `--runtime=k8s` the CA file is copied into the task with its task file, owned by the user the task runs as, so the path the variable names inside the task is the runtime's own; you set the path once, on the server. Only the server needs to read your file: it may be readable by the server's user alone. A relative path is read against the directory the server was started in, and a symbolic link is followed to its file, once, as the server starts.
 
 **Not covered yet:**
 

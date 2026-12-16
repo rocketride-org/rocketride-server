@@ -828,6 +828,9 @@ def _raise_open_files() -> None:
 #: An engine is put here by its first request (:func:`serve`) and taken out at its end (:func:`end_engine`).
 _engines: Dict[str, Any] = {}
 
+#: True while :func:`stop` closes the handles: a request then starts no new doors.
+_stopping = False
+
 
 def _started(hosted: bool) -> DoorsService:
     """
@@ -843,8 +846,12 @@ def _started(hosted: bool) -> DoorsService:
     global _sweeper
     with _active_lock:
         active = _active
+        stopping = _stopping
     if active is not None:
         return active[0]
+    # A request that arrives while the doors stop must not build new ones: nothing would close them
+    if stopping:
+        raise DoorRefusal('this server is stopping; its doors are closed')
     loop = asyncio.get_running_loop()
     _raise_open_files()
     service = DoorsService(engine_of=_engines.get, server_loop=loop)
@@ -874,15 +881,21 @@ async def serve(
         The reply body and its binary payload. Never raises for a refusal or a failure: the body says it.
     """
     engine_id = str(task.engine_id)
+    try:
+        service = _started(hosted)
+    except DoorRefusal as refusal:
+        return _error('refused', str(refusal)), None
     _engines[engine_id] = task
-    return await _started(hosted).answer(EngineRef(engine_id), command, arguments, data)
+    return await service.answer(EngineRef(engine_id), command, arguments, data)
 
 
 async def stop() -> None:
     """Stop the doors, if they started: every handle closes, rolling back. Safe to call twice."""
-    global _sweeper
+    global _sweeper, _stopping
     with _active_lock:
         active = _active
+        # From here until the handles are closed, no request starts the doors again (_started)
+        _stopping = True
     install(None)
     _engines.clear()
     # Not said again: a connection opened after the stop takes the hosted rule (fails closed)
@@ -895,6 +908,8 @@ async def stop() -> None:
             await active[0].aclose()
         except Exception as error:  # noqa: BLE001 - its type is logged; the stop goes on
             _log.warning('The doors did not close every handle at the stop: %s', type(error).__name__)
+    with _active_lock:
+        _stopping = False
 
 
 def retire_target(target_key: str) -> bool:

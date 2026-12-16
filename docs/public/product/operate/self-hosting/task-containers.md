@@ -313,14 +313,6 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   egress on the host if tasks must not reach your internal network. On Docker
   Desktop they can also reach services on the host's loopback, the engine's
   own port included.
-- A node in a task container or a pod cannot reach the database doors yet. The
-  engine hands the doors' address and a token to a task only under
-  `--runtime=spawn`, so `self.database`, `self.vector` and `self.graph` fail on
-  the first call with "this engine has no doors", and the nodes that use them
-  (`rocketride_sql`, `rocketride_vector`, `rocketride_graph`) fail with them.
-  A node's credential call, `self.state` and `self.files` go over the task's
-  connection to the engine and work. Run such a pipeline with `spawn` until a
-  follow-up issue is done.
 - A task in a container or a pod gets the
   [outbound proxy and CA bundle](/operate/self-hosting/production#outbound-proxy-and-ca-bundle)
   as a spawned task does: the two variables are in its environment, and the CA
@@ -472,7 +464,7 @@ pods an IPv4 address.
   by the cluster after `RR_K8S_TTL`.
 
 The other [known limits](#known-limits) above hold here too: no GPU, no files
-of the engine host, no database doors, no custom node the image lacks, a
+of the engine host, no custom node the image lacks, a
 crash dump that stays in the container, an exit code that is the container's
 (137 for `SIGKILL`), a pod that is gone before it showed an exit code ending as
 `Stopped unexpectedly` (above), and a task that loses its connection to the

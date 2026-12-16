@@ -144,3 +144,41 @@ def test_the_first_door_request_starts_the_doors_and_the_engines_end_forgets_it(
     service_module.install(None)
     service_module._engines.clear()
     asyncio.run(run())
+
+
+def test_no_request_starts_the_doors_while_they_stop():
+    """Failing first: a request that arrived while stop() closed the handles built new doors nothing would close."""
+
+    async def run():
+        engine = FakeEngine()
+        engine.id, engine.engine_id, engine.streams = 'task-1', 'e1', ChannelStreams()
+        await _door(engine, 'door.open', {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'})
+        running = service_module._active[0]
+        closing = asyncio.Event()
+        close = running.aclose
+
+        async def slow_close():
+            closing.set()
+            await asyncio.sleep(0.2)
+            await close()
+
+        running.aclose = slow_close
+        stopping = asyncio.ensure_future(service_module.stop())
+        await closing.wait()
+
+        # Mid-stop: refused in words, and nothing was started
+        body = await _door(
+            engine, 'door.open', {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'}
+        )
+        assert body['error']['class'] == 'refused' and 'stopping' in body['error']['message'], body
+        assert service_module._active is None and service_module._engines == {}
+        await stopping
+
+        # Once stopped, the first request starts them again (a test's next server, a restart in one process)
+        await _door(engine, 'door.open', {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'})
+        assert service_module._active is not None
+        await service_module.stop()
+
+    service_module.install(None)
+    service_module._engines.clear()
+    asyncio.run(run())
