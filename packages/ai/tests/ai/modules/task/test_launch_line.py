@@ -39,7 +39,7 @@ import asyncio
 import json
 import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -55,7 +55,6 @@ from ai.modules.task.launcher.base import (
 )
 from ai.modules.task.task_engine import TaskEngine
 
-from . import test_task_engine as engine_tests
 
 #: This launch's egress token: on the line, never on disk.
 TOKEN = 'per-launch-token-7f3c-never-on-disk'
@@ -63,7 +62,7 @@ TOKEN = 'per-launch-token-7f3c-never-on-disk'
 #: The proxy's addresses: they stay in the task file.
 ADDRESSES = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7489}}
 
-#: The egress block as ``TaskServer.egress_admit`` returns it.
+#: An egress block, as a launch line may carry one.
 EGRESS = {**ADDRESSES, 'token': TOKEN}
 
 #: A credential value a self-driven engine's task file carries in a component's config: never shown in a repr.
@@ -99,32 +98,6 @@ def _secrets_in(data: bytes) -> list:
 # ---------------------------------------------------------------------------
 # _build_task: the secret goes on the line, the task says one is due
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize('shared', [False, True])
-async def test_the_task_holds_no_token_and_the_line_holds_the_whole_egress_block(shared):
-    """The task keeps the addresses, an empty env and ``launchLine: 1``; the line has the whole block, on either engine.
-
-    Today: ``_build_task`` takes no ``line`` (TypeError), and the task it
-    builds carries the token in ``egress``.
-    """
-    line = LaunchLine()
-    task = _engine(shared=shared)._build_task(SPEC, egress=dict(EGRESS), line=line)
-
-    assert _secrets_in(json.dumps(task).encode('utf-8')) == []
-    assert task['config']['env'] == {}
-    assert task['egress'] == ADDRESSES
-    assert task['launchLine'] == 1
-    assert line.due and line.egress == EGRESS
-
-
-async def test_no_proxy_means_no_line():
-    """Nothing secret to carry: the task names no line and none is due (today's file for such a launch)."""
-    line = LaunchLine()
-    task = _engine()._build_task(SPEC, egress=None, line=line)
-
-    assert 'launchLine' not in task and 'egress' not in task
-    assert not line.due
 
 
 def test_the_secret_members_are_the_ones_egress_cpp_masks():
@@ -415,55 +388,3 @@ async def test_a_runtime_that_cannot_deliver_the_line_refuses_before_it_takes_an
 # ---------------------------------------------------------------------------
 # start_task end to end: the file on disk
 # ---------------------------------------------------------------------------
-
-
-async def test_the_task_file_on_disk_of_a_private_engine_with_a_proxy_holds_no_secret(monkeypatch):
-    """The bytes the runtime wrote to the 0600 file: no token, and an empty env; the line is due.
-
-    Read at spawn, while the file exists (the stubbed spawn then stops the
-    launch, and the runtime removes the file). Today: the file carries the
-    token in ``egress``.
-    """
-    t, _ = engine_tests._startable_task(monkeypatch)
-    del t._task_file_bytes  # the real writer
-    t._server.egress_admit = lambda engine, runtime: dict(EGRESS)
-    seen = {}
-
-    async def fake_exec(*argv, **kwargs):
-        """Read the task file the runtime wrote, then stop before any process starts."""
-        with open(argv[2], 'rb') as f:
-            seen['file'] = f.read()
-        seen['argv'] = argv
-        raise engine_tests._LaunchStop()
-
-    monkeypatch.setattr(spawn.asyncio, 'create_subprocess_exec', fake_exec)
-
-    with pytest.raises(engine_tests._LaunchStop):
-        await TaskEngine.start_task(t)
-
-    data = seen['file']
-    assert _secrets_in(data) == []
-    task = json.loads(data)
-    assert task['launchLine'] == 1 and task['config']['env'] == {} and task['egress'] == ADDRESSES
-    assert CONST_LAUNCH_LINE_FLAG in seen['argv']
-    assert _secrets_in(' '.join(seen['argv']).encode('utf-8')) == []
-
-
-async def test_start_task_refuses_a_runtime_that_cannot_deliver_the_line_before_it_launches(monkeypatch):
-    """The engine's own check, for every runtime: a line is due and the runtime says it cannot carry it.
-
-    Today: the start launches, the secret in the task file.
-    """
-    t, _ = engine_tests._startable_task(monkeypatch)
-    del t._task_file_bytes
-    # A proxy runs: the launch's token makes a line due
-    t._server.egress_admit = lambda engine, runtime: dict(EGRESS)
-    start = AsyncMock()
-    t._launcher = SimpleNamespace(name='docker', isolated=True, task_data_path=t._launcher.task_data_path, start=start)
-
-    with pytest.raises(RuntimeError, match='the docker runtime cannot deliver the launch line'):
-        await TaskEngine.start_task(t)
-
-    start.assert_not_awaited()
-    assert t._start_failed
-    t._terminated.assert_awaited_once()

@@ -55,7 +55,7 @@ from rocketlib.config import LEGACY_ENGINE_KEYS
 
 from ai.common import node_config
 from ai.constants import CONST_ENGINE_IDLE_TTL
-from ai.egress.keyring import AccountRef
+from ai.credentials.keyring import AccountRef
 from ai.modules.task import caller_stamp, deploy_events, task_engine
 from ai.modules.task.task_control import DeploymentRef, global_key_of
 from ai.modules.task.task_credentials import NodeCredential, NodeScopes, with_connection

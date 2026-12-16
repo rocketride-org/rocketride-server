@@ -781,7 +781,7 @@ def _row(node_id, declaration, *, org='platform', state='enabled', review='ready
 
 @pytest.mark.asyncio
 async def test_the_declarations_are_the_serving_public_platform_rows_ones_and_the_types_are_dropped(store, monkeypatch):
-    from ai.egress import credential_types
+    from ai.credentials import credential_types
 
     dropped = []
     monkeypatch.setattr(credential_types, 'forget_credential_types', lambda: dropped.append(True))
@@ -898,7 +898,7 @@ class _Types:
 
 def _keyed_node(monkeypatch):
     """A rail that serves provider_x, whose definition names the credential type ``xkey``; the server's types."""
-    from ai.egress import credential_types
+    from ai.credentials import credential_types
 
     monkeypatch.setattr(credential_types, 'credential_types', lambda: _Types())
     _rail(monkeypatch, published={}, seeded={'provider_x': _seeded()})

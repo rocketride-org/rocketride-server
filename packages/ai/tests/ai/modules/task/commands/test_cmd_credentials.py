@@ -48,11 +48,18 @@ import pytest
 
 from ai.account import account
 from ai.account.models import AccountInfo
-from ai.egress.credential_types import CredentialTypes, credential_types, sending_fields
-from ai.egress import credentials_file
-from ai.egress.credentials_file import CredentialsFileError, FileKeyringBackend
-from ai.egress.keyring import AccountRef, KeyringAdmin, ScopeEdit, keyring_backend, secret_fields, set_keyring_backend
-from ai.egress.origins import KeyNotCarried
+from ai.credentials.credential_types import CredentialTypes, credential_types, sending_fields
+from ai.credentials import credentials_file
+from ai.credentials.credentials_file import CredentialsFileError, FileKeyringBackend
+from ai.credentials.keyring import (
+    AccountRef,
+    KeyringAdmin,
+    ScopeEdit,
+    keyring_backend,
+    secret_fields,
+    set_keyring_backend,
+)
+from ai.credentials.origins import KeyNotCarried
 from ai.common.scopes import target_refusal
 from ai.modules.task.commands import cmd_credentials
 from ai.modules.task.commands.cmd_credentials import (
@@ -1493,11 +1500,11 @@ async def test_create_refuses_a_malformed_form_without_quoting_a_secret(keyring,
 @pytest.mark.asyncio
 async def test_a_credential_holds_every_secret_field_its_type_declares_and_no_other(keyring, monkeypatch):
     """A database connection with a read-only user holds two secrets; a field the type does not declare is refused."""
-    from ....egress.types_fixture import login
+    from ....credentials.types_fixture import login
 
     schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'readUser': 'reader', 'scopes': ['read', 'write']}
 
@@ -1580,7 +1587,7 @@ TWO_KEYS = {
 @pytest.mark.asyncio
 async def test_a_create_without_a_required_secret_is_refused(keyring, monkeypatch):
     table = CredentialTypes.from_mapping({'twokey': TWO_KEYS}, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: {'twokey': TWO_KEYS})
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: {'twokey': TWO_KEYS})
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
     with pytest.raises(TaskError, match='needs apikey') as refused:
@@ -1734,11 +1741,11 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
     keyring, monkeypatch, rootcert, refusal
 ):
     """E6 review: a root certificate that would not load is refused when the connection is saved, not at a login."""
-    from ....egress.types_fixture import login
+    from ....credentials.types_fixture import login
 
     schemas = {'postgres': {**login('postgres'), 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslrootcert': rootcert, 'scopes': ['write']}
 
@@ -1758,7 +1765,7 @@ async def test_a_database_connections_bad_root_certificate_is_refused_in_the_for
 @pytest.mark.asyncio
 async def test_every_ca_field_a_type_marks_is_checked_when_saved_whatever_it_is_called(keyring, monkeypatch):
     """A type's CA fields are found by "role": "ca", not by name: a marked one is checked, an unmarked one is not."""
-    from ....egress.types_fixture import bearer, field
+    from ....credentials.types_fixture import bearer, field
 
     schemas = {}
     for name, role in (('marked', {'role': 'ca'}), ('unmarked', {})):
@@ -1766,7 +1773,7 @@ async def test_every_ca_field_a_type_marks_is_checked_when_saved_whatever_it_is_
         schema['properties'] = [*schema['properties'], {**field('serverCa'), 'format': 'textarea', **role}]
         schemas[name] = {**schema, 'type': name}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     root = _pem_root()
     oversized = root + '\n' * (64 * 1024)
@@ -1795,15 +1802,15 @@ async def test_every_ca_field_a_type_marks_is_checked_when_saved_whatever_it_is_
 @pytest.mark.asyncio
 async def test_a_database_connections_client_certificate_is_loaded_with_its_key_in_the_form(keyring, monkeypatch):
     """R121 store_postgres item 6: a certificate and key that would not load together are refused when saved."""
-    from ....egress.test_login_lane import _client_pair
-    from ....egress.types_fixture import field, login
+    from ....credentials.test_login_lane import _client_pair
+    from ....credentials.types_fixture import field, login
 
     schema = login('postgres')
     secret = [{**field(name), 'secret': True} for name in ('sslkey', 'sslpassword')]
     schema['properties'] = [*schema['properties'], field('sslcert'), *secret]
     schemas = {'postgres': {**schema, 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     cert, key = _client_pair(password='right')
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslcert': cert, 'scopes': ['write']}
@@ -1823,21 +1830,21 @@ async def test_a_database_connections_client_certificate_is_loaded_with_its_key_
 
 def _postgres_with_client_cert(monkeypatch) -> None:
     """Serve a postgres login type that takes a client certificate (``sslcert``) and its key (``sslkey``, ``sslpassword``)."""
-    from ....egress.types_fixture import field, login
+    from ....credentials.types_fixture import field, login
 
     schema = login('postgres')
     secret = [{**field(name), 'secret': True} for name in ('sslkey', 'sslpassword')]
     schema['properties'] = [*schema['properties'], field('sslcert'), *secret]
     schemas = {'postgres': {**schema, 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
 @pytest.mark.asyncio
 async def test_a_client_certificate_and_key_are_checked_as_the_connection_will_hold_them(keyring, monkeypatch):
     """CodeRabbit on #3741: one without the other is refused as a login refuses it, and a new certificate is loaded with the key kept."""
-    from ....egress.test_login_lane import _client_pair
+    from ....credentials.test_login_lane import _client_pair
 
     _postgres_with_client_cert(monkeypatch)
     cert, key = _client_pair()
@@ -1891,7 +1898,7 @@ async def test_a_client_key_is_loaded_on_a_worker_only_for_a_caller_who_may_save
     """CodeRabbit on #3741: loading a key writes temporary files, so never on the server's loop, nor for a caller refused."""
     import threading
 
-    from ....egress.test_login_lane import _client_pair
+    from ....credentials.test_login_lane import _client_pair
 
     _postgres_with_client_cert(monkeypatch)
     cert, key = _client_pair()
@@ -1935,13 +1942,13 @@ async def test_a_client_key_is_loaded_on_a_worker_only_for_a_caller_who_may_save
 )
 async def test_a_postgres_connections_bad_options_are_refused_in_the_form(keyring, monkeypatch, options, refusal):
     """R121 store_postgres item 17: options the lane would refuse are refused when the connection is saved."""
-    from ....egress.types_fixture import field, login
+    from ....credentials.types_fixture import field, login
 
     schema = login('postgres')
     schema['properties'] = [*schema['properties'], field('options')]
     schemas = {'postgres': {**schema, 'type': 'postgres'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'options': options, 'scopes': ['write']}
 
@@ -1962,11 +1969,11 @@ async def test_a_postgres_connections_bad_options_are_refused_in_the_form(keyrin
 
 def _serve_arangoish(monkeypatch) -> None:
     """Make the arangoish type (a Basic user or a JWT, oneOf user or token) the one the server serves."""
-    from ....egress.types_fixture import arangoish
+    from ....credentials.types_fixture import arangoish
 
     schemas = {'arangoish': {**arangoish(), 'type': 'arangoish'}}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -2068,7 +2075,7 @@ async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to
 @pytest.mark.asyncio
 async def test_a_connection_whose_only_group_is_its_scopes_is_saved_on_update_as_on_create(keyring, monkeypatch):
     """A scoped type's scopes are the row's, not a field: they count as held on update as on create."""
-    from ....egress.types_fixture import BEARER, kind
+    from ....credentials.types_fixture import BEARER, kind
 
     schemas = {
         'scopedone': {
@@ -2077,7 +2084,7 @@ async def test_a_connection_whose_only_group_is_its_scopes_is_saved_on_update_as
         }
     }
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     conn = _conn()
     url = 'https://scoped.example.com'
@@ -2199,7 +2206,7 @@ async def test_update_takes_only_declared_fields_and_keeps_what_it_does_not_send
 
 def _regional_type(monkeypatch) -> None:
     """Serve one type with a region (default "na") and a custom endpoint, as llamaparse's form has them."""
-    from ....egress.types_fixture import BEARER, field, kind
+    from ....credentials.types_fixture import BEARER, field, kind
 
     schemas = {
         'regional': {
@@ -2209,7 +2216,7 @@ def _regional_type(monkeypatch) -> None:
         }
     }
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -2305,7 +2312,7 @@ def test_an_endpoint_or_region_of_spaces_alone_is_judged_as_the_node_reads_it(mo
 
 def test_a_type_without_both_fields_warns_of_nothing():
     """S3's region is its own (it signs for it); a type with no custom endpoint has nothing its region yields to."""
-    from ....egress.types_fixture import BEARER, field, kind
+    from ....credentials.types_fixture import BEARER, field, kind
 
     schemas = {
         'regionless': {**kind(BEARER, names=('apikey', 'customEndpoint')), 'type': 'regionless'},
@@ -3040,11 +3047,11 @@ async def test_a_credential_not_active_is_refused_before_its_secret_is_asked_for
 
 def _all_fixture_types(monkeypatch) -> None:
     """Serve the engine's types as the fixture holds them (s3, postgres, reducto ... beside qdrant)."""
-    from ....egress.types_fixture import fixture_schemas
+    from ....credentials.types_fixture import fixture_schemas
 
     schemas = {name: {**schema, 'type': name} for name, schema in fixture_schemas().items()}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -3663,7 +3670,7 @@ async def test_the_file_keyring_refuses_a_guard_carrying_a_key_beside_no_new_sec
 
 def _with_strict_mysql(monkeypatch) -> None:
     """Serve the fixture's types and a registered MySQL type whose sslmode declares ``require`` as its default."""
-    from ....egress.types_fixture import fixture_schemas
+    from ....credentials.types_fixture import fixture_schemas
 
     schemas = {name: {**schema, 'type': name} for name, schema in fixture_schemas().items()}
     strict = json.loads(json.dumps(schemas['mysql']))
@@ -3672,7 +3679,7 @@ def _with_strict_mysql(monkeypatch) -> None:
             prop['default'] = 'require'
     schemas['mysql_strict'] = {**strict, 'type': 'mysql_strict'}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
@@ -4773,7 +4780,7 @@ async def test_a_save_that_would_leave_no_oneof_group_after_another_save_is_refu
     keyring, monkeypatch
 ):
     """The group check, made on the row as read, is made again on the row the write would keep."""
-    from ....egress.types_fixture import BEARER, kind
+    from ....credentials.types_fixture import BEARER, kind
 
     schemas = {
         'scopedone': {
@@ -4782,7 +4789,7 @@ async def test_a_save_that_would_leave_no_oneof_group_after_another_save_is_refu
         }
     }
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     conn = _conn()
     url = 'https://scoped.example.com'
@@ -4812,7 +4819,7 @@ async def test_a_scope_edit_alone_that_would_leave_no_oneof_group_after_another_
     after the command read the row. The check on the row as read sees logs
     kept; the write applies the edit to [docs] and would keep none.
     """
-    from ....egress.types_fixture import BEARER, kind
+    from ....credentials.types_fixture import BEARER, kind
 
     schemas = {
         'scopedone': {
@@ -4821,7 +4828,7 @@ async def test_a_scope_edit_alone_that_would_leave_no_oneof_group_after_another_
         }
     }
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     conn = _conn()
     url = 'https://scoped.example.com'
@@ -4856,7 +4863,7 @@ async def test_a_fields_save_that_would_pair_a_stale_certificate_with_a_rotated_
     write refuses it before any pair is read, and nothing is written. The
     pair check inside the write stands behind it (the next test).
     """
-    from ....egress.test_login_lane import _client_pair
+    from ....credentials.test_login_lane import _client_pair
 
     _postgres_with_client_cert(monkeypatch)
     cert, key = _client_pair()
@@ -4891,7 +4898,7 @@ def test_the_check_inside_the_write_refuses_a_certificate_and_key_that_do_not_lo
     """The pair as the write would keep it: the row's certificate, and the key it would hold, read only when asked."""
     from types import SimpleNamespace
 
-    from ....egress.test_login_lane import _client_pair
+    from ....credentials.test_login_lane import _client_pair
 
     _postgres_with_client_cert(monkeypatch)
     ctype = cmd_credentials.credential_types().get('postgres')
@@ -4916,7 +4923,7 @@ def test_the_check_inside_the_write_counts_a_kept_secret_of_spaces_alone_as_none
     """A legacy row's kept token of spaces is no token, as the check before the write counts it: one group held."""
     from types import SimpleNamespace
 
-    from ....egress.types_fixture import BEARER, kind
+    from ....credentials.types_fixture import BEARER, kind
 
     schemas = {
         'scopedone': {
@@ -4925,7 +4932,7 @@ def test_the_check_inside_the_write_counts_a_kept_secret_of_spaces_alone_as_none
         }
     }
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     ctype = table.get('scopedone')
     row = SimpleNamespace(fields={'url': 'https://scoped.example.com'}, scopes=('logs',), origin='')
@@ -4940,7 +4947,7 @@ def test_the_check_inside_the_write_counts_a_kept_secret_of_spaces_alone_as_none
 @pytest.mark.asyncio
 async def test_a_keyring_that_cannot_take_the_row_check_keeps_the_check_made_before_the_write(keyring, monkeypatch):
     """A keyring of an earlier release (no row_check in its update): the save goes on, held to the first check only."""
-    from ....egress.types_fixture import BEARER, kind
+    from ....credentials.types_fixture import BEARER, kind
 
     schemas = {
         'scopedone': {
@@ -4949,7 +4956,7 @@ async def test_a_keyring_that_cannot_take_the_row_check_keeps_the_check_made_bef
         }
     }
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
     conn = _conn()
     await _call(
@@ -5010,14 +5017,14 @@ def _serve(monkeypatch, schema: Dict[str, Any]) -> None:
     """Serve one credential type, as the engine would."""
     schemas = {schema['type']: schema}
     table = CredentialTypes.from_mapping(schemas, strict=True)
-    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: schemas)
     monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
 
 
 @pytest.mark.asyncio
 async def test_changing_a_database_password_keeps_its_read_password_and_client_key(keyring, monkeypatch):
     """A login holds four optional secret fields; the form sends only the one typed, and the others stay held."""
-    from ....egress.test_login_lane import _client_pair
+    from ....credentials.test_login_lane import _client_pair
 
     _postgres_with_client_cert(monkeypatch)
     cert, key = _client_pair('key-pass-0001')

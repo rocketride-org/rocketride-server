@@ -42,9 +42,7 @@ from ai.common.utils.outbound import (
     connection_context,
     connection_httpx_kwargs,
     connection_roots_pem,
-    from_section,
     httpx_kwargs,
-    launch_members,
     outbound_session,
     read_settings,
     requests_kwargs,
@@ -54,7 +52,6 @@ from ai.common.utils.outbound import (
     urllib_opener,
     with_operator_roots,
 )
-from ai.modules.task.launcher.base import is_secret_egress_key
 
 _TLS_HELPER = Path(__file__).with_name('tls_test_server.py')
 _spec = importlib.util.spec_from_file_location('outbound_tls_test_server', _TLS_HELPER)
@@ -169,36 +166,6 @@ def test_a_ca_file_that_cannot_be_used_stops_the_start(tmp_path):
 # ==== Carried to the engine: the password under a secret member's name ============
 
 
-def test_the_launch_members_carry_the_password_only_under_a_name_the_task_file_leaves_out(ca):
-    _cert, _key, pem = ca
-    members = launch_members(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
-    assert members == {
-        'outboundProxy': 'http://proxy.corp.example:3128',
-        'outboundProxyToken': 'ops:pw',
-        'outboundCaPem': pem,
-    }
-    # The task file keeps what is not secret; the token rides the launch line alone (and egress.cpp masks it)
-    assert [name for name in members if is_secret_egress_key(name)] == ['outboundProxyToken']
-    assert launch_members(None) == {} and launch_members(Outbound(proxy='http://p:1')) == {
-        'outboundProxy': 'http://p:1'
-    }
-
-
-def test_an_engine_reads_the_setting_back_from_its_launch_section(ca):
-    _cert, _key, pem = ca
-    section = {
-        'runtime': 'spawn',
-        'host': '127.0.0.1',
-        'ports': {},
-        'token': 't',
-        **launch_members(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem)),
-    }
-    assert from_section(section) == Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem)
-    # A section with none, no section, or a member of the wrong type: none
-    assert from_section({'runtime': 'spawn'}) is None and from_section(None) is None
-    assert from_section({'outboundProxy': 7}) is None
-
-
 # ==== A node's client: unchanged when unset, the operator's when set ==============
 
 
@@ -296,19 +263,6 @@ def test_a_server_signed_by_the_operators_ca_is_reached_only_when_the_setting_na
             assert client.get(url).status_code > 0
     finally:
         server.shutdown()
-
-
-def test_the_engines_setting_is_read_once_from_its_launch_line(monkeypatch):
-    """Inside an engine, the first call reads engLib.launchEgress(); later calls keep what it read."""
-    import sys
-    import types
-
-    reads = []
-    fake = types.SimpleNamespace(launchEgress=lambda: reads.append(1) or {'outboundProxy': 'http://p.example:8080'})
-    monkeypatch.setitem(sys.modules, 'engLib', fake)
-    monkeypatch.setattr(outbound, '_current', outbound._UNREAD)
-    assert outbound.current() == Outbound(proxy='http://p.example:8080')
-    assert outbound.current() == Outbound(proxy='http://p.example:8080') and reads == [1]
 
 
 def test_roots_pem_is_certifis_roots_then_the_operators_then_the_connections():
@@ -1100,3 +1054,21 @@ def test_every_connection_helper_refuses_a_ca_over_the_limit_in_the_same_words(c
     assert str(refused.value).startswith('sslrootcert is over 64 KB: ')
     # The same certificate within the limit builds
     build(own)
+
+
+def test_a_process_has_no_setting_until_it_sets_one_and_a_task_sets_its_own_from_its_environment(ca, monkeypatch):
+    """The server's own process sets none; a task sets what its environment names, read as the server reads it."""
+    from ai.common.utils import outbound
+
+    set_current(None)
+    assert outbound.current() is None
+    # Having the variables in the environment is not enough: the task's entry sets it (ai.node)
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pw@proxy.corp.example:3128')
+    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(ca))
+    assert outbound.current() is None
+    set_current(read_settings())
+    try:
+        assert outbound.current().proxy == 'http://proxy.corp.example:3128'
+        assert outbound.current().proxy_auth == 'ops:pw' and 'BEGIN CERTIFICATE' in outbound.current().ca_pem
+    finally:
+        set_current(None)

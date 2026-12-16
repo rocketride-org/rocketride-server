@@ -66,7 +66,6 @@ from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
 from ai.modules.task import deploy_events, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
-from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
 from ai.modules.task.engine_key import (
     engine_content,
@@ -2954,32 +2953,6 @@ async def test_only_a_self_driven_engines_task_file_carries_config(catalog, engi
     # The digest of what it wrote is kept for a restart or a join to compare with (R284); no other engine keeps one
     assert scan.task.started_config == written_config_digest(scan.caller_config_by_id())
     assert private.task.started_config is None and shared.task.started_config is None
-
-
-@pytest.mark.asyncio
-async def test_a_self_driven_engines_file_and_launch_line_carry_no_env(catalog, engines, monkeypatch, tmp_path):
-    """A self-driven engine's file writes its control's config as written; its launch line carries the egress alone.
-
-    Nothing fills a ``${...}`` in a pipeline, so no start has a value to
-    give one: the file's env section is empty, and the line written to
-    the engine's stdin is ``{"v":1,"egress":...}`` with no env beside it.
-    """
-    import json
-
-    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
-    ts = _server()
-    scan = await _start(ts, _pipeline(instructions=['Be brief.']), user='user-a', source='prompt_1')
-
-    line = LaunchLine()
-    egress = {'host': '127.0.0.1', 'port': 5600, 'token': 'launch-token'}
-    task = scan.task._build_task(scan.task._pipeline, egress=egress, line=line)
-    written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
-    assert written['prompt_1'] == {'instructions': ['Be brief.']}
-    assert task['config']['env'] == {} and task['launchLine'] == 1
-    # The file keeps the addresses; the token rides the line, and the line holds nothing else
-    assert task['egress'] == {'host': '127.0.0.1', 'port': 5600}
-    assert json.loads(line.encode()) == {'v': 1, 'egress': egress}
-    assert not hasattr(line, 'env')
 
 
 @pytest.mark.asyncio

@@ -40,7 +40,7 @@ from typing import Any, Dict, List
 import pytest
 
 from ai.account.store import Store
-from ai.egress.keyring import set_keyring_backend
+from ai.credentials.keyring import set_keyring_backend
 from ai.modules.task import served_requirements as served
 from ai.modules.task.task_credentials import record_requirements
 from tests.ai.account.test_app_build import _TextBlobStore
