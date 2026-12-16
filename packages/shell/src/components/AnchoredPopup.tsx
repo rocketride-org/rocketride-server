@@ -16,6 +16,9 @@
  * ignored so the trigger's own onClick toggle closes the popup instead of
  * close-then-reopen racing it.
  *
+ * Menus: Arrow Up/Down move focus between the popup's enabled menu items,
+ * and focus a move took from the anchor goes back to it on close.
+ *
  * Purely positional — the visual chrome (background, border, shadow) comes
  * from `style` and the children, so PopupRow bodies and bespoke menus
  * compose unchanged.
@@ -25,6 +28,7 @@ import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useFixedPopupPosition } from '../hooks/useFixedPopupPosition';
 import { acquireOverlayLayer, isTopOverlayLayer, releaseOverlayLayer } from './modal/Modal';
+import { nextRowIndex } from './data-grid/rowKeyboard';
 
 // =============================================================================
 // STYLES
@@ -37,6 +41,35 @@ const styles: Record<string, React.CSSProperties> = {
 		zIndex: 1000,
 	},
 };
+
+/**
+ * Arrow Up/Down from the anchor or a menu item focus the next enabled
+ * `role="menuitem*"` item, stopping at the ends; a key the body already
+ * handled is left alone. onClose puts focus back on the anchor control a move
+ * started from, once the closing key is over, if focus dropped to the page.
+ */
+export function createMenuKeys(popupRef: React.RefObject<HTMLElement | null>, anchorRef: React.RefObject<HTMLElement | null>) {
+	let origin: HTMLElement | null = null;
+	return {
+		onKeyDown(e: KeyboardEvent): void {
+			if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+			const target = e.target as HTMLElement;
+			const items = Array.from(popupRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? []).filter((el) => el.getAttribute('aria-disabled') !== 'true');
+			const at = items.indexOf(target);
+			const next = nextRowIndex(e.key, at, items.length, 1);
+			if (next < 0 || (at < 0 && !anchorRef.current?.contains(target))) return;
+			e.preventDefault();
+			if (at < 0) origin = target;
+			items[next].focus();
+		},
+		onClose(): void {
+			// After the closing key's event is over: an Enter keypress still to come
+			// would otherwise click the anchor control (and reopen the menu).
+			const from = origin;
+			if (from) setTimeout(() => (document.activeElement ?? document.body) === document.body && from.focus());
+		},
+	};
+}
 
 // =============================================================================
 // COMPONENT
@@ -78,16 +111,19 @@ export const AnchoredPopup: React.FC<AnchoredPopupProps> = ({ anchorRef, open, o
 	// step: dismissal — outside mousedown and Escape while open. The popup
 	// joins the overlay-layer stack (scroll untouched) so one Escape press
 	// closes ONLY the topmost overlay, not a popup and its host Modal together.
+	// The same listener runs the menu keys (see the header).
 	useEffect(() => {
 		if (!open) return;
 		const layer = acquireOverlayLayer(false);
+		const menuKeys = createMenuKeys(popupRef, anchorRef);
 		const onMouseDown = (e: MouseEvent) => {
 			const target = e.target as Node;
 			if (popupRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
 			onCloseRef.current();
 		};
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key !== 'Escape' || !isTopOverlayLayer(layer)) return;
+			if (!isTopOverlayLayer(layer)) return;
+			if (e.key !== 'Escape') return menuKeys.onKeyDown(e);
 			e.stopPropagation();
 			onCloseRef.current();
 		};
@@ -97,6 +133,7 @@ export const AnchoredPopup: React.FC<AnchoredPopupProps> = ({ anchorRef, open, o
 			releaseOverlayLayer(layer);
 			document.removeEventListener('mousedown', onMouseDown);
 			document.removeEventListener('keydown', onKeyDown);
+			menuKeys.onClose();
 		};
 	}, [open, anchorRef]);
 
