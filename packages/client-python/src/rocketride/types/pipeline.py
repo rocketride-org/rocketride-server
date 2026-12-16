@@ -64,7 +64,7 @@ Usage:
         'components': [
             {
                 'id': 'webhook_input',
-                'provider': 'webhook',
+                'provider': 'rocketride.webhook',
                 'config': {'path': '/api/data'}
             },
             {
@@ -75,7 +75,7 @@ Usage:
             },
             {
                 'id': 'output',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {},
                 'input': [{'from': 'ai_processor', 'lane': 'answer'}]
             }

@@ -475,8 +475,8 @@ class TestRenderJson(unittest.TestCase):
 
     def test_mixed_structure(self) -> None:
         doc = render_json(_mixed_diff())
-        self.assertEqual(doc['nodes']['added'], [{'id': 'qdrant_3', 'provider': 'qdrant'}])
-        self.assertEqual(doc['nodes']['removed'], [{'id': 'webhook_1', 'provider': 'webhook'}])
+        self.assertEqual(doc['nodes']['added'], [{'id': 'qdrant_3', 'provider': 'rocketride.qdrant'}])
+        self.assertEqual(doc['nodes']['removed'], [{'id': 'webhook_1', 'provider': 'rocketride.webhook'}])
 
         # Two changed nodes: chat_1 (provider) and preprocessor (config).
         changed_by_id = {entry['id']: entry for entry in doc['nodes']['changed']}

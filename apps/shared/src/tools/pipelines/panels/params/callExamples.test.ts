@@ -123,8 +123,8 @@ describe('pipelineExampleParams', () => {
 		llm_openai: [descriptor({ field: 'temperature', type: 'number', minimum: 0 })],
 	};
 	const COMPONENTS = [
-		{ id: 'thumb_1', provider: 'thumbnail', config: { maxEdge: 2048 } },
-		{ id: 'llm_1', provider: 'llm_openai', config: {} },
+		{ id: 'thumb_1', provider: 'rocketride.thumbnail', config: { maxEdge: 2048 } },
+		{ id: 'llm_1', provider: 'rocketride.llm_openai', config: {} },
 		null,
 	];
 
@@ -141,7 +141,7 @@ describe('pipelineExampleParams', () => {
 	});
 
 	it('reads a nested config value at the field path', () => {
-		const nested = [{ id: 'thumb_1', provider: 'thumbnail', config: { output: { format: 'webp' } } }];
+		const nested = [{ id: 'thumb_1', provider: 'rocketride.thumbnail', config: { output: { format: 'webp' } } }];
 		assert.deepEqual(pipelineExampleParams({ format: 'thumb_1.output.format' }, nested, (provider) => DESCRIPTORS[provider]), [{ name: 'format', value: 'webp' }]);
 	});
 
@@ -161,7 +161,7 @@ describe('pipelineExampleParams', () => {
 });
 
 describe('paramTargetProviders', () => {
-	const COMPONENTS = [{ id: 'thumb_1', provider: 'thumbnail' }, { id: 'thumb_2', provider: 'thumbnail' }, { id: 'llm_1', provider: 'llm_openai' }, null];
+	const COMPONENTS = [{ id: 'thumb_1', provider: 'rocketride.thumbnail' }, { id: 'thumb_2', provider: 'rocketride.thumbnail' }, { id: 'llm_1', provider: 'rocketride.llm_openai' }, null];
 
 	it('lists the providers the map targets, each once, in map order', () => {
 		assert.deepEqual(paramTargetProviders({ a: 'llm_1.temperature', b: 'thumb_1.maxEdge', c: 'thumb_2.output.format' }, COMPONENTS), ['llm_openai', 'thumbnail']);

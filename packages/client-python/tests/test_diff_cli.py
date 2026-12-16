@@ -120,13 +120,13 @@ def _old_pipe():
         'components': [
             {
                 'id': 'a',
-                'provider': 'webhook',
+                'provider': 'rocketride.webhook',
                 'config': {'mode': 'Source'},
                 'ui': {'position': {'x': 0, 'y': 0}},
             },
             {
                 'id': 'b',
-                'provider': 'chat',
+                'provider': 'rocketride.chat',
                 # old shape on purpose: the diff compares configs; never started
                 'config': {'default': {'strlen': 512}},
                 'input': [{'lane': 'text', 'from': 'a'}],
@@ -143,7 +143,7 @@ def _new_pipe():
     pipe['components'].append(
         {
             'id': 'c',
-            'provider': 'qdrant',
+            'provider': 'rocketride.qdrant',
             'config': {},
             'input': [{'lane': 'vec', 'from': 'b'}],
             'ui': {'position': {'x': 20, 'y': 20}},

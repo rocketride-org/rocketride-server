@@ -37,9 +37,9 @@ describe('sourceKindIn', () => {
 	const pipeline = {
 		schema: 2,
 		components: [
-			{ id: 'webhook_1', provider: 'webhook' },
-			{ id: 'telegram_1', provider: 'telegram' },
-			{ id: 'files_1', provider: 'filesys' },
+			{ id: 'webhook_1', provider: 'rocketride.webhook' },
+			{ id: 'telegram_1', provider: 'rocketride.telegram' },
+			{ id: 'files_1', provider: 'rocketride.filesys' },
 			{ id: 'custom_1', provider: 'not_in_catalog' },
 		],
 	};

@@ -43,12 +43,12 @@ import { readTokens, type Tokens } from './usage';
 // THE PROVIDERS
 // =============================================================================
 
-/** A provider's node is `llm_<provider id>`. */
-const SERVICE_PREFIX = 'llm_';
+/** A provider's node is `rocketride.llm_<provider id>`. */
+const SERVICE_PREFIX = 'rocketride.llm_';
 
 /**
  * The credential type of a provider's node, read from its summary in the services list: a chat node
- * (an LLM whose questions lane gives answers) named `llm_*` that declares a credential type. A node
+ * (an LLM whose questions lane gives answers) named `rocketride.llm_*` that declares a credential type. A node
  * that still takes its key in its config declares none, and joins once it takes a connection.
  *
  * @returns The credential type, or undefined when the node is not a provider's.
@@ -227,7 +227,7 @@ function agentKeyOf(provider: ProviderId): string {
 }
 
 function nodeIdOf(provider: ProviderId): string {
-	return `${SERVICE_PREFIX}${provider}_1`;
+	return `llm_${provider}_1`;
 }
 
 /** The pipeline's source component. */
@@ -254,8 +254,8 @@ function modelPipeline(provider: Provider, typed?: string): PipelineConfig {
 		components: [
 			{
 				id: SOURCE,
-				provider: 'webhook',
-				config: { hideForm: true, mode: 'Source', type: 'webhook' },
+				provider: 'rocketride.webhook',
+				config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' },
 			},
 			{
 				id: node,
@@ -266,7 +266,7 @@ function modelPipeline(provider: Provider, typed?: string): PipelineConfig {
 			},
 			{
 				id: 'response_answers_1',
-				provider: 'response_answers',
+				provider: 'rocketride.response_answers',
 				config: { laneName: 'answers' },
 				input: [{ lane: 'answers', from: node }],
 			},

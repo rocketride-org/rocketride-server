@@ -419,7 +419,7 @@ test('a run the user stops closes its open unsaved-changes question as Keep mine
 });
 
 test('a read is shown as whole lines under its line header: a .pipe as its text, a long file a page at a time that reading on walks without a gap, and a memory reference to the read copies the file exactly', async () => {
-	const pipe = JSON.stringify({ schema: 2, components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
+	const pipe = JSON.stringify({ schema: 2, components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'rocketride.extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
 	const lines = Array.from({ length: 300 }, (_, i) => `${i + 1}: ${'word '.repeat(i % 40)}`);
 	const ws = new MemoryWorkspace({ 'pipelines/extract.pipe': pipe, 'notes/long.md': lines.join('\n') });
 	const pages: string[] = [];
@@ -656,8 +656,8 @@ function inlineKeyPipe(key: string): string {
 	const pipeline = {
 		schema: 2,
 		components: [
-			{ id: 'chat_1', provider: 'chat', config: { mode: 'Source' } },
-			{ id: 'llm_1', provider: 'llm_openai', config: { apikey: key, fallback: '${ROCKETRIDE_OPENAI_KEY}' } },
+			{ id: 'chat_1', provider: 'rocketride.chat', config: { mode: 'Source' } },
+			{ id: 'llm_1', provider: 'rocketride.llm_openai', config: { apikey: key, fallback: '${ROCKETRIDE_OPENAI_KEY}' } },
 		],
 	};
 	return JSON.stringify(pipeline, null, 1);
@@ -1215,9 +1215,9 @@ type Entry = { message: string; id?: string };
 
 /** A webhook and a chat, each flagged as a source the way the engine writes them, feeding one model. */
 const TWO_SOURCES = [
-	{ id: 'webhook_1', provider: 'webhook', config: { mode: 'Source' } },
-	{ id: 'chat_1', provider: 'chat', config: { mode: 'Source' } },
-	{ id: 'llm_1', provider: 'llm_openai', config: {}, input: [{ lane: 'questions', from: 'chat_1' }] },
+	{ id: 'webhook_1', provider: 'rocketride.webhook', config: { mode: 'Source' } },
+	{ id: 'chat_1', provider: 'rocketride.chat', config: { mode: 'Source' } },
+	{ id: 'llm_1', provider: 'rocketride.llm_openai', config: {}, input: [{ lane: 'questions', from: 'chat_1' }] },
 ];
 
 /** The catalog the engine lists for TWO_SOURCES' providers. */
@@ -1292,9 +1292,9 @@ test('a save validate fails on a node with no usable connection, naming it and A
 			// An older server's conversion notes: nothing reads them any more
 			conversion: [{ id: 'llm_1', message: 'apikey moved to the connection' }],
 			credentials: [
-				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
-				{ id: 'search_1', provider: 'search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
-				{ id: 'search_2', provider: 'search_exa', type: 'exa', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
+				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
+				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
+				{ id: 'search_2', provider: 'rocketride.search_exa', type: 'exa', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
 			],
 		},
 	});
@@ -1324,8 +1324,8 @@ test('a save validate leaves out the engine error for a node with no usable conn
 			],
 			warnings: [],
 			credentials: [
-				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen' },
-				{ id: 'search_1', provider: 'search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
+				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen' },
+				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
 			],
 		},
 	});

@@ -65,25 +65,25 @@ function chooseLLM(): ChatLLM {
 
 	if (openaiKey) {
 		return {
-			component: { id: "llm_openai_1", provider: "llm_openai", config: { model: "gpt-5.2" }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_openai_1", provider: "rocketride.llm_openai", config: { model: "gpt-5.2" }, input: [{ lane: "questions", from: "chat_1" }] },
 			connection: { type: "openai", apikey: openaiKey },
 		};
 	}
 	else if (anthropicKey) {
 		return {
-			component: { id: "llm_anthropic_1", provider: "llm_anthropic", config: { model: "claude-sonnet-4-6" }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_anthropic_1", provider: "rocketride.llm_anthropic", config: { model: "claude-sonnet-4-6" }, input: [{ lane: "questions", from: "chat_1" }] },
 			connection: { type: "anthropic", apikey: anthropicKey },
 		};
 	}
 	else if (geminiKey) {
 		return {
-			component: { id: "llm_gemini_1", provider: "llm_gemini", config: { model: "models/gemini-3.1-pro-preview" }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_gemini_1", provider: "rocketride.llm_gemini", config: { model: "models/gemini-3.1-pro-preview" }, input: [{ lane: "questions", from: "chat_1" }] },
 			connection: { type: "gemini", apikey: geminiKey },
 		};
 	}
 	else if (ollamaHost) {
 		return {
-			component: { id: "llm_ollama_1", provider: "llm_ollama", config: { model: "llama3.3:latest", serverbase: ollamaHost }, input: [{ lane: "questions", from: "chat_1" }] },
+			component: { id: "llm_ollama_1", provider: "rocketride.llm_ollama", config: { model: "llama3.3:latest", serverbase: ollamaHost }, input: [{ lane: "questions", from: "chat_1" }] },
 		};
 	}
 	else {
@@ -113,17 +113,17 @@ export function getChatPipeline() {
 		components: [
 			{
 				id: "chat_1",
-				provider: "chat",
+				provider: "rocketride.chat",
 				config: {
 					hideForm: true,
 					mode: "Source",
-					type: "chat"
+					type: "rocketride.chat"
 				},
 			},
 			llmComponent,
 			{
 				id: "response_1",
-				provider: "response",
+				provider: "rocketride.response",
 				config: { lanes: [] },
 				input: [{ lane: "answers", from: llmComponent.id }]
 			}

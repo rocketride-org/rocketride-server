@@ -527,10 +527,10 @@ class ExecutionMixin(DAPClient):
                 'project_id': 'e30fee74-0f71-4af2-8dab-5d89deee8f84',
                 'source': 'webhook_1',
                 'components': [
-                    {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
+                    {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}},
                     {'id': 'ai_chat_1', 'provider': 'ai_chat', 'config': {'model': 'gpt-4'},
                      'input': [{'from': 'webhook_1', 'lane': 'output'}]},
-                    {'id': 'response_1', 'provider': 'response', 'config': {},
+                    {'id': 'response_1', 'provider': 'rocketride.response', 'config': {},
                      'input': [{'from': 'ai_chat_1', 'lane': 'answer'}]}
                 ]
             }
@@ -542,7 +542,7 @@ class ExecutionMixin(DAPClient):
                 "source": "entry_component_id",
                 "project_id": "unique-guid",
                 "components": [
-                    {"id": "comp_1", "provider": "webhook", "config": {...}},
+                    {"id": "comp_1", "provider": "rocketride.webhook", "config": {...}},
                     {"id": "comp_2", "provider": "ai_chat", "config": {...},
                      "input": [{"from": "comp_1", "lane": "output"}]}
                 ]
