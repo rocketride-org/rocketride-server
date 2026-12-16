@@ -843,7 +843,7 @@ class VectorBackend:
                  index={m, efConstruction}
     info         collection, count=False                               {exists, dims, model, metric, setupRows,
                                                                        count (only when asked)}
-    upsert       collection, chunks, model?                            {written}
+    upsert       collection, chunks, model?                            {written, trashed (when any)}
     search       collection, embedding, limit=10, filter, minScore,    {rows: [row + distance + score]}
                  exactRetryBelow, efSearch, metric, withEmbeddings
     keyword      collection, text, limit=10, offset=0, filter,         {rows: [row]}
@@ -1011,7 +1011,8 @@ class VectorBackend:
         Write chunks in one unit (``addChunks``).
 
         An object whose chunk 0 is in the batch is replaced; any other chunk replaces the rows of its (objectId,
-        chunkId). A chunk of an object in the trash is written trashed.
+        chunkId). A chunk of an object in the trash is written trashed, and ``trashed`` names those objects when
+        there are any.
         """
         # Step 1: the arguments
         collection = _collection(args)
@@ -1048,7 +1049,10 @@ class VectorBackend:
                 if row['objectId'] in trashed:
                     row['isDeleted'] = True
             self._insert(cur, collection, rows)
-        return {'written': len(rows)}
+        answer: Dict[str, Any] = {'written': len(rows)}
+        if trashed:
+            answer['trashed'] = [object_id for object_id in objects if object_id in trashed]
+        return answer
 
     def _search(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """The rows nearest an embedding, nearest first, each with its distance and score."""

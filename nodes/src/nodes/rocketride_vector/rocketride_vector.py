@@ -751,7 +751,7 @@ class Store(DocumentStoreBase):
             chunk['modelName'] = model
         return chunk
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> Optional[List[str]]:
         """
         Write a batch through ``upsert``, in which the server replaces each object whose chunk 0 the batch holds.
 
@@ -790,6 +790,9 @@ class Store(DocumentStoreBase):
             chunks: The batch to write.
             checkCollection: Whether to create or check the collection first.
 
+        Returns:
+            The batch's objects the server kept in the trash, as its upserts name them.
+
         Raises:
             ValueError: A document's objectId is the setup record's id.
         """
@@ -809,18 +812,19 @@ class Store(DocumentStoreBase):
         rows = [self._chunk(chunk) for chunk in chunks]
         slices = _upsert_slices([[row] for row in rows])
         if len(slices) == 1:
-            self.door.upsert(self.collection, slices[0], model=model)
-            return
+            return self.door.upsert(self.collection, slices[0], model=model).get('trashed', [])
 
         # Each replaced object's chunk 0s as one unit at its first chunk; moving them can
         # change where the slices fall, so slice again
         slices = _upsert_slices(_replace_units(rows))
 
         # Every slice in one transaction: the whole batch or none of it
+        trashed: List[str] = []
         self.door.begin()
         try:
             for part in slices:
-                self.door.upsert(self.collection, part, model=model)
+                answer = self.door.upsert(self.collection, part, model=model)
+                trashed += [object_id for object_id in answer.get('trashed', []) if object_id not in trashed]
             self.door.commit()
         except BaseException:
             # A failed commit leaves no transaction to roll back; anything else is rolled back here. A rollback
@@ -834,6 +838,7 @@ class Store(DocumentStoreBase):
                     if self.door.in_transaction:
                         self.door.close()
             raise
+        return trashed
 
     def remove(self, objectIds: List[str]) -> None:
         """

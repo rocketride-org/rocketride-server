@@ -1060,7 +1060,8 @@ def _check_a_trashed_object_written_again_stays_trashed(backend, collection):
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0]), _chunk('a', 1, [1, 0])])
     _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0], content='again')])
-    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='again')])
+    again = _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='again')])
+    assert again == {'written': 1, 'trashed': ['a']}
     assert _call(backend, 'list', collection=collection)['items'] == []
     assert _call(backend, 'list', collection=collection, deleted=True)['items'] == [
         {'objectId': 'a', 'parent': None, 'chunks': 2}

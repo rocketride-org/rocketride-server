@@ -492,12 +492,13 @@ class Store(PgVectorStoreBase):
         paths = {row[0]: row[1] for row in results}
         return paths
 
-    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
+    def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> List[str] | None:
         """
         Add document chunks to the document store.
 
         @param chunks: A list of documents to add.
         @param checkCollection: Whether to check if the collection exists.
+        @return: The batch's objects kept in the trash.
         """
         if not chunks:
             return
@@ -511,10 +512,8 @@ class Store(PgVectorStoreBase):
         # previously stored document intact.
         with self._transaction() as cur:
             # The objects in the trash, read before anything is replaced: their new chunks are written trashed
-            cur.execute(
-                SQL_QUERIES['trashed_object_ids'].format(collection=self.collection),
-                (list(dict.fromkeys(chunk.metadata.objectId for chunk in chunks)),),
-            )
+            objects = list(dict.fromkeys(chunk.metadata.objectId for chunk in chunks))
+            cur.execute(SQL_QUERIES['trashed_object_ids'].format(collection=self.collection), (objects,))
             trashed = {row[0] for row in cur.fetchall()}
             if objectIds:
                 cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
@@ -539,6 +538,7 @@ class Store(PgVectorStoreBase):
                     ),
                     list(data.values()),
                 )
+        return [object_id for object_id in objects if object_id in trashed]
 
     def remove(self, objectIds: List[str]) -> None:
         """

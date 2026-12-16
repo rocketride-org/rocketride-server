@@ -2021,7 +2021,8 @@ class NodeVector(_TransactionDoor):
 
     def upsert(self, collection: str, chunks: List[Dict[str, Any]], *, model: Optional[str] = None) -> Dict[str, Any]:
         """
-        Write chunks, replacing every chunk of each ``objectId`` they name (as ``addChunks`` does).
+        Write chunks as ``addChunks`` does: chunk 0 replaces its object, any other chunk the row of its
+        ``objectId`` and ``chunkId``, and a chunk of an object in the trash is written trashed.
 
         Args:
             collection: The collection.
@@ -2031,7 +2032,7 @@ class NodeVector(_TransactionDoor):
                 request when None, and nothing is checked.
 
         Returns:
-            ``{written}``.
+            ``{written}``, and ``trashed``, the chunks' objects kept in the trash, when there are any.
         """
         arguments: Dict[str, Any] = {'collection': collection, 'chunks': [_chunk_out(chunk) for chunk in chunks]}
         if model is not None:

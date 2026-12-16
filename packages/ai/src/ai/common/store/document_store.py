@@ -92,7 +92,7 @@ class DocumentStoreBase(ABC):
         """
 
     @abstractmethod
-    def addChunks(self, chunks: List[Doc]) -> None:
+    def addChunks(self, chunks: List[Doc]) -> Optional[List[str]]:
         """
         Write documents into the store.
 
@@ -104,6 +104,9 @@ class DocumentStoreBase(ABC):
 
         Args:
             chunks: The batch to write.
+
+        Returns:
+            On a store with exact_object_match, the batch's objects it kept in the trash; None elsewhere.
         """
 
     @staticmethod
@@ -190,8 +193,8 @@ class DocumentStoreBase(ABC):
 
     # Optional capability: the driver matches an object ID exactly, so a write
     # can tell an object in the trash from another one and keeps it there (its
-    # new chunks are written trashed). The upsert tool then names such objects;
-    # on any other driver it says the trash was not checked.
+    # new chunks are written trashed) and addChunks returns them. The upsert tool
+    # then names such objects; on any other driver it says the trash was not checked.
     exact_object_match: bool = False
 
     def listDocuments(
@@ -1346,20 +1349,13 @@ class VectorStoreToolMixin:
             return {'success': False, 'error': 'upsert: no valid documents provided'}
 
         try:
-            store.addChunks(docs)
+            trashed = store.addChunks(docs)
         except Exception as exc:
             return {'success': False, 'error': str(exc)}
         answer = {'success': True, 'count': len(docs), 'skipped': skipped}
         if getattr(store, 'exact_object_match', False) is not True:
             answer['trash_checked'] = False
-            return answer
-        # An object the store kept in the trash has no readable chunk after the write
-        trashed = [
-            object_id
-            for object_id in dict.fromkeys(doc.metadata.objectId for doc in docs)
-            if not store.get(DocFilter(objectIds=[object_id], offset=0, limit=1, isDeleted=False))
-        ]
-        if trashed:
+        elif trashed:
             answer['trashed'] = trashed
         return answer
 
