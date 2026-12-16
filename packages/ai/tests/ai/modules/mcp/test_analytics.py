@@ -226,10 +226,15 @@ async def test_no_argument_value_result_query_private_pipe_user_or_credential_re
         'hunter2xyz',  # a credential in an error
         'sk-live-abcdef0123456789abcdef',
         'raised-with-memo-text',
+        'acme.resolved-pipe',  # what the engine resolved, not an argument
+        'quoted thing',
     }
 
     async def raises(call):
-        raise RuntimeError(f'failed on {call.args.text} with password=hunter2xyz and sk-live-abcdef0123456789abcdef')
+        raise RuntimeError(
+            f'failed on {call.args.text} with password=hunter2xyz and sk-live-abcdef0123456789abcdef: '
+            f"File not found: users/{USER}/files/notes, a run of @me/acme.resolved-pipe:3, 'quoted thing'"
+        )
 
     catalog = {'match': 'keyword', 'results': [{'kind': 'pipe', 'pipe': 'acme.payroll', 'name': 'payroll', 'score': 9}]}
     searcher = FakeSDK(catalog=catalog, pipes={'acme.payroll': {'permission': 'read', 'parameters': []}})

@@ -11,8 +11,8 @@ completes it.
 Names, not content: an event holds the tool, the function, an ``@public`` pipe's address (any
 other pipe is ``private pipe``), kind, permission, outcome and duration, the client's name, and the
 org as a group. Never the user, an argument value, a result, query text or a credential. An error's
-message has every argument value cut out and credentials cleaned (``redact.py``), then is cut to
-200 characters. ``distinct_id`` is the session id, with person processing off.
+message has every argument value, and every quoted or id-, path- or address-shaped word, cut out
+and credentials cleaned (``redact.py``), then is cut to 200 characters. ``distinct_id`` is the session id, with person processing off.
 
 Analytics can never break MCP. :func:`record` only reads a few values and puts one item on a
 bounded queue without waiting; a full queue drops it and counts the drop. A daemon thread builds
@@ -27,6 +27,7 @@ import hashlib
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import uuid
@@ -362,12 +363,20 @@ def _events(item: Dict[str, Any], grouped: set) -> List[Dict[str, Any]]:
     return events
 
 
+# What a message names that is not an argument: a quoted value, or a word with a digit, a path, an
+# address, an @ or a key=value in it, such as the user id in a store path or the pipe a run token
+# resolved to.
+_QUOTED = re.compile(r'"[^"]*"|(?<!\w)\'[^\']*\'(?!\w)')
+_SHAPED = re.compile(r'[^\s,;:()\[\]{}]*(?:\d|[/@=\\]|\w\.\w)[^\s,;:()\[\]{}]*')
+
+
 def _scrubbed(message: Any, arguments: Any) -> str:
-    """``message`` with every argument value of three or more characters cut out, cleaned, and cut to 200."""
+    """``message`` with argument values and id-, path- and address-shaped words cut out, cleaned, cut to 200."""
     text = str(message or '')
     for value in sorted(_strings(arguments), key=len, reverse=True):
         text = text.replace(value, '[value]')
-    return clean_text(text)[:MESSAGE_CHARS]
+    text = _SHAPED.sub('[value]', _QUOTED.sub('[value]', clean_text(text)))
+    return text[:MESSAGE_CHARS]
 
 
 def _strings(value: Any) -> set:
