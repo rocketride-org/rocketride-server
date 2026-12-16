@@ -118,13 +118,7 @@ class _RecordingMeter:
     def detach(self) -> Any:
         return None
 
-    def restore(self, previous: Any, excluded_ms: float) -> None:
-        pass
-
-    def take_excluded(self) -> float:
-        return 0.0
-
-    def exclude(self, ms: float) -> None:
+    def restore(self, previous: Any) -> None:
         pass
 
 
@@ -201,8 +195,14 @@ class TestClosedDoors:
         assert snapshot['timers'] == {'gpu_compute': 100.0}
 
     def test_a_node_cannot_zero_its_own_cpu_weight(self, m, monkeypatch):
-        """Door 4, exclude_thread_cpu: a node keeps its step's CPU off its stopwatch; the step is still booked its CPU."""
+        """Door 4, exclude_thread_cpu: a node keeps its step's CPU off its request; the step is still booked its CPU."""
+        from rocketlib import process
+
+        import ai.web.metrics as web_metrics
+
         monkeypatch.setattr(data_conn, '_metrics', m)
+        monkeypatch.setattr(web_metrics, '_metrics', m)
+        monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
         refused = []
 
         def step():
@@ -214,7 +214,8 @@ class TestClosedDoors:
 
         DataConn._exec_request(5, step)
         assert refused == ['exclude_thread_cpu']
-        assert not hasattr(m, 'take_excluded_thread_cpu')
+        # No exclude door on the manager, public or private; rocketlib's private _THREADS is the limit stated above
+        assert not hasattr(m, '_exclude_thread_cpu') and not hasattr(m, '_take_excluded_thread_cpu')
         assert m._trace_timer(5, 'cpu_thread') >= 40.0
 
     def test_a_node_cannot_finish_a_held_trees_close_early(self, m):
@@ -607,8 +608,10 @@ class TestSecondReview:
         forged = MetricsManager()
         monkeypatch.setattr(metrics_package, 'metrics', forged)
         monkeypatch.setattr(data_conn, 'metrics', forged, raising=False)
-        # data_conn's own reference: the step's thread CPU
-        DataConn._exec_request(5, lambda: _burn(0.05))
+        # data_conn's own reference: the step's binding (each manager binds its own)
+        seen = []
+        DataConn._exec_request(5, lambda: (seen.append(m.current_trace()), _burn(0.05)))
+        assert seen == [5]
         # The meter's: work the step submits to the metered pool, on a thread of the pool's
         DataConn._exec_request(6, lambda: process.METERED_EXECUTOR.submit(_burn, 0.05).result())
         assert m._trace_timer(5, 'cpu_thread') >= 40.0
@@ -989,7 +992,7 @@ CONST_CPU_MODULE_ALLOWED = {
 #: The public names of the ``ai.web.metrics.taskhook`` module
 CONST_TASKHOOK_ALLOWED = {
     # A read-only interval
-    'CONST_BILLING_REPORT_INTERVAL',
+    'CONST_ENGINE_SNAPSHOT_INTERVAL',
     # rocketlib's entry type, which the hooks take
     'Entry',
     # The engine block's reader type (as in cpu)
@@ -1096,7 +1099,7 @@ CONST_CLASS_ALLOWED = {
     # The meter's interface type: its own bodies do nothing, and installing a meter is _set_meter's alone
     'ProcessMeter': (
         None,
-        {'add_time_to', 'current_request', 'detach', 'exclude', 'hold', 'release', 'restore', 'take_excluded'},
+        {'add_time_to', 'current_request', 'detach', 'hold', 'release', 'restore'},
     ),
     # subprocess.Popen's own surface, on the node's own child; poll and wait also book its CPU
     'MeteredPopen': (subprocess.Popen, set()),
