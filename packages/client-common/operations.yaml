@@ -19,7 +19,7 @@ list_components:
   description: List the components (nodes) ready to use now, with your connections, a page at a time.
   group: building
   kind: read
-  phrasings: [what nodes can I add to a pipeline, components available to me with my connections, node catalog]
+  phrasings: [ready-to-use node list, components available to me with my connections, node catalog]
 get_services:
   description: List every component on the engine, whether or not its connection is set up.
   group: building
@@ -34,7 +34,7 @@ resolve_config:
   description: Resolve a component's configuration the way the node will receive it.
   group: building
   kind: read
-  phrasings: [configuration with placeholders and secrets substituted, effective node configuration, expand a component's config]
+  phrasings: [resolved component configuration, effective node configuration, expand a component's config]
 validate:
   description: Validate a pipeline definition with the engine's validator.
   group: building
@@ -44,7 +44,7 @@ save_template:
   description: Save a pipeline as a template in your store.
   group: building
   kind: write
-  phrasings: [store a pipeline design under a name for future projects, make a template from a pipeline]
+  phrasings: [make a template from a pipeline, add to my template library]
 get_template:
   description: Read one saved pipeline template.
   group: building
@@ -74,7 +74,7 @@ submit:
   group: running
   kind: write
   untrusted: true
-  phrasings: [process one input with a pipeline and get the answer, one-shot pipeline run, test a pipeline on some text]
+  phrasings: [one-shot pipeline run, inline pipeline request and response]
 use:
   description: Start a pipeline and return its run token, without sending input.
   group: running
@@ -129,7 +129,7 @@ send_files:
   description: Send files from your store, by path, into a running inline pipeline you started, each as one input.
   group: running
   kind: write
-  phrasings: [feed stored files into a running pipeline, process documents from my store in an open run]
+  phrasings: [feed stored files into a running pipeline, stored files as run inputs]
 
 # watching: runs, logs and traces
 
@@ -137,7 +137,7 @@ get_task_status:
   description: Read a running pipeline's current status.
   group: watching
   kind: read
-  phrasings: [status of a run, is it finished, check progress of a pipeline]
+  phrasings: [status of a run, run state]
 monitor:
   description: Wait until a run finishes or nothing is in progress, up to a time limit, and return its status.
   group: watching
@@ -257,7 +257,7 @@ deploy.run:
   starts_pipe: now
   target: team_id
   untrusted: true
-  phrasings: [run a deployed pipe on demand, start a scheduled source manually]
+  phrasings: [run a deployed pipe on demand]
 deploy.enable:
   description: Turn a team's disabled deployment back on. If it has a schedule and its pipe is destructive, it runs through execute_destructive and asks first.
   group: deploying
@@ -270,7 +270,7 @@ deploy.disable:
   group: deploying
   kind: write
   target: team_id
-  phrasings: [deactivate a deployment temporarily, stop a deployment from running]
+  phrasings: [deactivate a deployment, stop a deployment from running]
 deploy.remove:
   description: Remove a team's deployment from listings; deploying any version brings it back.
   group: deploying
@@ -392,7 +392,7 @@ developer_status:
   description: Show your org's developer ID, the first part of every address it publishes.
   group: deploying
   kind: read
-  phrasings: [my developer id, the namespace my pipes are published under]
+  phrasings: [my developer id, developer namespace]
 wait_for_app_build:
   description: Wait, up to a time limit, for one app version's server build to finish.
   group: deploying
@@ -659,7 +659,7 @@ billing.get_earnings:
   description: Read what your org earned as a publisher over a range of months.
   group: account
   kind: read
-  phrasings: [publisher revenue, money earned from selling pipes]
+  phrasings: [publisher revenue, publisher income report]
 billing.get_payouts:
   description: Read your org's publisher payouts (org admins only).
   group: account

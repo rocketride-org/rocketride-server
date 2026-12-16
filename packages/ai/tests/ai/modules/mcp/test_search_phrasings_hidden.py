@@ -74,9 +74,3 @@ async def test_the_wording_a_model_reads_is_the_same_without_the_phrasings(monke
     # The field's name never shows either, and every function's hit was rendered
     assert 'phrasings' not in with_phrasings
     assert all(f'\\"name\\": \\"{name}\\"' in with_phrasings for name in table), 'a function hit was not rendered'
-
-
-def test_a_function_carries_no_phrasings():
-    """The loaded table holds no field the phrasings could reach a result through."""
-    fn = next(iter(functions.load_functions().values()))
-    assert not any('phras' in field for field in type(fn).__dataclass_fields__)

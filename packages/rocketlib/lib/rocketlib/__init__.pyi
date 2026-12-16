@@ -991,7 +991,7 @@ class NodeVector:
         metric: Optional[str] = None,
         with_embeddings: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Keyword matches and nearest chunks merged by rank, each with score, keywordRank and meaningRank; needs a collection made with keywords=True."""
+        """Keyword matches and nearest chunks merged by rank, each with score, keywordRank, meaningRank and meaningScore; needs a collection made with keywords=True."""
         ...
     def keyword(
         self,

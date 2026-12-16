@@ -481,15 +481,13 @@ class _SearchPipeline:
     The search pipeline behind the SDK client: the index rows whose audience the question names, best first.
 
     ``meaning`` is the similarity score of the best row in the meaning list (each later row 0.01 lower), or
-    None when every row matched by its words only; ``old_node`` leaves ``meaningScore`` out, as a vector node
-    from before it did.
+    None when every row matched by its words only.
     """
 
-    def __init__(self, fail=None, meaning=0.6, old_node=False):
+    def __init__(self, fail=None, meaning=0.6):
         self.questions = []
         self.fail = fail
         self.meaning = meaning
-        self.old_node = old_node
 
     def client(self, uri, auth, env=None):
         pipeline = self
@@ -523,11 +521,7 @@ class _SearchPipeline:
                             'parent': FUNCTIONS_AUDIENCE if row.startswith('function:') else row.split('|')[1],
                             'keywordRank': rank + 1,
                             'meaningRank': rank + 1 if near else None,
-                            **(
-                                {}
-                                if pipeline.old_node
-                                else {'meaningScore': pipeline.meaning - rank / 100 if near else None}
-                            ),
+                            'meaningScore': pipeline.meaning - rank / 100 if near else None,
                         },
                     }
                     for rank, row in enumerate(rows)
@@ -667,19 +661,11 @@ async def test_the_relevance_floor_is_a_setting(monkeypatch):
         assert catalog_search.min_score() == value, text
 
 
-@pytest.mark.asyncio
-async def test_rows_from_a_vector_node_without_meaning_scores_count_by_their_meaning_rank(monkeypatch):
-    """A node that sends no meaningScore: a row in the meaning list (the pipeline's own cut) clears the floor."""
-    monkeypatch.delenv(catalog_search.MIN_SCORE_ENV, raising=False)
-    _hosted(monkeypatch, _SearchPipeline(meaning=0.1, old_node=True))
-    assert (await _search('alice', query='invoices'))[0][0] == 'fs_read'
-    _hosted(monkeypatch, _SearchPipeline(meaning=None, old_node=True))
-    assert (await _search('alice', query='invoices'))[0] == []
-    # And the rule itself, row by row
+def test_the_floor_reads_each_rows_meaning_score():
+    """Some row at or above the floor passes; rows with no meaning score, or under it, do not."""
     row = lambda **meta: {'metadata': {'objectId': 'function:fs_read', **meta}}  # noqa: E731
     assert catalog_search.relevant([row(meaningScore=None, meaningRank=None), row(meaningScore=0.31)], 0.3)
     assert not catalog_search.relevant([row(meaningScore=0.29, meaningRank=1), row(keywordRank=1)], 0.3)
-    assert catalog_search.relevant([row(meaningRank=4)], 0.3) and not catalog_search.relevant([row()], 0.3)
     assert catalog_search.relevant([], 0) and not catalog_search.relevant([], 0.3)
 
 

@@ -148,18 +148,15 @@ def relevant(rows: Sequence[Dict[str, Any]], floor: float) -> bool:
     Whether a search's rows clear the relevance floor: some row's meaning similarity is at least ``floor``.
 
     A row's similarity is its ``meaningScore`` (None when only its words
-    matched). A row from a vector node too old to send it counts by its
-    ``meaningRank``: the search pipeline's own threshold already cut that
-    list. A floor of 0 or less passes any rows.
+    matched). Only the rows fetched are seen: a meaning-only best row ranked
+    below them by merged score (possible at a small ``count``, when many rows
+    hold both the words and a weaker meaning) is missed. A floor of 0 or less
+    passes any rows.
     """
     if floor <= 0:
         return True
     for row in rows:
         meta = row.get('metadata') if isinstance(row.get('metadata'), dict) else {}
-        if 'meaningScore' not in meta:
-            if meta.get('meaningRank') is not None:
-                return True
-            continue
         score = meta.get('meaningScore')
         if isinstance(score, (int, float)) and score >= floor:
             return True
