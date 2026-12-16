@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_openai_api://",
+	"protocol": "rocketride.llm_openai_api://",
 	//
 	// Required:
 	//		Class type of the node - what it does

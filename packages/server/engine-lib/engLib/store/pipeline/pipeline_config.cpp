@@ -399,9 +399,9 @@ json::Value &PipelineConfig::targetConfig() noexcept {
     // Set the configuration for a null service
     m_targetConfig = R"(
         {
-            "key": "null://*",
+            "key": "rocketride.null://*",
             "name": "Null endpoint",
-            "type": "null",
+            "type": "rocketride.null",
             "mode": "target",
             "parameters": {},
             "pipeline": {}

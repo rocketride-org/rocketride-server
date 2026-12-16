@@ -173,7 +173,7 @@ TEST_CASE(
     json::Value config;
     config["config"]["update"] = "skip";
     config["config"]["service"] = json::parse(_ts(
-        R"({"type": "ms_sharepointcpp", "name": "SharePoint",
+        R"({"type": "rocketride.ms_sharepointcpp", "name": "SharePoint",
             "mode": "target", "parameters": {"tenant": ")",
         Tenant, R"(", "clientId": "client", "clientSecret": "secret",
             "storePath": "Archive/Documents/out"}})")).value();
@@ -229,7 +229,7 @@ ErrorOr<ServiceEndpoint> sharepointSource() {
     job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
     job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
     job["config"]["service"] = json::parse(_ts(
-        R"({"type": "ms_sharepointcpp", "name": "SharePoint",
+        R"({"type": "rocketride.ms_sharepointcpp", "name": "SharePoint",
             "mode": "source", "parameters": {"tenant": ")",
         Tenant, R"(", "clientId": "client", "clientSecret": "secret"},
             "include": [{"path": "Archive/Documents"}]})")).value();
@@ -263,8 +263,8 @@ ErrorOr<ServiceEndpoint> sharepointConnectionSource(
     // _with_credentials), and it is where the credential call reads which
     // node is asking. A test stands in for the server, so it writes one too
     job["config"]["service"] =
-        json::parse(_ts(R"({"type": "ms_sharepointcpp", "name": "SharePoint",
-            "mode": "source", "authMode": "connection",
+        json::parse(_ts(R"({"type": "rocketride.ms_sharepointcpp",
+            "name": "SharePoint", "mode": "source", "authMode": "connection",
             "credential": {"node": "s1", "type": "sharepoint"},
             "parameters": {"tenant": ")",
                         tenant, R"("},
@@ -576,10 +576,10 @@ namespace msservices_test {
 /// it: its path by names, its unique URL by ids
 Entry sharepointFile(TextView path) {
     Url url;
-    REQUIRE_NO_ERROR(
-        Url::toUrl("ms_sharepointcpp"_itv, engine::store::Path{path}, url));
+    REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
+                                engine::store::Path{path}, url));
     Url root;
-    REQUIRE_NO_ERROR(Url::toUrl("ms_sharepointcpp"_itv, "", root));
+    REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv, "", root));
     Entry entry(url);
     entry.objectId("obj1");
     entry.version(1);
@@ -972,10 +972,11 @@ TEST_CASE(
     // The site Archive (site-2), its drive Documents (drive-1)
     const auto scanned = [](TextView path, std::vector<Text> uniques) {
         Url url;
-        REQUIRE_NO_ERROR(
-            Url::toUrl("ms_sharepointcpp"_itv, engine::store::Path{path}, url));
+        REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
+                                    engine::store::Path{path}, url));
         Url unique;
-        REQUIRE_NO_ERROR(Url::toUrl("ms_sharepointcpp"_itv, "", unique));
+        REQUIRE_NO_ERROR(
+            Url::toUrl("rocketride.ms_sharepointcpp"_itv, "", unique));
         for (const auto &id : uniques) unique = unique / id;
         Entry entry(url);
         entry.objectId("obj1");
@@ -1335,9 +1336,9 @@ void renderToNull(ServiceEndpoint &endpoint, Entry &entry) {
     json::Value nullTask;
     nullTask["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49832";
     nullTask["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7f";
-    nullTask["config"]["service"] = json::parse(R"({"type": "null",
-        "mode": "target", "key": "null://Null", "name": "Null endpoint",
-        "parameters": {}})")
+    nullTask["config"]["service"] = json::parse(R"({"type": "rocketride.null",
+        "mode": "target", "key": "rocketride.null://Null",
+        "name": "Null endpoint", "parameters": {}})")
                                         .value();
     auto target = IServiceEndpoint::getTargetEndpoint(
         {.jobConfig = nullTask,
@@ -1465,7 +1466,7 @@ TEST_CASE(
     SECTION("an object with no unique URL: it fails, never looked up") {
         Url url;
         REQUIRE_NO_ERROR(
-            Url::toUrl("ms_sharepointcpp"_itv,
+            Url::toUrl("rocketride.ms_sharepointcpp"_itv,
                        engine::store::Path{"Archive/Documents/a.txt"}, url));
         Entry entry(url);
         entry.name("a.txt");
@@ -1763,7 +1764,7 @@ TEST_CASE(
 
     // As the scan hands it on: its URL, its name, its Graph id
     Url url;
-    REQUIRE_NO_ERROR(Url::toUrl("ms_sharepointcpp"_itv,
+    REQUIRE_NO_ERROR(Url::toUrl("rocketride.ms_sharepointcpp"_itv,
                                 engine::store::Path{"Archive/Documents/a.txt"},
                                 url));
     Entry entry(url);

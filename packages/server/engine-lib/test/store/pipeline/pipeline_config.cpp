@@ -34,12 +34,12 @@ TEST_CASE("PipelineConfig") {
             "components": [
                 {
                     "id": "source_1",
-                    "provider": "filesys",
+                    "provider": "rocketride.filesys",
                     "config": {}
                 },
                 {
                     "id": "parse_1",
-                    "provider": "parse",
+                    "provider": "rocketride.parse",
                     "config": {
                         "profile": "default"
                     },
@@ -52,7 +52,7 @@ TEST_CASE("PipelineConfig") {
                 },
                 {
                     "id": "summarization_1",
-                    "provider": "summarization",
+                    "provider": "rocketride.summarization",
                     "config": {},
                     "input": [
                         {
@@ -63,7 +63,7 @@ TEST_CASE("PipelineConfig") {
                 },
                 {
                     "id": "llm_perplexity_1",
-                    "provider": "llm_perplexity",
+                    "provider": "rocketride.llm_perplexity",
                     "config": {},
                     "control": [
                         {
@@ -129,7 +129,7 @@ TEST_CASE("PipelineConfig") {
         SECTION("multiple") {
             pipeline["components"].append(R"({
                 "id": "source_2",
-                "provider": "filesys",
+                "provider": "rocketride.filesys",
                 "config": {}
             })"_json);
 
@@ -232,7 +232,7 @@ TEST_CASE("PipelineConfig") {
         SECTION("id:duplicate") {
             pipeline["components"].append(R"({
                 "id": "source_1",
-                "provider": "filesys",
+                "provider": "rocketride.filesys",
                 "config": {}
             })"_json);
 
@@ -395,7 +395,7 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
         REQUIRE_NO_ERROR(root.parse(
             _ts(R"({"pipeline": {)", marker,
                 R"("source": "s",
-            "components": [{"id": "s", "provider": "webhook", "config": {}}]}})")));
+            "components": [{"id": "s", "provider": "rocketride.webhook", "config": {}}]}})")));
         REQUIRE(root.isObject());
         return root;
     };
@@ -537,7 +537,7 @@ TEST_CASE("PipelineConfig::an old provider name is not renamed any more") {
 
     // The control: a provider the engine really has validates the same way,
     // so the three above are not passing because validate stopped working
-    PipelineConfig known(pipelineNaming("webhook"));
+    PipelineConfig known(pipelineNaming("rocketride.webhook"));
     REQUIRE_NO_ERROR(known.validate(false));
 }
 
@@ -564,7 +564,7 @@ TEST_CASE("PipelineConfig::a sealed block is ignored, whatever shape it is in") 
         json::Value root;
         REQUIRE_NO_ERROR(root.parse(
             _ts(R"({"pipeline": {"schema": 2, "source": "s",
-            "components": [{"id": "s", "provider": "webhook",
+            "components": [{"id": "s", "provider": "rocketride.webhook",
                             "config": {"secureParameters": )",
                 block, R"(}}]}})")));
         REQUIRE(root.isObject());

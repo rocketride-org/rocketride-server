@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "db_supabase://",
+	"protocol": "rocketride.db_supabase://",
 	//
 	// Required:
 	//		Class type of the node - what it does
