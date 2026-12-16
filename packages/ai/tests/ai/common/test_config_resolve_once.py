@@ -155,3 +155,24 @@ def test_flat_config_that_happens_to_look_resolved_still_merges_defaults():
     """Only a config this class resolved is left alone; a hand-written one still gets defaults."""
     cfg = Config.getNodeConfig('llm_x', {'model': 'x', 'modelTotalTokens': 1000})
     assert cfg['serverbase'] == 'https://api.example.com/v1'
+
+
+def test_a_pipeline_cannot_claim_to_be_resolved():
+    """Writing a marker-looking key in a pipeline config does not skip profile resolution."""
+    for forged in ({'_resolved': True}, {'resolved': True}, {'_resolved': True, 'profile': 'plain-chat'}):
+        cfg = Config.getNodeConfig('llm_x', dict(forged))
+        assert cfg['model'] in ('big-reasoner', 'plain-chat')
+        assert 'modelTotalTokens' in cfg
+
+
+def test_a_plain_dict_with_the_same_contents_is_resolved_again():
+    """Only the object getNodeConfig returned is left alone, never a copy typed as a plain dict."""
+    once = Config.getNodeConfig('llm_x', {'profile': 'plain-chat'})
+    plain_copy = dict(once)
+    assert Config.getNodeConfig('llm_x', plain_copy)['serverbase'] == 'https://api.example.com/v1'
+
+
+def test_the_resolved_config_has_no_marker_key():
+    """Nothing is added to the data itself, so nothing downstream sees an extra key."""
+    once = Config.getNodeConfig('llm_x', {'profile': 'custom'})
+    assert set(once) == set(_SERVICE['preconfig']['profiles']['custom'])

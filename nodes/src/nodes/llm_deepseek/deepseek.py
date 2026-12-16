@@ -54,9 +54,14 @@ class Chat(ChatBase):
         # Get the nodes configuration
         config = Config.getNodeConfig(provider, connConfig)
 
-        # Get the serverbase url; the hosted profiles (the OpenRouter-listed models)
-        # carry none, and used to pick up the default profile's by resolving twice
-        serverbase = config.get('serverbase') or DEEPSEEK_BASE_URL
+        # Get the serverbase url. The hosted profiles (the OpenRouter-listed models)
+        # carry none and used to pick up the default profile's by resolving twice,
+        # so a missing key means DeepSeek's own endpoint. An endpoint that is present
+        # but empty is a mistake and still fails, so a local profile whose URL was
+        # cleared never sends its key and prompts to the cloud.
+        serverbase = config.get('serverbase') if 'serverbase' in config else DEEPSEEK_BASE_URL
+        if not serverbase:
+            raise ValueError('DeepSeek serverbase is required.')
 
         # Get the api key, use some dummy key if not provided
         apikey = config.get('apikey') or 'sk-local-dummy-key'

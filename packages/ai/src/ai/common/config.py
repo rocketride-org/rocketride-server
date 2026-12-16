@@ -118,8 +118,16 @@ def _written_value(logicalType: str, connConfig: Any, field: str) -> Optional[st
 # of the known-key set so a near-miss cannot be answered with one of them.
 _CATALOGUE_METADATA = frozenset({'title', 'modelSource', 'deprecated', 'deprecatedBy', 'deprecatedSince', 'migration'})
 
-# Set on a config Config.getNodeConfig has resolved, so resolving it again is a no-op.
-_RESOLVED_MARKER = '_resolved'
+
+class ResolvedConfig(dict):
+    """
+    A node configuration that Config.getNodeConfig has already resolved.
+
+    Resolving one again returns it unchanged. The marker is this class, not a key
+    in the data, so a pipeline cannot claim it by writing a key of its own. It
+    holds only while the object itself is passed on: copying it into a plain dict
+    drops the marker, and the next resolve then merges the default profile again.
+    """
 
 
 class Config:
@@ -390,8 +398,8 @@ class Config:
         # drops it), so resolving it again would take the *default* profile and fill
         # every key the chosen profile left out: a Custom profile would inherit the
         # default model's reasoning flag and output limit (#2532). Hand it back as is.
-        if connConfig.get(_RESOLVED_MARKER) is True:
-            return IJson.toDict(connConfig)
+        if isinstance(connConfig, ResolvedConfig):
+            return ResolvedConfig(IJson.toDict(connConfig))
 
         # See if there is a profile key in the configuration
         profile = connConfig.get('profile', None)
@@ -449,9 +457,7 @@ class Config:
         # IJson.toDict recursively normalizes to native list/dict and is a
         # no-op on values that are already native, so this is safe to apply
         # unconditionally rather than pushing the conversion onto every node.
-        resolved = IJson.toDict(config)
-        resolved[_RESOLVED_MARKER] = True
-        return resolved
+        return ResolvedConfig(IJson.toDict(config))
 
     @staticmethod
     def getProviderConfig(providerConfig: Dict[str, any]):
