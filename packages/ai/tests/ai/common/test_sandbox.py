@@ -271,6 +271,18 @@ def test_an_unlisted_module_name_is_refused_through_a_non_module_forwarder_too()
     assert "'calendar.main' is not available in the sandbox" in out['stderr']
 
 
+def test_attribute_read_does_not_probe_an_ordinary_objects_own_getattr_for_metadata(stand_in):
+    """Resolving a wrapper's origin must not call an ordinary object's own __getattr__ (CodeRabbit review of
+    PR #4400, 2026-12-16): the old check probed every non-module receiver for a __metadata__ attribute through
+    the normal attribute protocol, which falls through to a custom __getattr__ when the probed name is
+    missing, even just to read a name (``name``) the object already has.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = h.COUNTING.name', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == 'ok'
+    assert stand_in.COUNTING.misses == 0
+
+
 def test_string_template_subclass_refuses_the_debug_bit_in_its_own_flags():
     """string.Template's subclassing hook (#4303, a sibling route): a subclass's own __init_subclass__ compiles
     the pattern with cls.flags immediately, through string's own re.compile (never the wrapped one), so the
@@ -291,12 +303,21 @@ def test_string_template_subclass_without_the_debug_bit_still_works():
 
 
 def test_systemexit_whose_code_cannot_be_shown_as_text_still_ends_the_run_cleanly(capsys):
-    """A SystemExit code that raises while being formatted (e.g. an int past Python's own string-conversion
-    digit limit) must not itself escape _run()'s own SystemExit handler and reach the real stderr.
+    """A SystemExit code that raises while being formatted (an int past Python's own string-conversion digit
+    limit) must not itself escape _run()'s own SystemExit handler and reach the real stderr.
+
+    The limit is set and restored here (CodeRabbit review of PR #4400, 2026-12-16): left at whatever the
+    process default is, a disabled limit would let `repr(10**5000)` succeed, and the test would still pass
+    without ever reaching the fallback it is meant to prove.
     """
-    out = execute_sandboxed('raise SystemExit([10**5000])')
+    previous_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)  # sys.int_info.str_digits_check_threshold, the lowest non-zero limit
+    try:
+        out = execute_sandboxed('raise SystemExit([10**5000])')
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
     assert out['exit_code'] == 1
-    assert 'SystemExit' in out['stderr']
+    assert 'could not be shown as text' in out['stderr']
     assert capsys.readouterr().err == ''
 
 
@@ -305,9 +326,15 @@ def test_a_warning_raised_while_running_reaches_the_runs_own_stderr_not_the_real
 
     pytest's own warnings plugin also reassigns ``warnings.showwarning`` around a test, so the sandbox's
     override is reinstalled here; in the running engine nothing else reassigns it after sandbox.py's import.
+    ``re.purge()`` clears re's own process-wide pattern cache first (CodeRabbit review of PR #4400,
+    2026-12-16): a cache hit on this exact pattern, left by an earlier run of this same test or by any other
+    code that compiled it, answers from the cache without parsing again, so the warning would never fire.
     """
+    import re
+
     import ai.common.sandbox as sandbox
 
+    re.purge()
     monkeypatch.setattr(warnings, 'showwarning', sandbox._sandboxed_showwarning)
     out = execute_sandboxed("import re\nre.compile('[[a]')\nresult = 1")
     assert out['exit_code'] == 0, out['stderr']
@@ -1271,7 +1298,20 @@ def stand_in(monkeypatch):
     class Holder:
         shared = [0]
 
+    class Counting:
+        """An object with its own __getattr__, so a probe into a name it lacks is observable."""
+
+        name = 'ok'
+
+        def __init__(self):
+            self.misses = 0
+
+        def __getattr__(self, item):
+            self.misses += 1
+            raise AttributeError(item)
+
     module.Holder = Holder
+    module.COUNTING = Counting()
     monkeypatch.setitem(sys.modules, _STAND_IN, module)
     yield module
     # The stand-in's state is exactly as it was: nothing the script ran changed it

@@ -52,8 +52,8 @@ Each default module offers only the names a script needs, and no module object t
 | `functools.wraps`, `functools.update_wrapper` | define the wrapper function plainly |
 | `functools.singledispatch`, `functools.singledispatchmethod` | `isinstance` checks; a dict keyed by `type(x)` matches only the exact type, not subclasses |
 | `dataclasses.dataclass`, `dataclasses.make_dataclass` | `collections.namedtuple`, `typing.NamedTuple` or a dict |
-| `string.Formatter` | an f-string or the `format()` builtin (`str.format` is refused by RestrictedPython itself) |
-| `collections.UserString.format`, `collections.UserString.format_map` | an f-string or the `format()` builtin (they wrap `str`'s own `format`/`format_map`, unsafe for the same reason, and are refused however the wrapping instance is reached: through `super()`, `typing.Annotated[str, ...]`, a `types.GenericAlias` over `str`, or a class wrapped by `functools.cache`/`lru_cache`) |
+| `string.Formatter` | an f-string or the `format()` builtin (`str.format`/`format_map` are refused however their receiver is reached: directly, by RestrictedPython itself, or through a proxy that is not itself a `str` — `super()`, `typing.Annotated[str, ...]`, a `types.GenericAlias` over `str`, or a class wrapped by `functools.cache`/`lru_cache`) |
+| `collections.UserString.format`, `collections.UserString.format_map` | an f-string or the `format()` builtin (`UserString` defines its own `format`/`format_map`, calling `self.data`'s; refused by name wherever it is read, since it is not `str`'s own method and the proxy check above does not apply to it) |
 | `typing.get_type_hints`, `typing.ForwardRef` | `typing.get_origin` / `typing.get_args` on the type itself; an origin such as `list` is Python's own class, so test it with `issubclass(origin, list)` (true for a subclass too; a plain class has no origin), not `==` or `is` |
 | `typing.Type` | `type` in the annotation (`cls: type`), or no annotation (`typing.Type` stands for Python's `type`, the class that creates classes) |
 | `csv.register_dialect`, `csv.unregister_dialect` | dialect options passed to `csv.reader` or `csv.writer` |

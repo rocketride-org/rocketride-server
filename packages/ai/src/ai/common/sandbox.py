@@ -1019,19 +1019,22 @@ def _held_outside_script(obj: Any, name: str, value: Any, foreign: Dict[int, Any
     return False
 
 
+_ANNOTATED_ALIAS = type(typing.Annotated[int, 0])  # typing's own wrapper type for Annotated[...], stable since 3.9
+
+
 def _alias_origin(obj: Any) -> Any:
     """What *obj* forwards an unknown attribute read to, or ``None`` if it is not a recognized wrapper of that kind.
 
     ``typing.get_origin`` only returns non-``None`` for the specific generic-alias-like shapes it recognizes (a
     ``types.GenericAlias``, ...) and, for ``typing.Annotated[X, ...]``, deliberately returns ``Annotated`` itself
     (its own documented asymmetry), not ``X`` — ``Annotated``'s wrapped value is read directly off ``__origin__``
-    instead, keyed on its own ``__metadata__`` (present on an ``Annotated`` alias, absent otherwise). An ordinary
-    object, including one the script builds itself, matches neither case and reads as ``None``: at worst, a
-    script-crafted object with its own ``__metadata__``/``__origin__`` attributes makes later checks treat it as
-    if it forwarded to whatever ``__origin__`` names, which only ever narrows what it may then read, never widens it.
+    instead. *obj* is matched by its exact type (``_ANNOTATED_ALIAS``), never by probing it for a ``__metadata__``
+    attribute: that probe ran through the ordinary attribute protocol on every non-module receiver this guard
+    saw, which calls an object's own ``__getattr__`` even to read an attribute it already has, every time, not
+    only for an Annotated alias (CodeRabbit review of PR #4400, 2026-12-16).
     """
-    if hasattr(obj, '__metadata__'):
-        return getattr(obj, '__origin__', None)
+    if type(obj) is _ANNOTATED_ALIAS:
+        return obj.__origin__
     return typing.get_origin(obj)
 
 
@@ -1563,11 +1566,13 @@ def execute_sandboxed(
     timed_out = False
     stderr = ''
     exit_code = 0
+    # Outside _run(), not inside it: a timeout response is built while the thread is still running, so it
+    # must be able to read whatever the sink already holds (CodeRabbit review of PR #4400, 2026-12-16).
+    warning_sink: list = []
 
     def _run() -> None:
         nonlocal stderr, exit_code
         ident = threading.get_ident()
-        warning_sink: list = []
         with _WARNING_SINKS_LOCK:
             _WARNING_SINKS[ident] = warning_sink
         try:
@@ -1603,6 +1608,8 @@ def execute_sandboxed(
     if thread.is_alive():
         timed_out = True
         stderr = f'[Execution timed out after {effective_timeout}s]'
+        if warning_sink:
+            stderr += '\n' + '\n'.join(list(warning_sink))
         exit_code = -1
 
     # ── 6. Collect output ──────────────────────────────────────────────
