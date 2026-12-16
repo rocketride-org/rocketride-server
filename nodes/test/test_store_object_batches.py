@@ -71,13 +71,29 @@ class _Log:
     """What the stubbed backend holds: the object IDs of each delete, and the chunks still stored.
 
     A delete removes the stored chunks of its objects, as the backend would, so a test sees what a
-    write order leaves behind, not only which deletes were sent.
+    write order leaves behind, not only which deletes were sent. A chunk written under a point ID
+    already stored overwrites it, as an upsert does.
     """
 
     def __init__(self) -> None:
         """Start empty."""
         self.deleted: list[list[str]] = []
-        self.stored: list[tuple[str, int]] = []
+        self.rows: dict[object, tuple[str, int]] = {}
+
+    @property
+    def stored(self) -> list[tuple[str, int]]:
+        """The (objectId, chunkId) of every stored chunk."""
+        return list(self.rows.values())
+
+    def add(self, object_id: str, chunk_id: int, point_id: object = None) -> None:
+        """Store a chunk, over the one stored under ``point_id`` if there is one.
+
+        Args:
+            object_id: The chunk's object.
+            chunk_id: The chunk's number.
+            point_id: The backend's ID for it; None for a backend that makes its own.
+        """
+        self.rows[object() if point_id is None else point_id] = (object_id, chunk_id)
 
     def delete(self, object_ids) -> None:
         """Record a delete and drop the stored chunks of its objects.
@@ -87,7 +103,7 @@ class _Log:
         """
         ids = list(object_ids)
         self.deleted.append(ids)
-        self.stored = [(object_id, chunk_id) for object_id, chunk_id in self.stored if object_id not in ids]
+        self.rows = {key: row for key, row in self.rows.items() if row[0] not in ids}
 
 
 class _Cursor:
@@ -102,18 +118,25 @@ class _Cursor:
         self.log = log
 
     def execute(self, sql: str, params=()) -> None:
-        """Log a DELETE by object IDs or an INSERT of one chunk.
+        """Log a DELETE by object IDs, drop the rows of a DELETE by (objectId, chunkId), or log an INSERT.
 
         Args:
             sql: The statement the driver built.
             params: Its bound values.
         """
-        if sql.startswith('DELETE'):
+        if sql.startswith('DELETE') and 'chunkId' in sql:
+            keys = [tuple(key) for key in json.loads(params[0])]
+            self.log.rows = {point: row for point, row in self.log.rows.items() if row not in keys}
+        elif sql.startswith('DELETE'):
             self.log.delete(params[0])
         elif sql.startswith('INSERT'):
             columns = [column.strip() for column in re.search(r'\(([^)]*)\)\s*VALUES', sql).group(1).split(',')]
             row = dict(zip(columns, params))
-            self.log.stored.append((row['objectId'], row['chunkId']))
+            self.log.add(row['objectId'], row['chunkId'])
+
+    def fetchall(self) -> list:
+        """No object of these tests is in the trash."""
+        return []
 
 
 def _pinecone(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
@@ -134,9 +157,9 @@ def _pinecone(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     # The store opens its index handle once, under this lock, which __init__ (skipped here) makes
     store._index_lock = threading.Lock()
     store.remove = log.delete
-    store.client.Index.return_value.upsert.side_effect = lambda vectors: log.stored.extend(
-        (vector['metadata']['objectId'], vector['metadata']['chunkId']) for vector in vectors
-    )
+    store.client.Index.return_value.upsert.side_effect = lambda vectors: [
+        log.add(vector['metadata']['objectId'], vector['metadata']['chunkId'], vector['id']) for vector in vectors
+    ]
     return store, log
 
 
@@ -158,9 +181,12 @@ def _milvus(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.client.delete.side_effect = lambda collection_name, filter: log.delete(
         json.loads(re.search(r'in (\[.*\])$', filter).group(1))
     )
-    store.client.upsert.side_effect = lambda collection_name, data: log.stored.extend(
-        (row['meta']['objectId'], row['meta']['chunkId']) for row in data
-    )
+    store.client.upsert.side_effect = lambda collection_name, data: [
+        log.add(row['meta']['objectId'], row['meta']['chunkId'], int(row['id'])) for row in data
+    ]
+    store.client.get.side_effect = lambda collection_name, ids, output_fields: [
+        {'id': i, 'meta': {'objectId': log.rows[i][0], 'chunkId': log.rows[i][1]}} for i in ids if i in log.rows
+    ]
     return store, log
 
 
@@ -221,8 +247,8 @@ def _weaviate(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.collectionObj.batch.failed_objects = []
     store.collectionObj.data.delete_many.side_effect = lambda where: log.delete([value for _, value in where])
     batch = store.collectionObj.batch.dynamic.return_value.__enter__.return_value
-    batch.add_object.side_effect = lambda properties, uuid, vector: log.stored.append(
-        (properties['objectId'], properties['chunkId'])
+    batch.add_object.side_effect = lambda properties, uuid, vector: log.add(
+        properties['objectId'], properties['chunkId']
     )
     return store, log
 
@@ -252,7 +278,7 @@ def _postgres(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
 
 
 class _VectorDoor:
-    """A vector door stand-in whose ``upsert`` applies the server backend's rule and logs into a ``_Log``.
+    """A vector door stand-in whose ``upsert`` applies the server backend's chunk 0 rule and logs into a ``_Log``.
 
     rocketride_vector sends each batch whole to one ``upsert``; the server's
     backend replaces the objects whose chunk 0 the batch holds, in batch order,
@@ -286,7 +312,8 @@ class _VectorDoor:
         replaced = list(dict.fromkeys(chunk['objectId'] for chunk in chunks if chunk['chunkId'] == 0))
         if replaced:
             self.log.delete(replaced)
-        self.log.stored.extend((chunk['objectId'], chunk['chunkId']) for chunk in chunks)
+        for chunk in chunks:
+            self.log.add(chunk['objectId'], chunk['chunkId'])
         return {'written': len(chunks)}
 
 
@@ -383,6 +410,26 @@ def test_a_batch_without_chunk_zero_deletes_nothing(store_log):
     store.addChunks(_chunks('a', [3, 4]), checkCollection=False)
     assert log.deleted == []
     assert sorted(log.stored) == [('a', 3), ('a', 4)]
+
+
+@pytest.mark.parametrize('node', ['store_milvus', 'store_pinecone', 'store_postgres'])
+def test_a_resent_chunk_replaces_its_stored_copy(monkeypatch, node):
+    """A chunk sent again overwrites its stored copy; an object sharing a token is kept, and a batch keeps a repeat."""
+    store, log = _DRIVERS[node](monkeypatch)
+    store.addChunks(_chunks('x', [3, 4]) + _chunks('x y', [3, 4]), checkCollection=False)
+    store.addChunks(_chunks('x', [3, 4, 4]), checkCollection=False)
+    assert sorted(log.stored) == [('x', 3), ('x', 4), ('x', 4), ('x y', 3), ('x y', 4)]
+
+
+def test_milvus_refuses_a_write_over_an_id_that_holds_another_chunk(monkeypatch):
+    """A 63-bit id clash is refused before the batch deletes or writes anything."""
+    store, log = _milvus(monkeypatch)
+    store.addChunks(_chunks('a', [1]), checkCollection=False)
+    [point_id] = log.rows
+    log.rows[point_id] = ('b', 7)
+    with pytest.raises(ValueError, match="holds chunk 7 of 'b', not chunk 1 of 'a'"):
+        store.addChunks(_chunks('a', [0, 1]), checkCollection=False)
+    assert log.deleted == [] and log.stored == [('b', 7)]
 
 
 def test_pinecone_never_deletes_the_control_row(monkeypatch):

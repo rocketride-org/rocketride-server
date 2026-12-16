@@ -276,6 +276,8 @@ class Store(DocumentStoreBase):
     # listDocuments and countDocuments below implement the optional listing
     # of DocumentStoreBase, so the list_documents tool is offered on this store.
     supports_document_listing = True
+    # The server matches objectId exactly and keeps an object in the trash when it is written again.
+    exact_object_match = True
 
     def __init__(self, door: Any, config: Mapping):
         """
@@ -753,6 +755,10 @@ class Store(DocumentStoreBase):
         """
         Write a batch through ``upsert``, in which the server replaces each object whose chunk 0 the batch holds.
 
+        Any other chunk replaces the stored row of its object and chunk ID, and
+        a chunk of an object in the trash is written trashed: the server
+        decides both, whatever isDeleted the chunk carries.
+
         A batch within the server's bounds (:data:`UPSERT_MAX_CHUNKS` chunks,
         :data:`UPSERT_TARGET_BYTES` on the wire) is one upsert, and the
         replacement and the insert are one unit there: an invalid new chunk
@@ -763,7 +769,8 @@ class Store(DocumentStoreBase):
         object comes before the slices that add to it and no later slice
         replaces it again: the rows kept are the unsliced upsert's, which
         replaces an object once a batch however many chunk 0s of it the batch
-        holds. Every slice goes inside ONE transaction on the door: a slice that
+        holds (one chunk ID sent twice in one batch is the exception: a later
+        slice replaces an earlier slice's copy). Every slice goes inside ONE transaction on the door: a slice that
         fails rolls back every slice, so the
         batch is whole or not written, as the driver's was. The transaction
         takes one of the target's open transaction slots only for a sliced

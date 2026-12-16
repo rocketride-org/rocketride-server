@@ -24,6 +24,7 @@
 # ------------------------------------------------------------------------------
 # Interface implementation for the Postgres store
 # ------------------------------------------------------------------------------
+import json
 import os
 from depends import depends
 
@@ -55,6 +56,11 @@ SQL_QUERIES = {
     'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
     'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId = ANY(%s)',
+    'delete_by_chunk_keys': (
+        'DELETE FROM {collection} WHERE (objectId, chunkId) IN '
+        '(SELECT k->>0, (k->>1)::bigint FROM jsonb_array_elements(%s::jsonb) AS k)'
+    ),
+    'trashed_object_ids': 'SELECT DISTINCT objectId FROM {collection} WHERE objectId = ANY(%s) AND isDeleted',
     'mark_deleted': 'UPDATE {collection} SET isDeleted = TRUE WHERE objectId = ANY(%s)',
     'mark_active': 'UPDATE {collection} SET isDeleted = FALSE WHERE objectId = ANY(%s)',
     'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s ORDER BY chunkId',
@@ -84,6 +90,8 @@ class Store(PgVectorStoreBase):
     # listDocuments and countDocuments below implement the optional listing
     # of DocumentStoreBase, so the list_documents tool is offered on this store.
     supports_document_listing = True
+    # objectId is a text column matched with =, so a write can find exactly one object's rows.
+    exact_object_match = True
 
     apikey: str | None = None
     node: str = 'postgres'
@@ -498,13 +506,24 @@ class Store(PgVectorStoreBase):
             return
 
         objectIds = self.objectIdsToReplace(chunks)
+        keys = [list(self._getDocKey(chunk)) for chunk in chunks if chunk.metadata.objectId not in objectIds]
         # Replace in one transaction: an invalid new chunk must leave the
         # previously stored document intact.
         with self._transaction() as cur:
+            # The objects in the trash, read before anything is replaced: their new chunks are written trashed
+            cur.execute(
+                SQL_QUERIES['trashed_object_ids'].format(collection=self.collection),
+                (list(dict.fromkeys(chunk.metadata.objectId for chunk in chunks)),),
+            )
+            trashed = {row[0] for row in cur.fetchall()}
             if objectIds:
                 cur.execute(SQL_QUERIES['delete_by_object_ids'].format(collection=self.collection), (objectIds,))
+            if keys:
+                cur.execute(SQL_QUERIES['delete_by_chunk_keys'].format(collection=self.collection), (json.dumps(keys),))
             for chunk in chunks:
                 data = {'content': chunk.page_content, **chunk.metadata.model_dump(), 'embedding': chunk.embedding}
+                if chunk.metadata.objectId in trashed:
+                    data['isDeleted'] = True
                 if 'vectorSize' not in data or data['vectorSize'] is None:
                     data['vectorSize'] = len(chunk.embedding) if chunk.embedding else 0
                 if 'modelName' not in data or data['modelName'] is None:

@@ -197,6 +197,21 @@ def test_every_flush_of_one_object_is_kept(store_env):
     assert _rows(raw, table) == [('big', 0, 'again'), ('big', 1, 'again')]
 
 
+def test_a_resent_chunk_replaces_its_stored_copy(store_env):
+    """A batch without chunk 0 replaces the rows of its (object, chunk) keys; an object sharing a token is kept."""
+    store, raw, table = store_env
+    store.addChunks([_doc(object_id, chunk_id) for object_id in ('x', 'x y') for chunk_id in range(3)])
+    store.addChunks([_doc('x', chunk_id, 'new') for chunk_id in (1, 2)])
+    assert _rows(raw, table) == [
+        ('x', 0, 'original'),
+        ('x', 1, 'new'),
+        ('x', 2, 'new'),
+        ('x y', 0, 'original'),
+        ('x y', 1, 'original'),
+        ('x y', 2, 'original'),
+    ]
+
+
 def test_failed_batch_rolls_back_deletion_and_partial_inserts(store_env):
     import psycopg2
 
@@ -206,17 +221,27 @@ def test_failed_batch_rolls_back_deletion_and_partial_inserts(store_env):
     store._createCollection(3)
     with raw.cursor() as cur:
         cur.execute(
-            f"INSERT INTO {table} (objectId, chunkId, content) VALUES ('a', 0, 'original'), ('b', 0, 'original'), ('c', 0, 'untouched')"
+            f"INSERT INTO {table} (objectId, chunkId, content) VALUES ('a', 0, 'original'), ('b', 0, 'original'), ('c', 0, 'untouched'), ('c', 1, 'untouched')"
         )
     raw.commit()
     bad = _doc('b')
     bad.embedding = [float('nan'), 0.0, 0.0]
     with pytest.raises(psycopg2.DataError, match='NaN'):
-        store.addChunks([_doc(content='replacement'), bad], checkCollection=False)
-    assert _rows(raw, table) == [('a', 0, 'original'), ('b', 0, 'original'), ('c', 0, 'untouched')]
+        store.addChunks([_doc(content='replacement'), _doc('c', 1, 'replacement'), bad], checkCollection=False)
+    assert _rows(raw, table) == [
+        ('a', 0, 'original'),
+        ('b', 0, 'original'),
+        ('c', 0, 'untouched'),
+        ('c', 1, 'untouched'),
+    ]
     # A failed transaction must be rolled back so this same connection works.
     store.addChunks([_doc(content='recovered')], checkCollection=False)
-    assert _rows(raw, table) == [('a', 0, 'recovered'), ('b', 0, 'original'), ('c', 0, 'untouched')]
+    assert _rows(raw, table) == [
+        ('a', 0, 'recovered'),
+        ('b', 0, 'original'),
+        ('c', 0, 'untouched'),
+        ('c', 1, 'untouched'),
+    ]
 
 
 def test_empty_batch_does_not_create_a_collection(store_env):
@@ -257,6 +282,24 @@ def _tool(store):
     )
     tool._settings = {'serverName': 'rrvector', 'expose_tools': True, 'allow_write': False}
     return tool
+
+
+def test_a_trashed_document_upserted_again_stays_trashed_and_the_answer_names_it(store_env):
+    store, raw, table = store_env
+    tool = _tool(store)
+    tool._settings['allow_write'] = True
+    store.addChunks([_doc('a', 0), _doc('a', 1), _doc('b', 0)])
+    store.markDeleted(['a'])
+
+    again = {'content': 'again', 'embedding': [1.0, 0.0, 0.0], 'embedding_model': 'test-model'}
+    result = tool.upsert({'documents': [{**again, 'object_id': 'a'}, {**again, 'object_id': 'b'}]})
+
+    assert result == {'success': True, 'count': 2, 'skipped': 0, 'trashed': ['a']}
+    with raw.cursor() as cur:
+        cur.execute(
+            f"SELECT objectId, chunkId, content, isDeleted FROM {table} WHERE objectId != 'schema' ORDER BY 1, 2"
+        )
+        assert cur.fetchall() == [('a', 0, 'again', True), ('b', 0, 'again', False)]
 
 
 @pytest.mark.parametrize('repeated_chunk_id', [False, True])

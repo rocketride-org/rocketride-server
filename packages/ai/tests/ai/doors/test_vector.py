@@ -1054,18 +1054,46 @@ def test_documents_move_between_the_active_list_and_the_trash(lite):
     assert _call(lite, 'set_deleted', collection='docs', objectIds=['b'], deleted=False) == {'updated': 0}
 
 
-def _check_a_trashed_object_written_again(backend, collection):
-    """Trash object a, then write it again from chunk 0: today it comes back out of the trash."""
+def _check_a_trashed_object_written_again_stays_trashed(backend, collection):
+    """Trash object a, then write it again from chunk 0 and past it: every new row is written trashed."""
     _call(backend, 'ensure', collection=collection, dims=2)
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0]), _chunk('a', 1, [1, 0])])
     _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0], content='again')])
-    assert _call(backend, 'list', collection=collection)['items'] == [{'objectId': 'a', 'parent': None, 'chunks': 1}]
-    assert _call(backend, 'list', collection=collection, deleted=True)['items'] == []
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='again')])
+    assert _call(backend, 'list', collection=collection)['items'] == []
+    assert _call(backend, 'list', collection=collection, deleted=True)['items'] == [
+        {'objectId': 'a', 'parent': None, 'chunks': 2}
+    ]
 
 
-def test_a_trashed_object_written_again(lite):
-    _check_a_trashed_object_written_again(lite, 'docs')
+def test_a_trashed_object_written_again_stays_trashed(lite):
+    _check_a_trashed_object_written_again_stays_trashed(lite, 'docs')
+
+
+def _check_a_resent_chunk_replaces_its_stored_copy(backend, collection):
+    """A batch without chunk 0 replaces the rows of its (object, chunk) keys; an object sharing a token is kept."""
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(
+        backend,
+        'upsert',
+        collection=collection,
+        chunks=[_chunk(o, i, [1, 0]) for o in ('x', 'x y') for i in range(3)],
+    )
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('x', i, [1, 0], content='new') for i in (1, 2)])
+    rows = _call(backend, 'get', collection=collection, filter=_filter(limit=None))['rows']
+    assert [(r['objectId'], r['chunkId'], r['content']) for r in rows] == [
+        ('x', 0, 'x:0'),
+        ('x', 1, 'new'),
+        ('x', 2, 'new'),
+        ('x y', 0, 'x y:0'),
+        ('x y', 1, 'x y:1'),
+        ('x y', 2, 'x y:2'),
+    ]
+
+
+def test_a_resent_chunk_replaces_its_stored_copy(lite):
+    _check_a_resent_chunk_replaces_its_stored_copy(lite, 'docs')
 
 
 def test_counts_are_zero_without_a_collection(lite):
@@ -1267,15 +1295,18 @@ def test_render_whole_object_still_reads_every_chunk_once(lite):
 
 
 def test_render_keeps_the_highest_id_of_a_repeated_chunk_id(lite):
-    # A second flush with no chunk 0 keeps the first one's rows, so chunk 1 is there twice: the later row is used
+    # One batch may hold chunk 1 twice and keeps both rows: the later row is used
     _call(lite, 'ensure', collection='docs', dims=2)
     _call(
         lite,
         'upsert',
         collection='docs',
-        chunks=[_chunk('a', 0, [1, 0], content='A'), _chunk('a', 1, [1, 0], content='B')],
+        chunks=[
+            _chunk('a', 0, [1, 0], content='A'),
+            _chunk('a', 1, [1, 0], content='B'),
+            _chunk('a', 1, [1, 0], content='Zz'),
+        ],
     )
-    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 1, [1, 0], content='Zz')])
     assert _call(lite, 'render', collection='docs', objectId='a') == {
         'text': 'AZz',
         'offset': 0,
@@ -1384,7 +1415,7 @@ def _append(backend, collection):
 
 
 def _rewrite_chunk(backend, collection):
-    # A later row of chunk 1: render keeps the highest id of a chunk, so the text changes
+    # Chunk 1 again: its row is replaced by one of a new id, so the text changes
     _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='XYZ')])
 
 
@@ -2467,9 +2498,14 @@ def test_live_pgvector_writes_marks_and_deletes(live_pgvector):
     assert _call(backend, 'info', collection=collection)['exists'] is False
 
 
-def test_live_pgvector_a_trashed_object_written_again(live_pgvector):
+def test_live_pgvector_a_trashed_object_written_again_stays_trashed(live_pgvector):
     backend, _, collection = live_pgvector
-    _check_a_trashed_object_written_again(backend, collection)
+    _check_a_trashed_object_written_again_stays_trashed(backend, collection)
+
+
+def test_live_pgvector_a_resent_chunk_replaces_its_stored_copy(live_pgvector):
+    backend, _, collection = live_pgvector
+    _check_a_resent_chunk_replaces_its_stored_copy(backend, collection)
 
 
 def test_live_pgvector_ensure_creates_the_table_its_index_and_the_setup_record(live_pgvector):

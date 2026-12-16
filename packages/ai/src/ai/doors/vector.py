@@ -248,6 +248,11 @@ PG_SQL = {
     'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
     'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId = ANY(%s)',
+    'delete_by_chunk_keys': (
+        'DELETE FROM {collection} WHERE (objectId, chunkId) IN '
+        '(SELECT k->>0, (k->>1)::bigint FROM jsonb_array_elements(%s::jsonb) AS k)'
+    ),
+    'trashed_object_ids': 'SELECT DISTINCT objectId FROM {collection} WHERE objectId = ANY(%s) AND isDeleted',
     'mark_deleted': 'UPDATE {collection} SET isDeleted = TRUE WHERE objectId = ANY(%s)',
     'mark_active': 'UPDATE {collection} SET isDeleted = FALSE WHERE objectId = ANY(%s)',
     # The rows render joins and versions: every row of the object's chunkId window, in id order
@@ -320,6 +325,13 @@ SQLITE_SQL = {
     'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
     'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId IN (SELECT value FROM json_each(?))',
+    'delete_by_chunk_keys': (
+        'DELETE FROM {collection} WHERE (objectId, chunkId) IN '
+        "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))"
+    ),
+    'trashed_object_ids': (
+        'SELECT DISTINCT objectId FROM {collection} WHERE objectId IN (SELECT value FROM json_each(?)) AND isDeleted'
+    ),
     'mark_deleted': 'UPDATE {collection} SET isDeleted = 1 WHERE objectId IN (SELECT value FROM json_each(?))',
     'mark_active': 'UPDATE {collection} SET isDeleted = 0 WHERE objectId IN (SELECT value FROM json_each(?))',
     'render_rows': 'SELECT id, chunkId, content FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ? ORDER BY id',
@@ -995,7 +1007,12 @@ class VectorBackend:
             return body
 
     def _upsert(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        """Write chunks in one unit; only an object whose chunk 0 is in the batch is replaced (``addChunks``)."""
+        """
+        Write chunks in one unit (``addChunks``).
+
+        An object whose chunk 0 is in the batch is replaced; any other chunk replaces the rows of its (objectId,
+        chunkId). A chunk of an object in the trash is written trashed.
+        """
         # Step 1: the arguments
         collection = _collection(args)
         chunks = args.get('chunks')
@@ -1015,10 +1032,21 @@ class VectorBackend:
                 raise DoorRefusal(f'The collection uses {have_model} but the document was encoded with {model}')
             # Step 3: every chunk is checked before anything is written
             rows = [_chunk_row(chunk, index, dims, have_model) for index, chunk in enumerate(chunks)]
-            # Step 4: the objects whose chunk 0 the batch holds start over, then every chunk is inserted
+            # Step 4: the objects in the trash, read before anything is replaced
+            objects = list(dict.fromkeys(row['objectId'] for row in rows))
+            cur.execute(self._format('trashed_object_ids', collection), (self._array(objects),))
+            trashed = {object_id for (object_id,) in cur.fetchall()}
+            # Step 5: the objects whose chunk 0 the batch holds start over, the other chunks replace their keys
             replace = list(dict.fromkeys(row['objectId'] for row in rows if row['chunkId'] == 0))
             if replace:
                 cur.execute(self._format('delete_by_object_ids', collection), (self._array(replace),))
+            keys = [[row['objectId'], row['chunkId']] for row in rows if row['objectId'] not in replace]
+            if keys:
+                cur.execute(self._format('delete_by_chunk_keys', collection), (json.dumps(keys),))
+            # Step 6: every chunk is inserted, trashed when its object was
+            for row in rows:
+                if row['objectId'] in trashed:
+                    row['isDeleted'] = True
             self._insert(cur, collection, rows)
         return {'written': len(rows)}
 

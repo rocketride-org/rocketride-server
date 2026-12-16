@@ -35,7 +35,7 @@ The configured tool-server name defaults to `postgres`.
 | `list_documents` | Lists the documents one by one, ordered by object ID, each with `object_id`, `parent`, and `chunk_count`; accepts optional `parent` (exact match), `deleted` (true lists the trash), `offset`, and `limit` (default 100, cap 1000). The reply carries `total`, `offset`, and `has_more`. |
 | `get` | Returns up to `limit` chunks (default and cap 100) of one document by `object_id`, ordered by chunk ID, with `total`, `has_more`, and `truncated`. Each call reads at most 10,000 chunks; `total` counts fetched chunks and `has_more` refers only to that fetched set. When `truncated=true`, completeness is not guaranteed, even if `has_more=false`. An object ID the table does not hold, or one in the trash, returns a failure object. |
 | `stats` | Returns the row (chunk) count of the table including its internal schema row and soft-deleted chunks, the number of active documents (`document_count`), the embedding model name, and the vector size. |
-| `upsert` | Adds or replaces a non-empty `documents` array. Each document requires content and an object ID; it can provide an embedding and embedding model or use the bound embedding provider. The chunks sent for one object ID are numbered in the order given unless each carries its own `chunkId`, which may not repeat within the call. |
+| `upsert` | Adds or replaces a non-empty `documents` array. Each document requires content and an object ID; it can provide an embedding and embedding model or use the bound embedding provider. The chunks sent for one object ID are numbered in the order given unless each carries its own `chunkId`, which may not repeat within the call. A document in the trash stays there: its new chunks are written trashed and the reply lists it in `trashed`. |
 | `delete` | Deletes the chunks of a non-empty `object_ids` array for good; the reply echoes the distinct IDs and `deleted_count`, their number (not the documents found). |
 | `soft_delete` | Moves the documents of a non-empty `object_ids` array to the trash, keeping their chunks; the reply echoes the distinct IDs and `matched_chunks`, the chunk rows the table held for them. |
 | `restore` | Takes the documents of a non-empty `object_ids` array out of the trash, with the same reply as `soft_delete`. A document removed with `delete` cannot be restored. |
@@ -104,7 +104,7 @@ A save checks the table's name and probes nothing: the connection is the keyring
 
 ### Search and document lifecycle
 
-Semantic search requires an embedding. Keyword search performs a `LIKE` match on content with the metadata filters. A batch that holds an object's chunk 0 replaces that object's existing rows with the new chunks in one transaction, so a re-ingest replaces the object; a batch without chunk 0 adds its chunks to the stored ones, so an object written in several batches keeps them all. Rows get generated IDs, so a batch without chunk 0 that repeats a chunk number already stored keeps both copies; to change a chunk, write the object again from chunk 0. The store can mark chunks deleted or active, and its default filters exclude marked-deleted chunks.
+Semantic search requires an embedding. Keyword search performs a `LIKE` match on content with the metadata filters. A batch that holds an object's chunk 0 replaces that object's existing rows with the new chunks in one transaction, so a re-ingest replaces the object; a batch without chunk 0 adds its chunks to the stored ones, so an object written in several batches keeps them all. A chunk of a batch without chunk 0 replaces the stored rows of the same object ID and chunk ID, in the same transaction, so a re-sent batch leaves one copy. A chunk of an object in the trash is written trashed, so a re-ingest does not undo a soft delete. The store can mark chunks deleted or active, and its default filters exclude marked-deleted chunks.
 
 Semantic search orders by the chosen pgvector distance operator and checks that
 the stored embedding model is compatible before searching. Unlike the other
@@ -138,8 +138,11 @@ managed store, not the routine way to restrict a query.
 Rendering retrieves an object's chunks in `chunkId` order and sends joined text to the callback in `renderChunkSize` groups. The node's document count is a count of rows in the table.
 
 When a batch holds an object's chunk 0, the runtime removes that object's
-existing rows and inserts the batch in one transaction. If the write fails, the
-transaction rolls back and the previous rows remain in place.
+existing rows and inserts the batch in one transaction; any other chunk replaces
+the rows of its object ID and chunk ID in that transaction. If the write fails,
+the transaction rolls back and the previous rows remain in place. The table has
+no index on `objectId` and no unique key, so these replacements scan the table,
+and two writers of the same chunk at the same moment can still leave two rows.
 
 ## Upstream docs
 

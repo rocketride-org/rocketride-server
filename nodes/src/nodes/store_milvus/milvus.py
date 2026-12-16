@@ -44,8 +44,7 @@ from pymilvus import MilvusClient, DataType
 
 import re
 import json
-import uuid
-import random
+import hashlib
 import engLib
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
@@ -575,6 +574,23 @@ class Store(DocumentStoreBase):
         if checkCollection and not self.createCollection(chunks):
             return
 
+        # Each chunk's id: a 63-bit hash of its key (chunkKeys), so a chunk sent again replaces its stored copy
+        ids = [int.from_bytes(hashlib.sha256(key.bytes).digest()[:8], 'big') >> 1 for key in self.chunkKeys(chunks)]
+
+        # A 63-bit id can be another chunk's: such a write is refused before anything is deleted or written
+        wanted = dict(zip(ids, (self._getDocKey(chunk) for chunk in chunks)))
+        if len(wanted) < len(ids):
+            raise ValueError('two chunks of the batch hash to one Milvus id; nothing of the batch was written')
+        for start in range(0, len(ids), self.bulkInsertBatchSize):
+            batchIds = ids[start : start + self.bulkInsertBatchSize]
+            for row in self.client.get(collection_name=self.collection, ids=batchIds, output_fields=['meta']):
+                stored = (row['meta'].get('objectId'), row['meta'].get('chunkId'))
+                if stored != wanted[row['id']]:
+                    raise ValueError(
+                        f'Milvus id {row["id"]} holds chunk {stored[1]} of {stored[0]!r}, not chunk '
+                        f'{wanted[row["id"]][1]} of {wanted[row["id"]][0]!r}; nothing of the batch was written'
+                    )
+
         # The objects this batch starts over
         objectIds = self.objectIdsToReplace(chunks)
 
@@ -604,7 +620,7 @@ class Store(DocumentStoreBase):
             batch = []
 
         # For each document
-        for chunk in chunks:
+        for chunk, chunkId in zip(chunks, ids):
             # Get the embedding
             embedding = chunk.embedding
 
@@ -612,9 +628,8 @@ class Store(DocumentStoreBase):
             if embedding is None:
                 raise Exception('No embedding in document')
 
-            # Append the points // create a unique identifier that fits into an int64 id field
             tmp_struct = {
-                'id': np.int64(((uuid.uuid1().time & 0x1FFFFFFFF) << 27) | random.getrandbits(27)),
+                'id': np.int64(chunkId),
                 'vector': embedding,
                 'content': chunk.page_content,
                 # A plain dict without the None fields: pymilvus encodes the JSON field itself, and Doc
