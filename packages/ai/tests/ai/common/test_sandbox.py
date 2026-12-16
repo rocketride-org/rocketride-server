@@ -305,6 +305,47 @@ def test_a_wrapper_chain_past_the_forwarding_limit_is_refused_not_treated_as_ord
     assert 'A wrapper chain this deep cannot be checked in the sandbox' in out['stderr']
 
 
+def test_a_wrapper_chain_past_the_forwarding_limit_is_refused_for_copy_too():
+    """The same refusal holds for copy, not only re: CodeRabbit's own reproduction of this finding used
+    copy.deepcopy's memo-poisoning route (#4302's original class of issue) through the same _forwarded_module,
+    not the DEBUG bit (CodeRabbit review of PR #4400, 2026-12-16). Past the limit, the module-keyed override
+    that substitutes the safe deepcopy is skipped the same way the module name-list is: both are keyed on the
+    module _forwarded_module failed to find.
+    """
+    code = (
+        'import copy\n'
+        'alias = copy\n'
+        'for _ in range(7):\n'
+        '    alias = type(list[int])(alias, ())\n'
+        'alias.deepcopy([1, 2], {})\n'
+        'result = 1\n'
+    )
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 1
+    assert 'A wrapper chain this deep cannot be checked in the sandbox' in out['stderr']
+
+
+@pytest.mark.full
+def test_a_warning_raised_before_a_timeout_is_not_duplicated_in_the_response(monkeypatch):
+    """A warning raised just before a run times out must reach stderr exactly once, not twice (CodeRabbit
+    review of PR #4400, 2026-12-16, which named this exact gap: no test combined a warning with a timeout).
+    The worker's own finally merges warning_sink into stderr on completion; the timeout branch builds its own
+    response from the same sink. Without the timeout branch taking exclusive ownership, a worker that
+    finishes shortly after the timeout is declared could merge the sink in again on top of the published
+    response.
+    """
+    import re
+
+    import ai.common.sandbox as sandbox
+
+    re.purge()
+    monkeypatch.setattr(warnings, 'showwarning', sandbox._sandboxed_showwarning)
+    out = execute_sandboxed("import re, time\nre.compile('[[a]')\ntime.sleep(2)\nresult = 1", timeout=1)
+    assert out['timed_out'] is True
+    assert out['exit_code'] == -1
+    assert out['stderr'].count('FutureWarning') == 1
+
+
 def test_the_warning_sink_stops_growing_past_its_cap():
     """_sandboxed_showwarning must stop appending once a run's sink already holds the cap's worth, so a run
     that provokes many distinct warnings cannot grow the host process's own buffer without limit (CodeRabbit
