@@ -1054,6 +1054,20 @@ def test_documents_move_between_the_active_list_and_the_trash(lite):
     assert _call(lite, 'set_deleted', collection='docs', objectIds=['b'], deleted=False) == {'updated': 0}
 
 
+def _check_a_trashed_object_written_again(backend, collection):
+    """Trash object a, then write it again from chunk 0: today it comes back out of the trash."""
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0]), _chunk('a', 1, [1, 0])])
+    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 0, [1, 0], content='again')])
+    assert _call(backend, 'list', collection=collection)['items'] == [{'objectId': 'a', 'parent': None, 'chunks': 1}]
+    assert _call(backend, 'list', collection=collection, deleted=True)['items'] == []
+
+
+def test_a_trashed_object_written_again(lite):
+    _check_a_trashed_object_written_again(lite, 'docs')
+
+
 def test_counts_are_zero_without_a_collection(lite):
     assert _call(lite, 'set_deleted', collection='none', objectIds=['a'], deleted=True) == {'updated': 0}
     assert _call(lite, 'set_deleted', collection='none', objectIds=['a'], deleted=False) == {'updated': 0}
@@ -2451,6 +2465,11 @@ def test_live_pgvector_writes_marks_and_deletes(live_pgvector):
     assert _committed(admin, collection) == ['o00']
     assert _call(backend, 'drop', collection=collection) == {}
     assert _call(backend, 'info', collection=collection)['exists'] is False
+
+
+def test_live_pgvector_a_trashed_object_written_again(live_pgvector):
+    backend, _, collection = live_pgvector
+    _check_a_trashed_object_written_again(backend, collection)
 
 
 def test_live_pgvector_ensure_creates_the_table_its_index_and_the_setup_record(live_pgvector):
