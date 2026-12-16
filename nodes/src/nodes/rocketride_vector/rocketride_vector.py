@@ -141,9 +141,11 @@ _METADATA_KEYS = frozenset(
         'vectorSize',
         'id',
         # A hybrid search's rank in its keyword and meaning lists (None: not in that list), so the
-        # retrieval scores can compare each list alone with the merge; absent on any other search
+        # retrieval scores can compare each list alone with the merge, and its similarity score in the
+        # meaning list (None: not in it), which MCP search's relevance floor reads; absent on any other search
         'keywordRank',
         'meaningRank',
+        'meaningScore',
     }
 )
 
@@ -329,6 +331,8 @@ class Store(DocumentStoreBase):
         if self.hybrid:
             self.meaning_floor = self._retry_threshold()
             self.threshold_search = 0.0
+        # How the door merges the two lists: 'standard' unless the pipeline names another (MCP search: 'catalog')
+        self.hybrid_ranking = config.get('hybrid_ranking') or 'standard'
 
         # A collection with more than one setup record is named once per Store,
         # not on every read that finds it
@@ -598,6 +602,8 @@ class Store(DocumentStoreBase):
                 filter=_filter_json(docFilter),
                 min_score=self.meaning_floor,
                 metric=self.metric,
+                # Named only when not the standard: that call stays the one an older rocketlib takes
+                **({'ranking': self.hybrid_ranking} if self.hybrid_ranking != 'standard' else {}),
             )
             return self._to_docs(chunks)
 

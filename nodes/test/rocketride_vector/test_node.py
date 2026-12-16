@@ -299,9 +299,10 @@ class FakeVector:
         ef_search=None,
         metric=None,
         with_embeddings=False,
+        **named,
     ):
         # The filtered rows, newest first, each with a merged score: the tests check what the node sends and keeps,
-        # not the backend's ranking
+        # not the backend's ranking. ``named``: the arguments a call names only when it needs them (ranking)
         self._log(
             'hybrid',
             collection,
@@ -313,10 +314,17 @@ class FakeVector:
             ef_search=ef_search,
             metric=metric,
             with_embeddings=with_embeddings,
+            **named,
         )
+        # The first row is also the nearest, with its similarity score
         found = [row for row in reversed(self._rows(collection)) if self._match(row, filter)][:limit]
         return [
-            dict(self._out(row, with_embeddings, score=1 / (61 + rank)), keywordRank=rank + 1, meaningRank=None)
+            dict(
+                self._out(row, with_embeddings, score=1 / (61 + rank)),
+                keywordRank=rank + 1,
+                meaningRank=1 if rank == 0 else None,
+                meaningScore=0.75 if rank == 0 else None,
+            )
             for rank, row in enumerate(found)
         ]
 
@@ -1529,13 +1537,43 @@ def test_hybrid_search_makes_the_table_with_keywords_and_answers_in_the_doors_me
     # Merged scores order the list and sit far below the threshold, which the server already applied
     (answer,) = answers
     assert [doc['metadata']['objectId'] for doc in json.loads(answer.getText())] == ['b', 'a']
-    # Each hit keeps its rank in both lists, for the retrieval scores (p08-local)
+    # Each hit keeps its rank in both lists, for the retrieval scores (p08-local), and its similarity score
+    # in the meaning list, for MCP search's relevance floor
     assert [
-        (doc['metadata']['keywordRank'], doc['metadata'].get('meaningRank')) for doc in json.loads(answer.getText())
+        (doc['metadata']['keywordRank'], doc['metadata'].get('meaningRank'), doc['metadata'].get('meaningScore'))
+        for doc in json.loads(answer.getText())
     ] == [
-        (1, None),
-        (2, None),
+        (1, 1, 0.75),
+        (2, None, None),
     ]
+
+
+def test_hybrid_search_sends_no_ranking_by_default_and_the_pipelines_ranking_when_it_names_one(door):
+    question = Question(
+        type=QuestionType.SEMANTIC,
+        questions=[QuestionText(text='invoice totals', embedding=_unit(1, 0.1), embedding_model='test-model')],
+    )
+
+    def ask(**settings):
+        inst = _instance(door, hybrid=True, **settings)
+        inst.writeDocuments([_doc('a', _unit(1, 0))])
+        inst.instance = SimpleNamespace(getListeners=lambda: ['answers'], writeAnswers=lambda _: None)
+        with pytest.raises(Exception):  # preventDefault: the lane was handled
+            inst.writeQuestions(question)
+        return door.last('hybrid')[1]
+
+    # A pipeline that names no ranking, or the standard one, makes the call it made before the setting existed
+    assert 'ranking' not in ask()
+    assert 'ranking' not in ask(hybrid_ranking='standard')
+    assert ask(hybrid_ranking='catalog')['ranking'] == 'catalog'
+    # The schema: standard by default, the two rankings the door knows, hidden from the config panel, never a call's
+    assert _resolve({})['hybrid_ranking'] == 'standard'
+    assert _resolve({'hybrid': True, 'hybrid_ranking': 'catalog'})['hybrid_ranking'] == 'catalog'
+    with pytest.raises(ConfigError, match='hybrid_ranking'):
+        _resolve({'hybrid_ranking': 'bm25'})
+    definition = _service()['propertyDefinitions']['rrvector.hybrid_ranking']
+    assert definition['hidden'] is True and 'param' not in definition
+    assert [value for value, _ in definition['enum']] == ['standard', 'catalog']
 
 
 def test_the_tools_round_trip_over_the_door(door):

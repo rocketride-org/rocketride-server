@@ -4975,8 +4975,154 @@ def test_live_pgvector_hybrid_merges_an_exact_keyword_hit_and_a_close_meaning_hi
     assert by_id['close']['keywordRank'] is None and by_id['close']['meaningRank'] is not None
     assert by_id['both']['keywordRank'] is not None and by_id['both']['meaningRank'] is not None
     assert [row['score'] for row in rows] == sorted((row['score'] for row in rows), reverse=True)
+    # A meaning hit carries the similarity score a search gives it (cosine 1 - distance); a keyword-only hit none
+    assert by_id['exact']['meaningScore'] is None
+    for name in ('both', 'close'):
+        near = np.array(dict((row[0], row[1]) for row in _HYBRID_ROWS)[name])
+        assert by_id[name]['meaningScore'] == pytest.approx(near[0] / np.linalg.norm(near), abs=1e-6)
     # Each hit is the whole stored row, the keyword column never among its fields
-    assert set(rows[0]) == ROW_FIELDS | {'score', 'keywordRank', 'meaningRank'}
+    assert set(rows[0]) == ROW_FIELDS | {'score', 'keywordRank', 'meaningRank', 'meaningScore'}
+
+
+#: The hybrid statement before rankings could be named (``7edcbd533``): every pipeline's hybrid search ran it.
+_HYBRID_SEARCH_BEFORE_RANKINGS = (
+    "WITH q AS (SELECT pg_catalog.replace(pg_catalog.plainto_tsquery('pg_catalog.english'::pg_catalog.regconfig, "
+    "%s)::pg_catalog.text, ' & ', ' | ')::pg_catalog.tsquery AS query), "
+    'keyword AS (SELECT id, pg_catalog.row_number() OVER '
+    '(ORDER BY pg_catalog.ts_rank_cd(keywords, q.query) DESC, id) AS rank '
+    'FROM {collection}, q WHERE (keywords OPERATOR(pg_catalog.@@) q.query) {and_filter} ORDER BY rank LIMIT %s), '
+    'meaning AS (SELECT id, distance, pg_catalog.row_number() OVER (ORDER BY distance, id) AS rank '
+    'FROM (SELECT id, embedding {similarity_operator} %s AS distance FROM {collection} {where_clause} '
+    'ORDER BY distance LIMIT %s) AS nearest WHERE {keep}), '
+    'fused AS (SELECT COALESCE(keyword.id, meaning.id) AS hit, keyword.rank AS keyword_rank, '
+    'meaning.rank AS meaning_rank, meaning.distance AS meaning_distance, '
+    'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
+    '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) keyword.rank), 0) OPERATOR(pg_catalog.+) '
+    'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
+    '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) meaning.rank), 0) AS fused '
+    'FROM keyword FULL JOIN meaning ON (keyword.id OPERATOR(pg_catalog.=) meaning.id)) '
+    'SELECT found.*, fused.fused, fused.keyword_rank, fused.meaning_rank, fused.meaning_distance '
+    'FROM fused JOIN {collection} AS found ON (found.id OPERATOR(pg_catalog.=) fused.hit) '
+    'ORDER BY fused.fused DESC, found.id LIMIT %s'
+)
+
+#: MCP search's ranking as climber A wrote it (``931634136``): the statement and the parts it put in.
+_HYBRID_SEARCH_CLIMBER_A = _HYBRID_SEARCH_BEFORE_RANKINGS.replace(
+    'ts_rank_cd(keywords, q.query)', 'ts_rank_cd(keywords, q.query, {normalization})'
+).replace(
+    'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) (',
+    'COALESCE({keyword_weight}::pg_catalog.float8 OPERATOR(pg_catalog./) (',
+    1,
+)
+_CLIMBER_A_PARTS = {'k': 5, 'keyword_weight': repr(float(0.6)), 'normalization': 1}
+
+#: Rows on which the two rankings disagree, for the question 'invoice totals' near [1, 0, 0]. 'words' holds both words
+#: and lies opposite (keyword list only); 'near' lies nearest without them (meaning list only); 'long' holds the words
+#: many times in a long text and lies opposite; 'also' holds one word and lies close.
+_RANKING_ROWS = [
+    ('words', [-1.0, 0.0, 0.0], 'invoice totals', '@org'),
+    ('near', [1.0, 0.0, 0.0], 'Pull the amounts out of billing paperwork', '@org'),
+    (
+        'long',
+        [-1.0, 0.1, 0.0],
+        ' '.join(['invoice totals and'] + ['quarterly ledger notes'] * 40 + ['invoice'] * 6),
+        '@org',
+    ),
+    ('also', [1.0, 0.4, 0.0], 'Sum the totals of a spreadsheet column', '@org'),
+]
+
+
+def _record_statements(monkeypatch):
+    """Every statement the Postgres store reads rows with, in order."""
+    seen = []
+    rows = vector._PgStore.rows
+
+    def record(self, cur, statement, *rest, **named):
+        seen.append(statement)
+        return rows(self, cur, statement, *rest, **named)
+
+    monkeypatch.setattr(vector._PgStore, 'rows', record)
+    return seen
+
+
+def test_live_pgvector_hybrid_by_default_runs_the_statement_it_ran_before_rankings_and_answers_the_same(
+    live_pgvector, monkeypatch
+):
+    backend, _, collection = live_pgvector
+    _hybrid_seed(backend, collection, _RANKING_ROWS)
+    seen = _record_statements(monkeypatch)
+
+    default = _hybrid(backend, collection)
+    standard = _hybrid(backend, collection, ranking='standard')
+    unnamed = _hybrid(backend, collection, ranking=None)
+    monkeypatch.setitem(vector.PG_SQL, 'hybrid_search', _HYBRID_SEARCH_BEFORE_RANKINGS)
+    before = _hybrid(backend, collection)
+
+    # The same SQL, byte for byte, and the same rows in the same order with the same scores and ranks
+    assert len(seen) == 4 and seen[0] == seen[1] == seen[2] == seen[3]
+    assert 'ts_rank_cd(keywords, q.query) DESC' in seen[0] and 'COALESCE(1::pg_catalog.float8' in seen[0]
+    assert default == standard == unnamed == before
+    # The long row's many matches put it first on the keyword list, and level with the nearest row (id breaks it)
+    assert [(row['objectId'], row['keywordRank'], row['meaningRank']) for row in default] == [
+        ('also', 3, 2),
+        ('near', None, 1),
+        ('long', 1, None),
+        ('words', 2, None),
+    ]
+    # Reciprocal rank fusion at 60, both lists weighed the same
+    for row in default:
+        expected = sum(1 / (60 + rank) for rank in (row['keywordRank'], row['meaningRank']) if rank is not None)
+        assert row['score'] == pytest.approx(expected, abs=1e-12)
+
+
+def test_live_pgvector_hybrid_named_catalog_runs_climber_as_ranking(live_pgvector, monkeypatch):
+    backend, admin, collection = live_pgvector
+    _hybrid_seed(backend, collection, _RANKING_ROWS)
+    seen = _record_statements(monkeypatch)
+
+    catalog = _hybrid(backend, collection, ranking='catalog')
+    standard = _hybrid(backend, collection)
+    monkeypatch.setitem(vector.PG_SQL, 'hybrid_search', _HYBRID_SEARCH_CLIMBER_A)
+    monkeypatch.setitem(vector.HYBRID_RANKINGS, 'catalog', _CLIMBER_A_PARTS)
+    climber_a = _hybrid(backend, collection, ranking='catalog')
+
+    # The statement climber A ran, byte for byte, and its answer
+    assert seen[0] == seen[2] and catalog == climber_a
+    assert 'ts_rank_cd(keywords, q.query, 1) DESC' in seen[0] and 'COALESCE(0.6::pg_catalog.float8' in seen[0]
+    # The keyword list ranks by length (ts_rank_cd normalization 1); the merge weighs a keyword rank 0.6, at 5
+    with admin.cursor() as cur:
+        cur.execute(
+            f'SELECT objectId FROM {collection} '  # noqa: S608
+            "WHERE keywords @@ to_tsquery('english', 'invoice | totals') "
+            "ORDER BY ts_rank_cd(keywords, to_tsquery('english', 'invoice | totals'), 1) DESC, id"
+        )
+        by_length = [row[0] for row in cur.fetchall()]
+    assert [row['objectId'] for row in sorted(catalog, key=lambda row: row['keywordRank'] or 99)][
+        : len(by_length)
+    ] == by_length
+    for row in catalog:
+        expected = (0.6 / (5 + row['keywordRank']) if row['keywordRank'] else 0) + (
+            1 / (5 + row['meaningRank']) if row['meaningRank'] else 0
+        )
+        assert row['score'] == pytest.approx(expected, abs=1e-12)
+    # On these rows the two rankings disagree: by length the short exact row passes the long one on the keyword
+    # list, and a keyword-only hit falls behind the nearest row
+    assert [(row['objectId'], row['keywordRank'], row['meaningRank']) for row in catalog] == [
+        ('also', 3, 2),
+        ('near', None, 1),
+        ('words', 1, None),
+        ('long', 2, None),
+    ]
+    assert [row['objectId'] for row in standard] == ['also', 'near', 'long', 'words']
+
+
+def test_hybrid_refuses_a_ranking_it_does_not_know(live_pgvector):
+    backend, _, collection = live_pgvector
+    _hybrid_seed(backend, collection)
+
+    for ranking in ('bm25', 5, ['catalog']):
+        with pytest.raises(ValueError, match='ranking must be one of standard, catalog'):
+            _hybrid(backend, collection, ranking=ranking)
 
 
 def test_live_pgvector_a_parents_filter_reads_only_rows_under_those_parents(live_pgvector):
