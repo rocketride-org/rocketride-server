@@ -1249,7 +1249,13 @@ class WebServer:
 
     async def _refuse(self, scope, receive, send) -> None:
         """Answer 401, as authentication does, to a request a public-path predicate let through."""
-        response = self._format_request_error(Request(scope, receive), 'Authentication required')
+        request = Request(scope, receive)
+        response = self._format_request_error(request, 'Authentication required')
+        # The same challenge authenticate_request sends, so a client refused
+        # here can still discover the authorization server. No credential was
+        # checked, so it carries no error code (RFC 6750 3.1).
+        if oauth_resource.covers_request_path(request.url.path):
+            response.headers['WWW-Authenticate'] = oauth_resource.www_authenticate_value()
         await response(scope, receive, send)
 
     def _guarded_route_class(self, base: type) -> type:
