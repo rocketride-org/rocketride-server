@@ -218,9 +218,19 @@ KIND_DOCUMENT_CHANGED = 'document_changed'
 #: The most chunks one ``upsert`` takes.
 MAX_UPSERT_CHUNKS = MAX_ROWS
 
-#: Reciprocal rank fusion's constant: each list of a hybrid search adds 1 / (RRF_K + rank) to a row's merged score
-#: (Cormack, Clarke and Buettcher, 2009), so a row high on both lists passes a row first on only one.
-RRF_K = 60
+#: Reciprocal rank fusion's constant: each list of a hybrid search adds weight / (RRF_K + rank) to a row's merged
+#: score (Cormack, Clarke and Buettcher, 2009), so a row high on both lists passes a row first on only one. 60 suits
+#: long lists from many systems; the two lists here are short and their first few rows carry the signal, so a
+#: smaller constant lets a first place count for more than a tenth one.
+RRF_K = 10
+
+#: The weight of a keyword rank in the merge, a meaning rank's being 1. A word match is weaker evidence than a close
+#: meaning: one shared common word ("file", "report") places a row on the keyword list, so a keyword rank counts half.
+KEYWORD_WEIGHT = 0.5
+
+#: ts_rank_cd's normalization for the keyword list: 1 divides a row's rank by 1 + the log of its length in words,
+#: so a long row does not outrank a short one on the number of times it happens to use the query's words.
+KEYWORD_RANK_NORMALIZATION = 1
 
 #: How deep each list of a hybrid search reads: this many times the rows asked for, so a row just under the limit
 #: on both lists still reaches the merge.
@@ -482,22 +492,23 @@ PG_SQL = {
     ),
     'create_keywords_index': 'CREATE INDEX ON {collection} USING gin (keywords)',
     # Ranked hybrid search. The keyword list: rows holding any of the text's words (plainto_tsquery's own output
-    # with its ANDs made ORs), best ts_rank_cd first. The meaning list: the nearest rows, as a bounded search reads
-    # them, that {keep} keeps. Each list's first %s rows, ranked 1, 2, ...; a row's merged score adds
-    # 1 / ({k} + rank) for each list that holds it; the first %s rows by merged score, each whole, with
-    # the distance of each meaning hit (the caller's relevance floor reads its score).
+    # with its ANDs made ORs), best ts_rank_cd first, normalized by length. The meaning list: the nearest rows, as a
+    # bounded search reads them, that {keep} keeps. Each list's first %s rows, ranked 1, 2, ...; a row's merged score
+    # adds {keyword_weight} / ({k} + rank) for the keyword list and 1 / ({k} + rank) for the meaning list; the first
+    # %s rows by merged score, each whole, with the distance of each meaning hit (the caller's relevance floor reads
+    # its score).
     'hybrid_search': (
         "WITH q AS (SELECT pg_catalog.replace(pg_catalog.plainto_tsquery('pg_catalog.english'::pg_catalog.regconfig, "
         "%s)::pg_catalog.text, ' & ', ' | ')::pg_catalog.tsquery AS query), "
         'keyword AS (SELECT id, pg_catalog.row_number() OVER '
-        '(ORDER BY pg_catalog.ts_rank_cd(keywords, q.query) DESC, id) AS rank '
+        '(ORDER BY pg_catalog.ts_rank_cd(keywords, q.query, {normalization}) DESC, id) AS rank '
         'FROM {collection}, q WHERE (keywords OPERATOR(pg_catalog.@@) q.query) {and_filter} ORDER BY rank LIMIT %s), '
         'meaning AS (SELECT id, distance, pg_catalog.row_number() OVER (ORDER BY distance, id) AS rank '
         'FROM (SELECT id, embedding {similarity_operator} %s AS distance FROM {collection} {where_clause} '
         'ORDER BY distance LIMIT %s) AS nearest WHERE {keep}), '
         'fused AS (SELECT COALESCE(keyword.id, meaning.id) AS hit, keyword.rank AS keyword_rank, '
         'meaning.rank AS meaning_rank, meaning.distance AS meaning_distance, '
-        'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
+        'COALESCE({keyword_weight}::pg_catalog.float8 OPERATOR(pg_catalog./) '
         '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) keyword.rank), 0) OPERATOR(pg_catalog.+) '
         'COALESCE(1::pg_catalog.float8 OPERATOR(pg_catalog./) '
         '({k}::pg_catalog.float8 OPERATOR(pg_catalog.+) meaning.rank), 0) AS fused '
@@ -2826,6 +2837,8 @@ class _PgStore(_Store):
             and_filter=and_filter,
             keep=_search_keep(metric, floor),
             k=RRF_K,
+            keyword_weight=repr(float(KEYWORD_WEIGHT)),
+            normalization=int(KEYWORD_RANK_NORMALIZATION),
         )
 
         def hit(record: Dict[str, Any]) -> Dict[str, Any]:
