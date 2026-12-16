@@ -38,6 +38,8 @@ CONNECTION_PROFILE = 'connection'
 MAX_RECALL_LIMIT = 200
 # endGlobal must not hang a pipe teardown on a wedged connection close.
 _CLOSE_TIMEOUT = 5
+# Seconds beginGlobal waits for the bridge loop to start running
+_START_TIMEOUT = 5
 
 
 class IGlobal(IGlobalBase):
@@ -104,7 +106,11 @@ class IGlobal(IGlobalBase):
         self._pending_lock = threading.Lock()
         self._connect_lock = threading.Lock()
         self._loop = self.process.new_event_loop()
+        # run() refuses a loop that is not running yet: the bridge loop runs before beginGlobal returns
+        running = threading.Event()
+        self._loop.call_soon(running.set)
         self._loop_thread = self.process.thread(self._run_loop, name='tool_laserdata_memory-loop', daemon=True)
+        running.wait(_START_TIMEOUT)
 
     def _fetch_connection(self) -> str:
         """
