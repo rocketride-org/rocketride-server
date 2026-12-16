@@ -190,7 +190,8 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	// A new session (a reconnect, an edited connection) drops the old one's call, so its answer is never shown.
 	const { dropRun } = runner;
 	useEffect(() => () => dropRun('The connection changed, so the answer to the last run was dropped. The query may still be running on the node.'), [session, dropRun]);
-	const writes = useWriteRunner(session, endpoint.key);
+	// A write's answer or failure lives in the Write drawer, so it opens when the write settles.
+	const writes = useWriteRunner(session, endpoint.key, () => setDrawer('write'));
 	const shown = runner.selectedRun !== null ? runner.runs[runner.selectedRun] ?? null : null;
 	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
 	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);

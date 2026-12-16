@@ -28,7 +28,8 @@
 // read sent here is asked about too. Runs go through the shared statement
 // runner with graph/writeConfig.ts hooks, never superseded; QueryView holds
 // that runner (useWriteRunner) above its connection gate, so a write dropped by
-// a reconnect still says so when the drawer comes back. Once the node
+// a reconnect still says so when the drawer comes back, and a write that
+// answers or fails with the drawer closed opens it again. Once the node
 // refuses `execute`, the button is disabled with the node's sentence until
 // Try again; that is the app's memory of the refusal, not a permission check.
 // Writes are not recorded in History.
@@ -62,13 +63,15 @@ export type WriteRunner = IStatementRunner<IWriteRun, IGraphFailureNotice>;
  *
  * @param session - The connection's session, or null while not connected.
  * @param key - The endpoint key whose execute gate a refusal closes.
+ * @param onSettled - Fired when a write answers or fails, so the view can open the drawer that shows it.
  * @returns The runner.
  */
-export function useWriteRunner(session: GraphSession | null, key: string): WriteRunner {
+export function useWriteRunner(session: GraphSession | null, key: string, onSettled: () => void): WriteRunner {
 	const runner = useStatementRunner({
 		...writeRunHooks(session, key),
 		onFinished: (end) => {
 			if (end.shown) announce(`The write finished: ${end.shown.affected ?? 0} affected`);
+			onSettled();
 		},
 	});
 	// A new session drops the old one's call, so its answer is never shown.
