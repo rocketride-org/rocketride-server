@@ -19,14 +19,17 @@ import collections
 import enum
 import functools
 import importlib
+import json
 import keyword
 import os
 import sys
+import threading
 import types
 import typing
 
 import pytest
 
+import ai.common.sandbox as sandbox_mod
 from ai.common.sandbox import _DEFAULT_ALLOWED_MODULES, execute_sandboxed
 
 
@@ -83,6 +86,160 @@ def test_complex_object_falls_back_to_repr():
     assert out['exit_code'] == 0
     assert isinstance(out['result'], str)
     assert 'frozenset' in out['result']
+
+
+_PLAIN_TYPES = (str, int, float, bool, type(None), list, dict, tuple)
+
+
+def _assert_plain(value):
+    """Every value, key and item is of an exact built-in type: no object of the script's reaches the caller."""
+    assert type(value) in _PLAIN_TYPES, type(value)
+    if type(value) is dict:
+        for key, item in value.items():
+            _assert_plain(key)
+            _assert_plain(item)
+    elif type(value) in (list, tuple):
+        for item in value:
+            _assert_plain(item)
+
+
+def test_result_of_the_scripts_own_dict_subclass_runs_none_of_its_methods_in_the_caller():
+    """Serializing the result calls no method the script defined: it runs after the run, with no timeout (#4266)."""
+    code = (
+        'class D(dict):\n'
+        '    def items(self):\n'
+        '        raise RuntimeError("ran in the caller")\n'
+        '    def keys(self):\n'
+        '        raise RuntimeError("ran in the caller")\n'
+        'class L(list):\n'
+        '    def index(self, x):\n'
+        '        raise RuntimeError("ran in the caller")\n'
+        'result = D({"a": 1, "l": L([1, 2])})\n'
+    )
+    out = execute_sandboxed(code, timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    _assert_plain(out['result'])
+    assert out['result'] == {'a': 1, 'l': [1, 2]}
+    # json's encoder calls items() on a dict that is not exactly a dict: the script's would raise here
+    assert json.loads(json.dumps(out['result'])) == {'a': 1, 'l': [1, 2]}
+
+
+def test_scripts_objects_inside_a_result_become_their_repr_inside_the_run():
+    """An object of the script's own class, held in a list or dict, reaches the caller as text, not as the object."""
+    code = 'class Obj:\n    pass\nresult = {"o": Obj(), "items": [Obj(), (1, Obj())]}\n'
+    out = execute_sandboxed(code, timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    _assert_plain(out['result'])
+    assert 'Obj object' in out['result']['o']
+    assert 'Obj object' in out['result']['items'][1][1]
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        # Subclasses from the allowed modules keep their data as the base type
+        ('import collections\nresult = collections.Counter("aab")', {'a': 2, 'b': 1}),
+        ('import collections\nresult = collections.OrderedDict([("x", 1)])', {'x': 1}),
+        ('import collections\nP = collections.namedtuple("P", "x y")\nresult = P(1, 2)', (1, 2)),
+        ('class N(int):\n    pass\nresult = N(7)', 7),
+        ('class T(str):\n    pass\nresult = T("hi")', 'hi'),
+        ('result = (1, [2, (3,)])', (1, [2, (3,)])),
+    ],
+)
+def test_subclass_results_are_copied_as_their_base_type(code, expected):
+    """A subclass of a plain type is read with the base type's own methods and handed back as that type."""
+    out = execute_sandboxed(code, timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    _assert_plain(out['result'])
+    assert out['result'] == expected
+    assert type(out['result']) is type(expected)
+
+
+def test_a_result_that_holds_itself_is_cut_off_like_repr():
+    """A container that holds itself is copied once, with the loop marked as repr marks it."""
+    out = execute_sandboxed('me = [1]\nme.append(me)\nd = {"k": 1}\nresult = [me, d, d]', timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    _assert_plain(out['result'])
+    # A dict seen twice side by side is not a loop: both copies keep their data
+    assert out['result'] == [[1, '[...]'], {'k': 1}, {'k': 1}]
+
+
+def test_a_result_whose_shared_containers_copy_to_too_many_values_is_refused():
+    """31 lists shared along every path copy to 2**31: the copy stops on its budget instead of running on."""
+    out = execute_sandboxed('r = [0]\nfor _ in range(30):\n    r = [r, r]\nresult = r', timeout=10)
+    assert out['exit_code'] == 1 and not out['timed_out']
+    assert 'too large' in out['stderr']
+    assert 'result' not in out
+
+
+def test_a_shared_container_within_the_budget_is_still_copied_each_time():
+    out = execute_sandboxed('r = [0]\nfor _ in range(3):\n    r = [r, r]\nresult = r', timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [[[[0], [0]], [[0], [0]]], [[[0], [0]], [[0], [0]]]]
+
+
+def test_dict_keys_that_copy_to_the_same_key_are_refused_rather_than_one_dropped():
+    out = execute_sandboxed('result = {frozenset([1]): "keep", "frozenset({1})": "other"}', timeout=5)
+    assert out['exit_code'] == 1
+    assert 'both copy to' in out['stderr']
+    assert 'result' not in out
+
+
+def test_a_copy_stops_once_the_run_has_timed_out():
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(TimeoutError):
+        sandbox_mod._plain([1, 2], stop)
+
+
+def test_a_run_that_timed_out_hands_back_no_result_even_if_its_copy_finished(monkeypatch):
+    """The copy can finish between the timeout check and the response: the response still carries no result."""
+
+    class LateThread(threading.Thread):
+        # Waits for the run, then reports it still alive: the copy finished just after the timeout
+        def join(self, timeout=None):
+            super().join()
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(sandbox_mod, 'threading', types.SimpleNamespace(Thread=LateThread, Event=threading.Event))
+    out = execute_sandboxed('result = [1, 2]', timeout=5)
+    assert out['timed_out'] is True
+    assert 'result' not in out
+
+
+def test_a_run_that_fails_after_the_timeout_keeps_the_timeout_message(monkeypatch):
+    """A worker that ends after the timeout cannot replace the timeout's message with its own traceback."""
+    deferred = []
+
+    class StalledThread:
+        # Never runs before the timeout: its run is left for the moment after the timeout's message is set
+        def __init__(self, target, daemon):
+            deferred.append(target)
+
+        def start(self):
+            pass
+
+        def join(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return True
+
+    truncate = sandbox_mod._truncate
+
+    def late_run_then_truncate(text):
+        # The first call (stdout) comes after the timeout's message is written and before it is read
+        while deferred:
+            deferred.pop()()
+        return truncate(text)
+
+    monkeypatch.setattr(sandbox_mod, 'threading', types.SimpleNamespace(Thread=StalledThread, Event=threading.Event))
+    monkeypatch.setattr(sandbox_mod, '_truncate', late_run_then_truncate)
+    out = execute_sandboxed('raise ValueError("late")', timeout=5)
+    assert out['timed_out'] is True and out['exit_code'] == -1
+    assert out['stderr'] == '[Execution timed out after 5s]'
 
 
 # ---------------------------------------------------------------------------
@@ -1435,16 +1592,28 @@ def test_builtins_dict_a_call_hands_out_is_refused_by_the_builtins_that_walk_it(
     assert 'The builtins are not available in the sandbox' in out['stderr']
 
 
-def test_script_code_the_caller_runs_after_the_run_still_meets_the_guards(stand_in):
-    """The result can hold the script's objects; their methods, run by the caller later, refuse the same writes."""
+def test_the_caller_never_gets_an_object_whose_methods_it_could_run(stand_in):
+    """The result holds no object of the script's: a method it defined cannot run in the caller after the run (#4266)."""
     code = (
         f'import {_STAND_IN} as h\nclass V:\n    held = h.LISTS\n    def __lt__(self, other):\n'
         '        self.held[0][0] = 1\n        return False\nresult = [V(), V()]'
     )
     out = execute_sandboxed(code, allowed_modules={_STAND_IN})
     assert out['exit_code'] == 0, out['stderr']
-    with pytest.raises(TypeError, match='copy.deepcopy'):
-        sorted(out['result'])
+    assert all(type(item) is str and 'V object' in item for item in out['result'])
+    # Sorting compares the copies, text the run made: V.__lt__ is not called, here or anywhere after the run
+    assert sorted(out['result']) == sorted(out['result'][::-1])
+
+
+def test_script_code_run_inside_the_run_still_meets_the_guards(stand_in):
+    """The same method, called during the run, refuses the write to a value from outside the script."""
+    code = (
+        f'import {_STAND_IN} as h\nclass V:\n    held = h.LISTS\n    def __lt__(self, other):\n'
+        '        self.held[0][0] = 1\n        return False\nresult = sorted([V(), V()])'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy' in out['stderr']
 
 
 def test_reversed_of_a_value_from_outside_uses_its_own_reverse_order_lazily(stand_in):
