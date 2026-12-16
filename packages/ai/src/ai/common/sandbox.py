@@ -1376,6 +1376,8 @@ def execute_sandboxed(
     exit_code = 0
     # The run's result as plain data, copied in the run's thread (see _plain); unset if the run never got that far
     plain_result: Any = _UNRECORDED
+    # Set when the run times out, so a copy still going stops instead of running on unbounded
+    copy_stop = threading.Event()
 
     def _run() -> None:
         nonlocal stderr, exit_code, plain_result
@@ -1394,9 +1396,9 @@ def execute_sandboxed(
             exit_code = 1
         # Copy the result here, under the run's timeout: the script's own methods run in this thread or not at all
         try:
-            plain_result = _plain(sandbox_globals.get('result'))
+            plain_result = _plain(sandbox_globals.get('result'), copy_stop)
         except BaseException:
-            # A copy cut short (a SystemExit from a __repr__, a RecursionError) hands back no result
+            # A copy cut short (a SystemExit from a __repr__, a RecursionError, a result too large or a timeout) hands back no result
             stderr = stderr or traceback.format_exc()
             exit_code = exit_code or 1
 
@@ -1407,6 +1409,7 @@ def execute_sandboxed(
 
     if thread.is_alive():
         timed_out = True
+        copy_stop.set()
         stderr = f'[Execution timed out after {effective_timeout}s]'
         exit_code = -1
 
@@ -1424,9 +1427,10 @@ def execute_sandboxed(
         'timed_out': timed_out,
     }
 
-    # Only the copy the run made: never the script's own object, which the caller would run the methods of
+    # Only the copy the run made: never the script's own object, which the caller would run the methods of.
+    # A run that timed out hands back none, even if its copy finished after the timeout.
     result_val = plain_result
-    if result_val is not _UNRECORDED and result_val is not None:
+    if not timed_out and result_val is not _UNRECORDED and result_val is not None:
         response['result'] = result_val
 
     return response
@@ -1434,8 +1438,14 @@ def execute_sandboxed(
 
 _PLAIN_SCALARS = (str, int, float, bool, type(None))
 
+# The most values (scalars, containers and dict keys) one result copy makes. A
+# result that shares a container many times over (``r = [r, r]`` in a loop) is
+# small in the script but copies to one value per path through it, which grows
+# exponentially; the copy stops with an error instead.
+_MAX_RESULT_VALUES = 1_000_000
 
-def _plain(value: Any, active: Set[int] | None = None) -> Any:
+
+def _plain(value: Any, stop: threading.Event | None = None) -> Any:
     """Copy a script's ``result`` into plain data, in the run's own thread.
 
     Returns ``str``, ``int``, ``float``, ``bool``, ``None`` and lists, dicts
@@ -1448,48 +1458,80 @@ def _plain(value: Any, active: Set[int] | None = None) -> Any:
     (rocketride-org/rocketride-server#4266).
 
     Args:
-        value: The script's ``result``, or an item inside it.
-        active: Ids of the containers being copied above this one, so a
-            container that holds itself is cut off as ``repr`` does.
+        value: The script's ``result``.
+        stop: Set when the run times out; the copy stops at its next value.
 
     Returns:
         The plain copy.
+
+    Raises:
+        ValueError: The copy would make more than ``_MAX_RESULT_VALUES``
+            values, or two keys of one dict copy to the same key.
+        TimeoutError: ``stop`` was set before the copy finished.
     """
-    # type(), not isinstance(): a script's class can claim any __class__, but not another type
-    kind = type(value)
-    if kind in _PLAIN_SCALARS:
-        return value
-    # bool cannot be subclassed, so a subclass of int is never a bool
-    if issubclass(kind, int):
-        return int.__int__(value)
-    if issubclass(kind, float):
-        return float.__float__(value)
-    if issubclass(kind, str):
-        return str.__str__(value)
-    if issubclass(kind, (list, tuple, dict)):
-        active = set() if active is None else active
-        if id(value) in active:
-            return '[...]' if issubclass(kind, list) else '(...)' if issubclass(kind, tuple) else '{...}'
-        active.add(id(value))
+    return _PlainCopy(stop).copy(value)
+
+
+class _PlainCopy:
+    """One copy of a result: the containers being copied, the values left in its budget, and its stop signal."""
+
+    def __init__(self, stop: threading.Event | None) -> None:
+        # Ids of the containers being copied above the current value, so a container that holds itself is cut off as repr does
+        self.active: Set[int] = set()
+        self.left = _MAX_RESULT_VALUES
+        self.stop = stop
+
+    def copy(self, value: Any) -> Any:
+        """Copy ``value``, one value of the budget, and the values inside it."""
+        if self.stop is not None and self.stop.is_set():
+            raise TimeoutError('the run timed out while its result was being copied')
+        self.left -= 1
+        if self.left < 0:
+            raise ValueError(f'result is too large: copying it makes more than {_MAX_RESULT_VALUES} values')
+        # type(), not isinstance(): a script's class can claim any __class__, but not another type
+        kind = type(value)
+        if kind in _PLAIN_SCALARS:
+            return value
+        # bool cannot be subclassed, so a subclass of int is never a bool
+        if issubclass(kind, int):
+            return int.__int__(value)
+        if issubclass(kind, float):
+            return float.__float__(value)
+        if issubclass(kind, str):
+            return str.__str__(value)
+        if issubclass(kind, (list, tuple, dict)):
+            if id(value) in self.active:
+                return '[...]' if issubclass(kind, list) else '(...)' if issubclass(kind, tuple) else '{...}'
+            self.active.add(id(value))
+            try:
+                if issubclass(kind, dict):
+                    return self.copy_dict(value)
+                if issubclass(kind, list):
+                    return [self.copy(item) for item in list.__iter__(value)]
+                return tuple(self.copy(item) for item in tuple.__iter__(value))
+            finally:
+                self.active.discard(id(value))
+        return _repr(value)
+
+    def copy_dict(self, value: dict) -> dict:
+        """Copy a dict, refusing two keys that copy to the same key rather than keeping only one of their entries."""
+        copied: Dict[Any, Any] = {}
+        for key, item in dict.items(value):
+            plain = self.key(key)
+            # The copied keys are exact built-in types, so this lookup runs none of the script's code
+            if plain in copied:
+                raise ValueError(f'result has two dict keys that both copy to {_repr(plain)[:200]}')
+            copied[plain] = self.copy(item)
+        return copied
+
+    def key(self, key: Any) -> Any:
+        """Copy a dict key into plain data that is still hashable (a hashable list subclass becomes its repr)."""
+        plain = self.copy(key)
         try:
-            if issubclass(kind, dict):
-                return {_plain_key(key, active): _plain(item, active) for key, item in dict.items(value)}
-            if issubclass(kind, list):
-                return [_plain(item, active) for item in list.__iter__(value)]
-            return tuple(_plain(item, active) for item in tuple.__iter__(value))
-        finally:
-            active.discard(id(value))
-    return _repr(value)
-
-
-def _plain_key(key: Any, active: Set[int]) -> Any:
-    """Copy a dict key into plain data that is still hashable (a hashable list subclass becomes its repr)."""
-    plain = _plain(key, active)
-    try:
-        hash(plain)
-    except TypeError:
-        return _repr(key)
-    return plain
+            hash(plain)
+        except TypeError:
+            return _repr(key)
+        return plain
 
 
 def _repr(value: Any) -> str:

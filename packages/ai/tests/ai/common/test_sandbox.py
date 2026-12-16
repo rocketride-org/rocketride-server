@@ -23,11 +23,13 @@ import json
 import keyword
 import os
 import sys
+import threading
 import types
 import typing
 
 import pytest
 
+import ai.common.sandbox as sandbox_mod
 from ai.common.sandbox import _DEFAULT_ALLOWED_MODULES, execute_sandboxed
 
 
@@ -160,6 +162,51 @@ def test_a_result_that_holds_itself_is_cut_off_like_repr():
     _assert_plain(out['result'])
     # A dict seen twice side by side is not a loop: both copies keep their data
     assert out['result'] == [[1, '[...]'], {'k': 1}, {'k': 1}]
+
+
+def test_a_result_whose_shared_containers_copy_to_too_many_values_is_refused():
+    """31 lists shared along every path copy to 2**31: the copy stops on its budget instead of running on."""
+    out = execute_sandboxed('r = [0]\nfor _ in range(30):\n    r = [r, r]\nresult = r', timeout=10)
+    assert out['exit_code'] == 1 and not out['timed_out']
+    assert 'too large' in out['stderr']
+    assert 'result' not in out
+
+
+def test_a_shared_container_within_the_budget_is_still_copied_each_time():
+    out = execute_sandboxed('r = [0]\nfor _ in range(3):\n    r = [r, r]\nresult = r', timeout=5)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [[[[0], [0]], [[0], [0]]], [[[0], [0]], [[0], [0]]]]
+
+
+def test_dict_keys_that_copy_to_the_same_key_are_refused_rather_than_one_dropped():
+    out = execute_sandboxed('result = {frozenset([1]): "keep", "frozenset({1})": "other"}', timeout=5)
+    assert out['exit_code'] == 1
+    assert 'both copy to' in out['stderr']
+    assert 'result' not in out
+
+
+def test_a_copy_stops_once_the_run_has_timed_out():
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(TimeoutError):
+        sandbox_mod._plain([1, 2], stop)
+
+
+def test_a_run_that_timed_out_hands_back_no_result_even_if_its_copy_finished(monkeypatch):
+    """The copy can finish between the timeout check and the response: the response still carries no result."""
+
+    class LateThread(threading.Thread):
+        # Waits for the run, then reports it still alive: the copy finished just after the timeout
+        def join(self, timeout=None):
+            super().join()
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(sandbox_mod, 'threading', types.SimpleNamespace(Thread=LateThread, Event=threading.Event))
+    out = execute_sandboxed('result = [1, 2]', timeout=5)
+    assert out['timed_out'] is True
+    assert 'result' not in out
 
 
 # ---------------------------------------------------------------------------
