@@ -16,6 +16,10 @@
  * ignored so the trigger's own onClick toggle closes the popup instead of
  * close-then-reopen racing it.
  *
+ * Keys: Arrow Up/Down (and Home/End) move focus between the popup's enabled
+ * focusable items, wrapping, from inside the popup or from the anchor. A body
+ * that handles the key itself (preventDefault) and text fields keep it.
+ *
  * Purely positional — the visual chrome (background, border, shadow) comes
  * from `style` and the children, so PopupRow bodies and bespoke menus
  * compose unchanged.
@@ -24,7 +28,8 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useFixedPopupPosition } from '../hooks/useFixedPopupPosition';
-import { acquireOverlayLayer, isTopOverlayLayer, releaseOverlayLayer } from './modal/Modal';
+import { FOCUSABLE_SELECTOR, acquireOverlayLayer, isTopOverlayLayer, releaseOverlayLayer } from './modal/Modal';
+import { isMenuMoveKey, nextEnabledIndex } from './popupKeyboard';
 
 // =============================================================================
 // STYLES
@@ -37,6 +42,9 @@ const styles: Record<string, React.CSSProperties> = {
 		zIndex: 1000,
 	},
 };
+
+/** Controls that use the arrow keys themselves. */
+const OWN_ARROWS = 'input, textarea, select, [contenteditable="true"]';
 
 // =============================================================================
 // COMPONENT
@@ -78,6 +86,7 @@ export const AnchoredPopup: React.FC<AnchoredPopupProps> = ({ anchorRef, open, o
 	// step: dismissal — outside mousedown and Escape while open. The popup
 	// joins the overlay-layer stack (scroll untouched) so one Escape press
 	// closes ONLY the topmost overlay, not a popup and its host Modal together.
+	// The same listener moves focus on the arrow keys (see the header).
 	useEffect(() => {
 		if (!open) return;
 		const layer = acquireOverlayLayer(false);
@@ -87,9 +96,22 @@ export const AnchoredPopup: React.FC<AnchoredPopupProps> = ({ anchorRef, open, o
 			onCloseRef.current();
 		};
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key !== 'Escape' || !isTopOverlayLayer(layer)) return;
-			e.stopPropagation();
-			onCloseRef.current();
+			if (!isTopOverlayLayer(layer)) return;
+			if (e.key === 'Escape') {
+				e.stopPropagation();
+				onCloseRef.current();
+				return;
+			}
+			if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !isMenuMoveKey(e.key)) return;
+			const target = e.target as HTMLElement;
+			const popup = popupRef.current;
+			if (!popup || !(popup.contains(target) || anchorRef.current?.contains(target)) || target.matches(OWN_ARROWS)) return;
+			const items = Array.from(popup.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => !el.matches(OWN_ARROWS));
+			const enabled = items.map((el) => el.getAttribute('aria-disabled') !== 'true');
+			const next = nextEnabledIndex(e.key, items.indexOf(target), enabled);
+			if (next < 0) return;
+			e.preventDefault();
+			items[next].focus();
 		};
 		document.addEventListener('mousedown', onMouseDown);
 		document.addEventListener('keydown', onKeyDown);
