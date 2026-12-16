@@ -22,6 +22,7 @@ RocketRide VS Code extension, with the same connection list in both.
 - Queries go through the node's `read_query` tool, which is read-only
   whatever the node's other settings say: writes, admin commands and
   procedures the node does not list are refused with the node's own sentence.
+  Only the [write console](#write-console) sends `execute`.
 
 ## Connections
 
@@ -241,7 +242,28 @@ reads a dotted name such as `n.name` as a nested path. Its CSV guards
 spreadsheet formulas: a cell starting with `=`, `+`, `-`, `@`, a tab or a
 carriage return is written with a leading `'`, unless it is a plain number.
 
+## Write console
+
+**Write** next to Overview opens a drawer that sends the query box's text to
+the node's `execute` tool. `execute` skips the read-only check, runs the
+statement at once and commits on its own, so **Run as write…** always shows
+the statement and asks first; the app does not tell a write from a read, so
+a read sent here is asked about too. The node refuses `execute` unless its
+`allow_execute` setting is on (**Allow direct query execution** on Neo4j and
+AGE, **Allow Execute** on FalkorDB). After one refusal the button is disabled
+with the node's sentence until **Try again**. That is the app's memory of the
+refusal, not a permission check: whoever can configure the node can still
+turn `allow_execute` on.
+
+A finished write shows how many items it changed (`affected_rows`) and the
+first 50 rows it returned, as JSON. A FalkorDB write that returns more rows
+than the node's `max_execute_rows` is saved and says only the first rows
+came back; Neo4j rolls such a write back and shows its error, except a
+batched statement, which commits as it runs. **Stop
+waiting**, a reconnect or closing the document stops waiting without
+cancelling the write on the node. Writes are not kept in History.
+
 ## Not here yet
 
 Expanding, collapsing and dismissing nodes, finding a path, inspecting a
-relationship on its own, tabs and a write console are later work.
+relationship on its own and tabs are later work.
