@@ -46,7 +46,7 @@ const styles: Record<string, React.CSSProperties> = {
  * Arrow Up/Down from the anchor or a menu item focus the next enabled
  * `role="menuitem*"` item, stopping at the ends; a key the body already
  * handled is left alone. onClose puts focus back on the anchor control a move
- * started from, if focus dropped to the page when the popup closed.
+ * started from, once the closing key is over, if focus dropped to the page.
  */
 export function createMenuKeys(popupRef: React.RefObject<HTMLElement | null>, anchorRef: React.RefObject<HTMLElement | null>) {
 	let origin: HTMLElement | null = null;
@@ -63,7 +63,10 @@ export function createMenuKeys(popupRef: React.RefObject<HTMLElement | null>, an
 			items[next].focus();
 		},
 		onClose(): void {
-			if (origin && (document.activeElement ?? document.body) === document.body) origin.focus();
+			// After the closing key's event is over: an Enter keypress still to come
+			// would otherwise click the anchor control (and reopen the menu).
+			const from = origin;
+			if (from) setTimeout(() => (document.activeElement ?? document.body) === document.body && from.focus());
 		},
 	};
 }
