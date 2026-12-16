@@ -1222,9 +1222,12 @@ def _guarded_binop(
 
     Each operand that is foreign contributes its own top-level items to the result by alias (concatenation,
     union): those get the item check, exactly as a slice of a foreign list already does (marking the result's
-    own items instead would also catch the other, script-owned operand's). An operand of a type this does not
-    recognise (one that overrides the operator itself, such as UserList or OrderedDict) is not walked this way;
-    the whole result is remembered instead, since its shape is not known here.
+    own items instead would also catch the other, script-owned operand's). Only an item the operator actually
+    carries into the result is checked: one a repetition by zero, a set difference or intersection, or a dict
+    union's overridden key drops never reaches the script, so it must not be refused for merely sitting in the
+    foreign operand (a review of #4428 found ``h.MODS * 0``, discarding a withheld module, refused all the same).
+    An operand of a type this does not recognise (one that overrides the operator itself, such as UserList or
+    OrderedDict) is not walked this way; the whole result is remembered instead, since its shape is not known here.
     """
     if x is _BUILTINS_DICT or y is _BUILTINS_DICT:
         raise SandboxRefusal('The builtins are not available in the sandbox')
@@ -1232,8 +1235,15 @@ def _guarded_binop(
     for operand in (x, y):
         if not _not_the_scripts(operand, foreign):
             continue
-        if type(operand) is dict or type(operand) in (list, tuple, set, frozenset):
-            _mark_result_items(operand, granted, foreign, admitted)
+        if type(operand) is dict and type(result) is dict:
+            for key, value in operand.items():
+                if key in result and result[key] is value:
+                    _outside_item(key, granted, foreign, admitted)
+                    _outside_item(value, granted, foreign, admitted)
+        elif type(operand) in (list, tuple, set, frozenset) and type(result) in (list, tuple, set, frozenset):
+            for item in operand:
+                if item in result:
+                    _outside_item(item, granted, foreign, admitted)
         else:
             _remember(result, foreign)
     return result
@@ -1249,11 +1259,17 @@ def _guarded_mapping_spread(
     """The value after ``**`` in a call or a dict literal (#4304): unlike ``*``, which iterates lazily through
     _getiter_, ``**`` merges a mapping by reading ``.keys()``/``__getitem__`` all at once, so a foreign mapping's
     keys and values are checked here, eagerly, before Python's own ``**`` merge ever runs on the result.
+
+    Only a value with its own ``.keys()`` is read this way, the same as Python's own ``**``: native ``**`` refuses
+    a plain list of pairs even though ``dict()`` itself would accept one (a review of #4428 found this guard
+    reading such a foreign list where the script's own would already raise ``TypeError``).
     """
     if source is _BUILTINS_DICT:
         raise SandboxRefusal('The builtins are not available in the sandbox')
     if not _not_the_scripts(source, foreign):
         return source
+    if not hasattr(source, 'keys'):
+        raise TypeError(f"argument of type '{type(source).__name__}' is not a mapping")
     return {
         _outside_item(key, granted, foreign, admitted): _outside_item(value, granted, foreign, admitted)
         for key, value in dict(source).items()

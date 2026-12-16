@@ -1550,6 +1550,33 @@ def test_operator_or_spread_on_an_object_the_script_did_not_create_keeps_the_ite
     assert 'copy.deepcopy(x)' in out['stderr']
 
 
+def test_operator_does_not_refuse_an_item_the_operator_itself_drops(stand_in):
+    """``h.MODS * 0`` never hands any of MODS's items back (CodeRabbit review of #4428): the module inside MODS
+    must not be refused merely for sitting in the foreign operand when the operator itself discards it.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = h.MODS * 0', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == []
+
+
+def test_mapping_spread_refuses_a_foreign_non_mapping_the_same_as_the_scripts_own(stand_in):
+    """``**`` needs ``.keys()``, native or guarded (CodeRabbit review of #4428): a foreign list of pairs is
+    refused the same way the script's own already is, even though ``dict()`` itself would accept one.
+    """
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'hit = False\n'
+        'try:\n'
+        '    x = {**h.NESTED_PAIRS}\n'
+        'except TypeError:\n'
+        '    hit = True\n'
+        'result = hit'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
 @pytest.mark.parametrize(
     'code, expected',
     [
@@ -1584,8 +1611,14 @@ def test_operator_marks_only_the_foreign_operands_own_items_not_the_scripts(stan
 
 
 def test_sum_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
-    """Sum's own reduction must not mark a script-owned item that sits beside a foreign one (#4304)."""
-    code = f'import {_STAND_IN} as h\nrow = [1]\nt = sum([row, h.LISTS], [])\nrow[0] = 2\nresult = row'
+    """Sum's own reduction must not mark a script-owned item that sits beside a foreign one (#4304).
+
+    *row* is wrapped in its own list (``[row]``) so it survives, by the same object, as ``t``'s own first item:
+    a broken implementation that marked every item of the accumulated total, not just a foreign operand's own
+    (CodeRabbit review of #4428), would still pass if *row* itself were summed directly, since ``+`` on plain
+    lists copies ``row``'s contents, not ``row``, into the total.
+    """
+    code = f'import {_STAND_IN} as h\nrow = [1]\nt = sum([[row], h.LISTS], [])\nrow[0] = 2\nresult = row'
     out = execute_sandboxed(code, allowed_modules={_STAND_IN})
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == [2]
