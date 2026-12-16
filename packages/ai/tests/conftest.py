@@ -8,7 +8,7 @@ import pytest
 # user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py
 # of every pytest root, since no module is importable from all of them: packages/ai/tests,
 # nodes/test, packages/client-python/tests, packages/client-mcp/tests,
-# packages/server/engine-lib/rocketlib-python/tests, tools/contract_checks/test,
+# packages/rocketlib/tests, tools/contract_checks/test,
 # tools/sync_models/test and tests/.
 def _own_store() -> str:
     """Name a fresh, empty store for the run when the runner named none; return it, or '' when the runner did.
@@ -77,6 +77,27 @@ def pytest_configure(config):
     _SYS_MODULES_GUARD.register(config)
 
 
+# The long-running test files, relative to this folder: every case in one is marked ``full``. ``ai:test`` leaves
+# them out and ``ai:test-full`` runs them first (packages/ai/scripts/tasks.js). Each took the hosted Linux
+# runner's main pass from 0.8 to 5.6 minutes (measured 2026-12-13), at 2 seconds a case or more
+FULL_TEST_FILES = (
+    'ai/common/utils/test_outbound.py',
+    'ai/account/test_oss_default_grant.py',
+    'ai/modules/task/test_task_crash.py',
+    'ai/modules/shell/test_engine_statuses.py',
+    'rocketlib/test_frame_injection.py',
+)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    """Mark every case of a long-running file ``full``, before the marker expression selects."""
+    full = {(Path(__file__).parent / name).resolve() for name in FULL_TEST_FILES}
+    for item in items:
+        if Path(str(item.path)).resolve() in full:
+            item.add_marker(pytest.mark.full)
+
+
 @pytest.fixture(autouse=True)
 def _reset_store_singleton():
     """Drop the Store process singleton around every test.
@@ -109,18 +130,18 @@ def _reset_store_singleton():
 def _reset_keyring_backend():
     """Clear the process's keyring registry around every test.
 
-    ``ai.egress.keyring`` holds one registered backend for the whole process,
-    and ``TaskServer.start_egress`` keeps a registered one rather than its
+    ``ai.credentials.keyring`` holds one registered backend for the whole process,
+    and ``TaskServer.read_outbound_setting`` keeps a registered one rather than its
     own (an extension's keyring wins). So a test that left a backend
     registered handed it to every later test in the same process: under
-    xdist, ``test_egress_wiring``'s check that the server registers its own
+    xdist, ``test_doors_wiring``'s check that the server registers its own
     file keyring then saw the leaked one (a real ``FileKeyringBackend`` on
     ``dirname(sys.executable)``) whenever the worker had not run a test that
     clears it in between. Cleared, not saved and restored: restoring would
     hand a leaked backend back. A test registers what it needs itself.
     """
     try:
-        from ai.egress.keyring import set_keyring_backend
+        from ai.credentials.keyring import set_keyring_backend
     except ImportError as exc:
         # As for the Store: outside the engine environment nothing could have
         # registered a keyring; any other import failure is a real breakage
@@ -135,24 +156,20 @@ def _reset_keyring_backend():
 
 
 @pytest.fixture(autouse=True)
-def _reset_egress_gateway():
-    """Start every test with no egress gateway installed.
+def _reset_node_channel():
+    """Start and end every test with no node channel installed.
 
-    ``setNodeGateway`` is the engine's one call: the first in a process is
-    the only one, and every later call is refused. Each test is a fresh
-    start, so its own first call (a data server starting, a fixture
-    installing a gateway) is the one taken. Through the tests' way in,
-    which the node engine closes at its start (``ai.node``).
+    A node's doors (``self.state``, ``self.files``, ``self.database``, ``self.vector`` and ``self.graph``) send
+    over the one channel the engine's data server installs (``rocketlib.setNodeChannel``). A test that stands in
+    a channel of its own installs it the same way; none is left for the next test.
     """
     try:
-        from rocketlib.gateway import _test_gateway
-    except ImportError as exc:
-        # As for the Store: outside the engine environment there is no gateway
-        if (exc.name or '').split('.')[0] != 'rocketlib':
-            raise
+        from rocketlib import setNodeChannel
+    except ImportError:
+        # Outside the engine environment there is no rocketlib to reset
         yield
         return
 
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
     yield
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)

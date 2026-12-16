@@ -24,7 +24,7 @@ const net = require('net');
 const { spawn } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { exists } = require('./fs');
-const { BUILD_ROOT, DIST_ROOT } = require('./paths');
+const { BUILD_ROOT, DIST_ROOT, NODE_SOURCES_DIR } = require('./paths');
 
 const SERVER_DIR = path.join(DIST_ROOT, 'server');
 const READY_MESSAGE = 'Application startup complete.';
@@ -760,7 +760,12 @@ async function startServer(options) {
 	// client will send, unless the caller named the server's key itself. The
 	// server never reads ROCKETRIDE_APIKEY: this is the harness pairing its two
 	// ends, as CI pairs them with one literal.
-	const serverEnv = { ...process.env, ...env };
+	// A server started here is one a test suite runs against, and the suites
+	// use the nodes of the source tree (the test_* nodes exist nowhere else):
+	// the engine looks there first when RR_NODES names the folder, and gives
+	// its runs the same folder. A caller, or the builder's own environment,
+	// may name another one, or '' for the installed nodes alone
+	const serverEnv = { RR_NODES: NODE_SOURCES_DIR, ...process.env, ...env };
 	if (!serverEnv.RR_APIKEY && serverEnv.ROCKETRIDE_APIKEY) {
 		serverEnv.RR_APIKEY = serverEnv.ROCKETRIDE_APIKEY;
 	}

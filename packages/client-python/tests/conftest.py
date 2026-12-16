@@ -71,7 +71,7 @@ from rocketride import RocketRideClient
 # user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py
 # of every pytest root, since no module is importable from all of them: packages/ai/tests,
 # nodes/test, packages/client-python/tests, packages/client-mcp/tests,
-# packages/server/engine-lib/rocketlib-python/tests, tools/contract_checks/test,
+# packages/rocketlib/tests, tools/contract_checks/test,
 # tools/sync_models/test and tests/.
 def _own_store() -> str:
     """Name a fresh, empty store for the run when the runner named none; return it, or '' when the runner did.

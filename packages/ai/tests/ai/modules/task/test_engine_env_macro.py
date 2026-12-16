@@ -132,6 +132,7 @@ def test_text_that_cannot_spell_the_macro_passes(text):
     assert _holds_engine_env_macro(text) is False
 
 
+@pytest.mark.full
 def test_a_long_run_of_macros_is_read_in_linear_time():
     """A tenant's text is read at validate and at every start: 20,000 macros, with and without the macro after them,
     are read at once (as written, the spellings backtracked cubically: 2,000 macros took 20 s).

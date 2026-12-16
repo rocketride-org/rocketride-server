@@ -330,8 +330,8 @@ Options:
   --sequential, -s    Run modules sequentially (default: parallel)
   --simulate-gpus=N   Simulate N virtual GPUs on cuda:0 (model_server:dev)
   --stamp=STAMP       Set build stamp
-  --suffix=NAME       Download the server from the server-v<version>-NAME release
-                      (an experimental release's tag_suffix) instead of a prerelease
+  --suffix=NAME       Retired, and refused: the engine comes from the engine-cache
+                      release by the signature of its C++ sources
   --system-compiler   Install a compatible clang system-wide via apt/dnf (needs --autoinstall + root)
   --taskserver=ADDR   Use existing task server (port or host:port) for tests/run
   --trace="a,b,c"     Enable trace output (passed to engine/tests)
@@ -426,7 +426,7 @@ async function main() {
 	process.on('SIGTERM', () => void handleTermination('SIGTERM'));
 
 	// C++/VS setup (Windows) and C++ toolchain (Linux/Mac) run only when compiling the engine
-	// (server:setup-tools in the server build path). Not needed if using a prebuilt engine.
+	// (engine:setup-tools in the server build path). Not needed if using a prebuilt engine.
 
 	// Discover modules silently (they're listed in help screen)
 	await registry.discover(ROOT);

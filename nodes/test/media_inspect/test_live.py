@@ -119,7 +119,8 @@ async def test_streamed_operations_through_engine(client, media, record_property
             if request['mode'] in ('stills', 'pieces', 'render'):
                 # The file sink writes inside the caller's node storage: the session lists it there
                 lane = {'stills': 'image', 'pieces': 'audio', 'render': 'video'}[request['mode']]
-                folder = '.node-storage/' + root + '/' + request['mode'] + '/' + lane
+                # (a person's folder is one an org; a standalone server's one org is local)
+                folder = '.node-storage/local/' + root + '/' + request['mode'] + '/' + lane
                 entries = (await client.fs_list_dir(folder))['entries']
                 assert any(entry['type'] == 'file' and entry['size'] > 0 for entry in entries)
         finally:

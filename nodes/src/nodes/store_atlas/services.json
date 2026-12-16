@@ -4,11 +4,12 @@
 	//		The displayable name of this node
 	//
 	"title": "MongoDB Atlas",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "mongodb+srv://",
+	"protocol": "mongodb://",
 	//
 	// Required:
 	//		Class type of the node - what it does

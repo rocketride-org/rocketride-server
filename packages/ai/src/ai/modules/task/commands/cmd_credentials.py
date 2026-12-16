@@ -165,7 +165,7 @@ from ai.account.models import home_team, resolve_run_permissions, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.utils.outbound import ca_problem
 from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry
-from ai.egress.credential_types import (
+from ai.credentials.credential_types import (
     CredentialType,
     credential_types,
     held_fields,
@@ -173,7 +173,7 @@ from ai.egress.credential_types import (
     sending_fields,
     trimmed_fields,
 )
-from ai.egress.keyring import (
+from ai.credentials.keyring import (
     AccountRef,
     KeyringAdmin,
     KeyringBackend,
@@ -184,8 +184,8 @@ from ai.egress.keyring import (
     keyring_backend,
     secret_fields,
 )
-from ai.egress.login.lane import client_cert_problem, options_problem
-from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
+from ai.credentials.login.lane import client_cert_problem, options_problem
+from ai.credentials.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
 from ..address import in_endpoint_scope, validate_segment
@@ -683,7 +683,7 @@ def _admin(verb: str, *calls: str) -> KeyringAdmin:
     """
     The registered keyring, as one that has every management call a subcommand makes.
 
-    Checked per subcommand, not for :class:`~ai.egress.keyring.KeyringAdmin`
+    Checked per subcommand, not for :class:`~ai.credentials.keyring.KeyringAdmin`
     as a whole: a store that has ``create`` alone (one registered before it
     implemented the rest) still adds credentials, and refuses the rest.
 
@@ -832,7 +832,7 @@ def _row_check(
             key goes); None when it keeps them or edits them, and the check reads what the write would hold.
 
     Returns:
-        The check, as :data:`ai.egress.keyring.RowCheck` takes it.
+        The check, as :data:`ai.credentials.keyring.RowCheck` takes it.
     """
 
     def check(after: Any, read_secret: Callable[[], Mapping[str, Any]]) -> None:
@@ -1463,7 +1463,7 @@ class CredentialsCommands(DAPConn):
     ``rrext_credentials``: the keyring for the caller, one subcommand per operation.
 
     Reads ``_account_info`` (the session) and the registered keyring
-    (``ai.egress.keyring``); the role check for a team or org credential is
+    (``ai.credentials.keyring``); the role check for a team or org credential is
     the account's (``account.credential_scope_refusal``).
     """
 

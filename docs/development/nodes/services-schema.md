@@ -306,7 +306,7 @@ on disk declaring a shipped type with no label, with one more field, or with
 its fields in another order used to be merged into the type, and now stops the
 start. An operator removes or corrects the folder the message names (an
 unmarked folder an earlier install left in `nodes/` included). A node the server
-does not carry (one the node index serves) is held to the form of the server's
+does not carry (one it knows from the node rail) is held to the form of the server's
 own nodes of its type: one whose form differs is refused, and only that node
 is unavailable. A
 field's short name is what the node reads from the fields it is handed. The
@@ -315,12 +315,12 @@ Change a type, or convert a node onto a new one, in one pass over:
 
 1. The node's own `"credentials"` block, and every other node's block that names
    the same type. A type exists only while some node declares its form.
-2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
+2. `packages/ai/tests/ai/credentials/credential_types.json`: the engine-resolved
    snapshot (sorted keys, fields expanded; a type still in the shared file that
    lists regions gets an engine-added `region` field after its own fields);
    `packages/ai/tests/rocketlib/test_credential_types.py` compares it with the
    engine.
-3. `packages/ai/tests/ai/egress/test_credential_types.py`: the forms as the
+3. `packages/ai/tests/ai/credentials/test_credential_types.py`: the forms as the
    server reads them: fields, secret and required fields, `oneOf` groups, the
    trim, and whether the type has scopes.
 4. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's

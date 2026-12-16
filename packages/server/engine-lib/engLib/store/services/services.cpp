@@ -893,97 +893,6 @@ static constexpr const char *SharedCredentialsFile =
 
 //-------------------------------------------------------------------------
 /// @details
-///		The file the node store writes into a node folder it unpacked
-///		(ai.common.node_packages.DIGEST_FILE): its package's digest. A
-///		folder under the walk's root that holds it is a served node, not
-///		one the server carries
-//-------------------------------------------------------------------------
-static constexpr const char *ServedMarker = ".rrnode.sha256";
-
-//-------------------------------------------------------------------------
-/// @details
-///		The build's node index beside the nodes it ships (the file
-///		ai.common.node_release reads): {nodes: {<name>: {sha256, ...}}}
-//-------------------------------------------------------------------------
-static constexpr const char *NodeIndexFile = "index.json";
-
-//-------------------------------------------------------------------------
-/// @details
-///		The published nodes the run resolved, set by the server that starts
-///		it ({<folder>: <sha256>}): a folder it names is loaded when its
-///		ServedMarker holds that digest. It never overrides a release node
-//-------------------------------------------------------------------------
-static constexpr const char *PublishedNodesEnv = "RR_PUBLISHED_NODES";
-
-//-------------------------------------------------------------------------
-/// @details
-///		Whether a node folder the node store unpacked is this build's
-///		release of it, or the version of a published node the run
-///		resolved: its ServedMarker holds the digest the build's index
-///		under the walk's root, or PublishedNodesEnv, names for it. Both
-///		are read once per walk; one that is missing or unreadable names
-///		nothing
-///	@param[in,out] scan
-///		The walk
-///	@param[in] folder
-///		The node's folder under the walk's root
-//-------------------------------------------------------------------------
-bool IServices::isThisRelease(Scan &scan, const Text &folder) {
-    if (!scan.digests) {
-        // Read once per walk, every value's shape checked before it is read
-        // (reading a member of anything but an object throws): an index
-        // that cannot be read, or is not {nodes: {<name>: {sha256}}}, names
-        // no folder, so none is loaded, and the log says so once
-        scan.digests.emplace();
-        const auto indexPath = scan.root / NodeIndexFile;
-        const auto unusable = [&](const char *why) {
-            LOG(Always, "The node index", indexPath, why,
-                "- no node folder the node store unpacked is loaded");
-        };
-        auto text = file::fetch<TextChr>(indexPath);
-        if (!text)
-            unusable("could not be read");
-        else if (auto index = json::parse(*text); !index)
-            unusable("is not JSON");
-        else if (const json::Value &root = *index;
-                 !root.isObject() || !root.isMember("nodes") ||
-                 !root["nodes"].isObject())
-            unusable("holds no \"nodes\" object");
-        else {
-            const json::Value &nodes = root["nodes"];
-            for (const auto &name : nodes.getMemberNames()) {
-                const json::Value &entry = nodes[name];
-                if (entry.isObject() && entry.isMember("sha256") &&
-                    entry["sha256"].isString())
-                    (*scan.digests)[Text{name}] =
-                        Text{entry["sha256"].asString()};
-            }
-        }
-        // The run's published nodes, by the version the server resolved
-        // for its caller; a release node's name keeps the index's digest
-        if (auto published = ap::plat::env(PublishedNodesEnv)) {
-            auto list = json::parse(published);
-            if (!list || !list->isObject())
-                LOG(Always, PublishedNodesEnv,
-                    "is not a JSON object - no published node is loaded");
-            else
-                for (const auto &name : list->getMemberNames()) {
-                    const json::Value &digest = (*list)[name];
-                    if (digest.isString() && !scan.digests->count(Text{name}))
-                        (*scan.digests)[Text{name}] = Text{digest.asString()};
-                }
-        }
-    }
-    const auto named = scan.digests->find(folder);
-    if (named == scan.digests->end()) return false;
-    auto marker = file::fetchString<TextChr>(scan.root / folder / ServedMarker);
-    if (!marker) return false;
-    Text digest{*marker};
-    return digest.trim() == named->second;
-}
-
-//-------------------------------------------------------------------------
-/// @details
 ///		Reads a property definition file (one that names no protocol) into
 ///		the walk: its propertyDefinitions join the global property name
 ///		space. "propertyDefinitions" is its only member; anything else
@@ -2018,11 +1927,20 @@ Error IServices::declareNode(const ServiceDefinition &def) noexcept {
     const auto libName = _ts("lib", def.nodePath, ".so");
 #endif
 
-    // Nodes are always resolved against the executable. In a repo build the
-    // definitions come from nodes/src/nodes while the libraries are built
-    // into dist/server/nodes - the two halves of a node do not share a
-    // directory, which is why this is not relative to definitionPath.
-    const auto libPath = application::execDir() / "nodes" / nodeDir / libName;
+    // A node's library is beside its definition: in the node's installed
+    // folder, where the run unpacked the package it downloaded, or in its
+    // seed folder, which the build stages it into. The node sources
+    // (--nodes=<source tree>) hold a definition and no library; that node's
+    // library is the installed one, resolved against the executable, and
+    // when the node is not installed (an engine with no server to download
+    // it from), the one this build staged in its seed folder.
+    auto libPath = nodeParent / libName;
+    if (!file::exists(libPath)) {
+        libPath = application::execDir() / "nodes" / nodeDir / libName;
+        const auto seeded =
+            application::execDir() / "seed" / "nodes" / nodeDir / libName;
+        if (!file::exists(libPath) && file::exists(seeded)) libPath = seeded;
+    }
 
     LOG(Services, "    Node library  :", libPath);
 
@@ -2822,18 +2740,6 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         // If this is a directory, walk into it
         if (entry->second.isDir) {
             auto newPath = path / entry->first;
-            // A node the node store unpacked is walked as one of the server's
-            // own when it is this build's release; one unpacked from another
-            // release (an install upgraded in place) is never loaded, so it
-            // can neither change a type nor refuse the start: the node store
-            // serves this release's copy and replaces the folder
-            if (path == scan.root && file::exists(newPath / ServedMarker) &&
-                !isThisRelease(scan, Text{entry->first})) {
-                LOG(Always, "NODE_REFUSED:", entry->first,
-                    "is not loaded: its digest is not the one this build's "
-                    "index.json or the run's published nodes name");
-                continue;
-            }
             if (auto ccode =
                     scanServices(newPath, (Text) "services.*json", scan))
                 return ccode;
@@ -2919,10 +2825,36 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
 ///	@param[in] mask
 ///		The file mask to scan with at this level
 //-------------------------------------------------------------------------
-Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
+Error IServices::loadServices(const Path &path, const Text &mask,
+                              bool keepRegistered) noexcept {
     Scan scan;
     scan.root = path;
     if (auto ccode = scanServices(path, mask, scan)) return ccode;
+    return registerScan(scan, keepRegistered);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Settles the credential types a walk found and registers what it
+///		found (see loadServices)
+///	@param[in,out] scan
+///		The walk
+///	@param[in] keepRegistered
+///		Leave what is registered as it is, and drop the walk's own
+///		definition of it
+//-------------------------------------------------------------------------
+Error IServices::registerScan(Scan &scan, bool keepRegistered) {
+    // A second root adds to what the first registered and never replaces
+    // it: the node sources win over an installed copy of the same node
+    if (keepRegistered) {
+        for (auto it = scan.services.begin(); it != scan.services.end();)
+            it = m_services.count(it->first) ? scan.services.erase(it)
+                                             : std::next(it);
+        for (auto it = scan.fields.begin(); it != scan.fields.end();)
+            it = m_fields.count(it->first) ? scan.fields.erase(it)
+                                           : std::next(it);
+    }
+
     if (auto ccode = settleCredentialTypes(scan)) return ccode;
 
     for (auto &[name, field] : scan.fields) m_fields[name] = _mv(field);
@@ -2936,51 +2868,208 @@ Error IServices::loadServices(const Path &path, const Text &mask) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		The nodes tree init() serves (see the declaration)
+///		The installed nodes of an engine (see the declaration)
 //-------------------------------------------------------------------------
-Path IServices::nodesRoot(const Path &projectDir,
-                          const Path &execDir) noexcept {
-    // The sources path if the engine/engtest is running in the dev mode: the
-    // server's own tree, the rocketride-server submodule's in a project that
-    // holds the server as one (the rule python/init.cpp's paths follow)
-    if (projectDir) {
-        auto sources =
-            application::serverSourceDir(projectDir) / "nodes/src/nodes";
-        if (file::exists(sources) && file::isDir(sources)) return sources;
-    }
-
-    // The exec path if the engine is running in the prod mode
+Path IServices::installedNodesRoot(const Path &execDir) noexcept {
     return execDir / "nodes";
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		Loads all the service definitions
+///		The node types whose schema has been resolved. The registry is
+///		filled by more than one scan (the node sources, then the installed
+///		nodes), and a definition is resolved once
 //-------------------------------------------------------------------------
-Error IServices::init() noexcept {
-    auto rootPath =
-        nodesRoot(application::projectDir(), application::execDir());
+static std::set<iText> s_resolved;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Resolves the schema of every registered definition a scan added,
+///		then declares the url mappers no endpoint driver registered. Run
+///		after each scan of a nodes root
+//-------------------------------------------------------------------------
+Error IServices::resolveRegistered() {
+    for (auto &item : m_services) {
+        if (s_resolved.count(item.first)) continue;
+        if (auto ccode = buildSchema(item.second)) return ccode;
+        s_resolved.insert(item.first);
+    }
+    return declareDefaultUrlMappers();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		One load at a time: a load changes the registry. Recursive, since
+///		a load reads the registry it is filling
+//-------------------------------------------------------------------------
+static std::recursive_mutex s_loadLock;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a load has completed (loadInstalled), which ensureLoaded
+///		asks before every read of the registry
+//-------------------------------------------------------------------------
+static std::atomic<bool> s_loaded{false};
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether this thread is inside a load: its own reads of the registry
+///		must not start another
+//-------------------------------------------------------------------------
+static thread_local bool t_loading = false;
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether the node sources have been scanned: they are scanned by the
+///		first load only, an installed node being the only kind that arrives
+///		while the engine runs
+//-------------------------------------------------------------------------
+static bool s_sourcesLoaded = false;
+
+//-------------------------------------------------------------------------
+/// @details
+///		An engine starts with no node: nothing is scanned here. Nodes are
+///		loaded when asked for (loadInstalled), by a run once it has
+///		installed the nodes its pipeline names, by the server at its
+///		start, and otherwise by the first read of the registry
+///		(ensureLoaded)
+//-------------------------------------------------------------------------
+Error IServices::init() noexcept { return {}; }
+
+//-------------------------------------------------------------------------
+/// @details
+///		Scans the node sources, once, in an engine started
+///		--nodes=<folder>. Called by a load, which holds the load lock
+//-------------------------------------------------------------------------
+Error IServices::loadSources() {
+    const auto sources = application::nodesSourceDir();
+    if (s_sourcesLoaded || !sources) return {};
+    s_sourcesLoaded = true;
+    if (!file::exists(sources) || !file::isDir(sources)) {
+        // Said in the default log: the option was given and does nothing
+        LOG(Always, "--nodes: the node sources folder was not found at",
+            sources, "- nodes come from the installed nodes");
+        return {};
+    }
+    // A node's definition is resolved with the shared fields the core
+    // holds. A source tree carries its own core, which then is the one
+    // used; a folder of nodes without one (a build's seed folder) is
+    // resolved with the installed core, loaded first
+    if (!file::exists(sources / SharedCredentialsDir)) {
+        if (auto ccode = loadNodeFolders(
+                installedNodesRoot(application::execDir()), {}))
+            return ccode;
+    }
+    if (auto ccode = loadServices(sources, (Text) "*", true)) return ccode;
+    return resolveRegistered();
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Loads the shared core and the installed node folders named, and no
+///		other folder of the installed nodes (see the declaration)
+///	@param[in] folders
+///		The names of the node folders under execDir/nodes to load
+//-------------------------------------------------------------------------
+Error IServices::loadInstalled(const std::vector<Text> &folders) noexcept {
+    std::lock_guard lock{s_loadLock};
+    const bool outer = !t_loading;
+    t_loading = true;
+    const auto done = util::Guard{[&] {
+        if (outer) t_loading = false;
+    }};
+
+    if (auto ccode = loadSources()) return ccode;
+    if (auto ccode = loadNodeFolders(
+            installedNodesRoot(application::execDir()), folders))
+        return ccode;
+    if (auto ccode = resolveRegistered()) return ccode;
+
+    s_loaded = true;
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Walks the shared core and the node folders named under a nodes
+///		directory, and no other folder of it, in one walk, so the types
+///		they declare settle together; then registers what the walk found
+///		(see the declaration)
+///	@param[in] root
+///		The nodes directory
+///	@param[in] folders
+///		The names of the node folders under it to walk
+//-------------------------------------------------------------------------
+Error IServices::loadNodeFolders(const Path &root,
+                                 const std::vector<Text> &folders) noexcept {
+    Scan scan;
+    scan.root = root;
+    std::vector<Text> names{(Text)SharedCredentialsDir};
+    names.insert(names.end(), folders.begin(), folders.end());
+    for (const auto &name : names) {
+        // A folder name, never a path out of the nodes directory
+        if (!name || name.contains("/") || name.contains("\\") ||
+            name == "." || name == "..")
+            return APERR(Ec::InvalidParam, "Not a node folder name:", name);
+        const auto folder = root / name;
+        if (!file::exists(folder) || !file::isDir(folder)) continue;
+        if (auto ccode = scanServices(folder, (Text) "services.*json", scan))
+            return ccode;
+    }
+    // What is registered is kept: the node sources win over an installed
+    // copy of the same node
+    return registerScan(scan, true);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Loads every installed node (see the declaration)
+//-------------------------------------------------------------------------
+Error IServices::loadInstalled() noexcept {
+    std::lock_guard lock{s_loadLock};
+    const bool outer = !t_loading;
+    t_loading = true;
+    const auto done = util::Guard{[&] {
+        if (outer) t_loading = false;
+    }};
+
+    if (auto ccode = loadSources()) return ccode;
+
+    // The installed nodes: every call scans them again, and adds the node
+    // types installed since the last one. What is registered is kept, so
+    // the node sources win over an installed copy of the same node
+    const auto rootPath = installedNodesRoot(application::execDir());
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
         // Said in the default log: an engine that serves no node at all is
         // otherwise silent about why (the Services category is off)
         LOG(Always, "Loading skipped: the nodes directory not found at",
             rootPath);
-        return {};
+    } else {
+        if (auto ccode = loadServices(rootPath, (Text) "*", true)) return ccode;
+
+        // Resolve what this scan added, and declare any mappers that were
+        // not specifically registered with the physical endpoint driver
+        if (auto ccode = resolveRegistered()) return ccode;
     }
 
-    // Start at the root
-    if (auto ccode = loadServices(rootPath, (Text) "*")) return ccode;
-
-    // Update all the fields
-    if (auto ccode = updateDefinitions(m_services)) return ccode;
-
-    // Declare any mappers that we not specifically registered
-    // with the physical endpoint driver
-    if (auto ccode = declareDefaultUrlMappers()) return ccode;
-
-    // And done
-
+    s_loaded = true;
     return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Makes the first load when none has been made (see the declaration)
+//-------------------------------------------------------------------------
+void IServices::ensureLoaded() noexcept {
+    if (s_loaded || t_loading) return;
+    std::lock_guard lock{s_loadLock};
+    if (s_loaded) return;
+    if (auto ccode = loadInstalled()) {
+        // Said in the default log, and not again: the registry stays as far
+        // as the load got, and the read that asked goes on with that
+        LOG(Always, "The nodes could not be loaded:", ccode);
+        s_loaded = true;
+    }
 }
 
 //-------------------------------------------------------------------------
@@ -3001,6 +3090,9 @@ Error IServices::init() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
     const json::Value &custom) noexcept {
+    // A custom definition is resolved with the shared fields core holds
+    ensureLoaded();
+
     if (!custom || custom.empty()) return CustomServicesScope{};
     if (!custom.isArray())
         return APERR(Ec::InvalidParam, "Custom services must be an array");
@@ -3085,6 +3177,8 @@ Error IServices::deinit() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<IServices::ServiceDefinitionPtr> IServices::getServiceDefinition(
     const Text &logicalType) noexcept {
+    ensureLoaded();
+
     // The custom services of the call running on this thread first
     if (t_custom) {
         auto custom = t_custom->find((iTextView)logicalType);
@@ -3145,6 +3239,8 @@ IServices::getServiceDefinitionFromService(
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::getServiceSchemas(
     bool includeInternal) noexcept {
+    ensureLoaded();
+
     json::Value schemas;
 
     // The registered services, then the custom ones of the call running
@@ -3252,6 +3348,8 @@ ErrorOr<json::Value> IServices::getServiceSchemas(
 ///		{type, label, description, properties, oneOf}
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::getCredentialTypes() noexcept {
+    ensureLoaded();
+
     // The registered types, and in front of them the types the call's
     // custom services settle (settleCallTypes), while its scope lives
     json::Value types{json::objectValue};

@@ -118,7 +118,7 @@ from ai.constants import (
     CONST_MAX_UNAUTHED_IPS,
 )
 from ai.common.parameters import validate_parameters
-from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
+from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
 from .pipeline import format_marker_problem
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
@@ -208,8 +208,7 @@ from .address import (
 from rocketlib import debug, error, warning
 
 if TYPE_CHECKING:
-    from ai.egress.keyring import KeyringBackend
-    from ai.egress.service import EgressService
+    from ai.credentials.keyring import KeyringBackend
 
 
 def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, Any]:
@@ -299,31 +298,12 @@ def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
     return json.dumps(body, sort_keys=True)
 
 
-class EgressStartError(RuntimeError):
-    """
-    The egress service is enabled (the default) and cannot start, so the server does not boot.
-
-    The message names the setting that is malformed or the error that
-    stopped it. ``eaas`` turns it into the boot's own refusal.
-    """
-
-    def __init__(self, cause: str) -> None:
-        """
-        Args:
-            cause: What stopped it: a setting and what it must be, or an error's kind and text.
-        """
-        super().__init__(
-            f'The egress service cannot start: {cause}. Fix it, or set "egress": {{"enabled": false}} to run without it'
-        )
-
-
-class OutboundStartError(EgressStartError):
+class OutboundStartError(RuntimeError):
     """
     The operator's outbound proxy or CA bundle cannot be used, so the server does not boot.
 
     The message names the variable and what is wrong, never its value (a
-    proxy URL can carry a password). Turning the egress service off is no
-    way around it, so the advice ``EgressStartError`` gives is not given.
+    proxy URL can carry a password). ``eaas`` turns it into the boot's own refusal.
     """
 
     def __init__(self, cause: str) -> None:
@@ -331,24 +311,7 @@ class OutboundStartError(EgressStartError):
         Args:
             cause: The variable and what is wrong with it.
         """
-        RuntimeError.__init__(self, f'The outbound setting cannot be used: {cause}')
-
-
-def _egress_reaches(runtime: str) -> bool:
-    """
-    Whether an engine launched under a runtime gets the egress block: spawn alone for now.
-
-    Docker and k8s also need the address map and, under k8s, TLS.
-    ``egress_admit`` gives the block by it, and ``start_egress`` refuses the
-    outbound setting that rides the block by it, so the two cannot disagree.
-
-    Args:
-        runtime: The runtime's name, as given to ``--runtime``.
-
-    Returns:
-        True when the block reaches an engine of that runtime.
-    """
-    return runtime == 'spawn'
+        super().__init__(f'The outbound setting cannot be used: {cause}')
 
 
 @dataclass
@@ -976,9 +939,6 @@ class TaskServer(DAPBase):
         _release_tasks: Background work cancelled at shutdown: IGlobal releases
             (``TaskEngine.release_globals``) still on their way to an engine,
             and hold bookkeeping (``_in_background``)
-        _egress: The egress service (engine tokens), or None while none runs
-        _egress_engines: The engine launches the egress service knows, by the id
-            each was registered under (``egress_admit``)
         _default_keyring: The keyring this server registered when none was
             (the OSS ``credentials.json``), or None
         _scope_revoked: Teams and orgs whose runs a deletion released, by
@@ -989,18 +949,13 @@ class TaskServer(DAPBase):
         _server: Reference to parent web server for statistics
     """
 
-    # The egress service, None until start_egress() starts one and again once
-    # shutdown() stops it. A class default rather than an __init__ assignment,
-    # so the hold and teardown paths that consult it read None on every server
-    # that never started one, a server built without __init__ included
-    _egress: Optional['EgressService'] = None
-
     # The keyring this server registered (the OSS file), so its stop removes
-    # that one and never an extension's; a class default for the same reason
+    # that one and never an extension's. A class default rather than an __init__ assignment, so a server built
+    # without __init__ reads None
     _default_keyring: Optional['KeyringBackend'] = None
 
-    # The operator's outbound proxy and CA bundle (RR_OUTBOUND_PROXY, RR_OUTBOUND_CA_FILE), read by
-    # start_egress(); every launch's egress block carries it to the engine's nodes. None when unset, and on a
+    # read_outbound_setting(); each task reads the same two variables from its own environment. None when unset,
+    # and on a
     # server built without __init__, for the same reason
     _outbound: Optional[Outbound] = None
 
@@ -1110,10 +1065,6 @@ class TaskServer(DAPBase):
         # one-time work (docker: info and the startup sweep) runs now, before the first task
         self._launcher: Optional[Launcher] = None
         self._bg_tasks.append(asyncio.create_task(self._prepare_launcher()))
-
-        # The engine launches the egress service knows (start_egress() starts
-        # it), by the id each was registered under
-        self._egress_engines: Dict[str, TaskEngine] = {}
 
         # Initialize DAP base class with server identification
         super().__init__('SERVER', **kwargs)
@@ -1481,7 +1432,7 @@ class TaskServer(DAPBase):
             if not task.done():
                 task.cancel()
         await asyncio.gather(*bg_tasks, return_exceptions=True)
-        await self._stop_egress()
+        await self._stop_doors()
 
     def release_unauthed_slot(self, ip: str) -> None:
         """
@@ -2574,7 +2525,9 @@ class TaskServer(DAPBase):
         return source, source in {c.get('id') for c in components}
 
     @staticmethod
-    def _drives_itself(components: List[Dict[str, Any]], source: str) -> bool:
+    def _drives_itself(
+        components: List[Dict[str, Any]], source: str, nodes: Optional[Dict[str, Dict[str, Any]]] = None
+    ) -> bool:
         """
         Whether an artifact's entry source drives itself (a listener or a scan), read as its engine will read it.
 
@@ -2598,18 +2551,56 @@ class TaskServer(DAPBase):
         Args:
             components: The artifact's components.
             source: The entry source's component id.
+            nodes: The resolved nodes (``node_store.resolve``) the source's provider is read from when the
+                engine does not have it; None reads it from the nodes the request being served resolved.
 
         Returns:
             True for a listener or a scan, or a source whose kind cannot be read.
         """
+        from ai.account.node_deploy import pipeline_node_name
+
         component = next((c for c in components if c.get('id') == source), None)
         if component is None:
             return True
+        # A stored pipeline may name a platform node by its rail id (``rocketride.webhook``); the engine and
+        # the resolved nodes know it by its one form, and an unknown name would read as a source of no kind
+        provider = str(pipeline_node_name(component.get('provider')) or '')
         try:
-            kind = provider_source_kind(str(component.get('provider') or ''))
+            if nodes is None:
+                kind = provider_source_kind(provider)
+            else:
+                with node_store.using(nodes):
+                    kind = provider_source_kind(provider)
         except Exception:
             return True
         return kind not in CALLER_DRIVEN_SOURCE_KINDS
+
+    @staticmethod
+    def _require_control_of_self_driven(
+        control: TaskControl, shape: EngineShape, account_info: Optional[AccountInfo]
+    ) -> None:
+        """
+        Refuse a caller without ``task.control`` a team-rung spec whose source drives itself, as the spec was built.
+
+        ``_start_from_pin`` reads the source's kind before its awaits, from the node version the rail served
+        the caller then. The spec is built later (``_build_spec``), from the version the rail serves at that
+        moment: a node promoted in between may have turned a request source into a listener or a scan. This
+        reads the kind the engine is keyed by (``EngineShape.self_driven``), from the very nodes the run is
+        handed, so a start's permission is checked against what runs. (A repoint moves no run to such a
+        spec at all: ``_repoint_superseded``.)
+
+        Args:
+            control: The control the spec was built on (its rung and owner set).
+            shape: What ``_build_spec`` answered for it.
+            account_info: The caller the spec was built for, or None for a run with no caller.
+
+        Raises:
+            PermissionError: The source drives itself and the caller has no ``task.control`` on the team.
+        """
+        if not shape.self_driven or control.rung != 'team' or account_info is None:
+            return
+        if 'task.control' not in resolve_task_permissions(account_info, control.owner_id):
+            raise PermissionError("Permission 'task.control' denied for this task")
 
     async def _read_pin(self, pin: Pin, parsed: Address) -> Optional[Dict[str, Any]]:
         """
@@ -2730,7 +2721,10 @@ class TaskServer(DAPBase):
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
         endpoints = getattr(account_info, 'endpoints', None)
         check_endpoint_scope(endpoints, address)
-        self_driven = self._drives_itself(components, source)
+        # The source's node, as the rail serves it to the caller: what kind of source it is is its definition's
+        source_component = next(c for c in components if c.get('id') == source)
+        source_nodes = await node_store.resolve(account_info, {'component': source_component}, strict=False)
+        self_driven = self._drives_itself(components, source, source_nodes)
 
         # Step 2: the run's row of the rung table, and a team member's permission
         attribution = caller_attribution(
@@ -2781,7 +2775,11 @@ class TaskServer(DAPBase):
             if running:
                 superseded = running[0]
                 # The run as it is and the version it would move to: either driving itself keeps it on its version
-                was_self_driven = self._drives_itself((superseded.pipeline or {}).get('components') or [], source)
+                was_self_driven = self._drives_itself(
+                    (superseded.pipeline or {}).get('components') or [],
+                    source,
+                    {**superseded.platform_nodes, **superseded.nodes},
+                )
                 if not self_driven and not was_self_driven:
                     repointed = await self._repoint_superseded(
                         superseded, pin, parsed, {**pipeline, 'source': source}, listing, confirmed_at, account_info
@@ -2872,7 +2870,8 @@ class TaskServer(DAPBase):
             account_info: The caller's account.
 
         Returns:
-            The repointed control, or None when the rung no longer publishes ``pin.version``.
+            The repointed control, or None when the rung no longer publishes ``pin.version`` or the version's
+            source, as its spec was built, drives itself.
 
         Raises:
             TaskError, PermissionError, ValueError: The new version's spec is refused, or the control is ending.
@@ -2904,6 +2903,11 @@ class TaskServer(DAPBase):
             owner_account=account_info,
             told=account_info,
         )
+        # The caller read the source's kind before the awaits; the spec was built from the node the rail serves
+        # now. A source that drives itself as built is not repointed, whoever calls: the call is refused as
+        # superseded, and the version starts (with a start's permission check) once this run has stopped
+        if shape.self_driven:
+            return None
 
         # Step 3: whatever holds the control's barrier finishes first (a restart, a submit's values, a request
         # telling its run began), then the control as it is after the awaits
@@ -3382,7 +3386,11 @@ class TaskServer(DAPBase):
         if opener_conn is not None:
             try:
                 await self._send_within(
-                    opener, opener_conn.send_task_event(event_type, key=key, event=event, direct=True), what
+                    opener,
+                    opener_conn.send_task_event(
+                        event_type, key=key, event=self._for_opener(event, opener), direct=True
+                    ),
+                    what,
                 )
             except PermissionError:
                 pass
@@ -3405,6 +3413,33 @@ class TaskServer(DAPBase):
             except Exception as e:
                 # Log individual monitor failures but continue broadcasting
                 self.debug_message(f'Failed to broadcast event to connection: {e}')
+
+    def _for_opener(self, event: Dict[str, Any], opener: int) -> Dict[str, Any]:
+        """
+        The opener's copy of an event: stamped with its own number of the request, for a one-frame request.
+
+        A request sent in one frame is answered only when it has run, so its
+        opener cannot know the tree's ``traceId`` while its events arrive.
+        The copy names the request by the number the opener sent it under
+        (``requestSeq``, its DAP ``seq``; ``TraceOwner.request_seq``), which
+        is how its SDK finds the callback. Only the opener's copy carries it:
+        the number means nothing on another connection or in the run log.
+
+        Args:
+            event: The event as every connection receives it.
+            opener: The connection that opened the event's binding.
+
+        Returns:
+            ``event``, or a copy whose body adds ``requestSeq``.
+        """
+        body = event.get('body')
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        if not isinstance(trace_id, str) or not trace_id:
+            return event
+        owner = self.trace_owners.owner(trace_id)
+        if owner is None or owner.request_seq is None or owner.conn_id != opener:
+            return event
+        return {**event, 'body': {**body, 'requestSeq': owner.request_seq}}
 
     # ==== Holds ===================================================================
 
@@ -3641,7 +3676,7 @@ class TaskServer(DAPBase):
             caller: The request's account (the connection's, the one the
                 binding's ``_caller`` is minted from): recorded with the
                 binding, so a node's doors resolve their scope for this
-                caller (``door_scope``). None for a binding with no caller.
+                caller (``ai.doors.scope``). None for a binding with no caller.
             dispatch: The request came on the trusted in-process deploy
                 dispatch's connection (``TaskConn.deploy_dispatch``), the one
                 start that holds no credential. Taken from the connection,
@@ -4115,124 +4150,55 @@ class TaskServer(DAPBase):
         """This server's node id (plan 7.4): the first segment of every wire traceId, taken once at startup."""
         return self._node_id
 
-    # ==== The egress service ======================================================
+    # ==== The outbound setting, the keyring and the doors ==========================
 
-    def start_egress(self) -> None:
+    def read_outbound_setting(self) -> None:
         """
-        Start the egress service with the server: it issues the engines' tokens and runs the doors on its core.
+        Read and check the operator's outbound proxy and CA file, and register the keyring: once, as the server starts.
 
-        The service opens the database doors' listener (R7) on its core, and
-        an engine's task file names its ``doors`` port. Configured by the optional ``egress`` section of the server
-        config (``{"enabled": bool, "host": str, "ports": {...}}``): on by
-        default, with 127.0.0.1 as its host. Enabled and not startable (a
-        malformed setting, such as a host that is neither loopback nor a
-        wildcard, or a core that does not start), it raises
-        :class:`EgressStartError` and the server does not boot. Only
-        ``enabled`` false runs the server without it: its engines get no
-        egress block in their task files.
+        ``RR_OUTBOUND_PROXY`` and ``RR_OUTBOUND_CA_FILE`` are checked here, so a value the nodes could not use
+        stops the start (the message names the variable, never the value). Each task reads the same two
+        variables from its own environment, under every runtime (``ai.node``).
+
+        A node's database, vector and graph doors are not started here: they start on the first door request
+        (``ai.doors.service.serve``), and nothing turns them on or off.
 
         Raises:
-            EgressStartError: The service is enabled and cannot start; the
-                message names the setting or the error.
+            OutboundStartError: A value the server cannot use; the message names the variable.
         """
-        # Step 1: the operator's settings; turned off, there is nothing to start
-        settings = self._config.get('egress')
-        if settings is None:
-            settings = {}
-        if not isinstance(settings, dict):
-            raise EgressStartError(f'the "egress" setting must be an object, not {type(settings).__name__}')
-        enabled = settings.get('enabled', True)
-        if not isinstance(enabled, bool):
-            raise EgressStartError('the "egress.enabled" setting must be true or false')
+        from ai.credentials.trust import OperatorBundleError, operator_roots, warn_retired_ca_variables
 
-        # The operator's outbound proxy and CA bundle: checked here, so a value the nodes could not use stops the
-        # start (the message names the variable, never the value). They reach the engines on the egress block
-        # alone, so with the service off they would reach none: refused rather than silently unused
         try:
+            # One form of both, in this process's environment: its tasks inherit what is written here, each
+            # started in a directory of its own, so the CA file is absolute and no symbolic link
+            normalize_environment()
             outbound = read_settings()
-        except OutboundSettingError as e:
+            # The same file as the doors trust it, and a CA variable they once read is named, never silently unread
+            warn_retired_ca_variables()
+            operator_roots()
+        except (OutboundSettingError, OperatorBundleError) as e:
             raise OutboundStartError(str(e)) from None
-        if outbound is not None and not enabled:
-            raise OutboundStartError(
-                'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but the "egress.enabled" setting is false: the '
-                'setting reaches the engines only on their egress block; turn the service on or unset both'
-            )
-        # Nor does the block reach a task in a container or a pod yet (egress_admit), whose nodes would go out
-        # directly, around the proxy and without the CA bundle: refused the same way. The runtime is the one
-        # launcher() is built from, read here without building it
-        runtime = self._config.get('runtime') or 'spawn'
-        if outbound is not None and not _egress_reaches(runtime):
-            raise OutboundStartError(
-                f'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but tasks run under --runtime={runtime}: the '
-                f'setting reaches the engines only on their egress block, which no {runtime} task gets yet; run '
-                'tasks with --runtime=spawn or unset both'
-            )
         self._outbound = outbound
 
-        # The proxy's password rides every engine's launch line and every node client's proxy URL, and the ambient
+        # The proxy's password is in every task's environment and every node client's proxy URL, and the ambient
         # proxy variables often hold the same one: all of them are masked in every control's text from now on
         credential_scrub.register_operator(outbound.proxy_auth if outbound is not None else '', os.environ)
 
-        # The keyring is the connections' store, whatever the egress setting: nodes read their connections
-        # through the credential call, which needs it
+        # The keyring is the connections' store: nodes read their connections through the credential call
         self._register_default_keyring()
 
-        # Settings of the removed egress proxy, which no longer apply: said once, never silently ignored
-        for removed in ('allow_private', 'refused_ranges'):
-            if removed in settings:
-                warning(f'The "egress.{removed}" setting no longer applies: the egress proxy is removed')
-        if not enabled:
-            # It once kept credentials out of engines (a credentialed node was refused at start); it no longer does
-            warning(
-                'The "egress.enabled" setting is false, which no longer keeps credentials out of engines: '
-                'a node reads its connection itself, whatever this setting says'
-            )
-            debug('The egress service is turned off by the server config')
-            return
-
-        # Step 2: build and start it. Imported here, so a module that cannot
-        # load is a service that does not start, not a server that cannot
-        # import its task module
-        try:
-            from ai.egress.service import EgressService
-
-            service = EgressService(
-                host=settings.get('host') or '127.0.0.1',
-                ports=settings.get('ports') or None,
-                hosted=_is_saas_engine(),
-                # The doors listener (R7) finds a token's engine here, for its bindings and their callers
-                engine_of=self._egress_engines.get,
-            )
-            service.start()
-        except Exception as e:
-            # A bad host, a core that does not start, a library missing: by its kind and text (a server setting,
-            # never a secret)
-            raise EgressStartError(f'{type(e).__name__}: {e}') from e
-
-        # Step 3: set only once it runs: task_file_block and register_engine assume a started service
-        self._egress = service
-        debug('The egress service started: it issues engine tokens and runs the doors listener')
-
-    async def _stop_egress(self) -> None:
-        """Stop the egress service, if one runs; every token it knows dies with it, and the keyring this server registered."""
-        # Step 1: the keyring this server registered goes with it; one an
-        # extension registered stays theirs
+    async def _stop_doors(self) -> None:
+        """Stop the doors, if a request ever started them, and drop the keyring this server registered."""
+        # The keyring this server registered goes; one an extension registered stays theirs
         self._unregister_default_keyring()
 
-        # Step 2: nothing running
-        service = self._egress
-        if service is None:
-            return
-
-        # Step 2: no launch may register on a service that is stopping
-        self._egress = None
-        self._egress_engines.clear()
-
-        # Step 3: stop blocks until the core's thread has ended, so off the loop
+        # Every door handle closes, rolling back
         try:
-            await asyncio.to_thread(service.stop)
+            from ai.doors import service as doors
+
+            await doors.stop()
         except Exception as e:
-            warning(f'The egress service did not stop cleanly: {e!r}')
+            warning(f'The doors did not stop cleanly: {e!r}')
 
     def _register_default_keyring(self) -> None:
         """
@@ -4245,7 +4211,7 @@ class TaskServer(DAPBase):
         a module that cannot load is a server with no keyring, every
         credential failing closed, not one that cannot start.
         """
-        from ai.egress.keyring import keyring_backend, set_keyring_backend
+        from ai.credentials.keyring import keyring_backend, set_keyring_backend
 
         # Step 1: an extension's keyring wins
         if keyring_backend() is not None:
@@ -4253,7 +4219,7 @@ class TaskServer(DAPBase):
 
         # Step 2: the file keyring; nothing is read or written until it is used
         try:
-            from ai.egress.credentials_file import FileKeyringBackend
+            from ai.credentials.credentials_file import FileKeyringBackend
 
             backend = FileKeyringBackend(os.path.join(os.path.dirname(sys.executable), 'credentials.json'))
         except Exception as e:
@@ -4267,67 +4233,10 @@ class TaskServer(DAPBase):
         backend, self._default_keyring = self._default_keyring, None
         if backend is None:
             return
-        from ai.egress.keyring import keyring_backend, set_keyring_backend
+        from ai.credentials.keyring import keyring_backend, set_keyring_backend
 
         if keyring_backend() is backend:
             set_keyring_backend(None)
-
-    def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
-        """
-        Register an engine launch with the egress service: the ``egress`` block of its task file.
-
-        The service mints the launch's token and keeps only its hash; the token
-        goes into the block and from there into the task file alone. The
-        launch is known by its engine id (``next_engine_id``), minted at every
-        start and never reused while the server runs, so the end of one launch
-        can never revoke the next launch of the same engine key.
-
-        Args:
-            engine: The engine being launched; its ``engine_id`` is this launch's.
-            runtime: The runtime launching it (``Launcher.name``).
-
-        Returns:
-            The block, or None with no egress service running or under a
-            runtime the service is not wired for yet (docker and k8s, which
-            also need the address map and, under k8s, TLS).
-        """
-        # Step 1: no egress service, or a runtime it does not serve yet: no block
-        service = self._egress
-        if service is None or not _egress_reaches(runtime):
-            return None
-
-        # Step 2: known before the token exists, so the doors' first question
-        # about this launch has its answer; egress_revoke forgets it
-        engine_id = str(engine.engine_id)
-        self._egress_engines[engine_id] = engine
-
-        # Step 3: the token, and the block that carries it with the addresses, and the operator's outbound
-        # proxy and CA bundle when set (its credentials in a member the task file leaves out)
-        token = service.register_engine(engine_id)
-        return {**service.task_file_block(token, runtime), **launch_members(self._outbound)}
-
-    def egress_revoke(self, engine: TaskEngine) -> None:
-        """
-        The engine launch ended: the egress service refuses its token from now on.
-
-        Called once per run by the engine's own end (``TaskEngine._terminated``),
-        however it ended. Never raises, so the end it is part of always runs.
-
-        Args:
-            engine: The engine whose launch ended.
-        """
-        # Step 1: a launch the egress service never registered has nothing to revoke
-        service = self._egress
-        engine_id = str(engine.engine_id)
-        if service is None or self._egress_engines.get(engine_id) is not engine:
-            return
-
-        # Step 2: forgotten here, then refused there
-        del self._egress_engines[engine_id]
-        try:
-            service.revoke_engine(engine_id)
-        except Exception as e:
-            warning(f'The egress service did not revoke engine {engine_id}: {e!r}')
 
     def retire_door_target(self, target_key: str) -> bool:
         """
@@ -4344,12 +4253,11 @@ class TaskServer(DAPBase):
 
         Returns:
             True when the doors run in this process and the end was posted;
-            False when no egress service or doors listener runs here.
+            False when no door request ever started them here.
         """
-        service = self._egress
-        if service is None:
-            return False
-        return service.retire_door_target(target_key)
+        from ai.doors import service as doors
+
+        return doors.retire_target(target_key)
 
     def _revoked_after(self, control: TaskControl, epoch: float) -> Optional[str]:
         """
@@ -5104,7 +5012,7 @@ class TaskServer(DAPBase):
             True unless the keyring answers the row as an active connection.
         """
         # Deferred: the keyring module loads its backend after this one
-        from ai.egress.keyring import is_internal_type, keyring_backend
+        from ai.credentials.keyring import is_internal_type, keyring_backend
 
         try:
             backend = keyring_backend()
@@ -5524,9 +5432,9 @@ class TaskServer(DAPBase):
                 )
 
         # The checks every spec passes, a restart's included: the source
-        # stamped, the project id required, the address grammar, the
-        # format marker and the parameters map; the address
-        # and the source's provider come from the pipeline that passed
+        # stamped, the project id required, the address grammar and the
+        # format marker; the address and the source's provider come from the
+        # pipeline that passed (the parameters map is checked with its nodes)
         self._admit_spec(control)
 
         # The rung and the handle. The rung is STAMPED from the audience that
@@ -5574,6 +5482,9 @@ class TaskServer(DAPBase):
         # the global key and the hosted policy. A node's cloud database is not
         # among them: it is authorized per handle at its open (R7 §7.5)
         shape = await self._build_spec(control, args, owner_account=owner_account, told=owner_account)
+        # A name call's start (``_start_from_pin``) checked the source's kind before the nodes were resolved for the
+        # run: checked again on the spec as built, before anything is acquired
+        self._require_control_of_self_driven(control, shape, owner_account)
         key = shape.key
 
         def _same_spec(existing: TaskControl) -> bool:
@@ -5783,9 +5694,10 @@ class TaskServer(DAPBase):
         stored copy and a started one compare equal; its ``project_id`` is
         required; the project id, the source and every component id are held
         to the address grammar; the pipeline must carry its format marker
-        (the root ``schema: 2``); the ``parameters`` map is checked. A
-        ``${...}`` in the pipeline is text, passed on as written. The address and the source component's
-        provider are set from the pipeline that passed.
+        (the root ``schema: 2``). A ``${...}`` in the pipeline is text, passed
+        on as written. The address and the source component's provider are
+        set from the pipeline that passed. The ``parameters`` map is checked
+        by ``_build_spec``, once the nodes it targets are resolved.
 
         Args:
             control: The control the spec is checked on (a new one, or a
@@ -5793,8 +5705,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_INVALID_ARGUMENT for a missing ``project_id``
-                (``field='project_id'``), a broken address grammar, a
-                pipeline without its format marker or a malformed parameters map.
+                (``field='project_id'``), a broken address grammar or a
+                pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
         # Step 1: the resolved source stamped, and a config for the source
@@ -5814,11 +5726,9 @@ class TaskServer(DAPBase):
 
         # Step 3: the address grammar (single dot-free segments), then the
         # format marker (a deployment run and a run of an app's own pipe run
-        # a registry version, as validate of that pipe says), then the
-        # parameters map
+        # a registry version, as validate of that pipe says)
         validate_component_ids(control.pipeline)
         _require_format(control.pipeline, version=_runs_a_version(control))
-        _require_valid_parameters(control.pipeline)
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)
@@ -5838,6 +5748,7 @@ class TaskServer(DAPBase):
         owner_account: Optional[AccountInfo],
         told: Optional[AccountInfo] = None,
         roots: Optional[Tuple[Any, ...]] = None,
+        nodes: Optional[Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]] = None,
         record: bool = True,
     ) -> EngineShape:
         """
@@ -5864,6 +5775,11 @@ class TaskServer(DAPBase):
                 them, kept as they are instead of resolved through
                 ``owner_account``: a restart by another person of the same
                 pipeline (``restart_task``). None resolves them.
+            nodes: The run's published and seeded nodes (``TaskControl.nodes``,
+                ``TaskControl.platform_nodes``) as its person was served them,
+                kept instead of resolved through ``owner_account``'s rungs: a
+                restart by another person of the same pipeline. None resolves
+                them.
             record: Whether the credential resolution records the run's
                 requirements (``resolve_credentials``): False for a restart by
                 another person (``restart_task``), which runs the run's own
@@ -5874,23 +5790,47 @@ class TaskServer(DAPBase):
             arguments and whether its source drives itself.
 
         Raises:
-            TaskError: TASK_INVALID_ARGUMENT for a root the owner cannot reach,
-                or a pipeline writing the server's ``credential`` key;
-                TASK_ENGINE_START_FAILED for a spec that cannot be keyed;
-                TASK_AUTH_REQUIRED naming every node no keyring row can be
-                chosen for.
+            TaskError: TASK_INVALID_ARGUMENT for a malformed parameters map, a
+                root the owner cannot reach, or a pipeline writing the server's
+                ``credential`` key; TASK_ENGINE_START_FAILED for a spec that
+                cannot be keyed; TASK_AUTH_REQUIRED naming every node no keyring
+                row can be chosen for.
             OutOfCreditsError: A dev run whose org may not spend.
             ValueError: A pre-launch refusal (a node's variable
                 still set on the engine, the hosted policy, or on a hosted
                 engine a pipeline argument its launch would refuse) refuses the
                 spec, or a node's credential cannot be served (a type the
                 server does not know).
-            PermissionError: A spec on ``@public`` declares roots.
+            PermissionError: A spec on ``@public`` declares roots, or names a
+                published node no rung serves its owner.
         """
-        # Step 0: the published nodes the pipeline names, as the owner's rungs serve them; every lookup
-        # of this request sees their definitions, and no other request does
-        control.nodes = await node_store.resolve(owner_account, control.pipeline)
-        node_store.use(control.nodes)
+        from ai.account.node_deploy import with_node_names
+
+        # Step 0: a node of the platform's namespace is named in one form from here on: `rocketride.<type>`
+        # and `<type>` are the same node, and the engine loads it by its type
+        control.pipeline = with_node_names(control.pipeline)
+
+        # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
+        # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
+        # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
+        # this request sees both kinds' definitions, and no other request does. Another person's restart
+        # keeps the versions the run's person was served, never the ones the restarter's rungs serve
+        if nodes is not None:
+            control.nodes, control.platform_nodes = dict(nodes[0]), dict(nodes[1])
+        else:
+            control.nodes, control.platform_nodes = await node_store.resolve_kinds(owner_account, control.pipeline)
+        node_store.use({**control.platform_nodes, **control.nodes})
+
+        # The requirement files of exactly those versions, by the node's folder name: the run's task file
+        # carries them, so the run installs before it has downloaded a node. Gathered from the rows the
+        # control now holds, so a restart that kept its nodes keeps their requirement files with them.
+        # A node the server's node sources define runs from the sources, so its files are the sources'
+        control.node_requirements = await node_store.run_requirements(
+            control.pipeline, [*control.platform_nodes.values(), *control.nodes.values()]
+        )
+
+        # Step 0b: the parameters map against the nodes it targets, now that their definitions are known
+        _require_valid_parameters(control.pipeline)
 
         # Step 1: the parameters map the pipeline declares (and the caches
         # built for another pipeline go)
@@ -5988,6 +5928,8 @@ class TaskServer(DAPBase):
             launch_args=launch_args,
             self_driven=content.self_driven,
             nodes=control.nodes,
+            platform_nodes=control.platform_nodes,
+            node_requirements=control.node_requirements,
         )
 
     @staticmethod
@@ -6509,6 +6451,8 @@ class TaskServer(DAPBase):
             self_driven=shape.self_driven,
             app_id=control.app_id,
             nodes=shape.nodes,
+            platform_nodes=shape.platform_nodes,
+            node_requirements=shape.node_requirements,
         )
         return engine
 
@@ -6532,6 +6476,8 @@ class TaskServer(DAPBase):
             launch_args=engine._launch_args or {},
             self_driven=engine.self_driven,
             nodes=engine.nodes,
+            platform_nodes=engine.platform_nodes,
+            node_requirements=engine.node_requirements,
         )
 
     @staticmethod
@@ -6691,7 +6637,9 @@ class TaskServer(DAPBase):
         # about to start with. A shared engine's own start sees only its shape, so this is the check between a
         # dormant control and its new engine; the rules are read now (the engine's environment, the node
         # definitions, whether it is hosted), not when the control was first admitted. No await since the wait
-        # above, so the spec checked is the one captured below
+        # above, so the spec checked is the one captured below. The node definitions are the ones the control
+        # resolved at its start: this request resolved none
+        node_store.use({**control.platform_nodes, **control.nodes})
         refusal = hosted_refusal(control.pipeline)
         if refusal:
             raise ValueError(refusal)
@@ -7062,16 +7010,25 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
+            from ai.account.node_deploy import with_node_names
+
             launch_args = args
             kept_roots = None
+            kept_nodes = None
             compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
+                # The control's pipeline names its nodes in their one form (``_build_spec``, step 0): the body
+                # is compared in that form, so ``rocketride.<type>`` for ``<type>`` is no change
                 compared = _canonical_pipeline(control.pipeline)
-                if _canonical_pipeline(candidate.pipeline) != compared:
+                if _canonical_pipeline(with_node_names(candidate.pipeline)) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots
+                # The nodes too stay as the run's person was served them: resolved through the restarter's
+                # rungs, the run could be handed another version (the restarter's own @me one) of a node
+                # that runs on the person's connections
+                kept_nodes = (control.nodes, control.platform_nodes)
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
 
             # Step 3: everything a start resolves for it, the new engine key
@@ -7092,6 +7049,7 @@ class TaskServer(DAPBase):
                 # The restarting person, another person included: the refusal goes to them
                 told=account_info,
                 roots=kept_roots,
+                nodes=kept_nodes,
                 record=compared is None,
             )
 
@@ -7141,6 +7099,7 @@ class TaskServer(DAPBase):
             if compared is not None and (
                 _canonical_pipeline(control.pipeline) != compared
                 or control.roots != kept_roots
+                or (control.nodes, control.platform_nodes) != kept_nodes
                 or self._spec_launch_args(control) != launch_args
             ):
                 raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)

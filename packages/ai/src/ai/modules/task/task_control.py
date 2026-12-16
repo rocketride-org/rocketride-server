@@ -59,7 +59,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, ContextManager, Dict, List, Mapping, Optional, Set, Tuple
 
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
 
@@ -649,6 +649,12 @@ class OpenPipe:
         opener: Who opened the pipe: ``caller_stamp.caller_identity`` of the
             open's account.
         bytes: The bytes the pipe's writes carried.
+        stream_high: The highest ``streamSeq`` among the stream frames sent
+            to the engine as events; -1 before the first.
+        stream_bracket: The in-flight bracket of those events while no
+            acknowledged write after them has been answered
+            (``DataCommands._stream_began``); None when none is open.
+        stream_timer: The timer that ends that bracket when nothing ends it.
     """
 
     engine: 'TaskEngine'
@@ -656,6 +662,9 @@ class OpenPipe:
     correlation_id: str
     opener: Tuple[str, str, str]
     bytes: int = 0
+    stream_high: int = -1
+    stream_bracket: Any = None
+    stream_timer: Any = None
 
 
 # ==== The engine a spec runs on ==================================================
@@ -695,6 +704,11 @@ class EngineShape:
     self_driven: bool = field(default=False, compare=False)
     # The published nodes it unpacks before it starts (``TaskControl.nodes``); the key holds their digests
     nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
+    # The seeded nodes the rail serves its owner (``TaskControl.platform_nodes``), which the run asks for
+    platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict, compare=False)
+    # The requirement files of those nodes (``TaskControl.node_requirements``), which its task file carries.
+    # Not in the key: they are part of the node versions the key and the rail already name
+    node_requirements: Dict[str, Dict[str, str]] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -998,8 +1012,19 @@ class TaskControl:
     version: Optional[int] = None
     pinned: bool = False
 
-    # The published nodes the spec names, as the caller's rungs served them at its start (node_store.resolve)
+    # The published nodes the spec names, as the caller's rungs served them at its start
+    # (node_store.resolve_kinds), each with its definition and schema unless the engine has it
     nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    # The seeded nodes the spec names, as the caller's rungs served them at its start
+    # (node_store.resolve_kinds): what the run is handed when it asks for its nodes (node_fetch), each with
+    # its definition and schema unless the engine has it
+    platform_nodes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    # The requirement and override files of the nodes above, published and seeded, by the node's folder
+    # name: {module: {path inside the node: text}} (node_store.requirement_files). The run's task file
+    # carries them, so the run installs before it has downloaded a node. A node with none has no entry
+    node_requirements: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     # The keyring rows a node's fetch served to a caller other than the control's own (their own row, chosen at
     # fetch time): a write of one reaches this control's IGlobals too (TaskServer.connection_changed)
@@ -1144,6 +1169,19 @@ class TaskControl:
             body['pipes'] = pipes[:1] + [names.author(name) for name in pipes[1:]]
         return body
 
+    def own_nodes(self) -> ContextManager[None]:
+        """
+        A block in which the node lookups see this control's own nodes: the ones its spec resolved at its start.
+
+        The seeded nodes (``platform_nodes``) and the published ones (``nodes``) its pipeline names, each
+        with its definition and schema (``node_store.resolve_kinds``), served to the lookups made inside the
+        block whatever request the block runs in.
+        """
+        # Deferred: the node store reads the account, which this module's importers need not load
+        from . import node_store
+
+        return node_store.using({**self.platform_nodes, **self.nodes})
+
     def caller_config(self) -> List[Dict[str, Any]]:
         """
         The config a binding's first frame carries to the engine: ``config`` by stack index, for THIS control (plan 5.3).
@@ -1213,9 +1251,11 @@ class TaskControl:
                 resolved.append(copy.deepcopy(stored))
                 continue
 
-            # Step 3: the node's view of this very config, its resolved values
+            # Step 3: the node's view of this very config, its resolved values, by the node's schema as the
+            # control resolved it at its start
             component = components[index] if index < len(components) else {}
-            view = node_config.resolve_node_config(str(component.get('provider') or ''), stored)
+            with self.own_nodes():
+                view = node_config.resolve_node_config(str(component.get('provider') or ''), stored)
             resolved.append(copy.deepcopy(view.to_dict()))
 
         # Step 4: each credentialed node's value, as the open carries it: it
@@ -1257,11 +1297,13 @@ class TaskControl:
             # Deferred: task_credentials reads the egress types, which this module's importers need not load
             from .task_credentials import fill_state_key
 
-            key = (
-                fill_state_key(pin, credential.account, state_key.state_key_rule(component.get('provider')))
-                if pin is not None
-                else None
-            )
+            if pin is not None:
+                # The node's rule, from its definition as the control resolved it at its start
+                with self.own_nodes():
+                    rule = state_key.state_key_rule(component.get('provider'))
+                key = fill_state_key(pin, credential.account, rule)
+            else:
+                key = None
             if key is not None:
                 entry[STATE_KEY_FIELD] = key
         return entries
@@ -1365,6 +1407,8 @@ class TaskControl:
         # credential fetch reads them
         self.roots = spec.roots
         self.nodes = dict(spec.nodes)
+        self.platform_nodes = dict(spec.platform_nodes)
+        self.node_requirements = dict(spec.node_requirements)
         self.credentials = {
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
             for node, credential in spec.credentials.items()
@@ -1584,7 +1628,9 @@ class TaskControl:
         """
         if not admitted:
             return {}
-        per_node, errors = resolve_call_params(self.pipeline or {}, self.parameters, admitted, self.param_views)
+        # Each target's leaf by its node's schema, as the control resolved the node at its start
+        with self.own_nodes():
+            per_node, errors = resolve_call_params(self.pipeline or {}, self.parameters, admitted, self.param_views)
         if errors:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
@@ -1624,6 +1670,7 @@ class TaskControl:
         shared: bool,
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
+        in_flight: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1634,7 +1681,8 @@ class TaskControl:
         only the first holder's. On a private engine the
         engine's counters are the owner's own work and pass through. On a
         shared engine they are every holder's work: the counts become this
-        control's own, the tokens this control's own share (R107), rates and
+        control's own (``requestsInFlight`` among them: this control's
+        requests not answered yet), the tokens this control's own share (R107), rates and
         engine-level diagnostics (warnings, errors, component stats, slowest
         documents, metrics, the status message, the exit text) are scrubbed,
         the body names this control, and no holder count rides anywhere
@@ -1655,6 +1703,11 @@ class TaskControl:
                 (``TaskEngine.control_tokens``); None shows no tokens.
             advisory: What was measured for this control there
                 (``TaskEngine.control_advisory``); None shows none.
+            in_flight: On a shared engine, this control's requests the engine
+                that produced ``status`` has not answered yet
+                (``TaskEngine.control_in_flight``). The engine passes its own
+                when it emits a status, because the control may have moved to
+                another engine since; None reads the control's current engine.
 
         Returns:
             The projected status body.
@@ -1695,6 +1748,9 @@ class TaskControl:
             currentObject='',
             currentSize=0,
         )
+        # The engine's figure counts every holder's requests: this control reads its own
+        if 'requestsInFlight' in body:
+            body['requestsInFlight'] = in_flight if in_flight is not None else self.task.control_in_flight(self.key)
         # Step 2a: a shared engine names nobody; the body names this control
         # (its name already did, above)
         if 'project_id' in body:

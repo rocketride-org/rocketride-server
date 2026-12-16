@@ -398,7 +398,8 @@ def quiet_push(monkeypatch):
 
 
 # Standard team roster used across tests: caller is in team t1 ('Development')
-_TEAMS = [{'id': 't1', 'name': 'Development'}]
+# The caller's team, on which they may publish apps (a team rung needs app.publish on that team)
+_TEAMS = [{'id': 't1', 'name': 'Development', 'permissions': ['app.publish']}]
 
 AUD_USER = {'type': 'user', 'id': 'u1'}
 AUD_TEAM = {'type': 'team', 'id': 't1'}
@@ -978,6 +979,7 @@ def test_npmrc_holds_token_answers_the_shared_table(case):
     [(lambda size: b';' * size, False), (lambda size: b'x;' * (size // 2) + b'_authToken=npm_old', True)],
     ids=['markers only', 'a credential behind them'],
 )
+@pytest.mark.full
 def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time(make, holds):
     """Text behind any number of comment markers is read in one pass (linear_time.py); a 4 MB line gets its answer."""
     from ai.account.file_store import npmrc_holds_token
@@ -1545,8 +1547,8 @@ async def test_publish_user_allowed_for_deployer(registry, quiet_push):
 
 
 @pytest.mark.asyncio
-async def test_publish_team_needs_membership_only(registry, quiet_push):
-    """Team publishing is membership-gated; the binding is born 'enabled'.
+async def test_publish_team_with_the_app_publish_permission(registry, quiet_push):
+    """A member who holds app.publish on the team publishes to it; the binding is born 'enabled'.
 
     Internal (team and @me) bindings accept any internal-eligible deployment,
     including one still 'private' (not yet submitted for review).
@@ -1562,6 +1564,20 @@ async def test_publish_team_needs_membership_only(registry, quiet_push):
     # needs a second lookup to say which team.
     sent = registry.set_calls[0]['audience']
     assert sent == {'type': 'team', 'id': 't1', 'name': 'Development'}
+
+
+@pytest.mark.asyncio
+async def test_publish_team_membership_without_app_publish_is_refused(registry, quiet_push):
+    """Membership alone does not publish to a team: the member must hold app.publish on it."""
+    registry.add_version(1, '1.0.0', publisher_id='someone-else', state='private')
+
+    # The same team as _TEAMS, the caller a member of it with no permission
+    conn = _FakeConn(teams=[{'id': 't1', 'name': 'Development', 'permissions': []}])
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@Development'))
+
+    assert result['success'] is False
+    assert "'app.publish'" in result['message']
+    assert registry.set_calls == []
 
 
 @pytest.mark.asyncio

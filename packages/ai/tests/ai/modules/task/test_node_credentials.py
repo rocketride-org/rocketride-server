@@ -29,6 +29,7 @@ stand-in through the real ``keyring_backend``, and another caller's row comes fr
 node's declaration is stood in except where a case reads a real service's.
 """
 
+import contextlib
 import socket
 import threading
 import uuid
@@ -59,7 +60,7 @@ class _Keyring:
         self.error = None
 
     def add(self, row_id, kind, owner, apikey, *, provider='qdrant', chosen=True, scopes=('docs',)):
-        from ai.egress.keyring import AccountRef
+        from ai.credentials.keyring import AccountRef
 
         ref = AccountRef(row_id, kind, provider, row_id, URL, {'url': URL}, tuple(scopes))
         self.rows[row_id] = (ref, owner, '{"apikey": "' + apikey + '"}')
@@ -90,7 +91,7 @@ class _Keyring:
 @pytest.fixture
 def keyring(monkeypatch):
     """The keyring stand-in as the server's backend; every node declares ``qdrant``."""
-    from ai.egress.keyring import set_keyring_backend
+    from ai.credentials.keyring import set_keyring_backend
 
     backend = _Keyring()
     set_keyring_backend(backend)
@@ -167,6 +168,8 @@ def _control(row_id, *, caller_id='user-a', provider='store_qdrant', type_name='
         run_kind='dev',
         project_id='proj-1',
         developer_id='',
+        # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
+        own_nodes=contextlib.nullcontext,
     )
 
 
@@ -329,7 +332,7 @@ async def test_a_login_connection_serves_only_the_logins_of_the_tiers_it_is_gran
     keyring, monkeypatch, granted, served, withheld
 ):
     """The real postgres type: a connection granted read only is never handed its write user."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
 
     plain = {'host': 'db.example', 'user': 'writer', 'readUser': 'reader'}
     sealed = '{"password": "placeholder-write-password", "readPassword": "placeholder-read-password"}'
@@ -345,7 +348,7 @@ async def test_a_login_connection_serves_only_the_logins_of_the_tiers_it_is_gran
 @pytest.mark.asyncio
 async def test_a_row_holding_its_url_only_as_its_origin_serves_it_as_url(keyring):
     """A connection saved before its type had a url field keeps working: the real qdrant type reads url."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
 
     keyring.rows['row-old'] = (
         AccountRef('row-old', 'user', 'qdrant', 'old', URL, {}, ('docs',)),
@@ -460,7 +463,7 @@ async def test_a_disabled_row_is_refused(keyring):
 @pytest.mark.parametrize('error', ['gone', 'file'])
 async def test_a_keyring_read_failure_it_expects_is_unavailable(keyring, error):
     """A row gone between the reads, or a key file the keyring cannot read: no connection, not an internal error."""
-    from ai.egress.credentials_file import AccountNotFound, CredentialsFileError
+    from ai.credentials.credentials_file import AccountNotFound, CredentialsFileError
 
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
     keyring.error = AccountNotFound('row-a') if error == 'gone' else CredentialsFileError('unreadable')
@@ -636,7 +639,7 @@ def _real_node_control(monkeypatch, provider, type_name, stored, row_id='row-a')
 
 def _login_row(keyring, row_id, owner, scopes):
     """A personal postgres row of ``owner``'s, chosen for the node, with both logins and the given scopes."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
 
     plain = {'host': 'db.example', 'user': f'{owner}-writer', 'readUser': f'{owner}-reader'}
     sealed = f'{{"password": "placeholder-{owner}-password", "readPassword": "placeholder-{owner}-read-password"}}'
@@ -723,7 +726,7 @@ PRIVATE_V4, PRIVATE_V4_OTHER = '10.0.0.7', '192.168.1.2'
 
 async def _hosted_login(keyring, monkeypatch, type_name, host, stored, *, hosted=True, port=None):
     """The ``sslmode`` a ``type_name`` row on ``host`` is served, the server hosted or not."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_engine
 
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)

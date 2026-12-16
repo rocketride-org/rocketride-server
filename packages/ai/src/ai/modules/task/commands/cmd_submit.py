@@ -34,12 +34,14 @@ SubmitCommands: the DAP ``submit`` command (plan section 3).
    resolved config), created when absent and otherwise reused (plan 3.4: a
    different config is another control on the same engine);
 2. hold the control's engine (started again if it stopped);
-3. with ``data`` (at most ``CONST_SUBMIT_INLINE_MAX`` bytes): open a pipe,
-   write, close it, all in process through the engine's data path, and
-   return the close body; without ``data`` return the address so the SDK
-   streams through the ordinary pipe open/write/close against the control
-   id (a large payload, or any call with ``on_sse``, which ALWAYS streams so
-   the SDK can subscribe by ``traceId`` before the first event);
+3. with ``data`` (at most ``CONST_SUBMIT_INLINE_MAX`` bytes): run it in one
+   ``process`` frame of the engine's data path, which opens a pipe, writes
+   and closes it there, and return the close body. The request's tree is
+   numbered and claimed before the frame goes out, and its events reach the
+   caller stamped with the caller's own number of the submit request, so an
+   SSE callback is served on this path too. Without ``data`` return the
+   address so the SDK streams through the ordinary pipe open/write/close
+   against the control id (a large payload);
 4. leave the hold in place: the control expires on its own idle ttl.
 
 The result carries the stamps of plan 3.1: ``token`` (the control id),
@@ -60,14 +62,13 @@ pipeline answers, fails, or the caller cancels its pipe. How long to wait is
 the caller's decision, made on the client.
 """
 
-import asyncio
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
 from .engine_access import engine_for, wait_running
-from ai.constants import CONST_SUBMIT_CLOSE_SECONDS, CONST_SUBMIT_INLINE_MAX
+from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
 from ..types import TaskError, require_session
@@ -183,7 +184,16 @@ class SubmitCommands(DAPConn):
         # Step 4: deliver inline, or hand the control id back for streaming
         body: Dict[str, Any] = {}
         if data is not None:
-            body = await self._deliver(control, args, data, params, admitted, session=(info, epoch))
+            seq = request.get('seq')
+            body = await self._deliver(
+                control,
+                args,
+                data,
+                params,
+                admitted,
+                session=(info, epoch),
+                request_seq=seq if isinstance(seq, int) else None,
+            )
         # The control (and the delivery's answer) are the snapshot session's:
         # a session that replaced it during any await above gets neither
         require_session(self, epoch, _SESSION_CHANGED)
@@ -267,19 +277,26 @@ class SubmitCommands(DAPConn):
         param_names: Optional[Dict[str, Any]] = None,
         *,
         session: Optional[Tuple[Any, int]] = None,
+        request_seq: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Open a pipe, write ``data``, close it, in process; the close body.
+        Run ``data`` through the control's engine in one ``process`` frame; the close body.
 
-        ``params`` (already admitted by the control) ride the open, the one
-        door every per-call value enters by (plan 3.1). ``param_names``
-        is the same set by the PUBLIC name the pipeline exposes, which a
-        delivery slot's envelope carries (``{params, results}``) so the
-        tool on it reads the caller's own names, never a node id.
+        The engine opens a pipe, writes ``data`` and closes it for the one
+        frame (``DataConn._process``). ``params`` (already admitted by the
+        control) ride it, the one door every per-call value enters by (plan
+        3.1), as does a server-minted ``correlationId`` (the engine runs a
+        request once, ALB seam 7) and the request tree's number, so the tree
+        is this control's before the frame goes out. ``param_names`` is the
+        same set by the PUBLIC name the pipeline exposes, which a delivery
+        slot's envelope carries (``{params, results}``) so the tool on it
+        reads the caller's own names, never a node id. Nothing here bounds
+        the request: the server adds no deadline.
 
-        The open carries a server-minted ``correlationId`` (idempotent open,
-        ALB seam 7). A failure after the open closes the pipe before raising.
-        Nothing here bounds the request: the server adds no deadline.
+        ``request_seq`` is the caller's own number of the submit request: the
+        tree's events reach the caller stamped with it
+        (``TraceOwner.request_seq``), so an SSE callback is served on an
+        inline delivery too.
 
         ``session`` is the handler's ``(account, epoch)`` snapshot (R314):
         the binding is admitted only while that session is the connection's,
@@ -306,6 +323,9 @@ class SubmitCommands(DAPConn):
         # One server-minted request id for the whole round trip: the open is
         # idempotent on it (ALB seam 7) and every frame's _caller carries it
         correlation_id = uuid.uuid4().hex
+        # ... and one server-numbered request tree: its owner is claimed
+        # before the open goes out (the open's _caller carries the number)
+        trace_number = task.next_trace()
 
         def _stamped(arguments: Dict[str, Any]) -> Dict[str, Any]:
             """One data request carrying the server's _caller (plan 5.3, one mint point)."""
@@ -317,27 +337,28 @@ class SubmitCommands(DAPConn):
                 params=params,
                 param_names=param_names,
                 caller=caller,
+                trace_number=trace_number,
             )
             return self._data_request(prepared)
 
         async def _round_trip() -> Dict[str, Any]:
-            """Open, write and close through the engine data path."""
-            open_arguments: Dict[str, Any] = {
-                'subcommand': 'open',
+            """The whole request in one frame of the engine data path: it opens, writes and closes there."""
+            process_arguments: Dict[str, Any] = {
+                'subcommand': 'process',
                 'object': self._objinfo(args.get('objinfo'), len(data)),
                 'mimeType': args.get('mimetype') or 'application/octet-stream',
                 'correlationId': correlation_id,
+                'data': data,
             }
-            opened = await task._send_data(_stamped(open_arguments))
-            opened_body = opened.get('body') or {}
-            pipe_id = opened_body.get('pipeId')
-            # The request tree is this control's from the open to the close
-            # (plan 7.5), as a streamed open's is: its flow and SSE route to
-            # this control, this connection first, and its lines land in this
-            # control's run log; the binding counts in the control's own stats
-            trace_id = str(opened_body.get('traceId') or '')
+            # The request tree is this control's from BEFORE the frame goes
+            # out (plan 7.5), as a streamed open's is: its flow and SSE route
+            # to this control, this connection first, and its lines land in
+            # this control's run log; the binding counts in the control's own
+            # stats. The tree is the round trip's binding's on the engine: it
+            # is final when the binding ends (R327)
             owners = self._server.trace_owners
             team, version = control.publication()
+            trace_id = task.trace_ref(trace_number)
             owners.claim(
                 trace_id,
                 control.key,
@@ -348,24 +369,37 @@ class SubmitCommands(DAPConn):
                 team=team,
                 version=version,
                 app_id=control.app_id,
+                request_seq=request_seq,
             )
-            # The tree is the round trip's binding's on the engine: it is
-            # final when the binding ends (R327)
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
             succeeded = False
             try:
-                try:
-                    await task._send_data(_stamped({'subcommand': 'write', 'pipeId': pipe_id, 'data': data}))
-                except BaseException:
-                    closing['close'] = await self._close_after_failure(
-                        task, _stamped({'subcommand': 'close', 'pipeId': pipe_id})
+                answered = await task._send_data(_stamped(process_arguments))
+                closed_body = dict(answered.get('body') or {})
+                # The tree ran under another id than the one claimed (the
+                # engine was relaunched between the claim and the send, so its
+                # prefix changed, or it numbers its own trees): the id it
+                # answered is this control's too, for what still arrives late
+                ran_as = str(closed_body.get('traceId') or '')
+                if ran_as and ran_as != trace_id:
+                    owners.claim(
+                        ran_as,
+                        control.key,
+                        self._connection_id,
+                        billing=control.billing,
+                        address=control.address,
+                        rung=control.rung or '',
+                        team=team,
+                        version=version,
+                        app_id=control.app_id,
                     )
-                    raise
-                closed = await task._send_data(_stamped({'subcommand': 'close', 'pipeId': pipe_id}))
-                closed_body = dict(closed.get('body') or {})
-                # A close answers normally for an object the pipeline failed:
-                # its error rides the body, and the binding counts as failed
+                    owners.release(ran_as)
+                    task.bind_tree(correlation_id, ran_as)
+                # The frame answers normally for an object the pipeline
+                # failed: its error rides the body, and the binding counts as
+                # failed. A write or close the engine refused raised above:
+                # the engine has already put the pipe back (DataConn._process)
                 succeeded = 'error' not in closed_body
                 return closed_body
             finally:
@@ -380,12 +414,10 @@ class SubmitCommands(DAPConn):
         # Step 2: the request, unbounded: it ends when the pipeline answers
         # or fails. A caller that wants a bound streams through its own pipe
         # and cancels it. The binding is the control's on the engine from
-        # before its open to after its close (plan 5.7), including a cleanup
-        # close the bounded wait gave up on, which still runs on the engine.
-        # It is admitted with no await since the wait for running, so a
-        # restart that moved the control meanwhile refuses it (send again)
-        # instead of racing the drain of the engine it resolved
-        closing: Dict[str, Optional[asyncio.Future]] = {'close': None}
+        # before its frame to after its answer (plan 5.7). It is admitted
+        # with no await since the wait for running, so a restart that moved
+        # the control meanwhile refuses it (send again) instead of racing the
+        # drain of the engine it resolved
         try:
             # The control was resolved, and its engine started, for the
             # snapshot session: one replaced meanwhile is refused here, as a
@@ -396,63 +428,18 @@ class SubmitCommands(DAPConn):
             # never by the credential; a connection that does not say so is not it
             dispatch = getattr(self, 'deploy_dispatch', False) is True
             self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch)
-            # In flight from the open's send to the close's answer: the
-            # engine's CPU meanwhile is billable work (R190), as a streamed
-            # pipe's frames are (cmd_data's forward)
+            # In flight from the frame's send to its answer: the engine's CPU
+            # meanwhile is billable work (R190), as a streamed pipe's frames
+            # are (cmd_data's forward)
             with task.request_in_flight(control.key):
                 return await _round_trip()
         finally:
-            pending = closing['close']
-            if pending is not None and not pending.done():
-
-                def _closed(done: asyncio.Future) -> None:
-                    """The close the wait gave up on finished: its binding ends now, and with it a drain it held."""
-                    # Step 1: the close's own failure was reported when the wait gave up
-                    if not done.cancelled():
-                        done.exception()
-                    # Step 2: the binding ends; it may have been the last one
-                    # open on an engine a restart moved the control off
-                    task.end_binding(correlation_id)
-                    self._server.settle_drains_soon(control)
-
-                pending.add_done_callback(_closed)
-            else:
-                task.end_binding(correlation_id)
+            task.end_binding(correlation_id)
             control.end_request()
             # The round trip may have been the last request open on an engine
-            # a restart moved the control off: that hold goes now (a cleanup
-            # close still running settles when it finishes, above)
+            # a restart moved the control off: that hold goes now
             if control.draining:
                 await self._server.settle_drains(control)
-
-    async def _close_after_failure(self, task: Any, close: Dict[str, Any]) -> Optional[asyncio.Future]:
-        """
-        Close a pipe after a failed write, bounded, never raising.
-
-        The failure that got here (a refused write, a pipeline error) is what
-        the caller sees; the close is cleanup so the engine releases the slot.
-        It gets ``CONST_SUBMIT_CLOSE_SECONDS`` at most: this is not a deadline
-        on the request (that already failed) but a guard so an engine that
-        stops answering cannot hold the control's request slot forever. The
-        close itself is shielded, so it still completes on the engine when
-        the wait gives up.
-
-        Returns:
-            The close, when the wait gave up while it still runs (its binding
-            ends when it completes); None when it finished within the wait.
-        """
-        pipe_id = (close.get('arguments') or {}).get('pipeId')
-        sent = asyncio.ensure_future(task._send_data(close))
-        try:
-            await asyncio.wait_for(asyncio.shield(sent), CONST_SUBMIT_CLOSE_SECONDS)
-        except BaseException as exc:  # noqa: BLE001 - cleanup must not replace the original failure
-            self.debug_message(f'submit(): closing pipe {pipe_id} after a failed write did not complete: {exc!r}')
-        if sent.done():
-            if not sent.cancelled():
-                # Retrieved here: a failed close was reported just above
-                sent.exception()
-            return None
-        return sent
 
     def _data_request(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """One ``rrext_process`` request for the engine's data path."""

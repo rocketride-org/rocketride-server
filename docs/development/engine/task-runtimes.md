@@ -56,10 +56,11 @@ After editing Python, refresh the image, which takes seconds:
 
 The check `container:test` makes on the image is a shell script, and it runs
 alone against a daemon that has the image (on Windows, run it in the WSL
-distribution):
+distribution). It takes the seeded nodes the image's cache was warmed from, the
+build's `dist/server/seed/nodes`:
 
 ```bash
-sh docker/test-node-image.sh rocketride/node:<version>         # the engine as a task gets it, offline installs
+sh docker/test-node-image.sh rocketride/node:<version> dist/server/seed/nodes   # the engine as a task gets it; installs from the cache alone
 ```
 
 #### On Windows: the image comes from WSL
@@ -238,13 +239,29 @@ For the Python, `ruff check` and `ruff format --check`, as in
 ./builder nodes:test                     # spawn
 ./builder nodes:test --runtime=docker    # every task in a container
 ./builder nodes:test --runtime=k8s       # every task in a Job
-./builder container:test                 # Linux only: container:build, the image probes, then --runtime=docker
+./builder container:test                 # Linux only: container:build, the image probes, then the tests that start a task, under docker
 ```
 
-Expect the same counts as under spawn, except the database door tests (those
-with a `rig` fixture): a task in a container or a pod has no doors yet, so
-they skip. Unless `--taskserver` names one, the
-builder starts a test server of its own and prints
+`container:test` runs only the node tests that reach the test server, the ones
+that can start a task (pytest's `--tasks-only`, which `nodes/test/conftest.py`
+adds): a test that starts no task gives the same result wherever tasks run, and
+`nodes:test` has run it. It leaves out the static checks `nodes:test` ends with
+for the same reason. The whole suite under a runtime is
+`./builder nodes:test --runtime=docker`. A test reaches the server through the
+`client` fixture of `nodes/test/conftest.py` or anything built on it, a `rig`
+fixture, the live Discord tests' `engine` fixture, or, when it connects by
+itself, the `requires_server` marker; mark a new test that way or
+`container:test` will not run it.
+
+For the two `nodes:test` lines, expect the same counts as under spawn, except
+two kinds. The case of each node with the `filesystem` capability
+(`local_text_output`) skips: such a task refuses it before it starts. And the door
+tests (those with a `rig` fixture) are deselected, so they are in neither the
+passed nor the skipped count: they build their pipeline from the
+`test_doors` node, and a test node is left out of the node image. A node's doors
+themselves (`self.state`, `self.files`, `self.database`, `self.vector` and
+`self.graph`) go over the task's connection to the engine under every runtime. Unless
+`--taskserver` names one, the builder starts a test server of its own and prints
 `Server ready on port <port> (mocks enabled, runtime <name>)`.
 
 Under `docker` and `k8s` the builder does three more things:
@@ -501,18 +518,19 @@ spawn a killed server leaves the files of the tasks it was running
 (`task-*.json` in the temp directory); they hold a pipeline's resolved
 settings, secrets included, so delete them.
 
-| What you see                                                                              | Why, and what to do                                                                                                                                                                                                                                                                                                                                  |
-| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A task runs Python you have since changed                                                 | The image is stale: `./builder container:sync`. Under k8s on any cluster but Docker Desktop's, give the image to the cluster again; with kind, `kind load docker-image rocketride/node:<version> --name <name>` (see [Preparing](#k8s)).                                                                                                             |
-| `... is not on this daemon`, or `Image ... not found; run ./builder container:build`      | The node image of this version is missing: see [Preparing](#docker).                                                                                                                                                                                                                                                                                 |
-| `Image ... not found on the node`                                                         | Under k8s, the cluster's node does not have the image: see [Preparing](#k8s).                                                                                                                                                                                                                                                                        |
-| `the kubectl context <name> is not a cluster on this machine`, or `points at <server>`    | The context rule: `kubectl config use-context docker-desktop`, or set `RR_K8S_CONTEXT` to a local one.                                                                                                                                                                                                                                               |
-| `the kubectl context <name> sets proxy-url in its cluster`, or `tls-server-name`          | The context rule: through a proxy or a tunnel the cluster can be on another machine. Remove the field with the command the message gives (`kubectl config unset clusters.<cluster>.<field>`), or use another local context.                                                                                                                          |
-| `the kubectl context <name> reaches <host> through the proxy in <variable>`               | The context rule: kubectl takes that proxy from its environment, and the cluster behind it can be on another machine. Add the host itself to `NO_PROXY` (a CIDR does not count), or unset the variable: in your environment or in `dist/server/.env`.                                                                                                |
-| `the namespace rocketride-tasks does not exist in <context>`                              | `kubectl --context <context> create namespace rocketride-tasks`.                                                                                                                                                                                                                                                                                     |
-| `... names this host by a loopback address ...`                                           | Under k8s, a model server or database at a loopback address needs `RR_K8S_HOST_ALIAS`.                                                                                                                                                                                                                                                               |
-| On Windows, a test run fails while installing, with access denied on a `.pyd` or a `.dll` | A running `engine.exe` holds the file. `Get-Process engine`, stop the one you started, and run again. If it still happens with no engine running, add `--pytest-parallel=off`.                                                                                                                                                                       |
-| `git status` shows files you did not edit after a builder run                             | The builder regenerates some tracked files: `packages/client-typescript/src/client/constants.ts`, `packages/ai/src/ai/modules/mcp/credentials.json`, sometimes `pnpm-lock.yaml`. Check with `git diff <file>` that the change is the builder's alone, then `git checkout -- <file>`: it discards every unstaged change to that file, yours included. |
+| What you see                                                                              | Why, and what to do                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A task runs Python you have since changed                                                 | The image is stale: `./builder container:sync`. Under k8s on any cluster but Docker Desktop's, give the image to the cluster again; with kind, `kind load docker-image rocketride/node:<version> --name <name>` (see [Preparing](#k8s)).                                                                                                                                                                                                    |
+| `... is not on this daemon`, or `Image ... not found; run ./builder container:build`      | The node image of this version is missing: see [Preparing](#docker).                                                                                                                                                                                                                                                                                                                                                                        |
+| `Image ... not found on the node`                                                         | Under k8s, the cluster's node does not have the image: see [Preparing](#k8s).                                                                                                                                                                                                                                                                                                                                                               |
+| `the kubectl context <name> is not a cluster on this machine`, or `points at <server>`    | The context rule: `kubectl config use-context docker-desktop`, or set `RR_K8S_CONTEXT` to a local one.                                                                                                                                                                                                                                                                                                                                      |
+| `the kubectl context <name> sets proxy-url in its cluster`, or `tls-server-name`          | The context rule: through a proxy or a tunnel the cluster can be on another machine. Remove the field with the command the message gives (`kubectl config unset clusters.<cluster>.<field>`), or use another local context.                                                                                                                                                                                                                 |
+| `the kubectl context <name> reaches <host> through the proxy in <variable>`               | The context rule: kubectl takes that proxy from its environment, and the cluster behind it can be on another machine. Add the host itself to `NO_PROXY` (a CIDR does not count), or unset the variable: in your environment or in `dist/server/.env`.                                                                                                                                                                                       |
+| `the namespace rocketride-tasks does not exist in <context>`                              | `kubectl --context <context> create namespace rocketride-tasks`.                                                                                                                                                                                                                                                                                                                                                                            |
+| `... names this host by a loopback address ...`                                           | Under k8s, a model server or database at a loopback address needs `RR_K8S_HOST_ALIAS`.                                                                                                                                                                                                                                                                                                                                                      |
+| A docker or k8s task fails: `... needs to be downloaded from a registry`                  | `RR_DOCKER_UV_OFFLINE` or `RR_K8S_UV_OFFLINE` is `true`, so the task installs from the image's wheel cache alone (`UV_OFFLINE=1`), and the cache lacks the package, such as torch for a model node. Start the server with `--modelserver`, or set the variable back to `false`, its default, so that the task consults the package index (see [Node packages](../../public/product/operate/self-hosting/task-containers.md#node-packages)). |
+| On Windows, a test run fails while installing, with access denied on a `.pyd` or a `.dll` | A running `engine.exe` holds the file. `Get-Process engine`, stop the one you started, and run again. If it still happens with no engine running, add `--pytest-parallel=off`.                                                                                                                                                                                                                                                              |
+| `git status` shows files you did not edit after a builder run                             | The builder regenerates some tracked files: `packages/client-typescript/src/client/constants.ts`, `packages/ai/src/ai/modules/mcp/credentials.json`, sometimes `pnpm-lock.yaml`. Check with `git diff <file>` that the change is the builder's alone, then `git checkout -- <file>`: it discards every unstaged change to that file, yours included.                                                                                        |
 
 ## Related
 

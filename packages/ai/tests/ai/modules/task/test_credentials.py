@@ -39,6 +39,7 @@ share.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import re
@@ -50,11 +51,10 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
-from ai.egress.credential_types import CredentialTypes, load_credential_types
-from ai.egress.keyring import AccountRef, set_keyring_backend
+from ai.credentials.credential_types import CredentialTypes, load_credential_types
+from ai.credentials.keyring import AccountRef, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
-from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
     PER_CALL_SCOPE,
@@ -328,10 +328,8 @@ def _stored(*nodes: Dict[str, Any], project_id: str = 'docBrain') -> Dict[str, A
 
 
 def _proxied():
-    """A TaskServer shell with an egress service running."""
-    ts = _server()
-    ts._egress = _Egress()
-    return ts
+    """A TaskServer shell (kept by name: its tests once needed a running egress service)."""
+    return _server()
 
 
 def _wire(error: TaskError) -> Dict[str, Any]:
@@ -483,22 +481,22 @@ def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
         credential_decl(service, SCHEMA)
 
 
-def test_an_unknown_type_names_why_the_node_store_serves_nothing_when_it_does(monkeypatch):
-    # A type only a served node declares is unknown while the store serves none: the refusal says why, so an
-    # operator reads the store's reason, not only a services.json that is right
+def test_an_unknown_type_names_why_the_declarations_are_not_known_when_they_are_not(monkeypatch):
+    # A type only a rail node declares is unknown while the declarations could not be read: the refusal says
+    # why, so an operator reads the store's reason, not only a services.json that is right
     from ai.modules.task import node_store
 
-    monkeypatch.setattr(node_store, '_unavailable', None)
+    monkeypatch.setattr(node_store, '_declarations_unreadable', False)
     with pytest.raises(ValueError, match='no credential type the server knows') as plain:
         credential_decl(_breaking(type='nosuch'), SCHEMA)
-    assert 'node store' not in str(plain.value)
+    assert 'not known' not in str(plain.value)
 
-    reason = node_store.VERSION_MISMATCH
-    monkeypatch.setattr(node_store, '_unavailable', reason)
+    monkeypatch.setattr(node_store, '_declarations_unreadable', True)
     with pytest.raises(ValueError) as named:
         credential_decl(_breaking(type='nosuch'), SCHEMA)
     assert str(named.value).endswith(
-        f'no credential type the server knows; the node store serves no nodes in this process: {reason}'
+        "no credential type the server knows; the server's node credential types are not known: "
+        f'{node_store.DECLARATIONS_UNREADABLE}'
     )
 
 
@@ -1365,7 +1363,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
     """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
     from types import SimpleNamespace
 
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import state_key, task_credentials
     from ai.modules.task.task_control import TaskControl
 
@@ -1400,7 +1398,9 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         credentials={
             'same_1': NodeCredential(connection('http://127.0.0.1:9000'), NodeScopes((), ('photos',)), {'url': 'x'}),
             'moved_1': NodeCredential(connection('http://127.0.0.1:9001'), NodeScopes((), ('photos',)), {'url': 'x'}),
-        }
+        },
+        # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
+        own_nodes=contextlib.nullcontext,
     )
     components = [{'id': i, 'provider': 'objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
     entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
@@ -1416,7 +1416,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
 
 def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key_id_only(monkeypatch):
     """The store a pin holds for is judged where the proxy sends the connection; a pin naming another field gives no key."""
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1470,7 +1470,7 @@ def test_a_pin_holds_only_for_the_base_path_its_old_url_named(monkeypatch):
     sends every request under it. A pin made for /archive on the same host and port never keys a connection at
     /live; one at /archive keeps it; an AWS endpoint, which has no path, keeps its pin as before.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.state_key import make_state_key
     from ai.modules.task.task_credentials import fill_state_key
@@ -1548,7 +1548,7 @@ def test_an_empty_url_pin_holds_only_for_an_s3_service_endpoint(monkeypatch, end
     but a suffix alone would take any host AWS serves: a load balancer named ``s3-x`` in front of the
     caller's own store passes the signer's endpoint check and ``.amazonaws.com`` alike.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1585,7 +1585,7 @@ def test_a_pin_is_filled_only_when_it_is_one_the_nodes_rule_makes(monkeypatch):
     The key names the node's object URLs and its service key, so the pin must be exactly what the node's own rule
     makes from some old url, its store derived from that url.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1652,7 +1652,7 @@ def test_a_pin_with_no_store_takes_the_store_its_key_makes_and_a_placeholder_key
     url gives the old node's default store. A key written as a ``${...}`` placeholder holds a brace, so it parses as
     no key: nothing fills it.
     """
-    from ai.egress.keyring import AccountRef
+    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_credentials
     from ai.modules.task.task_credentials import fill_state_key
 
@@ -1719,8 +1719,8 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
 
     The value names the node, its control, its type and its scope names; the
     keyring row it runs on (its id, name and fields) and the targets kept for
-    the type's rules stay on the control. The launch's own token rides the
-    launch line only, never the file's ``egress`` block.
+    the type's rules stay on the control. The file names no launch line and
+    holds no ``egress`` block.
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _proxied()
@@ -1730,9 +1730,7 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     assert control.credentials['store_1'].account is ROW
 
     # The bytes the subprocess runtime writes to its 0600 task file
-    egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
-    line = LaunchLine()
-    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), egress=egress, line=line)
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path))
     task = json.loads(data)
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
@@ -1741,9 +1739,7 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     assert written['store_1'] == {'collection': 'stinky', 'credential': value}
     assert sorted(written['store_1']['credential']) == ['control', 'node', 'scopes', 'type']
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
-    assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
-    assert b'launch-tok' not in data and task['launchLine'] == 1
-    assert line.egress == egress and line.encode().count(b'launch-tok') == 1
+    assert 'egress' not in task and 'launchLine' not in task
 
     # Nothing of the keyring row: not its id, its name nor any of its fields
     for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
@@ -2477,9 +2473,9 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
 
 
 def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
-    from ai.egress.credential_types import parse_type
+    from ai.credentials.credential_types import parse_type
 
-    from ...egress.types_fixture import bearer
+    from ...credentials.types_fixture import bearer
 
     ctype = parse_type('buckets', bearer(scoped=True))
     decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
@@ -2497,7 +2493,7 @@ def _acting_user_scopes(user):
 
 
 def test_a_microsoft_users_connection_listing_a_pattern_admits_the_acting_users_it_matches():
-    from ...egress.types_fixture import fixture_types
+    from ...credentials.types_fixture import fixture_types
 
     users = fixture_types().get('microsoft_users')
     # A users connection's list is read with the one rule, as every type's: *@contoso.com admits
@@ -2546,9 +2542,9 @@ async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_patt
 
 
 def test_a_nodes_declared_need_of_its_database_is_read_and_one_its_type_cannot_meet_refused():
-    from ai.egress.credential_types import CredentialTypes, parse_type
+    from ai.credentials.credential_types import CredentialTypes, parse_type
 
-    from ...egress.types_fixture import login
+    from ...credentials.types_fixture import login
 
     postgres = parse_type('postgres', login())
     service = {'credentials': {'type': 'postgres', 'scopes': ['write', {'field': 'database'}], 'needs': ['pgvector']}}
@@ -2576,9 +2572,9 @@ def _database_node_scopes(database):
 
 
 def test_a_database_node_whose_connection_does_not_list_its_database_needs_additional_access():
-    from ai.egress.credential_types import parse_type
+    from ai.credentials.credential_types import parse_type
 
-    from ...egress.types_fixture import login
+    from ...credentials.types_fixture import login
 
     postgres = parse_type('postgres', login())
     scopes = _database_node_scopes('sales')
@@ -2593,9 +2589,9 @@ def test_a_database_node_whose_connection_does_not_list_its_database_needs_addit
 
 
 def test_a_read_only_connection_cannot_start_a_node_that_declares_write():
-    from ai.egress.credential_types import parse_type
+    from ai.credentials.credential_types import parse_type
 
-    from ...egress.types_fixture import login
+    from ...credentials.types_fixture import login
 
     postgres = parse_type('postgres', login())
     scopes = _database_node_scopes('sales')

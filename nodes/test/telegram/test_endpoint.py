@@ -211,6 +211,7 @@ def test_polling_mode_sets_target_on_shared_server():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.full
 def test_run_blocks_until_shutdown_event_in_polling_mode():
     """_run() must not return until self._shutdown_event is set (polling mode)."""
     ep = _make_endpoint(mode='polling')

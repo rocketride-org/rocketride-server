@@ -21,23 +21,50 @@ processing operations, enabling remote data pipeline control and monitoring.
 import asyncio
 import codecs
 import json
+import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TYPE_CHECKING
 from starlette.websockets import WebSocketDisconnect
+from rocketride.core.constants import STREAM_EVENT
 from ai.constants import (
     CONST_DATA_OPEN_TARGET_WAIT,
     CONST_DATA_PIPE_TIMEOUT,
     CONST_DATA_SHUTDOWN_TIMEOUT,
     CONST_TASK_CANCELLED_CODE,
+    CONST_WEB_WS_MAX_SIZE,
 )
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
 from ai.common.schema import Question, Doc, Answer
+
+# The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
+# text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
+# write as one value (a JSON document, a question, a tag record), so a streamed write to one of them is
+# put together and written as one write when the frame that ends it is in (``streamEnd``)
+STREAM_FRAME_LANES = frozenset({'raw', 'image', 'video', 'audio', 'text'})
+
+# How long an acknowledged write of a stream waits on a frame before it that has not arrived, with
+# nothing of the stream being written meanwhile, before the stream is failed as incomplete. A frame
+# the server refused never arrives, and nothing else tells the client
+STREAM_GAP_SECONDS = 30.0
+
+# The most bytes of a stream's frames a pipe keeps that it has not started to write: the frames that
+# arrived ahead of one still missing, and the ones that arrived while the pipeline took those before
+# them. A sender that waits for its acknowledgements as the SDKs do has two windows out at most (about
+# 16 MB at their settings). The bound is what one unstreamed write may carry, the WebSocket message
+# limit: a stream makes a pipe keep no more than a write already could. A frame that would pass it
+# fails the stream, and what was kept is dropped
+STREAM_PENDING_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
+
+# The most bytes one streamed value may be (a stream to a lane outside STREAM_FRAME_LANES, kept until
+# its last frame): the same limit, as an unstreamed write of the value has
+STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 
 # The engine's own references, taken at import: rebinding a public name of
 # this module or of ai.web.metrics redirects nothing data_conn books (R389)
@@ -242,8 +269,7 @@ def trace_binding() -> str:
     """
     The binding of the work current on this thread or task (R396).
 
-    The engine's data server installs it as the egress client's binding
-    source (``ai.egress.client.set_binding_source``). With a request current, as
+    With a request current, as
     the engine's billing sees it (the one ``self.process`` carries into
     threads, pools and loops), its binding. With none, the binding of the
     request step that triggered the engine work running (a node global's
@@ -379,6 +405,76 @@ def _raise_if_cancelled(exc: BaseException, pipe_id: Any) -> None:
         raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled') from exc
 
 
+def _frame_bytes(data: Any) -> int:
+    """
+    The bytes one stream frame's data holds.
+
+    Args:
+        data: The frame's data: a view of the message it came in, bytes, or nothing.
+
+    Returns:
+        The byte count; 0 for a frame with no data.
+    """
+    if isinstance(data, memoryview):
+        return data.nbytes
+    return len(data) if isinstance(data, (bytes, bytearray, str)) else 0
+
+
+#: Worker threads of the data path per engine thread. A request's steps run on the loop's default executor
+#: (``asyncio.to_thread``), whose own size is min(32, CPUs + 4): fewer than the task's engine threads (64), so
+#: the requests the pipe semaphore admits waited for a worker. Two per engine thread: a pipe's step, and the
+#: cleanup of the pipe before it that still runs while the next request has the slot
+WORKERS_PER_ENGINE_THREAD = 2
+
+#: The size the loop's default executor was last given by ``_size_worker_pool`` (0: not yet); one per process
+_worker_pool_size = 0
+
+
+def _size_worker_pool(loop: asyncio.AbstractEventLoop, thread_count: Any) -> None:
+    """
+    Give the task's loop a default executor of ``WORKERS_PER_ENGINE_THREAD`` workers per engine thread.
+
+    Called where the task's thread count is first known (``_ensure_pipe_sem``). Once per process: a later
+    call with the same or a smaller count changes nothing. The threads keep the default executor's names
+    (``asyncio_N``).
+
+    Args:
+        loop: The task's event loop.
+        thread_count: The task's engine threads (``taskConfig['threadCount']``).
+    """
+    global _worker_pool_size
+    if not isinstance(thread_count, int) or isinstance(thread_count, bool) or thread_count < 1:
+        return
+    # Never fewer than the executor asyncio would have made by itself: a task of few engine threads keeps the
+    # workers its other to_thread calls had
+    wanted = max(WORKERS_PER_ENGINE_THREAD * thread_count, min(32, (os.cpu_count() or 1) + 4))
+    if wanted <= _worker_pool_size:
+        return
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=wanted, thread_name_prefix='asyncio'))
+    _worker_pool_size = wanted
+
+
+def _tree_number(caller: Any) -> Dict[str, int]:
+    """
+    The ``getPipe`` argument that starts a request tree under the number the server gave it.
+
+    The server numbers its requests and stamps the number on the ``_caller``
+    of a frame that starts a binding (``caller_stamp.mint``), so the tree has
+    its owner there before the request runs.
+
+    Args:
+        caller: The frame's server-set ``_caller``, or None.
+
+    Returns:
+        ``{'traceId': n}`` when the caller carries a number, else ``{}``: the
+        engine numbers the tree itself.
+    """
+    number = caller.get('traceId') if isinstance(caller, dict) else None
+    if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+        return {'traceId': number}
+    return {}
+
+
 @dataclass
 class DataConnPipe:
     """
@@ -410,6 +506,15 @@ class DataConnPipe:
     text_decoder: Any = None  # Incremental UTF-8 decoder for the text lane, created on the first write
     text_parts: Any = None  # Text-lane body decoded so far, written as one text when the pipe closes
     text_bytes: int = 0  # Text-lane bytes received so far, checked against TEXT_LANE_HOLD_BYTES
+    # A streamed pipe's frames, put in order here (DataConn._stream_put)
+    stream_next: int = 0  # The streamSeq the pipeline takes next
+    stream_pending: Dict[int, Any] = field(default_factory=dict)  # streamSeq -> (data, end, future or None), not taken
+    stream_pending_bytes: int = 0  # The bytes stream_pending holds, kept under STREAM_PENDING_MAX_BYTES
+    stream_error: Optional[BaseException] = None  # The first failure of a frame; every later frame is dropped
+    stream_task: Any = None  # The asyncio task writing the frames that are in order, while there are any
+    stream_open: bool = False  # A streamed write's frames were written and the frame that ends it was not yet
+    stream_held: List[Any] = field(default_factory=list)  # A value lane's frames, written as one at their last
+    stream_held_bytes: int = 0  # The bytes stream_held holds, kept under STREAM_VALUE_MAX_BYTES
 
 
 @dataclass
@@ -487,6 +592,10 @@ class DataConn(DAPConn):
         # runs inside that close, so cancel looks here to reach it (see _close)
         self._closing: Dict[int, DataConnPipe] = {}
 
+        # The correlationIds of the one-frame requests running now (_process):
+        # a second frame for one of them is refused, never run a second time
+        self._processing: set = set()
+
         # Pipe timeout for zombie detection
         self._pipe_timeout = CONST_DATA_PIPE_TIMEOUT
 
@@ -530,7 +639,256 @@ class DataConn(DAPConn):
             if future is not None and not future.done():
                 future.set_result(message)
             return
+        # A frame of a pipe's stream, sent as an event: no reply
+        if message is not None and message.get('type') == 'event' and message.get('event') == STREAM_EVENT:
+            self._stream_frame(message.get('body'))
+            return
         await super().on_receive(message)
+
+    # ==== Streamed writes ===============================================================
+    #
+    # A pipe's data may arrive as frames that name their place in the pipe's stream
+    # (``streamSeq``, from 0): ``rrext_write_stream`` events, which nothing answers, and
+    # every so often an ordinary ``write`` request, which is answered. The server forwards
+    # each frame as it gets it and keeps no order, so they are put in order here: a frame
+    # that arrives early waits in ``stream_pending`` until the ones before it are in.
+    # One asyncio task per pipe writes the frames that are in order, as many as are ready
+    # in one worker-thread hand-off. A ``write`` is answered when it has been written,
+    # which is after every frame before it. The first failure is the stream's: the frames
+    # after it are dropped, and every ``write`` from then on answers with it.
+    #
+    # One streamed write (``write_streamed`` in the SDKs) is a run of frames whose last one,
+    # always a ``write``, says so (``streamEnd``). That is where a lane that takes one value
+    # per write gets its value, so an ordinary write after it lands after it and the next
+    # streamed write is a value of its own; and a close that finds a streamed write begun
+    # and not ended fails, committing nothing: the frames that arrived are part of the
+    # object. What a pipe keeps is bounded: the frames not yet written
+    # (STREAM_PENDING_MAX_BYTES) and a value being put together (STREAM_VALUE_MAX_BYTES).
+
+    @staticmethod
+    def _stream_place(seq: Any, what: str) -> int:
+        """
+        The place in its pipe's stream a frame names, checked.
+
+        Args:
+            seq: The frame's ``streamSeq`` as it arrived.
+            what: What the frame is, for the message (``frame`` or ``write``).
+
+        Returns:
+            The place: an integer from 0.
+
+        Raises:
+            ValueError: ``seq`` is no place in a stream.
+        """
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+            raise ValueError(f'A stream {what} names its place in the stream, not {seq!r}')
+        return seq
+
+    @staticmethod
+    def _stream_incomplete(conn_pipe: DataConnPipe) -> ValueError:
+        """
+        The failure of a stream whose next frame in order never arrived.
+
+        Args:
+            conn_pipe: The pipe.
+
+        Returns:
+            The error, naming the frame.
+        """
+        return ValueError(
+            f'Pipe {conn_pipe.pipe_id}: the stream is incomplete: frame {conn_pipe.stream_next} never arrived'
+        )
+
+    def _stream_frame(self, body: Any) -> None:
+        """
+        Take one ``rrext_write_stream`` event: put its data in its place in the pipe's stream.
+
+        Nothing answers an event, so a frame that names no open pipe, or a
+        pipe open for another request, is dropped with a debug line: the
+        server checked the pipe before it forwarded the frame, and the
+        stream's next ``write`` would be refused the same way.
+
+        Args:
+            body: The event's body: ``pipeId``, ``streamSeq``, ``data``, and the server's ``_caller``.
+        """
+        if not isinstance(body, dict):
+            return
+        try:
+            conn_pipe = self._binding_for(body.get('pipeId'), body, 'Write')
+            seq = self._stream_place(body.get('streamSeq'), 'frame')
+            if not conn_pipe.is_open:
+                raise ValueError(f'Write pipe with id {conn_pipe.pipe_id} is not open')
+        except Exception as e:
+            self.debug_message(f'A stream frame was dropped: {e}')
+            return
+        self._stream_put(conn_pipe, seq, body.get('data'), body.get('streamEnd') is True, None)
+
+    def _stream_put(
+        self, conn_pipe: DataConnPipe, seq: int, data: Any, end: bool, answer: Optional[asyncio.Future]
+    ) -> None:
+        """
+        Put one frame in its place in the pipe's stream, and start the pipe's writer if it is not running.
+
+        Args:
+            conn_pipe: The frame's pipe.
+            seq: The frame's place in the stream.
+            data: The frame's data.
+            end: Whether the frame is the last of its streamed write (``streamEnd``).
+            answer: Resolved when the frame has been written (or failed, or was dropped after a
+                failure): an acknowledged ``write``'s future, None for an event.
+        """
+        if conn_pipe.stream_error is not None:
+            # The stream has failed: nothing more is taken, and a write is answered with the failure now
+            if answer is not None and not answer.done():
+                answer.set_exception(conn_pipe.stream_error)
+            return
+        error = None
+        size = _frame_bytes(data)
+        if seq < conn_pipe.stream_next or seq in conn_pipe.stream_pending:
+            # A place already taken: the frame is refused, and it fails the stream
+            error = ValueError(f'Pipe {conn_pipe.pipe_id}: stream frame {seq} was sent twice')
+        elif conn_pipe.stream_pending_bytes + size > STREAM_PENDING_MAX_BYTES:
+            # More kept than a sender that waits for its acknowledgements ever has out: a frame is
+            # missing and the ones after it keep coming, or nothing waits. Nothing more is kept
+            error = ValueError(
+                f'Pipe {conn_pipe.pipe_id}: the stream keeps more than {STREAM_PENDING_MAX_BYTES} bytes of frames '
+                f'not yet written, waiting on frame {conn_pipe.stream_next}'
+            )
+        if error is not None:
+            self._stream_fail(conn_pipe, error)
+            if answer is not None and not answer.done():
+                answer.set_exception(error)
+            return
+        conn_pipe.stream_pending[seq] = (data, end, answer)
+        conn_pipe.stream_pending_bytes += size
+        if conn_pipe.stream_task is None or conn_pipe.stream_task.done():
+            conn_pipe.stream_task = asyncio.create_task(self._stream_drain(conn_pipe))
+
+    def _stream_fail(self, conn_pipe: DataConnPipe, error: BaseException) -> None:
+        """
+        End the pipe's stream with ``error``: every frame still waiting is dropped and every write among them answered.
+
+        The stream's first failure stays its failure. A write waiting behind a
+        frame that never arrives would otherwise wait for ever: nothing else
+        answers it, and its client may have no timeout.
+
+        Args:
+            conn_pipe: The pipe.
+            error: Why the stream ends; kept only when the stream had not failed yet.
+        """
+        if conn_pipe.stream_error is None:
+            conn_pipe.stream_error = error
+        waiting, conn_pipe.stream_pending, conn_pipe.stream_pending_bytes = conn_pipe.stream_pending, {}, 0
+        # The value being put together belongs to the worker thread while one writes
+        # (_stream_write_sync): it sees the failure and drops the value itself, and the writer
+        # drops it once the worker has returned. Emptied here only when nothing is writing
+        if conn_pipe.stream_task is None or conn_pipe.stream_task.done():
+            conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
+        for _data, _end, answer in waiting.values():
+            if answer is not None and not answer.done():
+                answer.set_exception(conn_pipe.stream_error)
+
+    async def _stream_drain(self, conn_pipe: DataConnPipe) -> None:
+        """
+        Write the pipe's frames that are in order, until the next one in order has not arrived.
+
+        Every frame that is ready goes in one hand-off to a worker thread
+        (``_exec_request``, bound to the request tree as a write is), so frames
+        that arrive faster than the pipeline takes them cost one hand-off,
+        not one each.
+
+        Args:
+            conn_pipe: The pipe.
+        """
+        while True:
+            # The frames in order from the next one on; a gap ends the run
+            batch = []
+            while conn_pipe.stream_next in conn_pipe.stream_pending:
+                frame = conn_pipe.stream_pending.pop(conn_pipe.stream_next)
+                conn_pipe.stream_pending_bytes -= _frame_bytes(frame[0])
+                batch.append(frame)
+                conn_pipe.stream_next += 1
+            if not batch:
+                return
+
+            # Written unless the stream already failed, or the pipe ended or was cancelled
+            if conn_pipe.stream_error is None:
+                if conn_pipe.cancelled:
+                    conn_pipe.stream_error = RequestCancelled(f'Pipe {conn_pipe.pipe_id}: the request was cancelled')
+                elif not conn_pipe.is_open or conn_pipe.has_failed:
+                    conn_pipe.stream_error = ValueError(f'Write pipe with id {conn_pipe.pipe_id} is not open')
+            if conn_pipe.stream_error is None:
+                frames = [(data, end) for data, end, _answer in batch]
+                conn_pipe.in_use = True
+                try:
+                    await asyncio.to_thread(
+                        self._exec_request, conn_pipe.trace_id, lambda: self._stream_write_sync(conn_pipe, frames)
+                    )
+                    # A streamed write is open from its first frame until the frame that ends it is written
+                    conn_pipe.stream_open = not frames[-1][1]
+                except Exception as e:
+                    # The stream's first failure stays its failure: a frame refused while these
+                    # were being written (a duplicate, a cancel) already is
+                    if conn_pipe.stream_error is None:
+                        conn_pipe.stream_error = e
+                finally:
+                    conn_pipe.in_use = False
+                    self._reset_pipe_activity(conn_pipe)
+
+            # Each acknowledged write of the batch is answered: written, or the stream's failure
+            for _data, _end, answer in batch:
+                if answer is None or answer.done():
+                    continue
+                if conn_pipe.stream_error is None:
+                    answer.set_result(None)
+                else:
+                    answer.set_exception(conn_pipe.stream_error)
+
+            # A failed stream takes no more: what arrived after this batch is dropped and answered,
+            # and so is a value still being put together (no worker holds it now)
+            if conn_pipe.stream_error is not None:
+                conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
+                self._stream_fail(conn_pipe, conn_pipe.stream_error)
+                return
+
+    def _stream_write_sync(self, conn_pipe: DataConnPipe, frames: List[Any]) -> None:
+        """
+        Write a run of the stream's frames, in order (runs in a worker thread).
+
+        Args:
+            conn_pipe: The pipe.
+            frames: Each frame's data and whether it ends its streamed write, in stream order.
+
+        Raises:
+            ValueError: A frame has no data, or a streamed value passes STREAM_VALUE_MAX_BYTES.
+        """
+        framed = conn_pipe.lane in STREAM_FRAME_LANES
+        for data, end in frames:
+            if data is None:
+                raise ValueError('No data specified')
+            # A frame's data is a view of the message it came in; the engine's writes take bytes
+            if isinstance(data, memoryview):
+                data = bytes(data)
+            if framed:
+                self._write_sync(conn_pipe, data)
+                continue
+            # A lane that takes one write as one value: the frames are kept until the one that ends
+            # the streamed write, then written as one write, as an unstreamed send makes it. Only
+            # this thread touches the value while it runs. A stream that failed meanwhile (a
+            # duplicate frame, a cancel) writes no value: a whole one or none, never its last frames
+            if conn_pipe.stream_error is not None:
+                raise conn_pipe.stream_error
+            conn_pipe.stream_held.append(data)
+            conn_pipe.stream_held_bytes += len(data)
+            if conn_pipe.stream_held_bytes > STREAM_VALUE_MAX_BYTES:
+                raise ValueError(
+                    f'Pipe {conn_pipe.pipe_id}: a streamed value is larger than the {STREAM_VALUE_MAX_BYTES} bytes '
+                    'one write may carry'
+                )
+            if end:
+                whole = b''.join(conn_pipe.stream_held)
+                conn_pipe.stream_held, conn_pipe.stream_held_bytes = [], 0
+                self._write_sync(conn_pipe, whole)
 
     async def send_request(
         self,
@@ -648,6 +1006,7 @@ class DataConn(DAPConn):
             self._thread_count = target.taskConfig.get('threadCount', 4)
             self._pipe_sem = asyncio.Semaphore(self._thread_count)
             self.debug_message(f'Initialized pipe semaphore: max {self._thread_count} concurrent pipes')
+            _size_worker_pool(asyncio.get_running_loop(), self._thread_count)
             return self._pipe_sem
 
     @property
@@ -1331,7 +1690,9 @@ class DataConn(DAPConn):
             conn_pipe: The binding taken out of the map.
             error: Why nobody will close it, for the object's message.
         """
-        # Step 1: an open object is partial: failed first, so no node's close hook commits it
+        # Step 1: an open object is partial: failed first, so no node's close hook commits it; a
+        # stream's waiting writes are answered with the same failure, since no close will answer them
+        self._stream_fail(conn_pipe, error)
         if conn_pipe.is_open:
             self._fail_unfinished(conn_pipe, error)
 
@@ -1548,6 +1909,8 @@ class DataConn(DAPConn):
             return await self._write(request, args)
         elif subcmd == 'close':
             return await self._close(request, args)
+        elif subcmd == 'process':
+            return await self._process(request, args)
         elif subcmd == 'cancel':
             return await self._cancel(request, args)
         elif subcmd == 'tool':
@@ -1556,6 +1919,315 @@ class DataConn(DAPConn):
             return await self._release(request, args)
         else:
             raise ValueError(f'Invalid subcommand {subcmd}')
+
+    def _open_sync(
+        self,
+        obj: Any,
+        mime_type: str,
+        caller: Any,
+        trace_level: Any,
+        correlation_id: Optional[str],
+        register: bool = True,
+    ) -> 'DataConnPipe':
+        """
+        Take a pipe for a new request and open the object on it (runs in a worker thread).
+
+        Args:
+            obj: The object info the frame carried.
+            mime_type: The MIME type of the data to come.
+            caller: The frame's server-set ``_caller``.
+            trace_level: The binding's trace level (the caller's).
+            correlation_id: The server-minted request id, or None.
+            register: Whether the pipe goes into the pipe map, where a later frame (write, close, cancel)
+                and the zombie sweep find it. False for a one-frame request, which owns its pipe to the end.
+
+        Returns:
+            The open pipe.
+        """
+        pipe_instance = None
+        hold_started = None
+        stopwatch = None  # set once the thread works for the binding's request tree
+        step = None  # the step's mark on this thread (_metrics._begin_step)
+
+        try:
+            # Create an entry object from the provided object metadata
+            entry = getObject(obj=obj)
+
+            # Get a pipe from the target endpoint: the hold starts here,
+            # after admission (plan 8.1), with the caller stamped on it.
+            # The credit gate inside getPipe asks about THIS caller's
+            # paying unit (plan 8.3), named for the thread beforehand
+            hold_started = time.perf_counter()
+            set_pending_caller(caller)
+            # Held for a request from before getPipe until the hold
+            # is booked after putPipe (_record_hold), R106
+            _REQUEST_PIPES.taking()
+            try:
+                # The caller is named to getPipe, which stamps it on the
+                # pipe as it hands it out: this opens a new request tree,
+                # so there is no parent to carry one from
+                pipe_instance = self._require_target().getPipe(trace_level, caller=caller, **_tree_number(caller))
+            except BaseException:
+                _REQUEST_PIPES.returned()
+                raise
+            finally:
+                set_pending_caller(None)
+            self.debug_message(f'Allocated pipe {pipe_instance.pipeId} from endpoint')
+
+            # Get the ids and determine the lane; from here the thread
+            # works for this binding's request tree (plan 8.2)
+            pipe_id = pipe_instance.pipeId
+            trace_id = pipe_instance.traceId
+            # The tree's binding, before any node code of the request
+            # runs: the binding its work names (R396)
+            _bind_trace(trace_id, caller)
+            step = _metrics._begin_step(trace_id)
+            _metrics._take_excluded_thread_cpu()
+            stopwatch = time.thread_time()
+            lane = self._determine_lane(mime_type, pipe_instance)
+            self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
+
+            # Open the object for processing
+            pipe_instance.open(entry)
+
+            # Create and store the DataConnPipe instance
+            current_time = time.time()
+            conn_pipe = DataConnPipe(
+                pipe_id=pipe_id,
+                pipe=pipe_instance,
+                mime_type=mime_type,
+                lane=lane,
+                is_open=True,
+                has_failed=False,
+                size=entry.size if entry.hasSize else None,
+                written=0,
+                entry=entry,
+                semaphore_acquired=True,  # Mark as having semaphore
+                created_time=current_time,
+                last_activity_time=current_time,  # Initialize activity timer
+                trace_id=trace_id,
+                correlation_id=correlation_id,
+                caller=caller,
+                hold_started=hold_started,
+            )
+
+            # Begin the pipe
+            self._begin(conn_pipe)
+
+            # Store in pipe map (and by its request id, for the idempotent open). A one-frame request
+            # (_process) keeps its pipe to itself: no later frame names it, so it is in no map
+            if register:
+                self._pipe_map[pipe_id] = conn_pipe
+                if correlation_id is not None:
+                    self._open_by_correlation[correlation_id] = pipe_id
+
+            self.debug_message(
+                f'Successfully opened pipe {pipe_id} with lane {lane}, zombie timeout: {self._pipe_timeout}s'
+            )
+
+            return conn_pipe
+
+        except BaseException:
+            # Clean up pipe if allocated. The pipe was HELD from getPipe
+            # to here, so the failed open books its hold like any other
+            # (plan 8.1); a failure before the pipe was taken bills nothing.
+            # BaseException: a cancellation (or SystemExit) from node code
+            # must not leak the pipe and leave the held-pipe count up (R106)
+            if pipe_instance:
+                # Read before putPipe: the slot may be re-stamped by
+                # another binding the moment it is back in the pool
+                try:
+                    failed_trace_id = pipe_instance.traceId
+                except Exception:
+                    failed_trace_id = None
+                try:
+                    self._require_target().putPipe(pipe_instance)
+                    self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
+                except Exception as cleanup_error:
+                    self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
+                # The step's CPU goes to the tree before the hold closes it
+                if stopwatch is not None:
+                    self._book_step_cpu(stopwatch)
+                    stopwatch = None
+                self._record_hold(hold_started, 0, failed_trace_id)
+            raise
+        finally:
+            if stopwatch is not None:
+                self._book_step_cpu(stopwatch)
+            if step is not None:
+                _metrics._end_step(step)
+            _metrics._set_current_trace(None)
+
+    def _write_sync(self, conn_pipe: DataConnPipe, data: Optional[bytes]) -> None:
+        """Write this request's data to the pipe on its lane (runs in a worker thread).
+
+        Args:
+            conn_pipe: The request's open pipe.
+            data: The frame's data.
+
+        Raises:
+            ValueError: The request has no data, the lane is unknown, or the data does not parse for its lane.
+            UnicodeDecodeError: Text-lane data is not valid UTF-8.
+        """
+        # Get the data to write
+        if data is None:
+            raise ValueError('No data specified')
+
+        try:
+            # Reset activity timer since pipe is being used
+            self._reset_pipe_activity(conn_pipe)
+
+            # Get pipe properties
+            pipe = conn_pipe.pipe
+            lane = conn_pipe.lane
+            mime_type = conn_pipe.mime_type
+
+            # Add to the written bytes count
+            conn_pipe.written += len(data)
+
+            # Handle different lane types with appropriate data writing
+            if lane == 'text':
+                self._write_text(conn_pipe, data)
+
+            elif lane == 'json':
+                # Only the parse is converted: an error from the write keeps
+                # its code (the binder's Cancelled is recognised by the frame)
+                try:
+                    json_data = json.loads(data.decode('utf-8'))
+                except Exception as e:
+                    raise ValueError(str(e))
+                pipe.writeJson(IJson(json_data))
+
+            elif lane == 'audio':
+                pipe.writeAudio(AVI_ACTION.WRITE, mime_type, data)
+
+            elif lane == 'video':
+                pipe.writeVideo(AVI_ACTION.WRITE, mime_type, data)
+
+            elif lane == 'image':
+                pipe.writeImage(AVI_ACTION.WRITE, mime_type, data)
+
+            elif lane == 'raw':
+                pipe.writeTagData(data)
+
+            elif lane == 'tag':
+                pipe.writeTag(data)
+
+            elif lane == 'questions':
+                try:
+                    question_str = data.decode('utf-8')
+                    question = Question.model_validate_json(question_str)
+                except Exception as e:
+                    raise ValueError(str(e))
+                pipe.writeQuestions(question)
+
+            elif lane == 'documents':
+                try:
+                    doc_str = data.decode('utf-8')
+                    doc_data = json.loads(doc_str)
+                    # writeDocuments expects List[Doc], handle single or list
+                    if isinstance(doc_data, list):
+                        docs = [Doc.model_validate(d) for d in doc_data]
+                    else:
+                        docs = [Doc.model_validate(doc_data)]
+                except Exception as e:
+                    raise ValueError(str(e))
+                pipe.writeDocuments(docs)
+
+            elif lane == 'answers':
+                try:
+                    answer_str = data.decode('utf-8')
+                    answer = Answer.model_validate_json(answer_str)
+                except Exception as e:
+                    raise ValueError(str(e))
+                pipe.writeAnswers(answer)
+
+            elif lane == 'classifications':
+                try:
+                    class_str = data.decode('utf-8')
+                    class_data = json.loads(class_str)
+                    # Expect: {classifications: {}, classificationPolicy: {}, classificationRules: {}}
+                    classifications = class_data.get('classifications', {})
+                    policy = class_data.get('classificationPolicy', {})
+                    rules = class_data.get('classificationRules', {})
+                except Exception as e:
+                    raise ValueError(str(e))
+                pipe.writeClassifications(classifications, policy, rules)
+
+            else:
+                raise ValueError(f'Invalid lane {lane}')
+
+        except Exception as e:
+            # Mark pipe as failed
+            conn_pipe.has_failed = True
+            self.debug_message(f'Error handling write request: {e}')
+            raise
+
+    def _close_sync(self, conn_pipe: DataConnPipe) -> Dict[str, Any]:
+        """End and close the pipe, then collect the pipeline's results (runs in a worker thread).
+
+        Args:
+            conn_pipe: The request's open pipe.
+
+        Returns:
+            The object's response with its objectId, and its error when the object failed.
+        """
+        # End the pipe and close it.  If either step throws (e.g. a
+        # node's writeText/writeAudio raised during the flush pass,
+        # or the engine refused a step of a cancelled request),
+        # we still need to extract whatever results and error info
+        # the pipeline produced — so result extraction is OUTSIDE
+        # the try/except.
+        try:
+            try:
+                # End the pipe (sends END action to finalize streams)
+                self._end(conn_pipe)
+            finally:
+                # Close the pipe to finalize all processing, even when
+                # END failed (a node's END handler may raise). Its
+                # flush pass may send buffered data through the
+                # pipeline (if a downstream node throws, the
+                # exception is caught below); its close pass always
+                # runs, so every node releases what it holds.
+                pipe = conn_pipe.pipe
+                # A pipeline that wires a DELIVERY SLOT has the two
+                # passes split, so the slot is invoked where the
+                # output exists and nothing has been released yet.
+                # A flush that raises must not skip the delivery:
+                # the error path is exactly when it is needed, and
+                # the outcome is on the object either way
+                targets = self._slot_targets(pipe)
+                if targets:
+                    try:
+                        pipe.closing()
+                    except Exception as flush:
+                        conn_pipe.has_failed = True
+                        self.debug_message(f'A node raised during the flush pass: {flush}')
+                    self._deliver_to_slot(conn_pipe, targets)
+                pipe.close()
+
+        except Exception as e:
+            # Pipeline error during end/close — log it but continue
+            # to extract results so the error info reaches the client
+            conn_pipe.has_failed = True
+            self.debug_message(f'Error in close_sync end/close: {e}')
+
+        # Extract results regardless of whether end/close succeeded.
+        # If the pipeline set a completionCode (via callMethods in
+        # binder.cpp), objectFailed will be True and completionError
+        # will contain the rich error details (message, file, line, function).
+        results = conn_pipe.entry.response.toDict()
+        results['objectId'] = conn_pipe.entry.objectId
+
+        # Surface pipeline error to the client if the object failed
+        if conn_pipe.entry.objectFailed:
+            results['error'] = conn_pipe.entry.completionError
+
+        # Mark pipe as closed
+        conn_pipe.is_open = False
+
+        self.debug_message(f'Closed pipe {conn_pipe.pipe_id} (failed={conn_pipe.has_failed})')
+        return results
 
     async def _open(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1610,123 +2282,21 @@ class DataConn(DAPConn):
         try:
             self.debug_message('Acquired semaphore slot for new pipe')
 
-            # Do the actual pipe operations in thread
-            def open_sync():
-                pipe_instance = None
-                hold_started = None
-                stopwatch = None  # set once the thread works for the binding's request tree
-                step = None  # the step's mark on this thread (_metrics._begin_step)
-
-                try:
-                    # Create an entry object from the provided object metadata
-                    entry = getObject(obj=obj)
-
-                    # Get a pipe from the target endpoint: the hold starts here,
-                    # after admission (plan 8.1), with the caller stamped on it.
-                    # The credit gate inside getPipe asks about THIS caller's
-                    # paying unit (plan 8.3), named for the thread beforehand
-                    hold_started = time.perf_counter()
-                    set_pending_caller(caller)
-                    # Held for a request from before getPipe until the hold
-                    # is booked after putPipe (_record_hold), R106
-                    _REQUEST_PIPES.taking()
-                    try:
-                        # The caller is named to getPipe, which stamps it on the
-                        # pipe as it hands it out: this opens a new request tree,
-                        # so there is no parent to carry one from
-                        pipe_instance = self._require_target().getPipe(trace_level, caller=caller)
-                    except BaseException:
-                        _REQUEST_PIPES.returned()
-                        raise
-                    finally:
-                        set_pending_caller(None)
-                    self.debug_message(f'Allocated pipe {pipe_instance.pipeId} from endpoint')
-
-                    # Get the ids and determine the lane; from here the thread
-                    # works for this binding's request tree (plan 8.2)
-                    pipe_id = pipe_instance.pipeId
-                    trace_id = pipe_instance.traceId
-                    # The tree's binding, before any node code of the request
-                    # runs: the binding its work names (R396)
-                    _bind_trace(trace_id, caller)
-                    step = _metrics._begin_step(trace_id)
-                    _metrics._take_excluded_thread_cpu()
-                    stopwatch = time.thread_time()
-                    lane = self._determine_lane(mime_type, pipe_instance)
-                    self._warn_on_unconsumed_lane(mime_type, lane, pipe_instance)
-
-                    # Open the object for processing
-                    pipe_instance.open(entry)
-
-                    # Create and store the DataConnPipe instance
-                    current_time = time.time()
-                    conn_pipe = DataConnPipe(
-                        pipe_id=pipe_id,
-                        pipe=pipe_instance,
-                        mime_type=mime_type,
-                        lane=lane,
-                        is_open=True,
-                        has_failed=False,
-                        size=entry.size if entry.hasSize else None,
-                        written=0,
-                        entry=entry,
-                        semaphore_acquired=True,  # Mark as having semaphore
-                        created_time=current_time,
-                        last_activity_time=current_time,  # Initialize activity timer
-                        trace_id=trace_id,
-                        correlation_id=correlation_id,
-                        caller=caller,
-                        hold_started=hold_started,
-                    )
-
-                    # Begin the pipe
-                    self._begin(conn_pipe)
-
-                    # Store in pipe map (and by its request id, for the idempotent open)
-                    self._pipe_map[pipe_id] = conn_pipe
-                    if correlation_id is not None:
-                        self._open_by_correlation[correlation_id] = pipe_id
-
-                    self.debug_message(
-                        f'Successfully opened pipe {pipe_id} with lane {lane}, zombie timeout: {self._pipe_timeout}s'
-                    )
-
-                    return pipe_id, trace_id
-
-                except BaseException:
-                    # Clean up pipe if allocated. The pipe was HELD from getPipe
-                    # to here, so the failed open books its hold like any other
-                    # (plan 8.1); a failure before the pipe was taken bills nothing.
-                    # BaseException: a cancellation (or SystemExit) from node code
-                    # must not leak the pipe and leave the held-pipe count up (R106)
-                    if pipe_instance:
-                        # Read before putPipe: the slot may be re-stamped by
-                        # another binding the moment it is back in the pool
-                        try:
-                            failed_trace_id = pipe_instance.traceId
-                        except Exception:
-                            failed_trace_id = None
-                        try:
-                            self._require_target().putPipe(pipe_instance)
-                            self.debug_message(f'Returned pipe {pipe_instance.pipeId} due to error')
-                        except Exception as cleanup_error:
-                            self.debug_message(f'Error returning pipe during cleanup: {cleanup_error}')
-                        # The step's CPU goes to the tree before the hold closes it
-                        if stopwatch is not None:
-                            self._book_step_cpu(stopwatch)
-                            stopwatch = None
-                        self._record_hold(hold_started, 0, failed_trace_id)
-                    raise
-                finally:
-                    if stopwatch is not None:
-                        self._book_step_cpu(stopwatch)
-                    if step is not None:
-                        _metrics._end_step(step)
-                    _metrics._set_current_trace(None)
+            # The pipe operations run in a worker thread (_open_sync)
 
             # Execute sync operations in thread
             # From before getPipe: a node global the open builds names this request (R396)
-            pipe_id, trace_id = await asyncio.to_thread(DataConn._in_binding, _binding_of(caller), open_sync)
+            conn_pipe = await asyncio.to_thread(
+                DataConn._in_binding,
+                _binding_of(caller),
+                self._open_sync,
+                obj,
+                mime_type,
+                caller,
+                trace_level,
+                correlation_id,
+            )
+            pipe_id, trace_id = conn_pipe.pipe_id, conn_pipe.trace_id
 
             # Return success response: the slot (pipe_id stays until the Step 3
             # wire rename moves the clients to pipeId) and the request tree
@@ -1737,6 +2307,129 @@ class DataConn(DAPConn):
             self._pipe_sem.release()
             self.debug_message(f'Released semaphore due to open error: {e}')
             raise
+
+    async def _process(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Handle the process command: a whole small request in one frame (open, write and close).
+
+        What an open, one write and a close do in three frames, three round
+        trips and five hand-offs to a worker thread, done in one of each. The
+        frame carries the object info, the MIME type and the data; the answer
+        is the close's (the object's response, its ``objectId``, its ``error``
+        when the object failed, and the tree's ``traceId``).
+
+        The request's pipe is this request's alone: it is in no map, so no
+        later frame names it, the zombie sweep never sees it, and it cannot be
+        cancelled by id. The semaphore slot is held from before the pipe is
+        taken until it is back.
+
+        Args:
+            request: The DAP request.
+            args: Its arguments: ``object``, ``mimeType``, ``data``, the
+                server's ``_caller`` and ``correlationId``.
+
+        Returns:
+            The response, its body the close body.
+
+        Raises:
+            ValueError: No object info, MIME type or data; or the request (its
+                ``correlationId``) is already running here.
+        """
+        # Step 1: what an open and a write check
+        obj = args.get('object', None)
+        if obj is None:
+            raise ValueError('No object info specified')
+        mime_type = args.get('mimeType', None)
+        if mime_type is None:
+            raise ValueError('No mimeType specified')
+        data = args.get('data', None)
+        if data is None:
+            raise ValueError('No data specified')
+        caller = args.pop('_caller', None)
+        trace_level = (caller or {}).get('traceLevel')
+
+        # Step 2: a request runs once: a second frame for one still running is
+        # refused. The id is taken with no await after the check, so a second
+        # frame that arrives while this one waits for its slot is refused too
+        correlation_id = args.get('correlationId') or None
+        if correlation_id is not None:
+            if correlation_id in self._processing:
+                raise ValueError('The request is already running')
+            self._processing.add(correlation_id)
+        try:
+            # Step 3: a slot, as an open takes one (see _ensure_pipe_sem)
+            pipe_sem = await self._ensure_pipe_sem()
+            await pipe_sem.acquire()
+            try:
+                # Step 4: the whole request in one worker job
+                results = await asyncio.to_thread(
+                    self._process_sync, obj, mime_type, caller, trace_level, correlation_id, data
+                )
+                return self.build_response(request, body=results)
+            finally:
+                pipe_sem.release()
+        finally:
+            self._processing.discard(correlation_id)
+
+    def _process_sync(
+        self,
+        obj: Any,
+        mime_type: str,
+        caller: Any,
+        trace_level: Any,
+        correlation_id: Optional[str],
+        data: bytes,
+    ) -> Dict[str, Any]:
+        """
+        Open, write and close one request on a pipe of its own (runs in a worker thread).
+
+        The same steps the three frames run, under the same bindings: the
+        open under the caller's (``_in_binding``), every step after it under
+        the request tree's (``_exec_request``), the hold booked once when the
+        pipe is back (``_cleanup_pipe``). An object that fails before it is
+        handed to the engine's close is failed before the pipe goes back, so
+        no node's close hook commits it (``_fail_unfinished``), as in a close.
+
+        Args:
+            obj: The object info.
+            mime_type: The MIME type of the data.
+            caller: The frame's server-set ``_caller``.
+            trace_level: The binding's trace level.
+            correlation_id: The server-minted request id, or None.
+            data: The request's data.
+
+        Returns:
+            The close body: the object's response with ``objectId``, ``error``
+            when the object failed, and the tree's ``traceId``.
+        """
+        # Step 1: the pipe, taken and opened; a failed open has put it back itself
+        conn_pipe = DataConn._in_binding(
+            _binding_of(caller), self._open_sync, obj, mime_type, caller, trace_level, correlation_id, False
+        )
+        trace_id = conn_pipe.trace_id
+        handed_off = False
+        try:
+            try:
+                # Step 2: the data, on its lane; a text lane's body is written as one text
+                self._exec_request(trace_id, lambda: self._write_sync(conn_pipe, data))
+                if conn_pipe.lane == 'text':
+                    self._exec_request(trace_id, lambda: self._flush_text(conn_pipe))
+
+                # Step 3: the engine's close decides the object from here
+                handed_off = True
+                results = self._exec_request(trace_id, lambda: self._close_sync(conn_pipe))
+                if isinstance(results, dict):
+                    results['traceId'] = trace_id
+                return results
+            except Exception as e:
+                conn_pipe.has_failed = True
+                if not handed_off and conn_pipe.is_open:
+                    self._fail_unfinished(conn_pipe, e)
+                self.debug_message(f'Error handling process request: {e}')
+                raise
+        finally:
+            # Step 4: the pipe goes back and its hold is booked, whatever happened
+            self._cleanup_pipe(conn_pipe)
 
     async def _write(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1766,115 +2459,23 @@ class DataConn(DAPConn):
         if conn_pipe.cancelled:
             raise RequestCancelled(f'Pipe {pipe_id}: the request was cancelled')
 
+        # The acknowledged write of a stream. It takes its
+        # place among the stream's frames and is answered when it has been written, which is
+        # after every frame before it; a frame that failed before it is this write's answer
+        seq = args.get('streamSeq')
+        if seq is not None:
+            await self._stream_write(conn_pipe, self._stream_place(seq, 'write'), args)
+            return self.build_response(request)
+
         if conn_pipe.has_failed:
             raise ValueError(f'Write pipe with id {pipe_id} has failed')
-
-        def write_sync():
-            """Write this request's data to the pipe on its lane (runs in a worker thread).
-
-            Raises:
-                ValueError: The request has no data, the lane is unknown, or the data does not parse for its lane.
-                UnicodeDecodeError: Text-lane data is not valid UTF-8.
-            """
-            # Get the data to write
-            data: bytes = args.get('data', None)
-            if data is None:
-                raise ValueError('No data specified')
-
-            try:
-                # Reset activity timer since pipe is being used
-                self._reset_pipe_activity(conn_pipe)
-
-                # Get pipe properties
-                pipe = conn_pipe.pipe
-                lane = conn_pipe.lane
-                mime_type = conn_pipe.mime_type
-
-                # Add to the written bytes count
-                conn_pipe.written += len(data)
-
-                # Handle different lane types with appropriate data writing
-                if lane == 'text':
-                    self._write_text(conn_pipe, data)
-
-                elif lane == 'json':
-                    # Only the parse is converted: an error from the write keeps
-                    # its code (the binder's Cancelled is recognised by the frame)
-                    try:
-                        json_data = json.loads(data.decode('utf-8'))
-                    except Exception as e:
-                        raise ValueError(str(e))
-                    pipe.writeJson(IJson(json_data))
-
-                elif lane == 'audio':
-                    pipe.writeAudio(AVI_ACTION.WRITE, mime_type, data)
-
-                elif lane == 'video':
-                    pipe.writeVideo(AVI_ACTION.WRITE, mime_type, data)
-
-                elif lane == 'image':
-                    pipe.writeImage(AVI_ACTION.WRITE, mime_type, data)
-
-                elif lane == 'raw':
-                    pipe.writeTagData(data)
-
-                elif lane == 'tag':
-                    pipe.writeTag(data)
-
-                elif lane == 'questions':
-                    try:
-                        question_str = data.decode('utf-8')
-                        question = Question.model_validate_json(question_str)
-                    except Exception as e:
-                        raise ValueError(str(e))
-                    pipe.writeQuestions(question)
-
-                elif lane == 'documents':
-                    try:
-                        doc_str = data.decode('utf-8')
-                        doc_data = json.loads(doc_str)
-                        # writeDocuments expects List[Doc], handle single or list
-                        if isinstance(doc_data, list):
-                            docs = [Doc.model_validate(d) for d in doc_data]
-                        else:
-                            docs = [Doc.model_validate(doc_data)]
-                    except Exception as e:
-                        raise ValueError(str(e))
-                    pipe.writeDocuments(docs)
-
-                elif lane == 'answers':
-                    try:
-                        answer_str = data.decode('utf-8')
-                        answer = Answer.model_validate_json(answer_str)
-                    except Exception as e:
-                        raise ValueError(str(e))
-                    pipe.writeAnswers(answer)
-
-                elif lane == 'classifications':
-                    try:
-                        class_str = data.decode('utf-8')
-                        class_data = json.loads(class_str)
-                        # Expect: {classifications: {}, classificationPolicy: {}, classificationRules: {}}
-                        classifications = class_data.get('classifications', {})
-                        policy = class_data.get('classificationPolicy', {})
-                        rules = class_data.get('classificationRules', {})
-                    except Exception as e:
-                        raise ValueError(str(e))
-                    pipe.writeClassifications(classifications, policy, rules)
-
-                else:
-                    raise ValueError(f'Invalid lane {lane}')
-
-            except Exception as e:
-                # Mark pipe as failed
-                conn_pipe.has_failed = True
-                self.debug_message(f'Error handling write request: {e}')
-                raise
 
         # Execute in thread, marking pipe as in-use so the zombie detector skips it
         conn_pipe.in_use = True
         try:
-            await asyncio.to_thread(self._exec_request, conn_pipe.trace_id, write_sync)
+            await asyncio.to_thread(
+                self._exec_request, conn_pipe.trace_id, lambda: self._write_sync(conn_pipe, args.get('data', None))
+            )
         except Exception as exc:
             # A cancelled request answers with its own code; the pipe stays
             # open for the close that releases it
@@ -1890,6 +2491,79 @@ class DataConn(DAPConn):
             conn_pipe.in_use = False
             self._reset_pipe_activity(conn_pipe)
         return self.build_response(request)
+
+    async def _stream_write(self, conn_pipe: DataConnPipe, seq: int, args: Dict[str, Any]) -> None:
+        """
+        Take the acknowledged write of a stream, and return once it has been written.
+
+        The write takes its place among the stream's frames and is written
+        after every frame before it. It waits for as long as the stream
+        moves: a whole ``STREAM_GAP_SECONDS`` in which the next frame in order
+        neither arrived nor was being written is a frame that will not
+        arrive, and fails the stream.
+
+        Args:
+            conn_pipe: The write's pipe.
+            seq: The write's place in the stream.
+            args: The write's arguments: ``data``, and ``streamEnd`` on the last frame of a streamed write.
+
+        Raises:
+            RequestCancelled: The request was cancelled.
+            Exception: The stream's failure: the first error a frame of it hit.
+        """
+        answer = asyncio.get_running_loop().create_future()
+        self._stream_put(conn_pipe, seq, args.get('data'), args.get('streamEnd') is True, answer)
+        try:
+            # Where the stream stands now: the first wait already measures a frame that does not come
+            stuck_at = conn_pipe.stream_next
+            while not answer.done():
+                await asyncio.wait({answer}, timeout=STREAM_GAP_SECONDS)
+                if answer.done():
+                    break
+                writing = conn_pipe.stream_task is not None and not conn_pipe.stream_task.done()
+                if not writing and stuck_at == conn_pipe.stream_next:
+                    self._stream_fail(conn_pipe, self._stream_incomplete(conn_pipe))
+                    break
+                stuck_at = None if writing else conn_pipe.stream_next
+            await answer
+        except Exception as exc:
+            _raise_if_cancelled(exc, conn_pipe.pipe_id)
+            raise
+
+    async def _stream_finish(self, conn_pipe: DataConnPipe) -> None:
+        """
+        Settle the pipe's stream before its close: a close finishes only a whole stream.
+
+        What is in order is written first. A frame that failed, one that never
+        arrived (the frames after it are still waiting), or a streamed write
+        whose last frame never arrived (the sender stopped part-way) fails the
+        close before the object reaches the pipeline's close, as any close
+        that cannot finish its object does, and the writes still waiting are
+        answered with it. A cancelled request is left to the close's own
+        cancel handling.
+
+        Args:
+            conn_pipe: The pipe being closed.
+
+        Raises:
+            Exception: The stream's failure, unless the request was cancelled.
+        """
+        if conn_pipe.stream_task is not None:
+            await conn_pipe.stream_task
+        if conn_pipe.stream_error is None:
+            if conn_pipe.stream_pending:
+                self._stream_fail(conn_pipe, self._stream_incomplete(conn_pipe))
+            elif conn_pipe.stream_open:
+                self._stream_fail(
+                    conn_pipe,
+                    ValueError(
+                        f'Pipe {conn_pipe.pipe_id}: the stream is incomplete: the frame that ends it never arrived'
+                    ),
+                )
+        if conn_pipe.stream_error is not None and not conn_pipe.cancelled:
+            # A frame the binder refused as cancelled answers with the request's own code, as a write does
+            _raise_if_cancelled(conn_pipe.stream_error, conn_pipe.pipe_id)
+            raise conn_pipe.stream_error
 
     async def _cancel(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1950,6 +2624,8 @@ class DataConn(DAPConn):
         # awaited since the engine's answer, so the close, which reads it on
         # this loop once the engine's close returns, always sees it
         conn_pipe.cancelled = True
+        # A stream ends with the request: its waiting writes are answered now, not left for a close
+        self._stream_fail(conn_pipe, RequestCancelled(f'Pipe {pipe_id}: the request was cancelled'))
         self._reset_pipe_activity(conn_pipe)
         self.debug_message(f'Cancelled pipe {pipe_id}')
         return self.build_response(request, body={'pipeId': pipe_id, 'cancelled': True})
@@ -2072,6 +2748,10 @@ class DataConn(DAPConn):
             # Reset activity timer since close is considered activity
             self._reset_pipe_activity(conn_pipe)
 
+            # A streamed pipe closes on a whole stream; a cancelled request is left to the
+            # cancel handling below
+            await self._stream_finish(conn_pipe)
+
             # Write the text lane's body as one text now, outside close_sync's
             # catch-all, so a body that ends inside a UTF-8 character reaches
             # the client as an error, as it did when each write decoded its own
@@ -2117,71 +2797,10 @@ class DataConn(DAPConn):
             # and the object closes with its real result
             handed_off = True
 
-            def close_sync():
-                """End and close the pipe, then collect the pipeline's results (runs in a worker thread).
-
-                Returns:
-                    The object's response with its objectId, and its error when the object failed.
-                """
-                # End the pipe and close it.  If either step throws (e.g. a
-                # node's writeText/writeAudio raised during the flush pass,
-                # or the engine refused a step of a cancelled request),
-                # we still need to extract whatever results and error info
-                # the pipeline produced — so result extraction is OUTSIDE
-                # the try/except.
-                try:
-                    try:
-                        # End the pipe (sends END action to finalize streams)
-                        self._end(conn_pipe)
-                    finally:
-                        # Close the pipe to finalize all processing, even when
-                        # END failed (a node's END handler may raise). Its
-                        # flush pass may send buffered data through the
-                        # pipeline (if a downstream node throws, the
-                        # exception is caught below); its close pass always
-                        # runs, so every node releases what it holds.
-                        pipe = conn_pipe.pipe
-                        # A pipeline that wires a DELIVERY SLOT has the two
-                        # passes split, so the slot is invoked where the
-                        # output exists and nothing has been released yet.
-                        # A flush that raises must not skip the delivery:
-                        # the error path is exactly when it is needed, and
-                        # the outcome is on the object either way
-                        targets = self._slot_targets(pipe)
-                        if targets:
-                            try:
-                                pipe.closing()
-                            except Exception as flush:
-                                conn_pipe.has_failed = True
-                                self.debug_message(f'A node raised during the flush pass: {flush}')
-                            self._deliver_to_slot(conn_pipe, targets)
-                        pipe.close()
-
-                except Exception as e:
-                    # Pipeline error during end/close — log it but continue
-                    # to extract results so the error info reaches the client
-                    conn_pipe.has_failed = True
-                    self.debug_message(f'Error in close_sync end/close: {e}')
-
-                # Extract results regardless of whether end/close succeeded.
-                # If the pipeline set a completionCode (via callMethods in
-                # binder.cpp), objectFailed will be True and completionError
-                # will contain the rich error details (message, file, line, function).
-                results = conn_pipe.entry.response.toDict()
-                results['objectId'] = conn_pipe.entry.objectId
-
-                # Surface pipeline error to the client if the object failed
-                if conn_pipe.entry.objectFailed:
-                    results['error'] = conn_pipe.entry.completionError
-
-                # Mark pipe as closed
-                conn_pipe.is_open = False
-
-                self.debug_message(f'Closed pipe {conn_pipe.pipe_id} (failed={conn_pipe.has_failed})')
-                return results
-
             # Execute close operations in thread
-            results = await asyncio.to_thread(self._exec_request, conn_pipe.trace_id, close_sync)
+            results = await asyncio.to_thread(
+                self._exec_request, conn_pipe.trace_id, lambda: self._close_sync(conn_pipe)
+            )
 
             # A cancel the engine accepted before its close pass began: the
             # object was failed before any close hook ran, so the close
@@ -2380,7 +2999,7 @@ class DataConn(DAPConn):
             # The caller is named to getPipe, which stamps it on the pipe as it
             # hands it out: this opens a new request tree, so there is no parent
             # to carry one from
-            pipe = self._target.getPipe((caller or {}).get('traceLevel'), caller=caller)
+            pipe = self._target.getPipe((caller or {}).get('traceLevel'), caller=caller, **_tree_number(caller))
         except BaseException:
             _REQUEST_PIPES.returned()
             raise

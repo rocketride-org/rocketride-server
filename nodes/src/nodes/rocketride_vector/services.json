@@ -4,6 +4,7 @@
 	//		The displayable name of this node
 	//
 	"title": "RocketRide Vector",
+	"version": "1.0.0",
 	//
 	// Required:
 	//     The protocol is the endpoint protocol
@@ -54,14 +55,6 @@
 	//
 	"icon": "rocketride_vector.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/rocketride_vector",
-	//
-	// Optional:
-	//		The on-demand door Test: the configuration panel offers a
-	//		Test that asks the server whether this scope's database can be
-	//		reached and has pgvector, as the signed-in person. Never run at
-	//		save or validate
-	//
-	"probe": { "door": "vector", "scope": "scope" },
 	//
 	//  Optional:
 	//      Rendering hints to the UI which indicate which fields of

@@ -149,6 +149,11 @@ class EventMixin(DAPClient):
         # closes; a traceId never is, so an event that arrives after its pipe
         # closed never reaches the next pipe opened on the same slot.
         self._sse_pipe_callbacks: Dict[str, Callable] = {}
+        # Maps a one-frame request's own number (its DAP seq) → SSE callback.
+        # Such a request is answered only when it has run, so its traceId is
+        # not known while its events arrive: the server stamps the opener's
+        # copy of each with the number the request was sent under (requestSeq)
+        self._sse_request_callbacks: Dict[int, Callable] = {}
         # The SDK's own listeners for server events (DVR sessions), heard
         # before the caller's on_event (subscribe_events)
         self._event_subscribers: List[Callable[[Dict[str, Any]], None]] = []
@@ -222,6 +227,10 @@ class EventMixin(DAPClient):
         super().debug_message(msg)
         if self._caller_on_debug_message is not None:
             self._caller_on_debug_message(f'[{self._msg_type}]: {msg}')
+
+    def debug_protocol_enabled(self) -> bool:
+        """A caller's ``on_protocol_message`` reads every frame's line, whatever the logging level is."""
+        return getattr(self, '_caller_on_protocol_message', None) is not None or super().debug_protocol_enabled()
 
     def debug_protocol(self, packet: str) -> None:
         """Forward protocol messages to the user callback (if set) after internal logging."""
@@ -319,10 +328,9 @@ class EventMixin(DAPClient):
         self._caller_connected = True
         if self._caller_on_connected is not None:
             try:
-                await self._caller_on_connected(connection_info)
+                await self._call_user(self._caller_on_connected, connection_info)
             except Exception as e:
                 self.debug_message(f'Error {e} in user connected event handler')
-                raise
 
         await super().on_connected(connection_info)
 
@@ -353,10 +361,9 @@ class EventMixin(DAPClient):
         told, self._caller_connected = self._caller_connected, False
         if told and self._caller_on_disconnected is not None:
             try:
-                await self._caller_on_disconnected(reason, has_error)
+                await self._call_user(self._caller_on_disconnected, reason, has_error)
             except Exception as e:
                 self.debug_message(f'Error {e} in user disconnected event handler')
-                raise
 
         await super().on_disconnected(reason, has_error)
 
@@ -379,10 +386,9 @@ class EventMixin(DAPClient):
         """
         if self._caller_on_connect_error is not None:
             try:
-                await self._caller_on_connect_error(str(error))
+                await self._call_user(self._caller_on_connect_error, str(error))
             except Exception as e:
                 self.debug_message(f'Error {e} in user on_connect_error handler')
-                raise
 
         await super().on_connect_error(error)
 
@@ -443,9 +449,14 @@ class EventMixin(DAPClient):
         if event_type == 'apaevt_sse':
             trace_id = event_body.get('traceId')
             callback = self._sse_pipe_callbacks.get(trace_id) if isinstance(trace_id, str) else None
+            # ... or to the callback of the one-frame request the server names by its number
+            if callback is None:
+                request_seq = event_body.get('requestSeq')
+                if isinstance(request_seq, int) and not isinstance(request_seq, bool):
+                    callback = self._sse_request_callbacks.get(request_seq)
             if callback is not None:
                 try:
-                    await callback(event_body.get('type', ''), event_body.get('data', {}))
+                    await self._call_user(callback, event_body.get('type', ''), event_body.get('data', {}))
                 except Exception as e:
                     self.debug_message(f'Error in SSE callback for trace {trace_id}: {e}')
 
@@ -461,7 +472,7 @@ class EventMixin(DAPClient):
         # Call user-provided event handler if available
         if self._caller_on_event is not None:
             try:
-                await self._caller_on_event(message)
+                await self._call_user(self._caller_on_event, message)
             except Exception as e:
                 # Log errors but don't let user code break the connection
                 self.debug_message(f'Error in user event handler for {event_type} (seq {seq_num}): {e}')
@@ -533,6 +544,14 @@ class EventMixin(DAPClient):
     def _unregister_sse_pipe(self, trace_id: str) -> None:
         """Remove a pipe-scoped SSE callback by its request tree's traceId. Called by DataPipe after close()."""
         self._sse_pipe_callbacks.pop(trace_id, None)
+
+    def _register_sse_request(self, request_seq: int, callback: Callable) -> None:
+        """Register a request-scoped SSE callback under the request's own number, before the request is sent."""
+        self._sse_request_callbacks[request_seq] = callback
+
+    def _unregister_sse_request(self, request_seq: int) -> None:
+        """Remove a request-scoped SSE callback, once the request is answered."""
+        self._sse_request_callbacks.pop(request_seq, None)
 
     async def set_events(self, token: str, event_types: List[str], pipe_id: int = None) -> None:
         """

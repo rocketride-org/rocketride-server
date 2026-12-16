@@ -75,15 +75,23 @@ DOC_GLOBS = (
     'packages/client-mcp/README.md',
 )
 
-#: Doc trees the scan does not read, for the reason ``SKIPPED_DIRS`` gives for
-#: ``dist`` and ``build``: the docs site's ``static`` folder is BUILD OUTPUT
-#: (gitignored, copied from the sources this scan already reads), so a stale
-#: copy of a page whose source is current would fail this file over a file
-#: nobody edits and the repository does not carry.
-SKIPPED_DOC_DIRS = ('docs/docusaurus/static/',)
+#: What the docs site's build writes (git-ignored, ``docs/docusaurus/.gitignore``): copies of the pages the scan
+#: already reads under ``docs/``. A copy left by an earlier build is as old as that build, so it is not read.
+GENERATED_DOC_DIRS = (
+    'docs/docusaurus/static/',
+    'docs/docusaurus/content/',
+    'docs/docusaurus/build/',
+    'docs/docusaurus/.docusaurus/',
+)
 
 #: A fenced JSON block of a markdown file.
 _JSON_BLOCK = re.compile(r'```json[c5]?\r?\n(.*?)```', re.DOTALL)
+
+
+def _doc_files() -> List[Path]:
+    """The markdown files of ``DOC_GLOBS``, sorted, without the docs site's generated copies."""
+    found = {path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}
+    return sorted(path for path in found if not path.relative_to(REPO_ROOT).as_posix().startswith(GENERATED_DOC_DIRS))
 
 
 def _bundled() -> List[str]:
@@ -97,17 +105,6 @@ def _bundled() -> List[str]:
                 found.add((Path(folder) / name).relative_to(REPO_ROOT).as_posix())
     found |= {path.relative_to(REPO_ROOT).as_posix() for pattern in JSON_PIPE_GLOBS for path in REPO_ROOT.glob(pattern)}
     return sorted(found)
-
-
-def _doc_files() -> List[Path]:
-    """Every doc the scans read: the glob set, less the build's own copies (:data:`SKIPPED_DOC_DIRS`)."""
-    found = []
-    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
-        relpath = path.relative_to(REPO_ROOT).as_posix()
-        if any(relpath.startswith(skipped) for skipped in SKIPPED_DOC_DIRS):
-            continue
-        found.append(path)
-    return found
 
 
 def _doc_blocks() -> List[Tuple[str, str]]:

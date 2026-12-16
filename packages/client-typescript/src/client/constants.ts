@@ -67,10 +67,44 @@ export const CONST_SOCKET_TIMEOUT = 180;
 
 /**
  * submit() data up to this many bytes travels inline in ONE request; larger
- * payloads (and every call with onSSE) stream through pipe open/write/close.
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
  * One shared constant with the server and the Python SDK (1 MiB).
  */
 export const SUBMIT_INLINE_MAX = 1024 * 1024;
+
+/**
+ * What a server names in its login answer's `serverFeatures` when it runs a
+ * whole small request in one `process` frame: it numbers its request trees and
+ * sends a tree's SSE events to the connection that opened it, stamped with the
+ * request's own number. A server that does not name it gets a pipe (open,
+ * write, close) and the pipe's own SSE subscription.
+ * One shared constant with the server and the Python SDK.
+ */
+export const FEATURE_ONE_FRAME = 'process';
+
+/**
+ * What a server names in `serverFeatures` when a pipe's data may be sent as
+ * `rrext_write_stream` events (no response) with an acknowledged `write` every
+ * STREAM_WINDOW events. Each frame names its place in the pipe's stream
+ * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
+ * is answered once every frame before it has reached the pipeline, with the
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
+ * One shared constant with the server and the Python SDK.
+ */
+export const FEATURE_STREAM = 'stream';
+
+/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
+export const STREAM_EVENT = 'rrext_write_stream';
+
+/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
+export const STREAM_CHUNK = 255 * 1024;
+
+/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
+export const STREAM_WINDOW = 32;
+
+/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
+export const STREAM_ACKS_OUTSTANDING = 2;
 
 /**
  * The wire protocol major this SDK speaks. It is sent as `protocol` in the login

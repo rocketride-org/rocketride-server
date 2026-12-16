@@ -1174,7 +1174,7 @@ def test_a_refused_fetch_fails_the_start_with_its_code():
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py', 'hotdata_client.py'):
-        assert 'ai.egress' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
+        assert 'ai.credentials' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
 
 
 def test_end_global_closes_both_clients():
@@ -4179,6 +4179,7 @@ def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_senten
         server.shutdown()
 
 
+@pytest.mark.full
 def test_a_client_call_on_a_pinned_connection_keeps_the_refusals_sentence_and_does_not_retry(monkeypatch, tmp_path):
     """Through a Hotdata call, as the node makes it: the refusal reaches the error in its own words, at once."""
     # Failing first: the client retried the refusal until its budget ran out, then said only that Hotdata could not

@@ -28,13 +28,12 @@ import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
-import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
 import { CredentialsApi } from './credentials.js';
-import { DoorsApi } from './doors.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
 import { LogApi } from './log.js';
@@ -196,6 +195,12 @@ export class DataPipe {
 	private _traceId?: string;
 	private _opened = false;
 	private _closed = false;
+	/** True while this pipe holds the SSE subscription a server without one-frame requests needs. */
+	private _subscribed = false;
+	/** The next frame's place in this pipe's stream (writeStreamed). */
+	private _streamSeq = 0;
+	/** The pipe's last write, settled or not: the next one starts after it (_oneWrite). */
+	private _writes: Promise<void> = Promise.resolve();
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -316,24 +321,30 @@ export class DataPipe {
 			this._token = controlId;
 		}
 
-		// If an SSE callback was provided, subscribe (the server narrows by
-		// slot) and register under the request tree: the slot is reused by the
-		// next binding once this pipe closes, the traceId never is
+		// If an SSE callback was provided, register it under the request tree:
+		// the slot is reused by the next binding once this pipe closes, the
+		// traceId never is. A server that names one-frame requests delivers a
+		// tree's events to the connection that opened it, whatever that
+		// connection subscribed to, so no subscription is sent; any other
+		// server narrows a subscription by slot
 		if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
-			try {
-				await this._client.setEvents(this._token, ['SSE'], this._pipeId);
-			} catch (err) {
-				// Roll back: don't leave the pipe half-open on the server.
+			if (!this._client._oneFrame) {
 				try {
-					await this.close();
-				} catch {
-					// Best-effort cleanup
+					// Set before the await: the server can have stored the entry even when the request fails or times out
+					this._subscribed = true;
+					await this._client.setEvents(this._token, ['SSE'], this._pipeId);
+				} catch (err) {
+					// Roll back: don't leave the pipe half-open on the server.
+					try {
+						await this.close();
+					} catch {
+						// Best-effort cleanup
+					}
+					const errMsg = err instanceof Error ? err.message : String(err);
+					const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
+					throw new PipeException({ message: msg });
 				}
-				const errMsg = err instanceof Error ? err.message : String(err);
-				const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
-				throw new PipeException({ message: msg });
 			}
-
 			this._client._ssePipeCallbacks.set(this._pipeId, this._onSSE);
 			this._client._sseTraceCallbacks.set(this._traceId, this._onSSE);
 		}
@@ -377,11 +388,162 @@ export class DataPipe {
 			token: this._token,
 		});
 
-		const response = await this._client.request(request);
+		// After the pipe's earlier writes: a streamed write still sending its frames ends first
+		const response = await this._oneWrite(() => this._client.request(request));
 
 		if (this._client.didFail(response)) {
 			const msg = response.message || 'Failed to write to a data pipe.';
 			throw new PipeException({ ...response, message: msg });
+		}
+	}
+
+	/**
+	 * Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+	 *
+	 * The buffer goes out in frames of `STREAM_CHUNK` bytes. `STREAM_WINDOW` of
+	 * them travel as `rrext_write_stream` events, which have no response; the
+	 * next is an ordinary acknowledged `write`; and so on, the last frame always
+	 * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
+	 * so the task puts them in order whatever order they arrive in. A `write` is
+	 * answered once every frame before it has reached the pipeline, with the
+	 * first error any of them hit. The last `write` says the streamed write ends
+	 * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+	 * question) gets the buffer as one value then, so each call is one write to
+	 * the pipeline and keeps its place among the pipe's other writes.
+	 *
+	 * The sender does not stop at a window's edge: it sends the `write` and goes
+	 * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
+	 * writes are unanswered. Every acknowledgement is in before this resolves.
+	 *
+	 * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
+	 *
+	 * One write of a pipe runs at a time: a call made while another write of the
+	 * pipe is still out starts when that one has settled, so two streamed writes
+	 * never mix their frames.
+	 *
+	 * A stream that does not finish (a refused frame, a timeout) leaves frames
+	 * that are part of an object, not the object. The server finishes no such
+	 * object: a `close()` on a streamed write it did not take whole fails. The
+	 * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+	 * of the cancel is ignored.
+	 *
+	 * @param buffer - Data to send, must be a Uint8Array
+	 * @throws Error if the pipe is not opened or buffer is invalid
+	 * @throws PipeException if the server reports a write failure, for any frame
+	 */
+	async writeStreamed(buffer: Uint8Array): Promise<void> {
+		if (!this._opened) {
+			throw new Error('Pipe not opened');
+		}
+		if (!(buffer instanceof Uint8Array)) {
+			throw new Error('Buffer must be Uint8Array');
+		}
+		if (this._closed) {
+			throw new Error('Pipe is closed');
+		}
+
+		return this._oneWrite(() => this._streamFrames(buffer));
+	}
+
+	/**
+	 * Run one write of the pipe after the writes called before it have settled.
+	 *
+	 * A pipe's writes reach the pipeline in the order they were called. Two
+	 * calls that overlap (`Promise.all` over one pipe) would otherwise
+	 * interleave: the frames of two streamed writes share the pipe's numbering,
+	 * so the frame that ends one would end a value holding frames of both.
+	 *
+	 * @param work - The write: its frames, and their answers
+	 * @returns What the write resolves to
+	 */
+	private _oneWrite<T>(work: () => Promise<T>): Promise<T> {
+		const run = this._writes.then(work);
+		// The next write waits for this one whether it resolved or rejected
+		this._writes = run.then(
+			() => undefined,
+			() => undefined
+		);
+		return run;
+	}
+
+	/**
+	 * Send one buffer as the frames of a streamed write (`writeStreamed`, in its turn).
+	 *
+	 * @param buffer - Data to send
+	 * @throws PipeException if the server reports a write failure, for any frame
+	 */
+	private async _streamFrames(buffer: Uint8Array): Promise<void> {
+		const chunk = Math.max(1, STREAM_CHUNK);
+		const window = Math.max(0, STREAM_WINDOW);
+		const outstanding = Math.max(1, STREAM_ACKS_OUTSTANDING);
+
+		const check = (response: DAPMessage): void => {
+			if (this._client.didFail(response)) {
+				throw new PipeException({ ...response, message: response.message || 'Failed to write to a data pipe.' });
+			}
+		};
+
+		// The binding every frame after the open names: the slot, and the request tree the open answered with
+		const binding = {
+			pipeId: this._pipeId,
+			...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
+		};
+
+		const total = buffer.length;
+		const acks: Promise<DAPMessage>[] = [];
+		try {
+			let sinceAck = 0;
+			for (let offset = 0; offset < Math.max(total, 1); offset += chunk) {
+				// A view of the caller's buffer: nothing is copied to cut it
+				const piece = buffer.subarray(offset, offset + chunk);
+				const seq = this._streamSeq++;
+				const last = offset + chunk >= total;
+
+				if (last || sinceAck >= window) {
+					// The acknowledged write of this window: sent, and answered later. The last one
+					// says the streamed write ends with it
+					const request = this._client.buildRequest('rrext_process', {
+						arguments: {
+							subcommand: 'write',
+							...binding,
+							streamSeq: seq,
+							...(last ? { streamEnd: true } : {}),
+							data: piece,
+						},
+						token: this._token,
+					});
+					const ack = this._client.request(request);
+					// Observed when it is awaited below; a rejection meanwhile is not an unhandled one
+					ack.catch(() => undefined);
+					acks.push(ack);
+					sinceAck = 0;
+					// Wait only while too many acknowledgements are out
+					while (acks.length >= outstanding && !last) {
+						check(await (acks.shift() as Promise<DAPMessage>));
+					}
+				} else {
+					const event = this._client.buildEvent(STREAM_EVENT, {
+						body: { token: this._token, ...binding, streamSeq: seq, data: piece },
+					});
+					await this._client._sendFrame(event);
+					sinceAck += 1;
+				}
+			}
+
+			// Every acknowledgement, in order: the first failure is the stream's
+			while (acks.length > 0) {
+				check(await (acks.shift() as Promise<DAPMessage>));
+			}
+		} catch (error) {
+			// What arrived is part of the object, not the object: the request is cancelled, so
+			// the close that releases the pipe commits nothing. The stream's own error is the
+			// one thrown, whatever the cancel answers
+			try {
+				await this.cancel();
+			} catch {
+				// The pipe may already have ended; the stream's own error is what the caller gets
+			}
+			throw error;
 		}
 	}
 
@@ -490,16 +652,19 @@ export class DataPipe {
 			this._closed = true;
 			this._opened = false;
 
-			// Unregister SSE callback and scoped monitor subscription
+			// Unregister the SSE callback, and the subscription an older server needed
 			if (this._onSSE !== undefined && this._pipeId !== undefined && this._traceId !== undefined) {
 				if (this._client._ssePipeCallbacks.get(this._pipeId) === this._onSSE) {
 					this._client._ssePipeCallbacks.delete(this._pipeId);
 				}
 				this._client._sseTraceCallbacks.delete(this._traceId);
-				try {
-					await this._client.setEvents(this._token, [], this._pipeId);
-				} catch {
-					// Best-effort cleanup
+				if (this._subscribed) {
+					this._subscribed = false;
+					try {
+						await this._client.setEvents(this._token, [], this._pipeId);
+					} catch {
+						// Best-effort cleanup
+					}
 				}
 			}
 		}
@@ -625,6 +790,7 @@ export class RocketRideClient extends DAPClient {
 	private _apikey?: string;
 	private _wsPath?: string;
 	private _env: Record<string, string>;
+	private _setEnvKey?: string;
 	private _callerOnEvent?: EventCallback;
 	/** The SDK's own listeners for server events (DVR sessions), heard before the caller's `onEvent`. */
 	private _eventSubscribers = new Set<(message: DAPMessage) => void>();
@@ -651,6 +817,47 @@ export class RocketRideClient extends DAPClient {
 	 * reused. `_ssePipeCallbacks` keeps its frozen type and is no longer read.
 	 */
 	readonly _sseTraceCallbacks = new Map<string, (type: string, data: Record<string, unknown>) => Promise<void>>();
+
+	/**
+	 * SSE callbacks by a one-frame request's own number (its DAP `seq`). Such a
+	 * request is answered only when it has run, so its traceId is not known
+	 * while its events arrive: the server stamps this connection's copy of each
+	 * with the number the request was sent under (`requestSeq`).
+	 */
+	private readonly _sseRequestCallbacks = new Map<number, (type: string, data: Record<string, unknown>) => Promise<void>>();
+
+	/**
+	 * Whether the connected server runs a whole small request in one `process`
+	 * frame. It says so in its login answer (`serverFeatures`). Such a server
+	 * numbers its request trees and delivers a tree's SSE events to the
+	 * connection that opened it, stamped with the request's own number. A
+	 * server that does not say so gets a pipe (open, write, close) and the
+	 * pipe's own SSE subscription.
+	 *
+	 * @returns True when the server named the feature at this login
+	 */
+	get _oneFrame(): boolean {
+		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_ONE_FRAME);
+	}
+
+	/**
+	 * Whether the connected server takes streamed writes (`DataPipe.writeStreamed`).
+	 *
+	 * @returns True when the server named `FEATURE_STREAM` at this login
+	 */
+	get _streams(): boolean {
+		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_STREAM);
+	}
+
+	/**
+	 * Send a message that has no response (the event of a stream frame) as it is.
+	 *
+	 * @param message - The event to send
+	 * @throws Error if the client is not connected
+	 */
+	async _sendFrame(message: DAPMessage): Promise<void> {
+		await this._send(message);
+	}
 
 	// Desired state model — replaces old flag soup
 	private _desiredState: 'detached' | 'attached' | 'authenticated' = 'detached';
@@ -746,9 +953,6 @@ export class RocketRideClient extends DAPClient {
 	/** Lazily-created credentials API namespace. */
 	private _credentials?: CredentialsApi;
 
-	/** Lazily-created doors API namespace. */
-	private _doors?: DoorsApi;
-
 	/** Lazily-created database API namespace. */
 	private _database?: DatabaseApi;
 
@@ -768,9 +972,9 @@ export class RocketRideClient extends DAPClient {
 	 * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
 	 * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
 	 * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
-	 * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
-	 * `login()` receives no credential and the configured environment has no
-	 * `ROCKETRIDE_APIKEY`.
+	 * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+	 * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+	 * `auth` falls through to it), as in the Python client.
 	 *
 	 * The client does not load `.env` files; load them into `process.env` before construction
 	 * (for example, start Node with `--env-file=.env`).
@@ -1042,7 +1246,9 @@ export class RocketRideClient extends DAPClient {
 		}
 		const envKey = this._env['ROCKETRIDE_APIKEY'];
 		const envCredential = typeof envKey === 'string' && envKey.trim() !== '' ? envKey : undefined;
-		return credential ?? envCredential ?? this._apikey ?? '';
+		// A key passed in code wins over ROCKETRIDE_APIKEY, as in Python: the login arg, then the key the last
+		// setEnv() gave, then the constructor auth (or the last login's credential), then the configured env.
+		return credential || this._setEnvKey || this._apikey || envCredential || '';
 	}
 
 	private _createLifecycleOperation(endpoint: string, credentialKey: string, priority: LifecyclePriority): LoginLifecycleOperation {
@@ -1538,8 +1744,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional URI override and/or timeout.
 	 * @returns ConnectResult with user identity on success.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment. The transport stays attached.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1633,8 +1839,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
 	 * @param options - Optional overrides: uri and/or timeout.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication).
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment.
 	 */
 	async connect(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1667,16 +1873,19 @@ export class RocketRideClient extends DAPClient {
 	 * Update the environment variables the client reads for its own connection.
 	 *
 	 * Replaces the client's env dictionary (seeded from `config.env` or, in
-	 * Node, from `process.env`) with a copy of the given map. `login()`
-	 * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
-	 * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
-	 * `set_env`.
+	 * Node, from `process.env`) with a copy of the given map. From this call
+	 * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+	 * credential the next `login()` sends when it is given none, ahead of the
+	 * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+	 * SDK's `set_env`.
 	 *
 	 * @param env - The new environment map; copied, so later caller-side
 	 *   mutations have no effect.
 	 */
 	setEnv(env: Record<string, string>): void {
 		this._env = { ...env };
+		const key = this._env['ROCKETRIDE_APIKEY'];
+		this._setEnvKey = typeof key === 'string' && key.trim() !== '' ? key : undefined;
 	}
 
 	// ============================================================================
@@ -1701,6 +1910,27 @@ export class RocketRideClient extends DAPClient {
 	// ============================================================================
 	// EXECUTION METHODS
 	// ============================================================================
+
+	/** A pipeline wrapped as `{ pipeline: { ... } }` (a `.pipe` file's shape) is unwrapped, as in the Python client. A null is passed through. */
+	private static _unwrapPipeline(spec: PipelineConfig): PipelineConfig {
+		return (spec as { pipeline?: PipelineConfig } | null)?.pipeline ?? spec;
+	}
+
+	/**
+	 * Read a `.pipe` / JSON pipeline file (Node.js only) and unwrap it.
+	 *
+	 * A file that does not exist rejects with Node's own error (`code: 'ENOENT'`, `path`), its message
+	 * replaced by the Python client's. Any other read error is thrown unchanged.
+	 */
+	private async _readPipelineFile(filepath: string): Promise<PipelineConfig> {
+		// Load the file without static fs imports (browser-safe bundle)
+		const fsPromises = await this._loadNodeFsPromises();
+		const fileContent = await fsPromises.readFile(filepath, 'utf-8').catch((err: { code?: string; message: string }) => {
+			if (err?.code === 'ENOENT') err.message = `Pipeline file not found: '${filepath}'. Please provide a valid file path or use inline pipeline configuration.`;
+			throw err;
+		});
+		return RocketRideClient._unwrapPipeline(JSON.parse(fileContent));
+	}
 
 	/**
 	 * Load Node.js fs/promises at runtime without static imports.
@@ -1946,14 +2176,9 @@ export class RocketRideClient extends DAPClient {
 				throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 			}
 
-			// Load file in Node.js without static fs imports (browser-safe bundle)
-			const fsPromises = await this._loadNodeFsPromises();
-			const fileContent = await fsPromises.readFile(filepath, 'utf-8');
-			const parsed = JSON.parse(fileContent);
-			// .pipe files wrap the config in { "pipeline": { ... } } — unwrap if present
-			pipelineConfig = parsed.pipeline ?? parsed;
+			pipelineConfig = await this._readPipelineFile(filepath);
 		} else {
-			pipelineConfig = pipeline!;
+			pipelineConfig = RocketRideClient._unwrapPipeline(pipeline!);
 		}
 
 		// Build execution request with all parameters: the pipeline (a deep
@@ -2054,8 +2279,11 @@ export class RocketRideClient extends DAPClient {
 	 * preview has no version, so there the app passes `version` itself (as on
 	 * `use()`).
 	 * Data up to `SUBMIT_INLINE_MAX` bytes
-	 * travels inline in the one request; larger data, and every call with
-	 * `onSSE`, streams through a pipe on the control the server answered with.
+	 * travels inline in the one request; larger data streams through a pipe on
+	 * the control the server answered with. A call with `onSSE` goes inline
+	 * to a server that names one-frame requests among its login answer's
+	 * `serverFeatures` (it stamps the request's events with the request's
+	 * number); to any other it streams.
 	 *
 	 * @param options.name - The pipeline's address (XOR with pipeline/filepath)
 	 * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
@@ -2137,11 +2365,9 @@ export class RocketRideClient extends DAPClient {
 				if (typeof window !== 'undefined') {
 					throw new Error('File loading not available in browser environment. Please provide pipeline object directly.');
 				}
-				const fsPromises = await this._loadNodeFsPromises();
-				const parsed = JSON.parse(await fsPromises.readFile(filepath, 'utf-8'));
-				spec = parsed.pipeline ?? parsed;
+				spec = await this._readPipelineFile(filepath);
 			} else {
-				spec = pipeline!;
+				spec = RocketRideClient._unwrapPipeline(pipeline!);
 			}
 			arguments_.pipeline = JSON.parse(JSON.stringify(spec));
 		}
@@ -2159,8 +2385,12 @@ export class RocketRideClient extends DAPClient {
 			if (value !== undefined) arguments_[key] = value;
 		}
 
-		// Step 3: inline in one request, unless the SDK must stream
-		const inline = data !== undefined && onSSE === undefined && data.length <= SUBMIT_INLINE_MAX;
+		// Step 3: inline in one request, unless the SDK must stream. A call
+		// with an SSE callback goes inline only to a server that stamps a
+		// one-frame request's events with the request's number (it names the
+		// feature in its login answer); to any other it streams, as it always did
+		const sseInline = onSSE === undefined || this._oneFrame;
+		const inline = data !== undefined && sseInline && data.length <= SUBMIT_INLINE_MAX;
 		if (inline) {
 			arguments_.data = data;
 		}
@@ -2173,7 +2403,8 @@ export class RocketRideClient extends DAPClient {
 		// OUT_OF_CREDITS, TASK_*) on a PipeException
 		const submitRequest = this.buildRequest('rrext_submit', { arguments: arguments_ });
 		this._onTrace?.(TraceType.Request, redactProtocolMessage(submitRequest));
-		const submitResponse = await this.request(submitRequest);
+		// The inline request's SSE events reach onSSE by the request's own number
+		const submitResponse = await this._requestListening(submitRequest, inline ? onSSE : undefined);
 		if (submitResponse.success === false) {
 			this._onTrace?.(TraceType.Error, redactProtocolMessage(submitResponse));
 			const message = String(submitResponse.message ?? '');
@@ -2435,12 +2666,28 @@ export class RocketRideClient extends DAPClient {
 			throw new Error('data must be either a string or Uint8Array');
 		}
 
+		// A small payload goes in ONE request: the server opens, writes and
+		// closes for it (a streamed pipe is three round trips for the same
+		// result). A larger payload, and a server that does not name the
+		// request among its features, keep the pipe below
+		if (buffer.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
+			// The retired option is refused here as the pipe's constructor refuses it
+			refuseTeamOption(team);
+			return await this._process(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, buffer, params, onSSE);
+		}
+
 		// Create and use a temporary pipe for the data
 		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params);
 
 		try {
 			await pipe.open();
-			await pipe.write(buffer);
+			// A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
+			// gets the payload as a stream of frames; any other, one write of the whole payload
+			if (this._streams && buffer.length > STREAM_CHUNK) {
+				await pipe.writeStreamed(buffer);
+			} else {
+				await pipe.write(buffer);
+			}
 			return await pipe.close();
 		} catch (error) {
 			// Clean up pipe on any error
@@ -2452,6 +2699,68 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 			throw error;
+		}
+	}
+
+	/**
+	 * Send a whole small payload in one `process` request: what a pipe's open,
+	 * write and close do together.
+	 *
+	 * The request's SSE events reach `onSSE` by the request's own number: the
+	 * callback is registered under it before the request is sent, and the
+	 * server stamps the number on this connection's copy of each event
+	 * (`requestSeq`), so none is missed while the request runs.
+	 *
+	 * @param token - The control id, or an address the server resolves as an open does
+	 * @param objinfo - The object info as the pipe's open would send it
+	 * @param mimetype - The MIME type; undefined is application/octet-stream, the pipe's own default
+	 * @param buffer - The payload
+	 * @param params - Per-call parameter values by public name
+	 * @param onSSE - Callback for the request's SSE events
+	 * @returns The close body
+	 * @throws PipeException when the server refused the request or the pipeline failed it
+	 */
+	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<PIPELINE_RESULT> {
+		const request = this.buildRequest('rrext_process', {
+			arguments: {
+				subcommand: 'process',
+				object: objinfo,
+				mimeType: mimetype ?? 'application/octet-stream',
+				...(params ? { params } : {}),
+				data: buffer,
+			},
+			token,
+		});
+		const response = await this._requestListening(request, onSSE);
+		if (!this.didFail(response)) {
+			return (response.body ?? {}) as PIPELINE_RESULT;
+		}
+		throw new PipeException({ ...response, message: String(response.message ?? '') || 'Failed to process the data.' });
+	}
+
+	/**
+	 * Send a request whose SSE events reach `onSSE` by the request's own number.
+	 *
+	 * `request()` numbers the frame as it sends it, before it first yields, so
+	 * the number is read off the frame once the call has started: nothing can
+	 * arrive between the two, and the callback is in place before any event of
+	 * the request is.
+	 *
+	 * @param request - The request to send
+	 * @param onSSE - Callback for the request's SSE events; none sends the request as request() does
+	 * @returns The server's response
+	 */
+	private async _requestListening(request: DAPMessage, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>): Promise<DAPMessage> {
+		const pending = this.request(request);
+		const seq = request.seq;
+		if (onSSE === undefined || typeof seq !== 'number') {
+			return pending;
+		}
+		this._sseRequestCallbacks.set(seq, onSSE);
+		try {
+			return await pending;
+		} finally {
+			this._sseRequestCallbacks.delete(seq);
 		}
 	}
 
@@ -2661,6 +2970,18 @@ export class RocketRideClient extends DAPClient {
 			const objinfo = { name: `Question ${this._nextChatId}` };
 			this._nextChatId += 1;
 
+			// The question as JSON data for the AI system
+			const questionJson = JSON.stringify(question.toDict());
+			const questionBytes = new TextEncoder().encode(questionJson);
+
+			// A question goes in ONE request, as send() sends a small payload: the server
+			// opens, writes and closes for it, and its SSE events reach onSSE by the request's
+			// number. A larger one, and a server that does not name the request among its
+			// features, keep the pipe below
+			if (questionBytes.length <= SUBMIT_INLINE_MAX && this._oneFrame) {
+				return await this._process(token, objinfo, 'application/rocketride-question', questionBytes, undefined, onSSE);
+			}
+
 			// Create pipe instance — no provider filter so chat() works with chat, webhook,
 			// and dropper sources. The rocketride-question MIME type routes to the 'questions' lane.
 			const pipe = await this.pipe(token, objinfo, 'application/rocketride-question', undefined, onSSE);
@@ -2670,8 +2991,6 @@ export class RocketRideClient extends DAPClient {
 				await pipe.open();
 
 				// Send the question as JSON data to the AI system
-				const questionJson = JSON.stringify(question.toDict());
-				const questionBytes = new TextEncoder().encode(questionJson);
 				await pipe.write(questionBytes);
 
 				// Close the pipe and get the AI's response
@@ -2797,7 +3116,8 @@ export class RocketRideClient extends DAPClient {
 
 		// Update cached ConnectResult when the server pushes a full account refresh
 		if (eventType === 'apaext_account') {
-			this._connectResult = eventBody as unknown as ConnectResult;
+			// What the server does is said once, at login: a refresh of the account keeps it
+			this._connectResult = { ...(eventBody as unknown as ConnectResult), serverFeatures: this._connectResult?.serverFeatures };
 			if (this._connectResult?.userToken) {
 				this._apikey = this._connectResult.userToken;
 			}
@@ -2807,17 +3127,22 @@ export class RocketRideClient extends DAPClient {
 		// by the request tree (never by the slot, which the next pipe reuses)
 		if (eventType === 'apaevt_sse') {
 			const traceId = (eventBody as Record<string, unknown>)?.traceId;
-			if (typeof traceId === 'string') {
-				const cb = this._sseTraceCallbacks.get(traceId);
-				if (cb) {
-					try {
-						const body = eventBody as Record<string, unknown>;
-						const type = (body.type as string) ?? '';
-						const data = (body.data as Record<string, unknown>) ?? {};
-						await cb(type, data);
-					} catch (error) {
-						this.debugMessage(`Error in SSE callback for trace ${traceId}: ${error}`);
-					}
+			let cb = typeof traceId === 'string' ? this._sseTraceCallbacks.get(traceId) : undefined;
+			// ... or to the callback of the one-frame request the server names by its number
+			if (!cb) {
+				const requestSeq = (eventBody as Record<string, unknown>)?.requestSeq;
+				if (typeof requestSeq === 'number') {
+					cb = this._sseRequestCallbacks.get(requestSeq);
+				}
+			}
+			if (cb) {
+				try {
+					const body = eventBody as Record<string, unknown>;
+					const type = (body.type as string) ?? '';
+					const data = (body.data as Record<string, unknown>) ?? {};
+					await cb(type, data);
+				} catch (error) {
+					this.debugMessage(`Error in SSE callback for trace ${traceId}: ${error}`);
 				}
 			}
 		}
@@ -3882,14 +4207,22 @@ export class RocketRideClient extends DAPClient {
 	 *   that replaces the file between the two can have its file deleted. The
 	 *   version is an OPAQUE string: compare it for equality only, never parse
 	 *   it. A server that predates versions ignores it and deletes
-	 *   unconditionally.
+	 *   unconditionally. An empty string or `null` is refused before anything
+	 *   is sent: `null` means "only while no file is there" for a write, which
+	 *   a delete cannot mean.
+	 * @throws Error if `ifVersion` is given but is not a non-empty string
+	 *   (nothing is sent)
 	 * @throws CommandException if the file does not exist or the delete fails;
 	 *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
 	 *   or gone (the refused attempt deleted nothing)
 	 */
 	async fsDelete(path: string, options?: { ifVersion?: string }): Promise<void> {
 		this.validateStorePath(path);
-		const ifVersion = options?.ifVersion;
+		const ifVersion: unknown = options?.ifVersion;
+		// Refused here, as the Python SDK does: a server that predates versions ignores ifVersion and would delete unconditionally
+		if (ifVersion !== undefined && (typeof ifVersion !== 'string' || !ifVersion)) {
+			throw new Error('fsDelete: ifVersion is a version string; leave it out for an unconditional delete');
+		}
 		await this.call('rrext_store', ifVersion === undefined ? { subcommand: 'fs_delete', path } : { subcommand: 'fs_delete', path, ifVersion });
 	}
 
@@ -4687,8 +5020,10 @@ export class RocketRideClient extends DAPClient {
 	 * Returns the server's cached service catalog: one SUMMARY per service
 	 * with the display fields (title, classType, lanes, ...) plus a
 	 * deduplicated icon table (`icons`) that each summary's `icon` id
-	 * points into. Configuration schema is not included — call
-	 * {@link getService} when the user opens the configure panel.
+	 * points into. A summary also carries `credentials` (the credential
+	 * type the node runs on) or `secrets` (the settings of its own config
+	 * that hold a secret) when they apply. Configuration schema is not
+	 * included — call {@link getService} for one node's full definition.
 	 *
 	 * @returns Promise resolving to `{ services, icons, version }` where
 	 *          services maps service names to their summaries
@@ -4711,17 +5046,8 @@ export class RocketRideClient extends DAPClient {
 	 * }
 	 * ```
 	 */
-	getServices(): Promise<ServicesResponse>;
-	getServices(options: { definitions: true }): Promise<ServiceDefinitionsResponse>;
-	getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse>;
-	async getServices(options?: { definitions?: boolean }): Promise<ServicesResponse | ServiceDefinitionsResponse> {
-		// definitions: every entry is the FULL definition (configuration
-		// schema included) and there is no icons table — the bulk form of
-		// getService(), for callers that need every service's properties
-		return this.call<ServicesResponse | ServiceDefinitionsResponse>(
-			'rrext_services',
-			options?.definitions ? { definitions: true } : {}
-		);
+	async getServices(): Promise<ServicesResponse> {
+		return this.call<ServicesResponse>('rrext_services', {});
 	}
 
 	/**
@@ -4834,23 +5160,6 @@ export class RocketRideClient extends DAPClient {
 			this._credentials = new CredentialsApi(this);
 		}
 		return this._credentials;
-	}
-
-	/**
-	 * Lazily-initialised doors API namespace: the on-demand Test of the
-	 * RocketRide cloud database nodes' doors, for the signed-in person.
-	 *
-	 * @example
-	 * ```typescript
-	 * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
-	 * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
-	 * ```
-	 */
-	get doors(): DoorsApi {
-		if (!this._doors) {
-			this._doors = new DoorsApi(this);
-		}
-		return this._doors;
 	}
 
 	/**

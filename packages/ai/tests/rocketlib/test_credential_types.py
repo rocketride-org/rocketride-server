@@ -45,7 +45,7 @@ from rocketlib import IJson, getCredentialTypes  # noqa: E402
 FORM = {'type', 'label', 'description', 'properties', 'oneOf'}
 
 #: The engine's types as the egress tests read them outside the engine (``types_fixture.py``).
-SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'egress' / 'credential_types.json'
+SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'credentials' / 'credential_types.json'
 
 #: The providers of the egress catalog: each one's form is declared by the node that uses it.
 PORTED = (

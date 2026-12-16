@@ -186,7 +186,7 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py', 'hydradb_client.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
+        assert 'ai.credentials' not in (NODE / name).read_text(encoding='utf-8'), name
 
 
 def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):

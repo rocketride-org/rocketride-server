@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-11T16:10:31.421Z
-// Source commit: ca49b7d6fb9b0590e02ded3f73f58596b13d7628
+// Generated:     2026-12-16T16:06:51.812Z
+// Source commit: f2a73d7221863cb84cebf6fbef621ef110be8cd3
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2642,66 +2642,6 @@ export interface SchedulePreview {
  * SOFTWARE.
  */
 /**
- * Types of the doors' on-demand Test (`rrext_doors_probe`).
- */
-/** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
-export type DoorKind = "database" | "vector" | "graph";
-/** What a probe asks: the door, the scope word as the node's settings hold it, and (the graph door) the graph. */
-export interface DoorProbeParams {
-    /** The door to test. */
-    door: DoorKind;
-    /** The scope word (`@org`, `@team`, `@me`, `@<team name>`, or empty for the caller's own); omitted, the server's default, `@org`. */
-    scope?: string;
-    /** The graph whose existence the graph door checks; absent, none is checked. */
-    graph?: string;
-}
-/** One check of a probe, in order: the reach, then pgvector or Apache AGE, then the graph. */
-export interface DoorProbeRow {
-    /** The scope word the check ran for. */
-    scope?: string;
-    /** Whether it passed. */
-    ok: boolean;
-    /** What it found, in words a person reads; never a DSN, host, address, port, role or database name. */
-    message: string;
-}
-/**
- * The result of a probe: the shape of a credential's test (`CredentialTestResult`),
- * so the same view shows either.
- */
-export interface DoorProbeResult {
-    /** Whether every check passed (no verdict when `available` is false). */
-    ok: boolean;
-    /** False only when the server runs no doors listener; absent counts as available. */
-    available?: boolean;
-    /** A one-line summary in words a person reads. */
-    message?: string;
-    /** One per check, in order. */
-    results?: DoorProbeRow[];
-}
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
  * Run-log type definitions for the RocketRide TypeScript SDK.
  *
  * A task's run log is ONE continuous JSONL event stream per identity;
@@ -3301,6 +3241,13 @@ export interface ConnectResult {
      * unscoped key. Enforced server-side where a task address is resolved.
      */
     endpoints?: string[] | null;
+    /**
+     * What this server does beyond the wire protocol's base, by name; absent
+     * from a server that names none. `'process'`: a whole small request runs
+     * in one frame, and a request's SSE events reach the connection that
+     * opened it with no subscription.
+     */
+    serverFeatures?: string[];
     /** Credit wallet balance snapshot — resource→balance pairs. */
     credits?: Record<string, unknown>;
     /**
@@ -3782,6 +3729,8 @@ export interface DashboardTask {
     rateCount: number;
     /** Current processing rate (bytes/sec). */
     rateSize: number;
+    /** Requests sent to the task's engine process that it has not answered yet (absent from an older server). */
+    requestsInFlight?: number;
 }
 /** Complete response from the rrext_dashboard command. */
 export interface DashboardResponse {
@@ -4172,12 +4121,44 @@ export interface ServiceInputLane {
     }>;
 }
 /**
- * A service SUMMARY as returned per-entry by the bulk `rrext_services`
- * call: the display fields a client needs to render the canvas / node
- * palette. The node's icon is referenced by id into the response's
- * deduplicated {@link ServicesResponse.icons} table. Configuration
- * schema is NOT included — fetch the full {@link ServiceDefinition} via
- * `getService()` when the user opens the configure panel.
+ * The credential a node runs on: its resolved `credentials` block. A node
+ * with one takes its key from a connection of that credential type, chosen
+ * for the node per pipeline, never from its own config.
+ */
+export interface ServiceCredentials {
+    /** The credential type a connection must be of (e.g. "postgres"). */
+    type: string;
+    /** The type's display name. */
+    label?: string;
+    /**
+     * What a connection of the type must allow for this node, as the node
+     * authored it: fixed scope names and `{ field: ... }` entries naming the
+     * config setting whose value is the target.
+     */
+    scopes?: Array<string | Record<string, unknown>>;
+}
+/**
+ * One setting of a node's own config that holds a secret (a property
+ * flagged `"secret": true`), described by where it is written, never by a
+ * value.
+ */
+export interface ServiceSecretField {
+    /** Where the setting sits in the node's config (the property's resolved `path`). */
+    path: string;
+    /** The setting's title; its name when it has none. */
+    title: string;
+    /** Whether the node needs it. False for a setting inside each row of a list. */
+    required: boolean;
+}
+/**
+ * A service SUMMARY as returned per-entry by the list form of
+ * `rrext_services` (`getServices()`): the display fields a client needs to
+ * render the canvas / node palette. The node's icon is referenced by id
+ * into the response's deduplicated {@link ServicesResponse.icons} table.
+ * Configuration schema is NOT included — fetch the full
+ * {@link ServiceDefinition} via `getService()` when the user opens the
+ * configure panel. `credentials` and `secrets` say, for the whole catalog
+ * from the list alone, which nodes need a credential and of which type.
  *
  * @example
  * ```typescript
@@ -4228,6 +4209,13 @@ export interface ServiceSummary {
     icon?: string;
     /** External documentation URL. */
     documentation?: string;
+    /** The credential the node runs on. Present only on a node with a `credentials` block. */
+    credentials?: ServiceCredentials;
+    /**
+     * The settings of the node's own config that hold a secret. Present only
+     * on a node with no `credentials` block that has such settings.
+     */
+    secrets?: ServiceSecretField[];
 }
 /**
  * One resolved configuration property of a service, as the engine emits
@@ -4306,18 +4294,6 @@ export interface ServicesResponse {
      * DOM.
      */
     icons?: Record<string, string>;
-    /** Engine services version. */
-    version?: number;
-}
-/**
- * Response from `getServices({ definitions: true })`: every service's FULL
- * definition (configuration properties and `params` descriptors included).
- * There is no icon table in this form; each definition carries its own
- * `icon`.
- */
-export interface ServiceDefinitionsResponse {
-    /** Map of logical type name to its full definition. */
-    services: Record<string, ServiceDefinition>;
     /** Engine services version. */
     version?: number;
 }
@@ -4715,6 +4691,11 @@ export interface TASK_STATUS {
     rateSize: number;
     /** Current processing rate in items per second (instantaneous) */
     rateCount: number;
+    /**
+     * Requests sent to the task's engine process that it has not answered yet; 0 when idle or finished.
+     * Absent in a status from a server that does not report it.
+     */
+    requestsInFlight?: number;
     /** Service operational status - true when ready to process requests */
     serviceUp: boolean;
     /** Process exit code - 0 for success, non-zero for errors */
@@ -4824,22 +4805,24 @@ export interface TASK_METRICS {
     cpu_percent: number;
     /** Current CPU memory (RAM) usage in megabytes (per-process) */
     cpu_memory_mb: number;
-    /** Current GPU memory (VRAM) usage in megabytes (per-process) */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     gpu_memory_mb: number;
     /**
-     * Current GPU utilization percentage (0-100), or absent.
-     *
-     * It is the utilization of the GPU the task was found running on, which is what NVML
-     * reports: a percentage belongs to the device, not to one process. Absent (or null) when
-     * the host has no GPU, when nothing of this task is on a GPU, or when the driver reports
-     * no utilization -- never 0, which would read as an idle GPU.
+     * @deprecated The server no longer samples the GPU, so this is always null. GPU usage is
+     * billed from the model timers, not from this field.
      */
     gpu_percent?: number | null;
     /** Peak CPU utilization percentage during task execution */
     peak_cpu_percent: number;
     /** Peak CPU memory usage in megabytes during task execution */
     peak_cpu_memory_mb: number;
-    /** Peak GPU memory usage in megabytes during task execution */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     peak_gpu_memory_mb: number;
     /**
      * Not computed by the server (always 0): status bodies carry counts and bytes only,
@@ -4851,7 +4834,10 @@ export interface TASK_METRICS {
      * never server-side averages or rates; derive from samples client-side.
      */
     avg_cpu_memory_mb: number;
-    /** Average GPU memory usage in megabytes over task lifetime */
+    /**
+     * @deprecated The server no longer samples the GPU, so this is always 0. GPU usage is
+     * billed from the model timers, not from this field.
+     */
     avg_gpu_memory_mb: number;
 }
 /**
@@ -4971,10 +4957,38 @@ export declare const CONST_DEFAULT_SERVICE = "https://api.rocketride.ai";
 export declare const CONST_SOCKET_TIMEOUT = 180;
 /**
  * submit() data up to this many bytes travels inline in ONE request; larger
- * payloads (and every call with onSSE) stream through pipe open/write/close.
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
  * One shared constant with the server and the Python SDK (1 MiB).
  */
 export declare const SUBMIT_INLINE_MAX: number;
+/**
+ * What a server names in its login answer's `serverFeatures` when it runs a
+ * whole small request in one `process` frame: it numbers its request trees and
+ * sends a tree's SSE events to the connection that opened it, stamped with the
+ * request's own number. A server that does not name it gets a pipe (open,
+ * write, close) and the pipe's own SSE subscription.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_ONE_FRAME = "process";
+/**
+ * What a server names in `serverFeatures` when a pipe's data may be sent as
+ * `rrext_write_stream` events (no response) with an acknowledged `write` every
+ * STREAM_WINDOW events. Each frame names its place in the pipe's stream
+ * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
+ * is answered once every frame before it has reached the pipeline, with the
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_STREAM = "stream";
+/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
+export declare const STREAM_EVENT = "rrext_write_stream";
+/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
+export declare const STREAM_CHUNK: number;
+/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
+export declare const STREAM_WINDOW = 32;
+/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
+export declare const STREAM_ACKS_OUTSTANDING = 2;
 /**
  * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
  * arguments; the server refuses a login whose protocol it does not speak.
@@ -5895,21 +5909,6 @@ declare class CredentialsApi {
      */
     delete(credentialId: string): Promise<void>;
 }
-declare class DoorsApi {
-    /** @param client - The parent RocketRideClient that owns this namespace. */
-    constructor(client: RocketRideClient);
-    /**
-     * Tests one door for the signed-in person: the scope word is resolved as
-     * their own request (their personal database, home team, org or a team they
-     * are a member of), the target authorized, and the checks run once.
-     *
-     * @param params - The door, the scope word and, for the graph door, the graph.
-     * @returns One row per check in order (reach, then pgvector or Apache AGE, then
-     *          the graph), and `ok` when all passed; a refused scope is one failing row.
-     *          `available: false` when the server runs no doors listener.
-     */
-    probe(params: DoorProbeParams): Promise<DoorProbeResult>;
-}
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
  * RocketRide client never statically (runtime) imports the `sequelize`
@@ -6600,7 +6599,7 @@ declare class DeployApi {
      *   that deploys the pipe attaches its developer id.
      * @param options.workspaceRoot - The workspace folder (default
      *   `process.cwd()`).
-     * @param options.name - Display name (default: the id).
+     * @param options.name - Display name (default, and when empty: the id).
      * @param options.dir - The pipelines directory, workspace-relative
      *   (default `pipelines`).
      * @returns The created folder, pipe path and files, workspace-relative.
@@ -7335,6 +7334,41 @@ export declare class DataPipe {
      */
     write(buffer: Uint8Array): Promise<void>;
     /**
+     * Write data to the pipe as a stream: frames sent one after another, acknowledged by the window.
+     *
+     * The buffer goes out in frames of `STREAM_CHUNK` bytes. `STREAM_WINDOW` of
+     * them travel as `rrext_write_stream` events, which have no response; the
+     * next is an ordinary acknowledged `write`; and so on, the last frame always
+     * a `write`. Every frame names its place in the pipe's stream (`streamSeq`),
+     * so the task puts them in order whatever order they arrive in. A `write` is
+     * answered once every frame before it has reached the pipeline, with the
+     * first error any of them hit. The last `write` says the streamed write ends
+     * with it (`streamEnd`): a lane that takes one value per write (JSON, a
+     * question) gets the buffer as one value then, so each call is one write to
+     * the pipeline and keeps its place among the pipe's other writes.
+     *
+     * The sender does not stop at a window's edge: it sends the `write` and goes
+     * on with the next window, and waits only while `STREAM_ACKS_OUTSTANDING`
+     * writes are unanswered. Every acknowledgement is in before this resolves.
+     *
+     * Only for a server that names `FEATURE_STREAM` in its `serverFeatures`.
+     *
+     * One write of a pipe runs at a time: a call made while another write of the
+     * pipe is still out starts when that one has settled, so two streamed writes
+     * never mix their frames.
+     *
+     * A stream that does not finish (a refused frame, a timeout) leaves frames
+     * that are part of an object, not the object. The server finishes no such
+     * object: a `close()` on a streamed write it did not take whole fails. The
+     * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
+     * of the cancel is ignored.
+     *
+     * @param buffer - Data to send, must be a Uint8Array
+     * @throws Error if the pipe is not opened or buffer is invalid
+     * @throws PipeException if the server reports a write failure, for any frame
+     */
+    writeStreamed(buffer: Uint8Array): Promise<void>;
+    /**
      * Cancel the request this pipe is running.
      *
      * Sets a flag on the pipe inside the engine. The write (or tool call) in flight
@@ -7466,15 +7500,39 @@ export declare class RocketRideClient extends DAPClient {
      */
     readonly _sseTraceCallbacks: Map<string, (type: string, data: Record<string, unknown>) => Promise<void>>;
     /**
+     * Whether the connected server runs a whole small request in one `process`
+     * frame. It says so in its login answer (`serverFeatures`). Such a server
+     * numbers its request trees and delivers a tree's SSE events to the
+     * connection that opened it, stamped with the request's own number. A
+     * server that does not say so gets a pipe (open, write, close) and the
+     * pipe's own SSE subscription.
+     *
+     * @returns True when the server named the feature at this login
+     */
+    get _oneFrame(): boolean;
+    /**
+     * Whether the connected server takes streamed writes (`DataPipe.writeStreamed`).
+     *
+     * @returns True when the server named `FEATURE_STREAM` at this login
+     */
+    get _streams(): boolean;
+    /**
+     * Send a message that has no response (the event of a stream frame) as it is.
+     *
+     * @param message - The event to send
+     * @throws Error if the client is not connected
+     */
+    _sendFrame(message: DAPMessage): Promise<void>;
+    /**
      * Creates a new RocketRideClient instance.
      *
      * `config.env` is copied as the configured environment map when provided;
      * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
      * The map is read only for the client's own connection (`ROCKETRIDE_URI`,
      * `ROCKETRIDE_APIKEY`); nothing from it is sent to a run. `config.uri` overrides
-     * `ROCKETRIDE_URI`; `config.auth` supplies the fallback credential used when
-     * `login()` receives no credential and the configured environment has no
-     * `ROCKETRIDE_APIKEY`.
+     * `ROCKETRIDE_URI`; `config.auth` is the credential used when `login()` receives
+     * none, and wins over `ROCKETRIDE_APIKEY` in the configured environment (an empty
+     * `auth` falls through to it), as in the Python client.
      *
      * The client does not load `.env` files; load them into `process.env` before construction
      * (for example, start Node with `--env-file=.env`).
@@ -7589,8 +7647,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - Optional URI override and/or timeout.
      * @returns ConnectResult with user identity on success.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment. The transport stays attached.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7620,8 +7678,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
      * @param options - Optional overrides: uri and/or timeout.
      * @throws AuthenticationException when the server rejects authentication. Credential
-     * resolution checks the argument, configured environment, and stored client state
-     * (initialized by `config.auth` and updated after authentication).
+     * resolution checks the argument, then stored client state (initialized by `config.auth` and
+     * updated after authentication), then the configured environment.
      */
     connect(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7645,10 +7703,11 @@ export declare class RocketRideClient extends DAPClient {
      * Update the environment variables the client reads for its own connection.
      *
      * Replaces the client's env dictionary (seeded from `config.env` or, in
-     * Node, from `process.env`) with a copy of the given map. `login()`
-     * consults `ROCKETRIDE_APIKEY` from it when no explicit credential is
-     * supplied. Nothing from it is sent to a run. Mirrors the Python SDK's
-     * `set_env`.
+     * Node, from `process.env`) with a copy of the given map. From this call
+     * on, the map's `ROCKETRIDE_APIKEY` (when set and not blank) is the
+     * credential the next `login()` sends when it is given none, ahead of the
+     * constructor `auth`. Nothing from it is sent to a run. Mirrors the Python
+     * SDK's `set_env`.
      *
      * @param env - The new environment map; copied, so later caller-side
      *   mutations have no effect.
@@ -7850,8 +7909,11 @@ export declare class RocketRideClient extends DAPClient {
      * preview has no version, so there the app passes `version` itself (as on
      * `use()`).
      * Data up to `SUBMIT_INLINE_MAX` bytes
-     * travels inline in the one request; larger data, and every call with
-     * `onSSE`, streams through a pipe on the control the server answered with.
+     * travels inline in the one request; larger data streams through a pipe on
+     * the control the server answered with. A call with `onSSE` goes inline
+     * to a server that names one-frame requests among its login answer's
+     * `serverFeatures` (it stamps the request's events with the request's
+     * number); to any other it streams.
      *
      * @param options.name - The pipeline's address (XOR with pipeline/filepath)
      * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
@@ -8344,7 +8406,11 @@ export declare class RocketRideClient extends DAPClient {
      *   that replaces the file between the two can have its file deleted. The
      *   version is an OPAQUE string: compare it for equality only, never parse
      *   it. A server that predates versions ignores it and deletes
-     *   unconditionally.
+     *   unconditionally. An empty string or `null` is refused before anything
+     *   is sent: `null` means "only while no file is there" for a write, which
+     *   a delete cannot mean.
+     * @throws Error if `ifVersion` is given but is not a non-empty string
+     *   (nothing is sent)
      * @throws CommandException if the file does not exist or the delete fails;
      *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
      *   or gone (the refused attempt deleted nothing)
@@ -8853,8 +8919,10 @@ export declare class RocketRideClient extends DAPClient {
      * Returns the server's cached service catalog: one SUMMARY per service
      * with the display fields (title, classType, lanes, ...) plus a
      * deduplicated icon table (`icons`) that each summary's `icon` id
-     * points into. Configuration schema is not included — call
-     * {@link getService} when the user opens the configure panel.
+     * points into. A summary also carries `credentials` (the credential
+     * type the node runs on) or `secrets` (the settings of its own config
+     * that hold a secret) when they apply. Configuration schema is not
+     * included — call {@link getService} for one node's full definition.
      *
      * @returns Promise resolving to `{ services, icons, version }` where
      *          services maps service names to their summaries
@@ -8878,12 +8946,6 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     getServices(): Promise<ServicesResponse>;
-    getServices(options: {
-        definitions: true;
-    }): Promise<ServiceDefinitionsResponse>;
-    getServices(options?: {
-        definitions?: boolean;
-    }): Promise<ServicesResponse | ServiceDefinitionsResponse>;
     /**
      * Retrieve a specific service's FULL definition from the server.
      *
@@ -8953,17 +9015,6 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get credentials(): CredentialsApi;
-    /**
-     * Lazily-initialised doors API namespace: the on-demand Test of the
-     * RocketRide cloud database nodes' doors, for the signed-in person.
-     *
-     * @example
-     * ```typescript
-     * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
-     * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
-     * ```
-     */
-    get doors(): DoorsApi;
     /**
      * Lazily-initialised database API namespace.
      *
@@ -18394,22 +18445,6 @@ export interface IService {
     content?: string;
     /** Whether this service should receive focus in the catalog. */
     focus?: boolean;
-    /** The node's on-demand door Test, when it declares one (see {@link IServiceProbe}). */
-    probe?: IServiceProbe;
-}
-/**
- * A node's on-demand door Test (`"probe"` in its services.json): the
- * door it reaches and the config keys that hold its scope word and, on the
- * graph door, its graph name. The configuration panel offers a Test for a
- * node that declares one; it never runs at save or validate.
- */
-export interface IServiceProbe {
-    /** The door the node reaches. */
-    door: "database" | "vector" | "graph";
-    /** The config key (the leaf's path) holding the scope word. */
-    scope: string;
-    /** The config key holding the graph name: the graph door only. */
-    graph?: string;
 }
 /** Dictionary of service definitions keyed by provider name. */
 export interface IServiceCatalog {

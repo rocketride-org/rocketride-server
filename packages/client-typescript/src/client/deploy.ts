@@ -300,7 +300,7 @@ export class DeployApi {
 	 *   that deploys the pipe attaches its developer id.
 	 * @param options.workspaceRoot - The workspace folder (default
 	 *   `process.cwd()`).
-	 * @param options.name - Display name (default: the id).
+	 * @param options.name - Display name (default, and when empty: the id).
 	 * @param options.dir - The pipelines directory, workspace-relative
 	 *   (default `pipelines`).
 	 * @returns The created folder, pipe path and files, workspace-relative.

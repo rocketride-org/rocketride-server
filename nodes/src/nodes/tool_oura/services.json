@@ -1,5 +1,6 @@
 {
 	"title": "Oura",
+	"version": "1.0.0",
 	"protocol": "tool_oura://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

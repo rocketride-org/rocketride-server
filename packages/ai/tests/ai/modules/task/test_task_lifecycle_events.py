@@ -572,6 +572,7 @@ async def _never(*args, **kwargs) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next_event(catalog, engines, monkeypatch):
     """The ttl pass's stop and the next control's event go through within the deadline; the others still hear them."""
     # Two controls of one engine; a hung subscriber of the task channel and the dashboard, and a healthy one
@@ -598,6 +599,7 @@ async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next
 
 
 @pytest.mark.asyncio
+@pytest.mark.full
 async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monkeypatch):
     """The broadcast drops the event for the hung connection, logs it, and reaches the next one."""
     monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
@@ -1023,7 +1025,7 @@ async def test_a_server_stop_completes_the_live_runs_recordings_first_and_goes_o
         order.append('egress')
 
     monkeypatch.setattr(task_server_module, 'end_live_runs', end_runs)
-    ts._stop_egress = stop_egress
+    ts._stop_doors = stop_egress
 
     await asyncio.wait_for(ts.shutdown(), 5)
 

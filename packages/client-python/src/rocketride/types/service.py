@@ -37,7 +37,7 @@ Usage:
 """
 
 from enum import Flag
-from typing import Any, Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
 
 # ============================================================================
@@ -67,14 +67,40 @@ class SERVICE_INPUT_LANE(TypedDict, total=False):
     output: List[Dict[str, str]]  # Output lanes this input can produce
 
 
+class SERVICE_CREDENTIALS(TypedDict, total=False):
+    """
+    The credential a node runs on: its resolved ``credentials`` block.
+
+    A node with one takes its key from a connection of that credential
+    type, chosen for the node per pipeline, never from its own config.
+    ``type`` is always present.
+    """
+
+    type: str  # The credential type a connection must be of (e.g. "postgres")
+    label: str  # The type's display name
+    # What a connection of the type must allow for this node, as the node authored it: fixed
+    # scope names and {"field": ...} entries naming the config setting whose value is the target
+    scopes: List[Union[str, Dict[str, Any]]]
+
+
+class SERVICE_SECRET_FIELD(TypedDict):
+    """One setting of a node's own config that holds a secret (a property flagged ``"secret": true``), never its value."""
+
+    path: str  # Where the setting sits in the node's config (the property's resolved path)
+    title: str  # The setting's title; its name when it has none
+    required: bool  # Whether the node needs it; False for a setting inside each row of a list
+
+
 class SERVICE_SUMMARY(TypedDict, total=False):
     """
-    A service SUMMARY as returned per-entry by the bulk ``rrext_services``
-    call: the display fields a client needs to render the canvas / node
-    palette. The node's icon is referenced by id into the response's
-    deduplicated ``icons`` table. Configuration schema is NOT included —
-    fetch the full SERVICE_DEFINITION via ``get_service()`` when
-    configuring a node.
+    A service SUMMARY as returned per-entry by the list form of
+    ``rrext_services`` (``get_services()``): the display fields a client
+    needs to render the canvas / node palette. The node's icon is
+    referenced by id into the response's deduplicated ``icons`` table.
+    Configuration schema is NOT included — fetch the full
+    SERVICE_DEFINITION via ``get_service()`` when configuring a node.
+    ``credentials`` and ``secrets`` say, for the whole catalog from the
+    list alone, which nodes need a credential and of which type.
 
     Usage:
         services = await client.get_services()
@@ -99,12 +125,15 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     tile: Dict[str, Any]  # Tile/card rendering hint for the pipeline editor
     icon: str  # Opaque id into the response's 'icons' table (absent = no icon)
     documentation: str  # External documentation URL
+    credentials: SERVICE_CREDENTIALS  # The credential the node runs on (only a node with a credentials block)
+    # The settings of the node's own config that hold a secret (only a node with no credentials
+    # block that has such settings)
+    secrets: List[SERVICE_SECRET_FIELD]
 
 
 class SERVICE_DEFINITION(SERVICE_SUMMARY, total=False):
     """
-    A FULL service definition, returned by ``get_service()`` or
-    ``get_services(definitions=True)``.
+    A FULL service definition, returned by ``get_service()``.
 
     Extends the summary with the resolved configuration: ``properties``
     (every leaf with its dotted ``path``) and ``params`` (the

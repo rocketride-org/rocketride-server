@@ -24,8 +24,8 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
-from ai.egress.credential_types import load_credential_types
-from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
+from ai.credentials.credential_types import load_credential_types
+from ai.credentials.keyring import AccountRef, keyring_backend, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_misc
@@ -38,6 +38,16 @@ from ai.modules.task.task_credentials import pipeline_key
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_rail_nodes(monkeypatch):
+    """The handlers' own tests: the rail serves no node, so the engine answers for every node they name."""
+
+    async def resolve(account_info, pipeline, *, strict=True):
+        return {}
+
+    monkeypatch.setattr(cmd_misc.node_store, 'resolve', resolve)
 
 
 def _make_conn(*, account_info=None, server=None, connection_id=1):
@@ -164,25 +174,29 @@ def test_build_monitors_list_resolves_keys_and_flag_names():
 
 @pytest.mark.asyncio
 async def test_on_rrext_services_returns_specific_service(monkeypatch):
-    """When `arguments.service` is set, return that single full entry."""
+    """When `arguments.service` is set, return that one node's full entry, as served to the caller."""
     schema = {'name': 'ocr', 'fields': []}
+    caller = SimpleNamespace(userId='u1')
+    asked = []
 
-    async def fake_get_service(name, nodes=None):
+    async def fake_get_service(name, account_info):
+        asked.append((name, account_info))
         return schema if name == 'ocr' else None
 
     monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
 
-    conn = _make_conn()
+    conn = _make_conn(account_info=caller)
     result = await MiscCommands.on_rrext_services(conn, {'arguments': {'service': 'ocr'}})
 
     assert result == {'type': 'response', 'body': schema}
+    assert asked == [('ocr', caller)]
 
 
 @pytest.mark.asyncio
 async def test_on_rrext_services_unknown_service_raises(monkeypatch):
     """An unknown service id raises ValueError (re-raised after debug log)."""
 
-    async def fake_get_service(name, nodes=None):
+    async def fake_get_service(name, account_info):
         return None
 
     monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
@@ -194,18 +208,42 @@ async def test_on_rrext_services_unknown_service_raises(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_services_no_service_returns_summary(monkeypatch):
-    """Without a `service` arg, the cached summary body is returned."""
-    summary = {'services': {'a': {'title': 'A'}}, 'version': 7}
+async def test_on_rrext_services_no_service_returns_the_callers_list(monkeypatch):
+    """Without a `service` arg, the list of the nodes the caller is served is returned."""
+    summary = {'services': {'a': {'title': 'A'}}, 'icons': {}, 'version': 7}
+    caller = SimpleNamespace(userId='u1')
+    asked = []
 
-    async def fake_get_summary(nodes=None):
+    async def fake_get_summary(account_info):
+        asked.append(account_info)
         return summary
 
     monkeypatch.setattr(cmd_misc.services_catalog, 'get_summary', fake_get_summary)
 
-    conn = _make_conn()
+    conn = _make_conn(account_info=caller)
     result = await MiscCommands.on_rrext_services(conn, {})
     assert result['body'] == summary
+    assert asked == [caller]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('definitions', [True, False, None], ids=['true', 'false', 'null'])
+async def test_on_rrext_services_refuses_the_bulk_form_by_name(monkeypatch, definitions):
+    """Every node's full entry at once is no form a client can ask for: the argument is refused, naming it."""
+    from ai.modules.task.types import TaskError
+
+    asked = []
+
+    async def fake_get_summary(account_info):
+        asked.append(account_info)
+        return {}
+
+    monkeypatch.setattr(cmd_misc.services_catalog, 'get_summary', fake_get_summary)
+
+    conn = _make_conn()
+    with pytest.raises(TaskError, match='definitions is removed') as refused:
+        await MiscCommands.on_rrext_services(conn, {'arguments': {'definitions': definitions}})
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and asked == []
 
 
 # ---------------------------------------------------------------------------
@@ -1005,6 +1043,7 @@ async def test_on_rrext_dashboard_filters_to_caller_user_id(monkeypatch):
         completedCount=0,
         rateCount=0,
         rateSize=0,
+        requestsInFlight=2,
         metrics=None,
     )
     own_task = SimpleNamespace(
@@ -1061,6 +1100,8 @@ async def test_on_rrext_dashboard_filters_to_caller_user_id(monkeypatch):
     assert len(body['tasks']) == 1
     assert body['tasks'][0]['id'] == 'acme.proj-1.reader'
     assert body['tasks'][0]['engineState'] == 'running'
+    # The one load figure a row carries: the requests not answered yet, as the control's status has it
+    assert body['tasks'][0]['requestsInFlight'] == 2
 
 
 @pytest.mark.asyncio
@@ -1706,29 +1747,38 @@ async def test_on_rrext_resolve_config_rejects_a_non_object_config():
 
 
 @pytest.mark.asyncio
-async def test_on_rrext_resolve_config_resolves_a_node_that_only_eaas_serves(monkeypatch):
-    """A node EaaS serves is not in the engine's registry; its config still resolves, to the view the node will get."""
+async def test_on_rrext_resolve_config_resolves_a_node_the_rail_serves_the_caller(monkeypatch):
+    """A node the rail serves is not in the engine's registry; its config still resolves, to the view the node will get."""
     from rocketlib import ConfigError
 
     from ai.common import node_config
-    from ai.modules.task import node_store
     from tests.rocketlib.schemas import QDRANT
 
-    # The engine does not know the node; the node store kept the schema the
-    # engine resolved from its definition when it started
-    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
-    monkeypatch.setattr(node_store, '_schemas', {'store_x': QDRANT})
+    caller = SimpleNamespace(userId='u1')
+    served = {'store_x': {'definition': {'protocol': 'store_x://'}, 'entry': {}, 'schema': QDRANT}}
+    asked = []
 
-    conn = _make_conn()
+    async def resolve(account_info, pipeline, *, strict=True):
+        asked.append((account_info, pipeline, strict))
+        return served
+
+    # The engine does not know the node; the rail serves it to the caller, with the schema the engine resolved
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
+    monkeypatch.setattr(cmd_misc.node_store, 'resolve', resolve)
+
+    conn = _make_conn(account_info=caller)
     request = {'arguments': {'provider': 'store_x', 'config': {'mode': 'local', 'local': {'port': 7000}}}}
     result = await MiscCommands.on_rrext_resolve_config(conn, request)
 
     body = result['body']
     assert (body['resolved']['host'], body['resolved']['port']) == ('localhost', 7000)
     assert body['paths']['port'] == 'local.port', 'the selected branch is known from the served schema'
+    # The one node the request names, and nothing else of any pipeline
+    named = [{'provider': 'store_x'}]
+    assert asked == [(caller, {'components': named}, True)]
 
-    # Without the node store's schema the provider is unknown, as before
-    monkeypatch.setattr(node_store, '_schemas', {})
+    # A node the rail does not serve the caller is unknown
+    served = {}
     with pytest.raises(ConfigError, match='was not found'):
         await MiscCommands.on_rrext_resolve_config(conn, request)
 

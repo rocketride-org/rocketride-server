@@ -1,5 +1,6 @@
 {
 	"title": "xTrace Memory",
+	"version": "1.0.0",
 	"protocol": "tool_xtrace_memory://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

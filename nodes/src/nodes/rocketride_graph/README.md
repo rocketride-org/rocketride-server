@@ -184,12 +184,8 @@ The server decides what each word reaches from the run and its caller, at the
 node's first call of each run, and refuses a database the caller may not use
 with a sentence that says which and why. A pipeline exposed through a public
 link resolves each visitor's words in the visitor's own organization; with an
-endpoint key, the caller is the key's owner.
-
-Saving or validating the pipeline does not check the scope. To check it before
-a run, press **Test** in the node's settings. The server opens the graph door
-for the scope and graph name in the form, as you, and says whether it answers.
-It saves nothing, and an empty scope is tested as `@org`.
+endpoint key, the caller is the key's owner. Saving or validating the pipeline
+does not check the scope.
 
 ## Limitations
 

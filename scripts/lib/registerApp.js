@@ -24,8 +24,9 @@
  * registerApp — App self-registration action factory
  *
  * Returns an action object for use in a tasks.js bundle action.
- * Declares locks: ['apps-json'] so the action runner handles mutual
- * exclusion automatically — safe when multiple apps build concurrently.
+ * Declares locks: [SEED_LOCK] so the action runner handles mutual
+ * exclusion automatically — safe when multiple apps build concurrently,
+ * and beside the node sync, which holds the same lock (see paths.js).
  *
  * The app's package.json must have an appManifest field:
  *   "appManifest": {
@@ -54,10 +55,10 @@
  *   /${APPS_BASE_URL}/${appManifest.id}/icon.svg
  *
  * apps.json is written to both build/ (dev server publicDir) and
- * dist/server/static/ (production server static root).
+ * dist/server/seed/ (what the server's seed step reads).
  *
  * The app's *.pipe files are copied, at their app-relative paths, into
- * dist/server/static/apps/<appId>.source/ (R303): BESIDE the served bundle
+ * dist/server/seed/apps/<appId>.source/ (R303): BESIDE the bundle
  * folder, never inside it, and never into build/ (the dev server serves
  * that). The platform seeder records them as the seeded version's
  * metadata.pipes and writes them into its source/ tree, so the app can run
@@ -73,17 +74,17 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { BUILD_ROOT, DIST_ROOT, setState } = require('./index');
+const { BUILD_ROOT, DIST_ROOT, SEED_DIR, SEED_LOCK, setState } = require('./index');
 
 const BUILD_APPS_JSON = path.join(BUILD_ROOT, 'apps.json');
-const DIST_APPS_JSON = path.join(DIST_ROOT, 'server', 'static', 'apps.json');
+const DIST_APPS_JSON = path.join(SEED_DIR, 'apps.json');
 const APPS_BASE = process.env.APPS_BASE_URL ?? 'apps';
 
-// The server's static root and the apps folder under it. The pipes folder is
-// named after the served bundle folder (appModule's copy target), which the
-// seeder reads at <engine_dir>/static/apps/<appId>/ whatever APPS_BASE_URL says.
+// The server's root and the seed's apps folder. The pipes folder is named
+// after the bundle folder (appModule's copy target), which the seeder reads
+// at <engine_dir>/seed/apps/<appId>/ whatever APPS_BASE_URL says.
 const DIST_SERVER_DIR = path.join(DIST_ROOT, 'server');
-const DIST_STATIC_APPS = path.join(DIST_SERVER_DIR, 'static', 'apps');
+const DIST_SEED_APPS = path.join(SEED_DIR, 'apps');
 
 // The suffix of the pipes folder beside an app's bundle folder; seed_apps.py
 // SOURCE_SUFFIX names the same folder.
@@ -253,7 +254,7 @@ function listAppPipes(appRoot) {
 }
 
 /**
- * Copies an app's *.pipe files into dist/server/static/apps/<appId>.source/ at
+ * Copies an app's *.pipe files into dist/server/seed/apps/<appId>.source/ at
  * their app-relative paths, and registers them for packaging (R303).
  *
  * The folder is rebuilt from scratch each time, so a pipe removed or renamed
@@ -267,7 +268,7 @@ function listAppPipes(appRoot) {
  * @returns {Promise<number>} The number of pipes copied.
  */
 async function copyAppPipes(appRoot, appId) {
-	const sourceDir = path.join(DIST_STATIC_APPS, `${appId}${SOURCE_SUFFIX}`);
+	const sourceDir = path.join(DIST_SEED_APPS, `${appId}${SOURCE_SUFFIX}`);
 	fs.rmSync(sourceDir, { recursive: true, force: true });
 
 	const pipes = listAppPipes(appRoot);
@@ -301,7 +302,7 @@ async function copyAppPipes(appRoot, appId) {
  */
 function registerApp(appRoot) {
 	return {
-		locks: ['apps-json'],
+		locks: [SEED_LOCK],
 		run: async (ctx, task) => {
 			// Read the app's package.json
 			let pkg;
@@ -330,7 +331,7 @@ function registerApp(appRoot) {
 
 			// The SERVED name is the app id, not the source folder: rsbuild
 			// bundles to build/apps/<appId>, appModule's copy step lands it at
-			// dist/server/static/apps/<appId>/, so every public URL
+			// dist/server/seed/apps/<appId>/, so every public URL
 			// (entry/icon/readme) points there and the server authorizes each
 			// fetch by app id. The icon/readme copies below MUST target the
 			// same appId dir — keying them on the source folder name would
@@ -450,6 +451,21 @@ function registerApp(appRoot) {
 				}
 			}
 
+			// One namespace across apps and nodes: the rail refuses an app under a
+			// node's id, so the build says so first. The node build checks the
+			// other way (nodes/scripts/tasks.js writeSeeds)
+			const nodesJson = path.join(SEED_DIR, 'nodes.json');
+			if (fs.existsSync(nodesJson)) {
+				const nodes = JSON.parse(fs.readFileSync(nodesJson, 'utf8')).nodes ?? [];
+				const node = nodes.find((entry) => String(entry.id).toLowerCase() === appId.toLowerCase());
+				if (node) {
+					throw new Error(
+						`${appRoot}: the app id ${appId} is the id of the node ${node.moduleId}/${node.services}: ` +
+							'an app and a node may not share one. Change appManifest.id.'
+					);
+				}
+			}
+
 			// Build the apps.json entry
 			const appEntry = {
 				id: appId,
@@ -496,11 +512,11 @@ function registerApp(appRoot) {
 			// Upsert into build/apps.json (dev server publicDir)
 			writeManifest(BUILD_APPS_JSON, upsert(readManifest(BUILD_APPS_JSON), appEntry));
 
-			// Upsert into dist/server/static/apps.json (production server)
+			// Upsert into dist/server/seed/apps.json (what the server's seed reads)
 			writeManifest(DIST_APPS_JSON, upsert(readManifest(DIST_APPS_JSON), appEntry));
 
 			// Register apps.json for packaging so it's included in release archives
-			await setState(['package', DIST_APPS_JSON], ['static/apps.json']);
+			await setState(['package', DIST_APPS_JSON], ['seed/apps.json']);
 
 			// The app's pipes, beside its bundle folder, for the seeder to record (R303)
 			const pipeCount = await copyAppPipes(appRoot, appId);

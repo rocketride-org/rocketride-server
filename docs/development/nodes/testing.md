@@ -557,9 +557,48 @@ environment as it is.
 ./builder nodes:test-full --list-skipped=marker   # those tests are no longer listed
 ```
 
+### What `test` and `test-full` run
+
+The long-running tests are kept out of the `test` tasks, and so are the tests whose
+result depends on real time: a test that compares a measured duration with a bound,
+that sleeps a fixed interval and then expects something to have happened (or not), or
+that gives a real child process, server or socket a fixed number of seconds. Such a
+test fails on a machine that is only busy, so it carries `@pytest.mark.full` and runs
+behind a `test-full` task. Each `test-full` task runs these tests first and then
+everything its `test` task runs:
+
+| Task | Runs first | Then |
+| --- | --- | --- |
+| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the node tests marked `full` (`nodes/test`, and the static checks in `tests/`), then the doors' tests of the ai package (`packages/ai/tests/ai/doors`), their `slow` cases each in a process of its own | `nodes:test` |
+| `ai:test-full` | the ai tests marked `full` (each one marked in its file, and every test of the files listed in `packages/ai/tests/conftest.py`), then the ones marked `slow`, each in a process of its own | `ai:test` |
+| `client-python:test-full` | the Python client's tests marked `full`, on a test server | `client-python:test` |
+| `client-typescript:test-full` | the TypeScript client's `*.full.test.*` files, on a test server | `client-typescript:test` |
+| `rocket-ui:test-full` | rocket-ui's `*.full.test.*` files | `rocket-ui:test` |
+
+The doors' tests are with the nodes because the door nodes (`rocketride_sql`,
+`rocketride_vector`, `rocketride_graph`) are what use the doors. A `nodes:test-full`
+run that selects tests (`--pytest`, `--pytest-pattern`, `--markers`) leaves them out:
+the selection names node tests. To run the doors' tests, or some of them, by themselves:
+
+```bash
+./builder ai:run-pytest-doors
+./builder ai:run-pytest-doors --pytest=-k --pytest=test_values
+```
+
+A TypeScript test of this kind is not marked: it is moved, unchanged, to a sibling
+`<name>.full.test.ts`, which the module's `test` task leaves out.
+
+A run that names its own markers (`-m` through `--pytest`, such as `--pytest="-m full"`) is the
+caller's selection: no task adds `not full` to it, and `nodes:test-full` adds no pass of
+its own for the marked tests.
+
+The hosted CI runs `test`, so it runs none of the long-running or real-time-dependent
+tests. Run the `test-full` task of a module before merging a change to what its marked
+tests cover.
+
 ### Full tests (`fulltest`)
 
-`nodes:test-full` also runs every profile listed under the `fulltest` key
+`nodes:test-full` runs every profile listed under the `fulltest` key
 (`test_dynamic_full.py`). These groups load real models, so:
 
 - Before the server starts, a warmup pass downloads the models of the selected

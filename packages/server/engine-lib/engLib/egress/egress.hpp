@@ -38,18 +38,20 @@
 //    are, and the file living exactly as long as the client built from it.
 //  - BindingScope / currentBinding(): which control's work is running on
 //    this thread, so a fetch can name it.
+//  - operatorCertificates(): the operator's CA certificates, from the file
+//    the engine's environment names (RR_OUTBOUND_CA_FILE).
 //  - redacted(): the task JSON fit for a log line, with every secret under
-//    `egress` (the doors listener's token among them), every value of an
-//    `env` and every leaf of each component's config replaced.
+//    an `egress` section, every value of an `env` and every leaf of each
+//    component's config replaced.
 //
 // A connection's key is never logged: not by this module, not in an error it
 // returns, and not in the task JSON the engine logs at the Job trace level.
 //
-// Nothing of the proxy this module once spoke to is left here: no endpoints,
-// no label, no engine token, no relay headers. `redacted()` still scrubs a
-// task's `egress` section, because the Python data server's doors listener
-// and its token ride in that section and the job config is logged through
-// it.
+// This module speaks to no proxy and reads no launch line: no endpoints, no
+// label, no engine token, no relay headers. The server writes no `egress`
+// section in a task file any more (a node's database, vector and graph doors
+// ride the data channel); `redacted()` still scrubs one, so a task file or
+// a launch line from an older server never puts a token in a log line.
 //-----------------------------------------------------------------------------
 
 namespace engine::store {
@@ -208,9 +210,9 @@ ROCKETRIDE_CORE_API bool engineRootsFile(file::Path &chosen) noexcept;
 /// the connection's CA certificate field, which connectionTrust below
 /// trusts BESIDE the usual roots.
 
-/// The server's outbound CA certificates (RR_OUTBOUND_CA_FILE), as the
-/// launch line's egress section carries them (outboundCaPem); empty when
-/// the server names none or the engine was started without a line
+/// The operator's outbound CA certificates: the text of the PEM file the
+/// engine's environment names (RR_OUTBOUND_CA_FILE); empty when it names
+/// none or the file cannot be read
 ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
 
 /// The trust a connection's client is built with: a bundle of the
@@ -223,7 +225,7 @@ ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
 ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
     const json::Value &fields, TextView operatorPem) noexcept;
 
-/// connectionTrust() with the server's CA from the launch line
+/// connectionTrust() with the operator's CA (operatorCertificates())
 ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
     const json::Value &fields) noexcept;
 

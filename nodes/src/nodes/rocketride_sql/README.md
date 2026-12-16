@@ -290,12 +290,8 @@ and rocketride_graph's graphs are Apache AGE graphs in the same database.
 The server checks access when the node first reaches the database in a run, not
 when the run starts: a scope that resolves to nothing (no default team, a team
 name that does not exist, a team you are not in) fails that call with a
-sentence that names which.
-
-Saving or validating the pipeline does not check the scope. To check it before
-a run, press **Test** in the node's settings. The server opens the database
-door for the scope in the form, as you, and says whether it answers. It saves
-nothing, and an empty scope is tested as `@org`.
+sentence that names which. Saving or validating the pipeline does not check the
+scope.
 
 ## Limitations
 

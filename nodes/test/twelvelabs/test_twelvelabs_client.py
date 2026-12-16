@@ -653,7 +653,7 @@ def test_a_refused_fetch_fails_the_start(node, monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.glob('*.py'):
         text = source.read_text(encoding='utf-8')
-        assert 'ai.egress' not in text and 'egress_chat' not in text, source.name
+        assert 'ai.credentials' not in text and 'egress_chat' not in text, source.name
 
 
 def test_ending_the_control_closes_the_client_the_sdk_sends_through(node, monkeypatch):

@@ -697,6 +697,7 @@ def test_a_failure_that_is_no_refusal_is_still_an_empty_result(parser_module):
 _REFUSAL = (403, {}, {'detail': 'Forbidden'})
 
 
+@pytest.mark.full
 def test_a_refused_status_poll_stops_the_parse_at_once(parser_module, sdk):
     """
     The upload is accepted and the job's status refused: the parse fails naming the key after one poll.
@@ -986,7 +987,7 @@ def test_the_api_base_is_the_custom_endpoint_else_the_regions(parser_module, fie
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.glob('*.py'):
-        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
+        assert 'ai.credentials' not in source.read_text(encoding='utf-8'), source.name
 
 
 # =============================================================================
@@ -1083,6 +1084,7 @@ class _RecordingProcess(ProcessApi):
         return started
 
 
+@pytest.mark.full
 def test_a_parse_that_outlasts_the_wait_is_stopped_and_its_client_closed(parser_module, monkeypatch):
     """
     The node stops waiting, then stops the parse: the worker ends within the grace, its client closed.

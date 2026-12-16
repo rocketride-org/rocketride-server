@@ -25,7 +25,7 @@ _LOGICAL_TYPE = 'db_firestore'
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', _LOGICAL_TYPE)
 
 #: Nothing a save may import: Google's libraries, gRPC, the egress helpers, the old auth helper.
-_OFF_LIMITS = ('google', 'grpc', 'ai.egress', 'nodes.core.gcp_auth')
+_OFF_LIMITS = ('google', 'grpc', 'ai.credentials', 'nodes.core.gcp_auth')
 
 
 def _refuse(what: str):

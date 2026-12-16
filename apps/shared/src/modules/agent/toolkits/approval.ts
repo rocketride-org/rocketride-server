@@ -305,6 +305,7 @@ const CLIENT_POLICY: ClientPolicy = {
 	getApiKey: never('the client is already signed in as the user, so you never need the key'),
 	call: never(RAW),
 	request: never(RAW),
+	_sendFrame: never(RAW),
 	onEvent: never(PLUMBING),
 	onConnected: never(PLUMBING),
 	onConnectError: never(PLUMBING),
@@ -488,9 +489,6 @@ const CLIENT_POLICY: ClientPolicy = {
 	'credentials.delete': never(CONNECTIONS),
 	'credentials.allow': never(CONNECTIONS),
 	'credentials.choose': never(CONNECTIONS),
-
-	// doors: the on-demand Test of a node door (reads; it creates no database), as a credential's Test is
-	'doors.probe': FREE,
 
 	// database: SQL on a database node of a pipeline the agent runs
 	'database.query': ask(async ([o]) => ({ title: 'Run SQL on a pipeline database', detail: brief(field(o, 'sql')) }), { grant: 'sqlQueries' }),

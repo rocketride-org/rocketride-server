@@ -63,8 +63,14 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Dict, Any, Union, Optional, Tuple
 from rocketride import EVENT_TYPE
+from rocketride.core.constants import STREAM_EVENT
 from ai.common.dap import DAPConn, TransportBase
-from ai.constants import CONST_ACCEPT_PROTOCOL_1, CONST_AUTH_MAX_ATTEMPTS_PER_CONN, CONST_WIRE_PROTOCOL
+from ai.constants import (
+    CONST_ACCEPT_PROTOCOL_1,
+    CONST_AUTH_MAX_ATTEMPTS_PER_CONN,
+    CONST_SERVER_FEATURES,
+    CONST_WIRE_PROTOCOL,
+)
 from . import legacy_wire, run_log_seal
 from .types import SessionChanged, TaskError, handler_refusals, holding_standing, note_refusal, session_standing
 from .commands.cmd_task import TaskCommands
@@ -76,7 +82,6 @@ from .commands.cmd_cprofile import CProfileCommands
 from .commands.cmd_account import AccountCommands
 from .commands.cmd_app import AppCommands
 from .commands.cmd_credentials import CredentialsCommands
-from .commands.cmd_doors import DoorsCommands
 from .commands.cmd_public import PublicCommands
 from .commands.cmd_deploy import DeployCommands
 from .commands.cmd_pipe import DeployPipeCommands
@@ -103,6 +108,9 @@ task.monitor        Allow turning on/off monitoring for a specific task
 task.data           Allow submitting data to a specific task
 task.control        Allow execute/terminate
 task.debug          Kept for a new use; nothing checks it since the launch command went
+app.publish         Allow publishing an app (ai.account.models.PUBLISH_PERMISSIONS)
+pipeline.publish    Allow publishing a pipeline
+node.publish        Allow publishing a node
 """
 
 
@@ -208,7 +216,6 @@ class TaskConn(
     AccountCommands,
     AppCommands,
     CredentialsCommands,
-    DoorsCommands,
     PublicCommands,
     DeployCommands,
     DeployPipeCommands,
@@ -249,7 +256,6 @@ class TaskConn(
     - AccountCommands: Account management (profile, keys, organizations, teams, billing)
     - AppCommands: App marketplace (developer, submission, catalog, admin, pricing)
     - CredentialsCommands: rrext_credentials, the caller's keyring (picking and managing credentials)
-    - DoorsCommands: rrext_doors_probe, the doors' on-demand probe for the connection's own user
     - DAPConn: Base DAP protocol implementation and transport handling
 
     Attributes:
@@ -312,7 +318,6 @@ class TaskConn(
         AccountCommands.__init__(self, connection_id, server, transport, **kwargs)
         AppCommands.__init__(self, connection_id, server, transport, **kwargs)
         CredentialsCommands.__init__(self, connection_id, server, transport, **kwargs)
-        DoorsCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployCommands.__init__(self, connection_id, server, transport, **kwargs)
         DeployPipeCommands.__init__(self, connection_id, server, transport, **kwargs)
         LogCommands.__init__(self, connection_id, server, transport, **kwargs)
@@ -545,6 +550,12 @@ class TaskConn(
             self._transport.disconnect()
             return
 
+        # A stream frame is an event, so nothing answers it.
+        # It runs as the write it is, by the same handler and the same checks
+        if message.get('type') == 'event' and message.get('event') == STREAM_EVENT:
+            await self._on_write_stream(message)
+            return
+
         # A replacing auth is ending the previous session: nothing is served
         # under the old identity (it could re-create the monitors and handles
         # being cleared) and nothing is created for the new one until the
@@ -567,6 +578,52 @@ class TaskConn(
                 return
 
         await super().on_receive(message)
+
+    async def _on_write_stream(self, message: Dict[str, Any]) -> None:
+        """
+        Forward one frame of a pipe's stream: a write that is sent as an event and has no reply.
+
+        The frame is dispatched as an
+        ``rrext_process`` request with the subcommand ``write_stream``, so the
+        control lookup, the session checks, the pipe's ownership check and the
+        caller stamp are the ones every data frame gets (``on_rrext_process``);
+        only the forward differs (an event to the task, ``_forward``). Nothing
+        is kept per pipe and nothing is put in order here: every frame names
+        its place in the stream (``streamSeq``) and the task orders them.
+
+        A frame refused here never reaches the task, and nothing tells the
+        client: an event has no answer, and nothing is kept here to give it
+        later. What refuses a frame nearly always refuses the pipe's next
+        acknowledged ``write`` too (the same checks run on it). Where it does
+        not, the task fails that write once it has waited on the missing frame
+        for ``STREAM_GAP_SECONDS`` (``DataConn._write``).
+
+        Args:
+            message: The ``rrext_write_stream`` event; its fields are in ``body``.
+        """
+        body = message.get('body')
+        body = dict(body) if isinstance(body, dict) else {}
+        request = {
+            'type': 'request',
+            'seq': message.get('seq'),
+            'command': 'rrext_process',
+            'arguments': {**body, 'subcommand': 'write_stream'},
+        }
+
+        # What a request is refused for before its handler runs refuses the frame too
+        allowed = scoped_key_commands(self._account_info)
+        if self._session_transition:
+            refused = 'Session is changing; retry'
+        elif allowed is not None and 'rrext_process' not in allowed:
+            refused = 'Command not permitted for an API key with an endpoints scope'
+        else:
+            _handled, response = await self._call_method(request, 'on_rrext_process', 'on_command')
+            refused = None
+            if response is not None and self.did_fail(response):
+                refused = response.get('message') or 'A stream frame was refused'
+
+        if refused:
+            self.debug_message(f'A stream frame was refused: {refused}')
 
     async def on_auth(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -696,7 +753,12 @@ class TaskConn(
 
             # Apps are already populated in AccountInfo by the account service
             # (desktop apps with full manifest + subscription status).
-            return self.build_response(request, body=result.to_connect_result())
+            # The answer names what this server does beyond the protocol's base:
+            # an SDK sends a one-frame request, and drops its per-pipe SSE
+            # subscription, only to a server that says it runs them
+            body = result.to_connect_result()
+            body['serverFeatures'] = list(CONST_SERVER_FEATURES)
+            return self.build_response(request, body=body)
 
     @staticmethod
     def _negotiate_protocol(args: Dict[str, Any]) -> int:

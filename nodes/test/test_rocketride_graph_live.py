@@ -28,10 +28,10 @@
 Runs the node end to end on PG16 + Apache AGE (1.5.0 or 1.6.0, the versions
 with their own Cypher rules) through the graph door: the
 node's instance hands its hooks a door, and the door's operations run in the
-gateway's AGE backend (``ai.egress.doors.graph.GraphBackend``) on a target
+gateway's AGE backend (``ai.doors.graph.GraphBackend``) on a target
 whose URL is the test database. The door here is an in-process adapter that
 sends the interface's arguments (the doors interface §2) to the
-backend and maps its errors to rocketlib's classes, as the doors listener and
+backend and maps its errors to rocketlib's classes, as the doors service and
 the rocketlib client do; the listener, the transport and the client have
 tests of their own. Expectations that differ by engine version follow the
 version the test database reports. Container:
@@ -52,7 +52,7 @@ is unreachable.
 
 What moved out with the AGE execution: the READ ONLY transaction and the
 prepared-statement cleanup after a failed EXECUTE are the backend's own
-statements on its own connection, so ``ai/egress/doors/test_graph.py`` proves
+statements on its own connection, so ``ai/doors/test_graph.py`` proves
 them; here the node proves what a user sees of them (a write refused on the
 read path, a door that stays usable after failed statements).
 """
@@ -60,6 +60,7 @@ read path, a door that stays usable after failed statements).
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 import types
@@ -90,17 +91,15 @@ if _DB_TESTS_REQUIRED:
     import antlr4  # noqa: F401
     import psycopg2
 
-    from ai.egress.doors import FRAME_PREFIX, decode_message, encode_message
-    from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
-    from ai.egress.doors.graph import GraphBackend
+    from ai.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
+    from ai.doors.graph import GraphBackend
 else:
     psycopg2 = pytest.importorskip('psycopg2')
     pytest.importorskip('antlr4')
     # The gateway's AGE backend, imported before the node's stubs go in
-    _graph_backend = pytest.importorskip('ai.egress.doors.graph')
+    _graph_backend = pytest.importorskip('ai.doors.graph')
     GraphBackend = _graph_backend.GraphBackend
-    from ai.egress.doors import FRAME_PREFIX, decode_message, encode_message
-    from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
+    from ai.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
 
 
 def _db_reachable() -> bool:
@@ -195,7 +194,7 @@ class _LiveGraphDoor:
     ``DoorMemoryFailure`` is ``DoorMemoryError`` and any other
     ``DoorQueryFailure`` is ``DoorQueryError``, each with its kind. Every scope word
     reaches the one test database; the words the node opened are recorded.
-    A reply body is framed and read back as the listener and the client do, so its rows arrive decoded.
+    A reply body goes through JSON, as the data channel carries it.
     """
 
     def __init__(self, backend: GraphBackend):
@@ -218,8 +217,8 @@ class _LiveGraphDoor:
             raise _DoorQueryError(str(e), e.kind) from None
         except ValueError as e:
             raise _DoorRefused(str(e)) from None
-        # The listener writes each row kept as its JSON (RawJSON) verbatim; the client parses the frame
-        return decode_message(encode_message(body)[FRAME_PREFIX.size :])[0]
+        # As the channel carries it: a reply body is JSON
+        return json.loads(json.dumps(body))
 
     def graphs(self):
         return self._call('graphs', {})['graphs']
@@ -303,6 +302,10 @@ def rr_env(_own_modules_isolated, monkeypatch):
     warnings: list[str] = []
 
     rocketlib = types.ModuleType('rocketlib')
+    # A package, as the real one is: the real base's hooks import their own
+    # siblings by relative name (rocketlib.filters: ``from .process import``),
+    # which resolves through whatever sys.modules holds under 'rocketlib'.
+    rocketlib.__path__ = _real_rocketlib.__path__
     # The real base and service lookups: IGlobal.config and _resolved() resolve
     # glb.connConfig through the engine's schema.
     rocketlib.IGlobalBase = _real_rocketlib.IGlobalBase
@@ -456,7 +459,9 @@ class TestDoorAndScope:
             made.door.close()
 
     def test_the_door_reports_the_databases_age(self, node):
-        assert node.door.info() == {'engine': 'age', 'version': SERVER_AGE_VERSION}
+        # A version with no Cypher rules of its own also carries a warning naming the rules used
+        info = node.door.info()
+        assert (info['engine'], info['version']) == ('age', SERVER_AGE_VERSION)
 
     def test_the_iglobal_holds_no_connection(self, node):
         assert node.glb.scope == '@org'

@@ -98,6 +98,6 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
     """Nothing of the egress proxy; from ``egress_chat`` only the provider-message sanitizer."""
     for path in NODE_DIR.glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source, path.name
+        assert 'ai.credentials' not in source, path.name
         named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
         assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name

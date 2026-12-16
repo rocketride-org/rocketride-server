@@ -430,7 +430,10 @@ class TaskScheduler:
             # The version the pointer names now may have changed the source:
             # a schedule it no longer takes (a request source, a listener's
             # with no run window) is paused, and the publication keeps serving
-            refusal = await schedule_refusal(pipeline, source_id, services_catalog.get_service, window=sched.get('ttl'))
+            # The source's node as the rail serves it with no caller (the run has none): the public binding
+            refusal = await schedule_refusal(
+                pipeline, source_id, services_catalog.lookup_for(None), window=sched.get('ttl')
+            )
             if refusal:
                 await self._record_refusal(entry.key, org_id, dep, refusal)
                 await self._pause_unfit(org_id, entry.key, refusal)
@@ -439,8 +442,9 @@ class TaskScheduler:
             # A dispatched source's fire carries the work (plan package 2):
             # the question this deployment stores for the source, and the
             # values to ask it with. Nothing is dispatched for any other
-            # kind: a listener waits and a scan reads, and None says so
-            kind = await source_kind_of(pipeline, source_id, services_catalog.get_service)
+            # kind: a listener waits and a scan reads, and None says so. The
+            # kind is read as the refusal above read it: with no caller
+            kind = await source_kind_of(pipeline, source_id, services_catalog.lookup_for(None))
             dispatched = kind == CONST_DISPATCHED_SOURCE_KIND
             dispatch_payload = str(sched.get('payload') or '') if dispatched else None
             dispatch_params = dict(sched.get('params') or {}) if dispatched else None

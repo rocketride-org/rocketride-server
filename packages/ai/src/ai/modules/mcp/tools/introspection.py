@@ -34,11 +34,13 @@ _PIPELINE_SCHEMA = {
 
 
 async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
-    services, err = await engine_call(client.get_services(definitions=True), 'list_components')
+    services, err = await engine_call(client.get_services(), 'list_components')
     if err:
         return err
-    definitions = (services or {}).get('services') or {}
-    catalog = credentials_mod.catalog_from_definitions(definitions)
+    # The services list: each node's summary carries its credential needs, so
+    # no node's full definition is read here
+    summaries = (services or {}).get('services') or {}
+    catalog = credentials_mod.catalog_from_summaries(summaries)
     # Only pay for the connection reads when a connection node is present: a
     # node with a credentials block is judged by the caller's connections of
     # its type. No account variable is read: no entry carries a wiring.
@@ -48,15 +50,15 @@ async def _list_components(client, tasks, args: Dict[str, Any]) -> dict:
 
     components = []
     skipped = 0
-    for name, definition in definitions.items():
-        # One malformed (non-mapping) definition must not block discovery
+    for name, summary in summaries.items():
+        # One malformed (non-mapping) summary must not block discovery
         # for the whole catalog.
-        if not isinstance(definition, dict):
+        if not isinstance(summary, dict):
             continue
         entry = {
             'name': name,
-            'category': definition.get('classType'),
-            'summary': definition.get('description'),
+            'category': summary.get('classType'),
+            'summary': summary.get('description'),
         }
         spec = catalog.get(name)
         if spec is not None and spec.connection is not None:

@@ -1,5 +1,6 @@
 {
 	"title": "Outlook Mail",
+	"version": "1.0.0",
 	"protocol": "tool_outlook_mail://",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

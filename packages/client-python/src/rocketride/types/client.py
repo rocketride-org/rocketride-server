@@ -151,16 +151,16 @@ Callback function for handling real-time events from the server.
 Events include pipeline status updates, processing progress,
 error notifications, and system alerts.
 """
-EventCallback = Callable[[DAPMessage], Awaitable[None]]
+EventCallback = Callable[[DAPMessage], None | Awaitable[None]]
 
 """Callback function for connection establishment events."""
-ConnectCallback = Callable[[Optional[str]], Awaitable[None]]
+ConnectCallback = Callable[[Optional[str]], None | Awaitable[None]]
 
-"""Callback function for connection attempt failure (e.g. connect or reconnect failed). Async."""
-ConnectErrorCallback = Callable[[str], Awaitable[None]]
+"""Callback function for connection attempt failure (e.g. connect or reconnect failed). Sync or async."""
+ConnectErrorCallback = Callable[[str], None | Awaitable[None]]
 
 """Callback function for disconnection events."""
-DisconnectCallback = Callable[[Optional[str], Optional[bool]], Awaitable[None]]
+DisconnectCallback = Callable[[Optional[str], Optional[bool]], None | Awaitable[None]]
 
 
 class RocketRideClientConfig(TypedDict, total=False):
@@ -387,6 +387,9 @@ class ConnectResult(TypedDict, total=False):
         endpoints (list[str] | None): The API key's task-address scope — patterns
             (``developerId.pipelineId.source`` or ``developerId.pipelineId.*``) the key may send
             to; None for an unscoped key. Enforced server-side where a task address is resolved.
+        serverFeatures (list[str]): What this server does beyond the wire protocol's base, by name;
+            absent from a server that names none. ``'process'``: a whole small request runs in one
+            frame, and a request's SSE events reach the connection that opened it with no subscription.
     """
 
     userToken: str
@@ -410,6 +413,7 @@ class ConnectResult(TypedDict, total=False):
     apps: list[AppManifestEntry]
     waitlisted: bool
     endpoints: list[str] | None
+    serverFeatures: list[str]
 
 
 class ServerInfoResult(TypedDict, total=False):

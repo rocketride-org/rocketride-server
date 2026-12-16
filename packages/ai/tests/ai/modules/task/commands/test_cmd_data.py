@@ -371,6 +371,137 @@ async def test_every_frame_is_in_flight_on_its_engine_from_its_send_to_its_answe
     ]
 
 
+async def _streaming(ts_control, monkeypatch):
+    """
+    A control with one open pipe on an engine whose data path and in-flight brackets are recorded.
+
+    Args:
+        ts_control: The server and the control (``_server()``, ``_start``).
+        monkeypatch: pytest fixture.
+
+    Returns:
+        The connection, the pipe's slot, the frames the engine was sent, and
+        a function giving the control's requests in flight on the engine.
+    """
+    ts, control = ts_control
+    sent: List[Dict[str, Any]] = []
+
+    async def send(self, request, *, stream=False):
+        sent.append({'stream': stream, **request['arguments']})
+        if request['arguments'].get('subcommand') == 'open':
+            return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
+        return {} if stream else {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    count = {'now': 0}
+    metrics = MagicMock(name='metrics')
+    metrics.request_began.side_effect = lambda key: count.__setitem__('now', count['now'] + 1)
+    metrics.request_ended.side_effect = lambda key: count.__setitem__('now', count['now'] - 1)
+    control.task._task_metrics = metrics
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    return conn, slot, sent, lambda: count['now']
+
+
+async def _stream_event(conn, slot, seq, data=b'x'):
+    """One frame of the pipe's stream, as ``TaskConn._on_write_stream`` dispatches the event."""
+    return await _frame(conn, subcommand='write_stream', pipeId=slot, streamSeq=seq, data=memoryview(data))
+
+
+@pytest.mark.asyncio
+async def test_a_streams_events_stay_in_flight_until_an_acknowledged_write_after_them_is_answered(
+    catalog, engines, monkeypatch
+):
+    """Nothing answers an event, so the engine's work on it is in flight until the write that covers it comes back.
+
+    An ordinary write is in flight from its send to its answer. A stream's
+    event was in flight only while it was sent: the engine took it afterwards
+    with nothing in flight, so that work could fall in samples billed as idle.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn, slot, sent, in_flight = await _streaming((ts, control), monkeypatch)
+    record = control.open_pipes[slot][0]
+    assert in_flight() == 0
+
+    view = memoryview(b'frame-0')
+    await _frame(conn, subcommand='write_stream', pipeId=slot, streamSeq=0, data=view)
+    assert in_flight() == 1, 'the event was sent and nothing has said the engine took it'
+    await _stream_event(conn, slot, 1)
+    assert in_flight() == 1, 'one bracket for the pipe, however many events'
+
+    # The acknowledged write after them: in flight itself while it is out, then nothing is
+    await _frame(conn, subcommand='write', pipeId=slot, streamSeq=2, streamEnd=True, data=b'last')
+    assert in_flight() == 0
+    assert record.stream_bracket is None and record.stream_timer is None
+
+    # The frames went on as they came: the events as events with their view, and the bytes counted
+    assert [(frame['subcommand'], frame['stream']) for frame in sent[1:]] == [
+        ('write_stream', True),
+        ('write_stream', True),
+        ('write', False),
+    ]
+    assert sent[1]['data'] is view and sent[3]['streamEnd'] is True
+    assert record.bytes == len(b'frame-0') + 1 + len(b'last')
+    await _frame(conn, subcommand='close', pipeId=slot)
+
+
+@pytest.mark.asyncio
+async def test_an_acknowledged_write_does_not_cover_the_events_sent_after_it(catalog, engines, monkeypatch):
+    """The sender goes on with the next window while a write is out: those events stay in flight until the next write."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn, slot, _sent, in_flight = await _streaming((ts, control), monkeypatch)
+
+    await _stream_event(conn, slot, 0)
+    await _stream_event(conn, slot, 2)  # of the next window, sent before the write of the first came back
+    await _frame(conn, subcommand='write', pipeId=slot, streamSeq=1, data=b'x')
+    assert in_flight() == 1
+
+    await _frame(conn, subcommand='write', pipeId=slot, streamSeq=3, streamEnd=True, data=b'x')
+    assert in_flight() == 0
+    await _frame(conn, subcommand='close', pipeId=slot)
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_that_ends_takes_its_streams_events_out_of_flight(catalog, engines, monkeypatch):
+    """Events only, then the close: the binding's end is the end of everything in flight on it."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn, slot, _sent, in_flight = await _streaming((ts, control), monkeypatch)
+    record = control.open_pipes[slot][0]
+
+    await _stream_event(conn, slot, 0)
+    assert in_flight() == 1
+    await _frame(conn, subcommand='close', pipeId=slot)
+
+    assert in_flight() == 0
+    assert record.stream_bracket is None and record.stream_timer is None
+
+
+@pytest.mark.asyncio
+async def test_events_nothing_acknowledges_leave_flight_by_the_servers_own_clock(catalog, engines, monkeypatch):
+    """A sender that sends events and neither a write nor a close cannot hold an engine in flight for ever."""
+    from ai.modules.task.commands import cmd_data as cmd_data_mod
+
+    monkeypatch.setattr(cmd_data_mod, 'STREAM_IN_FLIGHT_SECONDS', 0.01)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn, slot, _sent, in_flight = await _streaming((ts, control), monkeypatch)
+
+    await _stream_event(conn, slot, 0)
+    assert in_flight() == 1
+    for _ in range(200):
+        if in_flight() == 0:
+            break
+        await asyncio.sleep(0.01)
+
+    assert in_flight() == 0
+    assert control.open_pipes[slot][0].stream_bracket is None
+    await _frame(conn, subcommand='close', pipeId=slot)
+
+
 @pytest.mark.asyncio
 async def test_a_bindings_tree_is_final_on_its_engine_when_the_binding_ends(catalog, engines, monkeypatch):
     """R327: the tree a standalone tool call or an open answered with is ended in the metrics when its binding ends.
@@ -904,6 +1035,7 @@ def _stamp_units(prepare) -> float:
     return stamp / reference
 
 
+@pytest.mark.full
 def test_the_stamp_and_record_cost_stays_within_its_budget():
     """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
     assert _server() is not None
@@ -911,6 +1043,7 @@ def test_the_stamp_and_record_cost_stays_within_its_budget():
     assert units < STAMP_BUDGET, f'a frame costs {units:.1f} reference units (budget {STAMP_BUDGET})'
 
 
+@pytest.mark.full
 def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():
     """The check is not vacuous: a stamp doing one budget's worth of reference work more per frame fails it."""
 

@@ -126,7 +126,11 @@ word they pass.
   reaches the scope, so nodes name their files and folders after their
   provider (`tool_gcs/...`). To hand a node files (skills for `tool_skills`,
   documents for the File Store Source), put them in `.node-storage` of the
-  right file space with the file browser or the SDK's `fs_*` methods.
+  right file space with the file browser or the SDK's `fs_*` methods. In a
+  person's own file space the folder holds one folder an org, named by the
+  org's id (`.node-storage/<org id>/...`): a member of two orgs has a set of
+  node files in each. A team's and an org's `.node-storage` hold the files
+  directly.
 
 ### The `roots` list
 

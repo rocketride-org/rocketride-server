@@ -371,7 +371,7 @@ class TestStartRun:
 def kinds(monkeypatch, account_stub):
     """The catalog's declared source kinds; the pause the scheduler persists answers the paused row."""
 
-    async def get_service(name):
+    async def get_service(name, account_info=None):
         """The entry of ``name``: its declared kind, or nothing for a provider the catalog does not know."""
         # The three kinds by provider; anything else is unknown
         kind = {'webhook': 'request', 'telegram': 'listener', 'filesys': 'scan'}.get(name)
@@ -748,7 +748,7 @@ async def test_a_fire_that_starts_records_nothing(scheduler, account_stub, dispa
 def agent_kinds(monkeypatch, account_stub):
     """A catalog in which ``agent_source`` is dispatched and ``filesys`` scans, with src-1 the agent."""
 
-    async def get_service(name):
+    async def get_service(name, account_info=None):
         """The entry of ``name``: its declared kind, or nothing for an unknown provider."""
         kind = {'agent_source': 'dispatched', 'filesys': 'scan'}.get(name)
         return {'sourceKind': kind} if kind else None

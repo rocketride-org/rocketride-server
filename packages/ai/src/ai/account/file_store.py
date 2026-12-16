@@ -789,21 +789,29 @@ def validate_storage_root(root: str) -> str:
     return '/'.join(segments)
 
 
-def node_storage_root(owner: str) -> str:
+def node_storage_root(owner: str, org_id: str = '') -> str:
     """
     Where a node's ``self.files`` resolves for one scope: the ``.node-storage`` folder of that scope's file space.
 
-    One folder per file space, shared by every node of every pipeline that
+    One folder per scope, shared by every node of every pipeline that
     resolves to the scope (no per-node or per-pipeline subfolder): nodes
     keep apart by the names they choose, as tables of one database do.
 
+    A person's folder is one an org: a person may be a member of several
+    orgs, and what a node keeps for them in one is not what it keeps for
+    them in another, as with the person's state and database. A team and
+    an org belong to one org already, so their folders name none.
+
     Args:
         owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>``
-            or ``=org/<oid>``, ``door_scope.DoorScope.owner``).
+            or ``=org/<oid>``, ``ai.doors.scope.DoorScope.owner``).
+        org_id: The org the scope resolved in (``DoorScope.org_id``); '' on
+            a server with none, where a person's folder names none.
 
     Returns:
-        ``users/<uid>/files/.node-storage``, ``teams/<tid>/files/.node-storage``
-        or ``orgs/<oid>/files/.node-storage``, validated.
+        ``users/<uid>/files/.node-storage/<org id>``,
+        ``teams/<tid>/files/.node-storage`` or
+        ``orgs/<oid>/files/.node-storage``, validated.
 
     Raises:
         ValueError: The owner is not kind-qualified, or its id is not a
@@ -817,7 +825,13 @@ def node_storage_root(owner: str) -> str:
 
     # Step 2: the reserved folder at the root of that kind's file space,
     # validated as every engine anchor is (an id that is no path segment fails)
-    return validate_storage_root(f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files/{NODE_STORAGE}')
+    root = f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files/{NODE_STORAGE}'
+    if decoded.kind == 'user' and org_id:
+        # One segment: an org id holding a separator would name a folder inside another org's
+        if '/' in org_id:
+            raise ValueError(f'a node storage org is one path segment, got {org_id!r}')
+        root = f'{root}/{org_id}'
+    return validate_storage_root(root)
 
 
 def _resolve_team_name(account_info, name: str) -> str:

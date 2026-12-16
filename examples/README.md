@@ -251,7 +251,9 @@ the deployment:
 
 ```python
 await client.deploy.set_source_config(
-    'researchBrief', 'agent_1', '=team/team-1',
+    'researchBrief',
+    'agent_1',
+    '=team/team-1',
     payload='Research current trends in the AI industry and write a one-page brief with sources.',
     params={'notifyEmail': 'briefs@example.com'},
 )

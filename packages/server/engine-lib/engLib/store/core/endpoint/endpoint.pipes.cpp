@@ -464,6 +464,50 @@ int IServiceEndpoint::getPipeCount() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
                                                uint64_t traceId) noexcept {
+    return bindPipe(traceLevel, traceId, 0);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Gets a pipe that starts a request tree under the id its caller
+///		chose. The server numbers the requests it sends (1, 2, 3 ... per
+///		engine process), so the owner of a request is known before the
+///		request runs and every event the pipe emits carries a number the
+///		server already holds.
+///	@param[in]	traceLevel
+///		The trace level of this binding
+///	@param[in]	newTraceId
+///		The new tree's id: not 0, below CONST_ENGINE_TRACE_BASE (the
+///		engine's own ids start there), and held by no busy pipe
+///	@returns
+///		ErrorOr<ServicePipe>
+//-------------------------------------------------------------------------
+ErrorOr<ServicePipe> IServiceEndpoint::getPipeAs(
+    PIPELINE_TRACE_LEVEL traceLevel, uint64_t newTraceId) noexcept {
+    if (!newTraceId || newTraceId >= CONST_ENGINE_TRACE_BASE)
+        return APERR(Ec::InvalidParam,
+                     "A request's trace id is 1 or above and below the "
+                     "engine's own ids",
+                     newTraceId);
+    return bindPipe(traceLevel, 0, newTraceId);
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The one implementation of getPipe and getPipeAs.
+///	@param[in]	traceLevel
+///		The trace level of this binding (ignored when joining a tree)
+///	@param[in]	traceId
+///		The live tree to join, or 0 to start a new one
+///	@param[in]	newTraceId
+///		With traceId 0: the id the new tree starts under, or 0 for the
+///		engine's own next id
+///	@returns
+///		ErrorOr<ServicePipe>
+//-------------------------------------------------------------------------
+ErrorOr<ServicePipe> IServiceEndpoint::bindPipe(PIPELINE_TRACE_LEVEL traceLevel,
+                                                uint64_t traceId,
+                                                uint64_t newTraceId) noexcept {
     // Counted in until it returns, or refused once the endpoint's teardown
     // has begun: the teardown waits for every getPipe() in
     // progress before it ends a stack or a global, so a pipe is never built
@@ -495,12 +539,15 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // Stamps the binding onto a pipe that is busy for us. Runs UNDER
     // m_stackLock: the tree lookup below reads these fields of every busy
     // pipe under the same lock, so a pipe is never visible as busy with the
-    // previous holder's id. A new tree's id is minted from the process-wide
-    // counter and never comes back; the slot (pipeId) does
+    // previous holder's id. A new tree's id is the one its caller named
+    // (getPipeAs), else minted from the process-wide counter; neither comes
+    // back, the slot (pipeId) does
     auto stamp = [&](ServicePipe &bound) noexcept {
         bound->traceId =
-            traceId ? traceId
-                    : s_nextTraceId.fetch_add(1, std::memory_order_relaxed);
+            traceId      ? traceId
+            : newTraceId ? newTraceId
+                         : s_nextTraceId.fetch_add(1,
+                                                   std::memory_order_relaxed);
         bound->traceLevel = traceLevel;
         bound->bindDepth = bindDepth;
 
@@ -551,6 +598,18 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
                              "Pipeline binding depth exceeded",
                              filter::pipe::CONST_MAX_BIND_DEPTH,
                              "joining trace", traceId);
+        }
+
+        // A tree started under a named id: no busy pipe holds that id, so
+        // two requests never share one (the caller numbers each once)
+        if (newTraceId) {
+            for (auto &stack : m_instanceStacks) {
+                ServicePipe &holder = (ServicePipe &)stack[0];
+                if (holder->busy && holder->traceId == newTraceId)
+                    return APERR(Ec::InvalidParam,
+                                 "The trace id is in use by a live request",
+                                 newTraceId);
+            }
         }
 
         // Loop through them

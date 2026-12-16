@@ -4,9 +4,10 @@
 Surfaces the credential catalog (`..credentials`) as a caller-facing
 readiness report -- distinct from `list_components`, which only lists
 components already usable. Bare calls give a compact per-integration
-status row; a `name` argument gives full field detail plus setup
-instructions (`credentials.setup_block`) so the agent can relay concrete
-next steps to the caller instead of a bare "not configured".
+status row, read from the services list alone; a `name` argument gives full
+field detail plus setup instructions (`credentials.setup_block`), read from
+that one node's full definition, so the agent can relay concrete next steps
+to the caller instead of a bare "not configured".
 
 A node that runs on a keyring connection (a `credentials` block) is listed
 with its credential type and a readiness read from the caller's connections
@@ -25,24 +26,55 @@ placeholder.
 
 from typing import Any, Dict
 
+from rocketlib import PROTOCOL_CAPS
+
 from .. import credentials as credentials_mod
-from ..errors import _bad
+from ..errors import _bad, normalize_error
 from ..tooling import ToolHints, ToolRegistry
 from ._common import engine_call
 
+#: Where a caller finds the names the detail takes
+_VALID_NAMES = 'call list_integrations for valid names'
+
+
+def _internal(service: Any) -> bool:
+    """
+    Whether a node's full definition marks it internal.
+
+    A pipeline may name an internal node, so the server answers its full
+    definition by name; the services list leaves it out, and so does this tool.
+
+    Args:
+        service: One node's full definition (``get_service``), or None.
+
+    Returns:
+        True when its ``capabilities`` carry the internal bit.
+    """
+    capabilities = service.get('capabilities') if isinstance(service, dict) else None
+    return isinstance(capabilities, int) and bool(capabilities & PROTOCOL_CAPS.INTERNAL)
+
 
 async def _list_integrations(client, tasks, args: Dict[str, Any]) -> dict:
-    services, err = await engine_call(client.get_services(definitions=True), 'list_integrations')
-    if err:
-        return err
-    definitions = (services or {}).get('services') or {}
-    catalog = credentials_mod.catalog_from_definitions(definitions)
     name = args.get('name')
 
     if name is not None:
-        spec = catalog.get(name)
-        if spec is None:
-            return _bad(f'Unknown integration: {name}', 'call list_integrations for valid names')
+        if not isinstance(name, str) or not name:
+            return _bad(f'Unknown integration: {name}', _VALID_NAMES)
+        # The detail reads that one node's full definition: its secret
+        # settings come from the resolved properties
+        try:
+            service, err = await engine_call(client.get_service(name), 'list_integrations')
+        except RuntimeError as exc:
+            # The server refuses a name it serves the caller no node for (the SDK raises its refusal, a
+            # RuntimeError) instead of answering nothing. Its own sentence names the node; the hint says
+            # where the valid names are. A lost connection is still raised (normalize_error)
+            return normalize_error(exc, hint=_VALID_NAMES)
+        if err:
+            return err
+        spec = credentials_mod.catalog_from_definitions({name: service}).get(name)
+        # A node the bare list leaves out is no integration by name either
+        if spec is None or _internal(service):
+            return _bad(f'Unknown integration: {name}', _VALID_NAMES)
 
         # Only a connection node needs a read: the caller's connections of
         # its type. A node that takes its secret in its own setting needs none
@@ -58,8 +90,13 @@ async def _list_integrations(client, tasks, args: Dict[str, Any]) -> dict:
         result.update(credentials_mod.describe_state(spec, state))
         return result
 
-    # The catalog is built from this engine's own definitions, so every entry
-    # already has a matching node here.
+    # The services list: each node's summary carries its credential needs, so
+    # the catalog is built from it alone, and every entry already has a
+    # matching node here.
+    services, err = await engine_call(client.get_services(), 'list_integrations')
+    if err:
+        return err
+    catalog = credentials_mod.catalog_from_summaries((services or {}).get('services') or {})
     specs = list(catalog.values())
     kinds = credentials_mod.connection_kinds(specs)
     connections = await credentials_mod.fetch_connections(client, kinds) if kinds else None

@@ -29,13 +29,14 @@ network, and needs no client configuration of any kind.
 **Common options** (every command except `app verify`, `diff`, and `otel`;
 `app verify` needs no connection and takes only `--json` of these, and
 [Python-only commands](#python-only-commands) covers the other two): `--uri <uri>` (default:
-`ROCKETRIDE_URI` or `http://localhost:5565`), `--apikey <key>` (default:
+`ROCKETRIDE_URI`, or `http://localhost:5565` when it is unset or empty), `--apikey <key>` (default:
 `ROCKETRIDE_APIKEY`), and `--json [file]` — the command's entire result
-as one JSON value on stdout (or written to `file`), built for scripts and
+as one JSON value on stdout (or written to `file`; `-` is stdout), built for scripts and
 agents; failures become an `{"error": {"message", "hint"}}` envelope with
 a non-zero exit. Deploy verbs (`deploy *`, `app deploy`) use the
 `ROCKETRIDE_DEPLOY_*` pair instead and refuse to run without it. A variable
 exported in your shell takes precedence over the same one in `.env`.
+Flags are never abbreviated: write `--uri`, not `--ur`.
 
 ## The loop, as commands
 
@@ -98,6 +99,13 @@ when every file passes; failures name the file and the problem. Run it
 after every edit to a `.pipe` file — it is the fastest health check there
 is.
 
+A file holding a number the CLI cannot read back as written is reported
+invalid by both CLIs before the pipeline is sent (in `validate`, and for
+the `--pipeline` file of `start` and `upload`): `NaN`, `Infinity`, a literal
+that overflows (`1e400`) or a nonzero one that underflows to zero. The
+TypeScript CLI also refuses an integer beyond 2^53 - 1, which it would
+round; the Python CLI keeps those digits exactly.
+
 ## Task commands
 
 ```bash
@@ -113,8 +121,7 @@ rocketride stop --token TASK_TOKEN                         # terminate a task
 - `upload` options: `--pipeline <file>` or `--token <token>` (one required), `--threads <num>` (default 4), `--max-concurrent <num>` (default 5), `--args <args...>`
 - In the Python package, `--args` takes every argument after it, flags
   included, so put the other flags first:
-  `rocketride start --pipeline p.pipe --json --args a b`. Its `upload`
-  accepts `--max-concurrent` but ignores it.
+  `rocketride start --pipeline p.pipe --json --args a b`.
 
 There is no live-monitor command: continuous monitoring belongs to the
 platform's event monitor and server monitor apps — the CLI is one-shot,

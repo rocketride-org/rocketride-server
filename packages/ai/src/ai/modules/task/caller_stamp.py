@@ -79,6 +79,8 @@ RESERVED_KEYS = ('_caller', '_ctx', 'config', 'controlId', 'globalKey')
 #: control's config (the ``tool`` one only when it names no pipe).
 OPEN_SUBCOMMAND = 'open'
 TOOL_SUBCOMMAND = 'tool'
+#: A whole small request in one frame (open, write and close): a binding of its own, as an open is
+PROCESS_SUBCOMMAND = 'process'
 
 #: The open argument naming the pipe's trace level: the name ``use()`` and
 #: ``submit()`` take it under
@@ -92,7 +94,8 @@ def carries_config(subcommand: Optional[str], pipe_id: Any) -> bool:
     """
     Whether a frame starts a binding and so carries the control's config (plan 5.3, C.22).
 
-    The OPEN does; a standalone ``tool`` call (no ``pipeId``) is its own
+    The OPEN does, and so does a one-frame ``process``, which is an open, a
+    write and a close in one; a standalone ``tool`` call (no ``pipeId``) is its own
     binding and is the control's first frame on the engine as often as not,
     so it does too; write/close/cancel and a ``tool`` call on an open pipe
     carry the rest of the stamp (the control id and the global key among
@@ -103,9 +106,9 @@ def carries_config(subcommand: Optional[str], pipe_id: Any) -> bool:
         pipe_id: The slot the frame names, or None.
 
     Returns:
-        True for an open or a standalone tool call.
+        True for an open, a one-frame process or a standalone tool call.
     """
-    return subcommand == OPEN_SUBCOMMAND or (subcommand == TOOL_SUBCOMMAND and pipe_id is None)
+    return subcommand in (OPEN_SUBCOMMAND, PROCESS_SUBCOMMAND) or (subcommand == TOOL_SUBCOMMAND and pipe_id is None)
 
 
 #: The ``conn_id`` prefix of a connection the server itself made.
@@ -228,8 +231,8 @@ def requested_trace_level(arguments: Mapping[str, Any]) -> Optional[str]:
         TaskError: TASK_INVALID_ARGUMENT for an open naming a level the
             engine has not: refused, never dropped.
     """
-    # Step 1: only the open sets the pipe's level
-    if arguments.get('subcommand') != OPEN_SUBCOMMAND:
+    # Step 1: only the frame that takes the pipe sets its level: the open, or a one-frame process
+    if arguments.get('subcommand') not in (OPEN_SUBCOMMAND, PROCESS_SUBCOMMAND):
         return None
     level = arguments.get(TRACE_LEVEL_ARGUMENT)
     if level is None:
@@ -254,6 +257,7 @@ def mint(
     subcommand: Optional[str] = None,
     pipe_id: Any = None,
     trace_level: Optional[str] = None,
+    trace_number: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     The ``_caller`` context of one request through ``control`` (plan 5.3 item 1).
@@ -273,6 +277,10 @@ def mint(
         pipe_id: The slot the frame names, or None for a frame that starts its own binding.
         trace_level: The level the open asked for (``requested_trace_level``),
             or None for the control's own.
+        trace_number: The bare trace id the server numbered the request with
+            (``TaskEngine.next_trace``), on a frame that starts a binding; the
+            engine starts the request tree under it. None leaves the engine
+            to number the tree itself.
 
     Returns:
         ``{controlId, globalKey, userId, teamId, orgId, address, rung,
@@ -320,6 +328,10 @@ def mint(
     # config rides it
     if carries_config(subcommand, pipe_id):
         stamp['config'] = control.caller_config()
+        # ... and starts the request tree, under the id the server numbered
+        # it with: the tree's owner is recorded before the request runs
+        if trace_number is not None:
+            stamp['traceId'] = trace_number
     return stamp
 
 
@@ -332,6 +344,7 @@ def prepare(
     params: Optional[Mapping[str, Mapping[str, Any]]] = None,
     param_names: Optional[Mapping[str, Any]] = None,
     caller: Any = None,
+    trace_number: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Strip-then-inject: the arguments an engine may see for one request through ``control``.
@@ -348,6 +361,8 @@ def prepare(
             same session even when a second ``auth`` replaces the
             connection's between frames (R314). None mints from
             ``conn._account_info``.
+        trace_number: The bare trace id the server numbered the request with,
+            on a frame that starts a binding (``mint``).
 
     Returns:
         A copy of ``arguments`` with the server's ``_caller`` set and every
@@ -378,5 +393,6 @@ def prepare(
         subcommand=arguments.get('subcommand'),
         pipe_id=arguments.get('pipeId'),
         trace_level=trace_level,
+        trace_number=trace_number,
     )
     return prepared
