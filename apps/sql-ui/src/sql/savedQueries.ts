@@ -24,19 +24,14 @@
 // SQL — SAVED QUERIES (named statements per connection, in workspace prefs)
 // =============================================================================
 //
-// The shared saved-queries store (shared/explorer savedQueries.ts) with SQL's
-// key and field: entries under `sql.savedQueries`, a map from endpoint key to
-// a list of { id, name, sql, at }. The size cap counts the whole key, across
-// connections. The key and the entry fields must never be renamed: that would
-// orphan every user's saved queries.
+// The shared store with SQL's key and field: `sql.savedQueries` maps endpoint
+// key to a list of { id, name, sql, at }; the size cap counts the whole key.
 // =============================================================================
 
 import { createSavedQueriesStore } from 'shared/explorer';
 
 /** SQL's saved-queries store. */
 export const savedQueries = createSavedQueriesStore({ prefKey: 'sql.savedQueries', textField: 'sql', noun: 'statement', comment: '--', sizeAcross: 'all' });
-
-export const { editSavedQueries, newSavedQuery } = savedQueries;
 
 /** Where saved queries are stored, said plainly (as the history drawer does). */
 export const SAVED_PRIVACY_NOTICE = 'Saved in your RocketRide workspace file on the server, not in this browser. Statements are stored as typed, including literal values, never their results.';

@@ -504,8 +504,7 @@ is kept, but two edits at the same instant can still overwrite each other.
 Two browser windows or tabs each keep their own copy of your preferences, so,
 as with history, a save in one can overwrite a save made in the other.
 The drawer shows stored values within the same bounds: at most 50, names on
-one line, and no statement over the cap. A save whose write is not kept (no
-preferences available) says so instead of reporting it saved.
+one line, and no statement over the cap.
 
 ## Ask
 

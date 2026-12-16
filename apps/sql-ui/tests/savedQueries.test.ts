@@ -21,22 +21,35 @@
 // SOFTWARE.
 
 // =============================================================================
-// SAVED QUERIES — the `sql.savedQueries` pref as stored (the store is shared/explorer's)
+// SAVED QUERIES — the `sql.savedQueries` pref as stored, SQL's own sentences (the store is shared/explorer's)
 // =============================================================================
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { editSavedQueries, newSavedQuery } from '../src/sql/savedQueries';
+import { savedQueries } from '../src/sql/savedQueries';
 
 const KEY = 'acme.p1:db_1';
+const { editSavedQueries, newSavedQuery } = savedQueries;
+
+function prefsFile() {
+	const values: Record<string, unknown> = {};
+	return { values, getPref: (key: string): unknown => values[key], setPref: (key: string, value: unknown): void => void (values[key] = JSON.parse(JSON.stringify(value))) };
+}
 
 describe('saved queries', () => {
 	it('stores each query under sql.savedQueries as { id, name, sql, at }', () => {
-		const values: Record<string, unknown> = {};
-		const prefs = { getPref: (key: string): unknown => values[key], setPref: (key: string, value: unknown): void => void (values[key] = JSON.parse(JSON.stringify(value))) };
+		const prefs = prefsFile();
 		const query = newSavedQuery('Open orders', 'SELECT * FROM orders WHERE open', 1);
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'add', query }), null);
 		const stored = JSON.stringify({ [KEY]: [{ id: query.id, name: 'Open orders', sql: 'SELECT * FROM orders WHERE open', at: 1 }] });
-		assert.equal(JSON.stringify(values['sql.savedQueries']), stored);
+		assert.equal(JSON.stringify(prefs.values['sql.savedQueries']), stored);
+	});
+
+	it('caps the whole key across connections, and names a save from a leading -- comment', () => {
+		const prefs = prefsFile();
+		const near = newSavedQuery('Near', 'x'.repeat(16 * 1024));
+		const results = Array.from({ length: 20 }, (_, i) => editSavedQueries(prefs, `c${i}`, { action: 'add', query: near }));
+		assert.equal(results.find(Boolean), 'Not saved: saved queries are full (256 KB across all connections). Delete some to save more.');
+		assert.equal(savedQueries.suggestQueryName('-- Open orders\nSELECT 1'), 'Open orders');
 	});
 });

@@ -24,19 +24,14 @@
 // EXPLORER — SAVED QUERIES (named query text per connection, in workspace prefs)
 // =============================================================================
 //
-// Each app stores under its own prefs key a map from endpoint key to a list,
-// newest first, and names the entry field that holds the text. A prefs write
-// replaces the whole key, so every edit re-reads the key and applies ONE
-// change to what it finds: another realm's entries survive, and an entry
-// another realm deleted is not brought back. Two writes at the same instant
-// can still race (last writer wins). Each write is read back, so a write
-// dropped where no prefs provider is mounted is reported, never announced as
-// saved. Nothing stored is trimmed: a save past a bound is refused with a
-// sentence, and a read applies the same bounds to what it shows. Only
-// entries the drawer shows count toward the count cap, so a delete there
-// always frees a place; entries this build cannot read are kept as stored.
-// The keys and the entry fields must never be renamed: that would orphan
-// every user's saved queries.
+// Each app's prefs key maps endpoint key to a list, newest first. A write
+// replaces the whole key, so every edit re-reads it and applies ONE change:
+// another realm's entries survive and its deletes stay deleted (two writes
+// at the same instant still race). Each write is read back, so one dropped
+// where no prefs provider is mounted is reported, never announced as saved.
+// A save past a bound is refused with a sentence; a read applies the same
+// bounds; entries this build cannot read are kept. The keys and entry fields
+// must never be renamed: that would orphan every user's saved queries.
 // =============================================================================
 
 import type { IPrefsApi } from 'shell';
@@ -70,10 +65,7 @@ export interface SavedQueriesOptions<F extends string> {
 	noun: string;
 	/** The line comment marker a suggested name skips, e.g. `--`. */
 	comment: string;
-	/**
-	 * What the size cap counts: what this connection's drawer shows (a delete
-	 * there always frees space), or the whole stored map across connections.
-	 */
+	/** What the size cap counts: this connection's drawer (a delete there frees space), or every connection. */
 	sizeAcross: 'connection' | 'all';
 }
 

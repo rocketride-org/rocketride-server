@@ -24,19 +24,15 @@
 // GRAPH — SAVED QUERIES (named Cypher per connection, in workspace prefs)
 // =============================================================================
 //
-// The shared saved-queries store (shared/explorer savedQueries.ts) with
-// Graph's key and field: entries under `graph.savedQueries`, a map from
-// endpoint key to a list of { id, name, cypher, at }. The size cap counts
-// what this connection's drawer shows. The key and the entry fields must
-// never be renamed: that would orphan every user's saved queries.
+// The shared store with Graph's key and field: `graph.savedQueries` maps
+// endpoint key to a list of { id, name, cypher, at }; the size cap counts
+// what this connection's drawer shows.
 // =============================================================================
 
 import { createSavedQueriesStore } from 'shared/explorer';
 
 /** Graph's saved-queries store. */
 export const savedQueries = createSavedQueriesStore({ prefKey: 'graph.savedQueries', textField: 'cypher', noun: 'query', comment: '//', sizeAcross: 'connection' });
-
-export const { editSavedQueries, newSavedQuery } = savedQueries;
 
 /** Where saved queries are stored, said plainly. */
 export const SAVED_PRIVACY_NOTICE = 'Saved in your RocketRide workspace file on the server, not in this browser. Queries are stored as typed, including literal values, never their results.';

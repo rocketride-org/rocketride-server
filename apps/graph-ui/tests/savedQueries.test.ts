@@ -26,18 +26,20 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { replacesUnrunText } from '../src/views/QueryView';
-import { editSavedQueries, newSavedQuery } from '../src/userData/savedQueries';
+import { savedQueries } from '../src/userData/savedQueries';
 import { prefsFile } from './prefsFile';
 
 const KEY = 'acme.movies:neo4j_1';
+const { editSavedQueries, newSavedQuery } = savedQueries;
 
 describe('saved queries', () => {
-	it('stores each query under graph.savedQueries as { id, name, cypher, at }', () => {
+	it('stores each query under graph.savedQueries as { id, name, cypher, at }, named from a leading // comment', () => {
 		const prefs = prefsFile().realm();
 		const query = newSavedQuery('Actors', 'MATCH (p:Person) RETURN p', 1);
 		assert.equal(editSavedQueries(prefs, KEY, { action: 'add', query }), null);
 		const stored = JSON.stringify({ [KEY]: [{ id: query.id, name: 'Actors', cypher: 'MATCH (p:Person) RETURN p', at: 1 }] });
 		assert.equal(JSON.stringify(prefs.getPref('graph.savedQueries')), stored);
+		assert.equal(savedQueries.suggestQueryName('// Actors\nMATCH (p) RETURN p'), 'Actors');
 	});
 
 	it('says so when the prefs drop the write (no provider mounted), instead of reporting a save', () => {

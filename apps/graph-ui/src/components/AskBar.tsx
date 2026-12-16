@@ -43,20 +43,11 @@ const WORDING: AskBarWording = {
 	},
 };
 
-/** Props for the {@link AskBar} component. */
-export interface AskBarProps {
-	/** The connection the question is about. */
-	session: GraphSession;
-	/** Put the node's Cypher into the editor, with the question asked. */
-	onDraft: (cypher: string, question: string) => void;
-}
-
 /**
- * The Ask bar. Usable Cypher goes to `onDraft`; Run is the editor's own Run.
+ * The Ask bar. Usable Cypher goes to `onDraft` (into the editor, with the question asked); Run is the editor's own Run.
  *
- * @param props - {@link AskBarProps}.
+ * @param props.session - The connection the question is about.
+ * @param props.onDraft - Puts the node's Cypher into the editor.
  * @returns The bar.
  */
-export const AskBar: React.FC<AskBarProps> = ({ session, onDraft }) => <SharedAskBar scope={session} wording={WORDING} ask={(question, current) => askForDraft(session, question, current, onDraft)} />;
-
-export default AskBar;
+export const AskBar: React.FC<{ session: GraphSession; onDraft: (cypher: string, question: string) => void }> = ({ session, onDraft }) => <SharedAskBar scope={session} wording={WORDING} ask={(question, current) => askForDraft(session, question, current, onDraft)} />;
