@@ -967,12 +967,6 @@ def run():
     # engine whose C++ and Python halves do not match fails here, at its start
     import ai.web.metrics  # noqa: F401
 
-    # The tests' way into the egress gateway closes for good: from here this
-    # process is an engine, and node code never reaches it
-    from rocketlib.gateway import _gateway_is_set, _seal_test_gateway, setNodeGateway
-
-    _seal_test_gateway()
-
     # Inject mock modules path if set (for testing): RR_MOCK, which the server
     # hands its engines by name. Imported here, not at the top: importing
     # ai.common resolves its requirements, which this process does later anyway
@@ -981,6 +975,17 @@ def run():
     mock_path = mocks_path()
     if mock_path:
         sys.path.insert(0, mock_path)
+
+    # The operator's outbound proxy and CA file (RR_OUTBOUND_PROXY, RR_OUTBOUND_CA_FILE), from this task's
+    # own environment, before any node is loaded: every node's own client takes them from here. A value
+    # that cannot be used (a CA file that is not in this task, say) stops the task now, in words that
+    # name the variable, not on its first call out
+    from ai.common.utils import outbound
+
+    # Normalised first, in this process's environment: the engine's C++ connectors read the CA file's
+    # path from there (engLib/egress), with no stripping and following no symbolic link
+    outbound.normalize_environment()
+    outbound.set_current(outbound.read_settings())
 
     # Start the global event loop for async operations
     _start_event_loop()
@@ -993,12 +998,6 @@ def run():
     # `from ai.node import shared_web_server` inside their _run().
     global shared_web_server
     shared_web_server, _shared_web_server_future = _setup_shared_web_server()
-
-    # The engine's one egress-gateway call: the data server made it as
-    # it started; an engine without one makes it here, with none, so node
-    # code finds it made and can install nothing
-    if not _gateway_is_set():
-        setNodeGateway(None)
 
     # CRITICAL — `__main__` vs `ai.node` module duality.
     #

@@ -69,8 +69,8 @@ def _build_import_stubs():
     rocketlib.engine = importlib.import_module('rocketlib.engine')
     rocketlib.config = importlib.import_module('rocketlib.config')
     # The real gateway errors: bot mode catches the no-connection refusal by its class
-    rocketlib.GatewayError = importlib.import_module('rocketlib.gateway').GatewayError
-    rocketlib.NoConnectionError = importlib.import_module('rocketlib.gateway').NoConnectionError
+    rocketlib.GatewayError = importlib.import_module('rocketlib.server').GatewayError
+    rocketlib.NoConnectionError = importlib.import_module('rocketlib.server').NoConnectionError
     rocketlib.tool_function = lambda **kwargs: lambda f: f
     rocketlib.OPEN_MODE = MagicMock()
     rocketlib.warning = lambda *a, **kw: None
@@ -1068,7 +1068,7 @@ class TestIGlobal:
         An older engine saved ``"webhookUrl": ""`` encrypted: the server read it as set (webhook mode) and chose no
         connection, the node decrypts it empty (bot mode). The refusal says what to do, not the bare gateway words.
         """
-        no_connection = importlib.import_module('rocketlib.gateway').NoConnectionError
+        no_connection = importlib.import_module('rocketlib.server').NoConnectionError
 
         def refused():
             raise no_connection('this node has no connection: its service declares none')
@@ -1096,7 +1096,7 @@ class TestIGlobal:
         A webhook URL the server read as set and the node reads empty: the node's stored config declares no slack
         credential and the fetch is refused as ``not_declared``. The sentence says what to do.
         """
-        no_connection = importlib.import_module('rocketlib.gateway').NoConnectionError
+        no_connection = importlib.import_module('rocketlib.server').NoConnectionError
         server = _server(TEST_TOKEN)
         server.refuse('slack', 'not_declared', 'the node does not declare this credential type')
 
@@ -1108,7 +1108,7 @@ class TestIGlobal:
 
     def test_a_webhook_url_saved_empty_names_the_setting_never_a_variable(self):
         """The refusal names the node's Incoming Webhook URL setting and the Slack connection, never a variable."""
-        no_connection = importlib.import_module('rocketlib.gateway').NoConnectionError
+        no_connection = importlib.import_module('rocketlib.server').NoConnectionError
         server = _server(TEST_TOKEN)
         server.refuse('slack', 'not_declared', 'the node does not declare this credential type')
 

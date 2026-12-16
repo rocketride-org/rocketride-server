@@ -254,10 +254,13 @@ itself, the `requires_server` marker; mark a new test that way or
 `container:test` will not run it.
 
 For the two `nodes:test` lines, expect the same counts as under spawn, except
-the database door tests (those
-with a `rig` fixture): a task in a container or a pod has no doors yet, so
-they skip. So does the case of each node with the `filesystem` capability
-(`local_text_output`): such a task refuses it before it starts. Unless
+two kinds. The case of each node with the `filesystem` capability
+(`local_text_output`) skips: such a task refuses it before it starts. And the door
+tests (those with a `rig` fixture) are deselected, so they are in neither the
+passed nor the skipped count: they build their pipeline from the
+`test_doors` node, and a test node is left out of the node image. A node's doors
+themselves (`self.state`, `self.files`, `self.database`, `self.vector` and
+`self.graph`) go over the task's connection to the engine under every runtime. Unless
 `--taskserver` names one, the builder starts a test server of its own and prints
 `Server ready on port <port> (mocks enabled, runtime <name>)`.
 

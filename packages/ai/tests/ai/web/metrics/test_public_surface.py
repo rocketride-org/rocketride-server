@@ -34,7 +34,7 @@ closes a tree or takes the snapshot is the engine's, behind a leading
 underscore.
 
 THE LIMIT. Closed, and tested here: every public call node code can
-make (metrics, rocketlib.process, rocketlib.gateway, the metering names of
+make (metrics, rocketlib.process, rocketlib.server, the metering names of
 rocketlib and engLib), and the accidents (a figure, name or event the engine
 could not write, an unbounded snapshot or a line too long for the server's
 reader, a context captured in one request and run in another's step).
@@ -81,7 +81,7 @@ metrics_package = importlib.import_module('ai.web.metrics')
 metrics_module = importlib.import_module('ai.web.metrics.metrics')
 cpu_module = importlib.import_module('ai.web.metrics.cpu')
 taskhook = importlib.import_module('ai.web.metrics.taskhook')
-gateway_module = importlib.import_module('rocketlib.gateway')
+gateway_module = importlib.import_module('rocketlib.server')
 
 
 # ============================================================================
@@ -728,23 +728,6 @@ case('kept', lambda: (len(written), '3' in m._build_snapshot()['traces']))
         assert self._case(lines, 'kept') == 'ok (0, True)'
         assert not [line for line in lines if line.startswith('>MET*')]
 
-    def test_the_egress_gateway_is_set_once_and_the_tests_way_in_is_closed(self, tmp_path):
-        """R389: after the engine's one setNodeGateway and its start (ai.node seals the tests' way in), nothing changes the gateway."""
-        lines = self._run(
-            tmp_path,
-            """
-from rocketlib import gateway
-gateway.setNodeGateway(None)  # the engine's one call: this engine installs no gateway
-gateway._seal_test_gateway()  # what ai.node does first thing
-case('node', lambda: gateway.setNodeGateway(object()))
-case('none', lambda: gateway.setNodeGateway(None))
-case('swap', lambda: gateway._test_gateway(object()))
-case('reset', lambda: gateway._test_gateway(None, unset=True))
-""",
-        )
-        for name in ('node', 'none', 'swap', 'reset'):
-            assert self._case(lines, name) == 'refused RuntimeError', name
-
     def test_the_pipe_gate_is_set_once(self, tmp_path):
         """The engine's one setPipeGate call (None on an engine that is not hosted) is the only one."""
         lines = self._run(
@@ -933,20 +916,16 @@ CONST_CLASS_ALLOWED = {
     '_EngineExecutor': (ThreadPoolExecutor, set()),
 }
 
-#: The public names of ``rocketlib.gateway``
+#: The public names of ``rocketlib.server``
 CONST_GATEWAY_MODULE_ALLOWED = {
-    # The error self.server raises when the engine has no gateway installed
+    # The base of the errors a node catches from self.server
     'GatewayError',
     # Its subclass for a node with no connection of its own (a mode the server and the node read apart)
     'NoConnectionError',
-    # The gateway's interface type: its own bodies do nothing, and installing one is the engine's one call
-    'NodeGatewayLike',
     # self.server's type: the node's own credential's value (CONST_NODE_SERVER_ALLOWED)
     'NodeServer',
     # The unbound self.server every node without a credential shares
     'node_server',
-    # The engine's one call at its start; every later one is refused and logged
-    'setNodeGateway',
 }
 
 #: The public members of ``NodeServer``, the engine's server a node's ``self.server`` wraps. A node asks
@@ -957,14 +936,12 @@ CONST_NODE_SERVER_ALLOWED = {
 
 #: The metering names of top-level ``rocketlib`` and of the engine's ``engLib`` bindings
 CONST_ROCKETLIB_METERING_ALLOWED = {
-    # The error self.server raises when the engine has no gateway installed
+    # The base of the errors a node catches from self.server
     'GatewayError',
     # Reads the engine's busy CPU; changes nothing
     'busyCpuMs',
     # Asks the engine to send its own snapshot now; takes nothing
     'monitorMetrics',
-    # The engine's one call at its start; every later one is refused and logged
-    'setNodeGateway',
 }
 CONST_ENGLIB_METERING_ALLOWED = {
     # Reads the engine's busy CPU; changes nothing
@@ -1095,7 +1072,7 @@ class TestPublicSurface:
             'ai.web.metrics.cpu',
             'ai.web.metrics.taskhook',
             'rocketlib.process',
-            'rocketlib.gateway',
+            'rocketlib.server',
         ],
     )
     def test_a_module(self, module, allowed):
@@ -1110,7 +1087,7 @@ class TestPublicSurface:
             'cpu',
             'taskhook',
             'rocketlib.process',
-            'rocketlib.gateway',
+            'rocketlib.server',
             'rocketlib',
             'engLib',
         ],

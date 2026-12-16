@@ -697,7 +697,7 @@ async def refresh_declarations() -> None:
     from ai.account.audience import PUBLIC_AUDIENCE, audience_fields
     from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
     from ai.account.pipe_deploy import pipe_serving_block_of
-    from ai.egress.credential_types import forget_credential_types
+    from ai.credentials.credential_types import forget_credential_types
 
     _refreshes_begun += 1
     begun = _refreshes_begun
@@ -751,7 +751,7 @@ def _unknown_types(nodes: Iterable[Dict[str, Any]]) -> List[str]:
     Returns:
         The type names, each once.
     """
-    from ai.egress.credential_types import credential_types
+    from ai.credentials.credential_types import credential_types
 
     table = credential_types()
     unknown: Set[str] = set()

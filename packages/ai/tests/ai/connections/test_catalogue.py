@@ -45,10 +45,10 @@ RESOLVED = {
 def test_the_catalogue_is_every_type_the_engine_parsed(monkeypatch):
     """A type the egress proxy does not serve is still a type a connection can be of."""
     monkeypatch.setattr(
-        'ai.egress.credential_types.load_credential_types',
+        'ai.credentials.credential_types.load_credential_types',
         lambda: {'qdrant': RESOLVED, 'signed': {'label': 'S'}, 'bad': 'x'},
     )
-    monkeypatch.setattr('ai.egress.credential_types.credential_types', lambda: {})
+    monkeypatch.setattr('ai.credentials.credential_types.credential_types', lambda: {})
 
     assert sorted(catalogue.catalogue_types()) == ['qdrant', 'signed']
 
@@ -93,3 +93,85 @@ def test_field_paths_split_plain_and_secret_fields_with_their_required_flag():
 
     assert plain == {'url': True, 'scopes': False}
     assert secret == {'apikey': False}
+
+
+#: The connection types the shipped nodes declare, as the engine parses them
+SHIPPED_TYPES = (
+    'anthropic',
+    'aparavi',
+    'apify',
+    'arangodb',
+    'astra',
+    'atlas',
+    'azure_blob',
+    'bland',
+    'butterbase',
+    'chroma',
+    'clickhouse',
+    'cognee',
+    'cohere',
+    'crustdata',
+    'dashscope',
+    'daytona',
+    'deepl',
+    'deepseek',
+    'discord',
+    'elasticsearch',
+    'elevenlabs',
+    'exa',
+    'falkordb',
+    'firecrawl',
+    'firestore',
+    'gemini',
+    'git',
+    'github',
+    'gmi',
+    'gohighlevel',
+    'google_sheets',
+    'google_storage',
+    'guild',
+    'hotdata',
+    'http',
+    'hydradb',
+    'landing_ai',
+    'laserdata',
+    'llamaparse',
+    'mariadb',
+    'masky',
+    'mcp',
+    'mem0',
+    'memory_redis',
+    'microsoft_users',
+    'milvus',
+    'minimax',
+    'mistral',
+    'moonshot',
+    'mysql',
+    'n8n',
+    'nebius',
+    'neo4j',
+    'notion',
+    'openai',
+    'openai_compatible',
+    'opensearch',
+    'oura',
+    'perplexity',
+    'pipedrive',
+    'postgres',
+    'qdrant',
+    'qianfan',
+    'redis',
+    'reducto',
+    'rime',
+    's3',
+    'sharepoint',
+    'slack',
+    'tavily',
+    'telegram',
+    'tenki',
+    'twelvelabs',
+    'v0',
+    'xai',
+    'xtrace',
+    'zai',
+)

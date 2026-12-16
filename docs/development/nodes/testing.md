@@ -569,7 +569,7 @@ everything its `test` task runs:
 
 | Task | Runs first | Then |
 | --- | --- | --- |
-| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the node tests marked `full` (`nodes/test`, and the static checks in `tests/`), then the doors' tests of the ai package (`packages/ai/tests/ai/egress/doors`), their `slow` cases each in a process of its own | `nodes:test` |
+| `nodes:test-full` | the full node tests (`test_*_full.py`: the `fulltest` profiles, below), then the node tests marked `full` (`nodes/test`, and the static checks in `tests/`), then the doors' tests of the ai package (`packages/ai/tests/ai/doors`), their `slow` cases each in a process of its own | `nodes:test` |
 | `ai:test-full` | the ai tests marked `full` (each one marked in its file, and every test of the files listed in `packages/ai/tests/conftest.py`), then the ones marked `slow`, each in a process of its own | `ai:test` |
 | `client-python:test-full` | the Python client's tests marked `full`, on a test server | `client-python:test` |
 | `client-typescript:test-full` | the TypeScript client's `*.full.test.*` files, on a test server | `client-typescript:test` |

@@ -41,7 +41,7 @@ import pytest
 import rocketlib
 
 from ai.common import node_config
-from ai.egress.keyring import set_keyring_backend
+from ai.credentials.keyring import set_keyring_backend
 from ai.modules.task import task_credentials
 from ai.modules.task.task_credentials import (
     REASON_NOT_CHOSEN,

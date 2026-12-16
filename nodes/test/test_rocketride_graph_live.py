@@ -28,7 +28,7 @@
 Runs the node end to end on PG16 + Apache AGE (1.5.0 or 1.6.0, the versions
 with their own Cypher rules) through the graph door: the
 node's instance hands its hooks a door, and the door's operations run in the
-gateway's AGE backend (``ai.egress.doors.graph.GraphBackend``) on a target
+gateway's AGE backend (``ai.doors.graph.GraphBackend``) on a target
 whose URL is the test database. The door here is an in-process adapter that
 sends the interface's arguments (the doors interface §2) to the
 backend and maps its errors to rocketlib's classes, as the doors service and
@@ -52,7 +52,7 @@ is unreachable.
 
 What moved out with the AGE execution: the READ ONLY transaction and the
 prepared-statement cleanup after a failed EXECUTE are the backend's own
-statements on its own connection, so ``ai/egress/doors/test_graph.py`` proves
+statements on its own connection, so ``ai/doors/test_graph.py`` proves
 them; here the node proves what a user sees of them (a write refused on the
 read path, a door that stays usable after failed statements).
 """
@@ -91,15 +91,15 @@ if _DB_TESTS_REQUIRED:
     import antlr4  # noqa: F401
     import psycopg2
 
-    from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
-    from ai.egress.doors.graph import GraphBackend
+    from ai.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
+    from ai.doors.graph import GraphBackend
 else:
     psycopg2 = pytest.importorskip('psycopg2')
     pytest.importorskip('antlr4')
     # The gateway's AGE backend, imported before the node's stubs go in
-    _graph_backend = pytest.importorskip('ai.egress.doors.graph')
+    _graph_backend = pytest.importorskip('ai.doors.graph')
     GraphBackend = _graph_backend.GraphBackend
-    from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
+    from ai.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
 
 
 def _db_reachable() -> bool:

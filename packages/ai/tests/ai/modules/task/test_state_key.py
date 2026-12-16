@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from ai.egress.keyring import AccountRef
+from ai.credentials.keyring import AccountRef
 from ai.modules.task import state_key
 from ai.modules.task.task_credentials import _plain_field, fill_state_key
 

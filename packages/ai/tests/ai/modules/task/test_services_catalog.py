@@ -118,16 +118,14 @@ async def test_the_list_drops_the_schema_the_paths_and_the_internal_nodes(monkey
 
 
 @pytest.mark.asyncio
-async def test_the_list_carries_a_sources_kind_and_a_nodes_door_probe(monkeypatch, tmp_path):
+async def test_the_list_carries_a_sources_kind(monkeypatch, tmp_path):
     raw = _engine(monkeypatch, tmp_path)
     raw['services']['ocr']['sourceKind'] = 'request'
-    raw['services']['ocr']['probe'] = {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
 
     services = (await services_catalog.get_summary(None))['services']
 
     assert services['ocr']['sourceKind'] == 'request'
-    assert services['ocr']['probe'] == {'door': 'graph', 'scope': 'scope', 'graph': 'graph'}
-    assert 'sourceKind' not in services['ocr_twin'] and 'probe' not in services['ocr_twin']
+    assert 'sourceKind' not in services['ocr_twin']
 
 
 @pytest.mark.asyncio

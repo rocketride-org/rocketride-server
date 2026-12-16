@@ -878,7 +878,7 @@ class Store:
         The FileStore behind a node's ``self.files``: the ``.node-storage`` folder of one resolved scope (plan 5.7).
 
         The server builds it per request from the scope the binding resolved
-        to (``door_scope.resolve_door_scope``), never from anything the engine
+        to (``ai.doors.scope.resolve_door_scope``), never from anything the engine
         subprocess says, so a node can neither name nor reach another scope's
         folder. The engine context is the most restricted one: plain relative
         paths inside the folder, every root refused.

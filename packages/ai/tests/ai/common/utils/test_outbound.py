@@ -22,6 +22,8 @@ import urllib.request
 from pathlib import Path
 
 import httpx
+import os
+
 import pytest
 
 from ai.common.utils import outbound
@@ -41,9 +43,7 @@ from ai.common.utils.outbound import (
     connection_context,
     connection_httpx_kwargs,
     connection_roots_pem,
-    from_section,
     httpx_kwargs,
-    launch_members,
     outbound_session,
     read_settings,
     requests_kwargs,
@@ -53,7 +53,6 @@ from ai.common.utils.outbound import (
     urllib_opener,
     with_operator_roots,
 )
-from ai.modules.task.launcher.base import is_secret_egress_key
 
 _TLS_HELPER = Path(__file__).with_name('tls_test_server.py')
 _spec = importlib.util.spec_from_file_location('outbound_tls_test_server', _TLS_HELPER)
@@ -135,7 +134,7 @@ def test_only_the_certificate_blocks_are_carried_and_a_private_key_is_refused(ca
     assert 'BEGIN' not in str(refused.value)
 
 
-def test_a_bundle_larger_than_a_launch_carries_is_refused_at_start_naming_the_limit(ca, tmp_path, monkeypatch):
+def test_a_bundle_larger_than_the_setting_holds_is_refused_at_start_naming_the_limit(ca, tmp_path, monkeypatch):
     _cert, _key, pem = ca
     monkeypatch.setattr(outbound, 'MAX_CA_BYTES', len(pem) - 1)
     path = tmp_path / 'big.pem'
@@ -159,36 +158,6 @@ def test_a_ca_file_that_cannot_be_used_stops_the_start(tmp_path):
 
 
 # ==== Carried to the engine: the password under a secret member's name ============
-
-
-def test_the_launch_members_carry_the_password_only_under_a_name_the_task_file_leaves_out(ca):
-    _cert, _key, pem = ca
-    members = launch_members(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
-    assert members == {
-        'outboundProxy': 'http://proxy.corp.example:3128',
-        'outboundProxyToken': 'ops:pw',
-        'outboundCaPem': pem,
-    }
-    # The task file keeps what is not secret; the token rides the launch line alone (and egress.cpp masks it)
-    assert [name for name in members if is_secret_egress_key(name)] == ['outboundProxyToken']
-    assert launch_members(None) == {} and launch_members(Outbound(proxy='http://p:1')) == {
-        'outboundProxy': 'http://p:1'
-    }
-
-
-def test_an_engine_reads_the_setting_back_from_its_launch_section(ca):
-    _cert, _key, pem = ca
-    section = {
-        'runtime': 'spawn',
-        'host': '127.0.0.1',
-        'ports': {},
-        'token': 't',
-        **launch_members(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem)),
-    }
-    assert from_section(section) == Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem)
-    # A section with none, no section, or a member of the wrong type: none
-    assert from_section({'runtime': 'spawn'}) is None and from_section(None) is None
-    assert from_section({'outboundProxy': 7}) is None
 
 
 # ==== A node's client: unchanged when unset, the operator's when set ==============
@@ -272,19 +241,6 @@ def test_a_clients_own_verify_keeps_its_choice_with_the_operators_roots_beside_i
     own = ssl.create_default_context(cafile=cert)
     before = len(own.get_ca_certs())
     assert with_operator_roots(own) is own and len(own.get_ca_certs()) >= before
-
-
-def test_the_engines_setting_is_read_once_from_its_launch_line(monkeypatch):
-    """Inside an engine, the first call reads engLib.launchEgress(); later calls keep what it read."""
-    import sys
-    import types
-
-    reads = []
-    fake = types.SimpleNamespace(launchEgress=lambda: reads.append(1) or {'outboundProxy': 'http://p.example:8080'})
-    monkeypatch.setitem(sys.modules, 'engLib', fake)
-    monkeypatch.setattr(outbound, '_current', outbound._UNREAD)
-    assert outbound.current() == Outbound(proxy='http://p.example:8080')
-    assert outbound.current() == Outbound(proxy='http://p.example:8080') and reads == [1]
 
 
 def test_roots_pem_is_certifis_roots_then_the_operators_then_the_connections():
@@ -1076,3 +1032,65 @@ def test_every_connection_helper_refuses_a_ca_over_the_limit_in_the_same_words(c
     assert str(refused.value).startswith('sslrootcert is over 64 KB: ')
     # The same certificate within the limit builds
     build(own)
+
+
+def test_a_process_has_no_setting_until_it_sets_one_and_a_task_sets_its_own_from_its_environment(ca, monkeypatch):
+    """The server's own process sets none; a task sets what its environment names, read as the server reads it."""
+    from ai.common.utils import outbound
+
+    set_current(None)
+    assert outbound.current() is None
+    # Having the variables in the environment is not enough: the task's entry sets it (ai.node)
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pw@proxy.corp.example:3128')
+    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(ca[0]))
+    assert outbound.current() is None
+    set_current(read_settings())
+    try:
+        assert outbound.current().proxy == 'http://proxy.corp.example:3128'
+        assert outbound.current().proxy_auth == 'ops:pw' and 'BEGIN CERTIFICATE' in outbound.current().ca_pem
+    finally:
+        set_current(None)
+
+
+def test_the_two_variables_are_put_in_one_form_where_they_are_read(ca, tmp_path, monkeypatch):
+    """Stripped; the CA file absolute and no symbolic link; a value of spaces alone is no value.
+
+    Failing first: the server read the stripped value and its tasks the padded one, a relative path meant another
+    file in a task (started in another directory), and the engine's C++ reader, which follows no link, read no CA.
+    """
+    from ai.common.utils import outbound
+
+    folder = tmp_path / 'certs'
+    folder.mkdir()
+    cert = folder / 'operator.pem'
+    cert.write_text(ca[2], encoding='ascii')
+    monkeypatch.chdir(tmp_path)
+    environ = {'RR_OUTBOUND_PROXY': '  http://proxy.corp.example:3128 ', 'RR_OUTBOUND_CA_FILE': ' certs/operator.pem '}
+
+    outbound.normalize_environment(environ)
+
+    assert environ['RR_OUTBOUND_PROXY'] == 'http://proxy.corp.example:3128'
+    assert environ['RR_OUTBOUND_CA_FILE'] == os.path.realpath(str(cert)) and os.path.isabs(
+        environ['RR_OUTBOUND_CA_FILE']
+    )
+    # What a task started in another directory reads is the same file
+    monkeypatch.chdir(folder)
+    assert read_settings(environ).ca_pem.strip() == ca[2].strip()
+
+    # A symbolic link is resolved to its file, where the platform lets one be made
+    link = tmp_path / 'link.pem'
+    try:
+        link.symlink_to(cert)
+    except OSError:
+        pass
+    else:
+        linked = {'RR_OUTBOUND_CA_FILE': str(link)}
+        outbound.normalize_environment(linked)
+        assert linked['RR_OUTBOUND_CA_FILE'] == os.path.realpath(str(cert)) and not os.path.islink(
+            linked['RR_OUTBOUND_CA_FILE']
+        )
+
+    # Spaces alone are no value; an unset variable stays unset
+    blank = {'RR_OUTBOUND_PROXY': '   ', 'RR_OUTBOUND_CA_FILE': ' '}
+    outbound.normalize_environment(blank)
+    assert blank == {} and read_settings(blank) is None

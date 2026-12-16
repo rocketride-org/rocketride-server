@@ -23,7 +23,7 @@
 
 //-----------------------------------------------------------------------------
 // The egress accessor for the C++ nodes (egress proxy plan §8, E5 piece A).
-// The credential cases are ai.egress.client.credential's own outputs for the
+// The credential cases are ai.doors.client.credential's own outputs for the
 // same inputs, so the two clients agree.
 //-----------------------------------------------------------------------------
 

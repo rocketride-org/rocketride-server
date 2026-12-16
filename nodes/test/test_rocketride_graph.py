@@ -752,3 +752,35 @@ def test_a_refusal_is_never_read_as_a_validation_verdict():
 
     with pytest.raises(_DoorRefused):
         _global()._validate_query('MATCH (n) RETURN n', session=_Refusing(), settings=_settings())
+
+
+# ---------------------------------------------------------------------------
+# The scope schema (services.json)
+# ---------------------------------------------------------------------------
+
+
+def _services() -> Dict[str, Any]:
+    """The node's services.json, its // comments and trailing commas removed."""
+    text = (_NODE_DIR / 'services.json').read_text(encoding='utf-8')
+    out: List[str] = []
+    i, in_string = 0, False
+    while i < len(text):
+        c = text[i]
+        if in_string:
+            out.append(c)
+            if c == '\\':
+                out.append(text[i + 1])
+                i += 2
+                continue
+            in_string = c != '"'
+            i += 1
+            continue
+        if c == '"':
+            in_string = True
+        elif text.startswith('//', i):
+            while i < len(text) and text[i] != '\n':
+                i += 1
+            continue
+        out.append(c)
+        i += 1
+    return json.loads(re.sub(r',(\s*[}\]])', r'\1', ''.join(out)))

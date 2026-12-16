@@ -517,7 +517,10 @@ jobs:
   #
   #  The build job packs a bundle only for an engine it compiled itself, and
   #  uploads it only after aptest and engtest passed on it (`builder
-  #  engine:test`). This job puts those bundles into the `engine-cache` release
+  #  engine:test`). That test runs for every engine the job compiles, with or
+  #  without the rest of the suites (the `test` input, the ci:test label), so a
+  #  compiled engine is always either published or the build is red. This job
+  #  puts those bundles into the `engine-cache` release
   #  under the signature of their C++ sources, where `builder engine:fetch`
   #  finds them: the next build of the same sources, on any branch, downloads
   #  the engine and the C++ node libraries instead of compiling them.

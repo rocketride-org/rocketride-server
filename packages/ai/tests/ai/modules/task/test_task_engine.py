@@ -99,8 +99,6 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         next_engine_id=lambda: 1,
         node_id=1,
         trace_owners=TraceOwners(),
-        egress_admit=lambda engine, runtime: None,
-        egress_revoke=lambda engine: None,
     )
     # The default runtime, spawn: a hosted engine's launch gets a home of its own (_build_subprocess_env)
     t._launcher = SimpleNamespace(isolated=False)
@@ -1814,23 +1812,6 @@ _OUTBOUND = {
     'RR_OUTBOUND_PROXY': 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128',
     'RR_OUTBOUND_CA_FILE': '/etc/rocketride/operator-ca.pem',
 }
-
-
-@pytest.mark.parametrize(
-    'opt_in',
-    ['rr_outbound_proxy rr_outbound_ca_file', 'RR_OUT*', '*'],
-)
-def test_no_opt_in_puts_the_outbound_setting_in_a_tasks_environment(opt_in):
-    """The operator's outbound proxy (its URL may carry a password) and CA bundle reach an engine on its launch line
-    only: an opt-in, by exact name or by wildcard, never also puts them in its environment, and an unrelated opt-in
-    still passes.
-    """
-    env = filter_subprocess_env(
-        {'PATH': '/usr/bin', 'RR_OTHER': 'x', **_OUTBOUND, 'RR_SUBPROCESS_ENV': f'{opt_in} RR_OTHER'},
-        hosted_or_shared_host=False,
-    )
-    assert not {name.upper() for name in env} & set(_OUTBOUND)
-    assert env['RR_OTHER'] == 'x'
 
 
 def test_a_hosted_opt_in_never_puts_a_flag_only_setting_in_a_tasks_environment():
@@ -4763,7 +4744,6 @@ def _startable_task(monkeypatch):
         next_engine_id=lambda: 1,
         node_id=1,
         # No egress proxy runs: the launch gets no egress block
-        egress_admit=lambda engine, runtime: None,
         # No other engine runs
         engines={},
     )
@@ -5150,12 +5130,11 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
     from ai.modules.task import task_engine
 
     # An engine whose runtime launches a stand-in process. Its run ends through the real
-    # _terminated(), with the teardown stubbed and the egress revocation recorded
+    # _terminated(), with the teardown stubbed
     t, _ = _startable_task(monkeypatch)
     t._status.name = ''
     del t._terminated
     t._teardown = AsyncMock()
-    t._server.egress_revoke = MagicMock()
     spawn = AsyncMock(return_value=SimpleNamespace(pid=4321, returncode=None))
     monkeypatch.setattr(task_engine.asyncio, 'create_subprocess_exec', spawn)
 
@@ -5171,9 +5150,8 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
         await TaskEngine.start_task(t)
     spawn.assert_awaited_once()
 
-    # The run ended as a failed start: the egress token is revoked and the teardown ran, once each
+    # The run ended as a failed start: the teardown ran, once (it is what tells the doors of the end)
     assert t._start_failed is True
-    t._server.egress_revoke.assert_called_once_with(t)
     t._teardown.assert_awaited_once()
 
     # Nothing of a running engine was started: no metrics, no status loop, no begin event

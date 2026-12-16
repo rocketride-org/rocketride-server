@@ -31,8 +31,8 @@ from __future__ import annotations
 
 import pytest
 
-from ai.egress.credentials_file import CredentialsFileError
-from ai.egress.keyring import keyring_backend
+from ai.credentials.credentials_file import CredentialsFileError
+from ai.credentials.keyring import keyring_backend
 from ai.modules.task.task_credentials import REASON_NOT_CHOSEN
 from ai.modules.task.types import TaskError
 

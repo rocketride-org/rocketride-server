@@ -897,7 +897,7 @@ test('a team admin who has never connected a service adds the team’s first con
  * tests run on, written by the engine alone (R269: a type with regions gets
  * its region field there).
  */
-const ENGINE_TYPES = JSON.parse(readFileSync(new URL('../../../../ai/tests/ai/egress/credential_types.json', import.meta.url), 'utf8')) as Record<string, { label: string; description: string; properties: unknown[] }>;
+const ENGINE_TYPES = JSON.parse(readFileSync(new URL('../../../../ai/tests/ai/credentials/credential_types.json', import.meta.url), 'utf8')) as Record<string, { label: string; description: string; properties: unknown[] }>;
 
 test('a connection of a type with regions picks its region in an enum field, the first its default', async () => {
 	const store = await loadedStore();

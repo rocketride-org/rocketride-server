@@ -285,7 +285,7 @@ def test_no_node_reads_the_environment():
 _VALIDATOR_ROOTS = frozenset(sys.stdlib_module_names) | {'__future__', 'rocketlib', 'ai', 'hosting', 'depends', 'nodes'}
 
 #: Modules under ``ai`` that build a provider client: no validator loads them.
-_VALIDATOR_FORBIDDEN = ('ai.egress', 'ai.common.chat')
+_VALIDATOR_FORBIDDEN = ('ai.credentials', 'ai.doors', 'ai.common.chat')
 
 #: Each validator allowed to load a vendor SDK (its path under ``NODES``), and why.
 EXEMPT_VALIDATORS: Dict[str, str] = {

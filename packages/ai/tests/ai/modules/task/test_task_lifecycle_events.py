@@ -980,7 +980,7 @@ async def test_a_server_stop_completes_the_live_runs_recordings_first_and_goes_o
         order.append('egress')
 
     monkeypatch.setattr(task_server_module, 'end_live_runs', end_runs)
-    ts._stop_egress = stop_egress
+    ts._stop_doors = stop_egress
 
     await asyncio.wait_for(ts.shutdown(), 5)
 

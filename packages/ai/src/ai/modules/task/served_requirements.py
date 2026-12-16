@@ -67,7 +67,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from rocketlib import warning
 
-from ai.egress.keyring import keyring_backend
+from ai.credentials.keyring import keyring_backend
 
 from .task_credentials import APP_KEY_PREFIX, app_key_for, is_dev_key, pipeline_requirements
 

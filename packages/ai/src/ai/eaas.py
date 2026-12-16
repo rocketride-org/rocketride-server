@@ -355,9 +355,9 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     # Add our modules
     server.use('clients')
-    # The egress service starts with the task module: enabled and not startable,
-    # the boot stops here, naming why, as the checks above do
-    from ai.modules.task.task_server import EgressStartError
+    # The task module checks the operator's outbound setting as it starts: one it cannot use
+    # stops the boot here, naming the variable, as the checks above do
+    from ai.modules.task.task_server import OutboundStartError
 
     # An engine starts with no node, and the server scans no installed node: it loads the shared core alone,
     # which holds the field definitions a node's settings form is resolved with, and each request resolves
@@ -370,7 +370,7 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     try:
         server.use('task')
-    except EgressStartError as e:
+    except OutboundStartError as e:
         raise SystemExit(str(e)) from None
     server.use('task_http')
     server.use('shell')

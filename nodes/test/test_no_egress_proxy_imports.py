@@ -4,7 +4,7 @@
 # =============================================================================
 
 """
-No node imports the egress proxy (``ai.egress``).
+No node imports the credentials proxy (``ai.credentials``).
 
 A node reaches its provider through the connection the server hands it. One check over
 every node's source replaces the per-node copies of this rule that 47 connection tests
@@ -18,7 +18,7 @@ NODES = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 
 
 def _egress_imports(path):
-    """Every ``ai.egress`` module the file imports, by name."""
+    """Every ``ai.credentials`` module the file imports, by name."""
     for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
@@ -28,7 +28,7 @@ def _egress_imports(path):
             names = [node.module or '']
         else:
             continue
-        yield from (name for name in names if name == 'ai.egress' or name.startswith('ai.egress.'))
+        yield from (name for name in names if name == 'ai.credentials' or name.startswith('ai.credentials.'))
 
 
 def test_no_node_imports_the_egress_proxy():

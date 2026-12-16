@@ -8,8 +8,8 @@ tool_gcs fetches its service account key when the pipeline starts and builds goo
 
 On the stand-in server: one fetch in beginGlobal, the key in the credentials
 the client is built with, a refused fetch fails beginGlobal, endGlobal closes
-the client, and a bucket the connection does not list is refused before
-anything is sent. The client sends on a
+the client, a bucket the connection does not list is refused before anything
+is sent, and the node imports nothing of ``ai.credentials``. The client sends on a
 session of the node's own, which takes no ``.netrc`` login, proxy or CA bundle
 from the environment, nor does the token refresh under it; both are closed at
 the end and on a failed start.

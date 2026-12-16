@@ -458,8 +458,10 @@ def test_a_refusal_is_the_servers_sentence_and_a_transport_failure_a_database_on
     with pytest.raises(DoorRefusalError, match='the limit'):
         refused.begin()
 
-    unreachable = DoorSqlSession(RecordingDoor(schema=DoorError('this engine has no doors: no gateway')), name='@org')
-    with pytest.raises(DatabaseStatementError, match='no doors'):
+    unreachable = DoorSqlSession(
+        RecordingDoor(schema=DoorError('db.schema: this process has no data channel')), name='@org'
+    )
+    with pytest.raises(DatabaseStatementError, match='no data channel'):
         unreachable.schema()
 
 

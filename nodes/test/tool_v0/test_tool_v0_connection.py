@@ -7,7 +7,8 @@
 tool_v0 fetches its v0 key when the pipeline starts and builds its own HTTP client from it.
 
 On the stand-in server: one fetch in beginGlobal, the key in the client's
-constructor, a refused fetch fails beginGlobal, and endGlobal closes the client.
+constructor, a refused fetch fails beginGlobal, endGlobal closes the client,
+and the node imports nothing of ``ai.credentials``.
 """
 
 import importlib.util
