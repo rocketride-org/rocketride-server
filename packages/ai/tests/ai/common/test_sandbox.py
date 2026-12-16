@@ -1378,6 +1378,17 @@ def stand_in(monkeypatch):
     module.READ = functools.partial(int)  # a callable the module holds
     module.BUILTINS_OF = lambda: vars(builtins)  # a call that hands out Python's builtins dict
 
+    class Addable:
+        """A type _guarded_binop does not recognise: its own + makes a brand-new instance every time."""
+
+        def __init__(self, n):
+            self.n = n
+
+        def __add__(self, other):
+            return Addable(self.n + other.n)
+
+    module.ADDABLE_CONST = Addable(1)
+
     class Backwards(list):
         """A list whose reverse order is its own."""
 
@@ -1649,6 +1660,130 @@ def test_operator_dict_union_does_not_check_a_discarded_equal_but_distinct_key()
     assert result == {left_key: 'b'}
     assert id(left_key) in foreign
     assert id(right_key) not in foreign
+
+
+def test_operator_dict_union_checks_a_surviving_value_under_a_discarded_key():
+    """A dict union's value check must not be nested under its key's own survival: for a key both operands
+    share, the LEFT operand's key object is what survives (CPython never swaps it out), but the RIGHT operand's
+    value is what wins. Checking the winning value only when ``id(key) in retained_keys`` is true for the SAME
+    operand's own key would never check it at all for the right operand, since its key is never the one that
+    survives — only the left operand's is (a second review of #4428, on the very fix this test's sibling above
+    was written for).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Dupe:
+        def __eq__(self, other):
+            return isinstance(other, Dupe)
+
+        def __hash__(self):
+            return 42
+
+    left_key, right_key = Dupe(), Dupe()
+    winning_value = object()
+    left_dict = {left_key: 'a'}
+    right_dict = {right_key: winning_value}
+    foreign = {id(left_dict): left_dict, id(right_dict): right_dict}
+    result = sandbox._guarded_binop('|=', left_dict, right_dict, foreign=foreign)
+    assert result == {left_key: winning_value}
+    assert id(winning_value) in foreign
+
+
+def test_operator_dict_union_value_check_tolerates_a_key_whose_hash_only_works_once():
+    """A custom key's ``__hash__``/``__eq__`` already had to succeed once, for the union itself to build a
+    result; looking the key up again, to tell whether its paired value survived, can invoke them a second time.
+    If that second call raises, the sandbox must still remember the value conservatively, not let a native
+    union that already succeeded turn into an uncaught exception here (a second review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    class OnceHashable:
+        def __init__(self):
+            self._used = False
+
+        def __hash__(self):
+            if self._used:
+                raise RuntimeError('hash only works once')
+            self._used = True
+            return 7
+
+        def __eq__(self, other):
+            return self is other
+
+    key = OnceHashable()
+    value = object()
+    left_dict = {key: value}  # the key's one tolerated hash call, spent here
+    foreign = {id(left_dict): left_dict}
+    result = sandbox._guarded_binop('|=', left_dict, {}, foreign=foreign)
+    # Not `result == {key: value}`: building that literal would hash key a third time (the guard's own lookup
+    # already spent the key's second and last tolerated call). list(...)'s tuple equality compares key to
+    # itself by identity (OnceHashable.__eq__), never by hashing it again.
+    assert list(result.items()) == [(key, value)]
+    assert id(value) in foreign
+
+
+def test_remember_refuses_once_the_per_run_registry_is_full():
+    """``_remember`` must fail closed at its budget: a value it never records as foreign is later treated as
+    the script's own, so silently dropping it past some limit (as the diagnostic warning buffer does) would
+    quietly open a mutation hole instead of merely losing a diagnostic (a second review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 2
+    try:
+        foreign = {}
+        sandbox._remember(object(), foreign)
+        sandbox._remember(object(), foreign)
+        assert len(foreign) == 2
+        with pytest.raises(sandbox.SandboxRefusal):
+            sandbox._remember(object(), foreign)
+        assert len(foreign) == 2
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+
+
+def test_remember_does_not_refuse_re_remembering_an_already_known_value():
+    """Re-remembering a value already in the registry must not be refused merely because the registry is at
+    its budget: only a genuinely new entry should ever be refused.
+    """
+    import ai.common.sandbox as sandbox
+
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 1
+    try:
+        foreign = {}
+        value = object()
+        sandbox._remember(value, foreign)
+        sandbox._remember(value, foreign)
+        assert foreign == {id(value): value}
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+
+
+def test_operator_loop_is_refused_once_it_exhausts_the_foreign_registry(stand_in):
+    """End to end: a script whose own working set is fixed but that keeps colliding a foreign operand with
+    itself in a loop (every ``+`` on a value of a type this does not recognise makes a brand-new result,
+    remembered whole) is refused once the per-run registry's budget is spent, not left to grow it without
+    limit for as long as the run's own timeout allows (a second review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'x = h.ADDABLE_CONST\n'
+        'for _ in range(10000):\n'
+        '    x = x + h.ADDABLE_CONST\n'
+        'result = x.n'
+    )
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 100
+    try:
+        out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+    assert out['exit_code'] == 1
+    assert 'reached from outside the script' in out['stderr']
 
 
 def test_operator_item_check_tells_survival_by_identity_not_by_the_items_own_eq():

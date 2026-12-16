@@ -1009,9 +1009,25 @@ def _not_the_scripts(value: Any, foreign: Dict[int, Any] | None) -> bool:
     return foreign is not None and foreign.get(id(value), _UNRECORDED) is value
 
 
+_MAX_FOREIGN_PER_RUN = 100_000  # bounds the host process's own per-run registry of values reached from outside
+# the script (a review of #4428, 2026-12-16): unlike the warning buffer above, this registry cannot just stop
+# growing past some limit and keep going — a value this function never recorded as foreign is later treated as
+# the script's own, so its mutation would not be refused. A script whose fixed working set keeps colliding with
+# an unguarded operator (every "a + b" on a foreign operand makes a brand-new result object, remembered whole
+# when its type is not recognised) can otherwise grow this registry once per loop iteration, unbounded by
+# anything but the run's timeout. Refusing the run once the budget is spent, rather than silently admitting
+# values past it, keeps that failure mode closed instead of open.
+
+
 def _remember(value: Any, foreign: Dict[int, Any] | None) -> None:
-    """Remember a non-scalar *value* as reached from outside the script (kept alive for the run)."""
+    """Remember a non-scalar *value* as reached from outside the script (kept alive for the run).
+
+    Refuses instead of silently dropping a value past the per-run budget: a value this never records stays
+    unmarked, and an unmarked value is later treated as the script's own.
+    """
     if foreign is not None and not isinstance(value, _UNREMEMBERED):
+        if len(foreign) >= _MAX_FOREIGN_PER_RUN and id(value) not in foreign:
+            raise SandboxRefusal('Too many values reached from outside the script in this run')
         foreign[id(value)] = value
 
 
@@ -1239,6 +1255,15 @@ def _guarded_binop(
     must not decide whether it gets the check — a right-hand key merely equal to a left-hand one that wins the
     union (CPython keeps the left object, only the value comes from the right) is never itself in the result,
     but ``key in result`` would still say it is (a review of #4428).
+
+    The value's own survival is checked independently of the key's, not nested inside it: for a key both
+    operands share, the LEFT operand's key object is what survives (kept by identity), but the RIGHT operand's
+    value is what wins — so the right operand's winning value would never reach a check nested under "does this
+    operand's own key survive", since it never does. Looking a key up in the result to compare its value can
+    invoke that key's ``__hash__``/``__eq__`` again, after the union itself already relied on them once to
+    succeed: if that second call raises, the value is still remembered (conservatively, as if it had survived)
+    rather than letting the native union's already-completed success turn into an uncaught exception here
+    (a second review of #4428).
     """
     if x is _BUILTINS_DICT or y is _BUILTINS_DICT:
         raise SandboxRefusal('The builtins are not available in the sandbox')
@@ -1251,8 +1276,12 @@ def _guarded_binop(
             for key, value in operand.items():
                 if id(key) in retained_keys:
                     _outside_item(key, granted, foreign, admitted)
-                    if result[key] is value:
-                        _outside_item(value, granted, foreign, admitted)
+                try:
+                    value_survives = result[key] is value
+                except Exception:
+                    value_survives = True
+                if value_survives:
+                    _outside_item(value, granted, foreign, admitted)
         elif type(operand) in (list, tuple, set, frozenset) and type(result) in (list, tuple, set, frozenset):
             retained = {id(r) for r in result}
             for item in operand:
