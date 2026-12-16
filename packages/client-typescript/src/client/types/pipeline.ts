@@ -303,6 +303,8 @@ export interface PipeParameter {
 	minimum?: number;
 	/** Upper bound, when one is declared. */
 	maximum?: number;
+	/** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+	items?: { type: string };
 }
 
 /** The `interfaces()` answer: which publication would answer, and what it offers. */

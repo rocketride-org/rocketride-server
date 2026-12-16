@@ -34,13 +34,19 @@ here must be mirrored there.
 """
 
 import os
-from typing import Dict, Optional, Tuple
+import subprocess
+from typing import Dict, Mapping, Optional, Tuple
 
 # The two connection pairs the clients read and write
 ENV_DEV_URI = 'ROCKETRIDE_URI'
 ENV_DEV_APIKEY = 'ROCKETRIDE_APIKEY'
 ENV_DEPLOY_URI = 'ROCKETRIDE_DEPLOY_URI'
 ENV_DEPLOY_APIKEY = 'ROCKETRIDE_DEPLOY_APIKEY'
+
+# The connection settings for which an empty value in the environment is never the setting: a blank one is
+# unset, so the workspace .env fills it. The rule is not general: for any other variable an empty value can be
+# the setting (a blank proxy variable is no proxy), so the environment's blank stands there.
+BLANK_IS_UNSET_NAMES = frozenset({ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY})
 
 # The standard hard-stop message for a missing deploy pair
 NO_DEPLOY_TARGET_MESSAGE = 'No deployment target configured. Set ROCKETRIDE_DEPLOY_URI / ROCKETRIDE_DEPLOY_APIKEY (or pass --uri/--apikey) - the development connection is never a deploy fallback.'
@@ -78,23 +84,112 @@ def parse_env_line(line: str) -> Optional[Tuple[str, str]]:
     return key, value
 
 
+def read_dot_env(cwd: Optional[str] = None, environ: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """
+    The variables ``<cwd>/.env`` sets over ``environ``, by the loader's own rule.
+
+    This is the loader's reader: ``load_dot_env`` applies what it returns to
+    ``os.environ``, so a check that reads the file through it (with no
+    ``environ``: the file alone) resolves a repeated key exactly as every
+    command loads it. An assignment fills a variable that is unset, and a
+    connection setting (``BLANK_IS_UNSET_NAMES``) that is blank; so of a
+    repeated key the first assignment counts, and for a connection setting
+    the first non-blank one.
+
+    Args:
+        cwd: Directory holding the ``.env`` file (default: os.getcwd()).
+        environ: The variables already set (default: none).
+
+    Returns:
+        The variables the file sets, empty when there is no file.
+    """
+    env_path = os.path.join(cwd or os.getcwd(), '.env')
+    base = environ if environ is not None else {}
+    values: Dict[str, str] = {}
+    if not os.path.isfile(env_path):
+        return values
+    # step: parse every assignment line; it fills a variable that is unset, or a connection setting that is
+    # blank, counting the file's own earlier assignments, as a loop setting each line into the environment would
+    with open(env_path, 'r', encoding='utf-8') as f:
+        for line in f:
+            pair = parse_env_line(line)
+            if pair is None:
+                continue
+            current = values[pair[0]] if pair[0] in values else base.get(pair[0])
+            if current is None or (pair[0] in BLANK_IS_UNSET_NAMES and not current.strip()):
+                values[pair[0]] = pair[1]
+    return values
+
+
 def load_dot_env(cwd: Optional[str] = None) -> None:
     """
     Load ``<cwd>/.env`` into ``os.environ`` without overriding variables
     the real environment already defines (real environment wins).
 
+    A connection setting (``BLANK_IS_UNSET_NAMES``) the environment sets to
+    nothing, or to whitespace alone, is unset: the file fills it, so a blank
+    ``ROCKETRIDE_APIKEY=`` in a shell never hides the key the ``.env`` holds.
+    Any other variable the environment sets stands, even when empty.
+
     Args:
         cwd: Directory holding the ``.env`` file (default: os.getcwd()).
     """
-    env_path = os.path.join(cwd or os.getcwd(), '.env')
-    if not os.path.isfile(env_path):
-        return
-    # step: parse every assignment line and setdefault it into os.environ
-    with open(env_path, 'r', encoding='utf-8') as f:
-        for line in f:
-            pair = parse_env_line(line)
-            if pair:
-                os.environ.setdefault(pair[0], pair[1])
+    # step: the reader decides what the file sets over the environment; this only applies it
+    os.environ.update(read_dot_env(cwd, os.environ))
+
+
+def dot_env_tracked_by_git(cwd: Optional[str] = None) -> Optional[bool]:
+    """
+    Whether git tracks ``<cwd>/.env``, so a key written into it would go out with the next commit.
+
+    Git missing, or ``git rev-parse --is-inside-work-tree`` not answering
+    ``true`` (no repository), answers False. Inside a work tree,
+    ``git ls-files --error-unmatch .env`` decides: exit 0 is tracked (True),
+    exit 1 is not tracked (False), and any other exit code or a timeout is
+    unknown (None), which a caller treats as refusing the write.
+
+    Args:
+        cwd: Directory holding the ``.env`` file (default: os.getcwd()).
+
+    Returns:
+        True when git tracks the file, False when it does not or there is no
+        repository, None when git could not be asked.
+    """
+    folder = cwd or os.getcwd()
+    try:
+        # step: a folder outside a work tree has nothing that could commit the file
+        inside = subprocess.run(
+            ['git', 'rev-parse', '--is-inside-work-tree'],
+            cwd=folder,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        )
+        if inside.returncode != 0 or (inside.stdout or '').strip() != 'true':
+            return False
+        # step: --error-unmatch exits 1 for a path git does not track; any other failure is no answer
+        listed = subprocess.run(
+            ['git', 'ls-files', '--error-unmatch', '--', '.env'],
+            cwd=folder,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except FileNotFoundError:
+        # git is not installed: there is no repository to commit the file
+        return False
+    except (OSError, subprocess.SubprocessError):
+        # git did not answer (a timeout, or it could not be started): whether the file is tracked is unknown
+        return None
+    # step: only the two documented exit codes are an answer
+    if listed.returncode == 0:
+        return True
+    if listed.returncode == 1:
+        return False
+    return None
 
 
 def write_dot_env(updates: Dict[str, str], cwd: Optional[str] = None) -> str:
@@ -103,7 +198,8 @@ def write_dot_env(updates: Dict[str, str], cwd: Optional[str] = None) -> str:
 
     Existing assignments to the given keys are rewritten in place; keys
     with no existing assignment are appended at the end. Creates the file
-    when absent.
+    when absent, readable by its owner only (0600) where the platform has
+    POSIX permissions; an existing file keeps its own.
 
     Args:
         updates: Key/value pairs to persist.
@@ -135,6 +231,9 @@ def write_dot_env(updates: Dict[str, str], cwd: Optional[str] = None) -> str:
         for key, value in pending.items():
             output.append(f'{key}={value}')
 
-    with open(env_path, 'w', encoding='utf-8') as f:
+    # step: write the file; the mode applies only when this creates it, since it holds credentials.
+    # Windows takes only the read-only bit from a mode, which 0600 leaves clear, so its ACLs stay as they are
+    fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, 'w', encoding='utf-8') as f:
         f.write('\n'.join(output) + '\n')
     return env_path

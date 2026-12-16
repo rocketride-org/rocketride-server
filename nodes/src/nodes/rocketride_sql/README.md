@@ -149,17 +149,11 @@ another. The
 hosted pooler should also run `server_reset_query_always = 1` with
 `server_reset_query = DISCARD ALL`, as defence in depth.
 An open transaction holds one of the database's few server connections for its
-whole life: on RocketRide Cloud the pooler gives each database 3, and a
-connection lands on one pooler instance, so 3 is what one caller can have
-(the second instance does not add to it). So one request (one run's call
-into the pipeline) may have at most 3 transactions open at once, across the
-database and vector nodes, and a begin past that is answered busy, naming the
-limit, with nothing begun. A transaction that finds the database's 3 taken
-by other requests waits in the pooler (60 seconds on RocketRide Cloud) and is
-then answered busy too, naming the same limit, with nothing begun (see the
-limitations below). The server also
-closes a pipe's connection after 600 seconds with no call, rolling back a
-transaction left open.
+whole life, so keep transactions short. The server sets no count of open
+transactions of its own: a transaction that finds the database's server
+connections taken waits in the pooler (60 seconds on RocketRide Cloud). The
+server also closes a pipe's connection after 600 seconds with no call, rolling
+back a transaction left open.
 
 A failed statement rolls nothing back and leaves the transaction open; the
 error text is the same inside a transaction and outside one and carries no
@@ -302,13 +296,9 @@ the node writes SQL for SQLite; with a broker configured it is PostgreSQL, as
 on RocketRide Cloud. A server whose store is a bucket (`s3://` or `azure://`)
 refuses the database without a broker, because the SQLite files need a local
 disk. With `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set, a self-hosted server
-provisions PostgreSQL databases as RocketRide Cloud does. The transactions one request (one run's call into the
-pipeline) may have open at once in a server process, across the database and vector nodes, are bounded by what the database's pooler
-gives one database on one pooler instance: 3, and on a self-hosted server what `RR_DOORS_MAX_TRANSACTIONS` says (3
-when unset; set it to the pooler's `max_db_connections`).
-A begin past it is answered busy, naming the limit, and nothing is begun: the node receives that as a doors error
-of kind busy (rocketlib does not retry it), and a begin once another transaction has ended goes through. Reads
-and cursors hold no transaction and are not counted.
+provisions PostgreSQL databases as RocketRide Cloud does. The server counts no
+open transactions of its own; the database's pooler bounds how many server
+connections, and so how many open transactions, a database has at once.
 LLM-generated queries are limited to the safe SQL path, while raw SQL is
 unavailable until direct execution is explicitly enabled.
 
@@ -334,27 +324,11 @@ one call may do. These differ from the node before the doors:
   `dblink` and the other calls that reach outside the database, and `EXECUTE`
   of a prepared statement (also behind `EXPLAIN` and as `CREATE TABLE ... AS
   EXECUTE`). On the read path also `CALL` and `DO`.
-- **300 seconds per read at most** (one deadline for the whole read, every
-  FETCH included), whatever the node's own setting, and **64 MiB per result**:
-  a result past it is refused, never cut. The 64 MiB is the reply the node
-  receives, its JSON, for text and json values. One row is still measured on
-  the server by its text form, and a binary value is sent as hex, twice its
-  size: a row holding more than about 32 MiB of binary data is refused, as
-  before the doors.
-  A write through execute has no
-  ceiling of the door's own: it runs under the 300-second statement timeout
-  the node always sends with it (the node has no setting for it), and ends
-  with the request that made it.
-- **Every row is bounded on the server.** Each row the database sends passes
-  through a gate on the RocketRide server before it is read. A statement whose
-  rows would pass what is left of the 64 MiB a result may carry (counted at 1.5
-  bytes on the wire for each byte of the reply, so a large binary value fits as
-  before) is refused as too large before any of its rows is read, in the words
-  a result past the cap always got; a cursor's FETCH counts the rows it moved.
-  A MOVE over rows (and the rows a FETCH ABSOLUTE passes before the one it
-  returns) reads them through the door and keeps nothing of them: their large
-  values are dropped as they pass, and the door holds none of its memory for
-  them after each batch. Values come back byte for byte as before.
+- **30 seconds per call at most**, a write through execute included, whatever
+  the node's own setting (the 300 seconds the node sends with execute is cut to
+  it), and **1 MiB per result**: the reply the node receives, its JSON. A
+  result past it, or past 25,000 rows, is refused, never cut; ask for fewer
+  rows or fewer columns.
 - **A cursor declared NO SCROLL is never rewound.** On a PostgreSQL server
   before 15, FETCH FIRST or FETCH ABSOLUTE back to or before where such a
   cursor stands is refused with PostgreSQL 15's own words, "cursor can only

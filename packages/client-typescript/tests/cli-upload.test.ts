@@ -1,0 +1,170 @@
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+/**
+ * `rocketride upload`, against a stubbed client: no server.
+ *
+ * An argument that names no file is an error naming it, before anything is
+ * sent. A folder argument leaves out hidden files and folders (names starting
+ * with '.') and says on stderr how many it left out; a hidden file named on
+ * the command line is uploaded. The Python twin is `test_upload_cli.py`.
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { Command } from 'commander';
+import * as common from '../src/cli/common';
+import { registerTaskCommands } from '../src/cli/commands/tasks';
+import type { RocketRideClient } from '../src/client/client';
+
+let workDir: string;
+let errors: string[];
+
+beforeEach(() => {
+	workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rr-upload-')));
+	errors = [];
+	// step: the forced exit of runCliCommand is a timer; fake it so it never ends the test process
+	jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+	jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+	jest.spyOn(console, 'log').mockImplementation(() => {});
+	jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+		errors.push(args.map(String).join(' '));
+	});
+});
+
+afterEach(() => {
+	jest.clearAllTimers();
+	jest.useRealTimers();
+	jest.restoreAllMocks();
+	process.exitCode = 0;
+	fs.rmSync(workDir, { recursive: true, force: true });
+});
+
+/** Write `content` at `relative` under the work dir, making its folders. */
+function write(relative: string, content = relative): string {
+	const full = path.join(workDir, relative);
+	fs.mkdirSync(path.dirname(full), { recursive: true });
+	fs.writeFileSync(full, content);
+	return full;
+}
+
+/** A client stub whose sendFiles answers every file complete; records the names sent. */
+function stubClient() {
+	const sent: string[] = [];
+	const connect = jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+		return {
+			sendFiles: jest.fn(async (files: Array<{ objinfo: { filepath: string; size: number } }>) => {
+				sent.push(...files.map((file) => path.relative(workDir, file.objinfo.filepath)));
+				return files.map((file) => ({ action: 'complete', filepath: file.objinfo.filepath, file_size: file.objinfo.size }));
+			}),
+			terminate: jest.fn(async () => undefined),
+		} as unknown as RocketRideClient;
+	});
+	return { sent, connect };
+}
+
+/** Run `rocketride upload <args> --token t` through commander, as the CLI does. */
+async function upload(...args: string[]): Promise<void> {
+	const program = new Command();
+	registerTaskCommands(program);
+	await program.parseAsync(['upload', ...args, '--token', 'task-1'], { from: 'user' });
+}
+
+describe('rocketride upload: nothing dropped without a word', () => {
+	it('refuses a named file that does not exist, naming it, before anything is sent', async () => {
+		const present = write('a.txt');
+		const { sent, connect } = stubClient();
+
+		await upload(present, path.join(workDir, 'missing.txt'));
+
+		expect(process.exitCode).not.toBe(0);
+		expect(errors.join('\n')).toContain('missing.txt');
+		expect(connect).not.toHaveBeenCalled();
+		expect(sent).toEqual([]);
+	});
+
+	it('refuses a pattern nothing matches, naming it', async () => {
+		const present = write('a.txt');
+		const { sent } = stubClient();
+
+		await upload(present, path.join(workDir, 'none-*.txt'));
+
+		expect(process.exitCode).not.toBe(0);
+		expect(errors.join('\n')).toContain('none-*.txt');
+		expect(sent).toEqual([]);
+	});
+
+	it('says on stderr how many hidden files and folders a folder walk left out', async () => {
+		write('visible.txt');
+		write('.hidden');
+		write(path.join('.git', 'config'));
+		write(path.join('sub', 'x.txt'));
+		write(path.join('sub', '.env'));
+		const { sent } = stubClient();
+
+		await upload(workDir);
+
+		expect(process.exitCode).toBe(0);
+		expect(sent.sort()).toEqual(['sub/x.txt'.split('/').join(path.sep), 'visible.txt']);
+		expect(errors.join('\n')).toMatch(/\b3 hidden/);
+	});
+
+	it('leaves out and counts a folder it cannot read', async () => {
+		write('visible.txt');
+		write(path.join('lost+found', 'x.txt'));
+		write(path.join('sub', 'y.txt'));
+		const locked = path.join(workDir, 'lost+found');
+		// The fs module itself: the namespace this file imports is a copy whose properties cannot be spied on
+		const nodeFs: typeof fs = require('fs');
+		const realReaddir = nodeFs.readdirSync;
+		// The permission error a folder owned by another user raises, without depending on real permissions
+		jest.spyOn(nodeFs, 'readdirSync').mockImplementation(((dir: fs.PathLike, options?: unknown) => {
+			if (String(dir) === locked) {
+				throw Object.assign(new Error(`EACCES: permission denied, scandir '${locked}'`), { code: 'EACCES' });
+			}
+			return realReaddir(dir, options as never);
+		}) as typeof fs.readdirSync);
+		const { sent } = stubClient();
+
+		await upload(workDir);
+
+		expect(process.exitCode).toBe(0);
+		expect(sent.sort()).toEqual(['sub/y.txt'.split('/').join(path.sep), 'visible.txt']);
+		expect(errors.join('\n')).toMatch(/\b1 folder\(s\) could not be read/);
+	});
+
+	it('uploads a hidden file named on the command line', async () => {
+		const hidden = write('.hidden');
+		const { sent } = stubClient();
+
+		await upload(hidden);
+
+		expect(process.exitCode).toBe(0);
+		expect(sent).toEqual(['.hidden']);
+		expect(errors.join('\n')).not.toMatch(/hidden/);
+	});
+});

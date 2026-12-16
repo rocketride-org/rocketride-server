@@ -27,6 +27,7 @@ import os
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 from dataclasses import replace
 
@@ -143,6 +144,68 @@ class TestCreateAppWorkspaceFolder(unittest.TestCase):
             with open(os.path.join(ws, '.gitignore'), encoding='utf-8') as f:
                 self.assertEqual(f.read(), wanted + '!.env.sample\n')
             self.assertFalse(_spec(ws).match_file('apps/x/.env.sample'))
+
+
+def _write_tarball(ws: str, *parts: str) -> None:
+    """Put a stand-in vendored tarball at its well-known place under the workspace."""
+    target = os.path.join(ws, '.rocketride', *parts)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, 'wb') as f:
+        f.write(b'tgz')
+
+
+class TestCreateAppWorkspaceInstall(unittest.TestCase):
+    """The scaffold's ``pnpm install`` runs only when the app's platform tarballs are on disk."""
+
+    def test_no_install_runs_while_the_platform_packages_are_not_vendored(self) -> None:
+        """With no server the app's file: dependencies name absent tarballs: pnpm would fail, so it is not run."""
+        lines: list[str] = []
+        with tempfile.TemporaryDirectory() as ws, mock.patch('rocketride._app_scaffold.subprocess.run') as run:
+            created = create_app_workspace(ws, 'clock', server_base_url=None, on_progress=lines.append)
+
+        # The call count alone: a failure message carrying the call would print the whole environment
+        self.assertEqual(run.call_count, 0)
+        self.assertFalse(created['installed'])
+        # The next step is said plainly: vendor through init, then install
+        told = '\n'.join(lines)
+        self.assertIn('.rocketride/client/rocketride.tgz', told)
+        self.assertIn('.rocketride/shell/shell.tgz', told)
+        self.assertIn('rocketride init', told)
+        self.assertIn('pnpm install', told)
+
+    def test_no_install_runs_while_only_the_client_package_is_missing(self) -> None:
+        """A vendored shell alone still leaves the rocketride dependency dangling."""
+        lines: list[str] = []
+        with tempfile.TemporaryDirectory() as ws, mock.patch('rocketride._app_scaffold.subprocess.run') as run:
+            _write_tarball(ws, 'shell', 'shell.tgz')
+            create_app_workspace(ws, 'clock', server_base_url=None, on_progress=lines.append)
+
+        self.assertEqual(run.call_count, 0)
+        told = '\n'.join(lines)
+        self.assertIn('.rocketride/client/rocketride.tgz', told)
+        self.assertNotIn('.rocketride/shell/shell.tgz', told)
+
+    def test_install_runs_when_both_tarballs_are_on_disk(self) -> None:
+        """Tarballs vendored by an earlier init link without a server: the install runs."""
+        with tempfile.TemporaryDirectory() as ws, mock.patch('rocketride._app_scaffold.subprocess.run') as run:
+            run.return_value = mock.Mock(returncode=0)
+            _write_tarball(ws, 'shell', 'shell.tgz')
+            _write_tarball(ws, 'client', 'rocketride.tgz')
+            created = create_app_workspace(ws, 'clock', server_base_url=None)
+
+        run.assert_called_once()
+        self.assertTrue(created['installed'])
+
+    def test_install_runs_when_the_workspace_yaml_overrides_the_platform_packages(self) -> None:
+        """The platform monorepo's own layout: its overrides link workspace packages, no tarball needed."""
+        with tempfile.TemporaryDirectory() as ws, mock.patch('rocketride._app_scaffold.subprocess.run') as run:
+            run.return_value = mock.Mock(returncode=0)
+            with open(os.path.join(ws, 'pnpm-workspace.yaml'), 'w', encoding='utf-8') as f:
+                f.write("packages:\n  - 'apps/*'\noverrides:\n  shell: 'workspace:*'\n  rocketride: 'workspace:*'\n")
+            created = create_app_workspace(ws, 'clock', server_base_url=None)
+
+        run.assert_called_once()
+        self.assertTrue(created['installed'])
 
 
 def _spec(ws: str):

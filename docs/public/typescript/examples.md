@@ -66,7 +66,7 @@ await client.connect();
 // in onDisconnected.
 ```
 
-## 4. Upload multiple files and poll until pipeline completes
+## 4. Upload multiple files and read the run's counts
 
 ```typescript
 import { RocketRideClient } from 'rocketride';
@@ -85,12 +85,12 @@ const uploadResults = await client.sendFiles(
 );
 console.log('Uploaded:', uploadResults.filter((r) => r.action === 'complete').length);
 
-while (true) {
-	const status = await client.getTaskStatus(token);
-	console.log(`Progress: ${status.completedCount}/${status.totalCount}`);
-	if (status.completed) break;
-	await new Promise((r) => setTimeout(r, 2000));
-}
+// sendFiles() resolves once every file has its result, so the run's counts are
+// final for these files now. Do not wait for status.completed: a pipeline whose
+// source takes uploads keeps running for the next one, and reads completed only
+// after it is terminated (or stops on its idle ttl).
+const status = await client.getTaskStatus(token);
+console.log(`Processed: ${status.completedCount}, failed: ${status.failedCount}`);
 await client.terminate(token);
 await client.disconnect();
 ```

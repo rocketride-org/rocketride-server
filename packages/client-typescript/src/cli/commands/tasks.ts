@@ -36,7 +36,7 @@ import * as path from 'path';
 import * as glob from 'glob';
 import { Command } from 'commander';
 import { DAPMessage, UPLOAD_RESULT } from '../../client/types';
-import { addConnectionOptions, connectClient, loadPipelineConfig, runCliCommand, formatSize, parsePositiveCount } from '../common';
+import { addConnectionOptions, connectClient, envOption, loadPipelineConfig, runCliCommand, formatSize, parsePositiveCount } from '../common';
 
 /**
  * glob options for every lookup below. On Windows the backslash is the
@@ -45,32 +45,90 @@ import { addConnectionOptions, connectClient, loadPipelineConfig, runCliCommand,
  */
 const GLOB_OPTIONS = { nodir: true, windowsPathsNoEscape: process.platform === 'win32' };
 
+/** What the file arguments of `upload` came to. */
+export interface FoundFiles {
+	/** Absolute paths of every matched file, each once. */
+	files: string[];
+	/** The arguments that name no file: no such path, and a pattern that matches no file. */
+	unmatched: string[];
+	/** Hidden files and folders (names starting with '.') the folder walks left out. */
+	hiddenSkipped: number;
+	/** Folders the walks could not list (no permission, gone mid-walk) and so left out. */
+	unreadableFolders: number;
+}
+
 /**
- * Expand file arguments (files, directories, glob patterns) into a
+ * Collect the files under a folder, leaving out hidden entries and folders it cannot read.
+ *
+ * An entry whose name starts with '.' (a file, or a folder such as `.git`
+ * with everything in it) is counted and not entered: a hidden file is
+ * uploaded only when the command line names it. A folder that cannot be
+ * listed (a root-owned `lost+found`) is counted and skipped, so one
+ * unreadable corner does not cost the upload every other file. A linked
+ * folder is not followed, so a link loop cannot recurse.
+ *
+ * @param folder - The folder to walk.
+ * @param files - Receives the absolute path of every file found.
+ * @param counts - Its `hiddenSkipped` and `unreadableFolders` counts are raised.
+ */
+function walkFolder(folder: string, files: string[], counts: Pick<FoundFiles, 'hiddenSkipped' | 'unreadableFolders'>): void {
+	// step: list the folder whole before entering anything, so a read error leaves no half-listed folder
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(folder, { withFileTypes: true });
+	} catch {
+		counts.unreadableFolders++;
+		return;
+	}
+	for (const entry of entries) {
+		const fullPath = path.join(folder, entry.name);
+		if (entry.name.startsWith('.')) {
+			// A hidden entry is counted, never entered
+			counts.hiddenSkipped++;
+		} else if (entry.isDirectory()) {
+			walkFolder(fullPath, files, counts);
+		} else if (entry.isFile() || (entry.isSymbolicLink() && fs.statSync(fullPath, { throwIfNoEntry: false })?.isFile())) {
+			// A file, or a link that leads to one
+			files.push(fullPath);
+		}
+	}
+}
+
+/**
+ * Expand file arguments (files, folders, glob patterns) into a
  * de-duplicated list of absolute file paths.
  *
+ * A file is taken as named, hidden or not. A folder is walked with its
+ * hidden entries, and the folders it cannot read, left out and counted.
+ * Anything else is a glob pattern, which (as in a shell) matches a hidden
+ * name only when the pattern spells the leading dot. An argument that comes
+ * to no file at all is reported in `unmatched`, so the caller can refuse it
+ * rather than drop it.
+ *
  * @param patterns - CLI file arguments.
- * @returns Absolute paths of every matched file.
+ * @returns The matched files, the arguments that matched none, and the hidden and unreadable-folder counts.
  */
-export function findFiles(patterns: string[]): string[] {
+export function findFiles(patterns: string[]): FoundFiles {
 	const files: string[] = [];
+	const unmatched: string[] = [];
+	const counts = { hiddenSkipped: 0, unreadableFolders: 0 };
 	for (const pattern of patterns) {
 		const fullPath = path.resolve(pattern);
-		try {
-			const stat = fs.statSync(fullPath);
-			if (stat.isFile()) {
-				files.push(fullPath);
-			} else if (stat.isDirectory()) {
-				const dirFiles = glob.sync(path.join(fullPath, '**/*'), GLOB_OPTIONS);
-				files.push(...dirFiles.map((f) => path.resolve(f)));
-			}
-		} catch {
-			// Not a literal path — treat as a glob pattern
+		const stat = fs.statSync(fullPath, { throwIfNoEntry: false });
+		if (stat?.isFile()) {
+			files.push(fullPath);
+		} else if (stat?.isDirectory()) {
+			walkFolder(fullPath, files, counts);
+		} else {
+			// Not a file or folder: a glob pattern, which must match at least one file
 			const matches = glob.sync(pattern, GLOB_OPTIONS);
+			if (matches.length === 0) {
+				unmatched.push(pattern);
+			}
 			files.push(...matches.map((f) => path.resolve(f)));
 		}
 	}
-	return [...new Set(files)];
+	return { files: [...new Set(files)], unmatched, ...counts };
 }
 
 /**
@@ -109,12 +167,13 @@ export function registerTaskCommands(program: Command): void {
 	const startCmd = program
 		.command('start')
 		.description('Start a new pipeline')
-		.option('--pipeline <file>', 'Path to pipeline configuration file (can use ROCKETRIDE_PIPELINE in .env or env var)', process.env.ROCKETRIDE_PIPELINE)
+		.addOption(envOption('--pipeline <file>', 'Path to pipeline configuration file (can use ROCKETRIDE_PIPELINE in .env or env var)', 'ROCKETRIDE_PIPELINE'))
 		.option('--token <token>', "Override the pipeline-id segment of the run's address (the pipeline's project_id): the run is addressed developerId.<token>.source; not a credential")
 		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (options) => {
-			await runCliCommand(options, async (out) => {
+			// The pipeline file is the local input a --json=FILE must not name
+			await runCliCommand(options, [options.pipeline], async (out) => {
 				if (!options.pipeline) {
 					return out.fail('Pipeline file is required for the start command', 'pass --pipeline or set ROCKETRIDE_PIPELINE in .env');
 				}
@@ -141,7 +200,7 @@ export function registerTaskCommands(program: Command): void {
 	const stopCmd = program
 		.command('stop')
 		.description('Stop a running task')
-		.option('--token <token>', 'Task token to stop (can use ROCKETRIDE_TOKEN in .env or env var)', process.env.ROCKETRIDE_TOKEN)
+		.addOption(envOption('--token <token>', 'Task token to stop (can use ROCKETRIDE_TOKEN in .env or env var)', 'ROCKETRIDE_TOKEN'))
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				if (!options.token) {
@@ -193,20 +252,39 @@ export function registerTaskCommands(program: Command): void {
 		.command('upload')
 		.description('Upload files using --pipeline or an existing task token')
 		.argument('<files...>', 'Files, wildcards, or directories to upload')
-		.option('--pipeline <file>', 'Pipeline file to start new task (can use ROCKETRIDE_PIPELINE in .env or env var)', process.env.ROCKETRIDE_PIPELINE)
-		.option('--token <token>', 'Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)', process.env.ROCKETRIDE_TOKEN)
+		.addOption(envOption('--pipeline <file>', 'Pipeline file to start new task (can use ROCKETRIDE_PIPELINE in .env or env var)', 'ROCKETRIDE_PIPELINE'))
+		.addOption(envOption('--token <token>', 'Existing task token to use for uploads (can use ROCKETRIDE_TOKEN in .env or env var)', 'ROCKETRIDE_TOKEN'))
 		.option('--threads <num>', 'Number of threads to use for pipeline execution', parsePositiveCount, 4)
 		.option('--max-concurrent <num>', 'Maximum number of concurrent file uploads', parsePositiveCount, 5)
 		.option('--args <args...>', 'Additional arguments to pass to pipeline execution')
 		.action(async (files, options) => {
-			await runCliCommand(options, async (out) => {
+			// The pipeline file and the files named to upload are the local inputs a --json=FILE must not name
+			await runCliCommand(options, [options.pipeline, ...files], async (out) => {
 				if (!options.pipeline && !options.token) {
 					return out.fail('Either --pipeline or --token must be specified for the upload command', 'pass one of them or set ROCKETRIDE_PIPELINE/ROCKETRIDE_TOKEN in .env');
 				}
 				const maxConcurrent: number = options.maxConcurrent;
 
-				// step: expand and validate the file arguments
-				const allFiles = findFiles(files);
+				// step: expand the file arguments; one that names no file stops the command before anything is sent
+				const found = findFiles(files);
+				if (found.unmatched.length > 0) {
+					return out.fail(`No files found matching ${found.unmatched.join(', ')}`, 'nothing was uploaded');
+				}
+				// step: say how many hidden entries and unreadable folders the folder walks left out, in one
+				// line, so none goes missing unsaid
+				const notes: string[] = [];
+				if (found.hiddenSkipped > 0) {
+					notes.push(`left out ${found.hiddenSkipped} hidden file(s) or folder(s) (names starting with '.') under the folders named; name a hidden file to upload it`);
+				}
+				if (found.unreadableFolders > 0) {
+					notes.push(`${found.unreadableFolders} folder(s) could not be read and were left out`);
+				}
+				if (notes.length > 0) {
+					out.warn(notes.join('; '));
+				}
+
+				// step: validate the files found
+				const allFiles = found.files;
 				if (allFiles.length === 0) {
 					return out.fail('No files found matching the specified patterns');
 				}

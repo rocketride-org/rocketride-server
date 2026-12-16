@@ -183,3 +183,131 @@ describe('DataPipe.writeStreamed()', () => {
 		await expect(pipe.writeStreamed('text' as unknown as Uint8Array)).rejects.toThrow('Buffer must be Uint8Array');
 	});
 });
+
+/**
+ * A client stub whose acknowledged writes stay unanswered until the test settles them.
+ *
+ * @param closeAnswer - What the stub answers a close with, given the frames sent so far
+ * @returns The client, the frames in the order sent, and the unanswered writes (each settled by calling it)
+ */
+function heldClient(closeAnswer: (sent: Packet[]) => Packet): { client: RocketRideClient; sent: Packet[]; held: Array<(answer: Packet) => void> } {
+	const sent: Packet[] = [];
+	const held: Array<(answer: Packet) => void> = [];
+	const client = {
+		buildRequest: (command: string, extra: Packet) => ({ type: 'request', command, ...extra }),
+		buildEvent: (event: string, extra: Packet) => ({ type: 'event', event, ...extra }),
+		request: (request: Packet): Promise<Packet> => {
+			const subcommand = (request.arguments as Packet).subcommand;
+			if (subcommand === 'close') {
+				// Answered from what was on the wire before it, as the server would
+				const answer = closeAnswer([...sent]);
+				sent.push(request);
+				return Promise.resolve(answer);
+			}
+			sent.push(request);
+			if (subcommand === 'open') {
+				return Promise.resolve({ success: true, body: { pipeId: 7, traceId: '1.2.9' } });
+			}
+			if (subcommand === 'write') {
+				// Stays in flight: the test decides when, and how, it is answered
+				return new Promise<Packet>((resolve) => held.push(resolve));
+			}
+			return Promise.resolve({ success: true, body: {} });
+		},
+		_sendFrame: async (event: Packet) => {
+			sent.push(event);
+		},
+		didFail: (r: Packet) => r.success === false,
+	} as unknown as RocketRideClient;
+	return { client, sent, held };
+}
+
+/** Let the promise chains that are ready run. */
+const turns = async (): Promise<void> => {
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+/**
+ * Answer the held writes, and the ones sent meanwhile, until the write has settled.
+ *
+ * @param held - The unanswered writes of the stub
+ * @param settled - Says whether the write under test has settled
+ * @param answer - What every held write is answered with
+ */
+async function release(held: Array<(answer: Packet) => void>, settled: () => boolean, answer: Packet): Promise<void> {
+	while (!settled()) {
+		const next = held.shift();
+		if (next) next(answer);
+		await turns();
+	}
+}
+
+describe('DataPipe.close() while a write of the pipe is out', () => {
+	// Two whole windows, their writes, and a last frame: a write that spans several acknowledged windows
+	const severalWindows = new Uint8Array(STREAM_CHUNK * 2 * (STREAM_WINDOW + 1) + 1);
+	const subcommands = (sent: Packet[]): unknown[] => sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand);
+
+	it('sends the close after the last frame of a streamed write that was not awaited', async () => {
+		// The server as it answers a close: the result of the object once its last frame is in, nothing before
+		const { client, sent, held } = heldClient((before) => ({
+			success: true,
+			body: before.some((f) => fields(f).streamEnd === true) ? { objectId: 'obj-1' } : {},
+		}));
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		// The write is started and not awaited; the close is called while its first windows are out
+		let done = false;
+		const writing = pipe.writeStreamed(severalWindows).finally(() => (done = true));
+		await turns();
+		expect(done).toBe(false);
+		const closing = pipe.close();
+		await turns();
+		expect(subcommands(sent)).not.toContain('close');
+
+		await release(held, () => done, { success: true, body: {} });
+		await writing;
+		expect(await closing).toEqual({ objectId: 'obj-1' });
+		// Every frame of the write is on the wire before the close
+		expect(fields(sent[sent.length - 1]).subcommand).toBe('close');
+		expect(fields(sent[sent.length - 2]).streamEnd).toBe(true);
+	});
+
+	it('rejects the close when the streamed write it waited for failed', async () => {
+		// The server as it answers after an accepted cancel: the close carries the code of the request
+		const { client, sent, held } = heldClient(() => ({ success: false, message: 'Pipe 7: the request was cancelled' }));
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		let done = false;
+		const writing = pipe.writeStreamed(severalWindows).finally(() => (done = true));
+		const failed = expect(writing).rejects.toThrow('frame 3 never arrived');
+		await turns();
+		const closing = pipe.close();
+		const refused = expect(closing).rejects.toThrow('the request was cancelled');
+		await turns();
+
+		await release(held, () => done, { success: false, message: 'frame 3 never arrived' });
+		await failed;
+		await refused;
+		// The cancel of the write reaches the server before the close does
+		expect(subcommands(sent).slice(-2)).toEqual(['cancel', 'close']);
+	});
+
+	it('sends the close after the answer of an ordinary write that was not awaited', async () => {
+		const { client, sent, held } = heldClient(() => ({ success: true, body: { objectId: 'obj-1' } }));
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		const writing = pipe.write(new Uint8Array([1, 2]));
+		await turns();
+		const closing = pipe.close();
+		await turns();
+		expect(subcommands(sent)).toEqual(['open', 'write']);
+
+		held[0]({ success: true, body: {} });
+		await writing;
+		expect(await closing).toEqual({ objectId: 'obj-1' });
+		expect(subcommands(sent)).toEqual(['open', 'write', 'close']);
+	});
+});
