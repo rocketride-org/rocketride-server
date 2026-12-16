@@ -256,9 +256,11 @@ refusal, not a permission check: whoever can configure the node can still
 turn `allow_execute` on.
 
 A finished write shows how many items it changed (`affected_rows`) and the
-first 50 rows it returned, as JSON. A FalkorDB write that returns more rows
-than the node's `max_execute_rows` is saved and says only the first rows
-came back; Neo4j rolls such a write back and shows its error, except a
+first 50 rows it returned, as JSON. The RocketRide Graph (AGE) node does not
+count what a write changed, so there the drawer shows only the rows returned
+and says the node does not count changed items. A FalkorDB write that
+returns more rows than the node's `max_execute_rows` is saved and says only
+the first rows came back; Neo4j rolls such a write back and shows its error, except a
 batched statement, which commits as it runs. **Stop
 waiting**, a reconnect or closing the document stops waiting without
 cancelling the write on the node; after a reconnect, and when no answer

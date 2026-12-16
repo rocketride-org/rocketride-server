@@ -191,7 +191,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const { dropRun } = runner;
 	useEffect(() => () => dropRun('The connection changed, so the answer to the last run was dropped. The query may still be running on the node.'), [session, dropRun]);
 	// A write's answer or failure lives in the Write drawer, so it opens when the write settles.
-	const writes = useWriteRunner(session, endpoint.key, () => setDrawer('write'));
+	const writes = useWriteRunner(session, endpoint.key, dialect, () => setDrawer('write'));
 	const shown = runner.selectedRun !== null ? runner.runs[runner.selectedRun] ?? null : null;
 	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
 	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);
@@ -307,7 +307,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 			<HistoryPanel endpoint={endpoint} open={drawer === 'history'} onClose={() => setDrawer(null)} onOpen={openSaved} />
 			<StylesPanel session={session} open={drawer === 'styles'} onClose={() => setDrawer(null)} />
 			<OverviewPanel session={session} open={drawer === 'overview'} onClose={() => setDrawer(null)} />
-			<WriteConsole runner={writes} endpoint={endpoint} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
+			<WriteConsole runner={writes} endpoint={endpoint} dialect={dialect} open={drawer === 'write'} onClose={() => setDrawer(null)} editorText={query} />
 			{pendingLoad !== null && (
 				<ConfirmDialog
 					title="Replace editor text?"

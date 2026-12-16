@@ -40,9 +40,9 @@ import type { CSSProperties } from 'react';
 import { Banner, Button, ConfirmDialog, DetailPanel, Section } from 'shell';
 import { announce, clearExecuteOff, gatedControl, isExecuteRefusal, useExecuteGate, useStatementRunner } from 'shared/explorer';
 import type { IStatementRunner } from 'shared/explorer';
-import type { GraphEndpoint, GraphSession } from '../connect';
+import type { CypherDialect, GraphEndpoint, GraphSession } from '../connect';
 import type { IGraphFailureNotice } from '../graph/runConfig';
-import { requestWrite, writeRunHooks } from '../graph/writeConfig';
+import { requestWrite, writeRunHooks, writeSummary } from '../graph/writeConfig';
 import type { IWriteRun } from '../graph/writeConfig';
 
 /** Returned rows shown as JSON. */
@@ -63,14 +63,15 @@ export type WriteRunner = IStatementRunner<IWriteRun, IGraphFailureNotice>;
  *
  * @param session - The connection's session, or null while not connected.
  * @param key - The endpoint key whose execute gate a refusal closes.
+ * @param dialect - The node's dialect, which says whether its affected count is real.
  * @param onSettled - Fired when a write answers or fails, so the view can open the drawer that shows it.
  * @returns The runner.
  */
-export function useWriteRunner(session: GraphSession | null, key: string, onSettled: () => void): WriteRunner {
+export function useWriteRunner(session: GraphSession | null, key: string, dialect: CypherDialect | null, onSettled: () => void): WriteRunner {
 	const runner = useStatementRunner({
 		...writeRunHooks(session, key),
 		onFinished: (end) => {
-			if (end.shown) announce(`The write finished: ${end.shown.affected ?? 0} affected`);
+			if (end.shown) announce(`The write finished: ${writeSummary(end.shown, dialect)}`);
 			onSettled();
 		},
 	});
@@ -86,6 +87,8 @@ export interface WriteConsoleProps {
 	runner: WriteRunner;
 	/** The connection; its key holds the execute gate. */
 	endpoint: GraphEndpoint;
+	/** The node's dialect, which says whether its affected count is real. */
+	dialect: CypherDialect | null;
 	/** Whether the drawer is open. */
 	open: boolean;
 	/** Fired when the user dismisses the drawer. */
@@ -100,7 +103,7 @@ export interface WriteConsoleProps {
  * @param props - {@link WriteConsoleProps}.
  * @returns The drawer.
  */
-export const WriteConsole: React.FC<WriteConsoleProps> = ({ runner, endpoint, open, onClose, editorText }) => {
+export const WriteConsole: React.FC<WriteConsoleProps> = ({ runner, endpoint, dialect, open, onClose, editorText }) => {
 	const gate = useExecuteGate(endpoint.key);
 	// The statement waiting on the confirm prompt, and how to answer it.
 	const [ask, setAsk] = useState<{ cypher: string; answer: (ok: boolean) => void } | null>(null);
@@ -150,7 +153,7 @@ export const WriteConsole: React.FC<WriteConsoleProps> = ({ runner, endpoint, op
 				)}
 				{runner.abandonNotice && <Banner variant="warning">{runner.abandonNotice}</Banner>}
 				{shown?.reply && (
-					<Section label={`${shown.affected ?? 0} affected · ${rows.length} rows returned`}>
+					<Section label={writeSummary(shown, dialect)}>
 						<pre style={styles.code}>{shown.cypher}</pre>
 						{shown.reply.truncated && <Banner variant="warning">The write is saved. It returned more rows than the node&apos;s cap, so only the first are shown.</Banner>}
 						{rows.length > SHOWN_ROWS && (
