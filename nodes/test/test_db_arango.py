@@ -617,6 +617,8 @@ class TestRunQueryRawWrites:
             _raw_ig(db, max_rows=1)._run_query_raw('...')
         # Never claims a rollback that did not happen
         assert 'nothing was saved' not in str(raised.value)
+        # Nor claims the writes are still pending: a lost abort response may have discarded them
+        assert 'may stay pending' in str(raised.value)
         assert any('Could not roll back' in m for m in _WARNING_CALLS)
 
     def test_the_cursor_is_closed_before_the_abort(self):

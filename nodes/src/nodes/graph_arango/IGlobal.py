@@ -228,8 +228,8 @@ class IGlobal(IGlobalBase):
             if _roll_back(txn, cursor):
                 raise ValueError(f'{e}; its writes were rolled back, nothing was saved') from None
             raise ValueError(
-                f'{e}; rolling back its writes failed, so ArangoDB discards them only when the '
-                'transaction times out: check before retrying'
+                f'{e}; rolling back its writes failed, so they may stay pending until ArangoDB '
+                'discards them when the transaction times out: check before retrying'
             ) from None
         except BaseException:
             _roll_back(txn, cursor)
