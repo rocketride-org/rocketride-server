@@ -10,9 +10,11 @@ completes it.
 
 Names, not content: an event holds the tool, the function, an ``@public`` pipe's address (any
 other pipe is ``private pipe``), kind, permission, outcome and duration, the client's name, and the
-org as a group. Never the user, an argument value, a result, query text or a credential. An error's
-message has every argument value, and every quoted or id-, path- or address-shaped word, cut out
-and credentials cleaned (``redact.py``), then is cut to 200 characters. ``distinct_id`` is the session id, with person processing off.
+org as a group. Never the user, an argument value, a result, query text or a credential. A failure
+sends its type; only the server's own failures (``OWN_ERRORS``) send their message too, with every
+argument value and every quoted or id-, path- or address-shaped word cut out and credentials
+cleaned (``redact.py``), cut to 200 characters. ``distinct_id`` is the session id, with person
+processing off.
 
 Analytics can never break MCP. :func:`record` only reads a few values and puts one item on a
 bounded queue without waiting; a full queue drops it and counts the drop. A daemon thread builds
@@ -54,6 +56,23 @@ MESSAGE_CHARS = 200
 NAME_CHARS = 256
 WARN_SECONDS = 60
 PRIVATE_PIPE = 'private pipe'
+# The failures whose message is the server's own wording around names, ids and paths, which
+# ``_scrubbed`` cuts out. Any other failure (an engine, node or provider error, or a message built
+# from what the engine holds) is sent with its type only: its text can carry content.
+OWN_ERRORS = frozenset(
+    {
+        'UnknownFunction',
+        'WrongTool',
+        'InvalidArguments',
+        'RateLimited',
+        'Declined',
+        'Timeout',
+        'UsePipe',
+        'TooManyRuns',
+        'NotFound',
+        'DownloadFailed',
+    }
+)
 
 _PERMISSION_FOR_TOOL = {'execute_read': 'read', 'execute_write': 'write', 'execute_destructive': 'destructive'}
 
@@ -112,7 +131,7 @@ def record(
         listed: The registered tool the call named, or None for a name the server does not have.
         call: The ``ToolCall``, or None for a call refused before one was built.
         outcome: ``ok``, an error type, ``asked``, or a result type (``task``, ``upload_required``).
-        message: A failure's message, sent cleaned of argument values and credentials.
+        message: A failure's message, sent scrubbed (``_scrubbed``) for the server's own failures only.
         org: The caller's org id, the event's group.
         started: ``time.monotonic()`` when the call arrived.
         ended: ``time.monotonic()`` when it finished.
@@ -152,6 +171,7 @@ def record(
         item = {**common, 'event': '$mcp_tool_call', 'more': properties}
         if outcome != 'ok':
             properties['$mcp_error_type'] = str(outcome)
+        if outcome in OWN_ERRORS:
             item['message'] = message
             item['arguments'] = getattr(getattr(call, 'params', None), 'arguments', None)
         _enqueue(item)
@@ -217,8 +237,11 @@ def _client(ctx: Any) -> Dict[str, Any]:
     info = getattr(getattr(getattr(ctx, 'session', None), 'client_params', None), 'client_info', None)
     name, version = (getattr(info, 'name', None), getattr(info, 'version', None)) if info else (None, None)
     if not name:
+        key = _token_key()
         with _lock:
-            remembered = _fresh(_clients, _token_key())
+            remembered = _fresh(_clients, key)
+            if remembered:
+                _remember(_clients, key, (*remembered[:2], time.monotonic()))
         name, version = (remembered[0], remembered[1]) if remembered else (agent, None)
     shown = {'$mcp_client_name': name, '$mcp_client_version': version, '$mcp_client_user_agent': agent}
     return {key: str(value)[:NAME_CHARS] for key, value in shown.items() if value}
@@ -262,10 +285,9 @@ def _remember(store: 'OrderedDict[str, Any]', key: str, value: Tuple[Any, ...]) 
 def _environment() -> str:
     """develop, staging or prod, from this MCP server's public host."""
     host = urlparse(identity.MCP_ORIGIN.get() or '').hostname or ''
-    labels = host.split('.')
-    if any(label.startswith('staging') for label in labels):
+    if 'staging' in host:
         return 'staging'
-    if (host == 'rocketride.ai' or host.endswith('.rocketride.ai')) and not {'develop', 'dev'} & set(labels):
+    if (host == 'rocketride.ai' or host.endswith('.rocketride.ai')) and 'dev' not in host:
         return 'prod'
     return 'develop'
 

@@ -23,6 +23,8 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import BaseModel, ConfigDict
 
 from ai.modules.mcp import analytics, identity
+from ai.modules.mcp.analytics import OWN_ERRORS
+from ai.modules.mcp.errors import ToolError
 from ai.modules.mcp.handlers import build_mcp_server
 from ai.modules.mcp.ratelimit import SlidingWindow
 from ai.modules.mcp.tooling import Outcome, ToolHints, ToolRegistry
@@ -228,12 +230,17 @@ async def test_no_argument_value_result_query_private_pipe_user_or_credential_re
         'raised-with-memo-text',
         'acme.resolved-pipe',  # what the engine resolved, not an argument
         'quoted thing',
+        'Jane Doe medical history',
     }
 
     async def raises(call):
-        raise RuntimeError(
+        if call.args.text == 'engine':  # an engine or provider failure: its plain words can carry content
+            raise RuntimeError('LLM refused: the prompt asks about Jane Doe medical history')
+        raise ToolError(  # the server's own failure, around values the engine resolved, not arguments
+            'NotFound',
             f'failed on {call.args.text} with password=hunter2xyz and sk-live-abcdef0123456789abcdef: '
-            f"File not found: users/{USER}/files/notes, a run of @me/acme.resolved-pipe:3, 'quoted thing'"
+            f"File not found: users/{USER}/files/notes, a run of @me/acme.resolved-pipe:3, 'quoted thing'",
+            'hint',
         )
 
     catalog = {'match': 'keyword', 'results': [{'kind': 'pipe', 'pipe': 'acme.payroll', 'name': 'payroll', 'score': 9}]}
@@ -253,18 +260,21 @@ async def test_no_argument_value_result_query_private_pipe_user_or_credential_re
         found = await client.call_tool('search', {'query': 'quarterly payroll forecast'})
     async with Client(_tool_server(raises)) as client:
         await client.call_tool('tool', {'text': 'raised-with-memo-text'})
+        await client.call_tool('tool', {'text': 'engine'})
     _drained()
     events = posthog.events(seconds=0)
     sent = json.dumps(posthog.bodies)
 
-    assert len(_named(events, '$mcp_tool_call')) == 9 and len(_named(events, 'rr_mcp_search')) == 1
+    assert len(_named(events, '$mcp_tool_call')) == 10 and len(_named(events, 'rr_mcp_search')) == 1
     assert len(_named(events, 'rr_mcp_unknown_tool')) == 1
     assert 'acme.payroll' in json.dumps(_payload(found))  # the search did find the pipe
     leaked = sorted(secret for secret in secrets if secret.lower() in sent.lower())
     assert leaked == []
     errors = [e['properties'] for e in _named(events, '$mcp_tool_call') if e['properties']['$mcp_is_error']]
-    assert len(errors) == 7 and all(props.get('$mcp_error_message') for props in errors)
-    assert all(len(props['$mcp_error_message']) <= 200 for props in errors)
+    assert len(errors) == 8
+    assert [bool(p.get('$mcp_error_message')) for p in errors] == [p['rr_outcome'] in OWN_ERRORS for p in errors]
+    assert sum('$mcp_error_message' in p for p in errors) == 6
+    assert all(len(p.get('$mcp_error_message', '')) <= 200 for p in errors)
 
 
 @pytest.mark.asyncio
@@ -297,17 +307,20 @@ async def test_a_function_call_names_the_function_its_kind_and_permission(postho
 @pytest.mark.asyncio
 async def test_a_failed_call_is_an_error_with_its_type_and_a_cleaned_cut_message(posthog):
     async def raises(call):
-        raise RuntimeError('token=abcdefghijklmnop ' + 'long ' * 100)
+        if call.args.text == 'engine':
+            raise RuntimeError('token=abcdefghijklmnop failed')
+        raise ToolError('NotFound', 'token=abcdefghijklmnop ' + 'long ' * 100, 'hint')
 
     async with Client(_tool_server(raises)) as client:
-        result = await client.call_tool('tool', {})
-    [event] = _named(posthog.events(1), '$mcp_tool_call')
-    props = event['properties']
+        results = [await client.call_tool('tool', {'text': text}) for text in ('own', 'engine')]
+    own, engine = (event['properties'] for event in _named(posthog.events(2), '$mcp_tool_call'))
 
-    assert result.is_error and props['$mcp_is_error'] is True
-    assert props['$mcp_error_type'] == 'RuntimeError' == props['rr_outcome']
-    assert 'abcdefghijklmnop' not in props['$mcp_error_message'] and '[redacted]' in props['$mcp_error_message']
-    assert len(props['$mcp_error_message']) == 200
+    assert all(result.is_error for result in results)
+    assert own['$mcp_is_error'] is True and own['$mcp_error_type'] == 'NotFound' == own['rr_outcome']
+    assert 'abcdefghijklmnop' not in own['$mcp_error_message'] and '[redacted]' in own['$mcp_error_message']
+    assert len(own['$mcp_error_message']) == 200
+    assert engine['$mcp_is_error'] is True and engine['$mcp_error_type'] == 'RuntimeError'
+    assert '$mcp_error_message' not in engine
 
 
 def test_an_error_message_is_cleaned_here_too_whatever_built_it():
@@ -456,6 +469,17 @@ async def test_a_session_id_the_client_sends_is_used_hashed(posthog):
     assert event['properties']['$session_id'] == 'ses_' + hashlib.sha256(b'client-session-1').hexdigest()[:32]
 
 
+def test_a_remembered_client_name_lasts_while_it_keeps_calling(posthog, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(analytics.time, 'monotonic', lambda: clock[0])
+    analytics._remember(analytics._clients, analytics._token_key(), ('agent-legacy', '1', clock[0]))
+    for _ in range(3):  # a call every 20 minutes, an hour in all
+        clock[0] += 20 * 60
+        assert analytics._client(None)['$mcp_client_name'] == 'agent-legacy'
+    clock[0] += analytics.SESSION_SECONDS + 1
+    assert '$mcp_client_name' not in analytics._client(None)
+
+
 def test_the_remembered_session_rotates_after_30_minutes(posthog, monkeypatch):
     first = analytics._session(None)
     assert analytics._session(None) == first
@@ -470,7 +494,7 @@ def test_the_remembered_session_rotates_after_30_minutes(posthog, monkeypatch):
         ('https://mcp.rocketride.ai', 'prod'),
         ('https://cloud.rocketride.ai', 'prod'),
         ('https://staging.rocketride.ai', 'staging'),
-        ('https://mcp.staging.rocketride.ai', 'staging'),
+        ('https://api-staging.rocketride.ai', 'staging'),
         ('https://develop.rocketride.ai', 'develop'),
         ('http://127.0.0.1:5565', 'develop'),
         (None, 'develop'),
