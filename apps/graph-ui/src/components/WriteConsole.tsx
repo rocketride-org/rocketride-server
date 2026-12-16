@@ -28,8 +28,8 @@
 // read sent here is asked about too. Runs go through the shared statement
 // runner with graph/writeConfig.ts hooks, never superseded; QueryView holds
 // that runner (useWriteRunner) above its connection gate, so a write dropped by
-// a reconnect still says so when the drawer comes back, and a write that
-// answers or fails with the drawer closed opens it again. Once the node
+// a reconnect still says so, and a write that answers, fails or is dropped
+// with the drawer closed opens it again. Once the node
 // refuses `execute`, the button is disabled with the node's sentence until
 // Try again; that is the app's memory of the refusal, not a permission check.
 // Writes are not recorded in History.
@@ -64,7 +64,7 @@ export type WriteRunner = IStatementRunner<IWriteRun, IGraphFailureNotice>;
  * @param session - The connection's session, or null while not connected.
  * @param key - The endpoint key whose execute gate a refusal closes.
  * @param dialect - The node's dialect, which says whether its affected count is real.
- * @param onSettled - Fired when a write answers or fails, so the view can open the drawer that shows it.
+ * @param onSettled - Fired when a write answers, fails or is dropped, so the view can open the drawer that shows it.
  * @returns The runner.
  */
 export function useWriteRunner(session: GraphSession | null, key: string, dialect: CypherDialect | null, onSettled: () => void): WriteRunner {
@@ -78,6 +78,11 @@ export function useWriteRunner(session: GraphSession | null, key: string, dialec
 	// A new session drops the old one's call, so its answer is never shown.
 	const { dropRun } = runner;
 	useEffect(() => () => dropRun('The connection changed, so the answer to the last write was dropped. The statement may still have run on the node.'), [session, dropRun]);
+	// A dropped write opens the drawer too, so its "may still have run" notice is seen.
+	// Keyed on the drop alone: a new onSettled each render must not reopen a drawer the user closed.
+	const dropped = runner.abandonNotice !== null;
+	// eslint-disable-next-line react-hooks/exhaustive-deps
+	useEffect(() => { if (dropped) onSettled(); }, [dropped]);
 	return runner;
 }
 
