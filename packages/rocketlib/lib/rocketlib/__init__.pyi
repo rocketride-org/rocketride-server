@@ -990,6 +990,7 @@ class NodeVector:
         ef_search: Optional[int] = None,
         metric: Optional[str] = None,
         with_embeddings: bool = False,
+        ranking: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Keyword matches and nearest chunks merged by rank, each with score, keywordRank, meaningRank and meaningScore; needs a collection made with keywords=True."""
         ...

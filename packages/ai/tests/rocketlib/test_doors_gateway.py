@@ -250,6 +250,10 @@ def test_a_hybrid_search_and_its_keyword_index_reach_the_backend_by_the_names_it
         'l2',
     )
     assert hybrid['embedding'] == base64.b64encode(struct.pack('<f', 0.5)).decode('ascii')
+    # No ranking named: the door's standard one; a named one reaches the backend as it is
+    assert hybrid['ranking'] is None
+    vec.hybrid('docs', 'invoice totals', [0.5], ranking='catalog')
+    assert gateway.requests[-1][1]['ranking'] == 'catalog'
 
 
 # ==== Scopes =====================================================================

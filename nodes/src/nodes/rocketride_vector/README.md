@@ -141,6 +141,12 @@ threshold cuts the nearest chunks, never below the 0.20 floor, before the
 merge. A match's score is then its merged score, a small number that only
 orders the list.
 
+The merge is standard reciprocal rank fusion (constant 60, both lists weighed
+the same). A pipeline can set `hybrid_ranking` to `catalog` instead, a ranking
+tuned for short catalog entries (RocketRide's MCP search): keyword matches are
+ranked with their length taken into account, a keyword rank weighs 0.6 of a
+meaning rank, and the constant is 5. The setting is not in the config panel.
+
 The table needs a keyword index for this, which the server adds when the table
 is first written. Turn Hybrid search on before that first write. A table made
 without it is refused, not rebuilt, so use a new table. A filter's `parents`

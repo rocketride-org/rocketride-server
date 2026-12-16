@@ -123,6 +123,17 @@
 			"default": false,
 			"description": "Rank keyword matches and meaning matches together on the questions lane, merged into one list. The table is made with a keyword index on its first write, so turn this on before then: a table made without it is refused, never rebuilt. Needs the PostgreSQL store (RocketRide cloud, or a self-hosted server with a database broker)."
 		},
+		"rrvector.hybrid_ranking": {
+			"type": "string",
+			"title": "Hybrid ranking",
+			"default": "standard",
+			"hidden": true,
+			"enum": [
+				["standard", "Standard"],
+				["catalog", "Catalog"]
+			],
+			"description": "How Hybrid search merges its keyword and meaning lists. Standard (the default) is reciprocal rank fusion with equal weights. Catalog is tuned for short catalog entries (RocketRide's MCP search): it ranks keyword matches by length, weighs a keyword rank at 0.6 of a meaning rank, and lets the first few places count for more."
+		},
 		"rrvector.hnsw_m": {
 			"title": "HNSW m",
 			"description": "HNSW graph degree (max connections per layer) used when the index is first created.",
@@ -182,6 +193,7 @@
 		"rrvector.score",
 		"rrvector.similarity",
 		"rrvector.hybrid",
+		"rrvector.hybrid_ranking",
 		"rrvector.hnsw_m",
 		"rrvector.hnsw_ef_construction",
 		"rrvector.scope",

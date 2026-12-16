@@ -218,20 +218,23 @@ KIND_DOCUMENT_CHANGED = 'document_changed'
 #: The most chunks one ``upsert`` takes.
 MAX_UPSERT_CHUNKS = MAX_ROWS
 
-#: Reciprocal rank fusion's constant: each list of a hybrid search adds weight / (RRF_K + rank) to a row's merged
-#: score (Cormack, Clarke and Buettcher, 2009), so a row high on both lists passes a row first on only one. 60 suits
-#: long lists from many systems; the two lists here are short and their first few rows carry the signal, so a
-#: smaller constant lets a first place count for more than a tenth one.
-RRF_K = 5
+#: A hybrid search's rankings by name, each the parts ``hybrid_search`` puts in: ``k``, reciprocal rank fusion's
+#: constant (each list adds weight / (k + rank) to a row's merged score; Cormack, Clarke and Buettcher, 2009), so a
+#: row high on both lists passes a row first on only one; ``keyword_weight``, a keyword rank's weight, a meaning
+#: rank's being 1; and ``rank_normalization``, ts_rank_cd's normalization argument for the keyword list.
+#:
+#: - ``standard`` (the default): k 60, equal weights, ts_rank_cd's own rank.
+#: - ``catalog``, for short catalog entries (MCP search's function and pipe rows): k 5, since the two lists are short
+#:   and their first few rows carry the signal; a keyword weight of 0.6, since one shared common word ("file",
+#:   "report") places a row on the keyword list; and normalization 1, which divides a row's rank by 1 + the log of
+#:   its length in words, so a long row does not outrank a short one on how often it uses the query's words.
+HYBRID_RANKINGS: Dict[str, Dict[str, str]] = {
+    'standard': {'k': '60', 'keyword_weight': '1', 'rank_normalization': ''},
+    'catalog': {'k': '5', 'keyword_weight': '0.6', 'rank_normalization': ', 1'},
+}
 
-#: The weight of a keyword rank in the merge, a meaning rank's being 1. A word match is weaker evidence than a close
-#: meaning: one shared common word ("file", "report") places a row on the keyword list, so a keyword rank counts a
-#: little over half (first on the keyword list adds what fifth on the meaning list adds).
-KEYWORD_WEIGHT = 0.6
-
-#: ts_rank_cd's normalization for the keyword list: 1 divides a row's rank by 1 + the log of its length in words,
-#: so a long row does not outrank a short one on the number of times it happens to use the query's words.
-KEYWORD_RANK_NORMALIZATION = 1
+#: The ranking of a hybrid search that names none.
+DEFAULT_HYBRID_RANKING = 'standard'
 
 #: How deep each list of a hybrid search reads: this many times the rows asked for, so a row just under the limit
 #: on both lists still reaches the merge.
@@ -493,16 +496,16 @@ PG_SQL = {
     ),
     'create_keywords_index': 'CREATE INDEX ON {collection} USING gin (keywords)',
     # Ranked hybrid search. The keyword list: rows holding any of the text's words (plainto_tsquery's own output
-    # with its ANDs made ORs), best ts_rank_cd first, normalized by length. The meaning list: the nearest rows, as a
-    # bounded search reads them, that {keep} keeps. Each list's first %s rows, ranked 1, 2, ...; a row's merged score
-    # adds {keyword_weight} / ({k} + rank) for the keyword list and 1 / ({k} + rank) for the meaning list; the first
-    # %s rows by merged score, each whole, with the distance of each meaning hit (the caller's relevance floor reads
-    # its score).
+    # with its ANDs made ORs), best ts_rank_cd first. The meaning list: the nearest rows, as a bounded search reads
+    # them, that {keep} keeps. Each list's first %s rows, ranked 1, 2, ...; a row's merged score adds
+    # {keyword_weight} / ({k} + rank) for the keyword list and 1 / ({k} + rank) for the meaning list; the first %s
+    # rows by merged score, each whole, with the distance of each meaning hit (the caller's relevance floor reads its
+    # score). {k}, {keyword_weight} and {rank_normalization} are the ranking's (HYBRID_RANKINGS).
     'hybrid_search': (
         "WITH q AS (SELECT pg_catalog.replace(pg_catalog.plainto_tsquery('pg_catalog.english'::pg_catalog.regconfig, "
         "%s)::pg_catalog.text, ' & ', ' | ')::pg_catalog.tsquery AS query), "
         'keyword AS (SELECT id, pg_catalog.row_number() OVER '
-        '(ORDER BY pg_catalog.ts_rank_cd(keywords, q.query, {normalization}) DESC, id) AS rank '
+        '(ORDER BY pg_catalog.ts_rank_cd(keywords, q.query{rank_normalization}) DESC, id) AS rank '
         'FROM {collection}, q WHERE (keywords OPERATOR(pg_catalog.@@) q.query) {and_filter} ORDER BY rank LIMIT %s), '
         'meaning AS (SELECT id, distance, pg_catalog.row_number() OVER (ORDER BY distance, id) AS rank '
         'FROM (SELECT id, embedding {similarity_operator} %s AS distance FROM {collection} {where_clause} '
@@ -2177,6 +2180,7 @@ class _Store:
         floor: float,
         ef_search: Optional[int],
         out: _RowOut,
+        ranking: str = DEFAULT_HYBRID_RANKING,
     ) -> List[Dict[str, Any]]:
         """Ranked hybrid search (:meth:`_PgStore.hybrid`): only PostgreSQL keeps a keyword index."""
         raise DoorRefusal(KEYWORDS_NEED_POSTGRES)
@@ -2810,6 +2814,7 @@ class _PgStore(_Store):
         floor: float,
         ef_search: Optional[int],
         out: _RowOut,
+        ranking: str = DEFAULT_HYBRID_RANKING,
     ) -> List[Dict[str, Any]]:
         """
         Ranked hybrid search: keyword matches and nearest rows, each list ranked, merged by rank (``hybrid_search``).
@@ -2821,7 +2826,8 @@ class _PgStore(_Store):
         is ``out``'s row with its merged ``score``, its ``keywordRank`` and
         ``meaningRank`` (None for a list that does not hold it), and its
         ``meaningScore``: the similarity score a ``search`` gives it (None when
-        the meaning list does not hold it), best first.
+        the meaning list does not hold it), best first. ``ranking`` names the
+        merge's constants (:data:`HYBRID_RANKINGS`).
         """
         where_sql, params = self.where(doc_filter)
         and_filter = ('AND ' + where_sql.split('WHERE ', 1)[1]) if where_sql else ''
@@ -2837,9 +2843,7 @@ class _PgStore(_Store):
             where_clause=where_sql,
             and_filter=and_filter,
             keep=_search_keep(metric, floor),
-            k=RRF_K,
-            keyword_weight=repr(float(KEYWORD_WEIGHT)),
-            normalization=int(KEYWORD_RANK_NORMALIZATION),
+            **HYBRID_RANKINGS[ranking],
         )
 
         def hit(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -3318,7 +3322,8 @@ class VectorBackend:
                  exactRetryBelow, efSearch, metric,
                  withEmbeddings=False
     hybrid       collection, text, embedding, limit=10, filter,        {rows: [row + score + keywordRank +
-                 minScore, efSearch, metric, withEmbeddings=False       meaningRank]}
+                 minScore, efSearch, metric, withEmbeddings=False,      meaningRank]}
+                 ranking='standard'
     keyword      collection, text, limit=10, offset=0, filter,         {rows: [row]}
                  withEmbeddings=False
     get          collection, filter, limit=100, offset=0,              {rows: [row]}
@@ -3767,11 +3772,12 @@ class VectorBackend:
         Ranked hybrid search: the rows holding ``text``'s words and the rows nearest ``embedding``, merged by rank.
 
         Each row is a ``search`` row whose ``score`` is its merged score
-        (:data:`RRF_K`), with its rank in each list and its similarity score in
-        the meaning list (``meaningScore``, None outside it). ``minScore`` is the
-        meaning list's lowest similarity score, never under the 0.20 floor; a
-        keyword match needs no score. The filter applies to both lists. A
-        collection made without ``keywords`` is refused.
+        (``ranking``, one of :data:`HYBRID_RANKINGS`, default ``standard``), with
+        its rank in each list and its similarity score in the meaning list
+        (``meaningScore``, None outside it). ``minScore`` is the meaning list's
+        lowest similarity score, never under the 0.20 floor; a keyword match
+        needs no score. The filter applies to both lists. A collection made
+        without ``keywords`` is refused.
         """
         collection = _collection(args)
         text = args.get('text')
@@ -3784,6 +3790,9 @@ class VectorBackend:
         floor = MIN_SIMILARITY_SCORE if min_score is None else max(MIN_SIMILARITY_SCORE, min_score)
         ef_search = _int(args, 'efSearch', None, *EF_SEARCH_RANGE)
         requested = None if args.get('metric') is None else _metric(args['metric'])
+        ranking = DEFAULT_HYBRID_RANKING if args.get('ranking') is None else args['ranking']
+        if not isinstance(ranking, str) or ranking not in HYBRID_RANKINGS:
+            raise ValueError(f'ranking must be one of {", ".join(HYBRID_RANKINGS)}')
         out = _out(args)
         store = self._store
         with store.transaction(write=False) as cur:
@@ -3792,7 +3801,7 @@ class VectorBackend:
             if not store.has_keywords(cur, collection):
                 raise DoorRefusal(_no_keywords(collection))
             metric = self._metric_for(cur, collection, requested)
-            rows = store.hybrid(cur, collection, text, query, metric, doc_filter, limit, floor, ef_search, out)
+            rows = store.hybrid(cur, collection, text, query, metric, doc_filter, limit, floor, ef_search, out, ranking)
         return {'rows': rows}
 
     def _keyword(self, args: Dict[str, Any]) -> Dict[str, Any]:

@@ -2326,6 +2326,7 @@ class NodeVector(_TransactionDoor):
         ef_search: Optional[int] = None,
         metric: Optional[str] = None,
         with_embeddings: bool = False,
+        ranking: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         The chunks holding the text's words and the chunks nearest the embedding, ranked as one list.
@@ -2344,6 +2345,8 @@ class NodeVector(_TransactionDoor):
             ef_search: The index's search breadth.
             metric: ``cosine``, ``l2`` or ``inner_product`` for this call; None for the collection's own.
             with_embeddings: Return each chunk's embedding too (left out by default).
+            ranking: How the two lists are merged: ``standard`` (None) or ``catalog``, for short catalog
+                entries (the door's ``HYBRID_RANKINGS``).
 
         Returns:
             The chunks, best first, each with its merged ``score``, its ``keywordRank`` and ``meaningRank``
@@ -2361,6 +2364,7 @@ class NodeVector(_TransactionDoor):
             efSearch=ef_search,
             metric=metric,
             withEmbeddings=bool(with_embeddings),
+            ranking=ranking,
         )
         return [_chunk_in(chunk) for chunk in _rows(body)]
 

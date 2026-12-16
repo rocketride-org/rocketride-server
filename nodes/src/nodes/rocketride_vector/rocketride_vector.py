@@ -331,6 +331,8 @@ class Store(DocumentStoreBase):
         if self.hybrid:
             self.meaning_floor = self._retry_threshold()
             self.threshold_search = 0.0
+        # How the door merges the two lists: 'standard' unless the pipeline names another (MCP search: 'catalog')
+        self.hybrid_ranking = config.get('hybrid_ranking') or 'standard'
 
         # A collection with more than one setup record is named once per Store,
         # not on every read that finds it
@@ -600,6 +602,8 @@ class Store(DocumentStoreBase):
                 filter=_filter_json(docFilter),
                 min_score=self.meaning_floor,
                 metric=self.metric,
+                # Named only when not the standard: that call stays the one an older rocketlib takes
+                **({'ranking': self.hybrid_ranking} if self.hybrid_ranking != 'standard' else {}),
             )
             return self._to_docs(chunks)
 
