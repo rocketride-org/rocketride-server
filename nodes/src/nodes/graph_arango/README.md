@@ -44,7 +44,7 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 ### Result limits and direct execution
 
-`max_execute_rows` caps raw `QuestionType.EXECUTE` results; a query above the cap fails rather than streaming unbounded rows. A statement that writes runs in a stream transaction on the collections it writes, and the cap is checked before the commit: a write that returns more rows than the cap is rolled back and saves nothing, so retrying it cannot create duplicates. ArangoDB limits the size of a stream transaction, so a very large write can fail for that reason instead. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate.
+`max_execute_rows` caps raw `QuestionType.EXECUTE` results; a query above the cap fails rather than streaming unbounded rows. A statement that writes runs in a stream transaction on the collections it writes, and the cap is checked before the commit: a write that returns more rows than the cap is rolled back. When the rollback succeeds, the error says nothing was saved, and retrying cannot create duplicates. If the rollback itself fails, the error says so: the writes stay pending, uncommitted, until ArangoDB discards them when the transaction times out, so check the collections before retrying. ArangoDB limits the size of a stream transaction, so a very large write can fail for that reason instead. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate.
 
 ## Authentication
 
