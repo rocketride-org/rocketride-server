@@ -93,7 +93,7 @@ export const anchoredPopupEntry: IGalleryEntry = {
 	name: 'AnchoredPopup',
 	group: 'content',
 	blurb: 'The positioning container for any anchored popup or menu: portal-rendered at a fixed, measured position beside its anchor, flipped when out of room, clamped into the viewport, dismissed on outside mousedown or Escape.',
-	doc: `AnchoredPopup renders its children into the host popup portal (\`#rr-popup-portal\`, falling back to \`document.body\`), so the popup escapes every \`overflow: hidden\` ancestor. It repositions on scroll and resize, and ignores mousedowns inside the ANCHOR so the trigger's own onClick toggle closes it without a close-then-reopen race. Arrow Up/Down (and Home/End) move focus between the popup's enabled focusable items, wrapping; \`PopupRow\` rows are not focusable, so a PopupRow-only menu like this demo is unchanged.
+	doc: `AnchoredPopup renders its children into the host popup portal (\`#rr-popup-portal\`, falling back to \`document.body\`), so the popup escapes every \`overflow: hidden\` ancestor. It repositions on scroll and resize, and ignores mousedowns inside the ANCHOR so the trigger's own onClick toggle closes it without a close-then-reopen race. In a menu, Arrow Up/Down move focus between the enabled \`role="menuitem"\` items, and focus taken from the anchor returns to it on close; \`PopupRow\` has no role, so a PopupRow-only menu like this demo is unchanged.
 
 It is purely positional — background, border, and shadow come from \`style\` and the children, so \`PopupRow\` bodies and bespoke menus compose unchanged. Under the hood it is \`useFixedPopupPosition\`'s measured mode packaged as a component.`,
 	knobs: [
