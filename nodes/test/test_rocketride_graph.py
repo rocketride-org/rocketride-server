@@ -843,7 +843,7 @@ def test_only_a_refusal_is_read_as_one():
     inst = _instance(_FakeGraphDoor())
     assert inst._refusal(_DoorRefused(NO_BROKER)) == NO_BROKER
     assert inst._refusal(_DoorQueryError('syntax error')) is None
-    assert inst._refusal(_DoorError('this engine has no doors')) is None
+    assert inst._refusal(_DoorError('this process has no data channel')) is None
 
 
 # ---------------------------------------------------------------------------

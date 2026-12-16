@@ -2093,7 +2093,7 @@ class TestIGlobalGroups:
     def test_the_node_imports_nothing_of_the_egress_proxy(self):
         node = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gohighlevel'
         for path in node.rglob('*.py'):
-            assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+            assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
 # ---------------------------------------------------------------------------

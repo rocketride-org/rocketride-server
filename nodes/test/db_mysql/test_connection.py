@@ -382,7 +382,7 @@ def test_a_refused_fetch_fails_the_start_with_its_code(module, root_ca):
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py'):
-        assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
+        assert 'ai.credentials' not in (NODE / name).read_text(encoding='utf-8'), name
 
 
 @pytest.mark.parametrize(

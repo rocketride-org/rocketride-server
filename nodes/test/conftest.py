@@ -192,25 +192,23 @@ def test_config():
 
 
 @pytest.fixture(autouse=True)
-def _reset_egress_gateway():
-    """Start every test with no egress gateway installed.
+def _reset_node_channel():
+    """Start and end every test with no node channel installed.
 
-    ``setNodeGateway`` is the engine's one call: the first in a process is
-    the only one. Each test is a fresh start, so its own first call is the
-    one taken; a test that stands in a gateway of its own installs it with
-    ``rocketlib.gateway._test_gateway``, the tests' way in, which the node
-    engine closes at its start.
+    A node's doors (``self.state``, ``self.files``, ``self.database``, ``self.vector`` and ``self.graph``) send
+    over the one channel the engine's data server installs (``rocketlib.setNodeChannel``). A test that stands in
+    a channel of its own installs it the same way; none is left for the next test.
     """
     try:
-        from rocketlib.gateway import _test_gateway
+        from rocketlib import setNodeChannel
     except ImportError:
-        # Outside the engine environment there is no gateway to reset
+        # Outside the engine environment there is no rocketlib to reset
         yield
         return
 
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
     yield
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
 
 
 # =============================================================================

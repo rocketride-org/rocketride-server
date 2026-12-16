@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import rocketlib
 
-from ai.egress.keyring import AccountRef
+from ai.credentials.keyring import AccountRef
 from ai.modules.task.state_key import state_key_rule
 from ai.modules.task.task_credentials import fill_state_key
 

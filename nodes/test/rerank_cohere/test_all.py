@@ -468,7 +468,7 @@ class TestIGlobal:
     def test_the_node_imports_nothing_of_the_egress_proxy(self):
         for name in ('IGlobal.py', 'IInstance.py', 'rerank_client.py'):
             source = (_RERANK_DIR / name).read_text(encoding='utf-8')
-            assert 'ai.egress' not in source and 'egress_chat' not in source, name
+            assert 'ai.credentials' not in source and 'egress_chat' not in source, name
 
     @pytest.mark.parametrize(
         'stored, expected',
