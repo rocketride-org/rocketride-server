@@ -251,6 +251,9 @@ class _FakeCursor:
             raise self._stats
         return self._stats or {}
 
+    def close(self, ignore_missing=False):
+        self.closed = True
+
 
 class _FakeInstance:
     def __init__(self, listeners=('text', 'table', 'answers'), invoke_answer=None) -> None:
@@ -455,45 +458,223 @@ class TestRunQuery:
         assert ig._run_query('FOR u IN users RETURN u') == [{'x': 1}, {'x': 2}]
 
 
+_READ_PLAN = {'nodes': [{'type': 'EnumerateCollectionNode'}], 'collections': [{'name': 'users', 'type': 'read'}]}
+_WRITE_PLAN = {
+    'nodes': [{'type': 'EnumerateListNode'}, {'type': 'InsertNode'}],
+    'collections': [{'name': 'items', 'type': 'write'}],
+}
+
+
+class _FakeTransaction:
+    """A stream transaction: runs the query on its own aql, and records how it ended."""
+
+    def __init__(self, cursor) -> None:
+        self.executed = []
+        self.ended = None
+        self.aql = SimpleNamespace(execute=self._execute)
+        self._cursor = cursor
+
+    def _execute(self, aql, **kwargs):
+        self.executed.append((aql, kwargs))
+        return self._cursor
+
+    def commit_transaction(self):
+        assert self.ended is None
+        self.ended = 'commit'
+        return True
+
+    def abort_transaction(self):
+        assert self.ended is None
+        # ArangoDB refuses to abort while the transaction's cursor is open ("transaction is in use")
+        if not getattr(self._cursor, 'closed', True):
+            raise RuntimeError('transaction is in use')
+        self.ended = 'abort'
+        return True
+
+
+class _FakeArangoDb:
+    """A database whose EXPLAIN answers ``plan`` and whose queries return ``cursor``."""
+
+    def __init__(self, plan, cursor) -> None:
+        self.plan = plan
+        self.cursor = cursor
+        self.executed = []
+        self.transactions = []
+        self.begun = []
+        self.aql = SimpleNamespace(explain=lambda aql: self.plan, execute=self._execute)
+
+    def _execute(self, aql, **kwargs):
+        self.executed.append((aql, kwargs))
+        return self.cursor
+
+    def begin_transaction(self, **kwargs):
+        self.begun.append(kwargs)
+        txn = _FakeTransaction(self.cursor)
+        self.transactions.append(txn)
+        return txn
+
+
+def _raw_ig(db, max_rows=100):
+    ig = IGlobal.__new__(IGlobal)
+    ig.max_execute_rows = max_rows
+    ig.db = db
+    return ig
+
+
 class TestRunQueryRaw:
     def test_row_cap_exceeded_raises(self):
-        ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 2
-        ig.db = SimpleNamespace(
-            aql=SimpleNamespace(execute=lambda *a, **k: _FakeCursor([{'a': 1}, {'a': 2}, {'a': 3}]))
-        )
+        db = _FakeArangoDb(_READ_PLAN, _FakeCursor([{'a': 1}, {'a': 2}, {'a': 3}]))
         with pytest.raises(ValueError, match='max_execute_rows'):
-            ig._run_query_raw('FOR u IN users RETURN u')
+            _raw_ig(db, max_rows=2)._run_query_raw('FOR u IN users RETURN u')
 
     def test_exactly_max_rows_returned_without_raising(self):
         # Boundary: a cursor of exactly max_execute_rows is returned, not rejected
         # (the cap check runs before the append, so no extra row is held).
-        ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 2
-        ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: _FakeCursor([{'a': 1}, {'a': 2}])))
-        out = ig._run_query_raw('FOR u IN users RETURN u')
+        db = _FakeArangoDb(_READ_PLAN, _FakeCursor([{'a': 1}, {'a': 2}]))
+        out = _raw_ig(db, max_rows=2)._run_query_raw('FOR u IN users RETURN u')
         assert out['rows'] == [{'a': 1}, {'a': 2}]
 
+    def test_a_read_runs_outside_a_transaction(self):
+        # A read has nothing to roll back
+        db = _FakeArangoDb(_READ_PLAN, _FakeCursor([{'a': 1}]))
+        _raw_ig(db)._run_query_raw('FOR u IN users RETURN u')
+        assert db.begun == [] and len(db.executed) == 1
+
     def test_affected_rows_when_no_rows_returned(self):
-        ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 100
-        ig.db = SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: _FakeCursor([], {'modified': 5})))
-        out = ig._run_query_raw('INSERT {a:1} INTO users')
+        db = _FakeArangoDb(_WRITE_PLAN, _FakeCursor([], {'modified': 5}))
+        out = _raw_ig(db)._run_query_raw('FOR i IN 1..5 INSERT {n: i} INTO items')
         assert out == {'rows': [], 'affected_rows': 5}
+        assert db.transactions[0].ended == 'commit'
 
     def test_memory_limit_passed_to_execute(self):
-        captured = {}
+        db = _FakeArangoDb(_READ_PLAN, _FakeCursor([]))
+        _raw_ig(db)._run_query_raw('FOR u IN users RETURN u')
+        kwargs = db.executed[0][1]
+        assert kwargs['memory_limit'] == IGlobal.QUERY_MEMORY_LIMIT
+        assert kwargs['max_runtime'] == IGlobal.QUERY_MAX_RUNTIME
 
-        def _execute(aql, **kwargs):
-            captured.update(kwargs)
-            return _FakeCursor([])
 
-        ig = IGlobal.__new__(IGlobal)
-        ig.max_execute_rows = 100
-        ig.db = SimpleNamespace(aql=SimpleNamespace(execute=_execute))
-        ig._run_query_raw('FOR u IN users RETURN u')
-        assert captured['memory_limit'] == IGlobal.QUERY_MEMORY_LIMIT
-        assert captured['max_runtime'] == IGlobal.QUERY_MAX_RUNTIME
+class TestRunQueryRawWrites:
+    """A write over max_execute_rows saves nothing, so a retry cannot duplicate it (#3051)."""
+
+    def test_a_write_over_the_cap_is_rolled_back(self):
+        db = _FakeArangoDb(_WRITE_PLAN, _FakeCursor([{'k': str(i)} for i in range(5)], {'modified': 5}))
+        with pytest.raises(ValueError, match=r'max_execute_rows=3; its writes were rolled back, nothing was saved'):
+            _raw_ig(db, max_rows=3)._run_query_raw('FOR i IN 1..5 INSERT {n: i} INTO items RETURN NEW._key')
+        assert db.executed == []  # never outside the transaction
+        assert db.transactions[0].ended == 'abort'
+
+    def test_a_write_within_the_cap_is_committed(self):
+        db = _FakeArangoDb(_WRITE_PLAN, _FakeCursor([{'k': '1'}, {'k': '2'}, {'k': '3'}]))
+        out = _raw_ig(db, max_rows=3)._run_query_raw('FOR i IN 1..3 INSERT {n: i} INTO items RETURN NEW._key')
+        assert out['rows'] == [{'k': '1'}, {'k': '2'}, {'k': '3'}]
+        assert db.transactions[0].ended == 'commit'
+
+    def test_the_transaction_declares_the_collections_the_plan_writes(self):
+        plan = {
+            'nodes': [{'type': 'UpdateNode'}],
+            'collections': [
+                {'name': 'users', 'type': 'read'},
+                {'name': 'items', 'type': 'write'},
+                {'name': 'log', 'type': 'exclusive'},
+            ],
+        }
+        db = _FakeArangoDb(plan, _FakeCursor([]))
+        _raw_ig(db)._run_query_raw('...')
+        assert db.begun == [{'write': ['items'], 'exclusive': ['log'], 'allow_implicit': True}]
+
+    def test_one_batch_holds_the_cap_plus_one(self):
+        # So committing never waits on a cursor fetch inside the transaction
+        db = _FakeArangoDb(_WRITE_PLAN, _FakeCursor([]))
+        _raw_ig(db, max_rows=1500)._run_query_raw('...')
+        assert db.transactions[0].executed[0][1]['batch_size'] == 1501
+
+    def test_a_failing_write_is_rolled_back(self):
+        class Boom:
+            def __iter__(self):
+                raise RuntimeError('unique constraint violated')
+
+        db = _FakeArangoDb(_WRITE_PLAN, Boom())
+        with pytest.raises(RuntimeError, match='unique constraint'):
+            _raw_ig(db)._run_query_raw('...')
+        assert db.transactions[0].ended == 'abort'
+
+    def test_a_rollback_that_fails_keeps_the_original_error(self):
+        db = _FakeArangoDb(_WRITE_PLAN, _FakeCursor([{'a': 1}, {'a': 2}]))
+
+        def begin(**kwargs):
+            txn = _FakeTransaction(db.cursor)
+
+            def abort():
+                raise RuntimeError('connection lost')
+
+            txn.abort_transaction = abort
+            return txn
+
+        db.begin_transaction = begin
+        _reset_logs()
+        with pytest.raises(ValueError, match='max_execute_rows=1; rolling back its writes failed') as raised:
+            _raw_ig(db, max_rows=1)._run_query_raw('...')
+        # Never claims a rollback that did not happen
+        assert 'nothing was saved' not in str(raised.value)
+        # Nor claims the writes are still pending: a lost abort response may have discarded them
+        assert 'may stay pending' in str(raised.value)
+        assert any('Could not roll back' in m for m in _WARNING_CALLS)
+
+    def test_the_cursor_is_closed_before_the_abort(self):
+        # A cursor stopped at the cap still has rows: ArangoDB refuses the abort until it is closed
+        cursor = _FakeCursor([{'a': 1}, {'a': 2}, {'a': 3}])
+        cursor.closed = False
+        db = _FakeArangoDb(_WRITE_PLAN, cursor)
+        with pytest.raises(ValueError, match='nothing was saved'):
+            _raw_ig(db, max_rows=2)._run_query_raw('...')
+        assert cursor.closed is True
+        assert db.transactions[0].ended == 'abort'
+
+    def test_a_failing_commit_is_rolled_back(self):
+        db = _FakeArangoDb(_WRITE_PLAN, _FakeCursor([{'a': 1}]))
+        real_begin = db.begin_transaction
+
+        def begin(**kwargs):
+            txn = real_begin(**kwargs)
+
+            def commit():
+                raise RuntimeError('write-write conflict')
+
+            txn.commit_transaction = commit
+            return txn
+
+        db.begin_transaction = begin
+        with pytest.raises(RuntimeError, match='conflict'):
+            _raw_ig(db)._run_query_raw('...')
+        assert db.transactions[0].ended == 'abort'
+
+    def test_a_malformed_query_fails_before_anything_runs(self):
+        db = _FakeArangoDb(_WRITE_PLAN, _FakeCursor([]))
+
+        def explain(aql):
+            raise RuntimeError('AQL: syntax error')
+
+        db.aql.explain = explain
+        with pytest.raises(RuntimeError, match='syntax error'):
+            _raw_ig(db)._run_query_raw('FOR')
+        assert db.executed == [] and db.begun == []
+
+
+class TestPlanWriteCollections:
+    def test_reads_only(self):
+        assert _UTILS._plan_write_collections(_READ_PLAN) == ([], [])
+
+    def test_nested_plan_shape(self):
+        assert _UTILS._plan_write_collections({'plan': _WRITE_PLAN}) == (['items'], [])
+
+    def test_exclusive_wins_over_write(self):
+        plan = {'collections': [{'name': 'a', 'type': 'write'}, {'name': 'a', 'type': 'exclusive'}]}
+        assert _UTILS._plan_write_collections(plan) == ([], ['a'])
+
+    def test_a_modification_without_a_written_collection_fails_closed(self):
+        with pytest.raises(ValueError, match='names no collection'):
+            _UTILS._plan_write_collections({'nodes': [{'type': 'InsertNode'}], 'collections': []})
 
 
 class TestValidateQuery:
