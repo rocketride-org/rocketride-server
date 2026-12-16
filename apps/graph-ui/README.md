@@ -113,6 +113,24 @@ Opening a connection first asks the node for its `dialect`:
   node without the `dialect` tool whose `get_schema` then fails (its
   database is down) shows the `get_schema` error the same way.
 
+## Query tabs
+
+The strip above the query box holds the connection's query tabs. **+** after
+the last tab adds one, up to eight per open connection; at eight the strip
+says so and **+** adds nothing. Each tab keeps its own Cypher, result and
+Table or Graph choice, and a query started in one tab finishes while another
+is shown. A tab's close button, or Delete on a focused tab, closes it; a tab
+whose text has not been run asks first, and the last tab cannot be closed.
+The arrow keys, Home and End move between tabs, and the close and **+**
+buttons are in the Tab order. Saved, Styles, History, Overview and Write act
+on the tab in view. Switching tabs draws a graph result again from its seeded
+layout and drops the editor's undo history. Tabs are not kept across a
+reload.
+
+Two connection documents sit side by side with **Split editor** on the
+document tabs, or by dragging a document's tab to an edge of the pane. Drag
+the query box's lower edge to give the results more room.
+
 ## The graph canvas
 
 **Graph**, beside **Table** above the result, draws the result's nodes and
@@ -269,4 +287,4 @@ History.
 ## Not here yet
 
 Expanding, collapsing and dismissing nodes, finding a path, inspecting a
-relationship on its own and tabs are later work.
+relationship on its own are later work.
