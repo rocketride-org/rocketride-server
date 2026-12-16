@@ -77,7 +77,7 @@ export interface AskBarProps {
 	wording: AskBarWording;
 	/** Why Ask cannot be used here, or null when it can. */
 	refusal?: string | null;
-	/** A change (another session) drops the pending answer and the reply. */
+	/** A change (another session) or unmount drops the pending answer and the reply; without one, an answer still lands after unmount. */
 	scope?: unknown;
 }
 
@@ -91,16 +91,16 @@ export const AskBar: React.FC<AskBarProps> = ({ ask, wording, refusal = null, sc
 	const [question, setQuestion] = useState('');
 	const [asking, setAsking] = useState(false);
 	const [reply, setReply] = useState<AskReply | null>(null);
-	// An answer to an older question, after Stop waiting, after unmount or for another scope is dropped.
+	// An answer to an older question, after Stop waiting, or (with a scope) after unmount or for another scope is dropped.
 	const turnRef = useRef(0);
-	useEffect(
-		() => () => {
+	useEffect(() => {
+		if (scope === undefined) return undefined;
+		return () => {
 			turnRef.current += 1;
 			setAsking(false);
 			setReply(null);
-		},
-		[scope]
-	);
+		};
+	}, [scope]);
 
 	const send = async (): Promise<void> => {
 		const asked = question.trim();
