@@ -32,6 +32,7 @@ import { resolveEndpoint, setDirectAppId } from '../src/connect/resolver';
 import { applySavedConnections, getSavedConnections, resetSavedConnections } from '../src/connect/savedConnections';
 import { countRecorder, getCachedCount } from '../src/sql/countCache';
 import { isOldProfileForm } from '../src/connect/keyring';
+import { applyStatements, createLocalSqlEnv } from '../src/sqlEnv';
 
 // =============================================================================
 // FAKES
@@ -395,6 +396,12 @@ describe('data browser counts', () => {
 // =============================================================================
 
 describe('transactions', () => {
+	/** A record of its own for the hold test: earlier tests leave holds on DIRECT. */
+	const TX: DirectConnection = { ...DIRECT, id: 'c-tx', provider: 'db_postgres' };
+
+	before(() => applySavedConnections([DIRECT, TX]));
+	after(() => applySavedConnections([DIRECT]));
+
 	it('opens a pipe that failed to open once more after a revival', async () => {
 		const opened: Array<{ token: string; nodeId?: string }> = [];
 		const fake = fakeClient(() => undefined);
@@ -414,5 +421,31 @@ describe('transactions', () => {
 			{ token: 'acme.sqlconn-c1.tools_1', nodeId: 'db_mysql_1' },
 			{ token: 'acme.sqlconn-c1.tools_1', nodeId: 'db_mysql_1' },
 		]);
+	});
+
+	it('holds a direct connection for the whole apply: a release meanwhile does not stop its pipeline', async () => {
+		const terminated: string[] = [];
+		let terminatedDuringApply: string[] | undefined;
+		const fake = fakeClient(() => undefined);
+		const env = createLocalSqlEnv(fake.client);
+		const endpoint = await env.resolveEndpoint(TX);
+		Object.assign(fake.client, {
+			terminate: async (token: string) => void terminated.push(token),
+			database: {
+				transaction: async () => ({
+					query: async () => {
+						// The document closes, or the sidebar deletes the record, mid-apply
+						env.releaseEndpoint(endpoint.key);
+						terminatedDuringApply = [...terminated];
+						return { rows: [], affected_rows: 1 };
+					},
+					commit: async () => ({ ok: true }),
+				}),
+			},
+		});
+		const result = await applyStatements(env, endpoint, 'postgres', [{ sql: 'INSERT INTO t VALUES (1)' }]);
+		assert.equal(result.outcome, 'applied');
+		assert.deepEqual(terminatedDuringApply, []);
+		assert.deepEqual(terminated, ['acme.sqlconn-c1.tools_1']);
 	});
 });
