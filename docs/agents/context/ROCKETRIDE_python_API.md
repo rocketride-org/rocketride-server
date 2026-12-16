@@ -24,8 +24,12 @@ a development server, install its own matching client instead:
 
 ```bash
 # Install the server-matched client (preferred with a running server).
-# The 'latest' filename resolves server-side to the newest wheel.
-pip install http://{host}:5565/client/python/rocketride-latest-py3-none-any.whl
+# pip reads the version from the wheel's file name, so the URL must carry
+# the real name: "latest" is not a version, and pip refuses it. Ask the
+# server which wheel it serves, then install that file by name.
+curl -fsS -o /dev/null -D - http://{host}:5565/client/python/latest | grep -i '^content-disposition'
+#   content-disposition: attachment; filename="rocketride-{version}-py3-none-any.whl"
+pip install http://{host}:5565/client/python/rocketride-{version}-py3-none-any.whl
 ```
 
 ```bash

@@ -236,14 +236,17 @@ function makeValidateAction() {
 			// scripts/validate-node-readme.py and scripts/validate-cli-docs.py
 			// themselves; nodes:test also runs the node README file, but nothing
 			// in .github/workflows invokes nodes:test. The check that the MCP docs'
-			// Cursor install links name the plugin's server URL runs here too,
-			// because docs-schemas.yml runs this task on every change under docs/.
+			// Cursor install links name the plugin's server URL runs here too, as
+			// does the check that every documented pip install of the server's
+			// Python wheel names a file pip accepts, because docs-schemas.yml
+			// runs this task on every change under docs/.
 			// The engine carries pytest; a PATH Python may not (docs-schemas.yml
 			// installs it), so skip there instead of failing on the import.
 			const testsFiles = [
 				'test_validate_node_readme.py',
 				'test_validate_cli_docs.py',
 				'test_mcp_install_links.py',
+				'test_client_install_docs.py',
 			].map((name) => path.join(PROJECT_ROOT, 'tests', name));
 			if (python !== ENGINE && !(await pythonRuns(python, 'import pytest'))) {
 				const skipped = testsFiles.map((file) => path.relative(PROJECT_ROOT, file)).join(', ');

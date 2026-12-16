@@ -83,8 +83,10 @@ def _install_source_uri() -> str:
     """
     Recover the server this CLI was installed from, as a prompt default.
 
-    ``pip install <server>/client/python/latest`` records the URL in the
-    installed distribution's PEP 610 ``direct_url.json``.
+    ``pip install <server>/client/python/rocketride-<version>-py3-none-any.whl``
+    records the URL in the installed distribution's PEP 610
+    ``direct_url.json``. (pip needs the wheel's real file name in the URL;
+    it refuses ``latest``.)
 
     Returns:
         The install-source origin, or empty when unknown.

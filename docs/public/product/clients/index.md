@@ -75,23 +75,24 @@ The engine serves the latest client packages via HTTP endpoints. Once the server
 
 | Endpoint                        | Package                | Response                                |
 | ------------------------------- | ---------------------- | --------------------------------------- |
-| `GET /client/python/{filename}` | Python SDK wheel (curl: use `latest`) | `rocketride-{version}-py3-none-any.whl` |
+| `GET /client/python/{filename}` | Python SDK wheel (`latest` for the newest; pip needs the real file name) | `rocketride-{version}-py3-none-any.whl` |
 | `GET /client/typescript`        | TypeScript SDK tarball | `rocketride-{version}.tgz`              |
 | `GET /client/vscode`            | VSCode extension       | `rocketride-{version}.vsix`             |
 | `GET /client/shell`             | Shell platform package | `shell.tgz`                             |
 | `GET /client/docs`              | Agent docs bundle      | `docs.zip` (docs + stubs + manifest)    |
 
 ```bash
-# Download and install Python client (use "latest" as filename for newest version)
-curl -o rocketride-latest.whl http://localhost:5565/client/python/latest
-pip install rocketride-latest.whl
+# Download and install Python client. -J keeps the file name the server
+# gives (rocketride-{version}-py3-none-any.whl); pip reads the version from it
+curl -fOJ http://localhost:5565/client/python/latest
+pip install ./rocketride-*-py3-none-any.whl
 
 # Download and install TypeScript client
-curl -O http://localhost:5565/client/typescript
+curl -fOJ http://localhost:5565/client/typescript
 npm install rocketride-*.tgz
 
 # Download and install VSCode extension
-curl -O http://localhost:5565/client/vscode
+curl -fOJ http://localhost:5565/client/vscode
 code --install-extension rocketride-*.vsix
 ```
 
