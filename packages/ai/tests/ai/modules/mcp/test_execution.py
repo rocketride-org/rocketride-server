@@ -305,6 +305,59 @@ async def test_an_answer_carries_no_note(fake_engine):
     assert 'note' not in result
 
 
+@pytest.mark.asyncio
+async def test_run_pipeline_reads_the_lanes_of_the_source_the_caller_selects(fake_engine):
+    # The SDK writes the source argument over the definition's: the lanes are the selected source's
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    pipe = {
+        'source': 'chat_1',
+        'components': CHAT_PIPE['components'] + MIXED_PIPE['components'],
+    }
+
+    result = await registry.handler('run_pipeline')(
+        fake_engine, tasks, {'pipeline': pipe, 'source': 'webhook_1', 'inputs': 'raw text'}
+    )
+
+    assert result['input_type'] == 'data'
+    assert fake_engine.sent[0]['data'] == 'raw text' and fake_engine.sent[0]['mimetype'] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('tool', ['run_pipeline', 'send_data'])
+async def test_an_empty_input_type_is_refused_not_taken_as_auto(fake_engine, tool):
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    args = {'pipeline': CHAT_PIPE, 'inputs': 'x'} if tool == 'run_pipeline' else {'task_token': 't', 'input': 'x'}
+
+    result = await registry.handler(tool)(fake_engine, tasks, {**args, 'input_type': ''})
+
+    assert result['ok'] is False and result['error_type'] == 'BadRequest'
+    assert fake_engine.used == [] and fake_engine.sent == []
+
+
+@pytest.mark.asyncio
+async def test_send_data_keeps_asking_questions_after_the_tasks_entry_is_evicted(fake_engine, monkeypatch):
+    from ai.modules.mcp import registry as registry_mod
+
+    monkeypatch.setattr(registry_mod, 'MAX_TASKS', 2)
+    registry = ToolRegistry()
+    execution.register(registry)
+    tasks = TaskRegistry()
+    started = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': CHAT_PIPE})
+    token = started['task_token']
+    tasks.add('later-1', pipeline_ref='<inline>')
+    tasks.add('later-2', pipeline_ref='<inline>')
+    assert tasks.get(token) is None  # evicted
+
+    result = await registry.handler('send_data')(fake_engine, tasks, {'task_token': token, 'input': 'Still there?'})
+
+    assert result['input_type'] == 'question'
+    assert _sent_question(fake_engine.sent[0]) == ['Still there?']
+
+
 def test_source_lanes_reads_the_lanes_fed_from_the_source():
     assert execution._source_lanes(CHAT_PIPE, None) == ['questions']
     assert execution._source_lanes(MIXED_PIPE, None) == ['questions', 'text']
@@ -313,6 +366,11 @@ def test_source_lanes_reads_the_lanes_fed_from_the_source():
     # Unknown, not "reads nothing"
     assert execution._source_lanes(PIPE, None) is None
     assert execution._source_lanes({'source': 'a', 'components': 'bad'}, None) is None
+    # The caller's source wins over the definition's, as the SDK applies it
+    assert execution._source_lanes(MIXED_PIPE, 'src-fake', 'chat_1') is None
+    assert execution._source_lanes({**MIXED_PIPE, 'source': 'other'}, None, 'webhook_1') == ['questions', 'text']
+    # A definition wrapped as {'pipeline': {...}} is read as the SDK runs it
+    assert execution._source_lanes({'pipeline': CHAT_PIPE}, None) == ['questions']
 
 
 # --- send_data ---------------------------------------------------------------

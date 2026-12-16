@@ -129,17 +129,23 @@ _SEND_FILES_SCHEMA = {
 }
 
 
-def _source_lanes(pipeline: Any, source: Any) -> Optional[List[str]]:
+def _source_lanes(pipeline: Any, source: Any, selected: Any = None) -> Optional[List[str]]:
     """The lanes the pipeline's components read from its source component, sorted.
 
     Read from the inline definition: each component's ``input`` entries name
-    a ``lane`` and the component it comes ``from``. Returns None when the
-    definition does not say (no source id, no components that read it), so
-    the caller can tell "unknown" from "reads nothing".
+    a ``lane`` and the component it comes ``from``. The source is the one the
+    task runs: ``selected`` (the caller's ``source`` argument, which the SDK
+    writes over the definition's), else the definition's, else ``source``
+    (the engine's). Returns None when the definition does not say (no source
+    id, no components that read it), so the caller can tell "unknown" from
+    "reads nothing".
     """
+    # The SDK accepts a definition wrapped as {'pipeline': {...}} and runs the inner one
+    if isinstance(pipeline, dict) and isinstance(pipeline.get('pipeline'), dict):
+        pipeline = pipeline['pipeline']
     if not isinstance(pipeline, dict):
         return None
-    source = pipeline.get('source') or source
+    source = selected or pipeline.get('source') or source
     components = pipeline.get('components')
     if not isinstance(source, str) or not isinstance(components, list):
         return None
@@ -154,7 +160,10 @@ def _source_lanes(pipeline: Any, source: Any) -> Optional[List[str]]:
 
 def _input_type(args: Dict[str, Any], source_lanes: Optional[List[str]]) -> Any:
     """Resolve ``input_type`` to ``'question'`` or ``'data'``, or return an error envelope for a bad value."""
-    requested = args.get('input_type') or 'auto'
+    # Only an absent input_type defaults: an empty or other unknown value is refused
+    requested = args.get('input_type')
+    if requested is None:
+        requested = 'auto'
     if requested not in ('auto', 'question', 'data'):
         return _bad(f'input_type must be auto, question or data, not {requested!r}', 'omit it to choose automatically')
     if requested != 'auto':
@@ -248,7 +257,7 @@ async def _run_pipeline(client, tasks, args: Dict[str, Any]) -> dict:
             'the pipeline may have failed to start, or the engine response was malformed',
         )
     # The lanes it reads from its source, so send_data can pick the same input type later
-    source_lanes = _source_lanes(args.get('pipeline'), started.get('source'))
+    source_lanes = _source_lanes(args.get('pipeline'), started.get('source'), args.get('source'))
     tasks.add(token, pipeline_ref='<inline>', source_lanes=source_lanes)
 
     result_payload: Dict[str, Any] = {'ok': True, 'task_token': token}
@@ -347,7 +356,8 @@ async def _send_data(client, tasks, args: Dict[str, Any]) -> dict:
         return _bad('input is required', 'pass the data to send to the running task')
 
     # A task run_pipeline started knows its source's lanes; any other is sent as data unless the caller says
-    source_lanes = (tasks.get(token) or {}).get('source_lanes')
+    # Kept for the task's life, not only while its registry entry lasts (see TaskRegistry.source_lanes)
+    source_lanes = tasks.source_lanes(token)
     input_type = _input_type(args, source_lanes)
     if isinstance(input_type, dict):
         return input_type
