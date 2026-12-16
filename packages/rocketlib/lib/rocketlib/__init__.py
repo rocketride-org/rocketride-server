@@ -76,9 +76,8 @@ from .doors import NodeGraph
 from .doors import NodeState
 from .doors import NodeVector
 from .doors import setNodeChannel
-from .gateway import GatewayError, NoConnectionError
-from .gateway import NodeServer
-from .gateway import setNodeGateway
+from .server import GatewayError, NoConnectionError
+from .server import NodeServer
 from .credentials import BindingServer
 from .credentials import CREDENTIAL_GET
 from .credentials import Credential
@@ -218,7 +217,6 @@ __all__ = [
     'PROTOCOL_CAPS',
     'SERVICE_MODE',
     'setNodeChannel',
-    'setNodeGateway',
     'shorten_path_component',
     'shorten_path_components',
     'TAG',

@@ -759,7 +759,7 @@ class AccountBase(ABC):
         builds the key. The response is ``{"database", "role", "dsn",
         "created"}`` (only ``dsn`` is read). The endpoint is idempotent (same
         tenant -> same DSN; the password is derived, not stored); the doors
-        service keeps each target's DSN for 5 minutes (``ai.egress.doors.targets``).
+        service keeps each target's DSN for 5 minutes (``ai.doors.targets``).
 
         When the environment is not configured (the open-source default), this
         raises; the doors then serve SQLite files instead and never call it.
@@ -785,48 +785,6 @@ class AccountBase(ABC):
         import asyncio
 
         return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
-
-    async def lookup_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[str]:
-        """
-        The DSN of a cloud database that already exists, or None when it does not; nothing is created.
-
-        The provisioner's ``/lookup`` sits beside ``/provision`` (the configured
-        URL's last segment swapped, as its other routes are reached) and takes
-        the same body, token and grant. It answers from its registry and
-        creates, locks and writes nothing. The connection test
-        (``ai.egress.doors.probe``) asks it for a database no door opened
-        lately, where ``resolve_db_dsn`` would create the database.
-
-        Args:
-            client_id: The tenant's org id, as ``resolve_db_dsn`` takes it.
-            scope: ``'org'``, ``'team'`` or ``'user'``.
-            owner_id: The team id or user id for team and user scope.
-
-        Returns:
-            The DSN, as ``resolve_db_dsn`` returns it, or None when the provisioner has no such database.
-
-        Raises:
-            NotImplementedError: broker environment not configured, or its URL
-                does not end in ``/provision`` (so it names no sibling route).
-            ValueError: as ``resolve_db_dsn``.
-            RuntimeError: as ``resolve_db_dsn``; an older provisioner, which
-                has no ``/lookup``, answers 404.
-        """
-        broker_url, broker_token, body, headers = self._broker_call(client_id, scope, owner_id)
-        base = broker_url.rstrip('/')
-        if not base.endswith('/provision'):
-            raise NotImplementedError('RR_DB_BROKER_URL does not end in /provision, so it names no look-only route')
-
-        import asyncio
-
-        return await asyncio.to_thread(
-            self._call_db_broker,
-            base[: -len('/provision')] + '/lookup',
-            broker_token,
-            body,
-            extra_headers=headers,
-            absent_is_none=True,
-        )
 
     def _broker_call(self, client_id: str, scope: str, owner_id: str) -> Tuple[str, str, dict, dict]:
         """
@@ -916,9 +874,7 @@ class AccountBase(ABC):
         )
 
     @staticmethod
-    def _call_db_broker(
-        url: str, token: str, body: dict, *, extra_headers: dict | None = None, absent_is_none: bool = False
-    ) -> Optional[str]:
+    def _call_db_broker(url: str, token: str, body: dict, *, extra_headers: dict | None = None) -> str:
         """Blocking POST of ``body`` to the provisioner; runs in a worker thread.
 
         Stdlib-only on purpose: the account layer has no async-HTTP dependency,
@@ -976,9 +932,6 @@ class AccountBase(ABC):
         except Exception as e:
             raise RuntimeError(f'DB broker unreachable: {e}') from e
 
-        # The look-only route's answer for a database that does not exist: no DSN, and no error
-        if absent_is_none and isinstance(body, dict) and body.get('exists') is False:
-            return None
         dsn = body.get('dsn') if isinstance(body, dict) else None
         if not dsn or not isinstance(dsn, str):
             raise RuntimeError('DB broker response did not include a DSN')
@@ -1007,7 +960,7 @@ class AccountBase(ABC):
         Decide whether a door handle may open on a target the scope rule already picked (R7 §7.5).
 
         Called by the server's doors service once per handle open, after
-        ``door_scope.resolve_door_scope`` decided WHICH target, and before any
+        ``ai.doors.scope.resolve_door_scope`` decided WHICH target, and before any
         database is provisioned or reached. It decides only whether that
         target is still live for the actor (C16): the actor an enabled member
         of the org, the team in the org, for ``named_team`` the actor a member
@@ -1092,7 +1045,7 @@ class AccountBase(ABC):
         """
         A person's teams in an org, as their own session would list them.
 
-        Called by the doors (``door_scope.resolve_door_scope_live``) for a
+        Called by the doors (``ai.doors.scope.resolve_door_scope_live``) for a
         person's own run with no caller (a schedule, a listener, a scan) that
         names ``=team/<tid>``: such a run carries none of the person's
         memberships, so the id is judged against this list, by the rule a

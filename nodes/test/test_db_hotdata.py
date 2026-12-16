@@ -1174,7 +1174,7 @@ def test_a_refused_fetch_fails_the_start_with_its_code():
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py', 'hotdata_client.py'):
-        assert 'ai.egress' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
+        assert 'ai.credentials' not in (_NODE_DIR / name).read_text(encoding='utf-8'), name
 
 
 def test_end_global_closes_both_clients():

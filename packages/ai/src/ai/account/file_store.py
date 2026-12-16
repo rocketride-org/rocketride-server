@@ -804,7 +804,7 @@ def node_storage_root(owner: str, org_id: str = '') -> str:
 
     Args:
         owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>``
-            or ``=org/<oid>``, ``door_scope.DoorScope.owner``).
+            or ``=org/<oid>``, ``ai.doors.scope.DoorScope.owner``).
         org_id: The org the scope resolved in (``DoorScope.org_id``); '' on
             a server with none, where a person's folder names none.
 

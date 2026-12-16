@@ -26,9 +26,9 @@ The account calls ``deploy_events.retire_door_targets`` once a team is
 deleted or a user leaves an org. The process that handled it drops each
 database's cached DSN and ends the handles open on it; then one message per
 database on the server bus tells every other process to do the same. Each
-task server here runs a real egress core (its own thread and loop), with a
-recording doors service in place of the listener, so the end is seen to run
-on the core's loop and not on the caller's.
+task server here has a real doors service on a loop of its own thread (the
+server's loop, in a server), its two retirement calls recorded, so the end is
+seen to run on the doors' loop and not on the caller's.
 """
 
 from __future__ import annotations
@@ -40,8 +40,7 @@ from typing import Dict, Iterator, List
 import pytest
 
 from ai.account.server_bus import TOPIC_DOORS_RETIRE_TARGET, MemoryServerBus, install_server_bus
-from ai.egress.core import ProxyCore
-from ai.egress.service import EgressService
+from ai.doors.service import DoorsService
 from ai.modules.task import deploy_events, task_server
 from ai.modules.task.task_server import TaskServer
 
@@ -63,11 +62,27 @@ def bus():
     install_server_bus(None)
 
 
+class _Loop:
+    """A running loop on a thread of its own: where the doors live."""
+
+    def __init__(self, name: str) -> None:
+        self.loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self.loop.run_forever, name=f'{name}-loop', daemon=True)
+        self._thread.start()
+
+    def call(self, coro, timeout: float):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def stop(self) -> None:
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self._thread.join(10)
+        self.loop.close()
+
+
 @pytest.fixture
-def core() -> Iterator[ProxyCore]:
-    """A running egress core: the thread and loop the doors live on."""
-    started = ProxyCore(workers=1, name='doors-retire-test')
-    started.start()
+def core() -> Iterator[_Loop]:
+    """The thread and loop the doors live on."""
+    started = _Loop('doors-retire-test')
     yield started
     started.stop()
 
@@ -96,15 +111,21 @@ class _Doors:
         self.end_threads.append(threading.current_thread().name)
 
 
-def _with_doors(ts: TaskServer, core: ProxyCore, doors: _Doors) -> TaskServer:
-    """Give a task server an egress service whose doors service is ``doors``, on ``core``."""
-    service = EgressService(workers=1)
-    service._core, service._doors = core, doors
-    ts._egress = service
+def _with_doors(ts: TaskServer, core: _Loop, doors: _Doors) -> TaskServer:
+    """
+    Give a task server doors of its own on ``core``'s loop, their two retirement calls recorded by ``doors``.
+
+    A process has one doors service (``ai.doors.service``); these tests stand two processes side by side,
+    so each server's retirement is pointed at its own service here.
+    """
+    service = DoorsService(engine_of=lambda engine: None, server_loop=core.loop)
+    service.forget_target = doors.forget_target  # type: ignore[method-assign]
+    service.end_target_now = doors.end_target_now  # type: ignore[method-assign]
+    ts.retire_door_target = service.retire_door_target  # type: ignore[method-assign]
     return ts
 
 
-def _drain(core: ProxyCore) -> None:
+def _drain(core: _Loop) -> None:
     """Wait until every call already posted to the core's loop has run (they run in order)."""
     core.call(asyncio.sleep(0), 5)
 

@@ -93,12 +93,12 @@ door bound with ``at()`` refuses a path that names a second one.
   ``rocketride_vector`` layout.
 - ``NodeGraph``: Cypher on the scope's graphs (Postgres with Apache AGE).
 
-The transport is installed by the process hosting the engine. ``self.state``
-and ``self.files`` ride the per-run data channel the data server binds with
-``setNodeChannel``; ``self.database``, ``self.vector`` and ``self.graph`` ride
-the server's doors service, through the gateway the data server
-installs with ``setNodeGateway``. Each of those three opens a handle on its
-first operation (``gw.open``, which the server answers only after resolving
+The transport is installed by the process hosting the engine: all five doors
+ride the per-run data channel the data server binds with ``setNodeChannel``,
+each request a channel command of its own (``state.get``, ``fs_open``,
+``db.read``, ``vec.search``, ``graph.query`` ...). ``self.database``,
+``self.vector`` and ``self.graph`` each open a handle on their
+first operation (``door.open``, which the server answers only after resolving
 the scope and authorizing its target) and closes it with ``close()``, which
 ``endInstance`` calls for every one an instance built. Outside the task engine
 there is no transport and every request raises ``DoorError``.
@@ -116,7 +116,7 @@ import uuid
 from array import array
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypeVar, Union
+from typing import Mapping, Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypeVar, Union
 
 # ==== Constants ==============================================================
 
@@ -280,7 +280,8 @@ def _send(command: str, arguments: Dict[str, Any], data: Optional[bytes] = None)
     channel = _channel
     if channel is None:
         raise DoorError(
-            f'{command}: this process has no data channel; self.state and self.files work inside the task engine'
+            f"{command}: this process has no data channel; a node's doors (self.state, self.files, "
+            'self.database, self.vector and self.graph) work inside the task engine'
         )
     try:
         return channel(command, arguments, data)
@@ -944,7 +945,7 @@ _TAGS = frozenset((_TAG_BYTES, _TAG_DECIMAL, _TAG_TS, _TAG_DATE, _TAG_TIME))
 
 #: The escape of a dict that would read as a tag (R7 interface §1.4): a dict whose one key is a tag,
 #: or this escape itself, travels as ``{"$object": {...}}``, both ways, so data that looks like a tag stays data.
-#: The server's ``ai.egress.doors.values`` writes and reads it the same way.
+#: The server's ``ai.doors.values`` writes and reads it the same way.
 _ESCAPE = '$object'
 _ESCAPED_KEYS = _TAGS | {_ESCAPE}
 
@@ -1108,27 +1109,71 @@ def _rows(body: Any) -> List[Any]:
 # ==== The doors service =====================================================
 
 
-def _gateway_request(command: str, arguments: Dict[str, Any], data: Optional[bytes] = None) -> Tuple[Any, Any]:
+def _error_body(body: Any) -> bool:
     """
-    Send one request over the installed gateway's doors service.
+    Whether a reply body is a door's error: ``{error: {class, ...}}`` and nothing else.
+
+    A database, vector or graph door answers a refusal or a failure as a
+    body, so its class and kind reach the node whole; no door's success body
+    is of that shape.
+    """
+    if not isinstance(body, Mapping) or set(body) != {'error'}:
+        return False
+    error = body['error']
+    return isinstance(error, Mapping) and 'class' in error
+
+
+def _door_exception(body: Mapping[str, Any]) -> Exception:
+    """
+    The exception an error reply's class names.
 
     Args:
-        command: The doors command (``gw.open``, ``gw.db.read``, ...).
+        body: The reply body, ``{error: {class, kind?, message}}``.
+
+    Returns:
+        ``DoorRefused`` for ``refused`` (its ``kind`` set when the reply names
+        one, ``handle_gone`` among them), ``DoorQueryError(message, kind)`` for
+        ``query``, ``DoorMemoryError(message, kind)`` (a ``DoorQueryError``)
+        for ``memory`` with a kind, ``DoorRefused`` for ``memory`` with none,
+        ``DoorError`` for anything else.
+    """
+    error = body.get('error')
+    error = error if isinstance(error, Mapping) else {}
+    message = str(error.get('message') or 'the server refused the request')
+    kind = error.get('kind')
+    if error.get('class') == 'memory' and isinstance(kind, str) and kind:
+        return DoorMemoryError(message, kind)
+    if error.get('class') in ('refused', 'memory'):
+        refused = DoorRefused(message)
+        if isinstance(kind, str) and kind:
+            refused.kind = kind
+        return refused
+    if error.get('class') == 'query':
+        return DoorQueryError(message, kind if isinstance(kind, str) and kind else 'query')
+    return DoorError(message)
+
+
+def _door_send(command: str, arguments: Dict[str, Any], data: Optional[bytes] = None) -> Tuple[Any, Any]:
+    """
+    Send one database, vector or graph request: over the data channel, as ``self.state`` and ``self.files`` send.
+
+    Args:
+        command: The command (``door.open``, ``db.read``, ``vec.search``, ``graph.query`` ...).
         arguments: Its arguments; the binding is already among them.
         data: A binary payload, if any.
 
     Returns:
-        ``(body, data)`` as the server answered, every page of it.
+        ``(body, data)`` as the server answered.
 
     Raises:
-        DoorError: No gateway, or the transport failed.
+        DoorError: No channel in this process, or the transport failed.
         DoorRefused: The server refused the request.
         DoorQueryError: The database refused the statement.
     """
-    # The gateway module imports DoorError from here, so it is imported at the call
-    from .gateway import _door_request
-
-    return _door_request(command, arguments, data)
+    body, payload = _send(command, arguments, data)
+    if _error_body(body):
+        raise _door_exception(body)
+    return body, payload
 
 
 #: The kind of a refusal naming a handle the listener no longer holds (idle, ended binding, engine end,
@@ -1153,7 +1198,7 @@ class _HandleDoor(_ScopeWords):
     """
     A door that works through a handle on the server's doors service: the base of ``NodeDatabase``, ``NodeVector`` and ``NodeGraph``.
 
-    The handle is opened on the door's first operation (``gw.open`` with the
+    The handle is opened on the door's first operation (``door.open`` with the
     binding, the door's name and its scope word, which the server resolves
     and authorizes before anything reaches a target) and closed by
     ``close()``. Each request reads the binding when it is sent, as
@@ -1164,10 +1209,10 @@ class _HandleDoor(_ScopeWords):
     transaction held is gone.
     """
 
-    #: The door's name in ``gw.open``.
+    #: The door's name in ``door.open``.
     _DOOR = ''
 
-    #: The prefix of its operations' commands (``gw.db``, ``gw.vec``, ``gw.graph``).
+    #: The prefix of its operations' commands (``db``, ``vec``, ``graph``).
     _PREFIX = ''
 
     def __init__(self, binding: Binding, *, scope: str = ''):
@@ -1185,7 +1230,7 @@ class _HandleDoor(_ScopeWords):
         Raises:
             DoorError: Not a scope word.
         """
-        # Step 1: the binding (read at each request) and the word gw.open carries
+        # Step 1: the binding (read at each request) and the word door.open carries
         self._binding_source = binding
         self._scope = _scope_word(scope)
 
@@ -1195,7 +1240,7 @@ class _HandleDoor(_ScopeWords):
         self._opened_for = ''
         self._dialect = ''
 
-        # Step 2b: this door object's own name for its handles, the same on every gw.open it sends:
+        # Step 2b: this door object's own name for its handles, the same on every door.open it sends:
         # the listener keys a handle by it, so two door objects of one binding, door and scope never share one
         self._instance = uuid.uuid4().hex
 
@@ -1250,13 +1295,13 @@ class _HandleDoor(_ScopeWords):
             DoorRefused: The server refused the scope or its target.
         """
         if self._handle is None:
-            body, _ = _gateway_request(
-                'gw.open',
+            body, _ = _door_send(
+                'door.open',
                 {'correlationId': self._binding, 'door': self._DOOR, 'scope': self._scope, 'instance': self._instance},
             )
             handle = (body or {}).get('handle')
             if not handle:
-                raise DoorError(f'gw.open: the server answered no handle for the {self._DOOR} door')
+                raise DoorError(f'door.open: the server answered no handle for the {self._DOOR} door')
             self._handle = str(handle)
             self._opened_for = self._binding
             self._dialect = str(body.get('dialect') or '')
@@ -1317,7 +1362,7 @@ class _HandleDoor(_ScopeWords):
     def _send(self, command: str, arguments: Dict[str, Any]) -> Any:
         """One request on the door's handle, carrying the binding as it is now. Called with the lock held."""
         handle = self._open()
-        body, _ = _gateway_request(command, {'correlationId': self._binding, 'handle': handle, **arguments})
+        body, _ = _door_send(command, {'correlationId': self._binding, 'handle': handle, **arguments})
         return body
 
     def close(self) -> None:
@@ -1334,7 +1379,7 @@ class _HandleDoor(_ScopeWords):
             if handle is None:
                 return
             try:
-                _gateway_request('gw.close', {'correlationId': opened_for, 'handle': handle})
+                _door_send('door.close', {'correlationId': opened_for, 'handle': handle})
             except DoorError:
                 pass
 
@@ -1387,7 +1432,7 @@ class _TransactionDoor(_HandleDoor):
 
     #: The kinds of a request that never ran: no operation answered with one ends anything.
     #:
-    #: Each kind of ``ai.egress.doors.backend.KINDS`` as a ``commit`` or ``rollback`` answer, and whether the
+    #: Each kind of ``ai.doors.backend.KINDS`` as a ``commit`` or ``rollback`` answer, and whether the
     #: transaction is still open on the server after it (R10's ``PipeConnection.finish`` lets the transaction go
     #: before it sends COMMIT or ROLLBACK, so whatever happens from there on, it is over):
     #:
@@ -1684,7 +1729,7 @@ class NodeDatabase(_TransactionDoor):
     """
 
     _DOOR = 'database'
-    _PREFIX = 'gw.db'
+    _PREFIX = 'db'
 
     @staticmethod
     def _result(body: Any) -> Dict[str, Any]:
@@ -1930,7 +1975,7 @@ class NodeVector(_TransactionDoor):
     """
 
     _DOOR = 'vector'
-    _PREFIX = 'gw.vec'
+    _PREFIX = 'vec'
 
     def ensure(
         self,
@@ -2274,7 +2319,7 @@ class NodeGraph(_HandleDoor):
     """
 
     _DOOR = 'graph'
-    _PREFIX = 'gw.graph'
+    _PREFIX = 'graph'
 
     def __init__(self, binding: Binding, *, scope: str = ''):
         """

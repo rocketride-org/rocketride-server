@@ -55,6 +55,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from rocketlib import debug, nodesSourceDir
 
+from ai.common.utils.outbound import CA_FILE_VARIABLE
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
 from .base import CONST_ENV_DIR_ENV, CONST_ENV_NODES_DIR
@@ -83,6 +84,8 @@ CONST_CONTAINER_DATA_PATH = '/opt/data'
 
 # Where the host directories named in docker.mounts are mounted inside a container
 CONST_CONTAINER_MOUNT_ROOT = '/opt/mounts'
+# The folder under the data directory that holds what is copied in beside the task file
+CONST_STAGED_DIR = 'mounts'
 
 # The image's own user and group (rocketride); the group can write what a run installs
 CONST_IMAGE_UID = 1000
@@ -564,17 +567,26 @@ def rewrite_loopback(address: str, gateway: str = HOST_GATEWAY) -> str:
     return _swap_loopback_host(address, gateway)
 
 
-def task_tar(data: bytes, uid: int = CONST_IMAGE_UID, gid: int = CONST_IMAGE_GID) -> bytes:
+def task_tar(
+    data: bytes,
+    uid: int = CONST_IMAGE_UID,
+    gid: int = CONST_IMAGE_GID,
+    files: Optional[Mapping[str, bytes]] = None,
+) -> bytes:
     """
-    The task file as a one-member tar stream for ``docker cp -``.
+    The task file, and the files staged beside it, as a tar stream for ``docker cp -``.
 
-    The header sets owner and mode, so the file is 0600 and belongs to the
-    user the task runs as, and the engine writes no copy of it to disk.
+    The headers set owner and mode, so each file is 0600 and belongs to the
+    user the task runs as, and the engine writes no copy of any to disk. A
+    file the operator keeps readable by root alone (the CA file) is readable
+    by the task this way, with nothing of the operator's changed and no
+    staged copy to remove: it ends with the container.
 
     Args:
         data: The task file.
         uid: The task's uid.
         gid: The task's gid.
+        files: Further files, by their path under the data directory.
 
     Returns:
         The tar archive.
@@ -582,6 +594,14 @@ def task_tar(data: bytes, uid: int = CONST_IMAGE_UID, gid: int = CONST_IMAGE_GID
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode='w') as tar:
         tar.addfile(tar_member('task.json', 0o600, len(data), uid=uid, gid=gid), io.BytesIO(data))
+        folders = set()
+        for name in sorted(files or {}):
+            folder = name.rpartition('/')[0]
+            if folder and folder not in folders:
+                folders.add(folder)
+                tar.addfile(tar_member(folder, 0o700, directory=True, uid=uid, gid=gid))
+            content = (files or {})[name]
+            tar.addfile(tar_member(name, 0o600, len(content), uid=uid, gid=gid), io.BytesIO(content))
     return buffer.getvalue()
 
 
@@ -1416,6 +1436,37 @@ class DockerLauncher(Launcher):
         fix = 'run ./builder container:build' if default else 'pull or load it'
         return DockerError(f'Image {image} not found; {fix} (the runtime never pulls while a task starts)')
 
+    def staged_files(self, spec: LaunchSpec, overrides: Dict[str, str]) -> Dict[str, bytes]:
+        """
+        The files copied into the container beside the task file: the operator's CA file, when the task is given it.
+
+        Copied in, not mounted: a bind mount keeps the host file's owner and mode, and a CA file readable by
+        root alone could not be read by the user the task runs as. The variable is pointed at the copy.
+
+        Args:
+            spec: What to launch.
+            overrides: The container's values of the engine's variables; the CA file's is added.
+
+        Returns:
+            Each file's content by its path under the data directory.
+
+        Raises:
+            DockerError: The variable names a file this server cannot read.
+        """
+        ca_file = str(spec.env.get(CA_FILE_VARIABLE) or '').strip()
+        if not ca_file:
+            return {}
+        try:
+            with open(ca_file, 'rb') as handle:
+                content = handle.read()
+        except OSError as error:
+            raise DockerError(
+                f'{CA_FILE_VARIABLE} is copied into task containers, but its file cannot be read ({error.strerror})'
+            ) from None
+        name = f'{CONST_STAGED_DIR}/{CA_FILE_VARIABLE}'
+        overrides[CA_FILE_VARIABLE] = f'{CONST_CONTAINER_DATA_PATH}/{name}'
+        return {name: content}
+
     def mounted_directories(self, spec: LaunchSpec) -> Tuple[List[Tuple[str, str, str]], Dict[str, str]]:
         """
         The host directories a task is told about through a variable named in ``docker.mounts``.
@@ -1458,6 +1509,7 @@ class DockerLauncher(Launcher):
             target = f'{CONST_CONTAINER_MOUNT_ROOT}/{name}'
             mounts.append((path, target, 'ro'))
             overrides[name] = target
+
         return mounts, overrides
 
     async def _wait_started(self, container_id: str, process: asyncio.subprocess.Process) -> None:
@@ -1552,6 +1604,7 @@ class DockerLauncher(Launcher):
         check_launch_line(self, spec.launch_line)
         await self.prepare()
         mounts, overrides = self.mounted_directories(spec)
+        staged = self.staged_files(spec, overrides)
 
         port: Optional[int] = None
         container_id = ''
@@ -1571,7 +1624,7 @@ class DockerLauncher(Launcher):
             owner = self.user or (CONST_IMAGE_UID, CONST_IMAGE_GID)
             await self._cli.run(
                 ['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'],
-                stdin=task_tar(spec.task_file, *owner),
+                stdin=task_tar(spec.task_file, *owner, files=staged),
             )
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             try:

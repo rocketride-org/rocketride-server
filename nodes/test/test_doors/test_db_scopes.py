@@ -45,11 +45,9 @@ them, on all three doors:
   cannot be opened named without its path. Their PostgreSQL forms are
   Suite B's.
 
-The harness reaches the doors through ``rocketlib.setNodeGateway``: a gateway
-whose ``door_request`` hands each request to the doors service in process
-(``ai.egress.doors.service.answer``) on the harness server's loop, naming
-the engine the harness marks as serving, and turns an error reply into the
-exception the door raises (the doors interface §1.1, §2). The service is one
+The harness reaches the doors as it reaches state and files: over its node channel
+(``rocketlib.setNodeChannel``, the server's own channel dispatch), which names
+the engine the harness marks as serving. The service is one
 the fixture builds and installs: it finds a token's engine among the
 harness's launches (``ReplicaServer.engine_of``), which answer the binding
 calls the server's TaskEngine does and are ``self_driven`` while a scan's or
@@ -62,23 +60,21 @@ runs the moment they land.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import pytest
-import rocketlib
-from rocketlib.gateway import _test_gateway
 
 from ..framework.replicas import NODES_DIR, Call, Caller, Owner, Replica, ReplicaEngine, ReplicaServer, run
 
 # The doors service and rocketlib's door errors: without both, nothing here can run
 try:
-    from ai.egress.doors.service import DoorsService, answer, install
-    from ai.egress.doors.targets import TargetResolver
-    from ai.egress.identity import EngineRef
+    from ai.doors.service import DoorsService, answer, install
+    from ai.doors.targets import TargetResolver
+    from ai.doors.identity import EngineRef
     from rocketlib import DoorError, DoorQueryError, DoorRefused
 except ImportError as e:
     pytest.skip(
-        f'the doors service (ai.egress.doors.service.answer) or rocketlib.DoorRefused is not built: {e}',
+        f'the doors service (ai.doors.service.answer) or rocketlib.DoorRefused is not built: {e}',
         allow_module_level=True,
     )
 
@@ -138,50 +134,6 @@ def _door_error(error: Dict[str, Any]) -> DoorError:
     return failure
 
 
-class _HarnessGateway:
-    """
-    The engine's gateway as the doors see it: every door request goes to the service, from the serving engine.
-    """
-
-    def __init__(self, server: ReplicaServer):
-        """
-        Bind the gateway to the harness's server.
-
-        Args:
-            server: The server whose engine is serving the current request, and whose loop runs the service.
-        """
-        self._server = server
-
-    def door_request(
-        self, command: str, arguments: Dict[str, Any], data: Optional[bytes] = None
-    ) -> Tuple[Dict[str, Any], Optional[bytes]]:
-        """
-        One door operation (the doors interface §1.7), answered by the service for the serving engine.
-
-        Args:
-            command: ``gw.open``, ``gw.db.*``, ``gw.vec.*``, ``gw.graph.*``, ...
-            arguments: Its arguments; the binding's correlationId among them.
-            data: A binary payload.
-
-        Returns:
-            ``(body, data)`` as the service answered a success.
-
-        Raises:
-            DoorError: The service's error reply, as the class it names (``_door_error``).
-        """
-        # Step 1: the engine the harness marked as serving: the binding's own, as the token names it in production
-        engine: ReplicaEngine = self._server._current.get()
-
-        # Step 2: the service's answer, on the server's one loop; it never raises
-        body, payload = self._server._run(answer(EngineRef(engine.id), command, arguments, data))
-
-        # Step 3: an error reply is the door's exception
-        error = (body or {}).get('error')
-        if isinstance(error, dict):
-            raise _door_error(error)
-        return body, payload
-
-
 def _call(owner: Owner, ops: List[Dict[str, Any]], caller: Optional[Caller] = None, callerless: bool = False) -> Call:
     """One call carrying one probe script, from ``caller`` (or no caller at all)."""
     script = json.dumps({'ops': ops})
@@ -203,12 +155,11 @@ def doors(tmp_path):
     """A replica server whose doors are the real service, installed for the test and removed after."""
     with ReplicaServer() as server:
         # The service finds a token's engine among the harness's launches, as the server finds
-        # it in TaskServer._egress_engines; its OSS files live under this test's own root. The
+        # it among the engines the doors know; its OSS files live under this test's own root. The
         # answer is the in-process entry: the harness names the engine it marks as serving
         # No broker in its environment, whatever this machine sets: the scopes' SQLite files
         service = DoorsService(engine_of=server.engine_of, resolver=TargetResolver(environ={}, root=lambda: tmp_path))
         install(service, server.loop)
-        rocketlib.setNodeGateway(_HarnessGateway(server))
         try:
             yield server
         finally:
@@ -217,8 +168,6 @@ def doors(tmp_path):
             try:
                 server._run(service.aclose())
             finally:
-                # Out through the tests' way in: a second setNodeGateway is refused
-                _test_gateway(None, unset=True)
                 install(None)
 
 
@@ -297,9 +246,9 @@ def _first_cell(result: Dict[str, Any]) -> Any:
 
 
 def _open(doors: ReplicaServer, engine: ReplicaEngine, correlation_id: str) -> Dict[str, Any]:
-    """One ``gw.open`` of the unscoped database door from ``engine``, as a node's NodeDatabase sends it."""
+    """One ``door.open`` of the unscoped database door from ``engine``, as a node's NodeDatabase sends it."""
     arguments = {'instance': 'db-scopes', 'correlationId': correlation_id, 'door': 'database', 'scope': ''}
-    body, _ = doors._run(answer(EngineRef(engine.id), 'gw.open', arguments))
+    body, _ = doors._run(answer(EngineRef(str(engine.engine_id)), 'door.open', arguments))
     return body or {}
 
 
