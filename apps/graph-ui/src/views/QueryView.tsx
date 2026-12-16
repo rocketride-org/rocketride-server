@@ -49,13 +49,14 @@
 // A connection holds up to eight query tabs (graph/queryTabs.ts) on the shell
 // TabControl. Each tab (QueryPane) keeps its own text, run and result while
 // another is shown, and mounts nothing until it is shown again; a tab holding
-// unrun text asks before it closes. The probe, the write runner and the
-// drawers belong to the connection, so the drawer open follows the tab shown.
+// unrun text asks before it closes, and a closed tab's run waiting for its
+// answer is dropped into History. The probe, the write runner and the drawers
+// belong to the connection; showing another tab closes the open drawer.
 // =============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Banner, Button, ConfirmDialog, EmptyState, TabControl, commonStyles } from 'shell';
+import { Banner, Button, ConfirmDialog, EmptyState, TabControl, commonStyles, useLatest } from 'shell';
 import type { ViewMenu } from 'shell';
 import { RowInspector, SavedQueriesPanel, announce, useStatementRunner } from 'shared/explorer';
 import { AskBar } from '../components/AskBar';
@@ -104,6 +105,14 @@ const TAB_CAP_TEXT = `At most ${MAX_QUERY_TABS} query tabs. Close one to open an
 /** The connection's open drawer. */
 type Drawer = 'saved' | 'styles' | 'history' | 'overview' | 'write' | null;
 
+/** What QueryView asks of a mounted tab. */
+interface PaneHandle {
+	/** Whether its editor holds unrun text. */
+	unrun: () => boolean;
+	/** Drops its run waiting for an answer, recording it in History. */
+	drop: () => void;
+}
+
 /** What a frame shows instead of the run surface, from the probe. */
 export interface ProbeNotice {
 	title: string;
@@ -148,12 +157,12 @@ interface QueryPaneProps {
 	tab: QueryTab;
 	/** Whether this tab is shown; a hidden tab keeps its state and renders nothing. */
 	active: boolean;
-	/** Per tab id, whether its editor holds unrun text; read before a close. */
-	unrun: React.MutableRefObject<Record<string, () => boolean>>;
+	/** Per tab id, the tab's handle; used on a close. */
+	panes: React.MutableRefObject<Record<string, PaneHandle>>;
 }
 
 /** The run surface of one query tab. */
-const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, completion, writes, drawer, setDrawer, tab: queryTab, active, unrun }) => {
+const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, completion, writes, drawer, setDrawer, tab: queryTab, active, panes }) => {
 	const [query, setQuery] = useState(DEFAULT_QUERY);
 	// The editor text now, so a failure is marked only in the text it was found in.
 	const queryRef = useRef(DEFAULT_QUERY);
@@ -170,8 +179,9 @@ const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, compl
 	// The text of the last run sent, so a repeat of the query in flight (a held Ctrl/Cmd+Enter, a double click) is not sent again.
 	const sentRef = useRef<string | null>(null);
 
-	// What a hidden tab announces starts with the tab's name.
-	const say = (text: string): void => announce(active ? text : `${queryTab.label}: ${text}`);
+	// What a hidden tab announces starts with the tab's name. A ref: the runner keeps the hooks of the render that started the run.
+	const shownRef = useLatest(active);
+	const say = (text: string): void => announce(shownRef.current ? text : `${queryTab.label}: ${text}`);
 
 	const runner = useStatementRunner({
 		...recordedRunHooks(session, endpoint.key, emitRun),
@@ -200,10 +210,17 @@ const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, compl
 	const resolved = useMemo(() => (shown?.reply ? resolveResult(shown.reply) : null), [shown]);
 	const row = useMemo(() => (resolved && inspected !== null ? inspectRow(resolved, inspected) : null), [resolved, inspected]);
 	useEffect(() => {
-		const tabs = unrun.current;
-		tabs[queryTab.id] = () => replacesUnrunText(queryRef.current, committed.current);
-		return () => { delete tabs[queryTab.id]; };
-	}, [unrun, queryTab.id]);
+		const handles = panes.current;
+		handles[queryTab.id] = {
+			unrun: () => replacesUnrunText(queryRef.current, committed.current),
+			drop: () => dropRun('The tab was closed, so the answer to its last run was dropped.'),
+		};
+		return () => { delete handles[queryTab.id]; };
+	}, [panes, queryTab.id, dropRun]);
+	// A hidden tab closes its inspector, which would otherwise take focus from the tab strip when the tab is shown again.
+	useEffect(() => {
+		if (!active) setInspected(null);
+	}, [active]);
 
 	const edit = (text: string): void => {
 		queryRef.current = text;
@@ -235,7 +252,7 @@ const QueryPane: React.FC<QueryPaneProps> = ({ endpoint, session, dialect, compl
 		setQuery(next);
 		setMark(null);
 		setDraft(asked);
-		say(asked === null ? 'Loaded the query into the editor' : 'The Cypher from Ask is in the editor. Nothing has run.');
+		announce(asked === null ? 'Loaded the query into the editor' : 'The Cypher from Ask is in the editor. Nothing has run.');
 	};
 
 	/** Open a saved query, a past run or an Ask draft, asking first when it would replace unrun text. Nothing runs. */
@@ -346,9 +363,15 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 	const [schema, setSchema] = useState<SchemaView | null>(null);
 	const [drawer, setDrawer] = useState<Drawer>(null);
 	const [tabs, setTabs] = useState(INITIAL_QUERY_TABS);
-	const unrun = useRef<Record<string, () => boolean>>({});
+	const panes = useRef<Record<string, PaneHandle>>({});
 	// A tab whose close waits on the discard prompt.
 	const [closing, setClosing] = useState<QueryTab | null>(null);
+	// Showing another tab closes the drawer, before it renders: one opening with the tab would take focus from the tab strip and ask the node again.
+	const [drawerTab, setDrawerTab] = useState(tabs.activeId);
+	if (drawerTab !== tabs.activeId) {
+		setDrawerTab(tabs.activeId);
+		setDrawer(null);
+	}
 
 	useEffect(() => {
 		if (!session) return undefined;
@@ -378,10 +401,14 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 		if (atCap) announce(TAB_CAP_TEXT);
 		else setTabs(addQueryTab);
 	};
+	const remove = (id: string): void => {
+		panes.current[id]?.drop();
+		setTabs((state) => closeQueryTab(state, id));
+	};
 	const close = (id: string): void => {
 		const tab = tabs.tabs.find((t) => t.id === id);
-		if (tab && unrun.current[id]?.()) setClosing(tab);
-		else setTabs((state) => closeQueryTab(state, id));
+		if (tab && panes.current[id]?.unrun()) setClosing(tab);
+		else remove(id);
 	};
 
 	const notice = !session
@@ -406,7 +433,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 				/>
 			)}
 			{tabs.tabs.map((tab) => (
-				<QueryPane key={tab.id} endpoint={endpoint} session={session} dialect={dialect} completion={completion} writes={writes} drawer={drawer} setDrawer={setDrawer} tab={tab} active={!notice && tab.id === tabs.activeId} unrun={unrun} />
+				<QueryPane key={tab.id} endpoint={endpoint} session={session} dialect={dialect} completion={completion} writes={writes} drawer={drawer} setDrawer={setDrawer} tab={tab} active={!notice && tab.id === tabs.activeId} panes={panes} />
 			))}
 			{closing !== null && (
 				<ConfirmDialog
@@ -414,7 +441,7 @@ const QueryView: React.FC<{ endpoint: GraphEndpoint }> = ({ endpoint }) => {
 					message="This tab holds text that has not been run. Closing the tab discards it."
 					confirmLabel="Close tab"
 					onConfirm={() => {
-						setTabs((state) => closeQueryTab(state, closing.id));
+						remove(closing.id);
 						setClosing(null);
 					}}
 					onCancel={() => setClosing(null)}
