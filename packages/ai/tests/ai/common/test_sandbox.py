@@ -326,13 +326,15 @@ def test_a_wrapper_chain_past_the_forwarding_limit_is_refused_for_copy_too():
 
 
 @pytest.mark.full
+@pytest.mark.filterwarnings('always::FutureWarning')
 def test_a_warning_raised_before_a_timeout_is_not_duplicated_in_the_response(monkeypatch):
     """A warning raised just before a run times out must reach stderr exactly once, not twice (CodeRabbit
     review of PR #4400, 2026-12-16, which named this exact gap: no test combined a warning with a timeout).
     The worker's own finally merges warning_sink into stderr on completion; the timeout branch builds its own
     response from the same sink. Without the timeout branch taking exclusive ownership, a worker that
     finishes shortly after the timeout is declared could merge the sink in again on top of the published
-    response.
+    response. The marker pins the filter the same way the sibling test does, for the same reason (CodeRabbit
+    follow-up, 2026-12-16): regardless of pyproject.toml's own filterwarnings list.
     """
     import re
 
@@ -420,6 +422,7 @@ def test_systemexit_whose_code_cannot_be_shown_as_text_still_ends_the_run_cleanl
     assert capsys.readouterr().err == ''
 
 
+@pytest.mark.filterwarnings('always::FutureWarning')
 def test_a_warning_raised_while_running_reaches_the_runs_own_stderr_not_the_real_one(capsys, monkeypatch):
     """A FutureWarning re.compile gives is collected into the run's own stderr, never the process's real one.
 
@@ -427,7 +430,11 @@ def test_a_warning_raised_while_running_reaches_the_runs_own_stderr_not_the_real
     override is reinstalled here; in the running engine nothing else reassigns it after sandbox.py's import.
     ``re.purge()`` clears re's own process-wide pattern cache first (CodeRabbit review of PR #4400,
     2026-12-16): a cache hit on this exact pattern, left by an earlier run of this same test or by any other
-    code that compiled it, answers from the cache without parsing again, so the warning would never fire.
+    code that compiled it, answers from the cache without parsing again, so the warning would never fire. The
+    marker pins this test's own filter to "always" regardless of pyproject.toml's filterwarnings list
+    (CodeRabbit follow-up, 2026-12-16): an ``ignore`` or ``error`` filter added there for FutureWarning in
+    general, for an unrelated reason, would otherwise make this test's own warning never fire, or turn it
+    into an exception the sandbox's except BaseException catches instead of routing through the sink.
     """
     import re
 
