@@ -94,6 +94,26 @@ store (the file system, S3, Azure Blob, SharePoint):
   state stored under the old name is not read. The first sync after the upgrade
   is a full one.
 
+### Rebuild the indexes filled before the upgrade
+
+An object that arrives with no ID of its own is given one made from its URL, and
+that URL now begins with the full name. So a document indexed by 3.6 gets a
+different object ID the first time it is processed after the upgrade. A vector
+store replaces a document by its object ID: it finds no rows under the new ID,
+keeps the rows written under the old one, and every search then returns that
+document twice. An object ID an application saved before the upgrade no longer
+matches what is written after it.
+
+This holds for what comes from a file system scan, Azure Blob, the file store
+source, the scraper source, Discord, Telegram files, and files sent to a
+webhook, chat, dropper or tools source under a file name (an SDK upload names
+its file). It does not hold for S3 and S3-compatible stores, whose object ID is
+the object's ETag.
+
+Nothing converts the old IDs. After the upgrade, empty each vector store
+collection, index or table that one of these sources fills (or point the
+pipeline at a new one) and run the pipeline again to fill it.
+
 ## Rewrite each component's configuration
 
 A 3.6 pipeline stored a `profile` key, a block named after the profile, and a
