@@ -349,10 +349,10 @@ class RocketRideDriver(AgentBase):
                 # A retry that failed after an unusable reply carries that reply's notes.
                 current_scratch = safe_str(getattr(exc, 'wave_scratch', '')) or current_scratch
                 if not waves and not current_scratch:
-                    # Nothing was gathered, so there is nothing to save; the cause
-                    # (a bad key, a rate limit, an unreadable reply) is the useful part.
-                    self.sendSSE(context, 'thinking', message='Planning failed.', stop_reason='error')
-                    return f'LLM error: {sanitize_provider_message(str(exc), keep_end=True)}', trace
+                    # Nothing was gathered, so there is no answer to give: the run fails with
+                    # the cause (a bad key, a rate limit, an unreadable reply), sanitized. The
+                    # base reports it as an error, with the run's last status.
+                    raise RuntimeError(f'Planning failed: {trace["error"]}') from None
                 # Work was gathered: answer from it instead of discarding it.
                 self.sendSSE(
                     context,

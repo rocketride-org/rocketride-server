@@ -21,6 +21,8 @@
 # SOFTWARE.
 # =============================================================================
 
+import copy
+
 from rocketlib import Entry, IInstanceBase
 from ai.common.schema import Answer
 
@@ -32,7 +34,8 @@ class IInstance(IInstanceBase):
 
     # Normalized payloads collected since the last flush, emitted by flush.
     # Each entry is (kind, data): kind == 'json' for dict/list payloads,
-    # kind == 'text' for pass-through text. See writeAnswers/flush.
+    # kind == 'text' for pass-through text, kind == 'error' for a failed call's
+    # Answer, passed on unchanged. See writeAnswers/flush.
     pending: list = None
 
     # This call's normalisation rules, built from its settings on first use
@@ -74,9 +77,15 @@ class IInstance(IInstanceBase):
         non-fact JSON pass through unchanged. Records are never dropped except as
         exact duplicates.
 
-        The payload is extracted here (not the ``Answer`` object) so nothing
-        depends on the engine reusing the object after this call returns.
+        The payload (or a copy of a failed call's ``Answer``) is kept here, not the
+        object itself, so nothing depends on the engine reusing the object after this call returns.
         """
+        # A failed model call or agent run carries an error and no text: it goes on as it came
+        if answer is not None and answer.error is not None:
+            self.pending.append(('error', copy.deepcopy(answer)))
+            self.preventDefault()
+            return
+
         try:
             payload = answer.getJson() if answer is not None else None
         except ValueError:
@@ -118,6 +127,7 @@ class IInstance(IInstanceBase):
                 for item in data:
                     (facts if isinstance(item, dict) else extras).append(item)
             else:
+                # Text, and a failed call's answer, which _emit passes on unchanged
                 extras.append(data)
 
         # Drop exact duplicates across this batch's facts, keyed on the call's label field
@@ -136,7 +146,9 @@ class IInstance(IInstanceBase):
 
     def _emit(self, data):
         """Emit a single value on the answers lane with the right expectJson flag."""
-        if isinstance(data, (dict, list)):
+        if isinstance(data, Answer):
+            out = data
+        elif isinstance(data, (dict, list)):
             out = Answer(expectJson=True)
             out.setAnswer(data)
         elif isinstance(data, str):

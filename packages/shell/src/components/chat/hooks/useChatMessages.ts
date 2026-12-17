@@ -24,12 +24,18 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		return out;
 	}
 
+	// A failed model call or agent run is an entry `{ error: { code, message } }`, not text
+	const failures: string[] = [];
 	for (const [field, type] of Object.entries(result.result_types)) {
 		if (type !== 'text' && type !== 'answers') continue;
 		const data = result[field];
 
 		if (Array.isArray(data)) {
 			data.filter((v) => typeof v === 'string' && v.trim()).forEach((v) => out.push({ text: v, key: field }));
+			for (const v of data) {
+				const message = (v as { error?: { message?: unknown } } | null)?.error?.message;
+				if (typeof message === 'string' && message) failures.push(message);
+			}
 		} else if (typeof data === 'string' && data.trim()) {
 			out.push({ text: data, key: field });
 		} else if (data !== null && typeof data === 'object' && typeof (data as Record<string, unknown>).answer === 'string') {
@@ -38,6 +44,8 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 		}
 	}
 
+	// Nothing to show but a failure: the turn failed, and the chat shows it as an error
+	if (!out.length && failures.length) throw new Error(failures[0]);
 	return out;
 }
 

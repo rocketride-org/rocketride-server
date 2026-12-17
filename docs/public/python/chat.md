@@ -47,6 +47,21 @@ response = await client.chat(token=token, question=question)
 callback streams server-sent events (token-by-token output) as they arrive. The
 final answer is in the result body.
 
+A failed model call or agent run does not raise and is not answer text: its entry
+is `{'error': {'code': ..., 'message': ...}}`. Check for it before you read the text:
+
+```python
+from rocketride.schema import Answer
+
+failed = Answer.fromResult(response).error
+if failed:
+    raise RuntimeError(f'{failed.code}: {failed.message}')
+```
+
+When an agent answered, `response['stop_reason']` says why its run stopped: `done`,
+or `max_waves`, `empty_plan` or `error` when the answer is a best effort and not a
+finished one. `Answer.fromResult` reads it as `agentStopReason`.
+
 ## Parse the response with Answer
 
 `Answer` extracts structure from AI text, which often arrives wrapped in markdown or

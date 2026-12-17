@@ -23,6 +23,7 @@ import types
 
 import rocketlib
 from rocketlib.config import NodeInfo, resolveConfig
+from rocketride.schema import AnswerError
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'currency_convert_explicit')
@@ -30,6 +31,9 @@ _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'currency_convert_ex
 
 class FakeAnswer:
     """Fake Answer matching the ai.common.schema.Answer surface the node uses."""
+
+    # Set on a failed call's answer; unset on a reply
+    error = None
 
     def __init__(self, expectJson=False):
         self.expectJson = expectJson
@@ -182,6 +186,21 @@ def test_json_fact_is_still_converted():
     assert out.isJson() is True
     payload = out.getJson()
     assert 'converted' in payload
+
+
+def test_a_failed_call_goes_on_as_an_error_not_as_empty_text():
+    # The node reads no settings for it, so none are resolved
+    IInstance = _load_classes()
+    inst = IInstance.__new__(IInstance)
+    captured = types.SimpleNamespace(answers=[])
+    inst.instance = types.SimpleNamespace(writeAnswers=captured.answers.append)
+    inst.preventDefault = lambda: None
+    inst.open(types.SimpleNamespace())
+    failed = FakeAnswer()
+    failed.error = AnswerError(code='provider_error', message='bad key')
+    inst.writeAnswers(failed)
+    inst.flush()
+    assert [answer.error for answer in captured.answers] == [failed.error]
 
 
 def test_each_answer_goes_out_once_however_often_the_node_is_flushed():

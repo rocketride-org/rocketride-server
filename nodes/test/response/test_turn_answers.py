@@ -89,6 +89,34 @@ def test_text_answers_keep_their_tokens_beside_them():
     assert 'tokens' not in response['result_types']
 
 
+def test_a_failed_run_is_an_error_entry_and_the_first_reason_other_than_done_is_kept():
+    """A failure was answer text, and an agent's stop reason never reached the result."""
+    from ai.common.schema import AnswerError
+
+    node = _response_node()
+    finished, best_effort, failed, model = Answer(), Answer(), Answer(), Answer()
+    finished.setAnswer('done answer')
+    finished.agentStopReason = 'done'
+    best_effort.setAnswer('best effort')
+    best_effort.agentStopReason = 'max_waves'
+    failed.error = AnswerError(code='provider_error', message='Planning failed: RuntimeError: down')
+    failed.agentStopReason = 'error'
+    model.setAnswer('a model answer, no reason')
+
+    for answer in (finished, best_effort, failed, model):
+        node.writeAnswers(answer)
+
+    response = node.instance.currentObject.response
+    assert response['answers'] == [
+        'done answer',
+        'best effort',
+        {'error': {'code': 'provider_error', 'message': 'Planning failed: RuntimeError: down'}},
+        'a model answer, no reason',
+    ]
+    assert response['stop_reason'] == 'max_waves'
+    assert 'stop_reason' not in response['result_types']
+
+
 def test_a_count_that_is_not_a_number_does_not_fail_the_answer():
     """An answer written from outside may carry anything as a count; its text is kept and the real counts are summed."""
     node = _response_node()

@@ -35,7 +35,7 @@ def _turn_error(e: Exception) -> AnswerError:
         return AnswerError(code='tools_unsupported', message=str(e))
     if isinstance(e, InvalidTurn):
         return AnswerError(code='invalid_request', message=str(e))
-    return AnswerError(code='provider_error', message=f'the model provider call failed ({type(e).__name__})')
+    return AnswerError(code='provider_error', message=f'The model provider call failed ({type(e).__name__})')
 
 
 class LLMBase(IInstanceBase):
@@ -143,9 +143,14 @@ class LLMBase(IInstanceBase):
                 if is_turn(question):
                     answer = Answer(error=_turn_error(e))
                 else:
-                    err_msg = f'**LLM error** — {type(e).__name__}: {said}'
-                    answer = Answer()
-                    answer.setAnswer(err_msg)
+                    # A plain question's caller saw the provider's text before, so it still does,
+                    # as an error and not as answer text a caller cannot tell from a reply
+                    answer = Answer(
+                        error=AnswerError(
+                            code='provider_error',
+                            message=f'The model provider call failed ({type(e).__name__}): {said}',
+                        )
+                    )
                 # A turn that failed after burning tokens still spent them: the adapters
                 # report from their own finally, so the scope holds what was billed —
                 # hang it on the error answer or the Trace shows nothing for exactly the
