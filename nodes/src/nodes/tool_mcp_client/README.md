@@ -11,7 +11,7 @@ RocketRide agent.
 
 ## What it does
 
-Connects to an MCP server over one of three transports (STDIO (local subprocess), Streamable HTTP, or legacy HTTP+SSE), performs the MCP `initialize` handshake, discovers the server's tools via `tools/list` when the pipeline starts, and exposes them to agent nodes. Agents then discover and invoke these tools during their reasoning loop; each call is forwarded to the server as `tools/call` on the caller's own MCP session (see [The caller's session](#the-callers-session)) and the raw MCP result is returned.
+Connects to an MCP server over one of three transports (STDIO (local subprocess), Streamable HTTP, or legacy HTTP+SSE), performs the MCP `initialize` handshake, discovers the server's tools via `tools/list` when the pipeline starts, and exposes them to agent nodes. Agents then discover and invoke these tools during their reasoning loop; each call is forwarded to the server as `tools/call` on the caller's own MCP session (see [The caller's session](#the-callers-session)) and the server's result is returned without its `_meta`.
 
 This node has no pipeline lanes: it is a control-plane tool node, connected to agents via the `tools` invoke channel.
 
@@ -21,7 +21,12 @@ The node registers exactly the tools returned by the connected server. Each
 tool is registered as `<serverName>.<toolName>`, and pipeline agents address it as
 `<node id>.<serverName>.<toolName>`, where the node id is this node's id in the
 pipeline; `serverName` defaults to `mcp` (or to the node catalog name when present). The argument schema and returned value are
-the discovered server contract. Malformed input, an unknown namespace, a
+the discovered server contract. The agent gets the result's `content`,
+`structuredContent` and `isError` as the server sent them, but never `_meta`:
+MCP reserves it for the client and the server (a server's name, its timing,
+its tracing), so it is removed from the result, from each content block and
+from a resource embedded in a block. `structuredContent` is the tool's own
+data and is passed on whole. Malformed input, an unknown namespace, a
 disconnected client, or a server failure raises an error rather than looking
 like an empty result.
 
