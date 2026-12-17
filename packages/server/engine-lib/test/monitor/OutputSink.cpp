@@ -116,9 +116,23 @@ TEST_CASE("monitor::sink::splitter") {
 
     SECTION("after the last piece of a cut line, a line is plain again") {
         // The line after the cut one is the node's own: unframed, and a '>'
-        // that starts it is escaped again
-        REQUIRE(split({"abcdef\n", "next\n", ">EXIT\n"}, 4) ==
-                ">CUT*1*abcd\n>CUT*0*ef\nnext\n\\>EXIT\n");
+        // that starts it is escaped again. Both fill the longest a line may
+        // be, the escape included, and fit
+        REQUIRE(split({"abcdef\n", "next\n", ">EX\n"}, 4) ==
+                ">CUT*1*abcd\n>CUT*0*ef\nnext\n\\>EX\n");
+    }
+
+    SECTION("a line the node ends at the longest a line may be is not cut") {
+        // The node's newline ends it: plain, and never an empty last piece
+        REQUIRE(split({"abcd\n"}, 4) == "abcd\n");
+        REQUIRE(split({"abcd", "\n"}, 4) == "abcd\n");
+        REQUIRE(split({"  >x\n"}, 5) == "  \\>x\n");
+        // A cut line whose last piece fills the longest a line may be
+        REQUIRE(split({std::string(8, 'z') + "\n"}, 4) ==
+                ">CUT*1*zzzz\n>CUT*0*zzzz\n");
+        // Unfinished at the longest a line may be, it is held, and the sink
+        // ends it as a piece when it ends a held line
+        REQUIRE(split({"abcd"}, 4) == ">CUT*1*abcd\n");
     }
 
     SECTION("node text spelled like a piece's frame is escaped") {

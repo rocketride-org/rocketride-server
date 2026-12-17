@@ -54,30 +54,36 @@ namespace engine::monitor {
 
 void LineSplitter::feed(std::string_view in, std::string &out) noexcept {
     for (char ch : in) {
-        // A '>' that starts a line, also after blanks, is escaped. The escape
-        // and the '>' go on together, so a line with no room for both is
-        // ended first: no line grows past maxLine. Ended there, the line goes
-        // on in a piece's frame, where the '>' starts nothing: no escape
-        if (m_lineStart && ch == '>') {
-            if (m_line.size() + 2 > m_maxLine) flush(out);
-            if (m_lineStart) m_line.push_back('\\');
-        }
+        // A line is ended by the sink only when a byte of the node's line has
+        // no room left on it: a line that fills maxLine exactly and is then
+        // ended by the node's own newline goes on whole, plain, and a line cut
+        // here always has that byte for its next piece, never an empty last
+        // piece. A '>' that starts a line, also after blanks, goes on with its
+        // escape, so it needs room for both
+        const bool escape = m_lineStart && ch == '>';
+        if (ch != '\n' && m_line.size() + (escape ? 2 : 1) > m_maxLine)
+            flush(out);
+
+        // Ended there, the line goes on in a piece's frame, where the '>'
+        // starts nothing (flush cleared the line start): no escape
+        if (escape && m_lineStart) m_line.push_back('\\');
+
+        // A line starts again after any line break; blanks keep a line start
+        // open, anything else closes it
         if (ch == '\n' || ch == '\r' || ch == '\f' || ch == '\v')
             m_lineStart = true;
         else if (ch != ' ' && ch != '\t')
             m_lineStart = false;
         m_line.push_back(ch);
 
-        // A line goes on once it ends, or once it is as long as a line may be.
-        // The end of a line that was cut is its last piece, framed as one, so
-        // the reader joins it to the pieces before it
+        // A line goes on once the node ends it. The end of a line that was cut
+        // is its last piece, framed as one, so the reader joins it to the
+        // pieces before it
         if (ch == '\n') {
             if (m_cut) out += LastPieceTag;
             out += m_line;
             m_line.clear();
             m_cut = false;
-        } else if (m_line.size() >= m_maxLine) {
-            flush(out);
         }
     }
 }
