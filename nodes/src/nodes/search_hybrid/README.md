@@ -17,8 +17,6 @@ It is a re-ranker, not a retriever: no embedding or index lookup happens here, a
 
 The query is the text of the question's **first** question entry. A question with no query text, or with no documents attached, is skipped: nothing is emitted on either lane. Each lane is written only when it has a downstream listener and at least one document survived re-ranking, so a question can produce no output object at all — put a pass-through-guaranteeing node after this one if a downstream stage requires a result for every question.
 
-Every document the question carries is re-ranked, including documents the caller put on the question they sent (on a `chat()` question, for example): ranking the documents it is given is what the node is for. They leave on the `documents` lane, and a Prompt node wired to that lane adds them to its prompt like any other document, although a Prompt node drops the caller's own documents when they arrive on a question.
-
 ## Profiles
 
 Default: **Balanced - Equal weight to vector and keyword search** (`balanced`).

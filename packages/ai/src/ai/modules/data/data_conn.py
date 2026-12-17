@@ -43,7 +43,7 @@ from ai.constants import (
 )
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
-from ai.common.schema import Question, Doc, Answer, mark_caller_attachments
+from ai.common.schema import Question, Doc, Answer
 
 # The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
 # text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
@@ -2102,8 +2102,6 @@ class DataConn(DAPConn):
                     question = Question.model_validate_json(question_str)
                 except Exception as e:
                     raise ValueError(str(e))
-                # What the caller attached is the caller's: a prompt node carries forward only what nodes attach
-                mark_caller_attachments(question)
                 pipe.writeQuestions(question)
 
             elif lane == 'documents':

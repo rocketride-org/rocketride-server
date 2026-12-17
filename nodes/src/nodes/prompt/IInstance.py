@@ -23,7 +23,7 @@
 
 from rocketlib import IInstanceBase
 from .IGlobal import IGlobal
-from ai.common.schema import Question, node_attachments
+from ai.common.schema import Question
 from rocketlib import debug, error, Entry
 
 
@@ -53,18 +53,18 @@ class IInstance(IInstanceBase):
         """
         Collect a question for merging; the raw question is not passed downstream.
 
-        Carried forward: its questions, its conversation, and the context,
-        documents and instructions an upstream NODE attached to it. A prompt fed
-        by another prompt (a chain, or a join of two branches) therefore refines
-        what came before it instead of dropping it. Upstream items keep their
-        arrival order and come before this node's own instructions, which flush
-        adds last.
+        Carried forward, whoever put it on the question: its questions, its
+        conversation (history, or turn-mode messages and tools), and its
+        context, documents and instructions. A prompt fed by another prompt (a
+        chain, or a join of two branches) therefore refines what came before
+        it. Items keep their arrival order and the instructions come before
+        this node's own, which flush adds last.
 
-        Not carried: the context, documents and instructions the caller put on
-        the question they sent (recorded where it entered the pipeline). In a
-        published agent they would otherwise reach the model ahead of the
-        publisher's instructions. The caller's question text and conversation
-        are carried.
+        An item already held from an earlier input (equal as the Question type
+        stores it) is held once, since two branches of a diamond carry the same
+        input. Within one question nothing is dropped: what it holds twice is
+        carried twice. A turn has one conversation, so the history, or the
+        messages and tools, come from the first question that has them.
 
         Args:
             question: The incoming question.
@@ -77,21 +77,25 @@ class IInstance(IInstanceBase):
         for q in question.questions:
             self.question.addQuestion(q.text)
 
-        # What an upstream node attached, never what the caller attached to
-        # their own question. Two branches of a diamond carry the same input,
-        # so an item already held (equal as the Question type stores it) is
-        # held once.
-        for context in node_attachments(question, 'context'):
-            if context not in self.question.context:
+        # What was held before this question arrived: an item of this question
+        # equal to one of those is held once; the question's own items all pass
+        held_context = list(self.question.context)
+        held_documents = list(self.question.documents)
+        held_instructions = list(self.question.instructions)
+
+        # Its context, documents and instructions, in its order
+        for context in question.context or []:
+            if context not in held_context:
                 self.question.addContext(context)
-        for document in node_attachments(question, 'documents'):
-            if document not in self.question.documents:
+        for document in question.documents or []:
+            if document not in held_documents:
                 self.question.addDocuments(document)
-        for instruction in node_attachments(question, 'instructions'):
-            self._add_instruction_once(instruction.subtitle, instruction.instructions)
+        for instruction in question.instructions or []:
+            if instruction not in held_instructions:
+                self.question.addInstruction(instruction.subtitle, instruction.instructions)
 
         # Chat clients send the conversation so far as the question's history, and
-        # the raw question no longer goes downstream, so the merged one keeps it.
+        # the raw question does not go downstream, so the merged one keeps it.
         # A turn has one conversation, so only the first history is kept.
         if not self.question.history:
             for item in question.history or []:
@@ -150,7 +154,7 @@ class IInstance(IInstanceBase):
         Whether anything at all was written to this node during the turn.
 
         Instructions count: before flush adds this node's own, the only ones
-        held are those an upstream node attached, and they are input.
+        held are those the received questions carried, and they are input.
         """
         return any(
             getattr(self.question, lane, None)
@@ -195,9 +199,9 @@ class IInstance(IInstanceBase):
             # caller's parameter or environment may set them per call)
             instructions = list(self.settings.instructions)
 
-            # Add each instruction after the upstream ones, so this node refines
-            # what came before it; one an upstream prompt already attached is
-            # not repeated
+            # Add each instruction after those the received questions carried,
+            # so this node refines what came before it; one already held is not
+            # repeated
             for i, instruction in enumerate(instructions):
                 instruction_name = f'User Instruction {i + 1}' if len(instructions) > 1 else 'User Instruction'
                 self._add_instruction_once(instruction_name, instruction)
