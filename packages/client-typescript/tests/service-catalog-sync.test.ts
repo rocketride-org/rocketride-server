@@ -882,19 +882,25 @@ describe('syncServiceCatalog: what the record, the cleanup and the writes must n
 		expect(sidecar(ws).format).toBe(2);
 	});
 
-	/** Whether the file system holding `folder` takes two names that differ only in case for one file. */
-	function ignoresCase(folder: string): boolean {
-		const probe = path.join(folder, 'case-probe');
-		fs.writeFileSync(probe, 'x');
+	/**
+	 * Whether a new folder beside the tests' workspaces takes two names that
+	 * differ only in case for one file. The probe runs in a folder of its own,
+	 * removed after, so no file of anyone else's is touched.
+	 */
+	function ignoresCase(): boolean {
+		const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-case-probe-'));
 		try {
-			return fs.existsSync(path.join(folder, 'CASE-PROBE'));
+			fs.writeFileSync(path.join(probe, 'case-probe'), 'x');
+			return fs.existsSync(path.join(probe, 'CASE-PROBE'));
 		} finally {
-			fs.unlinkSync(probe);
+			fs.rmSync(probe, { recursive: true, force: true });
 		}
 	}
 
-	// Runs where the file system ignores case (Windows, macOS): elsewhere OCR.json and ocr.json are two files
-	(ignoresCase(os.tmpdir()) ? it : it.skip)('leaves a kept file whose name differs only in case in place', async () => {
+	const IGNORES_CASE = ignoresCase();
+
+	// Runs where the folder ignores case (Windows and macOS by default): elsewhere OCR.json and ocr.json are two files
+	(IGNORES_CASE ? it : it.skip)('leaves a kept file whose name differs only in case in place', async () => {
 		const server = new FakeServer({ ocr: definition('ocr') });
 		await sync(ws, listing({ ocr: 'h' }), server.getService);
 		fs.renameSync(cachePath(ws, 'schema', 'ocr.json'), cachePath(ws, 'schema', 'OCR.json'));
@@ -906,6 +912,22 @@ describe('syncServiceCatalog: what the record, the cleanup and the writes must n
 		expect(server.asked).toEqual([]);
 		expect([result.kept, result.removed]).toEqual([1, 0]);
 		expect(schemaListing(ws)).toEqual(['OCR.json']);
+		expect(schema(ws, 'ocr')).toEqual(definition('ocr'));
+	});
+
+	// Runs where the folder tells case apart (Linux by default, or a case-sensitive folder on Windows or macOS)
+	(IGNORES_CASE ? it.skip : it)('removes a file whose name differs from a node file only in case where case counts', async () => {
+		const server = new FakeServer({ ocr: definition('ocr') });
+		await sync(ws, listing({ ocr: 'h' }), server.getService);
+		seed(ws, '.rocketride/schema/OCR.json', '{"stale": true}');
+		server.asked = [];
+
+		const result = (await sync(ws, listing({ ocr: 'h' }), server.getService)) as { kept: number; removed: number };
+
+		// OCR.json is a file of its own beside ocr.json: a stray, not the node's file
+		expect(server.asked).toEqual([]);
+		expect([result.kept, result.removed]).toEqual([1, 1]);
+		expect(schemaListing(ws)).toEqual(['ocr.json']);
 		expect(schema(ws, 'ocr')).toEqual(definition('ocr'));
 	});
 

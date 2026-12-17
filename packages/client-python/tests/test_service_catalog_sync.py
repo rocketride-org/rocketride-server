@@ -1158,6 +1158,25 @@ async def test_a_kept_file_whose_name_differs_only_in_case_is_not_removed_where_
 
 
 @pytest.mark.asyncio
+async def test_a_file_whose_name_differs_from_a_node_file_only_in_case_is_removed_where_case_counts(tmp_path):
+    root = str(tmp_path)
+    if _ignores_case(root):
+        pytest.skip('this file system ignores case: OCR.json and ocr.json are one file here')
+    server = FakeServer({'ocr': _definition('ocr')})
+    await _sync(root, _listing(ocr='h'), server.get_service)
+    _seed(root, '.rocketride/schema/OCR.json', '{"stale": true}')
+    server.asked.clear()
+
+    result = await _sync(root, _listing(ocr='h'), server.get_service)
+
+    # OCR.json is a file of its own beside ocr.json: a stray, not the node's file
+    assert server.asked == []
+    assert result['kept'] == 1 and result['removed'] == 1
+    assert _schema_listing(root) == ['ocr.json']
+    assert _schema(root, 'ocr') == _definition('ocr')
+
+
+@pytest.mark.asyncio
 async def test_an_entry_that_cannot_be_removed_is_in_the_result(tmp_path, monkeypatch):
     root = str(tmp_path)
     _seed(root, '.rocketride/schema/notes.txt')

@@ -214,11 +214,10 @@ def test_an_own_server_whose_connection_holds_a_key_is_sent_it(monkeypatch):
     'url, host, port',
     [
         ('http://weaviate.internal', 'weaviate.internal', 8080),
-        ('https://weaviate.internal/', 'weaviate.internal', 8080),
         (' http://10.0.0.5:9090// ', '10.0.0.5', 9090),
         ('weaviate.internal:8082', 'weaviate.internal', 8082),
     ],
-    ids=['no-port', 'https-no-port', 'spaces-and-slashes', 'no-scheme'],
+    ids=['no-port', 'spaces-and-slashes', 'no-scheme'],
 )
 def test_a_url_with_no_port_is_reached_on_8080(monkeypatch, url, host, port):
     _glb, weaviate, _init, _served = _begun(monkeypatch, fields={'url': url, 'scopes': ['ROCKETRIDE']})
@@ -227,6 +226,32 @@ def test_a_url_with_no_port_is_reached_on_8080(monkeypatch, url, host, port):
     assert (kwargs['host'], kwargs['port']) == (host, port)
     # A connection naming no gRPC port takes the usual one
     assert kwargs['grpc_port'] == 50051
+
+
+@pytest.mark.parametrize(
+    'url, host, port, apikey',
+    [
+        ('https://weaviate.example.com:8443/', 'weaviate.example.com', 8443, ' wv-own-key '),
+        ('https://weaviate.internal/', 'weaviate.internal', 8080, None),
+    ],
+    ids=['with-key', 'no-key-no-port'],
+)
+def test_an_own_server_whose_url_says_https_is_reached_over_tls_for_rest_and_grpc(monkeypatch, url, host, port, apikey):
+    """connect_to_local only speaks plain HTTP and insecure gRPC: an https URL must never reach it, least of all with a key."""
+    fields = {'url': url, 'grpcPort': 50052, 'scopes': ['ROCKETRIDE']}
+    if apikey is not None:
+        fields['apikey'] = apikey
+    _glb, weaviate, init, _served = _begun(monkeypatch, fields=fields)
+
+    assert not weaviate.connect_to_local.called
+    kwargs = weaviate.connect_to_custom.call_args.kwargs
+    assert (kwargs['http_host'], kwargs['http_port'], kwargs['http_secure']) == (host, port, True)
+    assert (kwargs['grpc_host'], kwargs['grpc_port'], kwargs['grpc_secure']) == (host, 50052, True)
+    if apikey is None:
+        assert kwargs['auth_credentials'] is None
+    else:
+        assert kwargs['auth_credentials'] is init.Auth.api_key.return_value
+        init.Auth.api_key.assert_called_once_with('wv-own-key')
 
 
 def test_weaviate_cloud_is_opened_at_the_cluster_with_the_connections_key(monkeypatch):

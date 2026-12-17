@@ -335,6 +335,8 @@ class _Endpoint(NamedTuple):
     grpc_port: int
     # The key, stripped; empty when the connection holds none
     key: str
+    # The URL said https://: an own server is reached over TLS, REST and gRPC both
+    secure: bool
 
 
 def _endpoint(fields: Mapping) -> _Endpoint:
@@ -344,7 +346,9 @@ def _endpoint(fields: Mapping) -> _Endpoint:
     The URL loses its surrounding spaces, a leading ``http://`` or
     ``https://`` and its trailing slashes, as the node's host always did; an
     own server's host and HTTP port are read from what is left, 8080 when it
-    names no port. A connection naming no gRPC port takes 50051.
+    names no port. Whether the URL said ``https://`` is kept, so an own
+    server named that way is reached over TLS. A connection naming no gRPC
+    port takes 50051.
 
     Args:
         fields: The connection's fields (``creds.fields``), by their short names.
@@ -355,8 +359,9 @@ def _endpoint(fields: Mapping) -> _Endpoint:
     Raises:
         ValueError: The URL's port is not a port; the sentence names the connection, not the URL.
     """
+    url = str(fields.get('url') or '').strip()
     # Remove leading and trailing spaces, leading http/https and :// and trailing slashes
-    cluster = re.sub(r'^https?://', '', str(fields.get('url') or '').strip()).rstrip('/')
+    cluster = re.sub(r'^https?://', '', url).rstrip('/')
     parts = urlsplit(f'//{cluster}')
     try:
         port = parts.port or _HTTP_PORT
@@ -369,6 +374,7 @@ def _endpoint(fields: Mapping) -> _Endpoint:
         port=port,
         grpc_port=int(fields.get('grpcPort') or _GRPC_PORT),
         key=str(fields.get('apikey') or '').strip(),
+        secure=url.startswith('https://'),
     )
 
 
@@ -376,8 +382,12 @@ def _connect(profile: str, endpoint: _Endpoint) -> WeaviateClient:
     """
     Open the client for the node's host type at the connection's endpoint; the client connects as it opens.
 
-    Three modes: Weaviate Cloud with the connection's key, an own server
-    with no key, and an own server with the connection's key.
+    Weaviate Cloud with the connection's key; an own server with the
+    connection's key or none. An own server whose URL said ``https://`` is
+    reached over TLS for REST and gRPC (``connect_to_local`` only speaks
+    plain HTTP and an insecure gRPC channel, which would send a key in the
+    clear); one whose URL said ``http://`` or named no scheme is reached as
+    written, since a local server with a key commonly answers that way.
 
     Args:
         profile: The node's host type, ``'cloud'`` or ``'local'``.
@@ -390,6 +400,17 @@ def _connect(profile: str, endpoint: _Endpoint) -> WeaviateClient:
         return weaviate.connect_to_weaviate_cloud(
             cluster_url=endpoint.cluster,
             auth_credentials=Auth.api_key(endpoint.key),
+            additional_config=_additional_config(),
+        )
+    if endpoint.secure:
+        return weaviate.connect_to_custom(
+            http_host=endpoint.host,
+            http_port=endpoint.port,
+            http_secure=True,
+            grpc_host=endpoint.host,
+            grpc_port=endpoint.grpc_port,
+            grpc_secure=True,
+            auth_credentials=Auth.api_key(endpoint.key) if endpoint.key else None,
             additional_config=_additional_config(),
         )
     if not endpoint.key:

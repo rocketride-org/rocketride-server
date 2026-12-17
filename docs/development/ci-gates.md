@@ -162,7 +162,12 @@ one of them stays unseen until someone runs it. They are run by hand, with the
 builder, on your own machine: run the one for the area you changed before you
 merge a change to what it covers (outbound proxy and CA settings, the OSS
 default grant, task crashes, engine statuses, frame injection, and the timing
-bounds are all among the ai cases marked `full`).
+bounds are all among the ai cases marked `full`). The doors' tests are the one
+exception to the area rule: they live in the ai package
+(`packages/ai/tests/ai/doors`), but `ai:test-full` leaves them out and
+`nodes:test-full` runs them, because the door nodes are what use the doors. To
+run only them, use `./builder ai:run-pytest-doors` (see
+[What `test` and `test-full` run](nodes/testing.md#what-test-and-test-full-run)).
 
 For scale, measured on 2026-12-16 while a step ran them in every build: the ai
 cases marked `full` are 359 cases in 49 files and took 12 minutes on the

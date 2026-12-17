@@ -302,10 +302,6 @@ _MAX_CACHE_FILE = 16 * 1024 * 1024
 # The ending of the temporary file each file the sync writes goes to before it replaces the file
 _TEMP_SUFFIX = '.rr-sync-tmp'
 
-# Whether file names on this platform's usual file systems ignore case (NTFS, APFS): two names that differ only
-# in case are one file there
-_CASE_INSENSITIVE = os.name == 'nt' or sys.platform == 'darwin'
-
 # The temporary files this sync makes beside the catalog and the sidecar (``_write_cache_file``): only these are
 # cleaned up when a sync that stopped half-way left one
 _OWN_TEMP_NAME = re.compile(
@@ -715,7 +711,8 @@ async def sync_service_catalog(
     two such syncs can still do: fetch the same node twice; leave the
     catalog index of whichever wrote last until the next sync; and one
     sync's cleanup can remove the other's temporary file before it is
-    renamed, which fails that node until the next sync.
+    renamed, which fails that node until the next sync, or fails the other
+    sync with an error when the file is the catalog's or the sidecar's.
 
     The sync owns three things and nothing else: the schema folder, which
     after a sync holds exactly what the server serves (one file per node,
@@ -875,11 +872,22 @@ async def sync_service_catalog(
     removed = 0
     blocked: Set[str] = set()
     not_removed: List[str] = []
-    # On a file system that ignores case (Windows, macOS) OCR.json is the file ocr.json names, the one the
-    # decision above read and kept: it is that node's file, never a stray
-    by_lower = {name.lower(): name for name in expected} if _CASE_INSENSITIVE else {}
     with os.scandir(_extended_path(schema_dir)) as listing:
         entries = list(listing)
+    listed = {entry.name for entry in entries}
+    by_lower = {name.lower(): name for name in expected}
+
+    def own_name_of(entry_name: str) -> Optional[str]:
+        # A listed name that differs from a node's file name only in case (OCR.json for ocr.json) is that node's
+        # file when the folder ignores case: the node's own name is then missing from the listing, yet it opens
+        # the listed file, the one the decision above read and kept. Where the folder tells case apart the node's
+        # name is listed or opens nothing, and OCR.json is a stray. The folder decides, not the platform: a
+        # case-sensitive folder on Windows or macOS and a case-insensitive one on Linux both exist
+        if entry_name in expected:
+            return entry_name
+        name = by_lower.get(entry_name.lower())
+        return name if name and name not in listed and _is_own_file(os.path.join(schema_dir, name)) else None
+
     for entry in entries:
         entry_name = entry.name
         if _unsafe_entry_name(entry_name):
@@ -889,10 +897,10 @@ async def sync_service_catalog(
             )
             skipped.append(entry_name)
             continue
+        own_name = own_name_of(entry_name)
         try:
             # Inside the handler: an entry gone since the listing is already what the sync wants
             info = entry.stat(follow_symlinks=False)
-            own_name = entry_name if entry_name in expected else by_lower.get(entry_name.lower())
             if own_name and stat.S_ISREG(info.st_mode) and not _is_link(info):
                 continue
             _remove_entry(entry.path, info)
@@ -903,7 +911,6 @@ async def sync_service_catalog(
             # One entry the platform will not let go of (locked, a permission) does not stop the sync
             progress(f'Could not remove {entry_name} from .rocketride/schema ({_reason(err)}).')
             not_removed.append(entry_name)
-            own_name = entry_name if entry_name in expected else by_lower.get(entry_name.lower())
             if own_name:
                 # Something that is not a schema file holds a node's name: nothing is written through it
                 blocked.add(own_name)

@@ -69,7 +69,10 @@ Local mode reads the host and the REST port from the URL (`8080` when it names
 none) and the gRPC port from the connection (`50051` when it names none), and
 sends the connection's API key when it holds one: an own server that takes a key
 works (before the connection, this host type had no key field, so it did not),
-and one that takes none is reached with no key. Use the local host type
+and one that takes none is reached with no key. A URL that starts with
+`https://` is reached over TLS for both REST and gRPC; `http://` or no scheme
+is plain HTTP and an insecure gRPC channel, key included, as a local server
+usually answers. Use the local host type
 for a service that exposes both endpoints. Saving the node never contacts
 Weaviate: the client is opened once when the pipeline starts, shared by every
 collection the pipeline's calls use and closed when the pipeline ends; it takes

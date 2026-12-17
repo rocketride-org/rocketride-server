@@ -282,12 +282,6 @@ const MAX_CACHE_FILE = 16 * 1024 * 1024;
 const TEMP_SUFFIX = '.rr-sync-tmp';
 
 /**
- * Whether file names on this platform's usual file systems ignore case
- * (NTFS, APFS): two names that differ only in case are one file there.
- */
-const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin';
-
-/**
  * The temporary files this sync makes beside the catalog and the sidecar
  * ({@link writeCacheFile}): only these are cleaned up when a sync that
  * stopped half-way left one.
@@ -643,7 +637,8 @@ function writeCacheFile(target: string, content: Buffer): boolean {
  * such syncs can still do: fetch the same node twice; leave the catalog
  * index of whichever wrote last until the next sync; and one sync's cleanup
  * can remove the other's temporary file before it is renamed, which fails
- * that node until the next sync.
+ * that node until the next sync, or fails the other sync with an error
+ * when the file is the catalog's or the sidecar's.
  *
  * The sync owns three things and nothing else: the schema folder, which
  * after a sync holds exactly what the server serves (one file per node,
@@ -801,19 +796,31 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 	let removed = 0;
 	const blocked = new Set<string>();
 	const notRemoved: string[] = [];
-	// On a file system that ignores case (Windows, macOS) OCR.json is the file
-	// ocr.json names, the one the decision above read and kept: it is that
-	// node's file, never a stray
-	const byLower = new Map(CASE_INSENSITIVE ? [...expected].map((name) => [name.toLowerCase(), name]) : []);
-	const ownName = (entryName: string): string | undefined => (expected.has(entryName) ? entryName : byLower.get(entryName.toLowerCase()));
-	for (const entry of fs.readdirSync(schemaDir, { withFileTypes: true })) {
+	const entries = fs.readdirSync(schemaDir, { withFileTypes: true });
+	const listed = new Set(entries.map((entry) => entry.name));
+	const byLower = new Map([...expected].map((name) => [name.toLowerCase(), name]));
+	// A listed name that differs from a node's file name only in case
+	// (OCR.json for ocr.json) is that node's file when the folder ignores
+	// case: the node's own name is then missing from the listing, yet it
+	// opens the listed file, the one the decision above read and kept. Where
+	// the folder tells case apart the node's name is listed or opens nothing,
+	// and OCR.json is a stray. The folder decides, not the platform: a
+	// case-sensitive folder on Windows or macOS and a case-insensitive one on
+	// Linux both exist
+	const ownName = (entryName: string): string | undefined => {
+		if (expected.has(entryName)) return entryName;
+		const name = byLower.get(entryName.toLowerCase());
+		return name && !listed.has(name) && isOwnFile(path.join(schemaDir, name)) ? name : undefined;
+	};
+	for (const entry of entries) {
 		const entryName = entry.name;
 		if (unsafeEntryName(entryName)) {
 			onProgress(`Skipped '${entryName}' in .rocketride/schema: a name that ends in a dot or a space cannot be removed safely on Windows; remove it by hand.`);
 			skipped.push(entryName);
 			continue;
 		}
-		if (ownName(entryName) && entry.isFile()) continue;
+		const held = ownName(entryName);
+		if (held && entry.isFile()) continue;
 		try {
 			removeEntry(path.join(schemaDir, entryName), entry);
 			removed++;
@@ -824,7 +831,6 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 			onProgress(`Could not remove ${entryName} from .rocketride/schema (${reasonOf(err)}).`);
 			notRemoved.push(entryName);
 			// Something that is not a schema file holds a node's name: nothing is written through it
-			const held = ownName(entryName);
 			if (held) blocked.add(held);
 		}
 	}

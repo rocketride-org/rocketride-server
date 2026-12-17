@@ -91,7 +91,6 @@ from ai.constants import (
     CONST_READY_POLL_INTERVAL,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_FAILURE_RECORD_TIMEOUT,
-    CONST_LOG_STOP_SEAL_SECONDS,
     CONST_STATUS_HISTORY_LIMIT,
     CONST_STATUS_MESSAGE_CHARS,
     CONST_ANALYTICS_SLOWEST_DOCS,
@@ -197,27 +196,6 @@ _RUN_LOG_RESOLVE_PASSES = 4
 SHARED_EXIT_STOPPED = 'The shared engine stopped'
 SHARED_EXIT_CRASHED = 'The shared engine stopped unexpectedly'
 SHARED_EXIT_START_FAILED = 'The shared engine failed to start'
-
-
-def stop_outcome(reason: Optional[str]) -> str:
-    """
-    The run-log outcome of a run a requested stop ended, by the stop's reason.
-
-    A ttl-window expiry is success: the run stayed up exactly as configured,
-    then shut down. Every other requested stop reads as cancelled.
-
-    Args:
-        reason: Why the stop was requested ('user', 'ttl', 'unpublished', ...).
-
-    Returns:
-        ``'ok'`` for ``'ttl'``, ``'cancelled'`` for any other reason.
-    """
-    return 'ok' if reason == 'ttl' else 'cancelled'
-
-
-#: The run-log ends a leaving holder started that outlasted their bound
-#: (``TaskEngine.end_holder_run_log``), referenced here until they finish
-_HOLDER_LOG_ENDS: Set['asyncio.Future'] = set()
 
 
 def cap_trace_payload(trace: Any) -> Any:
@@ -4317,7 +4295,7 @@ class TaskEngine(DAPBase):
         if (self._crash or start_failed) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
-            outcome = stop_outcome(stop_reason)
+            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
         elif self._status.exitCode == 0:
             outcome = 'ok'
         else:
@@ -5316,96 +5294,6 @@ class TaskEngine(DAPBase):
             advisory=control.own_advisory(),
             in_flight=self.control_in_flight(key) if self.shared else None,
         )
-
-    async def end_holder_run_log(self, key: str, reason: str) -> None:
-        """
-        End the run log of a holder that left while other holders keep this engine, with that holder's own outcome.
-
-        The engine's teardown ends every writer it still has with the ENGINE's
-        outcome, which is the last holder's stop: a run removed earlier would
-        be recorded with another run's result. So the leaving run's writer
-        ends here, with the outcome its stop's reason maps to
-        (:func:`stop_outcome`), and leaves the map, so the teardown neither
-        ends it again nor overwrites it. A writer another holder's continuum
-        shares (one stream, one writer) is left open for them: the last of
-        them ends it. An engine whose teardown has begun, or whose stop was
-        asked for, keeps the writer: the engine ended first, and its teardown
-        ends every writer it holds with how it ended.
-
-        Best-effort, as the teardown's close is, and bounded as a server stop
-        bounds a run's end (``CONST_LOG_STOP_SEAL_SECONDS``): a store that does
-        not answer must not hold this removal, nor the removals a release loop
-        makes after it. Past the bound the writer's end goes on by itself and
-        completes once the store answers. A failure or the bound is logged,
-        never raised.
-
-        Args:
-            key: The leaving control's registry key.
-            reason: Why it left ('user', 'ttl', 'unpublished', ...).
-        """
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + CONST_LOG_STOP_SEAL_SECONDS
-
-        async def detach() -> Optional[RunLogWriter]:
-            """Take the leaving run's writer out of the map, or None when it is not this call's to end."""
-            # Under the open lock: an open of this key still in flight has
-            # registered its writer by the time the lock is free, so it is
-            # taken here rather than left for the teardown to end with
-            # another run's outcome
-            async with self._run_log_open_lock:
-                if self._is_terminating:
-                    return None
-                writer = self._run_logs.pop(key, None)
-                if writer is None or writer in self._run_logs.values():
-                    return None
-                return writer
-
-        try:
-            writer = await asyncio.wait_for(detach(), CONST_LOG_STOP_SEAL_SECONDS)
-        except asyncio.TimeoutError:
-            # Not taken: the writer stays in the map and the teardown ends it
-            warning(
-                f'The run log of {key} was not ended within {CONST_LOG_STOP_SEAL_SECONDS:g} s: an open of a run '
-                'log did not answer; the engine ends it when it stops'
-            )
-            return
-        if writer is None:
-            return
-
-        def ended(ending: 'asyncio.Future') -> None:
-            """Drop the reference, and log an end that failed."""
-            _HOLDER_LOG_ENDS.discard(ending)
-            if not ending.cancelled() and ending.exception() is not None:
-                self.debug_message(f'Run-log close failed for {key}: {ending.exception()}')
-
-        # Out of the map, the writer is this call's alone to end, so its end
-        # runs as a task of its own and the bound does not cancel it: cut off
-        # before it took the stream lock (the worker holds it through a store
-        # write), end_run would close nothing and nobody would end the writer
-        ending = asyncio.ensure_future(writer.end_run(stop_outcome(reason), reason=reason))
-        _HOLDER_LOG_ENDS.add(ending)
-        ending.add_done_callback(ended)
-        try:
-            await asyncio.wait_for(asyncio.shield(ending), max(0.0, deadline - loop.time()))
-        except asyncio.TimeoutError:
-            warning(
-                f'The run log of {key} was not ended within {CONST_LOG_STOP_SEAL_SECONDS:g} s: a run-log store '
-                'write did not answer; it ends when the store answers'
-            )
-        except Exception:  # noqa: BLE001 - logged by ended(), the end's own callback
-            pass
-
-    def holds_run_log(self, key: str) -> bool:
-        """
-        Whether this engine holds a run-log writer it opened for the control ``key``.
-
-        Args:
-            key: A control's registry key.
-
-        Returns:
-            True when the writer is in this engine's map.
-        """
-        return key in self._run_logs
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
