@@ -705,7 +705,7 @@ async def test_a_port_0_server_hands_out_links_and_engine_clients_on_the_bound_p
 
     def _make(config, on_event=None):
         uris.append(config['rocketride_uri'])
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
