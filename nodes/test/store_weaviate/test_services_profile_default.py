@@ -42,7 +42,7 @@ _KEYS = {'profile', 'score', 'collection', 'serverName'}
 
 def _resolve(conn_config):
     """Resolve a node config exactly as IGlobal.beginGlobal() would."""
-    schema = rocketlib.getServiceSchema('weaviate')
+    schema = rocketlib.getServiceSchema('rocketride.weaviate')
     assert schema is not None, 'weaviate is not registered with the engine'
     return resolveConfig(schema, conn_config)
 

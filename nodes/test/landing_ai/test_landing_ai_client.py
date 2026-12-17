@@ -377,11 +377,13 @@ def _started(cls, monkeypatch, logical_type: str, upstream: _Upstream, stored=No
 
 
 def _parser(nodes, monkeypatch, upstream):
-    return _started(nodes.Parse, monkeypatch, 'landing_ai_parse', upstream)
+    return _started(nodes.Parse, monkeypatch, 'rocketride.landing_ai_parse', upstream)
 
 
 def _extractor(nodes, monkeypatch, upstream):
-    return _started(nodes.Extract, monkeypatch, 'landing_ai_extract', upstream, {'schema_file': _SCHEMA_FILE})
+    return _started(
+        nodes.Extract, monkeypatch, 'rocketride.landing_ai_extract', upstream, {'schema_file': _SCHEMA_FILE}
+    )
 
 
 # =============================================================================
@@ -408,7 +410,8 @@ def test_each_service_declares_the_landing_ai_credential_and_no_key_or_region(se
 
 
 @pytest.mark.parametrize(
-    ('logical_type', 'stored'), [('landing_ai_parse', {}), ('landing_ai_extract', {'schema_file': _SCHEMA_FILE})]
+    ('logical_type', 'stored'),
+    [('rocketride.landing_ai_parse', {}), ('rocketride.landing_ai_extract', {'schema_file': _SCHEMA_FILE})],
 )
 @pytest.mark.parametrize('key', ['api_key', 'region'])
 def test_the_config_holds_no_key_and_no_region(logical_type, stored, key):
@@ -524,8 +527,8 @@ def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, statu
 @pytest.mark.parametrize(
     ('which', 'logical_type', 'stored', 'built'),
     [
-        ('Parse', 'landing_ai_parse', None, '_parser'),
-        ('Extract', 'landing_ai_extract', {'schema_file': _SCHEMA_FILE}, '_extractor'),
+        ('Parse', 'rocketride.landing_ai_parse', None, '_parser'),
+        ('Extract', 'rocketride.landing_ai_extract', {'schema_file': _SCHEMA_FILE}, '_extractor'),
     ],
 )
 def test_a_refused_fetch_fails_the_start(nodes, monkeypatch, which, logical_type, stored, built):
@@ -540,7 +543,9 @@ def test_a_refused_fetch_fails_the_start(nodes, monkeypatch, which, logical_type
     ('region', 'base_url'), [('', 'https://api.va.landing.ai'), ('eu', 'https://api.va.eu-west-1.landing.ai')]
 )
 def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, base_url):
-    iglobal = _iglobal(nodes.Parse, monkeypatch, 'landing_ai_parse', None, {'apikey': _KEY, 'region': region})
+    iglobal = _iglobal(
+        nodes.Parse, monkeypatch, 'rocketride.landing_ai_parse', None, {'apikey': _KEY, 'region': region}
+    )
     iglobal.beginGlobal()
     assert iglobal._parser._base_url == base_url
     iglobal.endGlobal()

@@ -34,7 +34,7 @@ def _store():
     from nodes.store_pinecone.pinecone import Store
 
     client = MagicMock(name='Pinecone()')
-    config = resolveConfig(rocketlib.getServiceSchema('pinecone'), {})
+    config = resolveConfig(rocketlib.getServiceSchema('rocketride.pinecone'), {})
     store = Store('pinecone', config, {}, client)
     return store, client
 

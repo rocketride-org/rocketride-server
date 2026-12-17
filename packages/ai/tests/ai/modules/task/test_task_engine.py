@@ -966,7 +966,9 @@ async def test_subprocess_env_scrubs_broker_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('provider', ['rocketride_sql', 'rocketride_vector', 'rocketride_graph'])
+@pytest.mark.parametrize(
+    'provider', ['rocketride.rocketride_sql', 'rocketride.rocketride_vector', 'rocketride.rocketride_graph']
+)
 async def test_a_private_engines_environment_never_holds_a_database_connection_string(monkeypatch, provider):
     """R7 §7.4: a private engine whose pipeline has a cloud database node gets no DSN map, no resolve
     error and no legacy single DSN, whatever the parent holds or an operator opts in, and building its

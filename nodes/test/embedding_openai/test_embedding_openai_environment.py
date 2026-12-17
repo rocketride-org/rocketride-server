@@ -83,7 +83,7 @@ def node(monkeypatch):
     cls.server = StandInServer({'openai': {'apikey': KEY}})
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='embedding_1', name='embedding_1', logicalType='embedding_openai', physicalType='python',
+        controlId='c1', id='embedding_1', name='embedding_1', logicalType='rocketride.embedding_openai', physicalType='python',
         capabilities=0, connConfig={},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))

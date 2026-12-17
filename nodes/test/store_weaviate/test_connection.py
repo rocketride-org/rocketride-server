@@ -112,7 +112,7 @@ def _global(monkeypatch, stored, fields=None, refuse=None):
         server = served
 
     glb = _Global()
-    glb.glb = SimpleNamespace(logicalType='weaviate', connConfig=dict(stored))
+    glb.glb = SimpleNamespace(logicalType='rocketride.weaviate', connConfig=dict(stored))
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
     return glb, weaviate, init, served
 

@@ -271,7 +271,7 @@ class MiscCommands(DAPConn):
 
         Usage Examples:
         - Get the list: { "command": "rrext_services" }
-        - Get one full entry: { "command": "rrext_services", "arguments": { "service": "ocr" } }
+        - Get one full entry: { "command": "rrext_services", "arguments": { "service": "rocketride.ocr" } }
         """
         try:
             # Extract optional service name from request arguments
@@ -747,7 +747,7 @@ class MiscCommands(DAPConn):
         Args:
             request (Dict[str, Any]): DAP request containing:
                 - arguments (Dict[str, Any]):
-                    - provider (str): Component provider, e.g. 'llm_openai'.
+                    - provider (str): Component provider, e.g. 'rocketride.llm_openai'.
                     - config (Dict[str, Any], optional): The component's config block.
 
         Returns:

@@ -2817,30 +2817,6 @@ async def test_another_persons_restart_keeps_the_nodes_its_person_was_served(cat
 
 
 @pytest.mark.asyncio
-async def test_another_person_restarting_with_a_platform_node_named_by_its_rail_id_is_accepted(catalog, engines):
-    """``rocketride.prompt`` and ``prompt`` name one node: the body in the other spelling is the same pipeline."""
-    ts = _server()
-    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
-    stored = copy.deepcopy(control.pipeline)
-    spelled = _pipeline(instructions=['Be brief.'])
-    spelled['components'][1]['provider'] = 'rocketride.prompt'
-
-    refused = None
-    try:
-        await _restart_as(ts, control, spelled, _person('user-b'))
-    except PermissionError as e:
-        refused = str(e)
-    assert refused is None
-    assert _by_component_id(control.pipeline) == _by_component_id(stored)
-
-    # A change in that spelling is still a change
-    spelled['components'][1]['config'] = {'instructions': ['Be thorough.']}
-    with pytest.raises(PermissionError):
-        await _restart_as(ts, control, spelled, _person('user-b'))
-    assert _by_component_id(control.pipeline) == _by_component_id(stored)
-
-
-@pytest.mark.asyncio
 async def test_a_version_whose_source_drives_itself_as_built_is_not_repointed_by_any_caller(
     catalog, engines, deployments, monkeypatch
 ):

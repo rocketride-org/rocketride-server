@@ -37,7 +37,7 @@ from nodes.store_pinecone.IGlobal import IGlobal
 
 from .test_record_updates import _store_module
 
-_LOGICAL_TYPE = 'pinecone'
+_LOGICAL_TYPE = 'rocketride.pinecone'
 _KEY = 'pcsk-REAL-secret-key'
 
 #: The sentence a key Pinecone refuses is named in: the key is the connection's.
@@ -509,7 +509,7 @@ def test_one_client_serves_every_store_and_each_store_s_index_closes_at_the_end(
     # The connection's key, untrimmed as a person may paste it, and the two collections the stores name
     glb = _global(f' {_KEY} ', scopes=('one', 'two'))
     glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
-    schema = rocketlib.getServiceSchema('pinecone')
+    schema = rocketlib.getServiceSchema('rocketride.pinecone')
 
     glb.beginGlobal()
     one = glb.store_for(resolveConfig(schema, {'collection': 'one'}))

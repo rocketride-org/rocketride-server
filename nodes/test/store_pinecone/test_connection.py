@@ -245,7 +245,7 @@ def test_a_store_is_opened_on_the_callers_client():
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, driver, _server = _begun(monkeypatch)
 
-        store = iglobal._open_store('pinecone', {'collection': 'docs', 'score': 0.5}, {}, iglobal.client)
+        store = iglobal._open_store('rocketride.pinecone', {'collection': 'docs', 'score': 0.5}, {}, iglobal.client)
 
     assert store is driver.Store.return_value
     assert driver.Store.call_args.args[3] is iglobal.client
@@ -259,7 +259,7 @@ def test_a_store_is_opened_on_the_callers_client():
 @pytest.mark.parametrize('profile', ['serverless-dense', 'pod-based'])
 def test_a_config_that_still_holds_the_key_does_not_resolve(profile):
     """The key is no setting of the node in either index type: a saved pipe that stores one is refused, naming it."""
-    schema = rocketlib.getServiceSchema('pinecone')
+    schema = rocketlib.getServiceSchema('rocketride.pinecone')
 
     with pytest.raises(ConfigError, match='apikey'):
         resolveConfig(schema, {'profile': profile, 'apikey': 'pcsk_a-saved-key', 'collection': 'docs'})
@@ -287,10 +287,10 @@ def test_a_call_naming_a_collection_the_connection_does_not_list_is_refused(monk
         server = None
 
     glb = _Global()
-    glb.glb = types.SimpleNamespace(logicalType='pinecone', connConfig={}, id='store_1', name='store_1')
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.pinecone', connConfig={}, id='store_1', name='store_1')
     glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
     glb.server = StandInServer({'pinecone': {'apikey': FIELDS['apikey'], 'scopes': ['docs']}})
-    schema = rocketlib.getServiceSchema('pinecone')
+    schema = rocketlib.getServiceSchema('rocketride.pinecone')
 
     glb.beginGlobal()
     try:
