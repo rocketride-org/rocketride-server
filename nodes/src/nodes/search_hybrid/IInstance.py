@@ -81,14 +81,6 @@ class IInstance(IInstanceBase):
         3. Merge vector + BM25 results via Reciprocal Rank Fusion.
         4. Emit reranked documents to the output.
 
-        Every document the question holds is reranked, those the caller put on
-        the question they sent included: ranking the documents it is given is
-        what this node is for, and the pipeline's author wired it to receive
-        them. The reranked documents are new objects that leave on the
-        documents lane (and as answer text on the answers lane), never on a
-        question, so a prompt node behind this one takes them as it takes any
-        document on its documents lane.
-
         Args:
             question: The incoming question.
 
@@ -109,8 +101,7 @@ class IInstance(IInstanceBase):
             debug('No query text found in question; skipping hybrid search')
             return
 
-        # Every document the question holds, with its vector score, whoever
-        # attached it: the author wired this node to rank what the question carries
+        # Extract documents and their vector scores
         docs = question.documents or []
         if not docs:
             debug('No documents found in question; skipping hybrid search')

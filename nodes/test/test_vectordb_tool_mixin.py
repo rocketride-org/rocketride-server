@@ -201,8 +201,6 @@ def _install_stubs() -> None:
     schema_mod.QuestionText = _StubQuestionText
     schema_mod.QuestionType = _StubQuestionType
     schema_mod.Answer = _StubAnswer
-    # The store reads the documents a node attached to a question; these tests send none
-    schema_mod.node_attachments = lambda question, field: list(getattr(question, field, None) or [])
 
     store_pkg = types.ModuleType('ai.common.store')
     store_pkg.__path__ = []  # mark as package so document_store's ``..schema`` resolves

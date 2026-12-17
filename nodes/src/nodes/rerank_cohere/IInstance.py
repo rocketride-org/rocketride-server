@@ -43,14 +43,6 @@ class IInstance(IInstanceBase):
         documents are written to the documents output lane, and an answer
         with the reranked documents is written to the answers output lane.
 
-        Every document the question holds is reranked, those the caller put on
-        the question they sent included: ranking the documents it is given is
-        what this node is for, and the pipeline's author wired it to receive
-        them. The reranked documents are new objects that leave on the
-        documents lane (and as answer text on the answers lane), never on a
-        question, so a prompt node behind this one takes them as it takes any
-        document on its documents lane.
-
         Args:
             question: The incoming question.
 
@@ -79,16 +71,13 @@ class IInstance(IInstanceBase):
         if not isinstance(query_text, str) or not query_text.strip():
             raise ValueError('No query text found in question')
 
-        # Every document the question holds, whoever attached it: the author
-        # wired this node to rank what the question carries
-        documents = question.documents or []
-        if not documents:
+        # Extract document texts from the question's documents
+        if not question.documents:
             raise ValueError('No documents found in question to rerank')
 
-        # Extract document texts from those documents
         doc_texts = []
         original_indices = []
-        for idx, doc in enumerate(documents):
+        for idx, doc in enumerate(question.documents):
             if hasattr(doc, 'page_content'):
                 content = doc.page_content
             elif isinstance(doc, dict):
@@ -120,9 +109,9 @@ class IInstance(IInstanceBase):
         reranked_docs = []
         for result in reranked:
             # Map the rerank result index (into doc_texts) back to the
-            # index into the documents that were reranked.
+            # original question.documents index.
             original_idx = original_indices[result['index']]
-            original_doc = documents[original_idx]
+            original_doc = question.documents[original_idx]
 
             # Build a new Doc with the updated score
             if hasattr(original_doc, 'metadata'):
