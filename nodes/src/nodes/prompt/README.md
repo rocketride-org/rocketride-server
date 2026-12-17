@@ -74,9 +74,6 @@ chain (prompt → prompt) and join (two prompt branches → one prompt):
   value, so a later question that sets it is the first value received; when no
   question sets it, the emitted question keeps the default. The node has no setting
   of its own for these.
-- A question in turn mode (one whose conversation is in `messages`) takes no
-  `expectJson`: where a turn meets a question that asks for JSON, the merged
-  question keeps the turn and its other parts, and `expectJson` stays false.
 - A question that carries only context, documents or instructions is input: a join
   fed by two prompt branches emits.
 
