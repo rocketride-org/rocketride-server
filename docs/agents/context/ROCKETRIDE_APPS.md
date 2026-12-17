@@ -2250,7 +2250,7 @@ configs — are also re-exported type-only from `'shell'`, so
 `monoEl`, `mutedEl`, `matchesSearch`, `formatDateValue`), `ChatView`,
 `MessageList`, `MarkdownRenderer`, `useChatMessages`, `ConnectionCard`,
 `ConnectionCardAdd`, `ConnectionManagerView`, `AccountView`,
-`EnvironmentView`, `CheckoutModal`, `PlanPicker`, `UpgradeModal`
+`CheckoutModal`, `PlanPicker`, `UpgradeModal`
 
 ### Styling, formatting, icons
 

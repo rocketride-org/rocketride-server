@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: f2a73d7221863cb84cebf6fbef621ef110be8cd3
+// Source commit: b3d49845ed8e3dc8ccfc764d8c8f3dfb5cf44a69
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4923,8 +4923,12 @@ export declare const CONST_WS_PING_INTERVAL: number;
  */
 export declare const CONST_WS_PING_TIMEOUT: number;
 /**
- * What `getEnv` answers in place of each stored value; sending it back to
- * `setEnv` keeps that value.
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
  */
 export declare const CONST_ENV_MASK: string;
 /**
@@ -5154,8 +5158,7 @@ declare class AccountApi {
     /**
      * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
      * The first team that publishes a name answers for it; the first team overall is the HOME
-     * team — dev-mode runs bill to it and its environment layer applies. Teams left out follow
-     * in membership order.
+     * team — dev-mode runs bill to it. Teams left out follow in membership order.
      *
      * @param order - Team IDs, the home team first (it must carry `task.control`).
      */
@@ -5360,36 +5363,40 @@ declare class AccountApi {
         userId: string;
     }): Promise<void>;
     /**
-     * Returns the available ROCKETRIDE_* key names from the merged environment.
-     * Does not return values — only key names for use in dropdowns.
+     * Refused: stored environment variables have been removed.
      *
-     * @returns Array of key names (e.g. ['ROCKETRIDE_ANTHROPIC_KEY', 'ROCKETRIDE_OPENAI_KEY']).
+     * Nothing reads stored variables, so there are no names to list. Rejects
+     * with a {@link CommandException} carrying that sentence, without sending
+     * anything to the server.
+     *
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @returns Never resolves; always rejects.
      */
     getEnvironmentKeys(): Promise<string[]>;
     /**
-     * Lists the environment names stored at a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * Values are write-only: every name maps to a mask, never to the stored
-     * value. Pass the dict back to `setEnv` unchanged to keep the values it masks.
+     * Nothing reads stored variables, so there is nothing to list at any
+     * scope. Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit (uses current user).
-     * @returns Dict of stored names to the mask.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
+     * @returns Never resolves; always rejects.
      */
     getEnv(scope: "org" | "team" | "user", scopeId?: string): Promise<Record<string, string>>;
     /**
-     * Merges environment changes into a scope (org, team, or user).
+     * Refused: stored environment variables have been removed.
      *
-     * A name with a value is set, a name with `null` is deleted, and a name
-     * whose value is the mask from `getEnv` keeps its stored value. Names not
-     * in `env` are left as they are. A name outside `ROCKETRIDE_*` rejects the
-     * whole write, and so does a name given a new value with whitespace, `=`,
-     * `#`, a quote or NUL in it; a stored name can always be kept or deleted.
-     * A server too old to merge rejects the write too.
+     * Nothing reads stored variables, so nothing is stored at any scope.
+     * Rejects with a {@link CommandException} carrying that sentence,
+     * without sending anything to the server.
      *
-     * @param scope   - One of 'org', 'team', 'user'.
-     * @param env     - Names to set, delete (`null`) or keep (mask).
-     * @param scopeId - For org: orgId. For team: teamId. For user: omit.
+     * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+     * @param scope   - One of 'org', 'team', 'user' (unused).
+     * @param env     - Names and values (unused).
+     * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
 }

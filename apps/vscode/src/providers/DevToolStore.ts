@@ -14,22 +14,15 @@
 
 import * as vscode from 'vscode';
 // The shell's DOM-free entry (see busHost.ts).
-import { DEV_TOOL_PINS_KEY, appPartition, readDevToolPinsOrDefault, storeToolIds } from 'shell/core';
-import type { WorkspaceStore } from 'shell/core';
+import { addModule, appPartition, readModuleList, removeModule, storeToolIds, writeModuleList } from 'shell/core';
+import type { ModuleListStore, WorkspaceStore } from 'shell/core';
 import { PIPE_BUILDER_APP_ID } from '../shared/types';
-// The builtins' ids from their PURE leaf: this process cannot load the registry.
-import { ALL_BUILTIN_PIN_IDS } from 'shared/tools/builtinIds';
 
-// The ONE toolbar list (workspace/devToolPins): order AND tool set in one
+// The ONE module list (workspace/devToolPins): order AND module set in one
 // array, `builtin.<id>` for what the bundle carries and a bare app id for a
-// store tool. This store speaks STORE TOOL IDS, so it reads the store
-// entries out and writes them back into their slots.
-//
-// A workspace with no list yet reads as the default: every builtin, then the
-// Playground (readDevToolPinsOrDefault). A list that exists is the builtins'
-// allowlist, so every write here starts from a list that names them: the
-// first install keeps Apps, Nodes and Pipelines on screen in both hosts, as
-// Rocket Builder's install does.
+// catalog module. This store speaks STORE TOOL IDS: it reads them out of the
+// list through the list's one reader and changes the list only through its
+// one writer (an install at the end, a removal), as Rocket Builder does.
 
 
 export class DevToolStore {
@@ -63,41 +56,44 @@ export class DevToolStore {
 		return storeToolIds(this.readList());
 	}
 
-	/** The whole toolbar list (builtins included), the default while none is stored. */
+	/** The whole module list (builtins included), as its reader answers it. */
 	private readList(): string[] {
-		return readDevToolPinsOrDefault(this.prefs.prefsFor(appPartition(PIPE_BUILDER_APP_ID)), ALL_BUILTIN_PIN_IDS);
+		return readModuleList(this.prefs.prefsFor(appPartition(PIPE_BUILDER_APP_ID)));
 	}
 
 	/**
-	 * Pins a tool (no-op when already pinned). The write notifies the
-	 * partition, which fires {@link onDidChange}.
-	 *
-	 * @param appId - The tool's app id.
+	 * The Pipe Builder partition as the list's writer sees it: ready once the
+	 * partition is in memory (its file read), so a write never replaces the
+	 * stored list with one built from the empty bag.
 	 */
-	public add(appId: string): void {
-		const list = this.readList();
-		if (list.includes(appId)) return;
-		// A stored EMPTY list means "every builtin shows"; appending to it
-		// would hide them all, so the builtins are named first (as Rocket
-		// Builder's pin() and the strip's toggleBuiltin materialise them).
-		const base = list.length === 0 ? [...ALL_BUILTIN_PIN_IDS] : list;
-		this.prefs.setPref(appPartition(PIPE_BUILDER_APP_ID), DEV_TOOL_PINS_KEY, [...base, appId]);
+	private listStore(): ModuleListStore {
+		const partition = appPartition(PIPE_BUILDER_APP_ID);
+		return {
+			ready: this.prefs.ensurePartition(partition),
+			snapshot: () => this.prefs.prefsFor(partition),
+			set: (key, value) => this.prefs.setPref(partition, key, value),
+		};
 	}
 
 	/**
-	 * Unpins a tool. The write notifies the partition, which fires
+	 * Installs a module at the end of the list (no change when it is in the
+	 * list already). The write notifies the partition, which fires
 	 * {@link onDidChange}.
 	 *
 	 * @param appId - The tool's app id.
 	 */
+	public add(appId: string): void {
+		void writeModuleList(this.listStore(), addModule(appId));
+	}
+
+	/**
+	 * Removes a module from the list. The write notifies the partition, which
+	 * fires {@link onDidChange}.
+	 *
+	 * @param appId - The tool's app id.
+	 */
 	public remove(appId: string): void {
-		const list = this.readList();
-		if (!list.includes(appId)) return;
-		this.prefs.setPref(
-			appPartition(PIPE_BUILDER_APP_ID),
-			DEV_TOOL_PINS_KEY,
-			list.filter((id) => id !== appId),
-		);
+		void writeModuleList(this.listStore(), removeModule(appId));
 	}
 
 	/** Stops following the prefs and disposes the change emitter. */

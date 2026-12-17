@@ -92,7 +92,6 @@ class FakeEngineClient:
         base_url='http://localhost:5565',
         fs_stat_result=None,
         fs_get_url_result='https://signed.example/f?sig=abc',
-        env_keys=None,
         auth=None,
         credential_types=None,
         credential_records=None,
@@ -193,8 +192,6 @@ class FakeEngineClient:
         # for tests asserting engine_factory() built a per-caller client from
         # the right ContextVar-carried value (rather than the service config).
         self.auth = auth
-        self._env_keys = env_keys if env_keys is not None else []
-        self.get_environment_keys_calls = 0
         # -- Agent Connections (credentials.types / credentials.list) --
         # credential_types: the types the server serves ([{type, label, ...}])
         # or an exception to raise; credential_records: every record the
@@ -403,12 +400,6 @@ class FakeEngineClient:
         if isinstance(self.log_trace_result, Exception):
             raise self.log_trace_result
         return self.log_trace_result
-
-    async def get_environment_keys(self):
-        self.get_environment_keys_calls += 1
-        if isinstance(self._env_keys, Exception):
-            raise self._env_keys
-        return list(self._env_keys)
 
     async def credential_types(self):
         self.credential_types_calls += 1
