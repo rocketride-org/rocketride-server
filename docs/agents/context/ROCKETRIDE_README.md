@@ -57,8 +57,9 @@ they share the same section skeleton, so any `§` reference works in both.
 
 0. **A bare folder becomes a workspace with `rocketride init`** — it signs
    in (writing `.env`), syncs the services catalog + schemas, vendors the
-   platform packages into `.rocketride/`, installs this documentation set,
-   and gitignores `.rocketride/` + `.env`. Idempotent — re-run any time to
+   platform packages into `.rocketride/`, installs this documentation set
+   and the agent skills (`.claude/skills/`, `.agents/skills/`), and
+   gitignores `.rocketride/` + `.env`. Idempotent — re-run any time to
    refresh everything against the connected server. If the workspace
    already has `.rocketride/docs/` and a populated `.env`, init has run.
 1. **Install the SDK**: `pip install rocketride` or `npm install rocketride`.

@@ -4,6 +4,9 @@ Three real, validated pipelines. When a request resembles one, **adapt the examp
 reasoning from scratch (forcing function 15). Every provider, profile, and lane below is verified
 against the node catalog. Always re-verify against the live index/schemas for your engine.
 
+In a workspace set up by `rocketride init` the three files end in `.pipe.json`
+(`simple-chat-rag.pipe.json`, ...), so editors do not list them as your own pipelines.
+
 ---
 
 ## 1. `simple-chat-rag.pipe` — answer questions from indexed docs (RAG)

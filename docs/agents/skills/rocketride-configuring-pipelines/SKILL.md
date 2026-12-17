@@ -14,7 +14,7 @@ Gate rules + forcing functions: `../rocketride-building-pipelines/GATE_PROTOCOL.
 
 For every node in the approved topology, in order:
 
-1. **Fetch the schema** (L2): `describe_component` / `tools/fetch-node-schema.py <node>` /
+1. **Fetch the schema** (L2): `describe_component` / `python3 tools/fetch-node-schema.py <node>` /
    `.rocketride/schema/<node>.json`. Never configure from memory. (Forcing function 5.) Fetch **one
    node at a time** — never bulk-load every schema (FF#17). If you already fetched this node's schema
    while designing (Phase 1b) this session, reuse it with `--cache-ok` (serves the cached copy with
@@ -60,7 +60,7 @@ For every node in the approved topology, in order:
 1. **Assemble** the `.pipe`: `components` first (each with `id`, `provider`, `config`, and
    `input` for non-source nodes; `control` on controlled nodes), then a **literal-GUID**
    `project_id`, `viewport`, `"schema": 2`. File extension **`.pipe`**.
-2. **validate()** the whole pipeline (L3): `validate_pipeline` tool / `tools/validate-pipeline.py <file>`
+2. **validate()** the whole pipeline (L3): `validate_pipeline` tool / `python3 tools/validate-pipeline.py <file>`
    (calls `client.validate()` → `{errors, warnings}`) / `--static` lint if no engine.
 3. **The re-validation loop** (Forcing function 11): if `errors` is non-empty, show them
    **verbatim**, fix the offending node (loop back to Step 1 for that node — don't restart
@@ -100,5 +100,5 @@ Hand the validated `.pipe` to `rocketride-running-pipelines`.
 - `tools/fetch-node-schema.py` — `get_service(name)` (live) or read `.rocketride/schema/<name>.json`
 - `tools/validate-pipeline.py` — `client.validate(pipeline)`; `--static` = local lint, no engine
 - **deep docs** — for provider-specific config nuance/profiles the schema alone doesn't explain,
-  fetch the node's doc page: `../rocketride-building-pipelines/tools/fetch-doc.py "<node-name>"`
+  fetch the node's doc page: `python3 ../rocketride-building-pipelines/tools/fetch-doc.py "<node-name>"`
   (→ `/nodes/<name>.md`). The schema gives exact fields; the page gives the why. Never `llms-full.txt`.

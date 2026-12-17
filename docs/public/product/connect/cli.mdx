@@ -84,7 +84,7 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 
 | Command  | What it does                                                               |
 | -------- | -------------------------------------------------------------------------- |
-| `init`   | Sign in and set up a workspace: sync the component catalog and schemas, and install the platform packages and agent docs. |
+| `init`   | Sign in and set up a workspace: sync the component catalog and schemas, and install the platform packages, agent docs and agent skills. |
 | `login`  | Sign in again and save the credentials to `.env`.                          |
 | `start`  | Start a new pipeline from a `.pipe` file and print its task token.         |
 | `upload` | Send files through a pipeline (by `--pipeline` or an existing task token). |
@@ -103,8 +103,10 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 
 Run `init` once per workspace, and again whenever the server changes. It signs
 you in, syncs the services catalog and schemas into `.rocketride/`, vendors the
-platform packages, installs the agent docs, and adds `.rocketride/` and `.env`
-to `.gitignore`. Run `login` when a command reports rejected credentials.
+platform packages, installs the agent docs and the agent skills (into
+`.claude/skills/` for Claude Code and `.agents/skills/` for Codex and Cursor),
+and adds `.rocketride/` and `.env` to `.gitignore`. Run `login` when a command
+reports rejected credentials.
 
 ```bash
 # Set up a workspace against RocketRide Cloud
@@ -153,6 +155,7 @@ Key flags:
 | `--deploy` | On `login`, sign in for the deployment pair (`ROCKETRIDE_DEPLOY_*`) instead of the development pair. On `init` (TypeScript CLI only), also use this server as the deployment target, which `init` does by default. |
 | `--no-deploy` | Do not write the deployment pair. |
 | `--no-install` | `init` only. Skip the workspace `pnpm install`. |
+| `--no-skills` | `init` only. Do not install the agent skills into `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex, Cursor). |
 
 ### start
 

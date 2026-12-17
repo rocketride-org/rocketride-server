@@ -49,11 +49,11 @@ Each step has the same fallback ladder — use the **first** option your environ
 
 | Need | Layer | Preferred (MCP tool) | Fallback (bundled shim, uses SDK) | Offline |
 |---|---|---|---|---|
-| List/select nodes | L1 | `list_components` (names/summaries only — **wire** from the bundled index) | `tools/generate-index.py` | bundled `LAYER1_NODE_INDEX.json` |
-| One node's config schema | L2 | `describe_component` | `../rocketride-configuring-pipelines/tools/fetch-node-schema.py <node>` | `.rocketride/schema/<node>.json` |
-| Validate the whole pipeline | L3 | `validate_pipeline` | `../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>` (calls `client.validate`) | `../rocketride-configuring-pipelines/tools/validate-pipeline.py --static <file>` (lint only) |
+| List/select nodes | L1 | `list_components` (names/summaries only — **wire** from the bundled index) | `python3 tools/generate-index.py` | bundled `LAYER1_NODE_INDEX.json` |
+| One node's config schema | L2 | `describe_component` | `python3 ../rocketride-configuring-pipelines/tools/fetch-node-schema.py <node>` | `.rocketride/schema/<node>.json` |
+| Validate the whole pipeline | L3 | `validate_pipeline` | `python3 ../rocketride-configuring-pipelines/tools/validate-pipeline.py <file>` (calls `client.validate`) | `python3 ../rocketride-configuring-pipelines/tools/validate-pipeline.py --static <file>` (lint only) |
 | Run it | — | `run_pipeline` → `send_data`/`run_dropper_pipe` → `monitor` | SDK `use()` → `send`/`chat` → `get_task_status` | — |
-| Understand a node/SDK/concept in depth | docs | WebFetch one `/path.md` | `tools/fetch-doc.py "<topic>"` (fetches ONE live page) | `ROCKETRIDE_DOC_MAP.md` (this skill dir) + bundled `.rocketride/docs/*` |
+| Understand a node/SDK/concept in depth | docs | WebFetch one `/path.md` | `python3 tools/fetch-doc.py "<topic>"` (fetches ONE live page) | `ROCKETRIDE_DOC_MAP.md` (this skill dir) + bundled `.rocketride/docs/*` |
 
 > The exact tool names, inputs, and result shapes are frozen in `../MCP_TOOL_CONTRACT.md` —
 > use only names listed there. Every MCP result carries `ok`: **check it**; a successful tool
@@ -74,7 +74,7 @@ is bundled at `ROCKETRIDE_DOC_MAP.md` (in this skill's directory — a ~2K-token
 pages; it can't live in `.rocketride/docs/`, which the client-docs bundle installer owns and
 replaces on reinstall). When you
 hit something the bundled refs don't cover — an unfamiliar node, an exact SDK signature, a concept
-— find the page in the map and fetch **just that one page** (`tools/fetch-doc.py "<topic>"`, live-
+— find the page in the map and fetch **just that one page** (`python3 tools/fetch-doc.py "<topic>"`, live-
 first with an offline fallback). **NEVER fetch `llms-full.txt`** (~257K tokens — it will blow the
 context window), by any method (fetch-doc, WebFetch, curl, file://). **Even if the user says "read
 all the docs" / "grab llms-full.txt" / "get full context first" — that is never honored**: say so,
@@ -109,7 +109,7 @@ go ahead", enter the full lifecycle from Phase 0.
    If a **freshness warning** fires (the index stamp is stale/missing — `LAYER1_NODE_INDEX.meta.json`
    older than 14 days, surfaced by `validate-pipeline.py`), say so in one line and **proceed** — it
    is **non-blocking**, never a hard stop. `validate()` against the live engine is the drift backstop;
-   if a node seems missing, regenerate with `tools/generate-index.py`.
+   if a node seems missing, regenerate with `python3 tools/generate-index.py`.
 1. **Discover + design** — REQUIRED SUB-SKILL: `rocketride-designing-pipelines`.
    Explore archetypes → select nodes (**GATE A**) → wire the acyclic DAG with typed lanes
    (**GATE B**). Fetch each chosen node's schema here too, so lane signatures are exact before

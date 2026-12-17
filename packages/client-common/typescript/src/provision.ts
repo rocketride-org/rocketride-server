@@ -25,7 +25,7 @@
 /**
  * Workspace provisioning operations shared by every RocketRide client
  * front-end (the CLI executable and the VS Code extension): agent docs
- * bundle install, services catalog sync, stub marker merge, gitignore
+ * bundle install, agent skills install, services catalog sync, stub marker merge, gitignore
  * entries, and `/client/*` artifact vendoring.
  *
  * Everything here is plain node fs + fetch — no IDE APIs — so any
@@ -49,6 +49,18 @@ export const DOC_FILE_PATTERN = /^ROCKETRIDE_.*\.md$/;
 
 /** Workspace stamp file holding the installed bundle's content hash. */
 export const DOCS_STAMP_FILE = '.version';
+
+/** Where coding agents read project skills: Claude Code reads .claude/skills, Codex and Cursor read .agents/skills. */
+export const SKILL_DIRS = ['.claude/skills', '.agents/skills'] as const;
+
+/** Skill folders init owns, as it owns the ROCKETRIDE_* docs: each run replaces every one of them, so a retired skill cannot linger. */
+export const SKILL_NAME_PREFIX = 'rocketride-';
+
+/** The tool contract the skills refer to one level up; init owns it beside them. */
+export const SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md';
+
+/** What init prints when the bundle carries no skills, with the two ways out. */
+export const SKILLS_MISSING_MESSAGE = "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)";
 
 /**
  * Gitignore entries every provisioned workspace carries: the vendored docs
@@ -124,7 +136,8 @@ export async function fetchArtifact(base: string, route: string, label: string, 
  * the workspace stamp, and on change deletes every `ROCKETRIDE_*` doc
  * before unpacking the new set — renamed/retired docs cannot linger,
  * while non-matching files a user added survive. Stubs land under
- * `.rocketride/docs/stubs/`.
+ * `.rocketride/docs/stubs/`, skills under `.rocketride/docs/skills/`
+ * (replaced whole).
  *
  * @param workspaceRoot - Workspace directory.
  * @param base - The server's http(s) base URL.
@@ -156,6 +169,7 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 				fs.rmSync(path.join(docsDir, fileName));
 			}
 		}
+		fs.rmSync(path.join(docsDir, 'skills'), { recursive: true, force: true });
 	}
 
 	// step: unpack the new set (docs at the root, stubs under stubs/) —
@@ -181,6 +195,73 @@ export async function installDocsBundle(workspaceRoot: string, base: string, onP
 	}
 	onProgress(`Agent docs installed (${(manifest.files || []).length} files).`);
 	return true;
+}
+
+/**
+ * Copy the agent skills from the workspace's downloaded docs bundle
+ * (`.rocketride/docs/skills/`) to every folder in `SKILL_DIRS`.
+ *
+ * init owns only the `rocketride-*` entries and `SKILL_CONTRACT_FILE`
+ * (which the skills refer to one level up) — the same ownership rule as the
+ * `ROCKETRIDE_*` docs. In each folder those are removed first (a link is
+ * unlinked, never followed), then the bundle's own are copied, so a retired
+ * skill cannot linger; any other name, in the folder or in the bundle, is
+ * left alone. Links inside the bundle folder are not copied. A skills
+ * folder that is a link is written through.
+ *
+ * @param workspaceRoot - Workspace directory.
+ * @returns The number of skills installed.
+ * @throws Error when the docs bundle holds no skills, or a folder cannot be written (the message names it).
+ */
+export function installSkills(workspaceRoot: string): number {
+	const source = path.join(workspaceRoot, '.rocketride', 'docs', 'skills');
+	const names = fs.existsSync(source) && fs.statSync(source).isDirectory() ? fs.readdirSync(source).filter(isOwnedSkillEntry).sort() : [];
+	// counted the way the copy copies: links are not skills
+	const skills = names.filter((name) => {
+		const skillFile = path.join(source, name, 'SKILL.md');
+		return fs.lstatSync(path.join(source, name)).isDirectory() && fs.existsSync(skillFile) && fs.lstatSync(skillFile).isFile();
+	});
+	if (skills.length === 0) {
+		throw new Error(SKILLS_MISSING_MESSAGE);
+	}
+	for (const skillDir of SKILL_DIRS) {
+		const target = path.join(workspaceRoot, skillDir);
+		try {
+			fs.mkdirSync(target, { recursive: true });
+			for (const name of fs.readdirSync(target).filter(isOwnedSkillEntry)) {
+				// rmSync removes a link itself, never what it points to
+				fs.rmSync(path.join(target, name), { recursive: true, force: true });
+			}
+			for (const name of names) {
+				const entry = fs.lstatSync(path.join(source, name));
+				if (entry.isDirectory()) {
+					copySkillFiles(path.join(source, name), path.join(target, name));
+				} else if (entry.isFile()) {
+					fs.copyFileSync(path.join(source, name), path.join(target, name));
+				}
+			}
+		} catch (err) {
+			throw new Error(`could not write ${skillDir}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+	return skills.length;
+}
+
+/** Whether init owns this entry of a skills folder: a `rocketride-*` skill or the tool contract. */
+function isOwnedSkillEntry(name: string): boolean {
+	return name.startsWith(SKILL_NAME_PREFIX) || name === SKILL_CONTRACT_FILE;
+}
+
+/** Copy the regular files and folders under `source` into `target`; links are skipped, never followed. */
+function copySkillFiles(source: string, target: string): void {
+	fs.mkdirSync(target, { recursive: true });
+	for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+		if (entry.isDirectory()) {
+			copySkillFiles(path.join(source, entry.name), path.join(target, entry.name));
+		} else if (entry.isFile()) {
+			fs.copyFileSync(path.join(source, entry.name), path.join(target, entry.name));
+		}
+	}
 }
 
 /**
