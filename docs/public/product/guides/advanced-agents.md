@@ -97,6 +97,17 @@ profile the checks on questions (prompt injection, oversized input) do not
 run. To check questions too, add a second `guardrails` node on the
 `questions` lane, between the caller and `agent_1`.
 
+On the `questions` lane the node checks a question's text, its context
+and, when the question carries its conversation as `messages`,
+the last message (its text and tool results). It passes the rest on
+unchecked: the question's instructions, its documents and the earlier
+conversation (`history`, or the messages before the last). A
+[`prompt`](/nodes/prompt) node carries forward the whole question it
+receives, so the instructions and documents a caller puts on a question
+reach the model through it, and a guardrails node on the `questions` lane
+does not check them. The answer they lead to still goes through the checks
+of a guardrails node on the `answers` lane before it reaches the caller.
+
 The guardrails node can check for:
 
 - Prompt injection in questions, and PII in answers. **Basic** and **Strict**
