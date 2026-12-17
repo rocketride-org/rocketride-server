@@ -65,6 +65,11 @@ _CHECK_RULE = """\
         and fix every problem it reports before you set done=true. Its result is the proof
         that the work is finished: never report success it has not confirmed."""
 
+# Added when the node requires a passing check (``require_passing_check``): then a
+# run that changed nothing must still pass the check before it may finish.
+_CHECK_REQUIRED_RULE = """
+        - Even if you change nothing, call {tool} and see it pass before you set done=true."""
+
 # Added when the node fixes the check's arguments (``verify_args``): then only that
 # exact call checks the work, and any other call to the same tool is a change.
 _CHECK_ARGS_RULE = """
@@ -155,6 +160,7 @@ def _build_wave_question(
     scratch: str = '',
     verify_tool: str = '',
     verify_args: Optional[Dict[str, Any]] = None,
+    require_passing_check: bool = False,
 ) -> Question:
     """
     Build the wave-planning Question sent to the LLM each iteration.
@@ -390,6 +396,8 @@ def _build_wave_question(
     # - "Remove peek results": keeps the context window lean by evicting
     #   transient peek results as soon as their data is captured in scratch.
     check_rule = _CHECK_RULE.format(tool=verify_tool) if verify_tool else _TRUST_RULE
+    if verify_tool and require_passing_check:
+        check_rule += _CHECK_REQUIRED_RULE.format(tool=verify_tool)
     if verify_tool and verify_args is not None:
         check_rule += _CHECK_ARGS_RULE.format(tool=verify_tool, args=json.dumps(verify_args, ensure_ascii=False))
     q.addInstruction(
@@ -601,6 +609,7 @@ def plan(
     current_scratch: str = '',
     verify_tool: str = '',
     verify_args: Optional[Dict[str, Any]] = None,
+    require_passing_check: bool = False,
 ) -> Dict[str, Any]:
     """
     Run the single-phase planning cycle and return the plan dict.
@@ -617,6 +626,7 @@ def plan(
         current_scratch: The LLM's working notes from the previous iteration.
         verify_tool: The tool that checks the work (node config), or '' for none.
         verify_args: The exact arguments of the check call (node config), or None for any.
+        require_passing_check: The check must pass even when nothing changed (node config).
 
     Returns:
         The reply checked by ``normalize_plan``, plus ``problems`` (calls that were
@@ -630,6 +640,7 @@ def plan(
         scratch=current_scratch,
         verify_tool=verify_tool,
         verify_args=verify_args,
+        require_passing_check=require_passing_check,
     )
     # Sizes only: the prompt holds the caller's question, documents, earlier tool
     # results and the scratch notes, none of which belongs in the engine log.

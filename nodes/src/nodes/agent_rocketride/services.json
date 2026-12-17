@@ -95,11 +95,19 @@
 			"title": "Check arguments",
 			"default": "",
 			"description": "The exact arguments of the check, as a JSON object (e.g. {\"command\": \"npm test\"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks."
+		},
+		"require_passing_check": {
+			"param": true,
+			"tool": false,
+			"type": "boolean",
+			"title": "Require a passing check",
+			"default": false,
+			"description": "Needs a Check tool. When on, the agent may finish only after its latest check passed, even when it changed nothing; a run that cannot get the check to pass ends at Max Waves, not done. Off by default: a run that changed nothing may finish after a failing check and report what it found."
 		}
 	},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["type", "agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args"]
+	"properties": ["type", "agent_description", "instructions", "max_waves", "require_tool_call", "tool_timeout", "verify_tool", "verify_args", "require_passing_check"]
 }

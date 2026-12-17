@@ -51,6 +51,7 @@ a second call in wave 2, and then answers.
 | --- | --- |
 | `max_waves` | Caps the number of waves (default 10, from 1 to 50). When the cap is reached, the agent writes a best-effort answer from what it has, and the run stops with the reason `max_waves`. A tool call that ran past its time limit still holds the run until it returns, so a tool that never returns keeps the answer from reaching the caller. |
 | `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent cannot finish with the reason `done` until that check has passed after its last change; see [The check tool](#the-check-tool). |
+| `require_passing_check` | With `verify_tool`, also refuses `done` when the latest check failed or never ran, even if the agent changed nothing. Off by default. |
 | `require_tool_call` | Refuses an answer unless the agent called at least one real tool, so an answer cannot come from the model alone. |
 | `instructions` | Rules added to every planning step. |
 
@@ -71,7 +72,9 @@ If the check tool can also change things, such as a command runner, set
 to that tool counts as a check.
 
 The rule does not guarantee that every problem was fixed. A run that calls only
-the check may finish with `done` after a failing check. If `max_waves` is
+the check may finish with `done` after a failing check, unless
+`require_passing_check` is on: then the latest check must have passed, even in a
+run that changed nothing. If `max_waves` is
 reached first, the agent still answers, with the reason `max_waves`. Read the
 check result and the stop reason (see [Watch the agent work](#watch-the-agent-work)).
 
