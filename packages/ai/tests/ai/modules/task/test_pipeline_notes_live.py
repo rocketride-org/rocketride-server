@@ -105,6 +105,7 @@ async def _connect(uri: str) -> RocketRideClient:
             await asyncio.sleep(1)
 
 
+@pytest.mark.full
 @pytest.mark.asyncio
 async def test_a_pipeline_with_a_note_validates_starts_and_answers(server):
     """Validate names nothing, the reply keeps the note, the run starts, and a text sent comes back."""
