@@ -1002,6 +1002,9 @@ class NodeVector:
     def delete(self, collection: str, object_ids: List[str]) -> Dict[str, Any]:
         """{deleted}."""
         ...
+    def purge(self, collection: str, object_ids: List[str]) -> Dict[str, Any]:
+        """{deleted, kept}."""
+        ...
     def set_deleted(self, collection: str, object_ids: List[str], deleted: bool) -> Dict[str, Any]:
         """{updated}."""
         ...
