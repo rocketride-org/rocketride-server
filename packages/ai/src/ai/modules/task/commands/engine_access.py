@@ -106,7 +106,13 @@ async def engine_for(
     # request asks for. Judged on the engine that will actually start, after
     # the waits a restart can move the control in (``authorize``); refused,
     # the run stays dormant
-    return await conn._server.ensure_engine(control, authorize=authorize)
+    engine = await conn._server.ensure_engine(control, authorize=authorize)
+    # ``authorize`` is asked only when this call starts the engine. When another caller started it during the
+    # waits (a restart moved the control to a listener or a scan, and its own request woke it), the engine is
+    # returned without that question: a caller's data is refused for it here, as it would have been there
+    if data and getattr(engine, 'self_driven', False):
+        raise _data_refusal(control)
+    return engine
 
 
 def refuse_data_to_self_driven(control: 'TaskControl') -> None:
@@ -120,7 +126,8 @@ def refuse_data_to_self_driven(control: 'TaskControl') -> None:
     starts, else its engine's. Called before a dormant engine is started for
     the data, by the frames that carry data only (a tool call carries none).
     The common case, answered early: :func:`engine_for` (``data=True``) checks
-    again the shape that starts, after the waits a restart can finish in.
+    again the shape that starts, after the waits a restart can finish in, and
+    the engine it returns, which another caller may have started meanwhile.
 
     Args:
         control: The caller's control.
