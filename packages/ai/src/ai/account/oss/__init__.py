@@ -51,14 +51,13 @@ from depends import depends as _depends
 _depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 import ipaddress
-import tempfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
 
 from ai.common.server_env import server_api_key
 
-from ..base import ENV_MASK, AccountBase, InventoryUnavailableError, env_changes
+from ..base import STORED_ENV_REMOVED, AccountBase, InventoryUnavailableError
 
 # The web server's bind address when none is configured (ai.constants
 # CONST_DEFAULT_WEB_HOST); kept literal so this module imports nothing more
@@ -82,86 +81,10 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def _env_line(name: str, value: str) -> str:
-    """
-    A .env line that load_dotenv reads back as the same value.
-
-    Single quotes keep '#', spaces and double quotes literal; inside them a
-    backslash and a single quote are escaped. '${' is refused before this.
-    """
-    escaped = value.replace('\\', '\\\\').replace("'", "\\'")
-    return f"{name}='{escaped}'\n"
-
-
-def _env_changes(args: Dict[str, Any]) -> Tuple[Dict[str, Optional[str]], Optional[str]]:
-    """
-    The changes an ``update_env`` / ``set_env`` request asks for.
-
-    Args:
-        args: The request arguments: ``env`` (name to value) and ``delete`` (names).
-
-    Returns:
-        The changes (a name to its value, None to delete) and None, or an
-        empty dict and the error text when a name or value is refused.
-    """
-    try:
-        changes = env_changes(args)
-    except ValueError as e:
-        return {}, str(e)
-    # A .env line ends at a line break, the environment at a NUL, and
-    # load_dotenv expands '${', quoted or not
-    if any(v is not None and (any(c in v for c in '\0\r\n') or '${' in v) for v in changes.values()):
-        return {}, (
-            "Environment values cannot contain a line break, NUL or '${' (the .env loader expands it); nothing was saved."
-        )
-    return changes, None
-
-
-def _merged_env(changes: Dict[str, Optional[str]], fold_case: bool) -> Tuple[Dict[str, str], Optional[str]]:
-    """
-    The ROCKETRIDE_* environment once ``changes`` are merged into the stored one.
-
-    Args:
-        changes:   From ``_env_changes``: a value sets, None deletes, the mask keeps.
-        fold_case: True on Windows, where the environment lists every name
-                   upper-cased: a sent name then addresses the stored one.
-
-    Returns:
-        The merged names and values and None, or an empty dict and the error
-        text when the mask names nothing stored, one variable is sent under
-        two names that differ only in case (fold_case), or the locale cannot
-        hold a name or value.
-    """
-    env = {k: v for k, v in os.environ.items() if k.startswith('ROCKETRIDE_')}
-    if fold_case:
-        folded: Dict[str, List[str]] = {}
-        for k in changes:
-            folded.setdefault(k.upper(), []).append(k)
-        # Two sent names that differ only in case are one variable here, stored or new
-        twice = sorted(name for sent in folded.values() if len(sent) > 1 for name in sent)
-        if twice:
-            return {}, (
-                'One variable sent under more than one name: ' + ', '.join(twice) + '. Send it once; nothing was saved.'
-            )
-        changes = {(k.upper() if k.upper() in env else k): v for k, v in changes.items()}
-    unmasked = sorted(k for k, v in changes.items() if v == ENV_MASK and k not in env)
-    if unmasked:
-        return {}, 'No stored value to keep for: ' + ', '.join(unmasked) + '. Send a value; nothing was saved.'
-    for name, value in changes.items():
-        if value is None:
-            env.pop(name, None)
-        elif value != ENV_MASK:
-            env[name] = value
-
-    # A name or value the process environment cannot hold (a non-ASCII
-    # one under an ASCII locale) is refused before anything is written
-    try:
-        for name, value in env.items():
-            os.environ.encodekey(name)
-            os.environ.encodevalue(value)
-    except UnicodeError:
-        return {}, "A name or value cannot be held in this engine's environment (its locale); nothing was saved."
-    return env, None
+# The account commands and subcommands that read, wrote or listed stored
+# environment variables; each is refused with STORED_ENV_REMOVED
+_STORED_ENV_COMMANDS = ('rrext_account_me', 'rrext_account_teams', 'rrext_account_org')
+_STORED_ENV_SUBCOMMANDS = ('get_env', 'set_env', 'update_env', 'env_keys')
 
 
 # The ONE developer id (address namespace) of a standalone server: every
@@ -700,17 +623,17 @@ class Account(AccountBase):
         return await self._assemble_apps()
 
     # =========================================================================
-    # HANDLE ACCOUNT — env-only support for OSS
+    # HANDLE ACCOUNT — the commands OSS answers
     # =========================================================================
 
     async def handle_account(self, conn, request):
         """
-        Handle ``rrext_account_me`` env subcommands and the empty publication breakdown.
+        Refuse the stored-environment subcommands and answer the empty publication breakdown.
 
-        OSS supports ``get_env`` (the ROCKETRIDE_* names in os.environ, values
-        masked) and ``update_env`` (merges into os.environ and the .env file: a
-        value is set, None deletes, the mask keeps what is stored). ``set_env``
-        is the same merge, for clients that predate ``update_env``.
+        ``get_env``, ``set_env``, ``update_env`` and ``env_keys`` on
+        ``rrext_account_me``, ``rrext_account_teams`` and ``rrext_account_org``
+        answer an error carrying ``STORED_ENV_REMOVED``: nothing reads stored
+        variables, so none is read, written or listed.
         ``rrext_account_billing`` ``usage_by_publication`` answers the base's
         empty breakdown (no ledger standalone). All other account commands
         raise NotImplementedError.
@@ -723,42 +646,8 @@ class Account(AccountBase):
         args = request.get('arguments', {})
         sub = args.get('subcommand', '')
 
-        if command == 'rrext_account_me':
-            if sub == 'get_env':
-                env = {k: ENV_MASK for k in os.environ if k.startswith('ROCKETRIDE_')}
-                return conn.build_response(request, body={'env': env})
-
-            # The SDKs send update_env, which a server with the old full-replacement
-            # set_env refuses as unknown instead of wiping what it was not sent
-            if sub in ('set_env', 'update_env'):
-                changes, error = _env_changes(args)
-                if error:
-                    return conn.build_error(request, error)
-                env, error = _merged_env(changes, os.name == 'nt')
-                if error:
-                    return conn.build_error(request, error)
-
-                # Step 1: Persist to the .env file first, so a file that cannot be
-                # read or written leaves memory as it was. Use sys.executable
-                # (engine.exe path) — must match the load_dotenv path in server.py.
-                import sys
-
-                exec_dir = os.path.dirname(sys.executable)
-                try:
-                    self._write_env_file(os.path.join(exec_dir, '.env'), env)
-                except (OSError, UnicodeError) as e:
-                    return conn.build_error(request, f'The .env file could not be updated ({e}); nothing was saved.')
-
-                # Step 2: Replace the ROCKETRIDE_* keys in os.environ, so deleted
-                # keys don't linger and get_env reflects the change without a restart.
-                for k in [k for k in os.environ if k.startswith('ROCKETRIDE_')]:
-                    del os.environ[k]
-                os.environ.update(env)
-                return conn.build_response(request, body={'updated': True})
-
-            if sub == 'env_keys':
-                keys = sorted(k for k in os.environ if k.startswith('ROCKETRIDE_'))
-                return conn.build_response(request, body={'keys': keys})
+        if command in _STORED_ENV_COMMANDS and sub in _STORED_ENV_SUBCOMMANDS:
+            return conn.build_error(request, STORED_ENV_REMOVED)
 
         # Served by publication answers its local shape: OSS keeps no ledger,
         # so the breakdown is the base's empty list, never an edition error
@@ -767,52 +656,3 @@ class Account(AccountBase):
             return conn.build_response(request, body={'usage': rows})
 
         raise NotImplementedError('Account management requires SaaS mode')
-
-    @staticmethod
-    def _write_env_file(path: str, env: Dict[str, str]) -> None:
-        """
-        Merge ROCKETRIDE_* entries into a .env file.
-
-        Preserves non-ROCKETRIDE lines and comments. Replaces existing
-        ROCKETRIDE_* lines and appends new ones.
-
-        Args:
-            path: Absolute path to the .env file.
-            env:  Key-value dict to write.
-        """
-        lines: List[str] = []
-        written_keys: set = set()
-        try:
-            with open(path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    stripped = line.strip()
-                    if stripped and not stripped.startswith('#') and '=' in stripped:
-                        key = stripped.split('=', 1)[0].strip()
-                        if key.startswith('ROCKETRIDE_'):
-                            if key in env:
-                                lines.append(_env_line(key, env[key]))
-                                written_keys.add(key)
-                            continue
-                    lines.append(line)
-        except FileNotFoundError:
-            pass
-
-        for k, v in sorted(env.items()):
-            if k not in written_keys:
-                lines.append(_env_line(k, v))
-
-        # A symlinked .env is swapped at its target, so the link survives
-        path = os.path.realpath(path)
-
-        # Written whole to a temporary file, then swapped in: a failed write
-        # leaves the old .env as it was
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.env.')
-        try:
-            with open(fd, 'w', encoding='utf-8') as f:
-                f.writelines(lines)
-            if os.path.exists(path):
-                os.chmod(tmp, os.stat(path).st_mode & 0o777)
-            os.replace(tmp, path)
-        except BaseException:
-            os.unlink(tmp)
-            raise

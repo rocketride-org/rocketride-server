@@ -129,7 +129,7 @@ always registered and answers 404 while the variable is unset.
   On any other bind it is not listed and calls to it are refused; see its
   [reference entry](/connect/mcp/http/tools#send_files).
 - **Credential names, never values**: integration-readiness tools report
-  which environment variables are configured; the values never transit MCP.
+  which connection a node needs and whether you have one; a secret never transits MCP.
 - **No rate limiting** is applied at the MCP layer; put the endpoint behind
   your own gateway if you need throttling.
 - **Stateless transport**: no sessions and no sticky-session requirement, so

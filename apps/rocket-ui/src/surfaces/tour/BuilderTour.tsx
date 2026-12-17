@@ -60,8 +60,8 @@ const STOPS: readonly IGuidedTourStop[] = [
 	{
 		id: 'toolbar',
 		selector: '#rr-shell-sidebar [role="tablist"]',
-		title: 'Your tools',
-		text: 'Each icon opens a different tool in the sidebar. Point at one to see its name.',
+		title: 'Your modules',
+		text: 'Each icon opens a different module in the sidebar. Point at one to see its name.',
 		icon: <SquareStack size={ICON} />,
 	},
 	{
@@ -105,7 +105,7 @@ const WELCOME: IGuidedTourCard = {
 	title: 'Welcome to Rocket Builder',
 	text: 'A one-minute look around, so you know where everything is before you build.',
 	icon: <RocketRideMark size={46} />,
-	chips: ['Your tools', 'Your files', 'Your editors'],
+	chips: ['Your modules', 'Your files', 'Your editors'],
 	action: 'Show me around',
 	dismiss: 'Skip the tour',
 };

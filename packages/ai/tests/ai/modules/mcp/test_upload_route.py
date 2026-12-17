@@ -62,7 +62,7 @@ def _recording_factory(built):
     from .conftest import FakeEngineClient
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -532,7 +532,7 @@ async def test_a_failed_part_is_reported_per_object_and_the_rest_still_land(monk
     built = []
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
 
         async def _send(token, data, objinfo=None, mimetype=None, on_sse=None):
             if data == b'bad':
@@ -705,7 +705,7 @@ async def test_a_port_0_server_hands_out_links_and_engine_clients_on_the_bound_p
 
     def _make(config, on_event=None):
         uris.append(config['rocketride_uri'])
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -848,7 +848,7 @@ async def test_a_new_run_at_the_same_address_refuses_the_old_nonce_and_use_exist
     runs = {'live': None, 'count': 0}
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
 
         async def _use(**kwargs):
             if not (kwargs.get('use_existing') and runs['live']):

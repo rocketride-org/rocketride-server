@@ -28,7 +28,7 @@ is not offered (see its entry). This page is the full reference; the
   execution tools (`run_pipeline`, `run_dropper_pipe`, `send_data`,
   `send_files`, `terminate`) get 120 seconds per engine call.
 - **Per-caller identity.** Tools act as the account behind your credential and use
-  that account's store, deployments, environment variables and run logs.
+  that account's store, deployments, connections and run logs.
 - **Pipelines are inline-only.** Every `pipeline` parameter takes the pipeline
   JSON itself (a `{"pipeline": {...}}` wrapper is auto-unwrapped). File paths
   are rejected; the client reads its own `.pipe` file and sends the contents.

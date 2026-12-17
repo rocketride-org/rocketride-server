@@ -23,7 +23,11 @@ and join (two prompt branches → one prompt):
   caller therefore cannot put instructions ahead of the publisher's. Items a node adds
   to the caller's question are carried: in `chat → search → prompt → LLM` the
   documents the search attached reach the model. An LLM or agent node that receives
-  the caller's question directly still sees all of it.
+  the caller's question directly still sees all of it. The rule is kept only for
+  what arrives on a question: documents on the `documents` lane are added whoever
+  first supplied them, so in `chat → rerank → prompt` (Hybrid Rerank or Cohere
+  Rerank wired to this node's `documents` lane) the caller's documents, ranked by
+  the rerank node, reach the model in the prompt's Documents section.
 
 - Upstream items come first, in the order they arrived; this node's own instructions
   are added after them, so a downstream prompt refines what came before it.
