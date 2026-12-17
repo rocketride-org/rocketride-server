@@ -1862,14 +1862,17 @@ class FileDeploymentBackend:
             return None
         try:
             meta = json.loads(data)
+            if not isinstance(meta, dict):
+                raise ValueError(f'expected JSON object, got {type(meta).__name__}')
             # The file at this name's path belongs to a name the volume folds onto it: this name has no
             # registry, exactly as on a volume that keeps the two apart
             if self._other_name_of(meta, project_id):
                 return None
             return self._normalize_meta(meta, org_id, project_id)
         except Exception as e:
-            error(f'deployments: corrupt meta for {org_id}/{project_id}: {e}')
-            return None
+            msg = f'deployments: corrupt meta for {org_id}/{project_id}: {e}'
+            error(msg)
+            raise StorageError(msg) from e
 
     def _normalize_meta(self, meta: Dict[str, Any], org_id: str, project_id: str) -> Dict[str, Any]:
         """Shape a meta for this backend, folding a pre-C.17 file's team pointers into the publish map.

@@ -1538,6 +1538,32 @@ class TestNameRow:
             await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('payload', 'match'),
+        [
+            pytest.param(b'{"projectId": "acme.proj-1"', 'corrupt meta', id='truncated'),
+            pytest.param(b'{not json', 'corrupt meta', id='invalid-json'),
+            pytest.param(b'\xff\xfe', 'Failed to read file', id='invalid-utf8'),
+            pytest.param(b'null', 'corrupt meta', id='json-null'),
+            pytest.param(b'[]', 'corrupt meta', id='json-array'),
+        ],
+    )
+    async def test_corrupt_meta_propagates_storage_error_instead_of_reading_as_no_project(
+        self, store, backend, payload, match
+    ):
+        """A corrupt or non-object meta.json fails closed so callers never fall through to another rung."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        meta_file = store._get_full_path('orgs/org-1/files/.deployments/acme.proj-1/meta.json')
+        meta_file.write_bytes(payload)
+
+        with pytest.raises(StorageError, match=match):
+            await backend.publish_of_app('org-1', 'pipe', 'acme.proj-1')
+        with pytest.raises(StorageError, match=match):
+            await backend.get('org-1', '=team/team-1', 'acme.proj-1')
+        with pytest.raises(StorageError, match=match):
+            await backend.versions('org-1', 'acme.proj-1')
+
+    @pytest.mark.asyncio
     async def test_a_listing_failure_propagates_instead_of_reading_as_no_projects(self, store):
         """Only a MISSING deployments tree is 'no projects'; a listing that fails raises through every walk."""
 
