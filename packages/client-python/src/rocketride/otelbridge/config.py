@@ -479,6 +479,33 @@ def credential_header_names(config: Any, environ: Mapping[str, str]) -> List[str
     return sorted(name for name in names if _is_credential_name(name))
 
 
+def _signal_credential_header_names(config: Any, environ: Mapping[str, str], signal: str) -> List[str]:
+    """
+    Return the sorted names of the credential-bearing headers one signal's exporter sends.
+
+    Resolved in the OTLP exporter's own order, where the first source that
+    gives headers is the only one used: explicit ``--headers``, then the
+    signal's own environment variable, then the generic one. A header set
+    only for the other signal is never sent by this one, so it is not
+    counted here. Only NAMES are returned: values never leave this module.
+
+    Args:
+        config: Object with a ``headers`` mapping attribute.
+        environ: Environment mapping to read.
+        signal: ``'traces'`` or ``'metrics'``.
+
+    Returns:
+        List[str]: Sorted credential-looking header names, possibly empty.
+    """
+    signal_env = ENV_OTLP_TRACES_HEADERS if signal == 'traces' else ENV_OTLP_METRICS_HEADERS
+    headers = (
+        getattr(config, 'headers', None)
+        or parse_headers(environ.get(signal_env))
+        or parse_headers(environ.get(ENV_OTLP_HEADERS))
+    )
+    return sorted(name for name in headers if _is_credential_name(name))
+
+
 class InsecureTransportError(RuntimeError):
     """Raised when OTLP credentials would be exported over cleartext transport."""
 
@@ -516,14 +543,17 @@ def validate_transport_security(config: Any, env: Optional[Mapping[str, str]] = 
     if getattr(config, 'allow_insecure', False):
         return
 
-    # Header credentials go to every signal's endpoint alike.
-    header_credentials = credential_header_names(config, environ)
-
     offenders: List[str] = []
+    # The credential headers of the signals refused below, for the message
+    offending_headers: set = set()
     for signal, _endpoint_env, _insecure_env in _SIGNALS:
         if signal == 'metrics' and getattr(config, 'no_metrics', False):
             continue
         endpoint = effective_endpoint(config, environ, signal)
+
+        # Each signal is judged by the headers its own exporter sends: a
+        # header set for the other signal alone never reaches this endpoint.
+        header_credentials = _signal_credential_header_names(config, environ, signal)
 
         # URL credentials belong to this signal's endpoint only, since the
         # two signals' endpoints can differ.
@@ -539,12 +569,13 @@ def validate_transport_security(config: Any, env: Optional[Mapping[str, str]] = 
         if url_credentials:
             offender += f' (credential in endpoint {", ".join(url_credentials)})'
         offenders.append(offender)
+        offending_headers.update(header_credentials)
 
     if not offenders:
         return
 
     # Name the headers involved (names only) after the per-endpoint detail.
-    header_detail = f' (credential headers: {", ".join(header_credentials)})' if header_credentials else ''
+    header_detail = f' (credential headers: {", ".join(sorted(offending_headers))})' if offending_headers else ''
     raise InsecureTransportError(
         'refusing to export OTLP credentials in cleartext: '
         + '; '.join(offenders)

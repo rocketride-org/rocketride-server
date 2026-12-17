@@ -241,8 +241,11 @@ describe('DAPClient send refusals', () => {
 
 		const outcome = await requestOutcome(client.request({ type: 'request', seq: 0, command: 'rrext_store', arguments: { subcommand: 'fs_write' } }));
 
-		// The caller reads the limit, not a bare "could not send", and the request is not left pending
-		expect(outcome).toEqual({ status: 'rejected', error: refusal });
+		// The caller reads the limit, not a bare "could not send", and the request is not left pending.
+		// The very error the transport threw: toEqual compares two errors by message alone, so it would
+		// take a plain Error with the same words, which has lost the RangeError class callers test for
+		expect(outcome.status).toBe('rejected');
+		expect((outcome as { error: unknown }).error).toBe(refusal);
 		expect((client as unknown as { _pendingRequests: Map<number, unknown> })._pendingRequests.size).toBe(0);
 	});
 

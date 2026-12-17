@@ -30,6 +30,7 @@ open/close internally.
 
 from typing import Dict, Any, List, NamedTuple, Optional
 from ..core import DAPClient
+from ..core.constants import STREAM_CHUNK
 
 
 class VersionedJson(NamedTuple):
@@ -407,6 +408,12 @@ class StoreMixin(DAPClient):
         handle commits it, so text the encoding cannot carry must fail while the
         file still holds its old content.
 
+        The text goes out in writes of at most ``STREAM_CHUNK`` bytes on the one
+        handle. A single write of the whole text could be over the transport's
+        message limit, which refuses it before anything is sent; the handle,
+        already open, was then closed with nothing written, and that close
+        replaced the file with an empty one.
+
         Args:
             path: Relative path within the account store.
             text: The file's new content.
@@ -421,7 +428,9 @@ class StoreMixin(DAPClient):
         info = await self.fs_open(path, 'w')
         handle = info['handle']
         try:
-            await self.fs_write(handle, data)
+            # At least one write, so an empty text is sent as it always was
+            for offset in range(0, max(len(data), 1), STREAM_CHUNK):
+                await self.fs_write(handle, data[offset : offset + STREAM_CHUNK])
             await self.fs_close(handle, 'w')
         except Exception:
             # A failed write is still closed, which commits what reached the server.

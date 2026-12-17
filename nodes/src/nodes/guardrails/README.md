@@ -36,7 +36,7 @@ checks need to be selected individually.
 | --- | --- |
 | `basic` **(default)** | Prompt injection + PII detection, `warn` mode. Only `policy_mode` is configurable in the UI. |
 | `strict` | All checks enabled, `block` on violation, `max_input_length` 50000, `max_tokens_estimate` 4096. Exposes `policy_mode`, `max_tokens_estimate`, and `expected_format`. |
-| `custom` | Prompt injection, content safety and PII detection on and the hallucination check off by default, no size limit, `warn` mode. Exposes every individual check, limit, topic, format, and policy control. |
+| `custom` | Prompt injection, content safety, PII detection and the hallucination check on by default (the hallucination check runs only when documents reach the node), no size limit, `warn` mode. Exposes every individual check, limit, topic, format, and policy control. |
 
 ## Configuration
 

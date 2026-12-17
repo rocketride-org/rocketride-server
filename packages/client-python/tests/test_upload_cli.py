@@ -30,11 +30,15 @@ with '.') and says on stderr how many it left out; a hidden file named on
 the command line is uploaded.
 """
 
+import errno
 import importlib
+import json
 import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List
+
+import pytest
 
 cli_main = importlib.import_module('rocketride.cli.main')
 cli_common = importlib.import_module('rocketride.cli.utils.common')
@@ -143,3 +147,136 @@ async def test_a_hidden_file_named_on_the_command_line_is_uploaded(monkeypatch, 
     assert run['code'] == 0
     assert [os.path.basename(f) for f in client.sent] == ['.hidden']
     assert 'hidden' not in capsys.readouterr().err
+
+
+# =============================================================================
+# --json=FILE never names a file the upload reads
+# =============================================================================
+
+
+@pytest.mark.parametrize('argument', ['data', os.path.join('data', '*.txt')], ids=['folder', 'pattern'])
+async def test_a_json_file_a_folder_or_pattern_comes_to_is_refused(monkeypatch, tmp_path, capsys, argument):
+    """
+    ``upload data/ --json=data/a.txt`` (and a quoted ``data/*.txt``) is refused before anything is sent.
+
+    Failed first: only the folder or the pattern was compared with the JSON
+    file, so the upload ran (``client.sent`` held both files) and the result
+    replaced ``data/a.txt``.
+    """
+    target = _write(tmp_path, 'data/a.txt')
+    _write(tmp_path, 'data/b.txt')
+    client = _FakeClient()
+    run = await _upload(monkeypatch, client, str(tmp_path / argument), f'--json={target}')
+    assert run['code'] != 0
+    assert (run['connected'], client.sent) == (False, [])
+    assert target.read_text() == 'data/a.txt'
+    assert 'names a file this command reads' in capsys.readouterr().err
+
+
+async def test_a_json_file_beside_an_uploaded_folder_takes_the_result(monkeypatch, tmp_path, capsys):
+    """A JSON file that is none of the files found stays allowed, and the files found once are the files sent."""
+    for relative in ('data/a.txt', 'data/b.txt'):
+        _write(tmp_path, relative)
+    report = tmp_path / 'report.json'
+    report.write_text('old report')
+    client = _FakeClient()
+    run = await _upload(monkeypatch, client, str(tmp_path / 'data'), f'--json={report}')
+    assert run['code'] == 0
+    assert sorted(os.path.basename(f) for f in client.sent) == ['a.txt', 'b.txt']
+    assert json.loads(report.read_text(encoding='utf-8'))['uploaded'] == 2
+
+
+# =============================================================================
+# An entry the system cannot stat costs the upload nothing else
+# =============================================================================
+
+
+class _LoopEntry:
+    """A folder entry whose every question about a file fails as a link that leads back to itself does."""
+
+    def __init__(self, folder: Path):
+        self.name = 'loop'
+        self.path = str(folder / 'loop')
+
+    def is_dir(self, follow_symlinks: bool = True) -> bool:
+        return False
+
+    def is_file(self, follow_symlinks: bool = True) -> bool:
+        raise OSError(errno.ELOOP, 'Too many levels of symbolic links', self.path)
+
+
+class _Listing:
+    """What ``os.scandir`` answers: a context manager over the entries."""
+
+    def __init__(self, entries):
+        self.entries = entries
+
+    def __enter__(self):
+        return iter(self.entries)
+
+    def __exit__(self, *exc_info) -> bool:
+        return False
+
+
+async def test_an_entry_that_cannot_be_stat_is_left_out_and_the_rest_is_uploaded(monkeypatch, tmp_path, capsys):
+    """
+    A folder holding ``good.txt`` and a self-referencing link uploads ``good.txt``.
+
+    Failed first: the OSError (ELOOP) of ``entry.is_file()`` left the walk,
+    the command failed, and ``client.sent`` stayed empty.
+    """
+    _write(tmp_path, 'good.txt')
+    real_scandir = os.scandir
+
+    def scandir(path):
+        # The listing of the folder, plus an entry whose stat fails with ELOOP (no link privilege needed)
+        with real_scandir(path) as listing:
+            entries = list(listing)
+        return _Listing([_LoopEntry(tmp_path), *entries] if os.fspath(path) == str(tmp_path) else entries)
+
+    monkeypatch.setattr(os, 'scandir', scandir)
+    client = _FakeClient()
+    run = await _upload(monkeypatch, client, str(tmp_path))
+    assert run['code'] == 0
+    assert [os.path.basename(f) for f in client.sent] == ['good.txt']
+
+
+async def test_a_real_link_to_itself_in_a_folder_is_left_out(monkeypatch, tmp_path, capsys):
+    """The same with a real self-referencing link and a real link to a file, where links can be made."""
+    _write(tmp_path, 'good.txt')
+    try:
+        os.symlink('loop', tmp_path / 'loop')
+        os.symlink(tmp_path / 'good.txt', tmp_path / 'linked.txt')
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f'this system refuses to make a symbolic link: {error}')
+    client = _FakeClient()
+    run = await _upload(monkeypatch, client, str(tmp_path))
+    assert run['code'] == 0
+    # The link that leads to a file is still uploaded; the one that leads nowhere is not
+    assert sorted(os.path.basename(f) for f in client.sent) == ['good.txt', 'linked.txt']
+
+
+async def test_a_named_file_that_cannot_be_stat_is_reported_as_naming_no_file(monkeypatch, tmp_path, capsys):
+    """
+    A named argument whose stat fails is refused as an argument that names no file, before anything is sent.
+
+    Failed first: the PermissionError left ``find_files``, so the refusal was
+    the raw ``[Errno 13]`` text and not the "No files found matching" line.
+    """
+    good = _write(tmp_path, 'good.txt')
+    bad = tmp_path / 'bad.txt'
+    real_is_file = Path.is_file
+
+    def is_file(self, *args, **kwargs):
+        # The error a path with no permission on the way to it raises, without depending on real permissions
+        if self.name == 'bad.txt':
+            raise PermissionError(errno.EACCES, 'Permission denied', str(self))
+        return real_is_file(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'is_file', is_file)
+    client = _FakeClient()
+    run = await _upload(monkeypatch, client, str(good), str(bad))
+    assert run['code'] != 0
+    err = capsys.readouterr().err
+    assert 'No files found matching' in err and 'bad.txt' in err
+    assert (run['connected'], client.sent) == (False, [])

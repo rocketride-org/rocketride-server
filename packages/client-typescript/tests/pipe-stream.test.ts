@@ -227,19 +227,27 @@ const turns = async (): Promise<void> => {
 	for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
+/** How many passes release() makes before it gives up: far more than any case here holds writes. */
+const RELEASE_PASSES = 1000;
+
 /**
  * Answer the held writes, and the ones sent meanwhile, until the write has settled.
  *
  * @param held - The unanswered writes of the stub
  * @param settled - Says whether the write under test has settled
  * @param answer - What every held write is answered with
+ * @throws Error when the write has not settled after RELEASE_PASSES passes
  */
 async function release(held: Array<(answer: Packet) => void>, settled: () => boolean, answer: Packet): Promise<void> {
-	while (!settled()) {
+	// Bounded: the passes wait on microtasks alone, so a write left pending with nothing held would
+	// keep this loop running without ever letting a timer fire, Jest's own timeout among them
+	for (let pass = 0; pass < RELEASE_PASSES; pass++) {
+		if (settled()) return;
 		const next = held.shift();
 		if (next) next(answer);
 		await turns();
 	}
+	if (!settled()) throw new Error(`the write had not settled after ${RELEASE_PASSES} release passes, with ${held.length} write(s) still held`);
 }
 
 describe('DataPipe.close() while a write of the pipe is out', () => {

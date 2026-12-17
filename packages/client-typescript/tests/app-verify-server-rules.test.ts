@@ -29,7 +29,7 @@
  * name holding `:`. The Python client's verify is held to the same cases.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -134,6 +134,67 @@ describe('verifyAppSource holds an app to the deploy door', () => {
 		writeApp(GOOD, { 'a.pipe': JSON.stringify({ project_id: 'p1', schema: true }) });
 
 		expect(Object.keys(failed(verify()))).toContain('pipes');
+	});
+
+	// Failed first for 2.0, 2e0 and 2.0e0: JSON.parse returns the number 2 for each, so the marker
+	// passed, while the server's json.loads reads a float and refuses it. Failed first for NaN and
+	// the infinities: JSON.parse threw, the file was passed over as no pipe, and the server lists
+	// it as a pipe and refuses its marker.
+	it.each(['2.0', '2e0', '2.0e0', 'NaN', 'Infinity', '-Infinity'])('reads schema: %s as no marker, as the server does', (marker) => {
+		writeApp(GOOD, { 'a.pipe': `{"project_id":"p","schema":${marker}}` });
+
+		expect(failed(verify()).pipes ?? '').toContain('apps/clock/a.pipe');
+	});
+
+	// Failed first: the NaN made JSON.parse throw, so this unmarked pipe was passed over
+	it('refuses an unmarked pipe that holds NaN elsewhere', () => {
+		writeApp(GOOD, { 'a.pipe': '{"pipeline":{"project_id":"p","gap":NaN}}' });
+
+		expect(failed(verify()).pipes ?? '').toContain('apps/clock/a.pipe');
+	});
+
+	it('passes a marked pipe holding floats elsewhere, and a note that is no JSON', () => {
+		writeApp(GOOD, {
+			'a.pipe': '{"pipeline":{"project_id":"p","schema":2,"rate":0.5,"cap":1e3,"gap":NaN,"top":-Infinity,"note":"NaN 2.0 \\" 2e0"}}',
+			'notes.pipe': 'NaN is no number, and 2.0 is no marker',
+			'half.pipe': '{"project_id":"p","schema":2.}',
+			'named.pipe': '{"project_id":NaN,"pipeline":2.5}',
+		});
+
+		expect(failed(verify())).toEqual({});
+	});
+
+	// Failed first: every .pipe was read in full before the size refusal, so the oversized
+	// big.pipe was loaded whole by a verify that was going to refuse it anyway
+	it('refuses a selection over the size cap without reading its pipes', () => {
+		const folder = writeApp(GOOD, { 'small.pipe': JSON.stringify({ project_id: 'p1' }) });
+		// Only the size is read: truncate sets it without writing the bytes
+		const big = path.join(folder, 'big.pipe');
+		fs.writeFileSync(big, '');
+		fs.truncateSync(big, 100 * 1024 * 1024 + 1);
+		// The module object itself: the `fs` namespace imported above is a read-only view of it
+		const read = jest.spyOn(jest.requireActual<typeof import('fs')>('fs'), 'readFileSync');
+
+		const report = verify();
+		const pipesRead = read.mock.calls.map((call) => String(call[0])).filter((name) => name.endsWith('.pipe'));
+		const filesRead = read.mock.calls.length;
+		read.mockRestore();
+
+		// The spy sees verify's reads (package.json at least), and none of them is a pipe
+		expect(filesRead).toBeGreaterThan(0);
+		expect(pipesRead).toEqual([]);
+		expect(failed(report).pack ?? '').toContain('100 MB');
+		// The pack check says why the app is refused; the pipes were not judged
+		expect(Object.keys(failed(report))).not.toContain('pipes');
+	});
+
+	it('still refuses an unmarked pipe within the caps, beside the pack check', () => {
+		writeApp(GOOD, { 'small.pipe': JSON.stringify({ project_id: 'p1' }) });
+
+		const report = verify();
+
+		expect(report.checks.map((c) => c.id).slice(-2)).toEqual(['pipes', 'pack']);
+		expect(Object.keys(failed(report))).toEqual(['pipes']);
 	});
 
 	it('refuses more files than the door takes', () => {

@@ -138,28 +138,107 @@ export function readDotEnv(cwd: string = process.cwd(), environ: Record<string, 
 }
 
 /**
+ * The environment the git probes below run in: this process's, without any
+ * `GIT_*` variable.
+ *
+ * `loadDotEnv` copies every key of the workspace `.env` into this process, so
+ * a `.env` (or a shell) that sets `GIT_INDEX_FILE`, `GIT_DIR`,
+ * `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like would make git
+ * answer for another index or repository than the one this folder is in. No
+ * `GIT_*` variable is needed to ask about the folder's own repository, so all
+ * of them are left out. `LC_ALL=C` keeps git's messages in English, since one
+ * of them is read.
+ *
+ * @returns The child environment for a git probe.
+ */
+function gitProbeEnv(): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (!key.toUpperCase().startsWith('GIT_') && key.toUpperCase() !== 'LANGUAGE') env[key] = value;
+	}
+	env.LC_ALL = 'C';
+	env.LANG = 'C';
+	return env;
+}
+
+/**
+ * Whether `cwd` is inside a git work tree, by `git rev-parse --is-inside-work-tree`.
+ *
+ * Exit 0 answers by its output: `true` is inside (true), anything else (the
+ * `.git` folder itself, a bare repository) is not (false). Git exits 128 both
+ * when it found no repository and when it found one it could not read (a
+ * config it cannot parse, the dubious-ownership refusal), so the exit code
+ * cannot tell them apart; the message does. Only git's own discovery message,
+ * `not a git repository (or any ...`, printed when it walked up from the
+ * folder and found nothing, answers false; a git that is not installed
+ * (ENOENT) answers false too. Every other failure is no answer (null): an
+ * unrecognised message can only refuse a write, never allow one.
+ *
+ * @param cwd - The directory to ask about.
+ * @param env - The child environment (`gitProbeEnv`).
+ * @returns True inside a work tree, false outside any or with no git, null when git gave no answer.
+ */
+function insideGitWorkTree(cwd: string, env: NodeJS.ProcessEnv): boolean | null {
+	// step: a git that is not installed fails to spawn with ENOENT; one that did not answer (a timeout) leaves no status
+	const inside = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, windowsHide: true });
+	if ((inside.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return false;
+	if (inside.error || inside.status === null) return null;
+	if (inside.status === 0) return String(inside.stdout ?? '').trim() === 'true';
+	const stderr = String(inside.stderr ?? '').toLowerCase();
+	return stderr.includes('not a git repository (or any ') ? false : null;
+}
+
+/**
  * Whether git tracks `<cwd>/.env`, so a key written into it would go out
- * with the next commit. Git missing, or `git rev-parse --is-inside-work-tree`
- * not answering `true` (no repository), answers false. Inside a work tree,
+ * with the next commit. Git missing, or a folder git says is outside any work
+ * tree (`insideGitWorkTree`), answers false; a repository check that failed
+ * any other way is unknown (null). Inside a work tree,
  * `git ls-files --error-unmatch .env` decides: exit 0 is tracked (true),
  * exit 1 is not tracked (false), and any other exit code or a timeout is
- * unknown (null), which a caller treats as refusing the write.
+ * unknown (null), which a caller treats as refusing the write. Both questions
+ * are asked without the `GIT_*` variables of this process (`gitProbeEnv`), so
+ * they answer for this folder's own repository.
  *
  * @param cwd - Directory holding the `.env` file (default: process.cwd()).
  * @returns True when git tracks the file, false when it does not or there is no repository, null when git could not be asked.
  */
 export function dotEnvTrackedByGit(cwd: string = process.cwd()): boolean | null {
-	// step: a folder outside a work tree has nothing that could commit the file; a git that is not
-	// installed fails to spawn with ENOENT, and one that did not answer (a timeout) leaves no status
-	const inside = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000, windowsHide: true });
-	if ((inside.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return false;
-	if (inside.error || inside.status === null) return null;
-	if (inside.status !== 0 || String(inside.stdout ?? '').trim() !== 'true') return false;
+	// step: a folder outside a work tree has nothing that could commit the file; no answer stays no answer
+	const env = gitProbeEnv();
+	const inside = insideGitWorkTree(cwd, env);
+	if (!inside) return inside;
 
 	// step: --error-unmatch exits 1 for a path git does not track; only exit 0 and exit 1 are an answer
-	const listed = spawnSync('git', ['ls-files', '--error-unmatch', '--', '.env'], { cwd, stdio: 'ignore', timeout: 10000, windowsHide: true });
+	const listed = spawnSync('git', ['ls-files', '--error-unmatch', '--', '.env'], { cwd, env, stdio: 'ignore', timeout: 10000, windowsHide: true });
 	if (listed.status === 0) return true;
 	if (listed.status === 1) return false;
+	return null;
+}
+
+/**
+ * Whether an ordinary `git add` would stage `<cwd>/.env`: it is in a work
+ * tree and no rule ignores it. A line `.env` in `.gitignore` does not settle
+ * this: a later `!.env`, or a rule in another exclude file, re-includes the
+ * file. `git check-ignore -q .env` is git's own answer over every rule: exit
+ * 0 is ignored (false here), exit 1 is not ignored (true), and any other exit
+ * code or a timeout is unknown (null), which a caller treats as refusing the
+ * write. Git missing, or a folder outside any work tree, answers false:
+ * nothing there can stage the file. Asked like the tracked check, without the
+ * `GIT_*` variables of this process.
+ *
+ * @param cwd - Directory holding the `.env` file (default: process.cwd()).
+ * @returns True when git would stage the file, false when git ignores it or there is no repository, null when git could not be asked.
+ */
+export function dotEnvStageableByGit(cwd: string = process.cwd()): boolean | null {
+	// step: outside a work tree nothing can stage the file; no answer stays no answer
+	const env = gitProbeEnv();
+	const inside = insideGitWorkTree(cwd, env);
+	if (!inside) return inside;
+
+	// step: check-ignore exits 0 for an ignored path and 1 for one no rule ignores; only those are an answer
+	const checked = spawnSync('git', ['check-ignore', '-q', '--', '.env'], { cwd, env, stdio: 'ignore', timeout: 10000, windowsHide: true });
+	if (checked.status === 0) return false;
+	if (checked.status === 1) return true;
 	return null;
 }
 

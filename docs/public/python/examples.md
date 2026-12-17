@@ -125,12 +125,17 @@ async def main():
         else:
             print('Failed', r['filepath'], r.get('error'))
 
-    # send_files() returns once every file has its result, so the run's counts are
-    # final for these files now. Do not wait for status['completed']: a pipeline
-    # whose source takes uploads keeps running for the next one, and reads
-    # completed only after it is terminated (or stops on its idle ttl).
+    # upload_results is the answer for each file: read failures from it, as above.
+    # The run's own counts say what the pipeline processed, and are not a second
+    # copy of it: a file that could not be read after its pipe opened is a failed
+    # upload here and may not be counted as failed there. Do not wait for
+    # status['completed'] either: a pipeline whose source takes uploads keeps
+    # running for the next one, and reads completed only after it is terminated
+    # (or stops on its idle ttl).
+    failed = [r for r in upload_results if r['action'] != 'complete']
+    print(f'Uploaded: {len(upload_results) - len(failed)}, failed: {len(failed)}')
     status = await client.get_task_status(token)
-    print(f'Processed: {status.get("completedCount", 0)}, failed: {status.get("failedCount", 0)}')
+    print(f'The run processed {status.get("completedCount", 0)} object(s) so far')
     await client.terminate(token)
     await client.disconnect()
 

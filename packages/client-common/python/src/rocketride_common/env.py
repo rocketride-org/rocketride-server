@@ -138,15 +138,134 @@ def load_dot_env(cwd: Optional[str] = None) -> None:
     os.environ.update(read_dot_env(cwd, os.environ))
 
 
+def _git_probe_env() -> Dict[str, str]:
+    """
+    The environment the git probes below run in: this process's, without any ``GIT_*`` variable.
+
+    ``load_dot_env`` copies every key of the workspace ``.env`` into this
+    process, so a ``.env`` (or a shell) that sets ``GIT_INDEX_FILE``,
+    ``GIT_DIR``, ``GIT_WORK_TREE``, ``GIT_CEILING_DIRECTORIES`` and the like
+    would make git answer for another index or repository than the one this
+    folder is in. No ``GIT_*`` variable is needed to ask about the folder's
+    own repository, so all of them are left out. ``LC_ALL=C`` keeps git's
+    messages in English, since one of them is read.
+
+    Returns:
+        The child environment for a git probe.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
+    env.pop('LANGUAGE', None)
+    env['LC_ALL'] = 'C'
+    env['LANG'] = 'C'
+    return env
+
+
+def _inside_git_work_tree(folder: str, env: Mapping[str, str]) -> Optional[bool]:
+    """
+    Whether ``folder`` is inside a git work tree, by ``git rev-parse --is-inside-work-tree``.
+
+    Exit 0 answers by its output: ``true`` is inside (True), anything else
+    (the ``.git`` folder itself, a bare repository) is not (False). Git exits
+    128 both when it found no repository and when it found one it could not
+    read (a config it cannot parse, the dubious-ownership refusal), so the
+    exit code cannot tell them apart; the message does. Only git's own
+    discovery message, ``not a git repository (or any ...``, printed when it
+    walked up from the folder and found nothing, answers False. Every other
+    failure is no answer (None): an unrecognised message can only refuse a
+    write, never allow one.
+
+    Args:
+        folder: The directory to ask about.
+        env: The child environment (``_git_probe_env``).
+
+    Returns:
+        True inside a work tree, False outside any, None when git gave no answer.
+
+    Raises:
+        FileNotFoundError: git is not installed.
+        OSError: git could not be started.
+        subprocess.SubprocessError: git timed out.
+    """
+    inside = subprocess.run(
+        ['git', 'rev-parse', '--is-inside-work-tree'],
+        cwd=folder,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+    )
+    if inside.returncode == 0:
+        return (inside.stdout or '').strip() == 'true'
+    if 'not a git repository (or any ' in (inside.stderr or '').lower():
+        return False
+    return None
+
+
+def dot_env_stageable_by_git(cwd: Optional[str] = None) -> Optional[bool]:
+    """
+    Whether an ordinary ``git add`` would stage ``<cwd>/.env``: it is in a work tree and no rule ignores it.
+
+    A line ``.env`` in ``.gitignore`` does not settle this: a later ``!.env``,
+    or a rule in another exclude file, re-includes the file. ``git
+    check-ignore -q .env`` is git's own answer over every rule: exit 0 is
+    ignored (False here), exit 1 is not ignored (True), and any other exit
+    code or a timeout is unknown (None), which a caller treats as refusing
+    the write. Git missing, or a folder outside any work tree, answers False:
+    nothing there can stage the file. Asked like the tracked check, without
+    the ``GIT_*`` variables of this process.
+
+    Args:
+        cwd: Directory holding the ``.env`` file (default: os.getcwd()).
+
+    Returns:
+        True when git would stage the file, False when git ignores it or
+        there is no repository, None when git could not be asked.
+    """
+    folder = cwd or os.getcwd()
+    env = _git_probe_env()
+    try:
+        # step: outside a work tree nothing can stage the file; no answer stays no answer
+        inside = _inside_git_work_tree(folder, env)
+        if not inside:
+            return inside
+        # step: check-ignore exits 0 for an ignored path and 1 for one no rule ignores
+        checked = subprocess.run(
+            ['git', 'check-ignore', '-q', '--', '.env'],
+            cwd=folder,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except FileNotFoundError:
+        # git is not installed: there is no repository to stage the file
+        return False
+    except (OSError, subprocess.SubprocessError):
+        # git did not answer (a timeout, or it could not be started): whether the file is ignored is unknown
+        return None
+    # step: only the two documented exit codes are an answer
+    if checked.returncode == 0:
+        return False
+    if checked.returncode == 1:
+        return True
+    return None
+
+
 def dot_env_tracked_by_git(cwd: Optional[str] = None) -> Optional[bool]:
     """
     Whether git tracks ``<cwd>/.env``, so a key written into it would go out with the next commit.
 
-    Git missing, or ``git rev-parse --is-inside-work-tree`` not answering
-    ``true`` (no repository), answers False. Inside a work tree,
+    Git missing, or a folder git says is outside any work tree
+    (``_inside_git_work_tree``), answers False; a repository check that
+    failed any other way is unknown (None). Inside a work tree,
     ``git ls-files --error-unmatch .env`` decides: exit 0 is tracked (True),
     exit 1 is not tracked (False), and any other exit code or a timeout is
-    unknown (None), which a caller treats as refusing the write.
+    unknown (None), which a caller treats as refusing the write. Both
+    questions are asked without the ``GIT_*`` variables of this process
+    (``_git_probe_env``), so they answer for this folder's own repository.
 
     Args:
         cwd: Directory holding the ``.env`` file (default: os.getcwd()).
@@ -156,23 +275,17 @@ def dot_env_tracked_by_git(cwd: Optional[str] = None) -> Optional[bool]:
         repository, None when git could not be asked.
     """
     folder = cwd or os.getcwd()
+    env = _git_probe_env()
     try:
-        # step: a folder outside a work tree has nothing that could commit the file
-        inside = subprocess.run(
-            ['git', 'rev-parse', '--is-inside-work-tree'],
-            cwd=folder,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=10,
-        )
-        if inside.returncode != 0 or (inside.stdout or '').strip() != 'true':
-            return False
+        # step: a folder outside a work tree has nothing that could commit the file; no answer stays no answer
+        inside = _inside_git_work_tree(folder, env)
+        if not inside:
+            return inside
         # step: --error-unmatch exits 1 for a path git does not track; any other failure is no answer
         listed = subprocess.run(
             ['git', 'ls-files', '--error-unmatch', '--', '.env'],
             cwd=folder,
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

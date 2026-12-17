@@ -104,9 +104,17 @@ def _walk_folder(folder: Path, files: List[str], found: FoundFiles) -> None:
         if entry.name.startswith('.'):
             # A hidden entry is counted, never entered
             found.hidden_skipped += 1
-        elif entry.is_dir(follow_symlinks=False):
+            continue
+        # step: ask what the entry is; an entry the system cannot say that about (a link that
+        # leads back to itself) is left out, and the files beside it are still found
+        try:
+            is_folder = entry.is_dir(follow_symlinks=False)
+            is_file = not is_folder and entry.is_file()
+        except OSError:
+            continue
+        if is_folder:
             _walk_folder(Path(entry.path), files, found)
-        elif entry.is_file():
+        elif is_file:
             # A file, or a link that leads to one
             files.append(str(Path(entry.path).absolute()))
 
@@ -147,9 +155,17 @@ def find_files(patterns: List[str]) -> FoundFiles:
     files: List[str] = []
     for pattern in patterns:
         path = Path(pattern)
-        if path.is_file():
+        # step: ask what the argument names; one the system cannot say that about (no permission
+        # on the way to it, a link that leads back to itself) names no file and is reported so
+        try:
+            is_file = path.is_file()
+            is_folder = not is_file and path.is_dir()
+        except OSError:
+            found.unmatched.append(pattern)
+            continue
+        if is_file:
             files.append(str(path.absolute()))
-        elif path.is_dir():
+        elif is_folder:
             _walk_folder(path, files, found)
         else:
             # Not a file or folder: a glob pattern, which must match at least one file

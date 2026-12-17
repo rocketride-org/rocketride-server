@@ -53,6 +53,7 @@ from rocketride_common.env import (
     ENV_DEPLOY_URI,
     ENV_DEV_APIKEY,
     ENV_DEV_URI,
+    dot_env_stageable_by_git,
     dot_env_tracked_by_git,
     read_dot_env,
     write_dot_env,
@@ -592,7 +593,9 @@ def _save_credentials(args, out: Output, uri: str, apikey: str, for_deploy: bool
     Write a validated pair to the workspace ``.env`` and git-ignore the file.
 
     This is the one save path of ``login`` and ``init``. A ``.env`` that git
-    tracks is never written: the key would go out with the next commit.
+    tracks is never written: the key would go out with the next commit. Nor
+    is one git does not ignore once the standard ``.gitignore`` lines are in
+    place: ``git add`` would stage it.
 
     Args:
         args: Parsed argparse namespace (its ``deploy`` flag decides the mirror).
@@ -604,8 +607,8 @@ def _save_credentials(args, out: Output, uri: str, apikey: str, for_deploy: bool
             (``login``'s rule); False writes the development pair alone.
 
     Returns:
-        True when the pair was written, False when a tracked ``.env``, or a git
-        that could not say whether it is tracked, refused it.
+        True when the pair was written, False when a tracked ``.env``, one git
+        does not ignore, or a git that could not say either, refused it.
     """
     # step: refuse a .env git tracks before anything is written; .gitignore cannot untrack it
     tracked = dot_env_tracked_by_git(os.getcwd())
@@ -620,6 +623,27 @@ def _save_credentials(args, out: Output, uri: str, apikey: str, for_deploy: bool
         out.warn(
             'The CLI could not ask git whether .env is tracked, so the API key was not written to it. '
             'Check `git ls-files --error-unmatch .env` in this folder, then run `rocketride login`.'
+        )
+        return False
+
+    # step: a .env that will hold a live credential is made un-committable before the key goes in, never
+    # as a later step: the standard lines first, then git's own word that they take effect
+    if ensure_gitignore(os.getcwd()):
+        out.line('.gitignore: added .rocketride/ and the .env files.')
+    # step: the lines being in .gitignore is not the file being ignored (a later `!.env` re-includes it),
+    # so a .env that `git add` would still stage is not written either
+    stageable = dot_env_stageable_by_git(os.getcwd())
+    if stageable:
+        out.warn(
+            '.env is not ignored by git (a rule such as `!.env` re-includes it), so the API key was not written '
+            'to it: `git add` would stage it. Remove that rule (`git check-ignore -v .env` names it), '
+            'then run `rocketride login`.'
+        )
+        return False
+    if stageable is None:
+        out.warn(
+            'The CLI could not ask git whether .env is ignored, so the API key was not written to it. '
+            'Check `git check-ignore -v .env` in this folder, then run `rocketride login`.'
         )
         return False
 
@@ -644,11 +668,6 @@ def _save_credentials(args, out: Output, uri: str, apikey: str, for_deploy: bool
     for key, value in updates.items():
         os.environ[key] = value
     out.line(f'Saved {", ".join(updates.keys())} to {env_path}.')
-
-    # step: the .env now holds a live credential — make it un-committable
-    # in the same breath, never as a later provisioning step
-    if ensure_gitignore(os.getcwd()):
-        out.line('.gitignore: added .rocketride/ and the .env files.')
     return True
 
 

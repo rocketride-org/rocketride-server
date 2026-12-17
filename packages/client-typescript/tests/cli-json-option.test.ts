@@ -37,8 +37,10 @@ import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { Command } from 'commander';
+import { packPipe } from '../src/app-pack/pipe-bundle';
 import * as common from '../src/cli/common';
 import { addConnectionOptions } from '../src/cli/common';
+import { registerDeployCommands } from '../src/cli/commands/deploy';
 import { registerStoreCommands } from '../src/cli/commands/store';
 import { registerValidateCommands } from '../src/cli/commands/validate';
 import type { RocketRideClient } from '../src/client/client';
@@ -233,5 +235,122 @@ describe('only the local files a command reads are its inputs', () => {
 		expect(process.exitCode).not.toBe(0);
 		expect(opened).toEqual([]);
 		expect(JSON.parse(fs.readFileSync(local, 'utf-8'))).toEqual({ keep: true });
+	});
+});
+
+/** Write p.pipe with a readme, an icon and one file the README references; returns the pipe path. */
+function pipeBundle(store?: Record<string, unknown>): string {
+	const pipe = path.join(workDir, 'p.pipe');
+	fs.writeFileSync(pipe, JSON.stringify(store ? { ...PIPELINE, store } : PIPELINE));
+	fs.writeFileSync(path.join(workDir, 'README.md'), '# P\n\n![shot](assets/shot.png)\n');
+	fs.writeFileSync(path.join(workDir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+	fs.mkdirSync(path.join(workDir, 'assets'));
+	fs.writeFileSync(path.join(workDir, 'assets', 'shot.png'), 'png bytes');
+	return pipe;
+}
+
+/** Run `rocketride deploy add <args>` as the process's command line, with a stub client; returns the pipes it deployed. */
+async function deployAdd(args: string[]): Promise<string[]> {
+	const added: string[] = [];
+	const client = {
+		deploy: {
+			addPipe: jest.fn(async (file: string) => {
+				// Packed as the real call does, so a pipe that cannot be packed throws
+				packPipe(file);
+				added.push(file);
+				return { artifact: { projectId: 'acme.p', version: 1, name: 'p' } };
+			}),
+		},
+	};
+	jest.spyOn(common, 'connectDeploy').mockImplementation(async () => client as unknown as NonNullable<Awaited<ReturnType<typeof common.connectDeploy>>>);
+	process.argv = [argv[0], 'rocketride', 'deploy', 'add', ...args];
+	const program = new Command();
+	registerDeployCommands(program);
+	await program.parseAsync(['deploy', 'add', ...args], { from: 'user' });
+	return added;
+}
+
+describe('the files packed beside a pipe are inputs of deploy add', () => {
+	// Failed first: only p.pipe was an input, so the deploy ran (`added` held the pipe) and the
+	// JSON result replaced the packed file.
+	it.each(['README.md', 'icon.svg', 'assets/shot.png'])('refuses --json=%s, a file the bundle reads', async (relative) => {
+		const pipe = pipeBundle({ readme: './README.md', icon: './icon.svg' });
+		const target = path.join(workDir, ...relative.split('/'));
+		const before = fs.readFileSync(target, 'utf-8');
+
+		const added = await deployAdd([pipe, `--json=${target}`]);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(added).toEqual([]);
+		expect(fs.readFileSync(target, 'utf-8')).toBe(before);
+		expect(errors.join('\n')).toContain('names a file this command reads');
+	});
+
+	// Failed first: the deploy ran and the JSON result replaced README.md.
+	it('refuses the README.md the packer adds to a pipe with no store block', async () => {
+		const pipe = pipeBundle();
+		const readme = path.join(workDir, 'README.md');
+		const before = fs.readFileSync(readme, 'utf-8');
+
+		const added = await deployAdd([pipe, `--json=${readme}`]);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(added).toEqual([]);
+		expect(fs.readFileSync(readme, 'utf-8')).toBe(before);
+	});
+
+	it('takes the result in a file beside the pipe that is not packed', async () => {
+		const pipe = pipeBundle({ readme: './README.md', icon: './icon.svg' });
+		const report = path.join(workDir, 'report.json');
+		fs.writeFileSync(report, 'old report');
+
+		const added = await deployAdd([pipe, `--json=${report}`]);
+
+		expect(process.exitCode).toBe(0);
+		expect(added).toEqual([pipe]);
+		expect(JSON.parse(fs.readFileSync(report, 'utf-8')).projectId).toBe('acme.p');
+	});
+});
+
+describe('a pipe that cannot be packed', () => {
+	/** Write pipe/p.pipe whose README references a file that is not there; returns the pipe path. */
+	function brokenBundle(): string {
+		const folder = path.join(workDir, 'pipe');
+		fs.mkdirSync(folder);
+		const pipe = path.join(folder, 'p.pipe');
+		fs.writeFileSync(pipe, JSON.stringify({ ...PIPELINE, store: { readme: './README.md' } }));
+		fs.writeFileSync(path.join(folder, 'README.md'), '# P\n\n![gone](assets/missing.png)\n');
+		return pipe;
+	}
+
+	// Failed first: a pipe that could not be packed named only itself as an input, so the command
+	// ran, the packer refused the missing file, and the error envelope replaced README.md.
+	it('refuses --json=README.md, so the error result is not written over it', async () => {
+		const pipe = brokenBundle();
+		const readme = path.join(path.dirname(pipe), 'README.md');
+		const before = fs.readFileSync(readme);
+
+		const added = await deployAdd([pipe, `--json=${readme}`]);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(common.connectDeploy).not.toHaveBeenCalled();
+		expect(added).toEqual([]);
+		expect(fs.readFileSync(readme).equals(before)).toBe(true);
+		expect(errors.join('\n')).toContain('names a file this command reads');
+	});
+
+	// Nothing failed first: this holds the behaviour the refusal above must not widen (it fails if
+	// files outside the pipe's folder become inputs of a pipe that cannot be packed).
+	it('with --json=../out.json runs, fails with the packer message, and the file holds the error envelope', async () => {
+		const pipe = brokenBundle();
+		const report = path.join(workDir, 'out.json');
+		fs.writeFileSync(report, 'old report');
+
+		const added = await deployAdd([pipe, `--json=${path.join(path.dirname(pipe), '..', 'out.json')}`]);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(added).toEqual([]);
+		expect(errors.join('\n')).toContain('assets/missing.png does not exist beside the pipe');
+		expect(JSON.parse(fs.readFileSync(report, 'utf-8')).error.message).toContain('assets/missing.png does not exist beside the pipe');
 	});
 });

@@ -168,3 +168,118 @@ describe('rocketride upload: nothing dropped without a word', () => {
 		expect(errors.join('\n')).not.toMatch(/hidden/);
 	});
 });
+
+describe('rocketride upload: --json=FILE never names a file the upload reads', () => {
+	// Failed first: only the folder or the pattern was compared with the JSON file, so the upload
+	// ran (`sent` held both files) and the result replaced data/a.txt.
+	it.each([
+		['a folder', 'data'],
+		['a pattern', path.join('data', '*.txt')],
+	])('refuses a JSON file that %s comes to, before anything is sent', async (_label, argument) => {
+		const target = write(path.join('data', 'a.txt'), 'keep me');
+		write(path.join('data', 'b.txt'));
+		const { sent, connect } = stubClient();
+
+		await upload(path.join(workDir, argument), `--json=${target}`);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(connect).not.toHaveBeenCalled();
+		expect(sent).toEqual([]);
+		expect(fs.readFileSync(target, 'utf-8')).toBe('keep me');
+		expect(errors.join('\n')).toContain('names a file this command reads');
+	});
+
+	it('takes the result in a file beside the folder, and sends the files found', async () => {
+		write(path.join('data', 'a.txt'));
+		write(path.join('data', 'b.txt'));
+		const report = write('report.json', 'old report');
+		const { sent } = stubClient();
+
+		await upload(path.join(workDir, 'data'), `--json=${report}`);
+
+		expect(process.exitCode).toBe(0);
+		expect(sent.sort()).toEqual([path.join('data', 'a.txt'), path.join('data', 'b.txt')]);
+		expect(JSON.parse(fs.readFileSync(report, 'utf-8')).uploaded).toBe(2);
+	});
+});
+
+/** Whether this system lets the test make a symbolic link (Windows refuses without the privilege). */
+const canLink = ((): boolean => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-upload-link-'));
+	try {
+		fs.symlinkSync('loop', path.join(dir, 'loop'));
+		return true;
+	} catch {
+		return false;
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+})();
+
+/** Make every stat of `target` fail as a link that leads back to itself does (ELOOP). */
+function failStatOf(target: string): void {
+	// The fs module itself: the namespace this file imports is a copy whose properties cannot be spied on
+	const nodeFs: typeof fs = require('fs');
+	const realStat = nodeFs.statSync;
+	jest.spyOn(nodeFs, 'statSync').mockImplementation(((file: fs.PathLike, options?: unknown) => {
+		if (String(file) === target) {
+			throw Object.assign(new Error(`ELOOP: too many symbolic links encountered, stat '${target}'`), { code: 'ELOOP' });
+		}
+		return realStat(file, options as never);
+	}) as typeof fs.statSync);
+}
+
+describe('rocketride upload: an entry the system cannot stat costs nothing else', () => {
+	// Failed first: statSync threw ELOOP out of the folder walk (throwIfNoEntry covers only a
+	// missing path), the command failed, and `sent` stayed empty.
+	it('leaves out a link in a folder that cannot be followed and uploads the rest', async () => {
+		write('good.txt');
+		const loop = path.join(workDir, 'loop');
+		const nodeFs: typeof fs = require('fs');
+		const realReaddir = nodeFs.readdirSync;
+		// The folder's listing plus a link entry, so no link privilege is needed
+		jest.spyOn(nodeFs, 'readdirSync').mockImplementation(((dir: fs.PathLike, options?: unknown) => {
+			const entries = realReaddir(dir, options as never) as unknown as fs.Dirent[];
+			if (String(dir) !== workDir) return entries;
+			const link = { name: 'loop', isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
+			return [link as unknown as fs.Dirent, ...entries];
+		}) as unknown as typeof fs.readdirSync);
+		failStatOf(loop);
+		const { sent } = stubClient();
+
+		await upload(workDir);
+
+		expect(process.exitCode).toBe(0);
+		expect(sent).toEqual(['good.txt']);
+	});
+
+	// Failed first: statSync threw out of findFiles, so the refusal was the raw ELOOP text and not
+	// the "No files found matching" line of an argument that names no file.
+	it('reports a named argument that cannot be followed as naming no file, before anything is sent', async () => {
+		const good = write('good.txt');
+		const loop = path.join(workDir, 'loop');
+		failStatOf(loop);
+		const { sent, connect } = stubClient();
+
+		await upload(good, loop);
+
+		expect(process.exitCode).not.toBe(0);
+		expect(errors.join('\n')).toContain('No files found matching');
+		expect(errors.join('\n')).toContain('loop');
+		expect(connect).not.toHaveBeenCalled();
+		expect(sent).toEqual([]);
+	});
+
+	// Skipped where the system refuses to make a symbolic link
+	(canLink ? it : it.skip)('with real links: leaves out a link to itself and uploads a link to a file', async () => {
+		const good = write('good.txt');
+		fs.symlinkSync('loop', path.join(workDir, 'loop'));
+		fs.symlinkSync(good, path.join(workDir, 'linked.txt'), 'file');
+		const { sent } = stubClient();
+
+		await upload(workDir);
+
+		expect(process.exitCode).toBe(0);
+		expect(sent.sort()).toEqual(['good.txt', 'linked.txt']);
+	});
+});

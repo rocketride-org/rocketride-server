@@ -35,6 +35,7 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import { Command, InvalidArgumentError } from 'commander';
 import { resolveTeamArg } from '../../client/deploy-helpers';
 import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry, DeployListEnvelope } from '../../client/types';
@@ -239,6 +240,90 @@ export async function executeDeployDelete(project: string, registryVersion: numb
 }
 
 /**
+ * Name every local file `deploy add <pipe>` reads: the pipe and its bundle.
+ *
+ * Deploying a pipe packs more than the `.pipe`: the readme and icon its
+ * `store` block declares and every file the README references. The list is
+ * the packer's own (`packPipe`, which `client.deploy.addPipe` runs), so it is
+ * never a second copy of the bundle rule. Nothing is sent: packing reads
+ * local files only.
+ *
+ * @param pipePath - The `.pipe` file as the command line named it.
+ * A pipe that cannot be packed (its README references a missing file) has
+ * no list, yet the packer may have read some of its files before it stopped,
+ * and the command's error result must not replace one of them. Every file
+ * the packer reads resolves inside the pipe's own directory (its contained
+ * read refuses anything else), so the inputs are then the pipe and every
+ * file under that directory ({@link filesUnder}).
+ *
+ * @param pipePath - The `.pipe` file as the command line named it.
+ * @returns The pipe as typed, then each packed file under the pipe's
+ *   directory; for a pipe that cannot be packed, the pipe and the files
+ *   under its directory (the deploy then fails with the packer's own
+ *   message, which names the reason).
+ */
+async function pipeBundleInputs(pipePath: string): Promise<string[]> {
+	const pipeDir = path.dirname(pipePath);
+	try {
+		const { packPipe } = await import('../../app-pack/index.js');
+		// The packer lists its files relative to the pipe's directory, with forward slashes
+		return [pipePath, ...packPipe(pipePath).files.map((rel) => path.join(pipeDir, ...rel.split('/')))];
+	} catch {
+		// Not valid, or a bundle file is missing: the command body reports it. A path that is no
+		// file was never read, so it has no bundle to protect.
+		let isFile = false;
+		try {
+			isFile = fs.statSync(pipePath).isFile();
+		} catch {
+			// A path the system cannot stat is no file
+		}
+		return [pipePath, ...(isFile ? (filesUnder(pipeDir) ?? []) : [])];
+	}
+}
+
+/** The most files {@link filesUnder} lists: past it the walk gives up, so a pipe in a huge tree costs no long wait. */
+const BUNDLE_WALK_LIMIT = 5000;
+
+/** Folders {@link filesUnder} never enters: large, and no place a README's files live. */
+const BUNDLE_WALK_SKIPPED = ['.git', 'node_modules'];
+
+/**
+ * List the regular files under a folder, for the inputs of a pipe that cannot be packed.
+ *
+ * Links are not followed (a linked file's target inside the tree is listed
+ * as itself), `.git` and `node_modules` folders are not entered, and an
+ * entry or folder that cannot be read is left out.
+ *
+ * @param folder - The folder to walk.
+ * @returns The files, or undefined when there are more than
+ *   {@link BUNDLE_WALK_LIMIT}: the caller then names the pipe alone.
+ */
+function filesUnder(folder: string): string[] | undefined {
+	const files: string[] = [];
+	const pending = [folder];
+	while (pending.length > 0) {
+		const current = pending.pop() as string;
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(current, { withFileTypes: true });
+		} catch {
+			// A folder that cannot be listed is left out
+			continue;
+		}
+		for (const entry of entries) {
+			// A Dirent answers for the entry itself, so a link is neither a file nor a folder here
+			if (entry.isDirectory()) {
+				if (!BUNDLE_WALK_SKIPPED.includes(entry.name)) pending.push(path.join(current, entry.name));
+			} else if (entry.isFile()) {
+				files.push(path.join(current, entry.name));
+				if (files.length > BUNDLE_WALK_LIMIT) return undefined;
+			}
+		}
+	}
+	return files;
+}
+
+/**
  * Register the `deploy` command group on the program.
  *
  * @param program - The root commander program.
@@ -274,8 +359,10 @@ Examples:
 		.option('--comment <text>', 'What-changed note kept in the registry')
 		.option('--deploy-to <team>', 'Also point this team (@me, @<team>, =team/<tid>, or @public) at the new version in the same call')
 		.action(async (file, options) => {
-			// The artifact it reads is the local input a --json=FILE must not name
-			await runCliCommand(options, [file], async (out) => {
+			// The files it reads are the local inputs a --json=FILE must not name: the artifact, and for
+			// a pipe every file packed beside it (its readme, icon and the files the README references)
+			const inputs = options.kind === 'pipe' ? await pipeBundleInputs(file) : [file];
+			await runCliCommand(options, inputs, async (out) => {
 				if (options.kind !== 'pipe' && options.kind !== 'node') {
 					return out.fail(`Unknown artifact kind '${options.kind}'`, "use 'pipe' or 'node' (apps deploy via 'rocketride app deploy')");
 				}

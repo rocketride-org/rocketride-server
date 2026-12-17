@@ -113,3 +113,65 @@ async def test_with_no_connection_a_request_says_not_connected():
         await client.request({'type': 'request', 'command': 'ping', 'seq': 1})
 
     assert client._pending_requests == {}
+
+
+def test_a_request_cancelled_as_its_send_finishes_is_cancelled():
+    """
+    A cancellation that arrives in the loop pass in which the send finishes still cancels the request.
+
+    The send is immediate. The request runs one pass, in which the bounded send starts; the test then cancels
+    it, in the pass in which the send has just finished and the request has not yet been woken.
+
+    Failed first on Python 3.10 and 3.11, where ``asyncio.wait_for`` bounded the send: it answered the
+    cancellation with the finished send's result, so the request went on to wait for its answer and ended in
+    ``TimeoutError('Request timed out after 200ms')`` some 200 ms later. (From 3.12 ``wait_for`` does not lose
+    it, so there the case passed before the change as well.)
+    """
+
+    async def run_test():
+        client = DAPClient(module='TEST', transport=SilentTransport(), request_timeout=200)
+        loop = asyncio.get_running_loop()
+        request = asyncio.ensure_future(client.request({'type': 'request', 'command': 'example', 'seq': 11}))
+
+        # One pass: the request reaches its send, which finishes at once
+        await asyncio.sleep(0)
+        started = loop.time()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+        assert request.cancelled(), 'the request carried on after it was cancelled'
+        assert loop.time() - started < 0.1, 'the cancellation waited for the request timeout'
+
+    asyncio.run(run_test())
+
+
+def test_a_streamed_frame_cancelled_as_its_send_finishes_is_cancelled():
+    """
+    The bounded send by itself, as a streamed write uses it: a cancellation as the send finishes is raised.
+
+    Failed first on Python 3.10 and 3.11: ``_send_within`` returned as if the frame had simply been sent, and
+    the write went on to its next frame.
+    """
+
+    async def run_test():
+        client = DAPClient(module='TEST', transport=SilentTransport(), request_timeout=200)
+        frame = asyncio.ensure_future(client._send_within({'type': 'event', 'event': 'example'}))
+
+        await asyncio.sleep(0)
+        frame.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await frame
+
+    asyncio.run(run_test())
+
+
+def test_a_bounded_send_that_fails_raises_its_own_failure():
+    """A send that fails inside its bound still raises what the transport raised, not a timeout."""
+
+    async def run_test():
+        client = DAPClient(module='TEST', transport=FailingSendTransport(), request_timeout=200)
+        with pytest.raises(RuntimeError, match='^send failed$'):
+            await client._send_within({'type': 'event', 'event': 'example'})
+
+    asyncio.run(run_test())

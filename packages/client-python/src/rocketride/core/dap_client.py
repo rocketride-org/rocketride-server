@@ -141,11 +141,42 @@ class DAPClient(DAPBase):
         if bound is None:
             await self._send(message)
             return
+        # Not asyncio.wait_for: before Python 3.12 it returns the send's result when the caller is cancelled in the
+        # same pass of the loop in which the send finishes, and the cancellation is lost. The caller then carried
+        # on as if never cancelled: a request into its wait for the answer, a streamed write into its next frame.
+        # asyncio.wait leaves the send alone and raises the caller's cancellation as it is, on every version
+        send = asyncio.ensure_future(self._send(message))
+        send.add_done_callback(self._send_ended)
         try:
-            await asyncio.wait_for(self._send(message), timeout=bound / 1000.0)
-        except asyncio.TimeoutError:
-            # Worded as a request that ran out of time: the setting that ran out is the request timeout
-            raise self._timed_out(bound) from None
+            await asyncio.wait({send}, timeout=bound / 1000.0)
+        except asyncio.CancelledError:
+            # The caller was cancelled: so is the send, when it is still running, and the cancellation goes on up
+            send.cancel()
+            raise
+        if not send.done():
+            # Out of time. The send is cancelled and waited for, as wait_for does it, so it has let go of the
+            # socket before the caller hears
+            send.cancel()
+            await asyncio.wait({send})
+            if send.cancelled():
+                # Worded as a request that ran out of time: the setting that ran out is the request timeout
+                raise self._timed_out(bound) from None
+        # The send's own failure, when it has one
+        send.result()
+
+    @staticmethod
+    def _send_ended(send: 'asyncio.Future') -> None:
+        """
+        Take the outcome of a bounded send that nobody may be waiting for any more.
+
+        A caller cancelled during the send leaves without reading how the send ended; a failure nobody reads is
+        reported by asyncio as an exception that was never retrieved. Reading it here is what retrieves it.
+
+        Args:
+            send: The send, done.
+        """
+        if not send.cancelled():
+            send.exception()
 
     async def on_connected(self, connection_info: Optional[str] = None) -> None:
         """

@@ -153,6 +153,81 @@ def test_a_true_marker_is_no_number(tmp_path):
     assert 'pipes' in _failed(report)
 
 
+@pytest.mark.parametrize('marker', ['2.0', '2e0', '2.0e0', 'NaN', 'Infinity', '-Infinity'])
+def test_a_float_marker_is_no_marker(tmp_path, marker):
+    """The door takes the integer 2 alone: a float, NaN or an infinity is refused, as ``json.loads`` reads it there.
+
+    This held already (the same reader as the server); it pins the verdict the TypeScript verify is held to.
+    """
+    _write_app(str(tmp_path), _GOOD, {'a.pipe': '{"project_id":"p","schema":' + marker + '}'})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert 'apps/clock/a.pipe' in _failed(report).get('pipes', '')
+
+
+def test_a_marked_pipe_holding_floats_elsewhere_passes(tmp_path):
+    """Floats, NaN and infinities outside the marker do not touch the verdict."""
+    pipe = '{"pipeline":{"project_id":"p","schema":2,"rate":0.5,"cap":1e3,"gap":NaN,"top":-Infinity,"note":"NaN 2.0"}}'
+    _write_app(str(tmp_path), _GOOD, {'a.pipe': pipe, 'notes.pipe': 'NaN is no number, and 2.0 is no marker'})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert report.ok, _failed(report)
+
+
+def test_a_pipe_nested_too_deeply_to_decode_is_passed_over(tmp_path):
+    """A .pipe the JSON decoder gives up on is no runnable pipe, as at the door, and verify still reports.
+
+    Failed first: the decoder's RecursionError is neither OSError nor ValueError, so it left
+    ``verify_app_source`` as an exception instead of a report.
+    """
+    depth = 100000
+    _write_app(str(tmp_path), _GOOD, {'deep.pipe': '[' * depth + ']' * depth})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert report.ok, _failed(report)
+
+
+def test_a_selection_over_the_size_cap_is_refused_without_reading_its_pipes(tmp_path, monkeypatch):
+    """Over a cap the size alone refuses: no .pipe is opened, however large it is.
+
+    Failed first: every .pipe was read in full before the size refusal, so the oversized
+    ``big.pipe`` here was opened (and loaded whole) by a verify that was going to refuse it anyway.
+    """
+    folder = _write_app(str(tmp_path), _GOOD, {'small.pipe': json.dumps({'project_id': 'p1'})})
+    with open(os.path.join(folder, 'big.pipe'), 'wb') as f:
+        # Only the size is read: truncate sets it without writing the bytes
+        f.truncate(100 * 1024 * 1024 + 1)
+    opened = []
+    real_open = open
+
+    def recording_open(file, *args, **kwargs):
+        opened.append(str(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr('builtins.open', recording_open)
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    monkeypatch.undo()
+    assert [name for name in opened if name.endswith('.pipe')] == []
+    assert '100 MB' in _failed(report).get('pack', '')
+    # The pack check says why the app is refused; the pipes were not judged
+    assert 'pipes' not in _failed(report)
+
+
+def test_an_unmarked_pipe_within_the_caps_is_still_refused_beside_the_pack_check(tmp_path):
+    """Within the caps the pipes are judged as before, and the pack check still passes after it."""
+    _write_app(str(tmp_path), _GOOD, {'small.pipe': json.dumps({'project_id': 'p1'})})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert [check.id for check in report.checks][-2:] == ['pipes', 'pack']
+    assert list(_failed(report)) == ['pipes']
+
+
 def test_more_files_than_the_door_takes_is_not_ready(tmp_path):
     """The door refuses a zip of more than 2000 entries."""
     _write_app(str(tmp_path), _GOOD, {f'assets/f{i}.txt': 'x' for i in range(2000)})
