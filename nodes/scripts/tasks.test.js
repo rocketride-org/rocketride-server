@@ -247,6 +247,19 @@ test('a node whose id is an app id is refused, whatever the case', async () => {
 	assert.ok(!fs.existsSync(path.join(root, 'dist', 'server', 'seed', 'nodes.json')));
 });
 
+test('a node whose id is a pipeline id is refused, whichever build wrote first', async () => {
+	const { root, sync } = makeTree();
+	const pipes = { pipes: [{ id: 'rocketride.Embed_Y', folder: 'Embed_Y' }] };
+	fs.mkdirSync(path.join(root, 'dist', 'server', 'seed'), { recursive: true });
+	fs.writeFileSync(path.join(root, 'dist', 'server', 'seed', 'pipes.json'), JSON.stringify(pipes));
+
+	await assert.rejects(
+		syncNodes({}, sync),
+		/embed_y\/services\.json defines rocketride\.embed_y, which is a pipeline's id/
+	);
+	assert.ok(!fs.existsSync(path.join(root, 'dist', 'server', 'seed', 'nodes.json')));
+});
+
 test("an older build's folder of requirement files leaves the server and its package", async () => {
 	const { root, sync, forgotten } = makeTree();
 	await syncNodes({}, sync);

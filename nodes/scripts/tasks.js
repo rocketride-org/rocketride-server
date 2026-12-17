@@ -227,16 +227,22 @@ async function writeSeeds(stats, { seedDir, copySeed, recordSeed, forget }, pack
 		seen.set(entry.id, entry);
 	}
 
-	// One namespace across apps and nodes: the rail refuses a node under an app's id, so the
-	// build says so first. The app build checks the other way (scripts/lib/registerApp.js)
+	// One namespace across apps, nodes and pipelines: the rail refuses a node under an app's or a
+	// pipeline's id, so the build says so first. The app build checks the other way
+	// (scripts/lib/registerApp.js), and so does the pipeline build (pipelines/scripts/tasks.js)
 	const refuseAppIds = () => {
-		const taken = seedIdsOf(path.join(seedDir, 'apps.json'), 'apps');
-		for (const entry of entries) {
-			if (taken.has(entry.id.toLowerCase())) {
-				throw new Error(
-					`${entry.moduleId}/${entry.services} defines ${entry.id}, which is an app's id: ` +
-						'a node and an app may not share one. Change the protocol of the definition.'
-				);
+		for (const [file, key, kind, other] of [
+			['apps.json', 'apps', "an app's", 'an app'],
+			['pipes.json', 'pipes', "a pipeline's", 'a pipeline'],
+		]) {
+			const taken = seedIdsOf(path.join(seedDir, file), key);
+			for (const entry of entries) {
+				if (taken.has(entry.id.toLowerCase())) {
+					throw new Error(
+						`${entry.moduleId}/${entry.services} defines ${entry.id}, which is ${kind} id: ` +
+							`a node and ${other} may not share one. Change the protocol of the definition.`
+					);
+				}
 			}
 		}
 	};
@@ -259,7 +265,7 @@ async function writeSeeds(stats, { seedDir, copySeed, recordSeed, forget }, pack
 	await recordSeed(manifest, 'seed/nodes.json');
 }
 
-// The ids a seed manifest lists under `key` ('apps' in apps.json, 'nodes' in nodes.json), in
+// The ids a seed manifest lists under `key` ('apps' in apps.json, 'nodes' in nodes.json, 'pipes' in pipes.json), in
 // lower case; none when the build has not written that manifest (yet)
 function seedIdsOf(file, key) {
 	if (!fs.existsSync(file)) return new Set();
