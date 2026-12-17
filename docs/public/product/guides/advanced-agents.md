@@ -93,7 +93,9 @@ agent_1 → (answers lane) → guardrails_1 → target_1 (response)
 
 The guardrails node can check for:
 
-- Prompt injection in questions, and PII in answers (every profile).
+- Prompt injection in questions, and PII in answers. **Basic** and **Strict**
+  always run both; under **Custom** each has its own switch, on by default,
+  and a check that is switched off does not run.
 - Harmful content, ungrounded answers and oversized input (the **Strict**
   profile, or each one switched on under **Custom**).
 - Outputs that fail a format constraint (`json`, `markdown`, `bullet_list` or
@@ -115,8 +117,8 @@ guardrails node as well as the answers, upstream of the answer, so they
 arrive first.
 
 The check is a heuristic, not a guarantee. It looks for the words of each
-sentence of the answer in the documents and passes over sentences of 30
-characters or fewer, so a short unsupported answer, or one that reuses the
+sentence of the answer in the documents and passes over sentences of 10
+characters or fewer, so a very short unsupported answer, or one that reuses the
 documents' words to say something they do not, can pass with the documents
 in hand. Use it to catch answers that drift from the sources, not as proof
 that an answer is supported.

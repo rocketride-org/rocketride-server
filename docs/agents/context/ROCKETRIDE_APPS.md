@@ -1323,7 +1323,9 @@ A request counts as in flight once its engine is ready for it. One sent
 to a task whose engine is being started again, or is waiting out a restart
 or a drain, is not in flight during that wait: if the task's remaining
 idle time runs out first, the task ends and the request fails with
-`TASK_ENGINE_UNAVAILABLE`. Send it again; it starts the task anew.
+`TASK_ENGINE_UNAVAILABLE`. The token you hold names that ended task and
+is refused from then on ("not your control, or it no longer exists"):
+call `use()` again and send the request with the token it returns.
 A long step that emits nothing after its request has returned can still
 hit it: size `ttl` to your longest quiet step.
 
