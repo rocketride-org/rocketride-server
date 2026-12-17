@@ -53,8 +53,8 @@ class _FakeClient:
         self.list_calls.append((args, kwargs))
         return {
             'services': {
-                'ocr': {'title': 'OCR', 'classType': ['filter'], 'lanes': {}, 'sha256': 'h-ocr'},
-                'chat': {'title': 'Chat', 'classType': ['llm'], 'lanes': {}, 'sha256': 'h-chat'},
+                'rocketride.ocr': {'title': 'OCR', 'classType': ['filter'], 'lanes': {}, 'sha256': 'h-ocr'},
+                'rocketride.chat': {'title': 'Chat', 'classType': ['llm'], 'lanes': {}, 'sha256': 'h-chat'},
             },
             'icons': {},
             'version': 5,
@@ -111,17 +111,17 @@ async def test_init_writes_each_nodes_full_definition_and_reports_the_catalog(in
     code, result, _ = await init(client)
 
     ws = str(init.ws)
-    with open(os.path.join(ws, '.rocketride', 'schema', 'ocr.json'), 'r', encoding='utf-8') as f:
+    with open(os.path.join(ws, '.rocketride', 'schema', 'rocketride.ocr.json'), 'r', encoding='utf-8') as f:
         # The definition comes from get_service, settings included
-        assert json.load(f) == {'title': 'ocr', 'properties': [{'name': 'language', 'path': 'language'}]}
-    assert sorted(client.asked) == ['chat', 'ocr']
+        assert json.load(f) == {'title': 'rocketride.ocr', 'properties': [{'name': 'language', 'path': 'language'}]}
+    assert sorted(client.asked) == ['rocketride.chat', 'rocketride.ocr']
     # The list is asked for as is: no form that returns every definition at once
     assert client.list_calls == [((), {})]
     with open(os.path.join(ws, '.rocketride', 'services-sync.json'), 'r', encoding='utf-8') as f:
         nodes = json.load(f)['nodes']
     assert {name: (record['sha256'], record['version']) for name, record in nodes.items()} == {
-        'chat': ('h-chat', 5),
-        'ocr': ('h-ocr', 5),
+        'rocketride.chat': ('h-chat', 5),
+        'rocketride.ocr': ('h-ocr', 5),
     }
     assert code == 0
     assert result.get('initialized') is True
@@ -137,7 +137,7 @@ async def test_init_writes_each_nodes_full_definition_and_reports_the_catalog(in
 
 @pytest.mark.asyncio
 async def test_a_node_that_cannot_be_fetched_makes_init_degraded_and_is_named(init):
-    code, result, lines = await init(_FakeClient(failing=['chat']))
+    code, result, lines = await init(_FakeClient(failing=['rocketride.chat']))
 
     assert code == 1
     assert result.get('initialized') is False
@@ -145,12 +145,12 @@ async def test_a_node_that_cannot_be_fetched_makes_init_degraded_and_is_named(in
         'fetched': 1,
         'kept': 0,
         'removed': 0,
-        'failed': ['chat'],
+        'failed': ['rocketride.chat'],
         'skipped': [],
         'notRemoved': [],
     }
     assert (
-        'warning: the service catalog is incomplete: 1 node(s) could not be fetched (chat); run `rocketride init` '
+        'warning: the service catalog is incomplete: 1 node(s) could not be fetched (rocketride.chat); run `rocketride init` '
         'again to retry them.'
     ) in lines
     assert 'Workspace set up against http://127.0.0.1:9, but its service catalog is not complete.' in lines

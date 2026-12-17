@@ -33,7 +33,7 @@ Usage:
     # services is a dict with 'services', 'icons' and 'version' keys from the engine
 
     # Get a specific service by name
-    ocr_schema = await client.get_service('ocr')
+    ocr_schema = await client.get_service('rocketride.ocr')
     print('OCR schema:', ocr_schema)
 """
 
@@ -94,7 +94,7 @@ class ServicesMixin(DAPClient):
         the configure panel.
 
         Args:
-            service: Logical name of the service (e.g. 'ocr', 'embed', 'chat').
+            service: Full name of the service (e.g. 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat').
 
         Returns:
             The service definition dict.
@@ -118,7 +118,7 @@ class ServicesMixin(DAPClient):
         config instead of inferring it.
 
         Args:
-            provider: Component provider, e.g. 'llm_openai'.
+            provider: Component provider, e.g. 'rocketride.llm_openai'.
             config: The component's config block. Defaults to empty.
 
         Returns:

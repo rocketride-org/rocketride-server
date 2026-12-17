@@ -5184,7 +5184,7 @@ export class RocketRideClient extends DAPClient {
 	 * }
 	 *
 	 * // Render a node's icon
-	 * const iconId = services['ocr']?.icon;
+	 * const iconId = services['rocketride.ocr']?.icon;
 	 * if (iconId && icons?.[iconId]) {
 	 *   renderSvg(icons[iconId]);
 	 * }
@@ -5201,7 +5201,7 @@ export class RocketRideClient extends DAPClient {
 	 * the summary fields plus the dynamic configuration sections (schema +
 	 * UI schema per section) the configure panel needs.
 	 *
-	 * @param service - Name of the service to retrieve (e.g., 'ocr', 'embed', 'chat')
+	 * @param service - Full name of the service to retrieve (e.g., 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat')
 	 * @returns Promise resolving to the service definition
 	 * @throws Error if the request fails or server returns an error — an
 	 *         unknown service name is an error, not an undefined result
@@ -5209,7 +5209,7 @@ export class RocketRideClient extends DAPClient {
 	 * @example
 	 * ```typescript
 	 * // Get OCR service definition (config sections included)
-	 * const ocr = await client.getService('ocr');
+	 * const ocr = await client.getService('rocketride.ocr');
 	 * console.log('OCR sections:', Object.keys(ocr));
 	 * ```
 	 */

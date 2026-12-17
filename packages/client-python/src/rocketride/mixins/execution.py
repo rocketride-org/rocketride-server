@@ -536,11 +536,11 @@ class ExecutionMixin(DAPClient):
                 'project_id': 'e30fee74-0f71-4af2-8dab-5d89deee8f84',
                 'source': 'webhook_1',
                 'components': [
-                    {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
-                    {'id': 'ai_chat_1', 'provider': 'ai_chat', 'config': {'model': 'gpt-4'},
-                     'input': [{'from': 'webhook_1', 'lane': 'output'}]},
-                    {'id': 'response_1', 'provider': 'response', 'config': {},
-                     'input': [{'from': 'ai_chat_1', 'lane': 'answer'}]}
+                    {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}},
+                    {'id': 'llm_openai_1', 'provider': 'rocketride.llm_openai', 'config': {'model': 'gpt-4o'},
+                     'input': [{'from': 'webhook_1', 'lane': 'questions'}]},
+                    {'id': 'response_answers_1', 'provider': 'rocketride.response_answers', 'config': {'laneName': 'answers'},
+                     'input': [{'from': 'llm_openai_1', 'lane': 'answers'}]}
                 ]
             }
             result = await client.use(pipeline=config)
@@ -551,9 +551,9 @@ class ExecutionMixin(DAPClient):
                 "source": "entry_component_id",
                 "project_id": "unique-guid",
                 "components": [
-                    {"id": "comp_1", "provider": "webhook", "config": {...}},
-                    {"id": "comp_2", "provider": "ai_chat", "config": {...},
-                     "input": [{"from": "comp_1", "lane": "output"}]}
+                    {"id": "comp_1", "provider": "rocketride.webhook", "config": {...}},
+                    {"id": "comp_2", "provider": "rocketride.llm_openai", "config": {...},
+                     "input": [{"from": "comp_1", "lane": "questions"}]}
                 ]
             }
 

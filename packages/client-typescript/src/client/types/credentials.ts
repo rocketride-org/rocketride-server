@@ -287,7 +287,7 @@ export interface AgentNode {
 	scopes: string[];
 	/** The choices made for it. */
 	choices: NodeChoices;
-	/** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+	/** The node's component (`rocketride.postgres`), when the server records it: what a Test for the node checks it needs. */
 	provider?: string;
 }
 

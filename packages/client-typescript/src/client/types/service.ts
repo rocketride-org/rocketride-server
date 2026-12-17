@@ -105,14 +105,14 @@ export interface ServiceSecretField {
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
 export interface ServiceSummary {
 	/** Human-readable display name. */
 	title: string;
-	/** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+	/** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
 	protocol: string;
 	/** URL prefix used for default URL mapping. */
 	prefix: string;
@@ -247,7 +247,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-	/** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+	/** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
 	services: Record<string, ServiceSummary>;
 	/**
 	 * Deduplicated icon table: icon id -> raw SVG text. Many nodes share

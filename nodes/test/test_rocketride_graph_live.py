@@ -407,7 +407,7 @@ def _node(rr_env, config=None):
     """
     glb = rr_env.iglobal_cls()
     merged = {'graph': GRAPH, **(config or {})}
-    glb.glb = types.SimpleNamespace(logicalType='rocketride_graph', connConfig=merged)
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.rocketride_graph', connConfig=merged)
     glb.beginGlobal()
 
     target = Target(

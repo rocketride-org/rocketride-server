@@ -642,7 +642,7 @@ def test_the_base_execute_path_refuses_when_the_control_says_off_whatever_the_ca
 
     from .framework.controls import resolved_config
 
-    control = resolved_config('rocketride_graph', {'allow_execute': False})
+    control = resolved_config('rocketride.rocketride_graph', {'allow_execute': False})
     with pytest.raises(ConfigError):
         control.overlay({'allow_execute': True})
 
@@ -670,7 +670,7 @@ def test_allow_execute_is_the_controls_config():
     """The control's config holds allow_execute (it is no longer a param it refuses), and the IGlobal reads it."""
     from .framework.controls import control_config
 
-    assert control_config('rocketride_graph', {'allow_execute': True}).allow_execute is True
+    assert control_config('rocketride.rocketride_graph', {'allow_execute': True}).allow_execute is True
     assert 'param' not in _services()['propertyDefinitions']['rocketridegraph.allow_execute']
     assert _global(allow_execute=True).allow_execute is True
 

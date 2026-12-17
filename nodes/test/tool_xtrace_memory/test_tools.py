@@ -45,7 +45,7 @@ from test.framework.discovery import _parse_service_json
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_xtrace_memory'
 
-_LOGICAL_TYPE = 'tool_xtrace_memory'
+_LOGICAL_TYPE = 'rocketride.tool_xtrace_memory'
 
 #: xTrace's production API, the default region's
 _ORIGIN = 'https://api.production.xtrace.ai'

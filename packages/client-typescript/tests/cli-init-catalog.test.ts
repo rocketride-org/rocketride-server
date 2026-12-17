@@ -59,8 +59,8 @@ function fakeClient(failing: string[] = []) {
 			calls.list.push(args);
 			return {
 				services: {
-					ocr: { title: 'OCR', classType: ['filter'], lanes: {}, sha256: 'h-ocr' },
-					chat: { title: 'Chat', classType: ['llm'], lanes: {}, sha256: 'h-chat' },
+					'rocketride.ocr': { title: 'OCR', classType: ['filter'], lanes: {}, sha256: 'h-ocr' },
+					'rocketride.chat': { title: 'Chat', classType: ['llm'], lanes: {}, sha256: 'h-chat' },
 				},
 				icons: {},
 				version: 5,
@@ -131,14 +131,14 @@ describe('rocketride init and the workspace node catalog', () => {
 		const { code, result } = await init(client);
 
 		// The definition comes from getService, settings included
-		expect(JSON.parse(fs.readFileSync(path.join(ws, '.rocketride', 'schema', 'ocr.json'), 'utf-8'))).toEqual({ title: 'ocr', properties: [{ name: 'language', path: 'language' }] });
-		expect([...calls.asked].sort()).toEqual(['chat', 'ocr']);
+		expect(JSON.parse(fs.readFileSync(path.join(ws, '.rocketride', 'schema', 'rocketride.ocr.json'), 'utf-8'))).toEqual({ title: 'rocketride.ocr', properties: [{ name: 'language', path: 'language' }] });
+		expect([...calls.asked].sort()).toEqual(['rocketride.chat', 'rocketride.ocr']);
 		// The list is asked for as is: no form that returns every definition at once
 		expect(calls.list).toEqual([[]]);
 		const nodes = JSON.parse(fs.readFileSync(path.join(ws, '.rocketride', 'services-sync.json'), 'utf-8')).nodes as Record<string, { sha256: string; version: number }>;
 		expect(Object.fromEntries(Object.entries(nodes).map(([name, record]) => [name, [record.sha256, record.version]]))).toEqual({
-			chat: ['h-chat', 5],
-			ocr: ['h-ocr', 5],
+			'rocketride.chat': ['h-chat', 5],
+			'rocketride.ocr': ['h-ocr', 5],
 		});
 		expect(code).toBe(0);
 		expect(result.initialized).toBe(true);
@@ -146,14 +146,14 @@ describe('rocketride init and the workspace node catalog', () => {
 	});
 
 	it('a node that cannot be fetched makes init degraded and is named', async () => {
-		const { client } = fakeClient(['chat']);
+		const { client } = fakeClient(['rocketride.chat']);
 
 		const { code, result } = await init(client);
 
 		expect(code).toBe(1);
 		expect(result.initialized).toBe(false);
-		expect(result.catalog).toEqual({ fetched: 1, kept: 0, removed: 0, failed: ['chat'], skipped: [], notRemoved: [] });
-		expect(lines).toContain('warning: the service catalog is incomplete: 1 node(s) could not be fetched (chat); run `rocketride init` again to retry them.');
+		expect(result.catalog).toEqual({ fetched: 1, kept: 0, removed: 0, failed: ['rocketride.chat'], skipped: [], notRemoved: [] });
+		expect(lines).toContain('warning: the service catalog is incomplete: 1 node(s) could not be fetched (rocketride.chat); run `rocketride init` again to retry them.');
 		expect(lines).toContain('Workspace set up against http://127.0.0.1:9, but its service catalog is not complete.');
 	});
 

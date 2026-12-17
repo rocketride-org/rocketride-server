@@ -2,11 +2,11 @@
 	"components": [
 		{
 			"id": "webhook_1",
-			"provider": "webhook",
+			"provider": "rocketride.webhook",
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"type": "webhook"
+				"type": "rocketride.webhook"
 			},
 			"ui": {
 				"position": {
@@ -22,7 +22,7 @@
 		{
 			"id": "llm_glm_1",
 			"name": "GLM (Z.ai)",
-			"provider": "llm_glm",
+			"provider": "rocketride.llm_glm",
 			"config": {},
 			"input": [
 				{
@@ -43,7 +43,7 @@
 		},
 		{
 			"id": "response_answers_1",
-			"provider": "response_answers",
+			"provider": "rocketride.response_answers",
 			"config": {
 				"laneName": "answers"
 			},

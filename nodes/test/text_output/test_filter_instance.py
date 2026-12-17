@@ -215,7 +215,7 @@ def test_filter_writes_a_webhook_object_by_its_name(smb_calls):
     instance = filter_instance(start_global())
     smb_calls.clear()
 
-    drive(instance, _Entry('webhook://WebHook', tags=False), 'posted body')
+    drive(instance, _Entry('rocketride.webhook://WebHook', tags=False), 'posted body')
 
     assert smb_calls.written == [(f'//{SERVER}/{STORE_PATH}/WebHook.txt', 'posted body')]
 
@@ -280,7 +280,7 @@ def test_unsafe_object_path_fails_the_object_and_writes_nothing(smb_calls):
 @pytest.mark.parametrize(
     ('source', 'expected'),
     [
-        pytest.param('webhook://WebHook', 'WebHook.txt', id='scheme-dropped'),
+        pytest.param('rocketride.webhook://WebHook', 'WebHook.txt', id='scheme-dropped'),
         pytest.param('C:\\data\\reports\\q1.docx', 'data/reports/q1.docx.txt', id='drive-dropped'),
         pytest.param('C:/data/q1.pdf', 'data/q1.pdf.txt', id='drive-forward-slashes'),
         pytest.param('/data/folder/doc.md', 'data/folder/doc.md.txt', id='leading-separator-dropped'),
@@ -331,7 +331,7 @@ def test_relative_target_path_refuses_climbing(source):
         pytest.param('', id='empty'),
         pytest.param(None, id='none'),
         pytest.param('/', id='separator-only'),
-        pytest.param('webhook://', id='scheme-only'),
+        pytest.param('rocketride.webhook://', id='scheme-only'),
         pytest.param('./.', id='dots-only'),
     ],
 )
