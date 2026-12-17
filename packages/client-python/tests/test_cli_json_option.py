@@ -41,7 +41,7 @@ cli_validate = importlib.import_module('rocketride.cli.commands.validate')
 PIPELINE = {
     'schema': 2,
     'project_id': 'test-project',
-    'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}],
+    'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}],
     'source': 'webhook_1',
 }
 

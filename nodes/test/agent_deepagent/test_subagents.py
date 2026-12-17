@@ -74,7 +74,7 @@ def test_the_subagent_global_builds_its_driver_with_the_process_api(subagent_glo
     class _Global(subagent_global.IGlobal):
         """The Subagent's global with the engine's config and process API stood in for."""
 
-        config = SimpleNamespace(node=SimpleNamespace(provider='agent_deepagent_subagent', id='research'))
+        config = SimpleNamespace(node=SimpleNamespace(provider='rocketride.agent_deepagent_subagent', id='research'))
 
     # The process API is a property of the engine base; the stand-in names the one the driver must get
     _Global.process = process

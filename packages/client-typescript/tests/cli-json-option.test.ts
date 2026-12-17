@@ -43,7 +43,7 @@ import { registerStoreCommands } from '../src/cli/commands/store';
 import { registerValidateCommands } from '../src/cli/commands/validate';
 import type { RocketRideClient } from '../src/client/client';
 
-const PIPELINE = { schema: 2, project_id: 'test-project', components: [{ id: 'webhook_1', provider: 'webhook', config: {} }], source: 'webhook_1' };
+const PIPELINE = { schema: 2, project_id: 'test-project', components: [{ id: 'webhook_1', provider: 'rocketride.webhook', config: {} }], source: 'webhook_1' };
 
 let workDir: string;
 let logs: string[];

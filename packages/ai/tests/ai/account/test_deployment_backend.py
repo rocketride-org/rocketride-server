@@ -70,7 +70,11 @@ def backend(store):
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 OTHER = {'userId': 'user-2', 'display': 'M Harris', 'email': 'mh@example.com'}
 #: A webhook source as the canvas writes one
-WEBHOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+WEBHOOK = {
+    'id': 'webhook_1',
+    'provider': 'rocketride.webhook',
+    'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+}
 PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': [WEBHOOK]}
 
 
@@ -347,7 +351,9 @@ class TestPublish:
             'schema': 2,
             'project_id': 'proj-1',
             'name': 'n',
-            'components': [{'id': 'prompt_1', 'provider': 'prompt', 'config': {'instructions': ['Answer.']}}],
+            'components': [
+                {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {'instructions': ['Answer.']}}
+            ],
         }
 
         with pytest.raises(ValueError) as refused:
@@ -382,7 +388,7 @@ class TestPublish:
         """
         pipe = _chain(70)
         del pipe['source']
-        pipe['components'][0] = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+        pipe['components'][0] = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
 
         with pytest.raises(ValueError) as refused:
             await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
@@ -454,7 +460,7 @@ def _chain(length):
         components.append(
             {
                 'id': f'prompt_{index}',
-                'provider': 'prompt',
+                'provider': 'rocketride.prompt',
                 'config': {'instructions': ['Answer.']},
                 'input': [{'lane': 'questions', 'from': upstream}],
             }

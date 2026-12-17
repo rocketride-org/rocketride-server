@@ -942,7 +942,7 @@ def _shaped(ids, rows, *, caller_id='user-a'):
     control = _control('', caller_id=caller_id)
     control.pipeline = {
         'schema': 2,
-        'components': [{'id': ids[0], 'provider': 'webhook'}]
+        'components': [{'id': ids[0], 'provider': 'rocketride.webhook'}]
         + [{'id': node_id, 'provider': 'store_qdrant'} for node_id in ids[1:]],
     }
     control.config = [{} for _ in ids]

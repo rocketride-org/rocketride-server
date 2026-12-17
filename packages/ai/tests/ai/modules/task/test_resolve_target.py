@@ -954,7 +954,9 @@ def _live_team_sources(ts, *sources, version=2):
 
 def _two_webhooks(default, instructions):
     """webhook_1 and webhook_2 both feed the prompt; ``default`` is the artifact's ``source``."""
-    pipeline = _pipeline(instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'webhook', 'config': {}})
+    pipeline = _pipeline(
+        instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'rocketride.webhook', 'config': {}}
+    )
     pipeline['components'][1]['input'].append({'lane': 'questions', 'from': 'webhook_2'})
     pipeline['source'] = default
     return pipeline

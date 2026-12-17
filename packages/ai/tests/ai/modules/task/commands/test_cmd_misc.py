@@ -365,7 +365,11 @@ async def test_on_rrext_validate_warns_when_no_source_resolves(monkeypatch):
 
 
 #: A webhook source as the canvas writes one
-_WEBHOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+_WEBHOOK = {
+    'id': 'webhook_1',
+    'provider': 'rocketride.webhook',
+    'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+}
 
 
 def _chain(length):
@@ -375,7 +379,7 @@ def _chain(length):
         components.append(
             {
                 'id': f'prompt_{index}',
-                'provider': 'prompt',
+                'provider': 'rocketride.prompt',
                 'config': {'instructions': ['Answer.']},
                 'input': [{'lane': 'questions', 'from': components[-1]['id']}],
             }
@@ -401,7 +405,7 @@ async def test_on_rrext_validate_measures_a_chain_from_a_source_node_nothing_mar
     """
     pipeline = _chain(70)
     del pipeline['source']
-    pipeline['components'][0] = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+    pipeline['components'][0] = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
 
     body = await _validate_body(monkeypatch, {'pipeline': pipeline})
 
