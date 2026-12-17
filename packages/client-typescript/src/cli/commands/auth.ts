@@ -49,7 +49,7 @@ import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/c
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
-import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
+import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
 
@@ -536,6 +536,17 @@ pair unless --no-deploy.`,
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				const workspaceRoot = process.cwd();
+
+				// step: before anything is written, .rocketride must be a folder of its
+				// own: through a link every download, docs install and catalog write
+				// below would land where it points
+				try {
+					checkWorkspaceCache(workspaceRoot, (line) => out.line(line));
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					out.result({ workspaceRoot, initialized: false, catalog: { refused: err.message } });
+					return 1;
+				}
 
 				// step: credentials — reuse a valid .env silently, else login
 				let uri = process.env[ENV_DEV_URI] || '';

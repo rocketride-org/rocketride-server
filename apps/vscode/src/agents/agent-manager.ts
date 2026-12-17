@@ -42,7 +42,7 @@ import { getLogger } from '../shared/util/output';
 import { icons } from '../shared/util/icons';
 import { ConnectionManager } from '../connection/connection';
 import { getIntegrationSetting } from '../workspaceSettingsBridge';
-import { GITIGNORE_ENTRIES, installDocsBundle, toHttpBase } from '../../../../packages/client-common/typescript/src/provision';
+import { GITIGNORE_ENTRIES, checkWorkspaceCache, installDocsBundle, toHttpBase } from '../../../../packages/client-common/typescript/src/provision';
 import { BaseAgentInstaller } from './base-installer';
 import { CursorInstaller } from './cursor-installer';
 import { ClaudeCodeInstaller } from './claude-code-installer';
@@ -244,6 +244,14 @@ export class AgentManager {
 			}
 		}
 
+		// A linked .rocketride would carry these recursive removals to where it points: the stubs alone go
+		try {
+			checkWorkspaceCache(workspaceRoot.fsPath);
+		} catch (err) {
+			logger.output(`${icons.warning} ${err instanceof Error ? err.message : String(err)}`);
+			return;
+		}
+
 		// Remove .rocketride/docs/ directory
 		const docsUri = vscode.Uri.joinPath(workspaceRoot, DOCS_DIR);
 		try {
@@ -301,6 +309,8 @@ export class AgentManager {
 		// the exact code the CLI's `rocketride init` runs. Non-fatal: with
 		// an unreachable bundle the existing workspace docs are kept.
 		try {
+			// A linked .rocketride would carry the docs sweep and unpack to where it points: refused, as the sync is
+			checkWorkspaceCache(workspaceRoot.fsPath);
 			await installDocsBundle(workspaceRoot.fsPath, toHttpBase(baseUrl), (line) => logger.output(`${icons.info} ${line}`));
 		} catch (err) {
 			logger.output(`${icons.warning} Agent docs sync failed: ${err} — keeping existing docs`);

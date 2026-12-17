@@ -163,7 +163,7 @@ def _make_dir_link(target, link):
 
 
 @pytest.mark.asyncio
-async def test_a_linked_catalog_folder_makes_init_degraded_and_nothing_outside_is_touched(init, tmp_path):
+async def test_a_linked_rocketride_folder_stops_init_before_anything_is_written(init, tmp_path):
     outside = tmp_path / 'outside'
     outside.mkdir()
     (outside / 'sentinel.txt').write_text('S', encoding='utf-8')
@@ -175,16 +175,16 @@ async def test_a_linked_catalog_folder_makes_init_degraded_and_nothing_outside_i
     code, result, lines = await init(client)
 
     message = f'{link} is a link; the service catalog is not synced through a link.'
-    # The catalog wrote nothing through the link (the vendoring steps after it are not the catalog's)
-    assert not {'schema', 'services-catalog.json', 'services-sync.json', 'services-sync.lock'} & set(
-        os.listdir(str(outside))
-    )
+    # Nothing appears in or changes under the folder the link points at: no download, no docs, no catalog
+    assert sorted(os.listdir(str(outside))) == ['sentinel.txt']
     assert (outside / 'sentinel.txt').read_text(encoding='utf-8') == 'S'
-    assert client.asked == []
+    # Nor anywhere in the workspace
+    assert sorted(os.listdir(str(init.ws))) == ['.rocketride']
+    assert client.list_calls == [] and client.asked == []
     assert code == 1
     assert result.get('initialized') is False
     assert result.get('catalog') == {'refused': message}
-    assert f'warning: the service catalog was not synced: {message}' in lines
+    assert message in lines
 
 
 @pytest.mark.asyncio

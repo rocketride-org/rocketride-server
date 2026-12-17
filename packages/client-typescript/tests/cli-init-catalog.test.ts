@@ -156,7 +156,7 @@ describe('rocketride init and the workspace node catalog', () => {
 		expect(lines).toContain('Workspace set up against http://127.0.0.1:9, but its service catalog is not complete.');
 	});
 
-	it('a linked catalog folder makes init degraded and the catalog writes nothing outside', async () => {
+	it('a linked .rocketride stops init before anything is written', async () => {
 		const outside = path.join(tmp, 'outside');
 		fs.mkdirSync(outside);
 		fs.writeFileSync(path.join(outside, 'sentinel.txt'), 'S');
@@ -172,15 +172,17 @@ describe('rocketride init and the workspace node catalog', () => {
 		const { code, result } = await init(client);
 
 		const message = `${link} is a link; the service catalog is not synced through a link.`;
-		// The catalog wrote nothing through the link (the vendoring steps after it are not the catalog's)
-		const listed = fs.readdirSync(outside);
-		expect(listed.filter((name) => ['schema', 'services-catalog.json', 'services-sync.json', 'services-sync.lock'].includes(name))).toEqual([]);
+		// Nothing appears in or changes under the folder the link points at: no download, no docs, no catalog
+		expect(fs.readdirSync(outside)).toEqual(['sentinel.txt']);
 		expect(fs.readFileSync(path.join(outside, 'sentinel.txt'), 'utf-8')).toBe('S');
+		// Nor anywhere in the workspace
+		expect(fs.readdirSync(ws)).toEqual(['.rocketride']);
+		expect(calls.list).toEqual([]);
 		expect(calls.asked).toEqual([]);
 		expect(code).toBe(1);
 		expect(result.initialized).toBe(false);
 		expect(result.catalog).toEqual({ refused: message });
-		expect(lines).toContain(`warning: the service catalog was not synced: ${message}`);
+		expect(lines).toContain(message);
 	});
 
 	it('a workspace another sync holds makes init degraded', async () => {

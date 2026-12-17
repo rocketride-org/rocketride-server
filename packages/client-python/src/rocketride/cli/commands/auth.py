@@ -59,6 +59,7 @@ from rocketride_common.auth_defaults import DEFAULT_CLI_CLIENT_ID, DEFAULT_ZITAD
 from rocketride_common.pkce import build_authorize_url, encode_cd_credential, generate_pkce
 from rocketride_common.provision import (
     ServiceCatalogSyncRefused,
+    check_workspace_cache,
     ensure_gitignore,
     fetch_artifact,
     install_docs_bundle,
@@ -628,6 +629,14 @@ async def run_init(args) -> int:
 
     async def action(out: Output) -> int:
         workspace_root = os.getcwd()
+
+        # step: before anything is written, .rocketride must be a folder of its own: through a link every
+        # download, docs install and catalog write below would land where it points
+        try:
+            check_workspace_cache(workspace_root, out.line)
+        except ServiceCatalogSyncRefused as err:
+            out.result({'workspaceRoot': workspace_root, 'initialized': False, 'catalog': {'refused': str(err)}})
+            return 1
 
         # step: credentials — reuse a valid .env silently, else login
         uri = getattr(args, 'uri', None) or os.environ.get(ENV_DEV_URI, '')

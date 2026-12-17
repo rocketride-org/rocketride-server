@@ -68,12 +68,14 @@ loop is a command.
   `.env`. Idempotent — re-run any time to refresh against the connected
   server. The catalog step fetches each node's full definition with
   `getService(name)`, only for a node with no file or a changed digest or
-  server version. A node that could not be fetched, a refused sync (a
-  linked `.rocketride` or `.rocketride/schema`) or another sync of the
-  workspace still running after a short wait makes the run degraded: the
+  server version. A node that could not be fetched, or another sync of the
+  workspace still running after a short wait, makes the run degraded: the
   other steps still run, `init` exits 1, and the `--json` result carries
   `initialized: false` and `catalog` (`{fetched, kept, removed, failed,
-  skipped}`, or `{refused}` with the reason). Run `init` again to retry.
+  skipped}`, or `{refused}` with the reason). Run `init` again to retry. A
+  `.rocketride` or `.rocketride/schema` that is a link, is not a folder, or
+  resolves outside the workspace stops `init` before it writes anything,
+  with the same exit code and `catalog: {refused}`.
 - `rocketride login [--deploy] [--apikey <key>]` — (re)authenticate and
   save credentials to `.env` (and make `.env` git-ignored in the same
   step). OSS servers take an API key; saas servers open the browser to

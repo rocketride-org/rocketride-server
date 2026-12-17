@@ -419,6 +419,32 @@ function checkCatalogFolder(folder: string, expectedReal: string): string | unde
 }
 
 /**
+ * The boundary every writer under `.rocketride` checks first (the catalog
+ * sync, `rocketride init`, the editor's docs install): `.rocketride` and
+ * `.rocketride/schema` must each be a folder of its own, or absent. A link
+ * there, or a folder that resolves elsewhere, would carry every write and
+ * removal to where it points. A workspace folder not created yet has no
+ * links under it to resolve.
+ *
+ * @param workspaceRoot - Workspace directory.
+ * @param onProgress - Told the refusal, if any.
+ * @returns The workspace's absolute path.
+ * @throws ServiceCatalogSyncRefused when either folder is a link, not a folder, or resolves elsewhere.
+ */
+export function checkWorkspaceCache(workspaceRoot: string, onProgress: ProgressSink = () => {}): string {
+	const root = path.resolve(workspaceRoot);
+	const realRoot = fs.existsSync(root) ? fs.realpathSync.native(root) : root;
+	for (const relative of [['.rocketride'], ['.rocketride', 'schema']]) {
+		const refusal = checkCatalogFolder(path.join(root, ...relative), path.join(realRoot, ...relative));
+		if (refusal) {
+			onProgress(refusal);
+			throw new ServiceCatalogSyncRefused(refusal);
+		}
+	}
+	return root;
+}
+
+/**
  * The platform's reason for a refused operation.
  *
  * @param err - What the operation threw.
@@ -655,27 +681,11 @@ function releaseSyncLock(lockPath: string, mine: SyncLock): void {
  *   nothing was touched.
  */
 export async function syncServiceCatalog(workspaceRoot: string, services: Record<string, unknown>, fetchService: ServiceFetcher, onProgress: ProgressSink = () => {}, options: SyncServiceCatalogOptions = {}): Promise<ServiceCatalogSyncResult> {
-	const root = path.resolve(workspaceRoot);
+	// step: the boundary, before anything is read, created, written or removed
+	const root = checkWorkspaceCache(workspaceRoot, onProgress);
 	const cacheDir = path.join(root, '.rocketride');
 	const schemaDir = path.join(cacheDir, 'schema');
 	const lockPath = path.join(cacheDir, SERVICES_SYNC_LOCK_FILE);
-
-	// step: the boundary, before anything is read, created, written or
-	// removed. A .rocketride or schema folder that is a link (or resolves
-	// elsewhere) would carry every write and every removal of the sync to
-	// where it points. A workspace folder not created yet has no links under
-	// it to resolve
-	const realRoot = fs.existsSync(root) ? fs.realpathSync.native(root) : root;
-	for (const [folder, relative] of [
-		[cacheDir, ['.rocketride']],
-		[schemaDir, ['.rocketride', 'schema']],
-	] as const) {
-		const refusal = checkCatalogFolder(folder, path.join(realRoot, ...relative));
-		if (refusal) {
-			onProgress(refusal);
-			throw new ServiceCatalogSyncRefused(refusal);
-		}
-	}
 	fs.mkdirSync(cacheDir, { recursive: true });
 
 	// step: one sync of a workspace at a time, across processes: two would

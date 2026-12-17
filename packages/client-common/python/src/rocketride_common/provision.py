@@ -519,6 +519,33 @@ def _check_catalog_folder(folder: str, expected_real: str) -> Optional[str]:
     return None
 
 
+def check_workspace_cache(workspace_root: str, on_progress: Optional[ProgressSink] = None) -> str:
+    """
+    The boundary every writer under ``.rocketride`` checks first (the catalog sync, ``rocketride init``).
+
+    ``.rocketride`` and ``.rocketride/schema`` must each be a folder of its own, or absent. A link there, or a
+    folder that resolves elsewhere, would carry every write and removal to where it points.
+
+    Args:
+        workspace_root: Workspace directory.
+        on_progress: Told the refusal, if any.
+
+    Returns:
+        The workspace's absolute path.
+
+    Raises:
+        ServiceCatalogSyncRefused: Either folder is a link, not a folder, or resolves elsewhere.
+    """
+    root = os.path.abspath(workspace_root)
+    real_root = os.path.realpath(root)
+    for relative in (('.rocketride',), ('.rocketride', 'schema')):
+        refusal = _check_catalog_folder(os.path.join(root, *relative), os.path.join(real_root, *relative))
+        if refusal:
+            (on_progress or (lambda line: None))(refusal)
+            raise ServiceCatalogSyncRefused(refusal)
+    return root
+
+
 def _write_cache_file(target: str, content: bytes) -> bool:
     """
     Write one file the sync owns, whole or not at all, never through a link.
@@ -761,20 +788,11 @@ async def sync_service_catalog(
             ``on_progress``, and nothing was touched.
     """
     progress = on_progress or (lambda line: None)
-    workspace_root = os.path.abspath(workspace_root)
+    # step: the boundary, before anything is read, created, written or removed
+    workspace_root = check_workspace_cache(workspace_root, progress)
     cache_dir = os.path.join(workspace_root, '.rocketride')
     schema_dir = os.path.join(cache_dir, 'schema')
     lock_path = os.path.join(cache_dir, SERVICES_SYNC_LOCK_FILE)
-
-    # step: the boundary, before anything is read, created, written or removed. A .rocketride or schema folder
-    # that is a link (or resolves elsewhere) would carry every write and every removal of the sync to where it
-    # points
-    real_root = os.path.realpath(workspace_root)
-    for folder, relative in ((cache_dir, ('.rocketride',)), (schema_dir, ('.rocketride', 'schema'))):
-        refusal = _check_catalog_folder(folder, os.path.join(real_root, *relative))
-        if refusal:
-            progress(refusal)
-            raise ServiceCatalogSyncRefused(refusal)
     os.makedirs(cache_dir, exist_ok=True)
 
     # step: one sync of a workspace at a time, across processes: two would read one record and each write files
