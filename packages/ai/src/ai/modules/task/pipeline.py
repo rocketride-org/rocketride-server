@@ -16,14 +16,44 @@ FORMAT_MARKER_MISSING_VERSION = (
 )
 
 
+def is_format_marker(marker: Any) -> bool:  # noqa: ANN401
+    """
+    Whether a ``schema`` value is the format marker: a number with an integer value of at least 2.
+
+    ``2`` and ``2.0`` are one JSON number (Python's json keeps 2.0 a float where a JavaScript reader of the
+    same file sends 2), so both are the marker, as they are to the engine; a later format raises the number.
+    A fraction, a number below 2, NaN, an infinity, a bool, a string and None are not. The value is judged
+    as a double, as the engine and a JavaScript reader hold it, so an integer too large for one (an
+    infinity to them) is refused here too.
+
+    Args:
+        marker: The root ``schema`` member as ``json.loads`` read it, or None when there is none.
+
+    Returns:
+        True when the value is the marker.
+    """
+    # The type is tested exactly, not with isinstance: a bool is an int here and True must not read as a number
+    if type(marker) not in (int, float):
+        return False
+
+    # The value as a double: an int beyond its range overflows, as it does for the engine and JSON.parse
+    try:
+        value = float(marker)
+    except OverflowError:
+        return False
+
+    # The marker rule, in one place: a number with an integer value, at least 2
+    return math.isfinite(value) and value.is_integer() and value >= PIPELINE_FORMAT_SCHEMA
+
+
 def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]:  # noqa: ANN401
     """
     Why a pipeline cannot be taken for its format, or None when it carries the marker.
 
-    The marker is the root ``schema`` member, exactly the JSON number
-    :data:`PIPELINE_FORMAT_SCHEMA`, written ``2`` or ``2.0`` (a bool is no
-    number here). A pipeline without it was saved in an older format, which
-    the server no longer reads.
+    The marker is the root ``schema`` member, a number with an integer value of
+    at least :data:`PIPELINE_FORMAT_SCHEMA` (:func:`is_format_marker`): ``2``
+    and ``2.0`` are the marker. A pipeline without it was saved in an older
+    format, which the server no longer reads.
 
     Args:
         pipeline: The pipeline document (flat: the root holds ``components``).
@@ -35,10 +65,8 @@ def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]
     """
     marker = pipeline.get('schema') if isinstance(pipeline, dict) else None
 
-    # 2 and 2.0 are one JSON number: Python's json keeps 2.0 a float where a JavaScript reader of the same file
-    # sends 2, so both are the marker, as they are to the engine. The type is tested exactly, not with
-    # isinstance, because a bool is an int here and True == 1 must not be read as a number
-    if type(marker) in (int, float) and marker == PIPELINE_FORMAT_SCHEMA:
+    # The refusal names the marker to write; any marker the rule takes passes
+    if is_format_marker(marker):
         return None
     return FORMAT_MARKER_MISSING_VERSION if version else FORMAT_MARKER_MISSING
 

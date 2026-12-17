@@ -23,6 +23,9 @@
 
 #include <engLib/eng.h>
 
+#include <cmath>
+#include <limits>
+
 namespace engine::store::pipeline {
 
 PipelineConfig::PipelineConfig(json::Value root) noexcept : m_root(_mv(root)) {}
@@ -64,11 +67,12 @@ void PipelineConfig::setRoot(json::Value root) noexcept {
  *  11. The value of "pipeline.source" must reference a valid component id.
  *  12. The value of each "lane" in component inputs must match one of
  *      engine::store::Binder::MethodNames.
- *  13. "pipeline.schema" must be the JSON number 2, written 2 or 2.0 (not
- *      2.5, "2" or true). The engine reads one
+ *  13. "pipeline.schema" must be a number with an integer value of at
+ *      least 2: 2 and 2.0 are the marker; 2.5, 1, "2" and true are not.
+ *      The engine reads one
  *      pipeline shape and nothing converts an older one, so a pipeline
- *      saved without the marker is refused rather than run on a guess
- *      on a guess. A task carries no marker of its own: in a task file
+ *      saved without the marker is refused rather than run on a guess.
+ *      A task carries no marker of its own: in a task file
  *      this member is at config.pipeline.schema.
  *
  * @return Error
@@ -94,22 +98,24 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // reads one format, so a pipeline that does not say it is in that
     // format cannot be run on a guess. The sentence says what to add.
     //
-    // A JSON NUMBER EQUAL TO 2 WITH NO FRACTIONAL PART, TESTED BY ITS TYPE.
-    // `2` and `2.0` are the same JSON number: a reader in JavaScript cannot
-    // tell them apart and writes 2, while a reader in Python keeps 2.0 as a
-    // float and writes it back as 2.0, so one .pipe file sent from the two
-    // SDKs must be the same pipeline to the engine. The stored type is asked
-    // first, and only the three NUMBER types are admitted: intValue and
-    // uintValue compared as integers, realValue compared as a double, where
-    // 2.0 is exact and 2.5 is not equal. true (booleanValue), "2"
-    // (stringValue) and null (nullValue) are refused by their type before
-    // any accessor could read them as a number - isInt() alone is not the
-    // test, since an integer accessor reads `true` as 1.
+    // A NUMBER WITH AN INTEGER VALUE OF AT LEAST 2, TESTED BY ITS STORED
+    // TYPE. A later format raises the number, and every format from 2 on is
+    // read here. `2` and `2.0` are one JSON number: a reader in JavaScript
+    // cannot tell them apart, while a reader in Python keeps 2.0 a float, so
+    // one .pipe file sent from the two SDKs must be one pipeline here. The
+    // reader stores a literal written with a fraction or an exponent (2.0,
+    // 2e0) as a realValue and a plain integer literal as an intValue or a
+    // uintValue (jsonCpp.cpp Reader::decodeNumber); an integer literal beyond
+    // the uint64 range is decoded as a double too. Only the three NUMBER
+    // types are admitted, a real when finite and whole. true (booleanValue),
+    // "2" (stringValue) and null (nullValue) are refused by their type before
+    // any accessor could read them as a number: an integer accessor reads
+    // `true` as 1.
     //
     // AND THE VALUE IS COMPARED IN THE WIDEST TYPE, never through asInt().
     // asInt() asserts for a uintValue above the int range (jsonCpp.cpp
     // Value::asInt, "LargestUInt out of Int range"), so `"schema":
-    // 4294967298` would have reached that assertion instead of a refusal.
+    // 4294967298` would have reached that assertion instead of a verdict.
     // Comparing as the largest integer of each signedness cannot wrap and
     // cannot assert, and 2 is representable in both
     //
@@ -127,10 +133,28 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // pipeline comes out of a refused validate exactly as it went in
     const json::Value &readOnly = pipeline;
     const json::Value &marker = readOnly["schema"];
-    const bool two =
-        (marker.type() == json::intValue && marker.asLargestInt() == 2)
-        || (marker.type() == json::uintValue && marker.asLargestUInt() == 2)
-        || (marker.type() == json::realValue && marker.asDouble() == 2.0);
+    // The marker rule, in one place: a number with an integer value, at least 2
+    const auto isFormatMarker = [](const json::Value &value) noexcept -> bool {
+        switch (value.type()) {
+            case json::intValue:
+                return value.asLargestInt() >= 2;
+            case json::uintValue:
+                return value.asLargestUInt() >= 2;
+            case json::realValue: {
+                // 2.0 and 2e0 are stored as reals: whole and at least 2 is the
+                // marker. The upper bound refuses an infinity (NaN fails the
+                // first comparison), and floor() tells a fraction from a whole
+                const double real = value.asDouble();
+                return real >= 2.0 &&
+                       real <= std::numeric_limits<double>::max() &&
+                       std::floor(real) == real;
+            }
+            default:
+                // bool, string, null, array, object: no number at all
+                return false;
+        }
+    };
+    const bool marked = isFormatMarker(marker);
     // THE SERVER'S OWN WORDS, copied from its source rather than written
     // again here: ai.modules.task.pipeline.FORMAT_MARKER_MISSING. The
     // server checks this first on every path it owns - both doors of
@@ -139,7 +163,7 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     // paths the engine owns alone (a loader's beginLoad, a hand-made task
     // file). Two wordings for one refusal would have been a difference
     // without a distinction, read by the same person
-    if (!two)
+    if (!marked)
         return APERR(Ec::InvalidParam,
                      "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline");
 

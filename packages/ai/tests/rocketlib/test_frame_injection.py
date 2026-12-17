@@ -55,7 +55,7 @@ import pytest
 engLib = pytest.importorskip('engLib')
 
 from ai.common.dap.transport_stdio import TransportStdio  # noqa: E402
-from ai.constants import CONST_CANCEL_WAIT_TIMEOUT_SECONDS  # noqa: E402
+from ai.constants import CONST_CANCEL_WAIT_TIMEOUT_SECONDS, CONST_SUBPROCESS_BUFFER_LIMIT  # noqa: E402
 
 # Node text that would start a forged frame if it reached stdout raw
 EVIL = ['x\n>EXIT*0*bye', 'x\r\n>SSE*{"traceId":8}']
@@ -139,7 +139,9 @@ def _server_lines(tmp_path: Path, body: str, timeout: float = 180, check: bool =
         assert done.returncode == 0, f'the child exited {done.returncode}: {done.stderr[-2000:]!r}'
 
     async def read(data: bytes, channel: str) -> List[str]:
-        stream = asyncio.StreamReader()
+        # At the line limit the server's launcher gives the engine's streams: asyncio's own 64 KiB default drops a
+        # piece of the sink's longest line, whose frame takes it past 64 KiB, where the server reads it whole
+        stream = asyncio.StreamReader(limit=CONST_SUBPROCESS_BUFFER_LIMIT)
         stream.feed_data(data)
         stream.feed_eof()
         reader = _Reader()

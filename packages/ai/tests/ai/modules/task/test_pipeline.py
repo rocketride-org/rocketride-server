@@ -188,15 +188,18 @@ def test_no_helper_fills_a_placeholder_from_an_environment():
 
 
 # ---------------------------------------------------------------------------
-# The format marker: the root schema, the JSON number 2 (written 2 or 2.0) and nothing else
+# The format marker: the root schema, a number with an integer value of at least 2 (2 and 2.0 alike)
 # ---------------------------------------------------------------------------
 
 
-def test_a_pipeline_with_the_integer_marker_passes():
-    assert format_marker_problem({'schema': 2, 'components': []}) is None
+@pytest.mark.parametrize('text', ['2', '3', '10'])
+def test_an_integer_marker_of_at_least_2_passes(text):
+    """A later format raises the number, and every format from 2 on is read."""
+    pipeline = json.loads('{"schema": ' + text + ', "components": []}')
+    assert format_marker_problem(pipeline) is None
 
 
-@pytest.mark.parametrize('text', ['2.0', '2e0'])
+@pytest.mark.parametrize('text', ['2.0', '2e0', '2.0e0', '2.00', '20e-1', '0.2e1', '3.0'])
 def test_a_marker_written_as_a_whole_real_passes(text):
     """2.0 is the JSON number 2: a .pipe parsed here keeps it a float, and a JavaScript reader of the same file sends 2."""
     pipeline = json.loads('{"schema": ' + text + ', "components": []}')
@@ -205,21 +208,29 @@ def test_a_marker_written_as_a_whole_real_passes(text):
 
 
 @pytest.mark.parametrize(
-    'marker',
+    'text',
     [
-        pytest.param(True, id='a bool (True is an int in Python)'),
-        pytest.param(2.5, id='a real with a fraction'),
-        pytest.param(3.0, id='a whole real that is not 2'),
-        pytest.param(float('nan'), id='not a number'),
-        pytest.param('2', id='a string'),
-        pytest.param(None, id='null'),
-        pytest.param(1, id='another integer'),
-        pytest.param(3, id='the next integer'),
+        pytest.param('true', id='a bool (True is an int in Python)'),
+        pytest.param('false', id='false'),
+        pytest.param('2.5', id='a real with a fraction'),
+        pytest.param('1.9', id='a real below 2'),
+        pytest.param('1.0', id='a whole real below 2'),
+        pytest.param('1', id='an integer below 2'),
+        pytest.param('0', id='zero'),
+        pytest.param('-2', id='a negative integer'),
+        pytest.param('NaN', id='not a number'),
+        pytest.param('Infinity', id='an infinity'),
+        pytest.param('-Infinity', id='a negative infinity'),
+        pytest.param('1e400', id='an exponent that overflows to an infinity'),
+        pytest.param('2' + '0' * 400, id='an integer too large for a double'),
+        pytest.param('"2"', id='a string'),
+        pytest.param('null', id='null'),
     ],
 )
-def test_a_marker_that_is_not_the_number_2_is_refused(marker):
-    """The same set the engine refuses: only a JSON number equal to 2 with no fraction is the marker."""
-    assert format_marker_problem({'schema': marker, 'components': []}) == FORMAT_MARKER_MISSING
+def test_a_marker_that_is_no_integer_of_at_least_2_is_refused(text):
+    """The same set the engine refuses: a fraction, a number below 2, a non-finite number or no number at all."""
+    pipeline = json.loads('{"schema": ' + text + ', "components": []}')
+    assert format_marker_problem(pipeline) == FORMAT_MARKER_MISSING
 
 
 def test_no_marker_is_refused_and_a_registry_version_says_to_publish_again():

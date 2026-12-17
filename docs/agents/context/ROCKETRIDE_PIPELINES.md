@@ -362,7 +362,9 @@ flows through.
 
 Pipelines saved before this format stored a `profile` key, a block named after the profile
 and flat keys, plus a per-node `"parameters": {}` stub, and carried no format marker.
-Nothing converts them any more: a whole pipeline without `"schema": 2` at its root is
+Nothing converts them any more: a whole pipeline without `"schema": 2` at its root (a
+number with an integer value of at least 2: write `2`; `2.0` is the same marker; a fraction,
+a number below 2, a boolean, a string and `null` do not count) is
 refused at validate, start and publish with `This pipeline was saved without its format
 marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
 The engine holds the same rule, in the same words, on the paths it owns alone (a hand-made
