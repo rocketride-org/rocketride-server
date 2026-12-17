@@ -445,6 +445,30 @@ jobs:
         if: matrix.platform == 'ubuntu' && inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'nodes:test'))
         run: RR_NODES="$PWD/nodes/src/nodes" RR_TEST_AGE_DSN="$RR_TEST_AGE_1_6_DSN" ./dist/server/engine -m pytest nodes/test/test_rocketride_graph_live.py -v
 
+      # The long-running ai test files (packages/ai/tests/conftest.py,
+      # FULL_TEST_FILES: every case in one is marked `full`). The Test step
+      # above leaves them out (ai:test selects "not slow and not full"), and
+      # until this step nothing in CI ran them: a case in one of them failed
+      # on the branch for a day with every build green. Selected by the marker,
+      # so a file added to that list runs here with no change to this step. The
+      # tests marked `slow` are not part of it. About 7 minutes on a
+      # developer's Windows machine in one process (test_outbound.py 5 min
+      # 16 s, the other four together 1 min 57 s); the list's own comment
+      # measured 0.8 to 5.6 minutes a file on the hosted Linux runner.
+      #
+      # continue-on-error while the step is new: it reports and does not fail
+      # the job, so it is not yet part of what CI OK requires. Take that line
+      # out once the step has been green on the branch.
+      - name: Test the long-running ai tests
+        if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'ai:test'))
+        continue-on-error: true
+        env:
+          # As the Test step above sets them
+          RR_APIKEY: MYAPIKEY
+          ROCKETRIDE_APIKEY: MYAPIKEY
+          UV_LINK_MODE: copy
+        run: ${{ matrix.builder_cmd }} ai:run-pytest-full --pytest=-m --pytest=full --verbose --autoinstall ${{ matrix.platform == 'ubuntu' && '--system-compiler' || '' }}
+
       # The test servers' side of a failure. Printed rather than uploaded:
       # storage-cleanup.yml deletes artifacts after 3 days, the job log stays.
       # Workflow commands are stopped around each file so log lines stay inert.
