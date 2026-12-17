@@ -139,10 +139,17 @@ def pipe_version_of(files: Dict[str, bytes]) -> Tuple[Any, Dict[str, Any], Dict[
 
     The folder is zipped as a packer zips one, and read by the door's own reader
     (``pipe_bundle.read_pipe_bundle``: one ``.pipe`` at the root, the store block
-    checked, each file under its cap). The artifact and its manifest are then
-    what ``cmd_deploy._deploy_add_pipe`` makes of that bundle: a missing display
-    name filled with the file's stem, the default store block for a pipe that
-    carries none, and ``metadata.manifest`` shaped from the block.
+    checked, each file under its cap). The artifact is what
+    ``cmd_deploy._deploy_add_pipe`` makes of that bundle: a missing display name
+    filled with the file's stem, and the default store block for a pipe that
+    carries none.
+
+    The manifest is where a seed differs from a deploy: a seeded pipeline is
+    internal (the platform's own code calls it by name) and is NOT listed, so
+    its ``metadata.manifest`` is the name alone, the manifest of a version that
+    carries no listing (``pipe_bundle.is_listed``). The Catalog shows no row for
+    it, and it serves free, as an unlisted version does. The block's README and
+    icon are still stored with the version.
 
     Args:
         files: ``local_pipe_files``'s result.
@@ -153,7 +160,7 @@ def pipe_version_of(files: Dict[str, bytes]) -> Tuple[Any, Dict[str, Any], Dict[
     Raises:
         ValueError: The folder is no pipeline bundle, or its pipe is not a pipe.
     """
-    from ai.account.pipe_bundle import default_store_block, pipe_manifest, read_pipe_bundle, validate_store_block
+    from ai.account.pipe_bundle import default_store_block, read_pipe_bundle, validate_store_block
 
     data = io.BytesIO()
     with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -168,7 +175,7 @@ def pipe_version_of(files: Dict[str, bytes]) -> Tuple[Any, Dict[str, Any], Dict[
     if 'store' not in pipeline:
         pipeline = {**pipeline, 'store': default_store_block()}
     block = validate_store_block(pipeline)
-    return bundle, pipeline, block, pipe_manifest(pipeline, block)
+    return bundle, pipeline, block, {'name': str(pipeline['name'])}
 
 
 # =============================================================================

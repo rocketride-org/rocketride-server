@@ -38,7 +38,8 @@ import pytest
 
 from ai.account import seed_pipes
 from ai.account.oss import Account
-from ai.account.pipe_bundle import pipe_manifest, validate_store_block
+from ai.account.pipe_bundle import is_listed
+from ai.account.pipe_deploy import pipe_catalog_row
 from ai.account.seed_apps import PUBLIC_AUDIENCE, SEED_COMMENT
 from ai.account.store import Store
 
@@ -186,9 +187,12 @@ def test_a_version_holds_what_a_deploy_of_the_folder_writes(env):
 
     [row] = asyncio.run(account.deployments_versions('local', ALPHA))
     pipe = _pipe('agent-alpha')
-    # The artifact is the pipe as the file holds it, and its manifest is shaped from its store block by the door's rule
+    # The artifact is the pipe as the file holds it
     assert asyncio.run(account.deployments_artifact('local', ALPHA, 1)) == pipe
-    assert row['metadata']['manifest'] == pipe_manifest(pipe, validate_store_block(pipe))
+    # A seeded pipeline is internal: its manifest is the name alone, so it is not listed and the Catalog has no row for it
+    assert row['metadata']['manifest'] == {'name': pipe['name']}
+    assert not is_listed(row['metadata']['manifest'])
+    assert pipe_catalog_row(ALPHA, row) is None
     # The seed's own record: the folder's digest, its files all stored
     build = row['metadata']['build']
     assert (build['status'], build['seeded']) == ('ok', True)
