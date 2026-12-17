@@ -56,6 +56,51 @@ TEST_CASE("entry::a field of the wrong type is an error") {
 }
 
 //-----------------------------------------------------------------------------
+// THE DECLARED CONTENT TYPE RIDES ON THE ENTRY, AND NO SERIALIZED FORM OF IT.
+//
+// The data connection sets the type a pipe was opened with through
+// Entry.fromDict ("mimeType"), and the parse filter hands it to tika as its
+// hint for the type and the charset. It is a hint for that open, not a
+// property of the object: an entry's json never carries it, so nothing that
+// stores or forwards an entry's json changes.
+//-----------------------------------------------------------------------------
+TEST_CASE("entry::the declared content type is read from json, never written") {
+    const Url parent{"null://Stream"};
+    json::Value val(json::objectValue);
+    val["mimeType"] = "text/plain; charset=UTF-8";
+
+    SECTION("__fromJson sets it, parameters included") {
+        Entry entry{parent / "upload.txt"};
+        REQUIRE_FALSE(entry.mimeType);
+        REQUIRE_NO_ERROR(Entry::__fromJson(entry, val, true));
+        REQUIRE(entry.mimeType);
+        REQUIRE(entry.mimeType() == "text/plain; charset=UTF-8");
+    }
+
+    SECTION("an entry's json leaves it out") {
+        Entry entry{parent / "upload.txt"};
+        REQUIRE_NO_ERROR(Entry::__fromJson(entry, val, true));
+        json::Value out;
+        REQUIRE_NO_ERROR(entry.__toJson(out));
+        REQUIRE_FALSE(out.isMember("mimeType"));
+    }
+
+    SECTION("a reset clears it") {
+        Entry entry{parent / "upload.txt"};
+        REQUIRE_NO_ERROR(Entry::__fromJson(entry, val, true));
+        entry.reset();
+        REQUIRE_FALSE(entry.mimeType);
+    }
+
+    SECTION("a wrong type is an error, as for every field") {
+        Entry entry{parent / "upload.txt"};
+        json::Value bad(json::objectValue);
+        bad["mimeType"] = json::Value(json::objectValue);
+        REQUIRE(Entry::__fromJson(entry, bad, true));
+    }
+}
+
+//-----------------------------------------------------------------------------
 // A SYNC SCAN TYPE NOBODY DECLARED IS AN ERROR, NOT AN ABORT.
 //
 // Two readers take this field from outside the engine: the dict a Python

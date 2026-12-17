@@ -145,11 +145,26 @@ def test_a_marked_pipe_and_a_file_that_is_no_pipe_pass(tmp_path):
 
 
 def test_a_true_marker_is_no_number(tmp_path):
-    """``schema: true`` is not the marker: the door checks for the integer 2."""
+    """``schema: true`` is not the marker: the door checks for the number 2."""
     _write_app(str(tmp_path), _GOOD, {'a.pipe': json.dumps({'project_id': 'p1', 'schema': True})})
 
     report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
 
+    assert 'pipes' in _failed(report)
+
+
+def test_a_marker_written_2_0_is_the_marker(tmp_path):
+    """``schema: 2.0`` is the JSON number 2, which the door takes; 2.5 is not."""
+    # The text is written as a person would, since json.loads keeps 2.0 a float
+    whole = str(tmp_path / 'whole')
+    _write_app(whole, _GOOD, {'a.pipe': '{"project_id": "p1", "schema": 2.0, "components": []}'})
+    report = _app_pack.verify_app_source(whole, 'apps/clock')
+    assert report.ok, _failed(report)
+
+    # A real with a fraction is still no marker; its own workspace, as each app folder is made once
+    fraction = str(tmp_path / 'fraction')
+    _write_app(fraction, _GOOD, {'a.pipe': '{"project_id": "p1", "schema": 2.5, "components": []}'})
+    report = _app_pack.verify_app_source(fraction, 'apps/clock')
     assert 'pipes' in _failed(report)
 
 

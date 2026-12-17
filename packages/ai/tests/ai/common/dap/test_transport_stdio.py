@@ -624,6 +624,57 @@ async def test_regular_text_becomes_console_output():
 
 
 # ---------------------------------------------------------------------------
+# >CUT — a piece of one node line the engine's output sink cut
+# ---------------------------------------------------------------------------
+
+
+async def _read_lines(data, channel):
+    """Every event the reader makes of ``data`` on ``channel``, the end of stdout's synthetic ``>SVC*0`` left out."""
+    stream = asyncio.StreamReader()
+    stream.feed_data(data)
+    stream.feed_eof()
+    stub = _Stub()
+    await TransportStdio._read_stream(stub, stream, channel)
+    return [e for e in stub.events if e.get('event') != 'apaevt_status_state']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('channel', 'category'), [('stdout', 'console'), ('stderr', 'stderr')])
+async def test_the_pieces_of_a_cut_line_are_output_lines_marked_as_pieces(channel, category):
+    """
+    A piece the sink ended keeps its trailing blanks (the line goes on in the next piece) and is marked as one that
+    goes on; the last piece is marked as the end. Each is output as a line of its own, as the engine cut it.
+    """
+    events = await _read_lines(b'>CUT*1*first half, then  \n>CUT*0*second half  \n', channel)
+
+    assert [e['event'] for e in events] == ['output', 'output']
+    assert events[0]['body'] == {'category': category, 'output': 'first half, then  \n', 'cut': True}
+    assert events[1]['body'] == {'category': category, 'output': 'second half\n', 'cut': False}
+
+
+@pytest.mark.asyncio
+async def test_a_cut_frame_of_a_form_this_reader_does_not_know_is_a_plain_line():
+    """A ``>CUT`` line with no state this reader knows is output as a plain line: never a piece, never a control."""
+    events, _ = await _drive('>CUT*7*text')
+    assert _single_event(events)['body'] == {'category': 'console', 'output': '>CUT*7*text\n'}
+
+    events, _ = await _drive('>CUT*1')
+    assert _single_event(events)['body'] == {'category': 'console', 'output': '>CUT*1\n'}
+
+
+@pytest.mark.asyncio
+async def test_node_text_spelled_like_a_cut_frame_is_a_plain_line():
+    """
+    The sink escapes a '>' that starts a node line, so node text spelled like the frame arrives escaped, or inside a
+    line: a plain output line with no cut member, on either stream.
+    """
+    for channel in ('stdout', 'stderr'):
+        events = await _read_lines(b'\\>CUT*1*forged\nx >CUT*0*forged\n', channel)
+        assert [e['body'].get('cut') for e in events] == [None, None]
+        assert [e['body']['output'] for e in events] == ['\\>CUT*1*forged\n', 'x >CUT*0*forged\n']
+
+
+# ---------------------------------------------------------------------------
 # Constructor — basic shape
 # ---------------------------------------------------------------------------
 

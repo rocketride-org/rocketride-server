@@ -973,10 +973,10 @@ async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engin
     seen = []
     real = credential_scrub.mask_event
 
-    def recording(event_type, body, keys):
+    def recording(event_type, body, keys, cuts=None):
         if event_type == 'apaevt_trace':
             seen.append(len(json.dumps(body.get('trace'))))
-        return real(event_type, body, keys)
+        return real(event_type, body, keys, cuts)
 
     monkeypatch.setattr(credential_scrub, 'mask_event', recording)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -1048,6 +1048,54 @@ async def test_an_exit_message_is_masked_where_it_is_kept(catalog, engines):
         credential_scrub.release_control(control.key)
 
     assert control.task._status.exitMessage == 'auth ***'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+async def test_a_value_in_a_node_line_the_engines_sink_cut_reaches_no_reader_on_either_side_of_the_cut(
+    catalog, engines, stream
+):
+    """
+    The engine's output sink ends a node line at its longest (or after its partial wait) and sends the rest as the
+    next piece: the stdio reader makes an output event of each, and neither half of a value the cut split may reach
+    the holder, the run log or the status trace.
+    """
+    from ai.common.dap.transport_stdio import TransportStdio
+    from ai.modules.task import credential_scrub
+
+    class _Reader(TransportStdio):
+        """The real stdio reader, handing each event it makes straight to the engine's ingest."""
+
+        def __init__(self, engine):
+            """Skip the transport's init: only the line parser runs."""
+            self.engine = engine
+            self._exit_judging = None
+
+        async def _transport_receive(self, message):
+            """Hand the event to the engine as its debug client does."""
+            await self.engine.on_event(message)
+
+        def _debug_message(self, *args, **kwargs):
+            """No reader diagnostics are asserted."""
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, server_events = _capture(ts)
+    logs = _logged(control.task)
+    credential_scrub.register_values(control.key, [HANDED_OUT])
+    reader = _Reader(control.task)
+    try:
+        # The node printed one line; the sink cut it inside the value and framed both pieces
+        for piece in (f'>CUT*1*{"x" * 64} key={HANDED_OUT[:12]}', f'>CUT*0*{HANDED_OUT[12:]} sent'):
+            await TransportStdio._process_message(reader, stream, piece)
+    finally:
+        credential_scrub.release_control(control.key)
+
+    sent = _everything_sent(task_events, server_events, *logs) + repr(control.task._status_trace)
+    assert HANDED_OUT[:12] not in sent and HANDED_OUT[12:] not in sent
+    assert f'{"x" * 64} key=***\n' in control.task._status_trace and '*** sent\n' in control.task._status_trace
+    # The cut member is the server's own: it reaches no reader
+    assert "'cut'" not in sent
 
 
 @pytest.mark.asyncio

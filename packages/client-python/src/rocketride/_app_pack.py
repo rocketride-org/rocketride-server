@@ -1132,8 +1132,8 @@ def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
 
     The door lists every ``*.pipe`` entry that parses to a pipeline naming a
     ``project_id`` (wrapped in ``{"pipeline": ...}`` or flat) and refuses the
-    version when one lacks the root ``schema`` marker, the integer
-    ``PIPELINE_FORMAT_SCHEMA`` (``unmarked_pipe`` in ai/account/app_deploy.py).
+    version when one lacks the root ``schema`` marker, the number
+    ``PIPELINE_FORMAT_SCHEMA``, written ``2`` or ``2.0`` (``unmarked_pipe`` in ai/account/app_deploy.py).
     A ``.pipe`` that is not such a pipeline is passed over, as there.
 
     Args:
@@ -1158,9 +1158,10 @@ def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
         project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
         if not isinstance(project_id, str) or not project_id:
             continue
-        # step: the marker is exactly the integer (a bool is no number here)
+        # step: the marker is the JSON number 2, written 2 or 2.0 (json keeps 2.0 a float); the type is tested
+        # exactly because a bool is an int here and True must not read as a number
         marker = pipeline.get('schema')
-        if not (type(marker) is int and marker == PIPELINE_FORMAT_SCHEMA):
+        if not (type(marker) in (int, float) and marker == PIPELINE_FORMAT_SCHEMA):
             return f'{zip_path}: {_FORMAT_MARKER_MISSING}'
     return None
 
