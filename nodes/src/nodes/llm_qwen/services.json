@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_qwen://",
+	"protocol": "rocketride.llm_qwen://",
 	//
 	// Required:
 	//		Class type of the node - what it does

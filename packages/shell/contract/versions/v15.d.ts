@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T07:04:09.450Z
-// Source commit: 4bd5c4da38f40e6259f2dbe7c6487de4390e0ae4
+// Generated:     2026-12-17T06:27:47.877Z
+// Source commit: 405095547208815e294b06b7b33eb34461422703
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1962,7 +1962,7 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
-    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    /** The node's component (`rocketride.postgres`), when the server records it: what a Test for the node checks it needs. */
     provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
@@ -2151,7 +2151,7 @@ export interface PipelineControlConnection {
 export interface PipelineComponent {
     /** Unique identifier for this component within the pipeline */
     id: string;
-    /** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+    /** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
     provider: string;
     /** Human-readable component name */
     name?: string;
@@ -4146,14 +4146,14 @@ export interface ServiceSecretField {
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
 export interface ServiceSummary {
     /** Human-readable display name. */
     title: string;
-    /** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+    /** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
     protocol: string;
     /** URL prefix used for default URL mapping. */
     prefix: string;
@@ -4283,7 +4283,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-    /** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+    /** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
     services: Record<string, ServiceSummary>;
     /**
      * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
@@ -8952,7 +8952,7 @@ export declare class RocketRideClient extends DAPClient {
      * }
      *
      * // Render a node's icon
-     * const iconId = services['ocr']?.icon;
+     * const iconId = services['rocketride.ocr']?.icon;
      * if (iconId && icons?.[iconId]) {
      *   renderSvg(icons[iconId]);
      * }
@@ -8966,7 +8966,7 @@ export declare class RocketRideClient extends DAPClient {
      * the summary fields plus the dynamic configuration sections (schema +
      * UI schema per section) the configure panel needs.
      *
-     * @param service - Name of the service to retrieve (e.g., 'ocr', 'embed', 'chat')
+     * @param service - Full name of the service to retrieve (e.g., 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat')
      * @returns Promise resolving to the service definition
      * @throws Error if the request fails or server returns an error — an
      *         unknown service name is an error, not an undefined result
@@ -8974,7 +8974,7 @@ export declare class RocketRideClient extends DAPClient {
      * @example
      * ```typescript
      * // Get OCR service definition (config sections included)
-     * const ocr = await client.getService('ocr');
+     * const ocr = await client.getService('rocketride.ocr');
      * console.log('OCR sections:', Object.keys(ocr));
      * ```
      */
