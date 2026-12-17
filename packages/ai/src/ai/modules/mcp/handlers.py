@@ -352,7 +352,9 @@ async def _caller(engine: Any) -> Dict[str, Any]:
             # A call refused before any engine client was built: the rate-limit key names the user.
             key = identity.CALLER_KEY.get() or ''
             return {'user': key[5:] if key.startswith('user:') else None, 'org': None, 'team': None, 'key_scope': None}
-        return await asyncio.wait_for(engine.with_sdk(who), timeout=_IDENTITY_SECONDS)
+        found = await asyncio.wait_for(engine.with_sdk(who), timeout=_IDENTITY_SECONDS)
+        # Always the four keys, whatever the engine answered: the call log and analytics read them.
+        return {key: found.get(key) for key in ('user', 'org', 'team', 'key_scope')}
     except Exception:  # noqa: BLE001 - the call log never fails a call
         return {'user': None, 'org': None, 'team': None, 'key_scope': None}
 

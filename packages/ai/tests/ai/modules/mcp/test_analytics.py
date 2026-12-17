@@ -444,6 +444,26 @@ async def test_an_upload_request_is_rr_mcp_upload_requested_and_its_confirming_c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('answer', [{'catalog': []}, ['not', 'a', 'dict']])
+async def test_a_caller_lookup_of_an_unexpected_shape_never_fails_the_call(posthog, answer):
+    class _Odd:
+        async def with_sdk(self, call):
+            return answer
+
+    async def ok(call):
+        return Outcome({'ok': True})
+
+    registry = ToolRegistry()
+    registry.register('tool', 'a tool for tests', _Text, hints=_HINTS)(ok)
+    async with Client(build_mcp_server(_Odd, registry=registry)) as client:
+        result = await client.call_tool('tool', {})
+    [event] = _named(posthog.events(1), '$mcp_tool_call')
+
+    assert not result.is_error and event['properties']['rr_outcome'] == 'ok'
+    assert '$groups' not in event['properties']
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_tool_is_counted_without_its_name(posthog):
     async with Client(_server(_Who())) as client:
         await client.call_tool('made_up_tool_name', {})
