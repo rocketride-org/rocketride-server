@@ -652,8 +652,8 @@ async def test_a_foreign_or_unknown_control_id_is_permission_denied_never_not_fo
     for token in (control.control_id, '=control/' + 'e' * 32):
         with pytest.raises(PermissionError, match='not your control') as refused:
             await _opened(ts, theirs, token=token)
-        # One code for both, and never the not-found one
-        assert refused.value.code == TaskError.PERMISSION_DENIED
+        # Both are the same coded permission refusal, so a client stops asking and cannot tell them apart
+        assert isinstance(refused.value, TaskError) and refused.value.code == TaskError.PERMISSION_DENIED
     assert engine_log == []
 
     # The owner, and an operator, reach it
@@ -1814,6 +1814,7 @@ async def test_a_refresh_keeps_the_sessions_file_handles_and_another_person_clos
     await _signs_in(mine, _caller())
     close.assert_not_awaited()
 
+    # Another person closes them as a disconnect does: a write the session left open is discarded
     await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
     close.assert_awaited_once_with(1, discard=True)
 

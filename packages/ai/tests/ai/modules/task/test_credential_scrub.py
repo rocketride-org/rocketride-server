@@ -390,6 +390,38 @@ def test_the_longest_cut_tail_is_masked_whichever_form_it_begins(control):
     assert credential_scrub._mask_cut_tail('abcd-abcd', forms) == '***'
 
 
+#: A cut value and a shorter held value that overlaps it: one that begins it, and one that ends where it begins
+_CUT = 'abcdefgh' + '0123456789' * 10  # gitleaks:allow (a fixture)
+_OVERLAPS = {
+    'a held value begins the cut one': ('abcdefgh', _CUT[:60]),
+    'a held value ends inside the cut one': ('pre-held-abcdefgh', 'pre-held-' + _CUT[:51]),
+}
+
+
+@pytest.mark.parametrize('member', ['text', 'table'])
+@pytest.mark.parametrize(('held', 'ending'), list(_OVERLAPS.values()), ids=list(_OVERLAPS))
+def test_a_cut_value_overlapped_by_another_held_value_is_masked_to_the_end(control, member, held, ending):
+    """The cut tail is read in the text as it arrived: masking the overlapping value first would hide its start."""
+    credential_scrub.register_values(control, [held, _CUT])
+    text = 'x' * (2000 - len(ending)) + ending
+    body = _lane_trace(member, text)
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['data'][member] == 'x' * (2000 - len(ending)) + '***'
+
+
+@pytest.mark.parametrize(('held', 'ending'), list(_OVERLAPS.values()), ids=list(_OVERLAPS))
+def test_a_capped_preview_cut_inside_a_value_another_held_value_overlaps_is_masked_to_the_end(control, held, ending):
+    """The preview's cut tail is read before any whole form is masked, as a lane text's is."""
+    credential_scrub.register_values(control, [held, _CUT])
+    body = {'trace': {'truncated': True, 'originalBytes': 2_000_000, 'preview': '{"data": "lots of text ' + ending}}
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    assert body['trace']['preview'] == '{"data": "lots of text ***'
+
+
 def test_a_user_and_secret_in_an_http_basic_header_are_masked(control):
     """base64 of user:password in an Authorization header: the pair is held, in its base64 form among the rest."""
     credential_scrub.register_values(control, credential_scrub.handed_forms(['placeholder-password'], ['svc-user']))

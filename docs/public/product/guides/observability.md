@@ -73,11 +73,15 @@ traces are empty, which is the most common "why can't I replay this?" answer.
 ## Retention
 
 Runs are kept **7 days (dev streams) / 30 days (deploy continuums)**, within a
-size budget of ~1 GB per stream: past it the oldest data is evicted first,
-however many runs it spans (many small runs all stay; a run larger than the
-budget keeps its newest part). Reads below the horizon fail explicitly
-(`TraceExpired` on MCP, truncation markers in the SDKs) rather than returning
-partial silence.
+size budget of ~1 GB per stream: past it the oldest data is evicted first
+(a run larger than the budget keeps its newest part). A stream also holds at
+most 4,096 segments, and every run end seals at least one: once 4,096 runs (or
+fewer) have ended, the oldest runs' data is evicted even under the size budget
+and the age limit. The chapter index is shorter still: it lists only the newest
+512 runs, so an older run whose data is still held has no chapter to open it
+by. Reads below the
+horizon fail explicitly (`TraceExpired` on MCP, truncation markers in the SDKs)
+rather than returning partial silence.
 
 ## Which surface, when
 
