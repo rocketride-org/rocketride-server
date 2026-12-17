@@ -647,8 +647,8 @@ def test_publish_measures_every_source_node_an_address_can_name_beside_the_defau
 
     # hook1 is the default; hook2, unmarked, feeds a chain one past the engine's depth
     components = [
-        {'id': 'hook1', 'provider': 'webhook', 'config': {}},
-        {'id': 'hook2', 'provider': 'webhook', 'config': {}},
+        {'id': 'hook1', 'provider': 'rocketride.webhook', 'config': {}},
+        {'id': 'hook2', 'provider': 'rocketride.webhook', 'config': {}},
     ]
     for index in range(1, MAX_BIND_DEPTH + 2):
         components.append(_lane(f'p{index}', components[-1]['id']))
