@@ -271,6 +271,24 @@ class TestNestedSchema:
         items = _shown(_BOOKING, 'extras')['items']
         assert items['properties']['code']['enum'] == ['PARKING', 'SPA']
 
+    @pytest.mark.parametrize('name', ['anyOf', 'oneOf'])
+    def test_union_keyword_as_field_name_leaves_only_that_argument_shallow(self, name):
+        # CrewAI mistakes the field for a union and falls back to a description without any arguments.
+        filters = {'type': 'object', 'properties': {name: {'type': 'array', 'items': {'type': 'string'}}}}
+        schema = {'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}}
+
+        assert 'properties' not in _shown(schema, 'filters')
+        assert _shown(schema, 'filters')['type'] == 'object'
+        assert 'loyalty_id' in _shown(schema, 'guest')['properties']
+        args = {'filters': {name: ['x']}}
+        assert _schema_of(schema).model_validate(args).filters == args['filters']
+
+    @pytest.mark.parametrize('keyword', ['anyOf', 'oneOf'])
+    def test_union_keyword_as_schema_is_shown(self, keyword):
+        choice = {keyword: [{'type': 'string'}, {'type': 'integer'}]}
+        schema = {'type': 'object', 'properties': {'filters': {'type': 'object', 'properties': {'x': choice}}}}
+        assert _shown(schema, 'filters')['properties']['x'][keyword] == choice[keyword]
+
     def test_references_are_replaced(self):
         schema = {
             'type': 'object',
