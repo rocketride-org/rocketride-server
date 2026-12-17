@@ -40,6 +40,7 @@ parity with the TypeScript CLI's ``src/cli/commands/auth.ts``.
 import html
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -210,8 +211,9 @@ def web_app_url_for(server_base: str) -> str:
     The web app a signed-in user should land on for a server.
 
     The cloud API (CONST_DEFAULT_WEB_CLOUD) is fronted by the cloud web app at
-    rocketride.ai; any other server serves its web app from its own origin.
-    Mirrors the TypeScript CLI's webAppUrlFor.
+    rocketride.ai; any other server serves its web app from its own origin,
+    without any ``user:password@`` the connection address carries (the URL
+    is printed and opened). Mirrors the TypeScript CLI's webAppUrlFor.
 
     Args:
         server_base: The server's http(s) origin (to_http_base of its URI).
@@ -221,7 +223,7 @@ def web_app_url_for(server_base: str) -> str:
     """
     from ...core.constants import CONST_DEFAULT_WEB_CLOUD
 
-    origin = server_base.rstrip('/')
+    origin = re.sub(r'^([a-z][a-z0-9+.-]*://)[^/?#]*@', r'\1', server_base.rstrip('/'), flags=re.IGNORECASE)
     return (
         _CLOUD_WEB_APP_URL if _canonical_origin(origin) == _canonical_origin(CONST_DEFAULT_WEB_CLOUD) else f'{origin}/'
     )

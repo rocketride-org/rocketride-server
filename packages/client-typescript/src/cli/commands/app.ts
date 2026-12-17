@@ -40,9 +40,9 @@
 
 import { Command } from 'commander';
 import type { RocketRideClient } from '../../client/client';
-import { parseRegistryVersion, pickPublishVersion } from '../../client/deploy-helpers';
+import { parseRegistryVersion, pickPublishVersion, registryIdOf } from '../../client/deploy-helpers';
 import { addConnectionOptions, addDeployConnectionOptions, addJsonOption, connectClient, connectDeploy, formatWhen, onInterrupt, runCliCommand } from '../common';
-import { openBrowser } from './auth';
+import { openBrowser, webAppUrlFor } from './auth';
 import type { ConnectionOptions } from '../common';
 import type { Output } from '../output';
 import { toHttpBase } from '../../../../client-common/typescript/src/provision';
@@ -172,11 +172,25 @@ async function resolveVersion(client: RocketRideClient, appId: string, version: 
  * @param out - Command output.
  */
 async function waitForBuild(client: RocketRideClient, appId: string, registryVersion: number, out: Output): Promise<void> {
-	await client.waitForAppBuild(appId, registryVersion, {
-		onStatus: (status) => {
-			if (status !== 'ok') out.line(`  build v${registryVersion}: ${status || 'pending'}...`);
-		},
-	});
+	try {
+		await client.waitForAppBuild(appId, registryVersion, {
+			onStatus: (status) => {
+				if (status !== 'ok') out.line(`  build v${registryVersion}: ${status || 'pending'}...`);
+			},
+		});
+	} catch (err) {
+		// The SDK throws this for a failed build status or a failed version state alike
+		if (!(err instanceof Error && err.message.includes('failed its server build'))) throw err;
+		// The SDK's message names an SDK call: print the log here and name the CLI step
+		// (the log is a courtesy; when it cannot be read, the failed build is still what is reported)
+		const log = await client.buildLog(appId, registryVersion).then(
+			(result) => result.log,
+			() => ''
+		);
+		// On stderr, beside the error, so a --json caller reads it too
+		if (log) console.error(log);
+		throw Object.assign(new Error(`Version ${registryVersion} of ${appId} failed its server build`), { hint: 'fix the app and deploy it again' });
+	}
 }
 
 /**
@@ -210,7 +224,8 @@ export interface AppDeployOptions extends AppVerbOptions {
 
 /**
  * `app deploy`: pack the app's source, deploy it as the next registry
- * version, and optionally publish it once the server build finishes.
+ * version, and optionally publish it once the server build finishes,
+ * ending with the link that opens it.
  *
  * @param ref - The `[app]` argument.
  * @param options - Parsed command options.
@@ -223,6 +238,11 @@ export async function executeAppDeploy(ref: string | undefined, options: AppDepl
 	if (!folder) return out.fail(`${appId} has no working copy here to deploy`, 'pass the app folder');
 	const client = await connectDeploy(options, out);
 	if (!client) return 1;
+	// The server files the app as <developerId>.<slug>: read the id first, so an
+	// organization without one stops before anything is packed or uploaded
+	const { developerId } = await client.developerStatus();
+	if (!developerId) return out.fail('Your organization has no developer id yet; every app is deployed under one', 'an org admin sets it once with: npx rocketride app developer register <id>');
+	const fullId = registryIdOf(appId, developerId);
 
 	const result = await client.deploy.addApp(folder, {
 		workspaceRoot: options.workspace ?? process.cwd(),
@@ -235,12 +255,27 @@ export async function executeAppDeploy(ref: string | undefined, options: AppDepl
 	out.line(`Deployed ${appId} v${entry?.registryVersion ?? '?'}${entry?.appVersion ? ` (app ${entry.appVersion})` : ''}; server build ${entry?.buildStatus || 'queued'}.`);
 
 	let publish: Record<string, unknown> | undefined;
+	let url: string | undefined;
 	if (target) {
-		publish = await publishWhenBuilt(client, appId, parseRegistryVersion(registryVersion), target, out);
+		if (entry?.registryVersion == null) return out.fail('The deploy reply carries no registry version, so nothing was published', 'deploy again');
+		const version = parseRegistryVersion(registryVersion);
+		await waitForBuild(client, fullId, version, out);
+		try {
+			({ publish } = await client.publishApp(fullId, version, target));
+		} catch (err) {
+			// A refused @public has its cause in the server's sentence (store review, public pages);
+			// deploying again would be refused the same way, so no step is offered for it
+			const state = `${fullId} v${version} is deployed and built but not published`;
+			return out.fail(err instanceof Error ? err.message : String(err), target === '@public' ? state : `${state}; deploy again with --publish @me, @<team>, =team/<tid> or @org`);
+		}
+		out.line(`Published ${fullId} v${version} to ${target}.`);
+		url = `${webAppUrlFor(toHttpBase(String(options.uri)))}?appid=${fullId}`;
+		out.line(`Open: ${url}`);
+		if (target === '@me') out.line('Only you can open it. To share it with a team, deploy with --publish @<team>.');
 	} else {
-		out.line(`Deploying activates nothing — publish it with: rocketride app publish ${appId} ${entry?.registryVersion ?? '<version>'} --to @me`);
+		out.line('Deploying activates nothing — to publish, run this deploy again with --publish @me');
 	}
-	out.result({ appId, registryVersion: entry?.registryVersion, appVersion: entry?.appVersion, buildStatus: entry?.buildStatus, ...(publish && { publish }) });
+	out.result({ appId, registryVersion: entry?.registryVersion, appVersion: entry?.appVersion, buildStatus: entry?.buildStatus, ...(publish && { publish }), ...(url && { url }) });
 	return 0;
 }
 
@@ -654,7 +689,7 @@ serving the app; a team or @public binding can keep it on your desktop.`,
 		.command('deploy [app]')
 		.description("Pack an app's source and deploy it as the next registry version")
 		.option('--comment <text>', 'What-changed note kept in the registry')
-		.option('--publish <target>', 'After the server build finishes, publish to @me, @<team>, =team/<tid>, or @public')
+		.option('--publish <target>', 'After the server build finishes, publish to @me, @<team>, =team/<tid>, @org or @public')
 		.option('--verbose', 'Narrate every pack step (include checks, per-file adds, totals)')
 		.option(workspaceOption, workspaceHelp)
 		.action(async (app, options) => {
@@ -666,7 +701,7 @@ serving the app; a team or @public binding can keep it on your desktop.`,
 	const publishCmd = appCmd
 		.command('publish [app] [version]')
 		.description('Publish a version to an audience (default: newest version, to @me; waits for its build)')
-		.option('--to <target>', '@me, @<team>, =team/<tid>, or @public', '@me')
+		.option('--to <target>', '@me, @<team>, =team/<tid>, @org or @public', '@me')
 		.option(workspaceOption, workspaceHelp)
 		.action(async (app, version, options) => {
 			await runCliCommand(options, (out) => executeAppPublish(app, version, options, out));

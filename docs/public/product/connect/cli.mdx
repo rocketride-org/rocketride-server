@@ -676,8 +676,8 @@ Sub-commands:
 
 Use `app` to build and ship apps from a terminal, with the same steps as the
 [App Builder](/guides/apps/app-builder). The Python CLI has only `create`,
-`verify`, and `deploy`, and its `verify` has no `--store` and its `deploy` has
-no `--publish`. The other sub-commands need the TypeScript CLI
+`verify`, and `deploy`, and its `verify` has no `--store`. The other
+sub-commands need the TypeScript CLI
 (`npx rocketride`).
 
 ```bash
@@ -687,6 +687,12 @@ rocketride app verify clock                 # check the app without deploying it
 rocketride app deploy clock --publish @me   # deploy, wait for the server build, publish to yourself
 rocketride app versions clock
 ```
+
+With `--publish`, `app deploy` ends with the link that opens the app
+(`Open: <web app>/?appid=<developer id>.<slug>`, and `url` in `--json`), or,
+when the server build fails, with the build log on stderr. If your organization has no
+developer id yet, `app deploy` stops before uploading anything; an org admin
+sets one with `npx rocketride app developer register <id>`.
 
 `[app]` is an app folder, an app id, the app's name, or nothing for the
 current directory. In the Python CLI, `verify` and `deploy` take only an app
