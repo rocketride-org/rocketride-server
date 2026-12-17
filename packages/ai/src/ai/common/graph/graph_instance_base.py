@@ -695,12 +695,12 @@ class GraphInstanceBase(IInstanceBase, ABC):
             # The EXPLAIN repair loop gave up: `query` still holds the broken Cypher,
             # not an answer. Emit the error instead of printing it as a prose answer.
             if generated.get('error'):
-                self._emitError(generated['error'], lanes)
+                self._emitError(generated['error'], lanes, written)
                 return
             # The LLM claimed a valid query but it carries a write/admin clause: same
             # rule — surface the rejection, never emit the unsafe query as prose.
             if is_valid and query and not is_cypher_safe(query):
-                self._emitError('Generated query contains write or admin clauses', lanes)
+                self._emitError('Generated query contains write or admin clauses', lanes, written)
                 return
 
             executed = is_valid and bool(query)
@@ -730,13 +730,15 @@ class GraphInstanceBase(IInstanceBase, ABC):
             error(f'Error handling question: {e}')
             self._emitError(_QUESTION_FAILED, unwritten)
 
-    def _emitError(self, message: str, lanes) -> None:
+    def _emitError(self, message: str, lanes, written: Optional[Set[str]] = None) -> None:
         """
         Emit a validation/safety error to the wired lanes, never a broken query as prose.
 
         Args:
             message: The sentence the caller reads.
             lanes: The wired output lanes.
+            written: When given, each lane is added to it once its write returned, so a
+                failure of a later write is not reported again on a lane this message reached.
 
         Raises:
             _QuestionFailed: Neither the text nor the answers lane is wired, so no
@@ -746,12 +748,16 @@ class GraphInstanceBase(IInstanceBase, ABC):
         # A table carries no error: with no text or answers lane the object itself fails
         if 'text' not in lanes and 'answers' not in lanes:
             raise _QuestionFailed(message)
+        # Each lane is recorded once its write has gone out, as an answer's lanes are (_emit)
+        written = written if written is not None else set()
         if 'text' in lanes:
             self.instance.writeText(message)
+            written.add('text')
         if 'answers' in lanes:
             answer = Answer()
             answer.setAnswer(json.dumps({'error': message}))
             self.instance.writeAnswers(answer)
+            written.add('answers')
 
     def _answerExecute(self, statement: str, lanes) -> None:
         """Run a raw statement from the EXECUTE lane path and emit the result."""

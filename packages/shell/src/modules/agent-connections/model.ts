@@ -470,13 +470,20 @@ export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsCont
 }
 
 /**
+ * The mark the server lists for a per-call node in place of its targets: "any
+ * target its connection lists" (the server's `PER_CALL_SCOPE`). Never a target.
+ */
+const PER_CALL_SCOPE = '/per-call';
+
+/**
  * The scopes a node needs that a connection does not allow: the server's
  * rule for a run (`needs additional access`). The server always says what a
  * connection allows, and one that lists nothing allows nothing; only a
  * connection with no `grants` at all (a stand-in's) is taken to allow anything.
  * On every type, an entry holding a pattern character is a pattern (`*`
  * covers every bucket) and any other entry admits only its own name
- * ({@link scopeAdmitted}).
+ * ({@link scopeAdmitted}). A per-call node's mark is missing only when the
+ * connection lists nothing beyond the names the node asks for.
  *
  * @param connection - The connection.
  * @param node - The node.
@@ -486,7 +493,14 @@ export function resolveChoices(choices: INodeChoices, ctx: IAgentConnectionsCont
 export function missingScopes(connection: IConnection, node: Pick<IAgentNode, 'scopes'>, type: IConnectionType | undefined): string[] {
 	const grants = connection.grants;
 	if (!grants) return [];
-	return node.scopes.filter((scope) => !scopeAdmitted(grants, scope, type?.scopePatterns === true));
+	// A per-call node asks for the mark and its fixed names only: every other entry of its list is a name
+	const names = node.scopes.filter((scope) => scope !== PER_CALL_SCOPE);
+	return node.scopes.filter((scope) => {
+		// The mark is no target (it holds a '/', which no target may): the server's rule for it is that the
+		// connection lists at least one target beyond the names the node asks for (lists_no_target)
+		if (scope === PER_CALL_SCOPE) return !grants.some((grant) => !names.includes(grant));
+		return !scopeAdmitted(grants, scope, type?.scopePatterns === true);
+	});
 }
 
 /**

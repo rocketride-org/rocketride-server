@@ -1241,11 +1241,16 @@ before authoring the `.pipe` content itself, and
 **Catalog nodes only.** A store app's pipelines may use only catalog nodes:
 the nodes that ship with the engine (`nodes/src/nodes` in the server repo;
 the node catalog on the docs site). A custom node (published to one
-server with `rocketride deploy add <node>.rrnode --kind node`, or read
-from the node sources a server is started with, `--nodes=<folder>`)
-exists only on that server. A node folder written by hand into the
-engine's own `nodes/` directory is never loaded: that directory holds
-the nodes runs download from the server. RocketRide
+server with `rocketride deploy add <node>.rrnode --kind node --deploy-to @me`,
+or read from the node sources a server is started with, `--nodes=<folder>`)
+exists only on that server. Without `--deploy-to` the upload is a version
+no audience is served: a pipeline that names the node is refused until
+the version is published to one (`@me`, a team, `@public`). A node folder
+written by hand into the engine's own `nodes/` directory is not a way to
+add a node: that directory holds the nodes runs download from the server,
+and a hand-written folder there is read only by a task on the engine's host
+that is served a node of the same name, in place of the served version.
+RocketRide
 Cloud loads none, and also refuses the few catalog nodes marked `nosaas`,
 so being in the catalog is necessary, not sufficient. Store reviewers
 reject a submission whose pipelines reference a provider outside the
@@ -1311,8 +1316,11 @@ and debugger events do not reset it. The task stops after approximately
 `ttl` seconds without that activity, and its billing ends when the task
 stops. The server checks a task's idle time when its `ttl` runs out, so
 the stop begins within a fraction of a second after `ttl`, never before
-it. A long step that emits nothing can still hit it:
-size `ttl` to your longest quiet step.
+it. A data request still in flight is never stopped: the task is looked
+at again one `ttl` later, and the idle clock starts over when the request
+ends, so `ttl` does not bound how long one request runs or what it costs.
+A long step that emits nothing after its request has returned can still
+hit it: size `ttl` to your longest quiet step.
 
 ### One task for everyone vs a task per user
 
@@ -1513,7 +1521,9 @@ when a schedule exists. It ends when the pipeline finishes or the task is
 terminated. To apply a configured timeout, start it through its schedule
 (see 'The team-service pattern' below). The scheduled timeout counts
 from the last pipeline data request; emitted events do not reset it. A
-long processing step can therefore be cut off even while emitting events.
+long processing step can therefore be cut off even while emitting events,
+once the request that started it has returned; a request still in flight
+is never stopped, however long it runs.
 The timeout is checked as described above: the stop begins within a
 fraction of a second after it. The `apaevt_task` end event carries `reason: 'ttl'`
 when a timeout ended the run. An absent reason does not establish a crash:

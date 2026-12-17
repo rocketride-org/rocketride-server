@@ -815,6 +815,16 @@ test('what a connection allows admits a bucket by its own name or by a pattern i
 	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, { ...BUCKETS, scopePatterns: undefined }), []);
 	assert.deepEqual(missingScopes(conn([EVERY_SCOPE]), photos, undefined), []);
 
+	// A per-call node lists its names and the server's mark, which is no target. Failing first: the mark holds a
+	// '/', so it was admitted by nothing and every connection with a list showed the node as missing access
+	const perCall = { scopes: ['read', '/per-call'] };
+	assert.deepEqual(missingScopes(conn(['read', 'photos']), perCall, BUCKETS), []);
+	assert.deepEqual(missingScopes(conn(['read', 'logs-*']), perCall, BUCKETS), []);
+	// The server's rule: a connection that lists nothing beyond the names the node asks for lists no target
+	assert.deepEqual(missingScopes(conn(['read']), perCall, BUCKETS), ['/per-call']);
+	assert.deepEqual(missingScopes(conn([]), perCall, BUCKETS), ['read', '/per-call']);
+	assert.deepEqual(missingScopes(conn(['photos']), perCall, BUCKETS), ['read']);
+
 	// The row and the node panel's section read the same rule: set, with no Allow
 	const node: IAgentNode = { nodeId: 's1', title: 'Photos', type: 's3', scopes: ['photos'], choices: { user: 'c3', teams: {} } };
 	const every = connectionIndex([conn([EVERY_SCOPE])]);

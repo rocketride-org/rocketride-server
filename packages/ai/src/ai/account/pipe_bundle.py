@@ -273,6 +273,11 @@ def validate_store_block(pipeline: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     # Step 3: the listing's text within its bounds: the pipe's title and description, then the block's fields
     root = {key: pipeline[key] for key in ('name', 'description') if key in pipeline}
+    # Text or nothing: the manifest writes either as str(value), so a list would be published as its repr,
+    # brackets and quotes included, and the length check below reads strings only. null means none, as before
+    for key, value in root.items():
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f'pipeline.{key} must be a string')
     problems = listing_text_problems(root, 'pipeline.') + listing_text_problems(out, 'store.')
     if problems:
         raise ValueError('; '.join(problems))

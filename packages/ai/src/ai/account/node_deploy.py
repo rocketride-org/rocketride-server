@@ -60,9 +60,14 @@ MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
 _INSTANCE_MODULES = ('IInstance.py', 'IInstance/__init__.py')
 
 # The sources the engine imports by name for a node, by path inside it: the node's package, its global, its
-# instance (either form), its endpoint and its validator. Only these are compiled and size-limited at upload: any
-# other .py (a helper, a fixture, a template) is imported, if ever, by the node's own code
-_ENGINE_IMPORTED_MODULES = frozenset({'__init__.py', 'IGlobal.py', *_INSTANCE_MODULES, 'IEndpoint.py', 'IValidator.py'})
+# instance, its endpoint and its validator. The engine imports each by its dotted name (nodes.<module>.IGlobal),
+# which a module file and a package folder both answer, so both forms of each are here. Only these are compiled
+# and size-limited at upload: any other .py (a helper, a fixture, a template) is imported, if ever, by the
+# node's own code
+_ENGINE_IMPORTED_MODULES = frozenset(
+    {'__init__.py', *_INSTANCE_MODULES}
+    | {form for name in ('IGlobal', 'IEndpoint', 'IValidator') for form in (f'{name}.py', f'{name}/__init__.py')}
+)
 
 # A requirement line that names an index, a direct reference (name @ ...), a URL or a local path, instead of a package
 _UNSAFE_REQUIREMENT = re.compile(r'^\s*[-.~]|[/\\@]|\bfile:', re.IGNORECASE)

@@ -789,7 +789,12 @@ class AzureBlobStore(IStore):
             client = self._get_client()
             container_client = client.get_container_client(self._container)
 
-            blob_prefix = self._get_blob_name(prefix) if prefix else self._prefix
+            # The store's root is everything under ``<prefix>/``: the bare prefix would also match a sibling
+            # (``tenant`` matches ``tenant-other/b.txt``), listed as a name no file of this store has
+            if prefix:
+                blob_prefix = self._get_blob_name(prefix)
+            else:
+                blob_prefix = f'{self._prefix}/' if self._prefix else ''
 
             files = []
             blob_list = await asyncio.to_thread(container_client.list_blobs, name_starts_with=blob_prefix)
