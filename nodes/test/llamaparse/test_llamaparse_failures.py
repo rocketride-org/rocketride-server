@@ -268,6 +268,42 @@ def test_a_failed_parse_raises_from_the_parser_and_is_never_a_result(parser_modu
     assert parser_module.booked == []
 
 
+def test_a_later_documents_call_on_a_failed_object_parses_and_writes_nothing(parser_module, monkeypatch):
+    """After a parse failed the object, a later documents call on it loads nothing, writes nothing and forwards nothing."""
+    # Step 1: an object whose completion code marks it failed, as the engine's entry does
+    codes: List[str] = []
+    entry = SimpleNamespace(fileName='a.pdf', size=10, objectFailed=False)
+
+    def fail(code: str) -> None:
+        """Record the completion code and mark the object failed."""
+        codes.append(code)
+        entry.objectFailed = True
+
+    entry.completionCode = fail
+
+    # Step 2: an instance whose first load fails and whose next load would find text
+    instance_module = importlib.import_module('nodes.llamaparse.IInstance')
+    instance = instance_module.IInstance()
+    instance.IGlobal = SimpleNamespace(_parserLock=threading.Lock())
+    client = _ScriptedLlamaParse([_raises(_http_500()), _documents('late text')])
+    instance._call_parser = parser_module.Parser('llamaparse', {}, client, ProcessApi())
+    instance.instance = _Lanes({'documents', 'text'})
+    prevented: List[bool] = []
+    monkeypatch.setattr(instance, 'preventDefault', lambda: prevented.append(True) or 'prevented', raising=False)
+    instance.open(entry)
+
+    # Step 3: two documents calls on the one object; the first fails it
+    document = _Doc(base64.b64encode(_PDF).decode())
+    instance.writeDocuments([document])
+    result = instance.writeDocuments([document])
+
+    # The second call loaded nothing, wrote nothing and still kept the originals from passing through
+    assert len(codes) == 1
+    assert len(client.loads) == 1
+    assert instance.instance.written == []
+    assert result == 'prevented' and prevented == [True, True]
+
+
 @pytest.mark.parametrize(
     ('failure', 'said'),
     [

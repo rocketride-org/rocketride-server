@@ -1170,6 +1170,19 @@ class TestDeleteVersion:
         assert (await backend.publish('org-1', 'acme.brandy', APP, ACTOR))['version'] == 2
         assert v1['version'] == 1
 
+    @pytest.mark.asyncio
+    async def test_delete_never_frees_the_number_of_a_legacy_meta(self, backend, store):
+        """A meta with no nextVersion keeps the number of its deleted highest version: the next publish is past it."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        # A meta written before the counter existed carries none: strip it as the upgrade finds it
+        path = backend._meta_path('org-1', 'acme.proj-1')
+        meta = json.loads(await store.read_file(path))
+        del meta['nextVersion']
+        await store.write_file(path, json.dumps(meta))
+
+        await backend.delete_version('org-1', 'acme.proj-1', 1, ACTOR)
+        assert (await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR))['version'] == 2
+
     def test_delete_block_of_is_the_shared_rule(self):
         """Both editions refuse through this one function (the saas twin imports it)."""
         free = {'version': 5, 'state': 'private', 'metadata': {'build': {'status': 'ok'}}}

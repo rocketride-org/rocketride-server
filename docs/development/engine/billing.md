@@ -42,7 +42,7 @@ A published pipeline or app is often served by **one shared engine** handling ma
 
 - **GPU** work is charged to the request that asked for it.
 - **CPU** is charged by what each request used. The engine measures how much CPU each request's own work took. The platform measures what the whole engine used, and the engine's total is what gets billed:
-  - Each request pays its own measured CPU, including the CPU of any programs it started.
+  - Each request's measured CPU, including the CPU of any programs it started, sets its share of the period in which the engine reports it. The platform can measure a started program's CPU in a different period than the one the engine reports it in; that CPU is then shared among the requests of the period the platform measured it in, so the request that started the program does not always pay for it.
   - Some CPU belongs to no single request (housekeeping, background work). That remainder is shared out **in proportion to how much each request used** in that period, never split evenly.
   - If the requests' own figures add up to more than the engine actually used, everyone's figure is scaled down, so the total charged is never more than the machine really used.
 - **A request that wasn't running in a period pays nothing for that period.**

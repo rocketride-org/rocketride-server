@@ -21,9 +21,12 @@ run's continuum). Individual runs are
 **chapters** (tracks) inside the stream; there are no per-run log files. The log
 survives disconnects and server restarts, powers replay of past runs through the
 same panels that render live monitoring, and is retained by size (the last ~1 GB
-of the stream, however many runs that is) plus a history age (7 days dev /
-30 days deploy). The oldest data goes first: a run larger than the budget keeps
-its newest part, and a read from its beginning returns `truncatedAtSeq`.
+of the stream), by a history age (7 days dev / 30 days deploy) and by count (at
+most 4,096 segments; every run end seals at least one, so once 4,096 runs or
+fewer have ended the oldest go even under the size and age limits). The oldest
+data goes first: a run larger than the budget keeps its newest part, and a read
+from its beginning returns `truncatedAtSeq`. `chapters()` lists only the newest
+512 runs, even when older runs' data is still held.
 
 A status event that has grown past the per-event cap (64 KB) is stored cut: it
 carries `__truncated: true`, keeps the newest `errors` and `warnings`, and
