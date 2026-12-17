@@ -140,6 +140,31 @@ Per-module equivalents when you only touched one area:
 ./builder server:test
 ```
 
+### The long tests (not part of any PR or push run)
+
+The test step above runs `./builder test`, which leaves out the long-running
+tests: the cases marked `full` (and, in the ai suite, `slow`), and the node
+tests in `test_*_full` files. Each module has a task that runs them and then
+its ordinary suite:
+
+```bash
+./builder ai:test-full
+./builder nodes:test-full
+./builder client-python:test-full
+./builder client-typescript:test-full
+```
+
+No pull request run and no push run calls any of them, so a green PR says
+nothing about these tests. Run the one for the area you changed before you
+merge a change to what it covers (outbound proxy and CA settings, the OSS
+default grant, task crashes, engine statuses, frame injection, and the timing
+bounds are all among the ai cases marked `full`).
+
+For scale, measured on 2026-12-16 while a step ran them in every build: the ai
+cases marked `full` are 359 cases in 49 files and took 12 minutes on the
+Windows runner, 13 on Ubuntu and 17 on macOS. The other three tasks have never
+run in CI and have no measured time.
+
 ### Shell API contract — `shell-contract` (blocking, code PRs only)
 
 ```bash
