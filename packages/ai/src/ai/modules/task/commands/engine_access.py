@@ -42,7 +42,13 @@ if TYPE_CHECKING:
 
 
 async def engine_for(
-    conn, control: 'TaskControl', perm: str, *, epoch: Optional[int] = None, refusal: str = ''
+    conn,
+    control: 'TaskControl',
+    perm: str,
+    *,
+    epoch: Optional[int] = None,
+    refusal: str = '',
+    data: bool = False,
 ) -> 'TaskEngine':
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
@@ -61,6 +67,8 @@ async def engine_for(
         epoch: The handler's ``_session_epoch`` snapshot; None checks nothing
             (a handler with no await before this call).
         refusal: The ``SessionChanged`` message when the epoch moved.
+        data: The request carries a caller's data (an open, a one-frame request, a submit): the engine
+            that starts is refused when its source drives itself (:func:`refuse_data_to_self_driven`).
 
     Returns:
         TaskEngine: The engine under the control's hold.
@@ -68,6 +76,7 @@ async def engine_for(
     Raises:
         SessionChanged: ``epoch`` is not the connection's any more.
         PermissionError: The caller no longer holds ``perm`` on the team.
+        TaskError: TASK_INVALID_ARGUMENT when ``data`` is sent to an engine whose source drives itself.
         TaskError: The engine could not start (``ensure_engine``).
     """
     # Step 0: the session the handler resolved the control for, still
@@ -83,6 +92,11 @@ async def engine_for(
         # The session the frame was resolved for, still (the waits before this may have let another in)
         if epoch is not None:
             require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
+        # The caller's early data check read the shape before the waits; a restart that finished during them
+        # may have moved the control to a listener or a scan, which would start here and leave the data
+        # waiting for a target it never binds. Refused on the shape that will actually start
+        if data and getattr(shape, 'self_driven', False):
+            raise _data_refusal(control)
         if _team_self_driven(control, shape):
             conn.verify_team_permission(control.teamId, 'task.control')
 
@@ -105,6 +119,8 @@ def refuse_data_to_self_driven(control: 'TaskControl') -> None:
     (``EngineShape.self_driven``): the shape a moved control's next request
     starts, else its engine's. Called before a dormant engine is started for
     the data, by the frames that carry data only (a tool call carries none).
+    The common case, answered early: :func:`engine_for` (``data=True``) checks
+    again the shape that starts, after the waits a restart can finish in.
 
     Args:
         control: The caller's control.
@@ -119,7 +135,12 @@ def refuse_data_to_self_driven(control: 'TaskControl') -> None:
         return
 
     # Step 2: a bad target, named by the source the run starts from
-    raise TaskError(
+    raise _data_refusal(control)
+
+
+def _data_refusal(control: 'TaskControl') -> TaskError:
+    """The refusal of a caller's data for a run whose source drives itself, naming the source."""
+    return TaskError(
         TaskError.INVALID_ARGUMENT,
         f'The source "{control.source}" ({control.provider}) of {control.address} drives itself (a listener or '
         'a scan) and takes no data: nothing can be sent to it. Send to a pipeline whose source takes data, '

@@ -482,123 +482,34 @@ develop; no wait outlasts the call's own timeout, which the door sets before
 every statement, so a lock_timeout longer than the time left ends as that
 timeout instead).
 
-### Memory on the server
+### Limits on the server
 
-Each connection the door opens to PostgreSQL goes through a gate inside the
-RocketRide server, on a loopback port only that connection's one-time password
-opens. A flood of other connections to that port arriving within the door's
-own first round trip can make that one connect fail; it fails as any
-connect does, and the node's next call connects again.
+Every statement goes through the RocketRide server, which holds each one to
+fixed limits. None of them is a setting, of the node or of the server:
 
-The rows a database operation reads take memory on the RocketRide server from
-one shared pool, `RR_DOORS_MEMORY_BYTES` (2 GiB by default). At most 32
-operations read rows at once, and one operation's largest reservation is
-384 MiB: a door cursor's full 64 MiB page and the 64 MiB row past it, each at
-3.0 times its bytes (a json value's cost while it is shaped; text costs 2.0
-times its reply, whatever its characters); the pool caps the sum. The pool has
-a floor of 1536 MiB (about 1.6 GB, `MIN_MEMORY_BYTES`): four of the largest
-single operation's reservation. At the default 2 GiB, each organization's
-512 MiB holds one operation at its very largest and 128 MiB beside it, or,
-more commonly, two 64 MiB text results (128 MiB each) and a 64 MiB json one
-(192 MiB); four organizations at their caps fill the pool. A read's and an
-execute's query rows come from the database the way a cursor's do, a large
-row in parts written straight to the reply, so they cost the same as a
-cursor's page and the results are unchanged. A single value too large for
-any one share of the pool is refused at once as too large for one reply (read
-it in parts, through a cursor or `substring()`), never shrunk to fit and never
-answered "try again". A smaller `RR_DOORS_MEMORY_BYTES` is raised to the
-floor, and the server logs a warning saying so. A value the server cannot use
-stops it at start, with a sentence naming the variable: an
-`RR_DOORS_MEMORY_BYTES` that is not a whole number of bytes written in digits
-(16 GiB is 17179869184) or is above 1 TiB, an `RR_DOORS_ORG_SHARE` that is not
-a decimal above 0 and at most 1 (1/32 is 0.03125), or an `RR_DOORS_POOL_WAIT`
-outside 0.5 to 60 seconds. Rows reserve three times their
-bytes on the wire, plus 16 bytes for each of their columns (libpq's own cost
-of a column), as they arrive. After each batch the door settles its
-reservation to what it actually holds: the reply bytes it keeps (64 MiB at
-most), the parts of a large row being joined, and a door cursor's page being
-read. Rows passed over or NULLed are given back at the statement's end, and
-the rest when the operation's reply is built or refused.
+- **1 MiB a reply, and 1 MiB a request.** A result larger than that is
+  refused in words, never cut and never shrunk to fit: ask for fewer rows at
+  once, or read a large value in parts.
+- **25,000 rows a result.**
+- **30 seconds an operation.** A shorter timeout of the node is honoured; a
+  longer one runs as 30 seconds.
+- **96 open door connections for one request** (one run's call into the
+  pipeline), across the database, vector and graph nodes together, and 6 for
+  one door object of a node. One past either is refused, naming the limit.
+- **600 seconds idle.** A connection with no call for that long is closed,
+  and a transaction left open on it is rolled back.
 
-Three parties have a cap each: the organization whose database it is; the
-person acting (the caller, where a scoped key or a delegated token is its own
-user, or in a run with no caller the person whose run it is; a team or
-organization deployment counts as itself); and the pipeline's owner (the
-person, team or organization that deployed or runs the pipeline, so one
-pipeline called from many organizations is bounded as one). One person acting
-in many organizations is one person. Each cap is the pool times
-`RR_DOORS_ORG_SHARE` (a quarter, 512 MiB by default), at all times: memory is
-granted only when the pool has room for it and each of the three stays within
-its cap, however much of the pool is free, and no number of others holding or
-waiting changes a cap. On the single-tenant edition (a self-hosted, open-source
-server) each cap is the whole pool unless `RR_DOORS_ORG_SHARE` is set, so
-nothing changes there. A cap below one operation's largest reservation would
-refuse every large row by itself, so at start-up the server raises the share
-to fit 384 MiB and logs a warning naming `RR_DOORS_ORG_SHARE`,
-`RR_DOORS_MEMORY_BYTES` and the 1536 MiB floor.
+Nothing waits for room and nothing is answered "try again": a request that
+does not fit a limit is refused at once, with a sentence naming the limit.
+The server keeps no shared memory budget for door results, so there is
+nothing for an operator to size. Builds before the doors moved onto the
+task's own connection read `RR_DOORS_MEMORY_BYTES`, `RR_DOORS_ORG_SHARE`,
+`RR_DOORS_POOL_WAIT` and `RR_DOORS_MAX_TRANSACTIONS`; nothing reads them now,
+and a server that still sets them starts as if they were unset.
 
-An operation waits for memory at most `RR_DOORS_POOL_WAIT` seconds (10 by
-default), or until its own deadline when that comes first, whatever the
-statement's own timeout: that is all its waits together, on every connection
-it uses (a cursor's too), not each wait. An operation that already holds
-memory and waits for its next rows is held to the same bound, and is never
-kept waiting behind another request of its own organization: it finishes and
-gives its memory back. A statement that runs to its own timeout after waiting
-is answered as a memory refusal (below) only when its waits took at least half
-the time it had; otherwise it was slow, and its timeout says so in its usual
-words. A statement whose wait reaches the bound is refused, and
-the answer says where that leaves the node. It is busy when nothing the node
-can see changed: the door's own read, or a statement outside the node's
-transaction no row of which had moved yet (its unit is rolled back). It is
-aborted inside the node's transaction: roll the transaction back, then begin
-again. When the unit's commit had already been sent, the answer says whether
-the commit was applied is not known: check what is in the database before
-repeating the work. Otherwise it is a timeout: the statement's rows had begun
-to arrive, its unit was rolled back, and nothing of it was committed. Rows a
-MOVE (or a FETCH ABSOLUTE or RELATIVE) passes over that wait too long are
-answered as a timeout, and the transaction open on the handle, if any, is not
-affected. A door cursor whose FETCH waits too long is closed (cursor_gone).
-
-Each of these refusals reaches the node as `DoorMemoryError`, a
-`DoorQueryError` of the kind above, so a node or a retry policy can tell
-"temporary, ask again" from a statement the database refused (the error
-reply's class is `memory`, not `query`). Its words name what held it, and
-nothing more: no number, no other organization, no other person. "The server
-is short of memory for database door results" when the pool itself was full;
-"This pipeline's share of the server's memory ... is in use" when the
-pipeline's owner was at its cap (every organization calling one pipeline
-counts together); "Your organization's share ..." or "Your share ..." when
-the organization or the person was. On the single-tenant edition, where the
-cap is the whole pool, it is always the server's.
-
-A paged result's unread pages take memory from the same pool, under the same
-three caps, for up to 90 seconds (their 60-second life plus the 30-second
-sweep). They get it at once or not at all: when the pool or one of the caps
-cannot hold them, the result is refused, not answered busy: the operation
-itself ran and what it wrote stands (inside an open transaction, as part of
-it); ask for fewer rows at once, or try again. That refusal's class is
-`memory` too, with no kind, and its words name what held the pages; the node
-gets it as `DoorRefused`, its sentence as it is.
-
-No operation is ever cancelled for memory: it keeps what it holds until its
-own reply is built or refused. That leaves one stated limit: 1 /
-`RR_DOORS_ORG_SHARE` identities, four by default (organizations, persons or
-owners), each at its cap, fill the pool for as long as their statements run,
-and a write's statement has no ceiling of its own; the operations of others
-then wait `RR_DOORS_POOL_WAIT` and are refused as above. Many accounts acting
-together are the account layer's to stop, not the pool's. When a wait ends
-because the pool was full, not because a party of the waiting operation was at
-its cap, the server logs one warning beginning `[doors][ops]` that names the
-waiting organization, the three organizations holding most memory (by id) and
-the pool's size: at most one a minute for each organization, and at most ten a
-minute in all.
-
-On a hosted server the operator sizes the pool for the identities that must be
-able to work at once: `RR_DOORS_MEMORY_BYTES` is the cap times that number, so
-16 identities at 512 MiB need 8 GiB. The recommended hosted values, where the
-server's memory limit is 48 GiB, are `RR_DOORS_MEMORY_BYTES=17179869184`
-(16 GiB) and `RR_DOORS_ORG_SHARE=0.03125` (1/32): each cap stays 512 MiB, and
-32 identities can work at their caps at once.
+On a self-hosted server without a database broker, where each scope is a
+SQLite file, SQLite itself builds no single value larger than 64 MiB; what
+the node receives is still held to the 1 MiB reply.
 
 A json or jsonb value holding a whole number of more than 4,300 digits fails
 the node's own reading of the reply (Python's limit on the digits of an

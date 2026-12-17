@@ -304,7 +304,12 @@ class SubmitCommands(DAPConn):
         # for running included. A wait that fails ends the request here: the
         # round trip below, whose cleanup ends it otherwise, never starts
         task = await engine_for(
-            self, control, 'task.data', epoch=epoch if session is not None else None, refusal=_SESSION_CHANGED
+            self,
+            control,
+            'task.data',
+            epoch=epoch if session is not None else None,
+            refusal=_SESSION_CHANGED,
+            data=True,
         )
         control.begin_request()
         try:

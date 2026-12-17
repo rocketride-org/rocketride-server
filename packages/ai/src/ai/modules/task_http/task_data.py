@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import re
 import uuid
+from email.message import Message
+from email.utils import collapse_rfc2231_value
 from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Coroutine, Set, Tuple
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
@@ -410,13 +412,18 @@ class RequestProcessing:
         # Step 1: the type itself, as routing and lane detection read it
         base = self._getMimeType(mimeType)
 
-        # Step 2: the declared charset, when a parameter names one with a value
-        for parameter in mimeType.split(';')[1:]:
-            name, _, value = parameter.partition('=')
-            charset = value.strip().strip('"\'')
-            if name.strip().lower() == 'charset' and charset:
-                return f'{base}; charset={charset}'
-        return base
+        # Step 2: the declared charset, read as the standard library reads a Content-Type header: a quoted
+        # value is taken whole, so a ';' or a 'charset=' inside another parameter's quotes declares nothing
+        # (as the data path reads it, data_conn._declared_charset)
+        header = Message()
+        header['content-type'] = mimeType
+        value = header.get_param('charset')
+        # An RFC 2231 value (charset*=) arrives as (encoding, language, text): the text is the charset
+        if isinstance(value, tuple):
+            value = collapse_rfc2231_value(value)
+        # Single quotes are no MIME quoting, but senders write them; an empty value declares nothing
+        charset = (value or '').strip().strip('"\'')
+        return f'{base}; charset={charset}' if charset else base
 
     def _getMimeRequestType(self, request: Request) -> str:
         """

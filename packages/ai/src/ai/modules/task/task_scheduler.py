@@ -60,6 +60,7 @@ from croniter import croniter
 from rocketlib import debug, error, warning
 
 from ai.account import account
+from ai.account.deployment_backend import DeploymentMoved
 from ai.account.pipe_deploy import listing_of, version_deploy_failed
 from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
@@ -423,7 +424,7 @@ class TaskScheduler:
                 await self._record_refusal(
                     entry.key, org_id, dep, f'Version {dep["version"]} failed to deploy and is never run'
                 )
-                await self._mark_errored(org_id, team_id, project_id)
+                await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
 
             # Load the pointed-at artifact — sha256-verified; a tampered or
@@ -433,7 +434,7 @@ class TaskScheduler:
             except Exception as e:
                 error(f'[SCHEDULER] {entry.key}: artifact v{dep.get("version")} unusable: {e}; marking errored')
                 await self._record_refusal(entry.key, org_id, dep, 'The version could not be loaded')
-                await self._mark_errored(org_id, team_id, project_id)
+                await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
 
             # Per-source execution: a task IS project.source — the schedule's
@@ -467,7 +468,7 @@ class TaskScheduler:
             except ValueError as e:
                 error(f'[SCHEDULER] {entry.key}: {e}; marking errored')
                 await self._record_refusal(entry.key, org_id, dep, str(e))
-                await self._mark_errored(org_id, team_id, project_id)
+                await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
 
             try:
@@ -495,7 +496,7 @@ class TaskScheduler:
                 # mark errored instead of retrying every tick.
                 error(f'[SCHEDULER] {entry.key}: dispatch denied: {e}; marking errored')
                 await self._record_refusal(entry.key, org_id, dep, str(e))
-                await self._mark_errored(org_id, team_id, project_id)
+                await self._mark_errored(org_id, team_id, project_id, dep.get('version'))
                 return
             except TaskError as e:
                 if e.code != TaskError.AUTH_REQUIRED:
@@ -582,15 +583,29 @@ class TaskScheduler:
         except Exception as e:
             error(f'[SCHEDULER] {key}: failed to pause the schedule: {e}')
 
-    async def _mark_errored(self, org_id: str, team_id: str, project_id: str) -> None:
-        """Flip a deployment to 'errored' and drop its schedule entries.
+    async def _mark_errored(self, org_id: str, team_id: str, project_id: str, version: Any) -> None:
+        """Flip a deployment to 'errored' and drop its schedule entries, while it still points at ``version``.
 
         Persisting the state lets the UI surface the failure; the sync stops
         the cron from re-attempting a doomed dispatch every tick until a
         human re-deploys or re-enables.
+
+        ``version`` is the one this tick judged. A publish that moved the
+        deployment to another version while the tick awaited is not this
+        tick's to fail: the write is refused in the same update that would
+        make it, the new version is left enabled, and the next tick judges it.
         """
         try:
-            dep = await account.deployments_set_state(org_id, team_id, project_id, 'errored', _SCHEDULER_ACTOR)
+            dep = await account.deployments_set_state(
+                org_id, team_id, project_id, 'errored', _SCHEDULER_ACTOR, only_version=version
+            )
+        except DeploymentMoved as e:
+            debug(f'[SCHEDULER] {team_id}/{project_id}: not marked errored: {e}')
+            return
+        except Exception as e:
+            error(f'[SCHEDULER] {team_id}/{project_id}: failed to persist errored state: {e}')
+            return
+        try:
             self.sync(org_id, dep)
             await self._notify_deploy_changed(org_id, team_id, project_id, 'errored')
         except Exception as e:

@@ -104,7 +104,13 @@ Strict profile's default) the node does not pass the question or answer on and
 logs a warning naming the rule; the run goes on, and the caller gets no answer
 from that output. Under **Warn** (the default of the Basic and Custom profiles)
 it logs the warning and passes the output on unchanged; under **Log** it passes
-it on. Choose Block when an invalid answer must never reach the caller.
+it on. Choose Block when an answer a check fails must never reach the caller.
+
+Block acts only on what a check finds. The ungrounded-answer check compares an
+answer with the documents that reach the node's `documents` lane: with nothing
+wired to that lane the check is skipped and the answer passes, under any policy
+mode. Wire the retrieved documents to the guardrails node as well as the
+answers when ungrounded answers must be caught.
 
 ## Limiting agent scope
 
