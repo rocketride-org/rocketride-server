@@ -7992,6 +7992,10 @@ class TaskServer(DAPBase):
             transport=transport,
         )
         conn._client_ip = client_ip
+        # Only a Bearer credential is a key (the scheme in any case); another scheme, such as
+        # a proxy's own Basic login, is not one
+        authorization = websocket.headers.get('authorization', '').strip()
+        conn.handshake_auth = authorization[7:].strip() if authorization[:7].lower() == 'bearer ' else ''
 
         # Register new connection and update server statistics
         await self._dapbase_on_connected(conn)

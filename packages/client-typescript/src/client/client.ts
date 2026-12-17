@@ -51,6 +51,35 @@ const NO_AUTH_HINT =
 // Global counter for generating unique client IDs
 let clientId = 0;
 
+/**
+ * The key as the WebSocket handshake's `Authorization` header, or none.
+ *
+ * None in a browser, whose WebSocket takes no headers; for no key; for a
+ * browser sign-in's one-time code (`cd_`); for a key no header can carry (a
+ * space or a character outside printable ASCII); and for one over 4096
+ * characters, longer than a server takes in a header: those travel only in
+ * the `auth` message, as they always have. None too on a plain `ws://`
+ * address other than this machine, where the first request goes out before
+ * any TLS (a listener that only redirects to https would read the key).
+ *
+ * @param key - The credential the login sends
+ * @param uri - The WebSocket address the socket opens
+ * @returns `{ Authorization: 'Bearer <key>' }`, or undefined
+ */
+function handshakeHeaders(key: string, uri: string): Record<string, string> | undefined {
+	const trimmed = (key ?? '').trim();
+	let address: URL;
+	try {
+		address = new URL(uri);
+	} catch {
+		// The transport reports an address it cannot read, naming it
+		return undefined;
+	}
+	// This machine: the parser writes IPv4 as four numbers and IPv6 loopback as [::1]
+	const local = ['localhost', '[::1]'].includes(address.hostname) || /^127\.\d+\.\d+\.\d+$/.test(address.hostname);
+	return typeof window === 'undefined' && (address.protocol === 'wss:' || local) && /^[\x21-\x7e]{1,4096}$/.test(trimmed) && !trimmed.startsWith('cd_') ? { Authorization: `Bearer ${trimmed}` } : undefined;
+}
+
 /** The first wait before a refused monitor restore is asked for again (R403); it doubles on each refusal. */
 const MONITOR_RESTORE_RETRY_FIRST_MS = 1000;
 
@@ -1135,7 +1164,8 @@ export class RocketRideClient extends DAPClient {
 	 * ```
 	 */
 	public static async getServerInfo(uri: string, timeout?: number): Promise<ServerInfoResult> {
-		const client = new RocketRideClient({ uri, persist: false });
+		// No key and no environment: a probe never signs in, so it sends no key to the server it probes (as Python's public client)
+		const client = new RocketRideClient({ uri, persist: false, auth: '', env: {} });
 		try {
 			// Open a public connection (no auth handshake)
 			await client.attach(uri, { timeout });
@@ -1380,8 +1410,12 @@ export class RocketRideClient extends DAPClient {
 
 	private async _prepareOperationTransport(operation: LoginLifecycleOperation, timeout?: number): Promise<TransportWebSocket> {
 		this._assertCurrentOperation(operation);
+		// The key also rides the handshake as an Authorization header: a sandbox or proxy that holds the real key can rewrite a header, never a WebSocket message
+		const headers = handshakeHeaders(operation.credentialKey, operation.endpoint);
 		const existing = this._transport;
-		if (existing?.getConnectionInfo() === operation.endpoint) {
+		// A socket whose handshake carried another key would sign in as that key (the server lets the header win), so it is opened again with this one
+		const openedWith = (existing as TransportWebSocket | undefined)?.headers?.Authorization;
+		if (existing?.getConnectionInfo() === operation.endpoint && (!openedWith || openedWith === headers?.Authorization)) {
 			const transport = existing as TransportWebSocket;
 			operation.transport = transport;
 			await transport.connect(timeout);
@@ -1395,7 +1429,7 @@ export class RocketRideClient extends DAPClient {
 			this._assertCurrentOperation(operation);
 		}
 
-		const transport = new TransportWebSocket(operation.endpoint);
+		const transport = new TransportWebSocket(operation.endpoint, headers);
 		operation.transport = transport;
 		this._bindTransport(transport);
 		await transport.connect(timeout);
@@ -1612,7 +1646,8 @@ export class RocketRideClient extends DAPClient {
 			if (this._lifecycleGeneration !== generation || this._isDetached()) return;
 		}
 
-		const transport = new TransportWebSocket(endpoint);
+		// The client's key rides the handshake, as on a login's socket, so a login() after attach() uses this socket
+		const transport = new TransportWebSocket(endpoint, handshakeHeaders(this._resolveCredential(), endpoint));
 		this._bindTransport(transport);
 		await transport.connect(timeout);
 		if (this._lifecycleGeneration !== generation || this._desiredState === 'detached') {

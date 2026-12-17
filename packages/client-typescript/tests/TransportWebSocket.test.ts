@@ -24,6 +24,7 @@
 
 import { EventEmitter } from 'node:events';
 import { TransportWebSocket } from '../src/client/core/TransportWebSocket';
+import { RocketRideClient } from '../src/client';
 import type { DAPMessage } from '../src/client/types';
 
 /**
@@ -881,4 +882,46 @@ test('the node socket accepts an answer as large as the server may send', async 
 	await transport.disconnect();
 	await connected;
 	await harness.cleanup();
+});
+
+test("a login sends its key on the handshake, an attach sends the client's key, a login with another key after a logout opens a new socket, and a plain ws:// address elsewhere gets no key", async () => {
+	FakeNodeWebSocket.instances = [];
+	const client = new RocketRideClient({ uri: 'http://127.0.0.1:9', persist: false, env: {} });
+
+	// A server that opens every socket and accepts every request, until the call settles
+	const answered = new Map<FakeNodeWebSocket, number>();
+	const serve = async (call: Promise<unknown>): Promise<void> => {
+		let settled = false;
+		void call.finally(() => (settled = true)).catch(() => undefined);
+		while (!settled) {
+			for (const socket of FakeNodeWebSocket.instances) {
+				if (socket.readyState === FakeNodeWebSocket.CONNECTING) socket.open();
+				for (const sent of socket.sent.slice(answered.get(socket) ?? 0)) {
+					answered.set(socket, (answered.get(socket) ?? 0) + 1);
+					const request = JSON.parse(String(sent)) as DAPMessage;
+					socket.message({ type: 'response', request_seq: request.seq, command: request.command, success: true, body: {} } as DAPMessage);
+				}
+			}
+			await new Promise<void>((resolve) => setTimeout(resolve, 5));
+		}
+		await call;
+	};
+
+	await serve(client.login('rr_one'));
+	// logout() keeps the socket; the server lets its handshake header win over the auth message, so rr_two does not sign in on it
+	await serve(client.logout());
+	await serve(client.login('rr_two'));
+	await serve(client.disconnect());
+	// attach() opens the socket the next login() uses, so it carries the key that login sends
+	const keyed = new RocketRideClient({ uri: 'http://127.0.0.1:9', auth: 'rr_three', persist: false, env: {} });
+	await serve(keyed.attach());
+	await serve(keyed.login());
+	await serve(keyed.disconnect());
+	// A plain ws:// address other than this machine: the request goes out before any TLS, so no key in it
+	const remote = new RocketRideClient({ uri: 'http://rocketride.example:9', persist: false, env: {} });
+	await serve(remote.login('rr_four'));
+	await serve(remote.disconnect());
+
+	expect(FakeNodeWebSocket.instances.map((socket) => (socket.options as { headers?: unknown }).headers)).toEqual([{ Authorization: 'Bearer rr_one' }, { Authorization: 'Bearer rr_two' }, { Authorization: 'Bearer rr_three' }, undefined]);
+	FakeNodeWebSocket.instances = [];
 });

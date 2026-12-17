@@ -40,7 +40,7 @@ from rocketride.mixins.connection import ConnectionMixin
 class _Transport:
     """A transport that is open, or draining, or gone -- as much as this path asks of one."""
 
-    def __init__(self, uri: Any = None, connected: bool = True, draining: bool = False) -> None:  # noqa: D107
+    def __init__(self, uri: Any = None, headers: Any = None, connected: bool = True, draining: bool = False) -> None:  # noqa: D107
         # `uri` first, because this also stands in for TransportWebSocket, which takes one
         self._uri = uri
         self._connected = connected
@@ -279,6 +279,8 @@ async def test_an_attach_cancels_a_retry_that_is_still_sleeping():
             self._uri = 'ws://127.0.0.1:9/task/service'
             self._reconnect_timer = None
             self._current_reconnect_delay = 0.25
+            self._authenticated = False
+            self._apikey = None
             self.attached = 0
 
         def is_attached(self) -> bool:
@@ -423,7 +425,7 @@ async def test_replacing_a_draining_transport_drops_the_old_authentication():
     # No wait_for_drain patch: connection.py imported the name directly, so patching the source
     # module would not reach it -- and a double with no `_drain_task` is nothing to wait for anyway.
     with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
-        with patch('rocketride.mixins.connection.TransportWebSocket', lambda uri=None: _Drained()):
+        with patch('rocketride.mixins.connection.TransportWebSocket', lambda uri=None, headers=None: _Drained()):
             await ConnectionMixin._internal_attach(client)
 
     assert client._authenticated is False, 'the new socket kept the old authentication'
@@ -597,7 +599,7 @@ async def test_two_attaches_across_one_drain_open_one_socket():
     made: List[Any] = []
     handshakes: List[Any] = []
 
-    def _make(uri: Any = None) -> Any:
+    def _make(uri: Any = None, headers: Any = None) -> Any:
         # NOT connected yet, as `TransportWebSocket.__init__` leaves one: `connect()` sets
         # `_connected` only once the socket is open. Starting it connected would let the
         # second caller return on its own second `is_attached()` and prove nothing about the
@@ -696,7 +698,7 @@ async def test_a_task_born_inside_an_attach_does_not_inherit_the_gate_bypass():
             self._connected = False
             drained.set()
 
-    def _make(uri: Any = None) -> Any:
+    def _make(uri: Any = None, headers: Any = None) -> Any:
         transport = _Transport(uri=uri, connected=False)
         made.append(transport)
         return transport
@@ -763,7 +765,7 @@ async def test_an_attach_that_waited_out_a_drain_honours_a_detach_that_arrived_m
     subject._transport = _Draining()
     made: List[Any] = []
 
-    def _make(uri: Any = None) -> Any:
+    def _make(uri: Any = None, headers: Any = None) -> Any:
         transport = _Transport(uri=uri, connected=False)
         made.append(transport)
         return transport
@@ -863,7 +865,7 @@ async def test_a_drop_during_an_attach_s_wait_is_not_a_detach_on_a_non_persisten
     subject._transport = _Draining()
     made: List[Any] = []
 
-    def _make(uri: Any = None) -> Any:
+    def _make(uri: Any = None, headers: Any = None) -> Any:
         transport = _Transport(uri=uri, connected=False)
         made.append(transport)
         return transport
