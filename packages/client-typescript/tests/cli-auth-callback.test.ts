@@ -152,6 +152,7 @@ describe('webAppUrlFor', () => {
 		expect(webAppUrlFor('http://localhost:5565')).toBe('http://localhost:5565/');
 		expect(webAppUrlFor('https://rr.example.com/')).toBe('https://rr.example.com/');
 		expect(webAppUrlFor('https://api.rocketride.ai:8443')).toBe('https://api.rocketride.ai:8443/');
+		expect(webAppUrlFor('https://ci:s3cret@rr.example.com')).toBe('https://rr.example.com/');
 	});
 });
 
