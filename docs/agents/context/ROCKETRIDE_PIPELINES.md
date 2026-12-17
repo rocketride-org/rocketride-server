@@ -434,6 +434,11 @@ Every value goes in one of three places:
 3. **A value that should vary per request is a pipeline parameter:** a field the node marks
    `"param": true`, mapped in the pipeline's `parameters` and passed per call with
    `submit`/`pipe`/`send` params. Only a param field can be one, and never a secret.
+   Each entry of the map points a public name at one setting, `"<public name>": "<nodeId>.<setting>"`.
+   When more than one setting of the node carries the short name (a setting each choice of a
+   selector has, such as `windowSize` under `iqr`, `rolling_avg` and `z_score`), write the
+   specific path: `"window": "det.iqr.windowSize"`. Validate, publish and start refuse the short
+   form (`det.windowSize`) with `is ambiguous: name one of ...`, listing each path it could mean.
 
 Two kinds of field are always written in:
 
