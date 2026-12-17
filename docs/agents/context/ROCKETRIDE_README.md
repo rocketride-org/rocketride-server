@@ -24,7 +24,7 @@ pipeline, streams its output, and ships through the built-in store.
 |---|---|
 | `.rocketride/docs/` | This documentation set |
 | `.rocketride/services-catalog.json` | Index of every available pipeline component (name, class, description, lanes) |
-| `.rocketride/schema/<name>.json` | Full config schema per pipeline component — the ground truth for configs |
+| `.rocketride/schema/<name>.json` | Each pipeline component's full definition, config schema included, as the server serves it to this workspace's connection — refreshed by `rocketride init` and by the editor on connect; `getService(name)` is the live source |
 | `.rocketride/shell/` | The vendored platform package apps compile against (`shell.tgz`, typings) |
 | `./apps/` | App projects (each scaffolded by the App Builder) |
 | `./pipelines/` | Standalone `.pipe` files |

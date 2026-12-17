@@ -33,6 +33,9 @@ import { ConfirmDialog } from 'shell';
 import { DetailPanel } from 'shell';
 import { InputField } from 'shell';
 import { formatTime } from 'shell';
+import { ParameterForm, parameterTexts, parameterValues } from 'shared/components/parameter-form';
+import type { IFormParameter, IParameterValues } from 'shared/components/parameter-form';
+
 import type { SchedulePreviewResult } from './DeploymentView';
 import { scheduleEditorRulesOf, scheduleSaveProblem, takesRunNow } from './sourceKind';
 import type { SourceKind } from './sourceKind';
@@ -59,8 +62,16 @@ export interface ISchedulePanelProps {
 	initialCron: string;
 	/** The source's current run window in seconds (undefined = until finished). */
 	initialTtl?: number;
-	/** Persist the schedule: cron (null clears) + run window (null = until finished). */
-	onSave: (cron: string | null, ttl: number | null) => Promise<void>;
+	/** The DISPATCH this deployment stores for the source: the question every
+	    firing asks, and the parameter values it runs with. Read for a
+	    `dispatched` source; every other kind carries none. */
+	initialDispatch?: { payload?: string; params?: Record<string, unknown> };
+	/** The pipeline's public parameters, as `interfaces()` describes them; the
+	    form renders from these and shows nothing when the list is empty. */
+	parameters?: readonly IFormParameter[];
+	/** Persist the schedule: cron (null clears) + run window (null = until
+	    finished), and the dispatch a `dispatched` source's firings carry. */
+	onSave: (cron: string | null, ttl: number | null, dispatch?: { payload: string; params: Record<string, unknown> }) => Promise<void>;
 	/** The schedule's paused state (renders the Pause/Resume footer verb). */
 	paused?: boolean;
 	/** Pause/resume THIS schedule, preserving cron/ttl (footer verb; only a
@@ -146,6 +157,26 @@ const S = {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 		marginTop: 2,
+	} as CSSProperties,
+	// WHAT IT ASKS: the question a dispatched source's firing carries, and
+	// the parameter values beside it (one block, like an option row's body)
+	asksBlock: {
+		display: 'flex',
+		flexDirection: 'column',
+		gap: 10,
+		border: '1px solid var(--rr-border)',
+		borderRadius: 9,
+		padding: '10px 14px',
+		margin: '6px 0',
+	} as CSSProperties,
+	promptBox: {
+		...commonStyles.inputField,
+		width: '100%',
+		minHeight: 76,
+		padding: '8px 12px',
+		resize: 'vertical',
+		fontFamily: 'inherit',
+		lineHeight: 1.45,
 	} as CSSProperties,
 	optionForm: {
 		display: 'flex',
@@ -326,6 +357,47 @@ export function describeCron(cron: string): string {
 	return summaryWording(state).replace(/^Runs /, '');
 }
 
+/**
+ * A values map as text, key order removed: two maps with the same values
+ * compare equal however they were built.
+ *
+ * @param values - The map.
+ * @returns Its JSON with the keys sorted.
+ */
+function sortedJson(values: Record<string, unknown>): string {
+	return JSON.stringify(Object.fromEntries(Object.entries(values).sort(([a], [b]) => a.localeCompare(b))));
+}
+
+/** What a save does with a dispatched source's question and values. */
+export interface IDispatchSave {
+	/** Why the dispatch stops the save, or null. */
+	problem: string | null;
+	/** The dispatch to store, or undefined to leave the stored one as it is. */
+	dispatch?: { payload: string; params: Record<string, unknown> };
+}
+
+/**
+ * What a save does with the dispatch fields, given what the save does to the schedule.
+ *
+ * A save that keeps or sets a schedule, or stores the dispatch an on-demand
+ * run asks with, stores these fields, so a value the form refuses (or a
+ * required one left empty) stops it. CLEARING a stored schedule fires
+ * nothing, so the fields' problems do not stop it; but the values a form
+ * with a problem amounts to leave out what it refused, so they are not
+ * stored over the stored dispatch either.
+ *
+ * @param asks - The source is dispatched (its schedule stores a dispatch).
+ * @param clearing - The save clears a stored schedule.
+ * @param payload - The staged question.
+ * @param staged - What the parameter form amounts to.
+ * @returns The problem that stops the save, and the dispatch to store.
+ */
+export function dispatchSaveOf(asks: boolean, clearing: boolean, payload: string, staged: IParameterValues): IDispatchSave {
+	if (!asks) return { problem: null };
+	if (clearing && staged.problem) return { problem: null };
+	return { problem: staged.problem, dispatch: { payload, params: staged.values } };
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -333,7 +405,7 @@ export function describeCron(cron: string): string {
 /**
  * The v4 schedule editor panel. See the module docstring.
  */
-export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, sourceName, sourceKind, teamName, pipelineName, initialCron, initialTtl, onSave, onClose, paused = false, onSetPaused, previewSchedule, running, onRunNow, onStopRun }) => {
+export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, sourceName, sourceKind, teamName, pipelineName, initialCron, initialTtl, initialDispatch, parameters, onSave, onClose, paused = false, onSetPaused, previewSchedule, running, onRunNow, onStopRun }) => {
 	// What the source's kind allows: a request source's stored schedule can
 	// only be cleared (the picker starts at On demand, which clears it, and
 	// no window applies); a listener's schedule needs a fixed window, so it
@@ -350,6 +422,20 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
 
+	// WHAT IT ASKS — only a dispatched source has it: the start carries the
+	// work, so the schedule stores the question and the values to ask it with
+	const asks = sourceKind === 'dispatched';
+	const exposed = useMemo(() => parameters ?? [], [parameters]);
+	// The stored dispatch as two VALUES: the host builds `initialDispatch` in
+	// its JSX, so the object is new on every render of it, and an effect that
+	// depended on its identity would re-seed these fields — wiping what is
+	// being typed — every time the host re-rendered. A string compares by
+	// value, as the cron and the ttl seeds do
+	const storedPayload = initialDispatch?.payload ?? '';
+	const storedParams = JSON.stringify(initialDispatch?.params ?? {});
+	const [payload, setPayload] = useState(storedPayload);
+	const [paramText, setParamText] = useState<Record<string, string>>(() => parameterTexts(exposed, initialDispatch?.params));
+
 	// Re-seed the picker whenever the panel opens on a (new) source.
 	useEffect(() => {
 		if (open) {
@@ -358,12 +444,15 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 			setRunFor((initialTtl && !rules.clearOnly) || rules.windowRequired ? 'window' : 'finish');
 			setWindowN(initialTtl ? (initialTtl % 3600 === 0 ? initialTtl / 3600 : Math.max(1, Math.round(initialTtl / 60))) : 30);
 			setWindowUnit(initialTtl && initialTtl % 3600 === 0 ? 'hours' : 'minutes');
-			// Step 2: nothing of the previous source's editing carries over
+			// Step 2: the stored dispatch into its own fields
+			setPayload(storedPayload);
+			setParamText(parameterTexts(exposed, JSON.parse(storedParams) as Record<string, unknown>));
+			// Step 3: nothing of the previous source's editing carries over
 			setPreview(null);
 			setDiscardConfirm(false);
 			setError('');
 		}
-	}, [open, sourceId, initialCron, initialTtl, rules.clearOnly, rules.windowRequired]);
+	}, [open, sourceId, initialCron, initialTtl, rules.clearOnly, rules.windowRequired, storedPayload, storedParams, exposed]);
 
 	const cron = useMemo(() => toCron(picker), [picker]);
 
@@ -387,16 +476,28 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	// presence IS the dirty indicator (style guide), and dirty arms the
 	// panel's X / Escape discard guard.
 	const stagedTtl = cron && runFor === 'window' ? windowN * (windowUnit === 'hours' ? 3600 : 60) : null;
-	const dirty = cron !== initialCron.trim() || stagedTtl !== (initialTtl ?? null);
-	// The server's rule for this source, checked before the round trip
-	const saveProblem = scheduleSaveProblem(sourceKind, cron, stagedTtl);
+	// What the typed parameter values amount to: the values to store, and the
+	// first thing wrong with them (a required one left empty, a value its
+	// field refuses). The same rules the Playground's form follows
+	const staged = useMemo(() => parameterValues(exposed, paramText), [exposed, paramText]);
+	// Dirty by VALUE, key order included: a map the server returned in another
+	// order is the same stored dispatch, and must not offer a Save that saves
+	// nothing
+	const dispatchDirty = asks && (payload !== storedPayload || sortedJson(staged.values) !== sortedJson(JSON.parse(storedParams) as Record<string, unknown>));
+	const dirty = cron !== initialCron.trim() || stagedTtl !== (initialTtl ?? null) || dispatchDirty;
+	// The server's rule for this source, checked before the round trip; a
+	// dispatched source's question and its required values are part of it
+	// unless the save clears a stored schedule
+	const clearing = picker.kind === 'demand' && Boolean(initialCron.trim());
+	const dispatchSave = dispatchSaveOf(asks, clearing, payload, staged);
+	const saveProblem = scheduleSaveProblem(sourceKind, cron, stagedTtl, payload) || dispatchSave.problem;
 
 	/** Persist (confirming a clear — it stops future runs). */
 	const save = async (): Promise<void> => {
 		setBusy(true);
 		setError('');
 		try {
-			await onSave(cron || null, stagedTtl);
+			await onSave(cron || null, stagedTtl, dispatchSave.dispatch);
 			onClose();
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
@@ -420,7 +521,6 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	};
 
 	const invalidCron = Boolean(cron) && preview !== null && preview.valid === false;
-	const clearing = picker.kind === 'demand' && Boolean(initialCron.trim());
 
 	/** One selectable option row (mockup .opt/.radio grammar). Carries real
 	    radio semantics — role/aria-checked/tab stop and Enter/Space — so the
@@ -598,6 +698,38 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 							true
 						)}
 					</div>
+
+					{/* ── WHAT IT ASKS — a dispatched source's firing carries it ── */}
+					{asks && (
+						<>
+							<div style={S.sectionLabel} id="schedule-asks-label">
+								What it asks
+							</div>
+							<div style={S.asksBlock} aria-labelledby="schedule-asks-label">
+								<div style={S.optionSub}>{rules.note}</div>
+								{/* A raw <textarea>: the shell barrel has no multi-line
+								    input, and a prompt is written in paragraphs. */}
+								<textarea
+									style={S.promptBox}
+									value={payload}
+									disabled={busy}
+									rows={4}
+									placeholder="Research current trends in the AI industry and write a one-page brief with sources."
+									aria-label="The question every firing asks"
+									onChange={(e) => setPayload(e.target.value)}
+								/>
+								{exposed.length > 0 && (
+									<ParameterForm
+										parameters={exposed}
+										texts={paramText}
+										disabled={busy}
+										idPrefix={`rr-schedule-param-${sourceId}`}
+										onChange={(name, text) => setParamText((prev) => ({ ...prev, [name]: text }))}
+									/>
+								)}
+							</div>
+						</>
+					)}
 
 					{/* ── RUN FOR — duration is part of the schedule ─────────── */}
 					<div style={S.sectionLabel} id="schedule-runfor-label">

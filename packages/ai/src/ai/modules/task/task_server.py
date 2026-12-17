@@ -169,7 +169,7 @@ from .task_control import (
     mint_control_id,
 )
 from .engine_key import (
-    CONST_REQUEST_SOURCE_KIND,
+    CALLER_DRIVEN_SOURCE_KINDS,
     EngineContent,
     engine_content,
     key_for_control,
@@ -2533,7 +2533,8 @@ class TaskServer(DAPBase):
 
         The kind is the one the engine's shape is keyed by
         (``provider_source_kind``, through ``interfaces.source_kind``: a
-        service that declares no ``sourceKind`` is a scan). It is read from
+        service that declares no ``sourceKind`` is a scan; a ``dispatched``
+        one is caller-driven). It is read from
         the provider's service alone, never by resolving the stored config: a
         config the schema no longer accepts (a legacy key an older artifact
         still holds) does not turn a request source into a self-driven one.
@@ -2541,6 +2542,11 @@ class TaskServer(DAPBase):
         provider named through a variable that only the start resolves)
         counts as one that drives itself: the start's permission is then the
         stricter one, never the looser.
+
+        A ``dispatched`` source (the Agent source) is caller-driven like a
+        request source (:data:`engine_key.CALLER_DRIVEN_SOURCE_KINDS`): its
+        work arrives with the start, so it is not one that drives itself,
+        however many schedules fire it.
 
         Args:
             components: The artifact's components.
@@ -2567,7 +2573,7 @@ class TaskServer(DAPBase):
                     kind = provider_source_kind(provider)
         except Exception:
             return True
-        return kind != CONST_REQUEST_SOURCE_KIND
+        return kind not in CALLER_DRIVEN_SOURCE_KINDS
 
     @staticmethod
     def _require_control_of_self_driven(
@@ -6320,7 +6326,9 @@ class TaskServer(DAPBase):
         One kind of shape keeps its owner on every rung: a self-driven source
         (a listener or a scan; read from the source's declared
         ``sourceKind``, ``EngineContent.self_driven``), whose engine runs the
-        one listener its starting control configured. A shape with a
+        one listener its starting control configured. A ``dispatched`` source
+        is not one: its work arrives with the start, so its shape shares like
+        a request source's and one published agent serves every caller. A shape with a
         RocketRide cloud database node takes the bare key of its rung like
         any other: the engine holds no database credential, and each handle
         is authorized at its open, for the binding's own control (R7 §7.5).

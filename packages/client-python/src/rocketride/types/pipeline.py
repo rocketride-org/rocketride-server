@@ -187,7 +187,10 @@ class PipelineConfig(TypedDict, total=False):
     source: Optional[str]  # ID of the component that serves as the pipeline entry point
     project_id: str  # Project identifier for organization and permissions
     store: PipeStoreBlock  # The store listing; a pipe deployed without one gets the default block
-    parameters: dict[str, str]  # Per-call params: public name -> 'nodeId.configKey'
+    # Per-call params: public name -> 'nodeId.configKey', or
+    # {'target': 'nodeId.configKey', 'required': True} when a run must be
+    # given the value (a string parameter is never required)
+    parameters: dict[str, str | dict[str, Any]]
     # The storage roots beyond its run's anchor this pipeline's nodes reach
     # through self.files ('@Development/kb', '=team/<tid>/kb', '@org/shared');
     # resolved through the run's owner when it starts (a root the owner

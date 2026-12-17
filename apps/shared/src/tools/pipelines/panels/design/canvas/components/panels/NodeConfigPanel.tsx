@@ -73,6 +73,7 @@ import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallback
 import { formProblemsText } from './formProblemsText';
 import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
 import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
+import { exposeTarget, targetMap, targetOf } from 'shared/tools/pipelines/panels/params/parameterTarget';
 
 // =============================================================================
 // Constants
@@ -348,18 +349,20 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 		return {
 			nodeId: node.id,
 			nodeTitle: name || service?.title || node.data.provider,
-			parameters,
+			// The chip binds NAMES; what the pipeline asks of a caller
+			// (`required`) is the API Params page's column, so the shell is
+			// given the targets alone and the flag is preserved below
+			parameters: targetMap(parameters),
 			onExpose: (path, publicName) => {
-				const target = `${node.id}.${path}`;
-				// One name per target: drop the previous name of this target, then bind
-				const next = Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => candidate !== target));
-				next[publicName] = target;
-				setParameters(next);
+				// One name per target: every previous name of this target is
+				// replaced, keeping what any of them asked of a caller, so renaming
+				// an exposure does not quietly make a required parameter optional
+				setParameters(exposeTarget(parameters, `${node.id}.${path}`, publicName));
 				onContentUpdated();
 			},
 			onUnexpose: (path) => {
 				const target = `${node.id}.${path}`;
-				setParameters(Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => candidate !== target)));
+				setParameters(Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => targetOf(candidate) !== target)));
 				onContentUpdated();
 			},
 			describeTarget: (target) => {

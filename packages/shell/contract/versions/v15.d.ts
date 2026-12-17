@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-16T16:06:51.812Z
-// Source commit: f2a73d7221863cb84cebf6fbef621ef110be8cd3
+// Generated:     2026-12-17T02:31:23.956Z
+// Source commit: f1ac142d47decad0db5a9231293dece5264efc17
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2201,7 +2201,9 @@ export interface PipelineConfig {
         never sees it. */
     store?: PipeStoreBlock;
     /** Per-call params: public name -> `nodeId.configKey` */
-    parameters?: Record<string, string>;
+    /** Per-call parameters: public name -> `nodeId.configKey`, or `{target, required}`
+        when a run must be given the value (the object form; a string is never required). */
+    parameters?: Record<string, string | PipelineParameterTarget>;
     /** The storage roots beyond its run's anchor this pipeline's nodes reach
         through `self.files` (`'@Development/kb'`, `'=team/<tid>/kb'`,
         `'@org/shared'`). Resolved through the run's owner when it starts: a
@@ -2325,10 +2327,12 @@ export interface PipeSource {
     /**
      * How work reaches it, as its service declares `sourceKind`: every unit
      * arrives as a caller's `request`, it is a `listener` on an outside
-     * channel, or it is a `scan` that reads a store on its own (a service
-     * that declares none, or a node the catalog does not know).
+     * channel, it is a `scan` that reads a store on its own (a service that
+     * declares none, or a node the catalog does not know), or it is
+     * `dispatched` — the start carries the work, so it is both called and
+     * scheduled.
      */
-    kind: "request" | "listener" | "scan";
+    kind: "request" | "listener" | "scan" | "dispatched";
     /** How a request reaches it: by `tool` call (it hosts tools, or is one), else as `data`. */
     entry: "data" | "tool";
     /** The lanes its service declares on `_source`, in its order. */
@@ -2341,11 +2345,22 @@ export type PipeSourceMap = Record<string, PipeSource>;
  * a call sets in `params`, what the value must be, and what a call gets when
  * it omits it. The node and field behind the name are not told.
  */
+/** One value of a pipeline's `parameters` map in its object form: the same
+    target the string form names, plus what the PIPELINE asks of a caller. */
+export interface PipelineParameterTarget {
+    /** The `nodeId.configKey` the parameter sets. */
+    target: string;
+    /** A run must be given this parameter: a form built from `interfaces()` refuses to save without it. */
+    required?: boolean;
+}
 export interface PipeParameter {
     /** The public name (the key of `params`). */
     name: string;
     /** The value a call gets when it omits the parameter: the publisher's configured value, else the node's default. */
     default: unknown;
+    /** The pipeline requires this parameter: a form built from this answer refuses to save without a value.
+        Absent means it is not required — the leaf's own default applies. */
+    required?: boolean;
     /** The value's type (`string`, `integer`, `number`, `boolean`, ...). */
     type?: string;
     /** Display title. */
@@ -2429,6 +2444,12 @@ export interface DeploymentSchedule {
     /** Trace verbosity for this source's deploy runs; null/absent = the
         deploy default (full). */
     traceLevel?: PipelineTraceLevel | null;
+    /** The text a `dispatched` source's fire writes to the run (a prompt).
+        Stored here, never in the artifact, so one published agent serves
+        every subscriber's own question. */
+    payload?: string | null;
+    /** Its parameter values, by the public name the pipeline exposes. */
+    params?: Record<string, unknown> | null;
     /** Full task debug output (--trace=debugOut) for this source. */
     debugOut?: boolean;
     /** Unix timestamp (seconds) of the last scheduler dispatch, or null. */
@@ -4171,10 +4192,12 @@ export interface ServiceSummary {
     invoke?: Record<string, ServiceInvokeSlot>;
     /**
      * How work reaches a source: every unit of work arrives as a caller's
-     * request, it listens on an outside channel, or it reads a store on its
-     * own. Declared by sources only; a source that declares none is a scan.
+     * `request`, it is a `listener` on an outside channel, it is a `scan`
+     * that reads a store on its own, or it is `dispatched` — the start
+     * carries the work, which is how a source is both called and scheduled.
+     * Declared by sources only; a source that declares none is a scan.
      */
-    sourceKind?: "request" | "listener" | "scan";
+    sourceKind?: "request" | "listener" | "scan" | "dispatched";
     /** Tile/card rendering hint for the pipeline editor. */
     tile?: Record<string, unknown>;
     /**
@@ -4193,6 +4216,12 @@ export interface ServiceSummary {
      * on a node with no `credentials` block that has such settings.
      */
     secrets?: ServiceSecretField[];
+    /**
+     * The digest of the node version the server serves this caller: the
+     * rail row's digest for a published node, a digest of the definition for
+     * a node the engine serves itself. A server that predates it sends none.
+     */
+    sha256?: string;
 }
 /**
  * One resolved configuration property of a service, as the engine emits
@@ -6666,14 +6695,30 @@ declare class DeployApi {
      * to the team stamped when it was published. The deployment must be
      * enabled.
      *
+     * A `dispatched` source's start CARRIES the work (an Agent source):
+     * `payload` and `params` here are dispatched to the run, over the stored
+     * ones {@link setSourceConfig} holds, params by name. Pass neither and
+     * the stored dispatch fires as a schedule's fire would fire it. Every
+     * other kind of source takes neither: its work arrives on its own.
+     *
      * @param projectId - The deployed project.
      * @param sourceId - The pipeline source to fire.
      * @param teamId - The team whose deployment to run.
+     * @param options - What this one fire dispatches.
+     * @param options.payload - The text to dispatch (a prompt); omitted = the
+     *   stored one.
+     * @param options.params - Parameter values by the public name the
+     *   pipeline exposes; each replaces the stored value of that name.
      * @returns The started run's `token` (the control id: opaque, transient,
      *          valid for the life of the control; never persist it), its
-     *          `address` beside it, and the version that ran.
+     *          `address` beside it, and the version that ran. It answers when
+     *          the run STARTED, not when it answered: a dispatch's round trip
+     *          lasts as long as the pipeline, so watch the run's events.
      */
-    run(projectId: string, sourceId: string, teamId: string): Promise<{
+    run(projectId: string, sourceId: string, teamId: string, options?: {
+        payload?: string;
+        params?: Record<string, unknown>;
+    }): Promise<{
         token?: string;
         address?: string;
         version?: number;
@@ -6810,11 +6855,20 @@ declare class DeployApi {
         ttl?: number;
     }): Promise<Deployment>;
     /**
-     * Sets one source's execution settings (trace level + debug output).
+     * Sets one source's execution settings, and the dispatch its fires carry.
      *
-     * These ride every deploy run of the source — scheduled and manual —
-     * exactly like the dev-run settings. Editing the schedule never touches
-     * them; a source keeps its settings even with no schedule.
+     * The settings ride every deploy run of the source — scheduled and
+     * manual — exactly like the dev-run settings. Editing the schedule never
+     * touches them; a source keeps its settings even with no schedule.
+     *
+     * `payload` and `params` are the work a `dispatched` source's fire
+     * carries (an Agent source): the question to ask and the values to ask
+     * it with, by the public name the pipeline exposes. They are stored on
+     * THIS deployment, never in the pipeline artifact, which is what makes
+     * one published agent shareable — each subscriber's deployment holds its
+     * own brief and its own notification address. Each is written only when
+     * given, so setting the trace level leaves a stored dispatch alone, and
+     * `''` / `{}` clear it.
      *
      * @param projectId - The project.
      * @param sourceId - The source whose settings to store.
@@ -6823,11 +6877,15 @@ declare class DeployApi {
      * @param options.traceLevel - Trace verbosity; omit/null for the deploy
      *   default (full).
      * @param options.debugOut - Full task debug output (--trace=debugOut).
+     * @param options.payload - The text every fire dispatches (a prompt).
+     * @param options.params - Parameter values by public name for every fire.
      * @returns The updated deployment record.
      */
     setSourceConfig(projectId: string, sourceId: string, teamId: string, options?: {
         traceLevel?: PipelineTraceLevel | null;
         debugOut?: boolean;
+        payload?: string;
+        params?: Record<string, unknown>;
     }): Promise<Deployment>;
     /**
      * Pauses ONE source's schedule — the cron/ttl stay configured, it just
@@ -16237,6 +16295,14 @@ interface IToggleGroupBaseProps<T extends string> {
      * @deprecated The stock small Button is the only toggle size.
      */
     small?: boolean;
+    /**
+     * Id of the element that names the group (its visible label), set on the
+     * `role="group"` element so assistive technology can tell one group of
+     * options from another. Added 2026-12-16 for the parameter form's rows.
+     */
+    "aria-labelledby"?: string;
+    /** The group's accessible name, for a group no visible element names. */
+    "aria-label"?: string;
 }
 interface IToggleGroupSingleProps<T extends string> extends IToggleGroupBaseProps<T> {
     /** Single-select is the default; omit or set false. */

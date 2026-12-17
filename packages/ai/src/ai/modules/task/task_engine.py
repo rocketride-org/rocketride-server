@@ -168,7 +168,16 @@ from . import credential_scrub, node_credentials, run_log, run_log_seal  # noqa:
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
 from ai.doors import channel as door_channel  # noqa: E402 (registers state.* and fs_*: a node's state and files doors)
 from . import deployment_failures
+from .task_dispatch import STOP_DISPATCH_DONE, STOP_DISPATCH_FAILED
 from .task_metrics import TaskMetrics, TraceUsage
+
+# The stop reasons that end a run as having done its work, not as cancelled:
+# its run window elapsed ('ttl'), or the dispatch that was its whole work
+# completed. Every other requested stop is a cancel, but for these below
+STOP_REASONS_OK = frozenset({'ttl', STOP_DISPATCH_DONE})
+# The stop reasons that end a run as failed: the dispatch that was its whole
+# work failed (refused, raised, or answered with an error)
+STOP_REASONS_ERROR = frozenset({STOP_DISPATCH_FAILED})
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)
 # is the only unbounded event payload — a component can attach whole
@@ -1858,8 +1867,9 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
     identity never depends on an environment. The kind is the
     service's declared ``sourceKind`` as ``interfaces.source_kind`` reads it,
     the one rule for what a source is (the schedule rule reads the same);
-    the key reads it for the entry source only (a ``request`` source shares
-    by shape, a ``listener`` or ``scan`` does not; ``EngineContent.self_driven``),
+    the key reads it for the entry source only (a ``request`` or
+    ``dispatched`` source shares by shape, a ``listener`` or ``scan`` does
+    not; ``EngineContent.self_driven``),
     and a service that declares none is a ``scan``. The key itself is computed
     by ``engine_key.engine_content``; this is its one impure input (plan 7.2,
     ALB seam 1).
@@ -2285,8 +2295,9 @@ class TaskEngine(DAPBase):
                 dispatch stamps manual/schedule); stamped on the
                 run-begin marker
             self_driven: The entry source drives itself (its declared
-                ``sourceKind`` is ``listener`` or ``scan``): the engine runs
-                work no caller sent (``EngineShape.self_driven``)
+                ``sourceKind`` is ``listener`` or ``scan``, never ``request``
+                or ``dispatched``): the engine runs work no caller sent
+                (``EngineShape.self_driven``)
             app_id: The app the starting control's spec run was started for
                 ('' for none, and on a shared engine). A private engine is
                 keyed by it (``TaskServer._engine_shape``), so every control
@@ -2490,9 +2501,11 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
-        # WHY the stop was requested ('user' | 'ttl'); None until requested.
-        # A ttl-window expiry is SUCCESS (the run stayed up exactly as
-        # configured), so the run-log outcome derives from this.
+        # WHY the stop was requested ('user' | 'ttl' | 'dispatch' |
+        # 'dispatch_failed' | ...); None until requested. A ttl-window expiry
+        # and a completed dispatch are SUCCESS, a failed dispatch an error
+        # (STOP_REASONS_OK, STOP_REASONS_ERROR), so the run-log outcome
+        # derives from this.
         self._stop_reason: 'str | None' = None
 
         # Client connections
@@ -4246,12 +4259,19 @@ class TaskEngine(DAPBase):
         # is recorded; a real termination completes the chapter with its
         # outcome. Best-effort — never blocks or breaks teardown.
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
-        # configured, then shut down. Only a real stop (or abnormal exit)
-        # reads as cancelled; a crash, or a start that failed, is an error.
+        # configured, then shut down; so is a dispatch that completed, whose
+        # stop ends a run that did its whole work. A dispatch that failed is
+        # an error. Only a real stop (or abnormal exit) reads as cancelled; a
+        # crash, or a start that failed, is an error.
         if (self._crash or start_failed) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
-            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+            if stop_reason in STOP_REASONS_OK:
+                outcome = 'ok'
+            elif stop_reason in STOP_REASONS_ERROR:
+                outcome = 'error'
+            else:
+                outcome = 'cancelled'
         elif self._status.exitCode == 0:
             outcome = 'ok'
         else:
@@ -5723,9 +5743,10 @@ class TaskEngine(DAPBase):
         that as started when the entry source runs by itself (its declared
         ``sourceKind`` is ``listener`` or ``scan``, ``self_driven``): a scan of
         a small folder finishes before the first poll, and it succeeded. A
-        request source that completes before it could take data never served
-        anything, and a request waiting to be served (``start=False``) needs a
-        live engine either way: both raise ``TASK_COMPLETED`` as before. A run
+        caller-driven source (``request`` or ``dispatched``) that completes
+        before it could take data never served anything, and a request
+        waiting to be served (``start=False``) needs a live engine either
+        way: both raise ``TASK_COMPLETED`` as before. A run
         that failed never reads COMPLETED (a non-zero exit or a crash reads
         CANCELLED) and raises its own failure below.
 
@@ -6187,8 +6208,8 @@ class TaskEngine(DAPBase):
         """
         Whether this private engine runs its own source's run: its whole run, after service-up, is busy (``TaskMetrics``).
 
-        A source that drives itself (``self_driven``) and is not a listener
-        is a ``scan``: it reads on its own from service-up until it ends, and
+        A source that drives itself (``self_driven``: never a ``request`` or
+        a ``dispatched`` one) and is not a listener is a ``scan``: it reads on its own from service-up until it ends, and
         nothing of it passes through a request the server forwards, so the
         run itself is the server's measure of work in progress. A request
         source's work arrives as requests the server forwards
@@ -6575,9 +6596,12 @@ class TaskEngine(DAPBase):
         it again.
 
         Args:
-            reason: WHY the stop happens — 'user' (explicit request) or
-                'ttl' (the run window elapsed). Drives the recorded run
-                outcome: a ttl expiry is a successful run, not a cancel.
+            reason: WHY the stop happens — 'user' (explicit request),
+                'ttl' (the run window elapsed), 'dispatch' or
+                'dispatch_failed' (the dispatch that was the run's work
+                completed or failed), among others. Drives the recorded run
+                outcome: a ttl expiry and a completed dispatch are a
+                successful run, a failed dispatch an error, not a cancel.
         """
         try:
             # Prevent race conditions

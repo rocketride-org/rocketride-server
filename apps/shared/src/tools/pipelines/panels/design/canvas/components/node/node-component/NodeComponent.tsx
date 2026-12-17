@@ -58,6 +58,7 @@ import ConditionalRender from '../../ConditionalRender';
 import { INodeData, IService, IServiceCatalog, IServiceLane, INodeLayout, IServiceCapabilities, ITaskState } from '../../../types';
 import { openToolNotesFor } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { pipelineExampleParams } from 'shared/tools/pipelines/panels/params/callExamples';
+import { targetOf } from 'shared/tools/pipelines/panels/params/parameterTarget';
 import { sourceInputLanes } from 'shared/tools/pipelines/panels/params/callBody';
 
 import NodeTop from './top';
@@ -166,7 +167,7 @@ export default function NodeComponent({ id, data, type, parentId, children, layo
 	const isExperimental = (IServiceCapabilities.Experimental & capabilities) === IServiceCapabilities.Experimental;
 
 	/** How many of this node's fields the pipeline exposes as public parameters (targets are `nodeId.configKey`). */
-	const paramCount = useMemo(() => Object.values(parameters ?? {}).filter((target) => target.split('.')[0] === id).length, [parameters, id]);
+	const paramCount = useMemo(() => Object.values(parameters ?? {}).filter((entry) => targetOf(entry).split('.')[0] === id).length, [parameters, id]);
 
 	/** Keys of invoke channels this node can source (e.g. ["llm", "memory", "tool"]). */
 	const invokeSourceKeys = useMemo(() => Object.keys(invokeConfig ?? {}), [invokeConfig]);

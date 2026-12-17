@@ -879,7 +879,12 @@ class FileDeploymentBackend:
                 # Clearing the SCHEDULE keeps the row when it still carries
                 # execution settings (the row doubles as the per-source
                 # config record; cron '' renders as 'manual' everywhere).
-                if existing.get('traceLevel') or existing.get('debugOut'):
+                if (
+                    existing.get('traceLevel')
+                    or existing.get('debugOut')
+                    or existing.get('payload')
+                    or existing.get('params')
+                ):
                     dep['schedules'][source_id] = {**existing, 'cron': '', 'ttl': None}
                 else:
                     dep['schedules'].pop(source_id, None)
@@ -891,6 +896,11 @@ class FileDeploymentBackend:
                     'paused': bool(existing.get('paused', False)),
                     'traceLevel': existing.get('traceLevel'),
                     'debugOut': bool(existing.get('debugOut', False)),
+                    # The dispatch a `dispatched` source's fire carries
+                    # (package 2): the work, not a cron setting, so a
+                    # cron/ttl edit never touches it
+                    'payload': existing.get('payload'),
+                    'params': existing.get('params'),
                     # Run window: None = until the pipeline finishes; seconds =
                     # fixed window (the dispatch passes it as the task ttl).
                     'ttl': ttl,
@@ -911,12 +921,23 @@ class FileDeploymentBackend:
         trace_level: 'str | None',
         debug_out: bool,
         actor: Dict[str, Any],
+        payload: 'str | None' = None,
+        params: 'Dict[str, Any] | None' = None,
     ) -> Dict[str, Any]:
-        """Set one source's execution settings (trace level + debug output).
+        """Set one source's execution settings, and the dispatch its fires carry.
 
         The schedule row doubles as the per-source config record: a source
         with settings but no cron keeps a row with cron '' (the 'manual'
-        wire semantic). Validity of trace_level is the COMMAND layer's job.
+        wire semantic). Validity of trace_level is the COMMAND layer's job,
+        and so is the shape of payload and params.
+
+        ``payload`` and ``params`` are the work a ``dispatched`` source's
+        fire carries (plan package 2): the question to ask and the values to
+        ask it with. Each is written only when it is given, so setting the
+        trace level does not wipe a stored dispatch; ``''`` and ``{}`` clear
+        them. They never enter the pipeline ARTIFACT, which stays immutable
+        and hash-verified: one published agent, one stored question per
+        subscriber.
         """
         _safe_id(org_id, 'org_id')
         team_id = normalize_audience(team_id)
@@ -933,6 +954,11 @@ class FileDeploymentBackend:
             existing = dep['schedules'].get(source_id) or {'cron': '', 'paused': False, 'ttl': None, 'lastRunAt': None}
             existing['traceLevel'] = trace_level
             existing['debugOut'] = bool(debug_out)
+            # Given means written; absent means left as it was
+            if payload is not None:
+                existing['payload'] = str(payload)
+            if params is not None:
+                existing['params'] = dict(params)
             dep['schedules'][source_id] = existing
             dep['updatedAt'] = time.time()
             dep['updatedBy'] = who

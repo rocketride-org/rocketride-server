@@ -67,8 +67,9 @@ from rocketlib import debug, warning
 from ai.account import account
 from ai.common.node_summary import engine_entry
 
-#: How many expanded node versions are kept in this process, the least recently used dropped first
-EXPANDED_CACHE_SIZE = 512
+#: How many expanded node versions are kept in this process, the least recently used dropped first. Workspaces
+#: fetch one node at a time where a digest changed, so the bound holds every version the active callers are served
+EXPANDED_CACHE_SIZE = 2048
 
 # What `rocketlib.resolveConfig` consumes of a service the engine lists
 _SCHEMA_KEYS = ('properties', 'params', 'capabilities')

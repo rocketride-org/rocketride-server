@@ -560,11 +560,18 @@ pair unless --no-deploy.`,
 					apikey = login.apikey;
 				}
 
-				// step: services catalog + schemas over one connection
+				// step: services catalog + schemas over one connection: the list,
+				// then the full definition of each node whose digest changed
 				const client = await connectClient({ uri, apikey });
 				const servicesResponse = await client.getServices();
 				const services = (servicesResponse.services || {}) as Record<string, unknown>;
-				syncServiceCatalog(workspaceRoot, services, (line) => out.line(line));
+				await syncServiceCatalog(
+					workspaceRoot,
+					services,
+					(name) => client.getService(name),
+					(line) => out.line(line),
+					{ engineVersion: servicesResponse.version }
+				);
 				await disconnectAll();
 
 				// step: vendor the platform packages from the same server

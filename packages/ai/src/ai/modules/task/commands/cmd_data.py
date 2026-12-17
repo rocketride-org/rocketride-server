@@ -168,7 +168,9 @@ class _Frame:
         engine: The engine the frame goes to (the control's hold for a new
             binding; the recorded engine for a frame of an open pipe).
         correlation_id: The server-minted request id of the binding.
-        params: The admitted per-call params, per node (an open only).
+        param_names: The admitted per-call params by public name (an open
+            only): the stamp resolves their per-node form when the frame goes
+            out, and a delivery slot's envelope carries them as they are.
         record: The open pipe the frame belongs to (None for a new binding).
         trace_number: The bare trace id the server numbered a new binding's
             request tree with (``TaskEngine.next_trace``); None for a frame
@@ -177,7 +179,7 @@ class _Frame:
 
     engine: 'TaskEngine'
     correlation_id: str
-    params: Optional[Dict[str, Dict[str, Any]]] = None
+    param_names: Optional[Dict[str, Any]] = None
     record: Optional[OpenPipe] = None
     trace_number: Optional[int] = None
 
@@ -525,8 +527,9 @@ class DataCommands(DAPConn):
         # Step 3: per-call params enter by the open: admitted by public name
         # against the control's parameters map, then by value against the
         # node's descriptors (plan 5.4 item 5); a rejected key never reaches
-        # the engine
-        params = control.resolve_params(control.check_params(arguments.pop('params', None)))
+        # the engine. The per-node form is the stamp's to resolve, against the
+        # control as it is when the open goes out (the credit check awaits)
+        admitted = caller_stamp.admit_params(control, arguments.pop('params', None))
 
         # Step 4: credit, on the control's paying unit, before any bytes reach
         # the subprocess (plan 0 S9); the engine-side gate stays for the
@@ -536,7 +539,12 @@ class DataCommands(DAPConn):
         # Step 5: a server-minted request id; a client never names another
         # request's binding (ALB seam 7). The request tree is numbered here
         # too: its owner is claimed before the frame goes out
-        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params, trace_number=engine.next_trace())
+        return _Frame(
+            engine=engine,
+            correlation_id=uuid.uuid4().hex,
+            param_names=admitted,
+            trace_number=engine.next_trace(),
+        )
 
     @staticmethod
     def _attached_binding(
@@ -659,7 +667,7 @@ class DataCommands(DAPConn):
             control,
             arguments,
             correlation_id=frame.correlation_id,
-            params=frame.params,
+            param_names=frame.param_names,
             caller=caller,
             trace_number=frame.trace_number,
         )

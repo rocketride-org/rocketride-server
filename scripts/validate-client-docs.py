@@ -68,6 +68,7 @@ SHARED_PAGES = [
     'examples',
     'analytics',
     'credentials',
+    'pipeline-builder',
 ]
 # Declared single-language extras (surface that exists in one SDK only).
 TS_ONLY_PAGES = {'database-sequelize', 'database-drizzle'}

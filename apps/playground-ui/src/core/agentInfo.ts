@@ -122,6 +122,7 @@ export async function loadAgent(client: RocketRideClient, address: string): Prom
 		teamId: answer.teamId,
 		sources,
 		source: pickSource(sources, address, listing?.defaultSource),
+		// As interfaces() describes them, `required` included: the form reads it
 		parameters: (answer.parameters ?? []) as AgentParameter[],
 	};
 }

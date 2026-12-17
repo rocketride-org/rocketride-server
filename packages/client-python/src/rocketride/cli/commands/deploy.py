@@ -22,8 +22,8 @@
 
 """
 Deploy lifecycle commands: ``deploy add/list/get/versions/history/
-failures/publish/run/artifact/enable/disable/remove/log`` plus the ``deploy
-schedule`` subgroup.
+failures/publish/run/artifact/enable/disable/remove/delete/source-config/log``
+plus the ``deploy schedule`` subgroup.
 
 CLI verbs follow the platform vocabulary — deploy = version to server,
 publish = bind to a rung — regardless of SDK method names. Every verb
@@ -36,12 +36,73 @@ deploy fallback. Kept in exact parity with the TypeScript CLI's
 import json
 import os
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Sequence
 
+from ...deploy_helpers import resolve_team_arg
 from ..utils.common import connect_client, prompt_line, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
 from ..utils.formatters import format_when
 from ..utils.output import Output
+from .agent import ask_params
+
+#: Trace levels a source can run at.
+TRACE_LEVELS = ('none', 'metadata', 'summary', 'full')
+
+
+def stored_params(
+    given: Optional[Sequence[str]], given_json: Optional[Sequence[str]], clear: Optional[bool]
+) -> Dict[str, Any]:
+    """
+    The parameter values ``deploy source-config`` stores, from its options.
+
+    ``--param`` and ``--param-json`` replace the stored map with the one
+    they give; ``--clear-params`` replaces it with an empty one and takes
+    neither of the others; none of the three leaves the stored map as it is.
+
+    Args:
+        given: The raw ``--param`` values, or None when not given.
+        given_json: The raw ``--param-json`` values, or None.
+        clear: Whether ``--clear-params`` was given.
+
+    Returns:
+        ``{'params': <map, or None to keep what is stored>}``, or
+        ``{'problem': ...}``.
+    """
+    if clear:
+        if given is not None or given_json is not None:
+            return {'problem': '--clear-params cannot be combined with --param or --param-json'}
+        return {'params': {}}
+    if given is None and given_json is None:
+        return {'params': None}
+    return ask_params(given, given_json)
+
+
+def _first_set(*values: Any) -> Any:
+    """
+    The first value that is not None (the TypeScript CLI's ``??`` chain).
+
+    Args:
+        *values: The candidates, in order.
+
+    Returns:
+        The first one that is not None, or None.
+    """
+    return next((value for value in values if value is not None), None)
+
+
+def _with_team_name(deployment: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A deployment row with ``teamName`` beside its ``teamId``, as the TypeScript CLI's ``withTeamName`` writes it.
+
+    Args:
+        deployment: The row.
+
+    Returns:
+        The row, with ``teamName`` (its handle, else its team id) when it has a team.
+    """
+    if not deployment.get('teamId'):
+        return deployment
+    return {**deployment, 'teamName': deployment.get('handle') or deployment['teamId']}
 
 
 def _print_deployment(out: Output, deployment: Dict[str, Any]) -> None:
@@ -328,6 +389,11 @@ async def run_deploy(args) -> int:
         if subcommand == 'delete':
             return await _run_delete(args, out)
 
+        # deploy source-config: one source's execution settings, and the
+        # dispatch a dispatched source's every firing carries
+        if subcommand == 'source-config':
+            return await _run_source_config(args, out)
+
         # deploy log: fronts the build.log read verb — error detail for a
         # failed app build lives in the scrubbed build.log beside the artifact
         if subcommand == 'log':
@@ -384,6 +450,72 @@ async def _run_delete(args, out: Output) -> int:
     result = await client.deploy.delete(args.project, args.version)
     out.line(f'Deleted {label} from the server.')
     out.result(result)
+    return 0
+
+
+async def _run_source_config(args, out: Output) -> int:
+    """
+    Execute ``deploy source-config <project> <source>``: persist one source's trace level and debug output.
+
+    The server stores both settings on every call, so a setting not passed
+    keeps the source's current value rather than resetting to its default.
+    The stored dispatch (``--payload``, ``--param``, ``--param-json``,
+    ``--clear-params``) is written only when given. Kept in exact parity
+    with the TypeScript CLI's ``executeDeploySourceConfig``.
+
+    Args:
+        args: Parsed argparse namespace (project, source, team, trace_level,
+            debug_out, payload, param, param_json, clear_params).
+        out: The command's output channel.
+
+    Returns:
+        Exit code.
+    """
+    trace_level = args.trace_level
+    if trace_level is not None and trace_level not in TRACE_LEVELS:
+        return out.fail(f"Unknown trace level '{trace_level}'", f'use one of: {", ".join(TRACE_LEVELS)}')
+    # The DISPATCH a dispatched source's every firing carries (the question,
+    # and the parameter values to ask it with). Given means written; absent
+    # leaves what is stored, as every other setting here does
+    dispatch = stored_params(args.param, args.param_json, args.clear_params)
+    if 'problem' in dispatch:
+        return out.fail(str(dispatch['problem']))
+    params = dispatch['params']
+
+    client = await _connect_deploy(args, out)
+    if client is None:
+        return 1
+    team_id = resolve_team_arg(args.team or '', [])
+    # Carry over the setting the user did not pass
+    current: Dict[str, Any] = {}
+    if trace_level is None or args.debug_out is None:
+        deployment = await client.deploy.get(args.project, team_id)
+        current = ((deployment or {}).get('schedules') or {}).get(args.source) or {}
+    dispatch_kwargs: Dict[str, Any] = {}
+    if args.payload is not None:
+        dispatch_kwargs['payload'] = args.payload
+    if params is not None:
+        dispatch_kwargs['params'] = params
+    deployment = await client.deploy.set_source_config(
+        args.project,
+        args.source,
+        team_id,
+        # An empty level is the deploy default, which the SDKs send as no level
+        trace_level=_first_set(trace_level, current.get('traceLevel')) or None,
+        debug_out=bool(_first_set(args.debug_out, current.get('debugOut'), False)),
+        **dispatch_kwargs,
+    )
+    config = ((deployment or {}).get('schedules') or {}).get(args.source)
+    config = config if isinstance(config, dict) else {}
+    shown_trace = _first_set(config.get('traceLevel'), trace_level, 'full')
+    shown_debug = 'on' if _first_set(config.get('debugOut'), args.debug_out) else 'off'
+    out.line(f'Source {args.project}/{args.source}: trace {shown_trace}, debug output {shown_debug}.')
+    if 'payload' in config or 'params' in config:
+        names = list((config.get('params') or {}).keys())
+        payload = config.get('payload')
+        asks = json.dumps(payload, ensure_ascii=False) if payload else '(nothing stored)'
+        out.line(f'Each firing asks: {asks}{", with " + ", ".join(names) if names else ""}.')
+    out.result({'deployment': _with_team_name(deployment or {})})
     return 0
 
 

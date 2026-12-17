@@ -113,6 +113,12 @@ class DeploymentSchedule(TypedDict, total=False):
     # Trace verbosity for this source's deploy runs; absent/None = the
     # deploy default (full).
     traceLevel: Literal['none', 'metadata', 'summary', 'full'] | None
+    # The work a 'dispatched' source's fire carries (an Agent source): the
+    # text written to the run, and the parameter values it runs with, by
+    # the public name the pipeline exposes. Stored here, never in the
+    # artifact, so one published agent serves every subscriber's own.
+    payload: str | None
+    params: dict | None
     # Full task debug output (--trace=debugOut) for this source.
     debugOut: bool
     # Unix timestamp (seconds) of the last scheduler dispatch, or None.

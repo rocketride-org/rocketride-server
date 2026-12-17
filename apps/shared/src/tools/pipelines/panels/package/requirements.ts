@@ -37,6 +37,7 @@
 
 import type { PipeStoreBlock } from 'rocketride';
 import type { IRequirementItem } from '../../../../components/requirements';
+import { ParameterEntry, targetOf } from '../params/parameterTarget';
 
 // =============================================================================
 // TYPES
@@ -46,8 +47,8 @@ import type { IRequirementItem } from '../../../../components/requirements';
 export interface IRequirementsProject {
 	project_id?: string;
 	components?: Array<{ id: string }>;
-	/** The `parameters` map: public name -> `nodeId.configKey`. */
-	parameters?: Record<string, string>;
+	/** The `parameters` map: public name -> `nodeId.configKey`, or its object form. */
+	parameters?: Record<string, ParameterEntry>;
 	store?: PipeStoreBlock;
 }
 
@@ -96,7 +97,7 @@ const MODE_LABELS: Record<string, string> = { free: 'Free', subscription: 'Subsc
  * @returns Name/target pairs; empty when the map is absent.
  */
 export function publicParametersOf(project: IRequirementsProject): IPublicParameter[] {
-	return Object.entries(project.parameters ?? {}).map(([name, target]) => ({ name, target }));
+	return Object.entries(project.parameters ?? {}).map(([name, entry]) => ({ name, target: targetOf(entry) }));
 }
 
 // =============================================================================

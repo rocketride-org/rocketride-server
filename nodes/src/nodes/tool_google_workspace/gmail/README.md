@@ -13,6 +13,7 @@ enabled—permanently delete.
 | `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
 | `gmail.access` | `readonly` → `modify` → `send` → `full`. Resolved by the shared `GMAIL` spec in `core/google_access.py`; scopes are never hand-entered. |
 | `gmail.allowHardDelete` | Off by default. Gate for permanent delete; only effective with `access: full`. |
+| `gmail.defaultTo` | Where the `onComplete` and `onError` calls send (an Agent source's delivery slots). A per-call parameter: expose it as `{"target": "<node>.defaultTo", "required": true}` so every deployment delivers to its own address. Not offered to the model. |
 
 ## Access tiers → scopes
 
@@ -45,3 +46,22 @@ enabled—permanently delete.
 Operational targets (`messageId`, `threadId`, `labelId`, `query`) are always
 tool-call parameters, never node config. Outputs are cleaned shapes (ids,
 labelIds, snippet, headers, threadId, historyId), not raw API JSON.
+
+## Delivery calls
+
+Gmail declares an Agent source's two delivery slots, `onComplete` and
+`onError`, among its classes (`"classType": ["tool", "onComplete", "onError"]`),
+so a pipeline may wire it to either slot or to both. For each it implements a
+call of the same name:
+
+- `onComplete` takes `{params, results}` and mails the run's answer.
+- `onError` takes `{params, error}` and mails the failure, with `FAILED:` in
+  front of the subject.
+
+Both mail `gmail.defaultTo`, with a subject taken from the run's own parameters
+(`subject`, `title`, `topic`, `prompt` or `question`). Neither is a tool: each
+is reached only through its slot's connection, so neither is in a tool listing
+and a model cannot call either. The source invokes the call after the run,
+over the pipe the run is on. A model that should send mail uses
+`message_send`, which takes its own recipient. Needs the `send` or `full` tier
+like any send.

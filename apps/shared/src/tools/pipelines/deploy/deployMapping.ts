@@ -109,7 +109,7 @@ export function mapTeamDeploymentRows(deployments: Deployment[], registryId: str
 			.filter((dep) => dep.projectId === registryId && dep.state !== 'removed' && Boolean(dep.teamId) && DRAWN_RUNGS.has(dep.rung ?? ''))
 			.map((dep) => {
 				// Normalize the schedule records (cron string, enabled default).
-				const schedules = (dep.schedules ?? {}) as Record<string, { cron?: string; paused?: boolean; ttl?: number; lastRunAt?: number }>;
+				const schedules = (dep.schedules ?? {}) as Record<string, { cron?: string; paused?: boolean; ttl?: number; lastRunAt?: number; payload?: string | null; params?: Record<string, unknown> | null }>;
 				return {
 					teamId: dep.teamId as string,
 					teamName: teams.find((team) => team.id === dep.teamId)?.name ?? (dep.handle || (dep.teamId as string)),
@@ -120,7 +120,21 @@ export function mapTeamDeploymentRows(deployments: Deployment[], registryId: str
 					// is the only default inside the state vocabulary.
 					state: (dep.state ?? 'enabled') as TeamDeploymentRowDTO['state'],
 					deployedAt: dep.deployedAt ?? dep.updatedAt ?? 0,
-					schedules: Object.fromEntries(Object.entries(schedules).map(([sourceId, sched]) => [sourceId, { cron: sched.cron ?? '', paused: sched.paused === true, ...(sched.ttl ? { ttl: sched.ttl } : {}), ...(sched.lastRunAt ? { lastRunAt: sched.lastRunAt } : {}) }])),
+					// The stored DISPATCH rides along: it is what a dispatched
+					// source's schedule editor shows and saves (package 2)
+					schedules: Object.fromEntries(
+						Object.entries(schedules).map(([sourceId, sched]) => [
+							sourceId,
+							{
+								cron: sched.cron ?? '',
+								paused: sched.paused === true,
+								...(sched.ttl ? { ttl: sched.ttl } : {}),
+								...(sched.lastRunAt ? { lastRunAt: sched.lastRunAt } : {}),
+								...(sched.payload ? { payload: sched.payload } : {}),
+								...(sched.params && Object.keys(sched.params).length ? { params: sched.params } : {}),
+							},
+						])
+					),
 				};
 			})
 	);

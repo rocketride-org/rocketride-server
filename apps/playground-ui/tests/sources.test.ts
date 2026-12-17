@@ -24,6 +24,7 @@ const SOURCES: Record<string, Omit<SourceLike, 'nodeId' | 'name'>> = {
 	filesys: { title: 'Local File System', kind: 'scan', entry: 'data', lanes: ['tags'] },
 	aws: { title: 'AWS S3', kind: 'scan', entry: 'data', lanes: ['tags'] },
 	images: { title: 'Image source', kind: 'request', entry: 'data', lanes: ['image'] },
+	agent: { title: 'Agent', kind: 'dispatched', entry: 'data', lanes: ['questions', 'text'] },
 };
 
 /** A `sources` answer: each address's last segment is its node id, described as the named service. */
@@ -77,6 +78,20 @@ test('pickSource: the named address, then the default source, then the first dat
 test('otherWaysIn: listeners, scans and tool sources are never offered', () => {
 	const sources = describeSources(sourcesOf({ 'a.p.ask': 'chat', 'a.p.tg': 'telegram', 'a.p.fs': 'filesys', 'a.p.t': 'tools' }));
 	assert.deepEqual(otherWaysIn(sources, sources[1]).map((s) => s.address), ['a.p.ask']);
+});
+
+test('a dispatched source is a way in: the start carries its prompt, so the Playground can be its caller', () => {
+	const both = describeSources(sourcesOf({ 'a.p.agent_1': 'agent', 'a.p.fs': 'filesys', 'a.p.tg': 'telegram' }));
+	assert.deepEqual(
+		waysIn(both).map((s) => s.address),
+		['a.p.agent_1'],
+	);
+	// And it is the one picked when no address names a source
+	assert.equal(pickSource(both, 'a.p.nothing')?.address, 'a.p.agent_1');
+	// A dispatched source entered by tool calls would not be one: the
+	// Playground makes no tool calls yet
+	const byTool = describeSources({ 'a.p.t': { nodeId: 't', name: '', title: 'Agent', kind: 'dispatched', entry: 'tool', lanes: [] } });
+	assert.deepEqual(waysIn(byTool), []);
 });
 
 test('waysIn and wayName: the data request sources; a way is named only when there are two or more', () => {

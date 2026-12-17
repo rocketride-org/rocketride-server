@@ -741,6 +741,61 @@ class TestSchedules:
         assert 'webhook_1' not in dep['schedules']
 
     @pytest.mark.asyncio
+    async def test_the_stored_dispatch_is_written_and_outlives_every_other_edit(self, backend):
+        """The work a dispatched source's fire carries lives on the DEPLOYMENT, so it must survive settings and cron edits."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+
+        # The question and the values this subscriber asks it with
+        dep = await backend.source_config_set(
+            'org-1',
+            '=team/team-1',
+            'acme.proj-1',
+            'webhook_1',
+            None,
+            False,
+            ACTOR,
+            payload='Summarize the week.',
+            params={'notifyEmail': 'me@example.com'},
+        )
+        row = dep['schedules']['webhook_1']
+        assert row['payload'] == 'Summarize the week.'
+        assert row['params'] == {'notifyEmail': 'me@example.com'}
+
+        # A settings-only call leaves it alone: absent means "as it was", or
+        # every trace-level change would wipe the subscriber's question
+        dep = await backend.source_config_set('org-1', '=team/team-1', 'acme.proj-1', 'webhook_1', 'none', True, ACTOR)
+        row = dep['schedules']['webhook_1']
+        assert (row['payload'], row['params']) == ('Summarize the week.', {'notifyEmail': 'me@example.com'})
+
+        # And so does a cron edit, which rewrites the row
+        dep = await backend.schedule_set('org-1', '=team/team-1', 'acme.proj-1', 'webhook_1', '@hourly', ACTOR, 600)
+        row = dep['schedules']['webhook_1']
+        assert (row['payload'], row['params']) == ('Summarize the week.', {'notifyEmail': 'me@example.com'})
+
+        # Empty is what clears it, and nothing else
+        dep = await backend.source_config_set(
+            'org-1', '=team/team-1', 'acme.proj-1', 'webhook_1', None, False, ACTOR, payload='', params={}
+        )
+        row = dep['schedules']['webhook_1']
+        assert (row['payload'], row['params']) == ('', {})
+
+    @pytest.mark.asyncio
+    async def test_clearing_the_cron_keeps_a_row_that_still_carries_a_dispatch(self, backend):
+        """A row dropped on a cron clear would take the stored question with it, and a later schedule would fire empty."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+        await backend.schedule_set('org-1', '=team/team-1', 'acme.proj-1', 'webhook_1', '@hourly', ACTOR)
+        await backend.source_config_set(
+            'org-1', '=team/team-1', 'acme.proj-1', 'webhook_1', None, False, ACTOR, payload='Summarize the week.'
+        )
+
+        dep = await backend.schedule_set('org-1', '=team/team-1', 'acme.proj-1', 'webhook_1', None, ACTOR)
+
+        assert dep['schedules']['webhook_1']['cron'] == ''
+        assert dep['schedules']['webhook_1']['payload'] == 'Summarize the week.'
+
+    @pytest.mark.asyncio
     async def test_pause_requires_existing_schedule(self, backend):
         await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
         await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)

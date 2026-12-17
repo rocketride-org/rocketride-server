@@ -60,6 +60,7 @@ import { useFlowPreferences } from './FlowPreferencesContext';
 import { useFlowProject } from './FlowProjectContext';
 import { deepEquals, hasConfigurableSchema } from '../util/helpers';
 import { PIPELINE_SCHEMA_VERSION, constantMarkers, validateConfig } from 'shell';
+import { ParameterEntry, targetOf } from 'shared/tools/pipelines/panels/params/parameterTarget';
 
 // =============================================================================
 // Quick-add state (click handle → popup → create + connect)
@@ -190,14 +191,14 @@ export interface IFlowGraphContext {
 
 	// --- Pipeline parameters (plan §5.2) -----------------------------------
 
-	/** The pipeline's `parameters` map: public name → `nodeId.configKey`. */
-	parameters: Record<string, string>;
+	/** The pipeline's `parameters` map: public name → `nodeId.configKey`, or its object form. */
+	parameters: Record<string, ParameterEntry>;
 
 	/**
 	 * Replaces the `parameters` map (the node config panel's expose chip and
 	 * the API Params page write it). The caller follows up with onContentUpdated.
 	 */
-	setParameters: (parameters: Record<string, string>) => void;
+	setParameters: (parameters: Record<string, ParameterEntry>) => void;
 
 	// --- Quick-add popup ---------------------------------------------------
 
@@ -385,12 +386,12 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 
 	// --- Pipeline parameters map (plan §5.2) ---------------------------------
 	// State for consumers, a ref for the serializer (which runs off a timer).
-	const [parameters, setParametersState] = useState<Record<string, string>>({});
-	const parametersRef = useRef<Record<string, string>>({});
+	const [parameters, setParametersState] = useState<Record<string, ParameterEntry>>({});
+	const parametersRef = useRef<Record<string, ParameterEntry>>({});
 	// True from a local change of the map until the serializer has sent it: an
 	// echo of an OLDER document must not replace what has not left yet
 	const parametersUnsentRef = useRef(false);
-	const setParameters = useCallback((next: Record<string, string>) => {
+	const setParameters = useCallback((next: Record<string, ParameterEntry>) => {
 		parametersRef.current = { ...next };
 		parametersUnsentRef.current = true;
 		setParametersState(parametersRef.current);
@@ -424,7 +425,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			const layout = projectLayoutRef.current;
 			// Parameters whose target node left the canvas go with it
 			const nodeIds = new Set(currentNodes.map((node) => node.id));
-			const parameters = Object.fromEntries(Object.entries(parametersRef.current).filter(([, target]) => nodeIds.has(target.split('.')[0])));
+			const parameters = Object.fromEntries(Object.entries(parametersRef.current).filter(([, entry]) => nodeIds.has(targetOf(entry).split('.')[0])));
 			const project: IProject = {
 				...currentProjectRef.current,
 				components,
@@ -894,7 +895,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			// reused by generateNodeId, so a lingering binding would otherwise
 			// attach itself to the next node of that provider
 			const deletedIds = new Set(deletedNodes.map((node) => node.id));
-			const kept = Object.entries(parametersRef.current).filter(([, target]) => !deletedIds.has(target.split('.')[0]));
+			const kept = Object.entries(parametersRef.current).filter(([, entry]) => !deletedIds.has(targetOf(entry).split('.')[0]));
 			const droppedBindings = kept.length !== Object.keys(parametersRef.current).length;
 			if (droppedBindings) setParameters(Object.fromEntries(kept));
 			// Notify host so project state stays in sync
@@ -1050,7 +1051,7 @@ export function FlowGraphProvider({ children }: IFlowGraphProviderProps): ReactE
 			// echo arriving in that window must not replace it (undo/redo of a
 			// parameters-only change has nothing unsent, so it still lands).
 			if (!parametersUnsentRef.current) {
-				const incomingParameters = { ...((currentProject as { parameters?: Record<string, string> }).parameters ?? {}) };
+				const incomingParameters = { ...((currentProject as { parameters?: Record<string, ParameterEntry> }).parameters ?? {}) };
 				if (JSON.stringify(incomingParameters) !== JSON.stringify(parametersRef.current)) {
 					parametersRef.current = incomingParameters;
 					setParametersState(incomingParameters);

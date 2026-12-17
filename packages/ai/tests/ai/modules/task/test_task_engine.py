@@ -4103,6 +4103,33 @@ async def test_a_reported_crash_ends_the_task(stop_reason, status, exit_code, ex
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'stop_reason, outcome',
+    [
+        # The dispatch that was the run's whole work completed: the run did
+        # its work, as a ttl end did
+        ('dispatch', 'ok'),
+        ('ttl', 'ok'),
+        # The dispatch failed: an error, never a cancel
+        ('dispatch_failed', 'error'),
+        # A person's stop is still a cancel
+        ('user', 'cancelled'),
+    ],
+)
+async def test_a_dispatch_stop_records_how_its_work_went_and_a_real_stop_stays_a_cancel(stop_reason, outcome):
+    t = _ending_task(-15)
+    t._stop_reason = stop_reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    assert t._status.state == TASK_STATE.CANCELLED.value
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert run_log.end_run.await_args.kwargs['reason'] == stop_reason
+
+
+@pytest.mark.asyncio
 async def test_a_crash_after_running_leaves_the_holders_dormant():
     """A reported crash takes the same path as any abnormal exit: the engine is dormant and its holders restart it (plan 7.2)."""
     t = _ending_task(-6)

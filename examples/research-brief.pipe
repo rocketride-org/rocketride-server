@@ -1,0 +1,76 @@
+{
+	"components": [
+		{
+			"id": "agent_1",
+			"provider": "agent_source",
+			"config": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "agent_source"
+			},
+			"ui": { "position": { "x": 20, "y": 200 }, "nodeType": "default" }
+		},
+		{
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"input": [{ "lane": "questions", "from": "agent_1" }],
+			"config": {
+				"instructions": ["Cite a source link for every claim.", "Write one page, no more."],
+				"max_waves": 8,
+				"require_tool_call": true
+			},
+			"ui": { "position": { "x": 260, "y": 200 }, "nodeType": "default" }
+		},
+		{
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"control": [{ "classType": "llm", "from": "agent_rocketride_1" }],
+			"config": { "model": "claude-opus-5-5" },
+			"ui": { "position": { "x": 260, "y": 40 }, "nodeType": "default" }
+		},
+		{
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"control": [{ "classType": "memory", "from": "agent_rocketride_1" }],
+			"config": {},
+			"ui": { "position": { "x": 440, "y": 40 }, "nodeType": "default" }
+		},
+		{
+			"id": "tool_exa_search_1",
+			"provider": "tool_exa_search",
+			"control": [{ "classType": "tool", "from": "agent_rocketride_1" }],
+			"config": { "numResults": 8, "includeText": true },
+			"ui": { "position": { "x": 260, "y": 360 }, "nodeType": "default" }
+		},
+		{
+			"id": "tool_gmail_1",
+			"provider": "tool_gmail",
+			"control": [
+				{ "classType": "onComplete", "from": "agent_1" },
+				{ "classType": "onError", "from": "agent_1" }
+			],
+			"config": {
+				"authType": "user",
+				"access": "send"
+			},
+			"ui": { "position": { "x": 20, "y": 360 }, "nodeType": "default" }
+		},
+		{
+			"id": "response_answers_1",
+			"provider": "response_answers",
+			"input": [{ "lane": "answers", "from": "agent_rocketride_1" }],
+			"config": {},
+			"ui": { "position": { "x": 500, "y": 200 }, "nodeType": "default" }
+		}
+	],
+	"parameters": {
+		"notifyEmail": { "target": "tool_gmail_1.defaultTo", "required": true }
+	},
+	"source": "agent_1",
+	"name": "Research brief",
+	"description": "Researches whatever it is asked and mails the brief. One deployment answers a question asked now and one asked every morning.",
+	"project_id": "researchBrief",
+	"viewport": { "x": 0, "y": 0, "zoom": 1 },
+	"schema": 2,
+	"version": 1
+}

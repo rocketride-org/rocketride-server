@@ -1090,7 +1090,8 @@ export class ConnectionManager extends EventEmitter {
 					this.cachedServices = services;
 					this.cachedIcons = icons;
 					this.cachedServicesError = null;
-					this.emit('shell:servicesUpdated', { services, icons, servicesError: undefined });
+					// version: the list's engine services version, which the workspace catalog sync records
+					this.emit('shell:servicesUpdated', { services, icons, version: outcome.value.version, servicesError: undefined });
 					return;
 				}
 				const msg = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);

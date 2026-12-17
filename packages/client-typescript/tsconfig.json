@@ -26,7 +26,8 @@
 		"./src/app-pack/**/*",
 		"./src/app-dev/**/*",
 		"./src/app-scaffold/**/*",
-		"./src/app-sdk/**/*"
+		"./src/app-sdk/**/*",
+		"./src/pipeline-builder/**/*"
 	],
 	"exclude": [
 		"node_modules",

@@ -71,6 +71,11 @@ export interface TeamDeploymentSchedule {
 	ttl?: number;
 	/** Unix seconds of the last scheduler dispatch, if any. */
 	lastRunAt?: number;
+	/** The text every firing of a `dispatched` source writes to its run (the
+	    question it asks). Stored on the deployment, never in the artifact. */
+	payload?: string;
+	/** The parameter values every firing runs with, by public name. */
+	params?: Record<string, unknown>;
 }
 
 /** One team's live deployment of the project as the HOST feeds it: raw

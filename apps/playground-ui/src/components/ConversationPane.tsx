@@ -12,7 +12,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, EmptyState, MessageList, useShellConnection } from 'shell';
+import { Banner, Button, EmptyState, MessageList, useShellConnection } from 'shell';
 import { AgentHeader } from './AgentHeader';
 import { AgentTile } from './AgentTile';
 import { BottomBar } from './BottomBar';
@@ -22,7 +22,10 @@ import { loadAgent } from '../core/agentInfo';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
 import { failureOf } from '../core/send';
+import { ParameterForm, parameterRefusal, parameterTexts, parameterValues } from 'shared/components/parameter-form';
+
 import { useConversation } from '../core/useConversation';
+import { isWayIn } from '../core/sources';
 
 // =============================================================================
 // STYLES
@@ -35,6 +38,39 @@ const styles = {
 		height: '100%',
 		minHeight: 0,
 		backgroundColor: 'var(--rr-bg-default)',
+	} as CSSProperties,
+	// The agent's settings, between the messages and the composer
+	settings: {
+		display: 'flex',
+		flexDirection: 'column',
+		gap: 10,
+		padding: '12px 16px',
+		borderTop: '1px solid var(--rr-border)',
+		backgroundColor: 'var(--rr-bg-surface-alt)',
+		maxHeight: '38%',
+		overflowY: 'auto',
+	} as CSSProperties,
+	settingsLabel: {
+		fontSize: 11,
+		fontWeight: 700,
+		letterSpacing: 0.4,
+		textTransform: 'uppercase',
+		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
+	settingsProblem: {
+		fontSize: 12,
+		color: 'var(--rr-text-error, #d04437)',
+	} as CSSProperties,
+	// The simple view's settings problem, above the composer
+	notice: {
+		padding: '8px 16px 0',
+	} as CSSProperties,
+	noticeRow: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		gap: 12,
+		flexWrap: 'wrap',
 	} as CSSProperties,
 	center: {
 		flex: 1,
@@ -138,7 +174,21 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- read once per connection; the callback is the host's
 	}, [client, isConnected, connectionId]);
 
-	const conversation = useConversation({ client, agent, connectionId, sessionId, onSaved });
+	// The agent's own settings for the next send: the form holds text, the
+	// shared rules say what it amounts to (apps/shared parameter-form). An
+	// empty row means "the publisher's own value", so nothing is sent for it
+	const exposed = agent?.parameters ?? [];
+	const [paramText, setParamText] = useState<Record<string, string>>({});
+	useEffect(() => {
+		setParamText(parameterTexts(exposed, undefined));
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- re-seeded per agent, not per keystroke
+	}, [agent?.pipe]);
+	const staged = useMemo(() => parameterValues(exposed, paramText), [exposed, paramText]);
+	// A send with a settings problem would go without the value the settings
+	// refused, so it is refused instead; the simple view hides the settings,
+	// so its sentence says where they are
+	const refusal = parameterRefusal(staged.problem, simple ? 'Switch to Advanced to set it.' : undefined);
+	const conversation = useConversation({ client, agent, connectionId, sessionId, params: Object.keys(staged.values).length ? staged.values : undefined, refusal, onSaved });
 	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent'), [simple, agent]);
 
 	// ── Not yet read ──────────────────────────────────────────────────────
@@ -170,7 +220,10 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 	}
 
 	const source = agent.source;
-	const takesRequests = source !== null && source.kind === 'request' && source.entry === 'data';
+	// The one judgement of what may be sent to (a request source, and a
+	// dispatched one: its start carries the work) — `isWayIn`, the same rule
+	// the agent's ways-in list uses
+	const takesRequests = source !== null && isWayIn(source);
 	const header = <AgentHeader agent={agent} simple={simple} onToggleView={onToggleView} onNewConversation={takesRequests ? onNewConversation : undefined} canStartNew={conversation.messages.length > 0 || sessionId !== null} aboutOpen={aboutOpen} onAboutChange={setAboutOpen} onPickWay={(way: AgentSource) => onUseSource(way.address, agent.listing.name)} />;
 
 	// ── An agent that takes no requests here ──────────────────────────────
@@ -206,6 +259,30 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 				</div>
 			) : (
 				<MessageList messages={conversation.messages} isTyping={false} emptySlot={conversation.loading ? <EmptyState title="Opening the conversation…" /> : empty} renderBody={renderBody} />
+			)}
+			{/* The agent's settings, above the composer: shown only when the
+			    pipeline exposes any, and only in the full view — the simple one
+			    is a chat box and nothing else. */}
+			{!simple && exposed.length > 0 && !conversation.loading && !conversation.loadError && (
+				<div style={styles.settings}>
+					<div style={styles.settingsLabel}>Settings for the next message</div>
+					<ParameterForm parameters={exposed} texts={paramText} idPrefix={`rr-playground-param-${agent.pipe}`} onChange={(name, text) => setParamText((prev) => ({ ...prev, [name]: text }))} />
+					{staged.problem && <div style={styles.settingsProblem}>{staged.problem}</div>}
+				</div>
+			)}
+			{/* The simple view shows no settings, so a problem with them (which
+			    stops every send) is told above the composer, with the way to them. */}
+			{simple && staged.problem && !conversation.loading && !conversation.loadError && (
+				<div style={styles.notice}>
+					<Banner variant="warning">
+						<span style={styles.noticeRow}>
+							<span>{staged.problem} Nothing is sent until it is set.</span>
+							<Button variant="secondary" small onClick={onToggleView}>
+								Switch to Advanced
+							</Button>
+						</span>
+					</Banner>
+				</div>
 			)}
 			{/* The bar shows once the conversation is open: nothing typed or dropped while it loads, or after it failed to load, has a conversation to land in. */}
 			{!conversation.loading && !conversation.loadError && <BottomBar source={source!} agentName={agent.listing.name} connected={isConnected} onText={conversation.sendText} onFiles={conversation.sendFiles} />}

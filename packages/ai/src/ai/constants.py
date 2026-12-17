@@ -93,6 +93,9 @@ CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine r
 CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
+CONST_DISPATCH_PAYLOAD_MAX = (
+    64 * 1024  # characters: the dispatch a dispatched source's deployment stores (a prompt), payload and params alike
+)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
 # What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
 # frame (cmd_data), and a request's SSE events reach the connection that opened it with no subscription,

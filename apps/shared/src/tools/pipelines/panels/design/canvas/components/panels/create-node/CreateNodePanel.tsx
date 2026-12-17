@@ -27,6 +27,7 @@ import { useFlowProject } from '../../../context/FlowProjectContext';
 import { usePrefs } from 'shell';
 import { IService, IServiceCapabilities } from '../../../types';
 import { Icon } from '../../../util/Icon';
+import { pickerGroups } from '../../../util/helpers';
 import { DetailPanel } from 'shell';
 import { commonStyles } from 'shell';
 import { CATEGORY_TITLES } from './categoryTitles';
@@ -354,49 +355,7 @@ export default function CreateNodePanel({ onClose }: ICreateNodePanelProps): Rea
 
 	// --- Inventory grouping + filtering -------------------------------------
 
-	const groupedInventory = useMemo(() => {
-		const catalog = (inventory ?? {}) as Record<string, Record<string, IService>>;
-		const groups: Record<string, { key: string; service: IService }[]> = {};
-
-		// Collect provider keys that appear in non-tool categories
-		const nonToolKeys = new Set<string>();
-		for (const [groupKey, groupServices] of Object.entries(catalog)) {
-			if (groupKey === 'tool') continue;
-			for (const providerKey of Object.keys(groupServices as Record<string, IService>)) {
-				nonToolKeys.add(providerKey);
-			}
-		}
-
-		for (const [groupKey, groupServices] of Object.entries(catalog)) {
-			const items: { key: string; service: IService }[] = [];
-			for (const [providerKey, service] of Object.entries(groupServices as Record<string, IService>)) {
-				// For the tool category, only include items that don't appear in any other category
-				if (groupKey === 'tool' && nonToolKeys.has(providerKey)) continue;
-
-				const title = (service.title ?? '').toLowerCase();
-				if (search && !title.includes(search.toLowerCase())) continue;
-
-				const isDeprecated = service.capabilities && (IServiceCapabilities.Deprecated & service.capabilities) === IServiceCapabilities.Deprecated;
-				if (isDeprecated) continue;
-
-				items.push({ key: providerKey, service });
-			}
-			if (items.length > 0) groups[groupKey] = items;
-		}
-
-		// Sort keys: "source" first, then alphabetical by display title
-		const sortedKeys = Object.keys(groups).sort((a, b) => {
-			if (a === 'source') return -1;
-			if (b === 'source') return 1;
-			const titleA = (CATEGORY_TITLES[a] ?? a).toLowerCase();
-			const titleB = (CATEGORY_TITLES[b] ?? b).toLowerCase();
-			return titleA.localeCompare(titleB);
-		});
-
-		const sorted: Record<string, { key: string; service: IService }[]> = {};
-		for (const key of sortedKeys) sorted[key] = groups[key];
-		return sorted;
-	}, [inventory, search]);
+	const groupedInventory = useMemo(() => pickerGroups(inventory as Record<string, Record<string, IService>> | undefined, search), [inventory, search]);
 
 	// Auto-expand all matching categories while searching; restore on clear
 	useEffect(() => {

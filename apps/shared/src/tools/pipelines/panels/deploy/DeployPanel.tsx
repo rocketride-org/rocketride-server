@@ -56,6 +56,7 @@ import { SchedulePanel, describeCron, describeTtl } from './SchedulePanel';
 import { scheduleControlsOf } from './sourceKind';
 import { VersionRecordPanel } from './VersionRecordPanel';
 import type { IVersionRecordPanelProps } from './VersionRecordPanel';
+import type { IFormParameter } from 'shared/components/parameter-form';
 import type { SchedulePreviewResult } from './DeploymentView';
 import type { DeployTeamRef, DeployVersionCard, TeamDeploymentRow, TeamDeploymentSource } from './types';
 
@@ -122,8 +123,13 @@ export interface IDeployPanelProps {
 	    panel re-fetches on each. Returns the unsubscribe. */
 	subscribeDeployChanged?: (listener: () => void) => () => void;
 	/** Set/clear one source's schedule (the where-live pill opens the stock
-	    SchedulePanel editor; cron null clears). */
-	onSetSchedule?: (teamId: string, sourceId: string, cron: string | null, ttl: number | null) => Promise<void>;
+	    SchedulePanel editor; cron null clears). A `dispatched` source's editor
+	    also stages the DISPATCH its firings carry, which rides along here so
+	    the question and the schedule are saved by one Save. */
+	onSetSchedule?: (teamId: string, sourceId: string, cron: string | null, ttl: number | null, dispatch?: { payload: string; params: Record<string, unknown> }) => Promise<void>;
+	/** The pipeline's public parameters, as `interfaces()` describes them: the
+	    schedule editor's parameter form renders from these. */
+	parameters?: readonly IFormParameter[];
 	/** Pause/resume ONE source's schedule, preserving cron/ttl. */
 	onSetSchedulePaused?: (teamId: string, sourceId: string, paused: boolean) => Promise<void>;
 	/** Cron preview via the server's single evaluator (SchedulePanel). */
@@ -332,7 +338,7 @@ function shortSha(sha: string): string {
  * The DEPLOY-page lifecycle surface: version strip and where-live table.
  * See the module docstring for the rules.
  */
-export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deployments, teams, canPublish = true, publishDisabledReason, requiresSave = false, onSaveDocument, onPublish, onDeploy, onOpenDeployment, onRemove, onDeleteVersion, onSubmitForReview, onWithdrawReview, subscribeDeployChanged, onSetSchedule, onSetSchedulePaused, previewSchedule, pipelineName = '', fetchArtifact, servicesJson, handleValidatePipeline, isConnected = false, isSubscribed = true, serverHost = '', onOpenLink }) => {
+export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deployments, teams, canPublish = true, publishDisabledReason, requiresSave = false, onSaveDocument, onPublish, onDeploy, onOpenDeployment, onRemove, onDeleteVersion, onSubmitForReview, onWithdrawReview, subscribeDeployChanged, onSetSchedule, onSetSchedulePaused, previewSchedule, pipelineName = '', fetchArtifact, servicesJson, handleValidatePipeline, isConnected = false, isSubscribed = true, serverHost = '', onOpenLink, parameters }) => {
 	// --- Panel-owned registry data (fetched, never passed in) -----------------
 
 	const [versions, setVersions] = useState<DeployVersionCard[]>([]);
@@ -653,7 +659,11 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 					pipelineName={pipelineName}
 					initialCron={editSchedule.source.cron}
 					{...(editSchedule.source.ttl ? { initialTtl: editSchedule.source.ttl } : {})}
-					onSave={(cron, ttl) => onSetSchedule(editSchedule.teamId, editSchedule.source.sourceId, cron, ttl)}
+					{...(editSchedule.source.payload !== undefined || editSchedule.source.params !== undefined
+						? { initialDispatch: { ...(editSchedule.source.payload !== undefined ? { payload: editSchedule.source.payload } : {}), ...(editSchedule.source.params !== undefined ? { params: editSchedule.source.params } : {}) } }
+						: {})}
+					{...(parameters ? { parameters } : {})}
+					onSave={(cron, ttl, dispatch) => onSetSchedule(editSchedule.teamId, editSchedule.source.sourceId, cron, ttl, dispatch)}
 					onClose={() => setEditSchedule(null)}
 					paused={editSchedule.source.paused}
 					{...(onSetSchedulePaused

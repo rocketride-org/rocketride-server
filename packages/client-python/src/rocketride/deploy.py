@@ -551,7 +551,15 @@ class DeployApi:
         kwargs: dict = {'subcommand': 'versions', 'projectId': project_id}
         return await self._client.call('rrext_deploy', **_list_args(kwargs, page, page_size, search, filters, sort))
 
-    async def run(self, project_id: str, source_id: str, team_id: str) -> dict:
+    async def run(
+        self,
+        project_id: str,
+        source_id: str,
+        team_id: str,
+        *,
+        payload: 'str | None' = None,
+        params: 'dict | None' = None,
+    ) -> dict:
         """
         Start one deployed source NOW (manual trigger).
 
@@ -564,19 +572,41 @@ class DeployApi:
         publisher's, who is its ledger user, billed to the team stamped when
         it was published. The deployment must be enabled.
 
+        A ``dispatched`` source's start CARRIES the work (an Agent source):
+        this call's ``payload`` and ``params`` are dispatched to the run,
+        over the stored ones :meth:`set_source_config` holds, params by
+        name. Pass neither and the stored dispatch is fired as a schedule's
+        fire would fire it. Every other kind of source takes neither: its
+        work arrives on its own.
+
         Args:
             project_id: The deployed project.
             source_id: The pipeline source to fire.
             team_id: The team whose deployment to run.
+            payload: The text to dispatch (a prompt); None = the stored one.
+            params: Parameter values by the public name the pipeline
+                exposes; each replaces the stored value of that name.
 
         Returns:
             ``{'token', 'address', 'version'}`` of the started run: ``token``
             is the control id (opaque, transient, valid for the life of the
             control; never persist it), ``address`` rides beside it.
+
+            The answer comes back when the run STARTED, not when it
+            answered: a dispatch's round trip lasts as long as the pipeline,
+            so watch the run's events for its outcome.
         """
-        return await self._client.call(
-            'rrext_deploy_pipe', subcommand='run', projectId=project_id, sourceId=source_id, teamId=team_id
-        )
+        kwargs: dict = {
+            'subcommand': 'run',
+            'projectId': project_id,
+            'sourceId': source_id,
+            'teamId': team_id,
+        }
+        if payload is not None:
+            kwargs['payload'] = payload
+        if params is not None:
+            kwargs['params'] = params
+        return await self._client.call('rrext_deploy_pipe', **kwargs)
 
     async def artifact(self, project_id: str, version: int) -> PipelineConfig:
         """
@@ -817,13 +847,26 @@ class DeployApi:
         *,
         trace_level: 'str | None' = None,
         debug_out: bool = False,
+        payload: 'str | None' = None,
+        params: 'dict | None' = None,
     ) -> Deployment:
         """
-        Set one source's execution settings (trace level + debug output).
+        Set one source's execution settings, and the dispatch its fires carry.
 
-        These ride every deploy run of the source — scheduled and manual —
-        exactly like the dev-run settings. Editing the schedule never
-        touches them; a source keeps its settings even with no schedule.
+        The settings ride every deploy run of the source — scheduled and
+        manual — exactly like the dev-run settings. Editing the schedule
+        never touches them; a source keeps its settings even with no
+        schedule.
+
+        ``payload`` and ``params`` are the work a ``dispatched`` source's
+        fire carries (an Agent source): the question to ask and the values
+        to ask it with, by the public name the pipeline exposes. They are
+        stored on THIS deployment, never in the pipeline artifact, which is
+        what makes one published agent shareable — each subscriber's
+        deployment holds its own brief and its own notification address.
+
+        Each argument is written only when given: setting the trace level
+        leaves a stored dispatch alone, and ``''`` / ``{}`` clear it.
 
         Args:
             project_id: The project.
@@ -832,6 +875,8 @@ class DeployApi:
             trace_level: Trace verbosity ('none'|'metadata'|'summary'|
                 'full'); ``None`` = the deploy default (full).
             debug_out: Full task debug output (--trace=debugOut).
+            payload: The text every fire dispatches (a prompt).
+            params: Parameter values by public name for every fire.
 
         Returns:
             The updated deployment record.
@@ -845,6 +890,10 @@ class DeployApi:
         }
         if trace_level is not None:
             kwargs['traceLevel'] = trace_level
+        if payload is not None:
+            kwargs['payload'] = payload
+        if params is not None:
+            kwargs['params'] = params
         return await self._client.call('rrext_deploy_pipe', **kwargs)
 
     async def pause_schedule(self, project_id: str, source_id: str, team_id: str) -> Deployment:

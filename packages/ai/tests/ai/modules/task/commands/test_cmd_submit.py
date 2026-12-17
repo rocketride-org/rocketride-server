@@ -429,6 +429,52 @@ async def test_params_ride_the_inline_frame_and_an_unknown_name_is_refused(catal
     assert len([1 for _engine, sub, _args in data_path if sub == 'process']) == 1, 'nothing reached the engine'
 
 
+#: The second prompt a restart moves the public name onto
+PROMPT_2 = {'id': 'prompt_2', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'moved_to, stamped',
+    [
+        # The new map still exposes the name, on another node: the stamp goes to the new node, as its config does
+        ({'tone': 'prompt_2.instructions'}, {'prompt_2': {'instructions': 'dry'}}),
+        # The new map no longer exposes it: refused, never sent under the old target
+        ({}, None),
+    ],
+)
+async def test_params_are_resolved_against_the_control_the_frame_goes_out_through(
+    catalog, engines, deployments, data_path, monkeypatch, moved_to, stamped
+):
+    """A restart between admission and the frame changes the parameters map: the stamp reads the map it goes out with."""
+    ts = _server()
+    deployments.deploy('=team/team-1', pipeline=_pipeline(parameters={'tone': 'prompt_1.instructions'}, extra=PROMPT_2))
+    conn = _conn(ts, _caller())
+    real_engine_for = cmd_submit.engine_for
+
+    async def restarted_meanwhile(conn_, control, *args, **kwargs):
+        """The delivery's first await: a restart in place lands, and the control's map is the new one."""
+        engine = await real_engine_for(conn_, control, *args, **kwargs)
+        control.pipeline = {**control.pipeline, 'parameters': dict(moved_to)}
+        control.setup_declared_parameters()
+        return engine
+
+    monkeypatch.setattr(cmd_submit, 'engine_for', restarted_meanwhile)
+
+    if stamped is None:
+        with pytest.raises(TaskError) as err:
+            await _submit(conn, name=ADDRESS, data=b'x', params={'tone': 'dry'})
+        assert err.value.code == TaskError.PARAM_REJECTED
+        assert [sub for _engine, sub, _args in data_path] == [], 'nothing reached the engine'
+        return
+
+    await _submit(conn, name=ADDRESS, data=b'x', params={'tone': 'dry'})
+    frames = [arguments for _engine, sub, arguments in data_path if sub == 'process']
+    assert [o['_caller']['params'] for o in frames] == [stamped]
+    # The public names ride as the caller sent them
+    assert [o['_caller']['paramNames'] for o in frames] == [{'tone': 'dry'}]
+
+
 @pytest.mark.asyncio
 async def test_a_data_request_on_a_name_starts_its_publication_like_process(catalog, engines, deployments):
     """send/pipe (and the HTTP door through them) resolve through the same resolver: an artifact start."""

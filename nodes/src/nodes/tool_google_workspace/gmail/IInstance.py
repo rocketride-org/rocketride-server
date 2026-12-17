@@ -39,8 +39,9 @@ parameters — never node config.
 from __future__ import annotations
 
 import base64
+import json
 
-from rocketlib import tool_function
+from rocketlib import invoke_function, tool_function
 
 from ai.common.utils import int_arg, normalize_tool_input, require_str
 from nodes.core.google_access import GoogleAccessError
@@ -69,6 +70,15 @@ from .client import (
     execute,
 )
 from .IGlobal import IGlobal
+
+#: The subject of a delivered run that names no topic of its own.
+_DEFAULT_SUBJECT = 'Your RocketRide run'
+
+#: What a failed run's subject says first.
+_FAILED_PREFIX = 'FAILED: '
+
+#: Longest subject line a delivery writes (a mail client shows far less).
+_SUBJECT_LIMIT = 120
 
 _GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send'
 _GMAIL_FULL_SCOPE = 'https://mail.google.com/'
@@ -758,6 +768,86 @@ class IInstance(GoogleToolInstanceBase):
         if thread_id:
             body['threadId'] = thread_id
         return clean_message(execute(self._svc().users().messages().send(userId=USER_ID, body=body)))
+
+    # =======================================================================
+    # Delivery slots: connection-only calls, never tools
+    #
+    # This node declares the Agent source's two delivery slots among its
+    # classes (services.gmail.json), so a pipeline may wire it to either or
+    # both, and implements the call of each slot's name. They are
+    # @invoke_function, not @tool_function: reached only through the slot's
+    # connection, in no tool listing, and refused as a tool.invoke. A model
+    # sends mail with message_send.
+    # =======================================================================
+
+    @invoke_function
+    def onComplete(self, param):
+        """Mail a finished run's answer to the configured recipient (the ``onComplete`` slot's call).
+
+        The source invokes it between the pipe's flush pass and its close
+        pass, so what the run produced is complete and nothing has been
+        released yet.
+
+        Args:
+            param: The call; its ``input`` is ``{params, results}``, the
+                run's parameters by public name and what it produced.
+
+        Returns:
+            The sent message, as ``message_send`` answers it.
+
+        Raises:
+            ValueError: No recipient is configured.
+        """
+        return self._deliver_run('onComplete', self._get_param_field(param, 'input'), failed=False)
+
+    @invoke_function
+    def onError(self, param):
+        """Mail a failed run's error to the configured recipient (the ``onError`` slot's call).
+
+        Args:
+            param: The call; its ``input`` is ``{params, error}``, the run's
+                parameters by public name and why it failed.
+
+        Returns:
+            The sent message, as ``message_send`` answers it.
+
+        Raises:
+            ValueError: No recipient is configured.
+        """
+        return self._deliver_run('onError', self._get_param_field(param, 'input'), failed=True)
+
+    def _deliver_run(self, slot: str, envelope, *, failed: bool):
+        """Mail one run's outcome to this node's Deliver to address.
+
+        The recipient is this node's own configuration, not the envelope's:
+        a caller's per-call parameter writes it (``"notifyEmail":
+        {"target": "<this node>.defaultTo", "required": true}``), which is
+        what lets one published pipeline mail each subscriber their own copy
+        without the Agent source knowing anything about mail.
+
+        Args:
+            slot: The slot whose call this is, for the error message.
+            envelope: ``{params, results}`` or ``{params, error}``.
+            failed: True for the ``onError`` call.
+
+        Returns:
+            The sent message, as ``message_send`` answers it.
+
+        Raises:
+            ValueError: No recipient is configured (nothing names where the
+                run should go), which is why a pipeline declares it required.
+        """
+        envelope = envelope if isinstance(envelope, dict) else {}
+        to = str(self.settings.get('defaultTo') or '').strip()
+        if not to:
+            raise ValueError(
+                f'{slot} has no recipient: set "Deliver to" on this node, or expose it as a required '
+                'pipeline parameter ("notifyEmail": {"target": "<this node>.defaultTo", "required": true})'
+            )
+
+        params = envelope.get('params') if isinstance(envelope.get('params'), dict) else {}
+        subject = _delivery_subject(params, failed)
+        return self.message_send({'to': to, 'subject': subject, 'body': _delivery_body(envelope, failed)})
 
     def _thread_reply_headers(self, thread_id: str) -> tuple[str | None, str | None]:
         """Return (In-Reply-To, References) derived from a thread's latest message."""
@@ -1664,3 +1754,64 @@ class IInstance(GoogleToolInstanceBase):
         kid = require_str(args, 'id', tool_name='smime_delete')
         execute(self._svc().users().settings().sendAs().smimeInfo().delete(userId=USER_ID, sendAsEmail=email, id=kid))
         return {'deleted': True, 'id': kid, 'sendAsEmail': email}
+
+
+# ==== The delivery slot's own text ==============================================
+
+
+def _delivery_subject(params: dict, failed: bool) -> str:
+    """
+    The subject of a delivered run: what it was asked, or that it failed.
+
+    Args:
+        params: The run's parameters by public name (the envelope's).
+        failed: True for an ``onError`` delivery.
+
+    Returns:
+        One line, never empty.
+    """
+    # A parameter named like a subject or a topic is the best title there is;
+    # the pipeline's own public names are all this node ever learns
+    for name in ('subject', 'title', 'topic', 'prompt', 'question'):
+        value = params.get(name)
+        if isinstance(value, str) and value.strip():
+            text = ' '.join(value.split())
+            title = text if len(text) <= _SUBJECT_LIMIT else text[: _SUBJECT_LIMIT - 1].rstrip() + '…'
+            return f'{_FAILED_PREFIX}{title}' if failed else title
+    return f'{_FAILED_PREFIX}{_DEFAULT_SUBJECT}' if failed else _DEFAULT_SUBJECT
+
+
+def _delivery_body(envelope: dict, failed: bool) -> str:
+    """
+    The body of a delivered run: its answers, or the failure, then its parameters.
+
+    The answers are written as text when the run produced text and as JSON
+    otherwise, because a brief is read by a person and a record is read by a
+    program, and neither should be given the other's shape.
+
+    Args:
+        envelope: The slot's envelope.
+        failed: True for an ``onError`` delivery.
+
+    Returns:
+        The message body.
+    """
+    parts: list[str] = []
+    if failed:
+        error = envelope.get('error') or {}
+        message = error.get('message') if isinstance(error, dict) else None
+        parts.append(str(message or error) or 'The run failed.')
+    else:
+        results = envelope.get('results') or {}
+        answers = results.get('answers') if isinstance(results, dict) else None
+        if isinstance(answers, list) and answers:
+            parts.append('\n\n'.join(part if isinstance(part, str) else json.dumps(part, indent=2) for part in answers))
+        elif results:
+            parts.append(json.dumps(results, indent=2, default=str))
+        else:
+            parts.append('The run produced no output.')
+
+    params = envelope.get('params') if isinstance(envelope.get('params'), dict) else {}
+    if params:
+        parts.append('—\n' + '\n'.join(f'{name}: {value}' for name, value in params.items()))
+    return '\n\n'.join(parts)

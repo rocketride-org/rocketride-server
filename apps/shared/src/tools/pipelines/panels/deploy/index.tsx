@@ -23,6 +23,7 @@ import { commonStyles } from 'shell';
 import { DeployPanel } from './DeployPanel';
 import type { DeploySnapshot } from './DeployPanel';
 import type { DeployTeamRef, TeamDeployment, TeamDeploymentRow } from './types';
+import type { IFormParameter } from 'shared/components/parameter-form';
 import type { SchedulePreviewResult } from './DeploymentView';
 import type { SourceKind } from './sourceKind';
 
@@ -88,8 +89,11 @@ export interface IPipelineDeploy {
 	 *  reviewer's verdict, a teammate's publish); the page re-fetches on each.
 	 *  Returns the unsubscribe. */
 	subscribeDeployChanged?: (listener: () => void) => () => void;
-	/** Set/clear one source's schedule on a team deployment (where-live pill). */
-	setSchedule?: (teamId: string, sourceId: string, cron: string | null, ttl: number | null) => Promise<void>;
+	/** Set/clear one source's schedule on a team deployment (where-live pill).
+	 *  A `dispatched` source's editor stages the DISPATCH its firings carry
+	 *  (the question and the parameter values) in the same Save, so it rides
+	 *  along here and the host writes both. */
+	setSchedule?: (teamId: string, sourceId: string, cron: string | null, ttl: number | null, dispatch?: { payload: string; params: Record<string, unknown> }) => Promise<void>;
 	/** Pause/resume ONE source's schedule, preserving cron/ttl. */
 	setSchedulePaused?: (teamId: string, sourceId: string, paused: boolean) => Promise<void>;
 	/** Cron preview via the server's single evaluator (schedule editor). */
@@ -131,6 +135,9 @@ export interface IDeployTabProps {
 	packagePending?: boolean;
 	/** Only needed when `deploy.fetchArtifact` is present. */
 	artifactContext: IDeployArtifactContext;
+	/** The pipeline's public parameters, as a caller is told them: the schedule
+	 *  editor's parameter form renders from these for a `dispatched` source. */
+	parameters?: readonly IFormParameter[];
 }
 
 // =============================================================================
@@ -146,7 +153,7 @@ export interface IDeployTabProps {
  *
  * @param props - See {@link IDeployTabProps}.
  */
-export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipelineName, isReadonly, isDirty, isNew, packagePending = false, artifactContext }) => {
+export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipelineName, isReadonly, isDirty, isNew, packagePending = false, artifactContext, parameters }) => {
 	// Source lines = pipeline sources ∪ schedule records (a schedule on a
 	// renamed/removed source still shows, id-named, with no kind: its
 	// controls stay as they are and the server's refusal is the authority).
@@ -205,6 +212,7 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 			{...(deploy.setSchedulePaused ? { onSetSchedulePaused: deploy.setSchedulePaused } : {})}
 			{...(deploy.fetchArtifact ? { fetchArtifact: deploy.fetchArtifact, servicesJson, handleValidatePipeline, isConnected, isSubscribed, serverHost, ...(onOpenLink ? { onOpenLink } : {}) } : {})}
 			{...(deploy.previewSchedule ? { previewSchedule: deploy.previewSchedule } : {})}
+			{...(parameters ? { parameters } : {})}
 			canPublish={!isDirty && !isNew && !packagePending}
 			{...(isNew ? { publishDisabledReason: 'Save the pipeline first' } : packagePending ? { publishDisabledReason: 'PACKAGE has unsaved changes: Save or Cancel them first' } : {})}
 			requiresSave={isDirty && !isNew && !packagePending}

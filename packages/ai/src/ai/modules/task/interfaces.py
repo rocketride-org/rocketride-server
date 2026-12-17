@@ -47,13 +47,14 @@
 #
 #     { "<source address>": { nodeId, name, title, kind, entry, lanes } }
 #
-# ``kind`` is the service's ``sourceKind`` (``request``, ``listener`` or
-# ``scan``; a service that declares none is a scan, ``source_kind``); ``entry``
-# is how a request reaches it (``tool`` for a source that hosts tools or is
-# one, else ``data``); ``lanes`` are the lanes it declares on ``_source``.
-# The same kind decides what takes a schedule or a run-now
-# (``schedule_refusal``): never a request source, and a listener's schedule
-# only with a run window.
+# ``kind`` is the service's ``sourceKind`` (``request``, ``listener``,
+# ``scan`` or ``dispatched``; a service that declares none is a scan,
+# ``source_kind``); ``entry`` is how a request reaches it (``tool`` for a
+# source that hosts tools or is one, else ``data``); ``lanes`` are the lanes
+# it declares on ``_source``. The same kind decides what takes a schedule or
+# a run-now (``schedule_refusal``): never a request source, a listener's
+# schedule only with a run window, and a ``dispatched`` source both, since
+# the dispatch its schedule carries IS its work.
 #
 # PURE MODULE: the catalog lookup is injected so the derivation is testable
 # without a server and reusable from any door.
@@ -84,7 +85,23 @@ CONST_SOURCE_CLASS_TYPE = 'source'
 CONST_TOOL_CLASS_TYPE = 'tool'
 
 #: The ways work reaches a source, as a service declares them.
-SOURCE_KINDS = ('request', 'listener', 'scan')
+#:
+#:     request    -> a caller brings the work, repeatedly
+#:     listener   -> it waits on a channel for work
+#:     scan       -> it goes and reads the work
+#:     dispatched -> the start carries the work
+#:
+#: ``dispatched`` is the kind of a source that is BOTH called and scheduled
+#: (the Agent source): its work arrives with the start, as a request source's
+#: does, so its engine is shared by shape and its configuration rides the
+#: control's first open; but unlike a request source it has something to do
+#: at fire time, because a schedule's own dispatch carries a payload and the
+#: run's parameters, so it takes a schedule and a run-now like a scan.
+#: The kind whose START carries the work: the one kind that is both called
+#: and scheduled, and the only one a fire has to dispatch something for.
+CONST_DISPATCHED_SOURCE_KIND = 'dispatched'
+
+SOURCE_KINDS = ('request', 'listener', 'scan', CONST_DISPATCHED_SOURCE_KIND)
 
 #: The kind of a source whose service declares none (it reads on its own).
 CONST_DEFAULT_SOURCE_KIND = 'scan'
@@ -194,8 +211,10 @@ def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
 
     ``request`` (its callers start it: webhook, chat, dropper, tools, the
     Pipeline Tool), ``listener`` (it waits for messages of its own: Telegram,
-    Discord) or ``scan`` (it reads on its own and finishes). What takes a
-    schedule or a run-now is decided from it (``schedule_refusal``).
+    Discord), ``scan`` (it reads on its own and finishes) or ``dispatched``
+    (the start carries the work: the Agent source, called by a caller's
+    dispatch and by a schedule's). What takes a schedule or a run-now is
+    decided from it (``schedule_refusal``).
 
     Args:
         entry: The catalog entry for the source's provider, or None.
@@ -215,6 +234,46 @@ def source_kind(entry: Optional[Mapping[str, Any]]) -> str:
     return CONST_DEFAULT_SOURCE_KIND
 
 
+def source_component(pipeline: Mapping[str, Any], source_id: str) -> Optional[Mapping[str, Any]]:
+    """
+    One source component of an artifact, by id.
+
+    Args:
+        pipeline: The artifact (its ``components`` are read).
+        source_id: The component's id.
+
+    Returns:
+        The component, or None when the artifact does not contain it.
+    """
+    return next(
+        (c for c in pipeline.get('components') or [] if isinstance(c, Mapping) and c.get('id') == source_id),
+        None,
+    )
+
+
+async def source_kind_of(pipeline: Mapping[str, Any], source_id: str, lookup: CatalogLookup) -> str:
+    """
+    How work reaches one source of an artifact: the kind its PROVIDER declares.
+
+    The one reader of that fact for everything outside the catalog itself:
+    what takes a schedule (:func:`schedule_refusal`), and what needs a
+    dispatch at fire time (``task_scheduler``, ``cmd_pipe._deploy_run``). A
+    source the artifact does not contain, or whose provider the catalog does
+    not know, is a ``scan``, which is what an undeclared kind means.
+
+    Args:
+        pipeline: The artifact (its ``components`` are read).
+        source_id: The source component's id.
+        lookup: One async catalog lookup, provider -> entry.
+
+    Returns:
+        One of :data:`SOURCE_KINDS`.
+    """
+    component = source_component(pipeline, source_id)
+    provider = str(component.get('provider') or '') if component is not None else ''
+    return source_kind(await lookup(provider)) if provider else CONST_DEFAULT_SOURCE_KIND
+
+
 async def schedule_refusal(
     pipeline: Mapping[str, Any],
     source_id: str,
@@ -232,9 +291,11 @@ async def schedule_refusal(
     schedule nor a run-now; a ``listener`` source never finishes by itself,
     so a schedule of it needs a run window (without one the run never ends
     and the overlap guard skips every later firing), while a run-now of it
-    runs until it is stopped. A ``scan`` source takes both. A source the
-    pipeline does not contain, or whose provider the catalog does not know,
-    is a ``scan``.
+    runs until it is stopped. A ``scan`` source takes both, and so does a
+    ``dispatched`` one: its callers start it as a request source's do, but a
+    schedule of it carries a dispatch of its own, which IS the work the
+    firing does. A source the pipeline does not contain, or whose provider
+    the catalog does not know, is a ``scan``.
 
     Args:
         pipeline: The deployed artifact (its ``components`` are read).
@@ -248,15 +309,12 @@ async def schedule_refusal(
         The refusal, naming the source, or None.
     """
     # Step 1: the source component, and the kind its provider declares
-    component = next(
-        (c for c in pipeline.get('components') or [] if isinstance(c, Mapping) and c.get('id') == source_id),
-        None,
-    )
-    provider = str(component.get('provider') or '') if component is not None else ''
-    kind = source_kind(await lookup(provider)) if provider else CONST_DEFAULT_SOURCE_KIND
+    component = source_component(pipeline, source_id)
+    kind = await source_kind_of(pipeline, source_id, lookup)
     name = str(component.get('name') or source_id) if component is not None else str(source_id)
 
-    # Step 2: a request source's callers start it; nothing runs at fire time
+    # Step 2: a request source's callers start it; nothing runs at fire time.
+    # A ``dispatched`` source is not one: its schedule carries the dispatch
     if kind == 'request':
         return f'"{name}" is a request source: its callers start it, so it takes no schedule or run-now'
 

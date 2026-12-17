@@ -876,8 +876,9 @@ async def test_close_fails_text_that_ends_inside_a_character(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_close_after_a_failed_write_does_not_raise_a_second_error(monkeypatch):
-    """A pipe whose write already failed closes as before, without a new decode error."""
+    """A pipe whose write already failed closes without a new decode error, and answers with the write's error."""
     conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
     await conn._write({}, {'pipeId': 1, 'data': 'П'.encode('utf-8')[:1]})
     with pytest.raises(UnicodeDecodeError):
         await conn._write({}, {'pipeId': 1, 'data': b'\xff'})
@@ -885,6 +886,9 @@ async def test_close_after_a_failed_write_does_not_raise_a_second_error(monkeypa
     result = await conn._close({}, {'pipeId': 1})
 
     assert result['objectId'] == 'obj-1'
+    # The refused write failed the object, so the close says so instead of answering a clean object
+    assert 'error' in result, 'the close answered a clean object after a refused write'
+    assert 'The write was refused' in result['error']['message']
     conn_pipe.pipe.close.assert_called_once_with()
 
 
@@ -2914,3 +2918,449 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
+
+
+# ---------------------------------------------------------------------------
+# Delivery slots — the invoke between the flush pass and the close pass
+# ---------------------------------------------------------------------------
+
+
+def _slot_pipe(wired, *, raises=()):
+    """A fake pipe whose getControllerNodeIds answers from `wired` and records its controls.
+
+    `wired` is {slot: [nodeId, ...]}; a slot it does not name answers []. Each
+    `control(lane, envelope, nodeId=)` is recorded as (lane, nodeId, op, input),
+    and a nodeId in `raises` raises instead, as a delivering node that throws
+    would. The op recorded is what a node's invoke dispatches on: the slot's
+    own name for its call, ``tool.invoke`` for a tool call.
+    """
+    calls = []
+
+    def controller_node_ids(slot):
+        return list(wired.get(slot, []))
+
+    def control(lane, envelope, nodeId=None):
+        calls.append((lane, nodeId, envelope.param.op, envelope.param.input))
+        if nodeId in raises:
+            raise RuntimeError(f'{nodeId} refused the delivery')
+
+    pipe = SimpleNamespace(getControllerNodeIds=controller_node_ids, control=control, calls=calls)
+    return pipe
+
+
+def _slot_binding(pipe, *, failed, param_names=None, cancelled=False):
+    """A binding whose object carries the outcome a delivery reads, and the caller's public-name params."""
+    entry = SimpleNamespace(
+        objectFailed=failed,
+        objectSkipped=False,
+        completionError={'code': 7, 'message': 'a node threw'},
+        response=SimpleNamespace(toDict=lambda: {'answers': ['the brief']}),
+        completionCode=MagicMock(),
+    )
+    return DataConnPipe(
+        pipe_id=1,
+        pipe=pipe,
+        mime_type='text/plain',
+        lane='text',
+        is_open=True,
+        has_failed=False,
+        size=None,
+        written=0,
+        entry=entry,
+        caller={'paramNames': dict(param_names or {})},
+        cancelled=cancelled,
+    )
+
+
+def test_a_pipeline_that_wires_no_delivery_slot_has_none_found():
+    """The answer is what decides whether the close's two passes are split at all: no slot, no split."""
+    conn = _make_conn()
+
+    assert conn._slot_targets(_slot_pipe({})) == {}
+    # A lookup the engine refuses is the same answer: the close stays fused
+    refusing = SimpleNamespace(getControllerNodeIds=MagicMock(side_effect=RuntimeError('no such lookup')))
+    assert conn._slot_targets(refusing) == {}
+
+
+def test_both_delivery_slots_are_found_by_their_own_names():
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+
+    assert conn._slot_targets(pipe) == {'onComplete': ['mail_1'], 'onError': ['slack_1']}
+
+
+def test_a_clean_object_is_delivered_to_on_complete_with_the_results():
+    """The envelope's params are the caller's PUBLIC names, so the tool reads the address it was given."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+    binding = _slot_binding(pipe, failed=False, param_names={'prompt': 'AI trends', 'notifyEmail': 'me@example.com'})
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    # The LANE is the slot: a node is registered under the classType its link names
+    assert pipe.calls == [
+        (
+            'onComplete',
+            'mail_1',
+            'onComplete',
+            {'params': {'prompt': 'AI trends', 'notifyEmail': 'me@example.com'}, 'results': {'answers': ['the brief']}},
+        )
+    ]
+    assert not binding.has_failed
+
+
+def test_a_failed_object_is_delivered_to_on_error_with_its_completion_error():
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+    binding = _slot_binding(pipe, failed=True, param_names={'prompt': 'AI trends'})
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert pipe.calls == [
+        (
+            'onError',
+            'slack_1',
+            'onError',
+            {'params': {'prompt': 'AI trends'}, 'error': {'code': 7, 'message': 'a node threw'}},
+        )
+    ]
+
+
+def test_nothing_is_delivered_when_the_outcomes_own_slot_is_unwired():
+    """A pipeline may deliver its answer and leave its failures to the caller."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1']})
+    binding = _slot_binding(pipe, failed=True)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert pipe.calls == []
+
+
+def test_a_delivery_that_raises_fails_the_object():
+    """A run whose answer was never delivered is not a run that succeeded."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1']}, raises={'mail_1'})
+    binding = _slot_binding(pipe, failed=False)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert binding.has_failed, 'the binding counts as failed'
+    assert binding.entry.completionCode.call_count == 1, 'and the object carries the reason'
+    assert 'onComplete' in binding.entry.completionCode.call_args[0][0]
+
+
+def test_a_cancelled_request_delivers_nothing():
+    """The cancel FAILS the object, so without the guard the outcome would mail someone about a run they stopped."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1'], 'onError': ['slack_1']})
+    # A cancel the engine accepted: the object is failed, which is exactly
+    # the state that would otherwise choose onError
+    binding = _slot_binding(pipe, failed=True, cancelled=True)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert pipe.calls == [], 'a cancelled request invoked a delivery slot'
+    assert binding.entry.completionCode.call_count == 0
+
+
+def _closable(pipe, order):
+    """Give a slot pipe the two close passes, each recorded in `order` with the deliveries between them."""
+    delivered = pipe.control
+
+    def control(lane, envelope, nodeId=None):
+        order.append(f'deliver:{lane}')
+        delivered(lane, envelope, nodeId=nodeId)
+
+    pipe.closing = lambda: order.append('closing')
+    pipe.close = lambda: order.append('close')
+    pipe.control = control
+    return pipe
+
+
+def test_a_close_with_a_slot_wired_flushes_then_delivers_then_closes():
+    """The delivery lands where every node has produced its output and none has released what it holds."""
+    conn = _make_conn()
+    order = []
+    pipe = _closable(_slot_pipe({'onComplete': ['mail_1']}), order)
+    binding = _slot_binding(pipe, failed=False, param_names={'prompt': 'AI trends'})
+    binding.entry.objectId = 'obj-1'
+    conn._end = lambda conn_pipe: order.append('end')
+
+    results = conn._close_sync(binding)
+
+    assert order == ['end', 'closing', 'deliver:onComplete', 'close']
+    assert results == {'answers': ['the brief'], 'objectId': 'obj-1'}
+    assert not binding.is_open and not binding.has_failed
+
+
+def test_a_close_with_no_slot_wired_keeps_its_one_pass():
+    """A pipeline that wires no slot is closed as it was before slots existed: no second flush pass."""
+    conn = _make_conn()
+    order = []
+    pipe = _closable(_slot_pipe({}), order)
+    binding = _slot_binding(pipe, failed=False)
+    binding.entry.objectId = 'obj-1'
+    conn._end = lambda conn_pipe: order.append('end')
+
+    conn._close_sync(binding)
+
+    assert order == ['end', 'close']
+
+
+def test_a_flush_pass_that_raises_still_delivers_the_failure_and_closes():
+    """The error path is when the delivery is needed: the outcome is on the object either way."""
+    conn = _make_conn()
+    order = []
+    pipe = _closable(_slot_pipe({'onError': ['slack_1']}), order)
+
+    def closing():
+        order.append('closing')
+        raise RuntimeError('a node threw on flush')
+
+    pipe.closing = closing
+    binding = _slot_binding(pipe, failed=True)
+    binding.entry.objectId = 'obj-1'
+    conn._end = lambda conn_pipe: order.append('end')
+
+    results = conn._close_sync(binding)
+
+    assert order == ['end', 'closing', 'deliver:onError', 'close']
+    assert binding.has_failed
+    assert results['error'] == {'code': 7, 'message': 'a node threw'}
+
+
+def _kept_outcome(entry):
+    """Make a slot binding's object keep its outcome as the engine's Entry does: a completionCode fails it."""
+
+    def completion_code(*args):
+        entry.objectFailed = True
+        entry.completionError = {'message': ' '.join(str(a) for a in args if not isinstance(a, Ec))}
+
+    entry.completionCode = MagicMock(side_effect=completion_code)
+    return entry
+
+
+def test_an_on_error_delivery_that_raises_keeps_the_objects_own_error():
+    """The engine's setter overwrites, so the run's real failure would be replaced by the delivery's."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onError': ['slack_1']}, raises={'slack_1'})
+    binding = _slot_binding(pipe, failed=True)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert binding.has_failed, 'the binding still counts as failed'
+    assert binding.entry.completionCode.call_count == 0, 'the node failure the object carries was overwritten'
+    assert binding.entry.completionError == {'code': 7, 'message': 'a node threw'}
+
+
+def test_a_second_on_complete_delivery_that_raises_keeps_the_first_deliverys_error():
+    """A clean object takes the first delivery's failure; a later one does not replace it."""
+    conn = _make_conn()
+    pipe = _slot_pipe({'onComplete': ['mail_1', 'mail_2']}, raises={'mail_1', 'mail_2'})
+    binding = _slot_binding(pipe, failed=False)
+    _kept_outcome(binding.entry)
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert [call[1] for call in pipe.calls] == ['mail_1', 'mail_2'], 'every wired node is still invoked'
+    assert binding.entry.completionCode.call_count == 1
+    assert 'mail_1' in binding.entry.completionError['message']
+
+
+def test_a_cancel_that_arrives_while_a_delivery_runs_is_refused_as_too_late():
+    """The answer went out: the caller must not be told the run was cancelled, and the engine is not asked."""
+    conn = _make_conn()
+    conn._pipe_map = {}
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    pipe = _slot_pipe({'onComplete': ['mail_1']})
+    pipe.cancel = MagicMock(return_value=True)
+    binding = _slot_binding(pipe, failed=False)
+    # The close is in flight: the binding is reachable for cancel only through the closing map
+    conn._closing[1] = binding
+    answers = []
+    delivered = pipe.control
+
+    def control(lane, envelope, nodeId=None):
+        # The cancel frame lands while the slot's tool is sending
+        try:
+            answers.append(asyncio.run(conn._cancel({}, {'pipeId': 1})))
+        except ValueError as e:
+            answers.append(e)
+        delivered(lane, envelope, nodeId=nodeId)
+
+    pipe.control = control
+
+    conn._deliver_to_slot(binding, conn._slot_targets(pipe))
+
+    assert len(answers) == 1
+    assert isinstance(answers[0], ValueError), f'the cancel was accepted: {answers[0]}'
+    assert 'too late' in str(answers[0])
+    assert pipe.cancel.call_count == 0 and not binding.cancelled
+    assert [call[0] for call in pipe.calls] == ['onComplete'] and not binding.has_failed
+
+
+@pytest.mark.asyncio
+async def test_a_close_whose_text_body_fails_delivers_on_error_before_the_pipe_goes_back(monkeypatch):
+    """The flush raises before _close_sync, where the one delivery otherwise happens."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
+    order = []
+
+    def control(lane, envelope, nodeId=None):
+        # Not reachable for cancel while the slot runs: the close's answer is already its error
+        order.append(('deliver', lane, nodeId, envelope.param.input['error']['message'], 1 in conn._closing))
+
+    conn_pipe.pipe.getControllerNodeIds.side_effect = lambda slot: ['slack_1'] if slot == 'onError' else []
+    conn_pipe.pipe.control.side_effect = control
+    conn._target.putPipe.side_effect = lambda pipe: order.append(('put',))
+    await conn._write({}, {'pipeId': 1, 'data': 'ok П'.encode('utf-8')[:-1]})
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._close({}, {'pipeId': 1})
+
+    assert [step[0] for step in order] == ['deliver', 'put'], order
+    _, lane, node_id, message, reachable = order[0]
+    assert (lane, node_id, reachable) == ('onError', 'slack_1', False)
+    assert 'not closed' in message and 'inside a character' in message
+    assert conn_pipe.has_failed
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_close_still_delivers_nothing(monkeypatch):
+    """A request its caller cancelled is released, not reported: onError stays quiet on that exit too."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
+    conn_pipe.pipe.getControllerNodeIds.side_effect = lambda slot: ['slack_1'] if slot == 'onError' else []
+    await conn._write({}, {'pipeId': 1, 'data': b'hello'})
+    await conn._cancel({}, {'pipeId': 1})
+
+    with pytest.raises(RequestCancelled):
+        await conn._close({}, {'pipeId': 1})
+
+    conn_pipe.pipe.control.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_whose_write_fails_delivers_on_error_before_the_pipe_goes_back(monkeypatch):
+    """The write raises before _close_sync: the failed object is still reported on onError, once."""
+    pipe = MagicMock(pipeId=7, traceId=36)
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    entry = _kept_outcome(MagicMock(hasSize=False, objectFailed=False, completionError=None))
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+    # The real marking, so the outcome the delivery reads is the one putPipe will find
+    conn._fail_unfinished = DataConn._fail_unfinished
+    pipe.getControllerNodeIds.side_effect = lambda slot: ['slack_1'] if slot == 'onError' else []
+    pipe.control.side_effect = lambda lane, envelope, nodeId=None: conn.steps.append(
+        ('deliver', lane, nodeId, envelope.param.input['error']['message'])
+    )
+
+    def write(conn_pipe, data):
+        conn.steps.append(('write', data))
+        raise RuntimeError('the parser refused it')
+
+    conn._write_sync = write
+    try:
+        with pytest.raises(RuntimeError, match='the parser refused it'):
+            await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+    finally:
+        data_conn._TRACE_BINDINGS.pop(36, None)
+
+    assert conn.steps == [
+        ('write', b'hello'),
+        ('deliver', 'onError', 'slack_1', 'The object was not closed: the parser refused it'),
+        ('cleanup', True),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# A write the server refuses fails the OBJECT, not only the binding
+# ---------------------------------------------------------------------------
+
+
+def _json_binding(entry, write_json):
+    """A binding on the json lane whose engine write is ``write_json``."""
+    pipe = MagicMock()
+    pipe.writeJson.side_effect = write_json
+    return DataConnPipe(pipe_id=1, pipe=pipe, mime_type='application/json', lane='json', is_open=True, entry=entry)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_write_fails_the_object_with_its_own_error(monkeypatch):
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._write({}, {'pipeId': 1, 'data': b'ok \xff'})
+
+    assert conn_pipe.has_failed
+    assert conn_pipe.entry.objectFailed, 'only the binding was failed: a close would answer a clean object'
+    assert 'The write was refused' in conn_pipe.entry.completionError['message']
+
+
+def test_a_write_a_node_failed_keeps_the_nodes_own_error():
+    """The binder failed the object with the node's error before the write raised: that error stands."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+
+    def node_throws(value):
+        # What the binder does when a node raises: the object carries the node's error, then the write raises it
+        entry.completionCode('the node threw')
+        raise RuntimeError('the node threw')
+
+    binding = _json_binding(entry, node_throws)
+
+    with pytest.raises(RuntimeError, match='the node threw'):
+        conn._write_sync(binding, b'{"a": 1}')
+
+    assert binding.has_failed
+    assert entry.completionCode.call_count == 1 and entry.completionError == {'message': 'the node threw'}
+
+
+def test_a_write_refused_for_a_cancelled_request_is_left_to_the_cancel():
+    """The cancel fails the object itself; the write adds no failure of its own."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+    binding = _json_binding(entry, RuntimeError('Pipeline request cancelled'))
+    binding.cancelled = True
+
+    with pytest.raises(RuntimeError):
+        conn._write_sync(binding, b'{"a": 1}')
+
+    assert entry.completionCode.call_count == 0
+
+
+def test_a_streamed_value_the_server_refuses_fails_the_object():
+    """The streamed-write path writes a held value through the same write, so it fails the object the same way."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+    binding = _json_binding(entry, None)
+
+    with pytest.raises(ValueError):
+        conn._stream_write_sync(binding, [(b'{"a": ', False), (b'not json', True)])
+
+    assert entry.objectFailed and 'The write was refused' in entry.completionError['message']
+    binding.pipe.writeJson.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_write_then_a_close_delivers_on_error_never_on_complete(monkeypatch):
+    """Before, only the binding failed: the close answered a clean object and onComplete mailed it as a success."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
+    wired = {'onComplete': ['mail_1'], 'onError': ['slack_1']}
+    conn_pipe.pipe.getControllerNodeIds.side_effect = lambda slot: wired.get(slot, [])
+    delivered = []
+    conn_pipe.pipe.control.side_effect = lambda lane, envelope, nodeId=None: delivered.append(
+        (lane, nodeId, envelope.param.op, envelope.param.input)
+    )
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._write({}, {'pipeId': 1, 'data': b'ok \xff'})
+    result = await conn._close({}, {'pipeId': 1})
+
+    assert [(lane, node_id, op) for lane, node_id, op, _ in delivered] == [('onError', 'slack_1', 'onError')]
+    assert 'The write was refused' in delivered[0][3]['error']['message']
+    assert 'The write was refused' in result['error']['message']

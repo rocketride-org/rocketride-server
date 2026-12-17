@@ -32,6 +32,8 @@
  */
 
 import type { ServiceParamDescriptor } from 'rocketride';
+
+import { ParameterEntry, targetOf } from './parameterTarget';
 import { getAtPath } from 'shell';
 
 import { callBodyOf } from './callBody';
@@ -131,9 +133,10 @@ export function exampleValue(descriptor: ServiceParamDescriptor, effectiveDefaul
  * @returns The parameters; the value is `'value'` for a target whose
  *          descriptor is not known (not read yet, or the node is gone).
  */
-export function pipelineExampleParams(parameters: Record<string, string> | undefined, components: ReadonlyArray<IExampleComponent | null | undefined>, descriptorsOf: (provider: string) => ReadonlyArray<ServiceParamDescriptor> | undefined): ICallExampleParam[] {
+export function pipelineExampleParams(parameters: Record<string, ParameterEntry> | undefined, components: ReadonlyArray<IExampleComponent | null | undefined>, descriptorsOf: (provider: string) => ReadonlyArray<ServiceParamDescriptor> | undefined): ICallExampleParam[] {
 	const out: ICallExampleParam[] = [];
-	for (const [name, target] of Object.entries(parameters ?? {})) {
+	for (const [name, entry] of Object.entries(parameters ?? {})) {
+		const target = targetOf(entry);
 		// A target names the node before its first dot and the field after it
 		const dot = target.indexOf('.');
 		const nodeId = dot < 0 ? target : target.slice(0, dot);
@@ -158,10 +161,11 @@ export function pipelineExampleParams(parameters: Record<string, string> | undef
  * @param components - The pipeline's components (id, provider).
  * @returns The providers; a target naming no component contributes none.
  */
-export function paramTargetProviders(parameters: Record<string, string> | undefined, components: ReadonlyArray<IExampleComponent | null | undefined>): string[] {
+export function paramTargetProviders(parameters: Record<string, ParameterEntry> | undefined, components: ReadonlyArray<IExampleComponent | null | undefined>): string[] {
 	// Step 1: each target's node id is the part before its first dot
 	const providers: string[] = [];
-	for (const target of Object.values(parameters ?? {})) {
+	for (const entry of Object.values(parameters ?? {})) {
+		const target = targetOf(entry);
 		const nodeId = target.split('.')[0];
 
 		// Step 2: that node's provider, once

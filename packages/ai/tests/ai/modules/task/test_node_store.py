@@ -178,6 +178,11 @@ async def test_two_ids_of_one_folder_share_a_digest_and_are_expanded_apart(store
     assert len(store['engine']) == 2
 
 
+def test_the_expansion_cache_holds_2048_versions():
+    # Workspaces refetch one node per changed digest; the bound keeps every version active callers are served
+    assert node_store.EXPANDED_CACHE_SIZE == 2048
+
+
 @pytest.mark.asyncio
 async def test_the_least_recently_used_expansion_goes_first_past_the_bound(store, monkeypatch):
     monkeypatch.setattr(node_store, 'EXPANDED_CACHE_SIZE', 2)

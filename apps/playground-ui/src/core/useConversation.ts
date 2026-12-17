@@ -43,6 +43,13 @@ export interface UseConversationOptions {
 	/** Settings values by public name (Advanced), or undefined for the saved ones. */
 	params?: Record<string, unknown>;
 	/**
+	 * Why nothing may be sent with the settings as they stand (a required one
+	 * empty, a value its field refuses), as the sentence to show; null or
+	 * absent when a send may go. `params` leaves out what the settings
+	 * refused, so a send that went anyway would run without it.
+	 */
+	refusal?: string | null;
+	/**
 	 * Called after each save with the conversation's catalog row. The file is
 	 * already written; the host commits the row (it owns the catalog).
 	 * `current` is false when the pane closed before the request settled: the
@@ -128,7 +135,11 @@ function refusalSentence(agent: AgentInfo, source: AgentSource, names: string[])
  */
 function historyOf(messages: ChatMessage[]): HistoryTurn[] {
 	const turns: HistoryTurn[] = [];
-	for (const m of messages) {
+	for (let k = 0; k < messages.length; k++) {
+		const m = messages[k];
+		// A question refused before it was sent (its settings had a problem)
+		// never reached the agent, so it is no turn of the conversation
+		if (m.sender === 'user' && !m.body && messages[k + 1]?.body?.kind === BODY_REFUSAL) continue;
 		if (m.sender === 'user' && !m.body) turns.push({ role: 'user', content: m.text });
 		else if (m.sender === 'bot' && m.body?.kind === BODY_ANSWER) {
 			const text = plainTextOf((m.body.data as AnswerBodyData)?.result);
@@ -149,7 +160,7 @@ function historyOf(messages: ChatMessage[]): HistoryTurn[] {
  * @returns {@link ConversationApi}.
  */
 export function useConversation(options: UseConversationOptions): ConversationApi {
-	const { client, agent, connectionId, sessionId, params, onSaved } = options;
+	const { client, agent, connectionId, sessionId, params, refusal, onSaved } = options;
 
 	// The rows are a ref (always current for saves) plus a render tick.
 	const rowsRef = useRef<ChatMessage[]>([]);
@@ -160,8 +171,8 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 	const [savedId, setSavedId] = useState<string | null>(sessionId);
 
 	// Latest props for callbacks that outlive a render.
-	const latest = useRef({ client, agent, params, onSaved });
-	latest.current = { client, agent, params, onSaved };
+	const latest = useRef({ client, agent, params, refusal, onSaved });
+	latest.current = { client, agent, params, refusal, onSaved };
 
 	// Whether the pane is still mounted. A request that settles after the pane
 	// closed still saves, and tells the host the pane is no longer current.
@@ -238,15 +249,22 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 
 	const sendText = useCallback(
 		(text: string) => {
-			const { client: c, agent: a, params: p } = latest.current;
+			const { client: c, agent: a, params: p, refusal: blocked } = latest.current;
 			const source = a?.source;
 			// step: nothing is sent until the conversation is open: the load would
 			// replace a row added during it, and a failed load has nowhere to save
 			if (!sessionRef.current) return;
 			if (!c || !source?.typed || !text.trim()) return;
 
-			const history = historyOf(rowsRef.current);
 			const started = Date.now();
+			// step: settings with a problem stop the send; the question stays on
+			// screen with the reason under it, since the input has already cleared
+			if (blocked) {
+				append({ id: nextId(), text, sender: 'user', timestamp: clockTime(started) }, { id: nextId(), text: blocked, sender: 'bot', timestamp: clockTime(started), body: { kind: BODY_REFUSAL, data: { text: blocked } satisfies RefusalBodyData } });
+				return;
+			}
+
+			const history = historyOf(rowsRef.current);
 			const answerId = nextId();
 			append({ id: nextId(), text, sender: 'user', timestamp: clockTime(started) }, { id: answerId, text: '', sender: 'bot', timestamp: clockTime(started), body: { kind: BODY_ANSWER, data: { state: 'running', startedAt: started, thinking: [] } satisfies AnswerBodyData } });
 
@@ -270,14 +288,22 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 
 	const sendFiles = useCallback(
 		(files: File[]) => {
-			const { client: c, agent: a, params: p } = latest.current;
+			const { client: c, agent: a, params: p, refusal: blocked } = latest.current;
 			const source = a?.source;
 			// step: nothing is sent until the conversation is open (as for typed text)
 			if (!sessionRef.current) return;
 			if (!c || !a || !source || files.length === 0) return;
 
-			// step: the caller's bubble lists every file; ones the source does not take are refused
 			const started = Date.now();
+			// step: settings with a problem stop the send (as for typed text): every
+			// file is listed as refused, with the reason under them
+			if (blocked) {
+				const unsent: UploadFile[] = files.map((f) => ({ name: f.name, size: f.size, mime: f.type || 'application/octet-stream', sent: 0, state: 'refused', reason: blocked }));
+				append({ id: nextId(), text: titleFromFiles(files.map((f) => f.name)), sender: 'user', timestamp: clockTime(started), body: { kind: BODY_UPLOAD, data: { files: unsent } satisfies UploadBodyData } }, { id: nextId(), text: blocked, sender: 'bot', timestamp: clockTime(started), body: { kind: BODY_REFUSAL, data: { text: blocked } satisfies RefusalBodyData } });
+				return;
+			}
+
+			// step: the caller's bubble lists every file; ones the source does not take are refused
 			const uploads: UploadFile[] = files.map((f) => {
 				const mime = f.type || 'application/octet-stream';
 				return takesFile(source, f.type) ? { name: f.name, size: f.size, mime, sent: 0, state: 'waiting' } : { name: f.name, size: f.size, mime, sent: 0, state: 'refused' };

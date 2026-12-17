@@ -22,7 +22,10 @@ person ──> app (React, shell UI) ──> pipeline (.pipe, runs on the server
   `.pipe` names a `provider` from the server's catalog (`getServices()`), its
   config obeys that provider's schema (`getService(provider)`), and
   connections are typed lane matches. A local checkout also keeps copies in
-  `.rocketride/services-catalog.json` and `.rocketride/schema/<provider>.json`.
+  `.rocketride/services-catalog.json` and `.rocketride/schema/<provider>.json`;
+  each schema file is the node's full definition as the server serves it to
+  the workspace's connection, refreshed by `rocketride init` and by the
+  editor on connect, and `getService(provider)` is the live source.
 - The **app ↔ platform seam** is the shell: apps import UI components, hooks,
   and the connection from the `'shell'` package and render inside an
   `AppLayout`.

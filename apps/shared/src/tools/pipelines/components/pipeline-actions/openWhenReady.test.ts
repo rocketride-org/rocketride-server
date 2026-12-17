@@ -88,6 +88,12 @@ test('scan and listener sources, and a source that declares no kind, never get i
 	}
 });
 
+test('a dispatched source gets the button too: the Playground is one of its callers', () => {
+	// The Agent source is caller-driven, and the prompt it is asked for is
+	// exactly what the Playground is there to type
+	assert.deepEqual(startToolButton({ isSource: true, sourceKind: 'dispatched', live: false, canStart: true }), startToolButton({ isSource: true, sourceKind: 'request', live: false, canStart: true }));
+});
+
 test('a node that is not a source has none, even when its service says request (the Pipeline Tool)', () => {
 	assert.equal(startToolButton({ isSource: false, sourceKind: 'request', live: false, canStart: true }), null);
 });

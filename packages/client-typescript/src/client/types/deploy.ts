@@ -92,6 +92,12 @@ export interface DeploymentSchedule {
 	/** Trace verbosity for this source's deploy runs; null/absent = the
 	    deploy default (full). */
 	traceLevel?: PipelineTraceLevel | null;
+	/** The text a `dispatched` source's fire writes to the run (a prompt).
+	    Stored here, never in the artifact, so one published agent serves
+	    every subscriber's own question. */
+	payload?: string | null;
+	/** Its parameter values, by the public name the pipeline exposes. */
+	params?: Record<string, unknown> | null;
 	/** Full task debug output (--trace=debugOut) for this source. */
 	debugOut?: boolean;
 	/** Unix timestamp (seconds) of the last scheduler dispatch, or null. */
