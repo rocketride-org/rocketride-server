@@ -79,11 +79,11 @@ Save this as `extract.pipe`:
 
 | Node | Provider | Role |
 | --- | --- | --- |
-| `source_1` | `filesys` | Scans `/data/invoices` and emits each file as a tagged object on the `tags` lane. |
-| `parser_1` | `parse` | Converts each file (PDF, Word, image, etc.) into clean text on the `text` lane. |
-| `extract_1` | `extract_data` | Uses an LLM to pull the four named fields out of each document and emits the result as structured JSON on the `answers` lane. |
-| `llm_1` | `llm_openai` | Answers `extract_1`'s extraction prompts over the `llm` invoke channel. |
-| `target_1` | `response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
+| `source_1` | `rocketride.filesys` | Scans `/data/invoices` and emits each file as a tagged object on the `tags` lane. |
+| `parser_1` | `rocketride.parse` | Converts each file (PDF, Word, image, etc.) into clean text on the `text` lane. |
+| `extract_1` | `rocketride.extract_data` | Uses an LLM to pull the four named fields out of each document and emits the result as structured JSON on the `answers` lane. |
+| `llm_1` | `rocketride.llm_openai` | Answers `extract_1`'s extraction prompts over the `llm` invoke channel. |
+| `target_1` | `rocketride.response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
 
 To extract with Claude, replace `llm_1` with an `llm_anthropic` node and choose
 an Anthropic connection for it instead of the OpenAI one. Save and validate the

@@ -57,7 +57,7 @@ export interface PipelineComponent {
 	/** Unique identifier for this component within the pipeline */
 	id: string;
 
-	/** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+	/** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
 	provider: string;
 
 	/** Human-readable component name */

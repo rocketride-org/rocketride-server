@@ -18,10 +18,10 @@ The directory holds three kinds of content:
 
 | Service | File | Protocol | Class type | Lanes |
 |---------|------|----------|------------|-------|
-| Local File System | `services.filesys.json` | `filesys://` | `source` | `_source` → `tags` |
-| Word indexer | `services.indexer.json` | `indexer://` | (empty, internal, not selectable) | none |
-| ZIP Creation | `services.zip.json` | `zip://` | `target` (internal) | none |
-| Null | `services.null.json` | `null://` | (empty, internal) | `source` → `tags` |
+| Local File System | `services.filesys.json` | `rocketride.filesys://` | `source` | `_source` → `tags` |
+| Word indexer | `services.indexer.json` | `rocketride.indexer://` | (empty, internal, not selectable) | none |
+| ZIP Creation | `services.zip.json` | `rocketride.zip://` | `target` (internal) | none |
+| Null | `services.null.json` | `rocketride.null://` | (empty, internal) | `source` → `tags` |
 
 ### Local File System
 
@@ -44,7 +44,7 @@ Enables full-text indexing inside the engine. Registered with capability `intern
 
 ### ZIP Creation
 
-An internal target service (protocol `zip://`) that streams processed objects into a ZIP archive. Supported actions: `export`, `delete`, `download`. Its target parameters are `storePath` (destination folder, see path formats in the Local File System section) and `url` (read-only, default `https://`).
+An internal target service (protocol `rocketride.zip://`) that streams processed objects into a ZIP archive. Supported actions: `export`, `delete`, `download`. Its target parameters are `storePath` (destination folder, see path formats in the Local File System section) and `url` (read-only, default `https://`).
 
 ### Null
 

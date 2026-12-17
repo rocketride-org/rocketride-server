@@ -93,9 +93,9 @@ meant to validate.
 }
 ```
 `components` and `"schema": 2`, the format marker every pipeline carries, are required: a
-pipeline without the marker is refused. `project_id` (a literal GUID), `viewport` and
-`source` are **optional** in the current schema — keep `components` first and include a literal-GUID
-`project_id` as an editor convention, but they aren't hard requirements. The `source` field is
+pipeline without the marker is refused. `project_id` is required too: a start without one is
+refused. Write it as a literal id, one dot-free segment of letters, digits, `_` or `-` (a GUID is
+one). `viewport` and `source` are **optional** — keep `components` first. The `source` field is
 managed by the editor; omit it when hand-writing.
 
 ## Freshness notes (reconcile against the live engine / docs)

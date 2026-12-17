@@ -105,7 +105,7 @@ export interface ServiceSecretField {
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
@@ -230,7 +230,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-	/** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+	/** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
 	services: Record<string, ServiceSummary>;
 	/**
 	 * Deduplicated icon table: icon id -> raw SVG text. Many nodes share

@@ -25,7 +25,7 @@ This node declares no fields of its own.
 
 ### How the fingerprint is made
 
-The node is a C++ filter (`hash://`, shown as Fingerprinter in the node picker). It
+The node is a C++ filter (`rocketride.hash://`, shown as Fingerprinter in the node picker). It
 starts a new SHA-512 context when an object opens, feeds the object's content
 through it as the content streams past, and writes the finished digest into the
 object's tags as a hash tag. Identical content gives an identical digest, so two

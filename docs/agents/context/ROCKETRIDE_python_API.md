@@ -482,11 +482,11 @@ Retrieve all service (component/connector) summaries from the server. Returns a 
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
-Retrieve one service's FULL definition by name (e.g. `'ocr'`, `'parse'`, `'chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
+Retrieve one service's FULL definition by name (e.g. `'rocketride.ocr'`, `'rocketride.parse'`, `'rocketride.chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
 
 ```python
 services = await client.get_services()
-ocr = await client.get_service('ocr')
+ocr = await client.get_service('rocketride.ocr')
 ```
 
 ### `async tool(*, token: str, tool: str, node_id: str = '', input: dict = None, timeout: float = None) -> Any`
@@ -1298,7 +1298,7 @@ pipeline = {
     'components': [
         {
             'id': str,  # Unique component identifier
-            'provider': str,  # Component type (e.g., 'webhook', 'parse', 'response_text')
+            'provider': str,  # Component type (e.g., 'rocketride.webhook', 'rocketride.parse', 'rocketride.response_text')
             'name': str,  # Human-readable name (optional)
             'description': str,  # Component description (optional)
             'config': dict,  # Component-specific configuration

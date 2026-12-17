@@ -66,7 +66,7 @@ The Nebius preset does not show the field. It sends 0 and recovers the same way.
 
 ### Nebius preset
 
-`services.nebius.json` registers **Nebius** (`llm_nebius://`) as a branded preset of
+`services.nebius.json` registers **Nebius** (`rocketride.llm_nebius://`) as a branded preset of
 this node. It uses the same Python implementation and reaches only Nebius Token Factory
 (`https://api.tokenfactory.nebius.com/v1`), through a connection of the Nebius type. The default model is **Llama 3.3 70B
 Instruct** (`meta-llama/Llama-3.3-70B-Instruct`).

@@ -104,7 +104,7 @@ class SERVICE_SUMMARY(TypedDict, total=False):
 
     Usage:
         services = await client.get_services()
-        ocr = services['services']['ocr']
+        ocr = services['services']['rocketride.ocr']
         print(ocr['title'], ocr['classType'])
     """
 

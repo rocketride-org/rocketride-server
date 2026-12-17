@@ -302,7 +302,7 @@ export function getEmbeddingPipeline() {
 				id: 'preprocessor_1',
 				provider: 'rocketride.preprocessor_langchain',
 				name: 'Langchain chunker',
-				config: { profile: 'default' },
+				config: {},
 				input: [{ lane: 'text', from: 'webhook_1' }],
 			},
 			{
@@ -422,7 +422,7 @@ export function getFullDocumentPipeline() {
 				id: 'preprocessor_1',
 				provider: 'rocketride.preprocessor_langchain',
 				name: 'Langchain chunker',
-				config: { profile: 'default' },
+				config: {},
 				input: [
 					{ lane: 'text', from: 'parse_1' },
 					{ lane: 'text', from: 'ocr_1' },

@@ -74,8 +74,9 @@ publish, naming the component and the name to write:
 Pipeline component "webhook_1" names its node "webhook" without its namespace: write the node's full name, "rocketride.webhook" for a node the platform ships
 ```
 
-A source component that stores a `type` in its configuration must hold the same
-full name there, or leave `type` out:
+A component marked as a source (`"mode": "Source"` in its configuration) that
+stores a `type` there must hold the same full name, or leave `type` out, because
+the engine loads a source by that value:
 
 ```text
 Pipeline component "webhook_1" is a source whose "type" is "webhook": write the node's full name there too, "rocketride.webhook"

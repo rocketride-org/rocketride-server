@@ -8,7 +8,7 @@ description: "Landing.ai Parse converts PDFs, images and spreadsheets into Markd
 Parses documents with Landing.ai ADE (`client.parse`), emitting Markdown text
 and tables.
 
-- **Protocol:** `landing_ai_parse://`
+- **Protocol:** `rocketride.landing_ai_parse://`
 - **Lanes:** `tags` → `text` (Markdown), `table`
 - **Inputs:** PDF, images, spreadsheets (XLSX/CSV)
 - **Config:** Model (`dpt-2-latest`); the key and the region are the node's Landing.ai connection's (Settings > Agent Connections)

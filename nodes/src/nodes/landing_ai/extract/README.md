@@ -8,7 +8,7 @@ description: "Landing.ai Extract pulls structured fields out of parsed Markdown 
 Extracts structured fields from parsed Markdown with Landing.ai ADE
 (`client.extract`), using a JSON Schema you upload.
 
-- **Protocol:** `landing_ai_extract://`
+- **Protocol:** `rocketride.landing_ai_extract://`
 - **Lanes:** `text` (parsed Markdown) → `answers`, `documents`
 - **Config:** Extraction Schema (`.json` upload), Strict; the key and the region are the node's Landing.ai connection's (Settings > Agent Connections)
 

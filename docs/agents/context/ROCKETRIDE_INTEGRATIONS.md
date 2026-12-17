@@ -566,7 +566,7 @@ content_type}` — `json` is auto-parsed when the response is JSON, otherwise `n
 | `maxConcurrentRequests` | `5` | In-flight cap |
 
 These live directly in the node's `config`, e.g.
-`"config": { "type": "tool_http_request", "urlWhitelist": [{ "whitelistPattern": "^https://api\\.example\\.com/" }] }`.
+`"config": { "type": "rocketride.tool_http_request", "urlWhitelist": [{ "whitelistPattern": "^https://api\\.example\\.com/" }] }`.
 For production, always set `urlWhitelist`; an invalid regex fails config validation
 rather than widening the restriction. When a rate limit is hit the call fails immediately
 with a retry hint rather than queueing; set all three limits to `0` to disable rate
