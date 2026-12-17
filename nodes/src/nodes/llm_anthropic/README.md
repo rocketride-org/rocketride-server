@@ -77,14 +77,11 @@ The model settings (the selector, a custom model id and its token limits) and ex
 | Anthropic: Claude Opus 4.7 | `claude-opus-4-7` | 1,000,000 | 128,000 |
 | Anthropic: Claude 3 Haiku | `claude-3-haiku` | 200,000 | 4,096 |
 | Anthropic: Claude Fable 5 | `claude-fable-5` | 1,000,000 | 128,000 |
-| Anthropic: Claude Fable Latest | `claude-fable-latest` | 1,000,000 | 128,000 |
 | Anthropic: Claude Opus 4 | `claude-opus-4` | 200,000 | 32,000 |
 | Anthropic: Claude Opus 4.1 (deprecated) | `claude-opus-4-1` | 200,000 | 32,000 |
 | Anthropic: Claude Opus 4.8 | `claude-opus-4-8` | 1,000,000 | 128,000 |
-| Anthropic: Claude Opus Latest | `claude-opus-latest` | 1,000,000 | 128,000 |
 | Anthropic: Claude Sonnet 4 | `claude-sonnet-4` | 1,000,000 | 64,000 |
 | Anthropic: Claude Sonnet 5 | `claude-sonnet-5` | 1,000,000 | 128,000 |
-| Anthropic Claude Sonnet Latest | `claude-sonnet-latest` | 1,000,000 | 128,000 |
 | Claude Opus 5.5 | `claude-opus-5-5` | 1,000,000 | 128,000 |
 | Claude Sonnet 5.5 | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
 | Claude Haiku 5.5 | `claude-haiku-5-5` | 1,000,000 | 128,000 |
@@ -92,10 +89,9 @@ The model settings (the selector, a custom model id and its token limits) and ex
 | Anthropic: Claude Fable 5.1 | `claude-fable-5-1` | 1,000,000 | 128,000 |
 | Custom model | _(user-specified)_ | editable | editable |
 
-The `*-latest` models track Anthropic's current model aliases and update as
-Anthropic promotes new versions; pin a specific model when reproducibility
-matters. Models marked **(deprecated)** remain selectable for existing pipelines;
-move new pipelines to a current model.
+The node offers no `*-latest` aliases; pick a pinned model id. Models marked
+**(deprecated)** remain selectable for existing pipelines; move new pipelines to
+a current model.
 
 ### Custom model
 
