@@ -450,6 +450,29 @@ class Config:
 
         config = merge(userConfig, defaultConfig)
 
+        # A Custom profile has no reasoning flag or output limit of its own, and must not
+        # take the default model's. When the model typed into it is one the node's own
+        # catalogue lists, it takes that profile's two values, so an o-series id typed
+        # into Custom still gets the reasoning request path. A model the catalogue does
+        # not list stays a plain chat model with the driver's own output limit (#2532).
+        if profile == 'custom':
+            typed = config.get('model')
+            known = None
+            if isinstance(typed, str) and typed.strip():
+                for name, candidate in preconfig['profiles'].items():
+                    if (
+                        name != 'custom'
+                        and isinstance(candidate, (dict, IJson))
+                        and candidate.get('model') == typed.strip()
+                    ):
+                        known = candidate
+                        break
+            if known is not None:
+                for key in ('capabilities', 'modelOutputTokens'):
+                    # Only a key that neither the user nor the Custom profile gave.
+                    if userConfig.get(key) is None and defaultConfig.get(key) is None and known.get(key) is not None:
+                        config[key] = known[key]
+
         # Output the computed configuration. Array/object values arrive from
         # the engine as IJson, not list/dict (see #1839 defect 2), so a node
         # that does isinstance(value, list) on its own declared field falls

@@ -49,6 +49,14 @@ _SERVICE = {
                 'modelOutputTokens': 16384,
                 'apikey': '',
             },
+            'small-reasoner': {
+                'title': 'Small reasoner',
+                'model': 'small-reasoner',
+                'modelTotalTokens': 200000,
+                'modelOutputTokens': 100000,
+                'apikey': '',
+                'capabilities': {'reasoning': True},
+            },
             'custom': {'model': '', 'modelTotalTokens': 16384, 'apikey': ''},
             'local': {
                 'title': 'Local',
@@ -176,3 +184,43 @@ def test_the_resolved_config_has_no_marker_key():
     """Nothing is added to the data itself, so nothing downstream sees an extra key."""
     once = Config.getNodeConfig('llm_x', {'profile': 'custom'})
     assert set(once) == set(_SERVICE['preconfig']['profiles']['custom'])
+
+
+def test_custom_profile_naming_a_catalogue_reasoning_model_gets_the_reasoning_path():
+    """An o-series style id typed into Custom still selects reasoning, and keeps selecting it on the second pass."""
+    once = Config.getNodeConfig('llm_x', {'profile': 'custom', 'model': 'small-reasoner'})
+    assert once['capabilities'] == {'reasoning': True}
+    assert once['modelOutputTokens'] == 100000
+    assert once['modelTotalTokens'] == 16384  # the Custom profile's own window is kept
+    assert Config.getNodeConfig('llm_x', once) == once
+
+
+def test_custom_profile_naming_a_non_reasoning_catalogue_model_is_not_reasoning():
+    """The default profile reasons, but a Custom plain chat model takes the plain chat model's values."""
+    once = Config.getNodeConfig('llm_x', {'profile': 'custom', 'model': 'plain-chat'})
+    assert 'capabilities' not in once
+    assert once['modelOutputTokens'] == 16384
+
+
+def test_custom_profile_values_typed_by_the_user_win_over_the_catalogue():
+    """The catalogue only fills a key nobody gave."""
+    once = Config.getNodeConfig(
+        'llm_x',
+        {
+            'profile': 'custom',
+            'model': 'small-reasoner',
+            'modelOutputTokens': 2000,
+            'capabilities': {'reasoning': False},
+        },
+    )
+    assert once['modelOutputTokens'] == 2000
+    assert once['capabilities'] == {'reasoning': False}
+
+
+def test_catalogue_lookup_does_not_apply_to_other_profiles_or_unknown_models():
+    """A built-in profile keeps its own values, and a model the catalogue does not list gets nothing."""
+    local = Config.getNodeConfig('llm_x', {'profile': 'local', 'model': 'small-reasoner'})
+    assert 'capabilities' not in local
+    unknown = Config.getNodeConfig('llm_x', {'profile': 'custom', 'model': 'never-heard-of-it'})
+    assert 'capabilities' not in unknown
+    assert unknown.get('modelOutputTokens') is None
