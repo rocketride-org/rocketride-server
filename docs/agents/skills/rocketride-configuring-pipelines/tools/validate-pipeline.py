@@ -212,7 +212,7 @@ def static_validate(path):
     pid = obj.get('project_id')
     if pid is None:
         warnings.append('pipeline has no project_id; a start without one is refused')
-    elif not isinstance(pid, str) or not PROJECT_ID_RE.match(pid):
+    elif not isinstance(pid, str) or not PROJECT_ID_RE.fullmatch(pid):
         warnings.append(
             f'project_id should be a literal id, one dot-free segment of letters, digits, _ or -; got {pid!r}'
         )

@@ -123,7 +123,9 @@ after the upgrade appears in it twice.
 To keep a way back to 3.6, fill a new collection and leave the old one
 untouched until you no longer need it. 3.6 makes the old IDs again, so it
 cannot replace rows written after the upgrade, and a collection emptied in
-place is not restored by going back.
+place is not restored by going back. The old collection also lacks every file
+a webhook, chat, dropper or tools source received after the upgrade: keep
+those files and send each one again to 3.6 after going back.
 
 ## Rewrite each component's configuration
 
