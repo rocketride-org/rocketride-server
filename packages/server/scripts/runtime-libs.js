@@ -24,7 +24,8 @@
 /**
  * The C++ runtime check's pure parts, kept apart from the builder so
  * node's own test runner can load them: reading nm's output, the host's
- * multiarch lib dir, and finding the real compiler behind a ccache link.
+ * multiarch lib dir, finding the real compiler behind a ccache link, and
+ * which of the runtime's system imports a built library takes over.
  * Also the embedded Python check's: reading readelf's output and the
  * staged _sysconfigdata.
  */
@@ -152,6 +153,48 @@ function embeddedPythonProblems(dynamicOut, relocOut) {
 }
 
 /**
+ * The symbols a built library defines that the C++ runtime imports from the system.
+ *
+ * The engine names libengine.so before libc.so.6, so the loader finds a
+ * function libengine.so exports first, for every library in the process, the
+ * runtime's own imports included: a definition of a name the runtime takes
+ * from glibc replaces glibc's. A do-nothing __cxa_thread_atexit_impl, kept for
+ * glibc older than 2.18, did so and left every thread_local destructor unrun.
+ * Weak imports count: the loader binds them to the first definition as well.
+ * A sanitizer runtime takes over glibc's functions on purpose, and it marks each
+ * one with an `__interceptor_<name>` or `___interceptor_<name>` partner in the
+ * same file: such a name is not reported.
+ *
+ * @param {string} runtimeImportsOut - `nm -D --undefined-only` output of the runtime trio.
+ * @param {Set<string>} runtimeDefined - What the runtime trio defines (its imports from itself).
+ * @param {Map<string, Set<string>>} definitions - Each built library's dynamic definitions, by name.
+ * @returns {string[]} One `<library>: <symbol>` line each, sorted; empty when none.
+ */
+function takenOverRuntimeImports(runtimeImportsOut, runtimeDefined, definitions) {
+	const runtimeImports = parseNmSymbols(runtimeImportsOut, false);
+	const found = [];
+	for (const [file, names] of definitions) {
+		for (const name of names) {
+			if (!runtimeImports.has(name) || runtimeDefined.has(name)) continue;
+			if (interceptedOnPurpose(names, name)) continue;
+			found.push(`${file}: ${name}`);
+		}
+	}
+	return found.sort();
+}
+
+/**
+ * Whether a file's definition of a name is a sanitizer runtime's interceptor.
+ *
+ * @param {Set<string>} names - The file's dynamic definitions.
+ * @param {string} name - One of them.
+ * @returns {boolean} True when the file also defines its `__interceptor_` partner.
+ */
+function interceptedOnPurpose(names, name) {
+	return names.has(`__interceptor_${name}`) || names.has(`___interceptor_${name}`);
+}
+
+/**
  * What is missing from the build of the Linux engine's embedded Python.
  *
  * The python3 port is built with --with-lto=thin, which puts -flto into the
@@ -173,4 +216,11 @@ function embeddedPythonBuildProblems(sysconfigdata) {
 	];
 }
 
-module.exports = { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems, embeddedPythonBuildProblems };
+module.exports = {
+	parseNmSymbols,
+	multiarchLibDir,
+	realCompiler,
+	embeddedPythonProblems,
+	embeddedPythonBuildProblems,
+	takenOverRuntimeImports,
+};

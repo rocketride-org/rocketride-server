@@ -38,6 +38,7 @@ const {
 	realCompiler,
 	embeddedPythonProblems,
 	embeddedPythonBuildProblems,
+	takenOverRuntimeImports,
 } = require('./runtime-libs');
 
 test('an import nm marks weak (w, v) is never one the runtime must define', () => {
@@ -91,6 +92,63 @@ test('a compiler that is a ccache link resolves to the real compiler further on 
 	assert.strictEqual(realCompiler('/usr/lib/ccache/clang++', { realpath, pathEnv: '/usr/lib/ccache' }), '');
 	// Not there at all
 	assert.strictEqual(realCompiler('/nowhere/clang++', { realpath, pathEnv }), '');
+});
+
+// nm -D lines of the staged runtime and of libengine.so before and after its copies of glibc functions went,
+// from v3 builds; the last two definitions are made up, for the rules no real engine meets
+test("a built library takes over the runtime's glibc imports, a weak one too, never what the runtime defines", () => {
+	const runtimeImports = [
+		'                 U __cxa_thread_atexit_impl@GLIBC_2.18', // libc++abi.so.1
+		'                 w __cxa_finalize@GLIBC_2.2.5', // a weak import of the runtime
+		'                 U __cxa_begin_catch', // libc++.so.1, defined by libc++abi.so.1
+	].join('\n');
+	const runtimeDefined = parseNmSymbols('000000000003d1d0 T __cxa_begin_catch\n', false);
+	const engine = (lines) => new Map([['libengine.so', parseNmSymbols(lines.join('\n'), false)]]);
+	const before = ['00000000014ca7f0 W __cxa_thread_atexit_impl', '00000000014ca800 T getrandom'];
+	const after = ['0000000000490270 T engine_run'];
+	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, runtimeDefined, engine(before)), [
+		'libengine.so: __cxa_thread_atexit_impl',
+	]);
+	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, runtimeDefined, engine(after)), []);
+	const madeUp = [...after, '0000000000400000 T __cxa_finalize', '0000000000400100 T __cxa_begin_catch'];
+	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, runtimeDefined, engine(madeUp)), [
+		'libengine.so: __cxa_finalize',
+	]);
+});
+
+// nm -D lines of a Sanitize build's engine, which carries ASan, and of the old libengine.so
+test("a sanitizer's interceptor is not reported, the stub beside it still is", () => {
+	const runtimeImports = [
+		'                 U __cxa_thread_atexit_impl@GLIBC_2.18', // libc++abi.so.1
+		'                 U malloc@GLIBC_2.2.5', // libc++.so.1
+	].join('\n');
+	const sanitizerEngine = [
+		'00000000000c4f7e W malloc',
+		'00000000000c52d0 W __interceptor_malloc',
+		'00000000000c52d0 T ___interceptor_malloc',
+	];
+	const libengine = ['00000000029c6668 W __cxa_thread_atexit_impl', '00000000029c6678 T getrandom'];
+	const definitions = (engineLines) =>
+		new Map([
+			['engine', parseNmSymbols(engineLines.join('\n'), false)],
+			['libengine.so', parseNmSymbols(libengine.join('\n'), false)],
+		]);
+	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, new Set(), definitions(sanitizerEngine)), [
+		'libengine.so: __cxa_thread_atexit_impl',
+	]);
+	// Either partner is enough
+	for (const partner of sanitizerEngine.slice(1)) {
+		const lines = [sanitizerEngine[0], partner];
+		assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, new Set(), definitions(lines)), [
+			'libengine.so: __cxa_thread_atexit_impl',
+		]);
+	}
+	// Without a partner, malloc in the engine is taken over
+	const unpaired = definitions(sanitizerEngine.slice(0, 1));
+	assert.deepStrictEqual(takenOverRuntimeImports(runtimeImports, new Set(), unpaired), [
+		'engine: malloc',
+		'libengine.so: __cxa_thread_atexit_impl',
+	]);
 });
 
 // Lines from readelf -d -W and -r -W of real engines; llvm-readelf prints -r lines in binutils' columns
