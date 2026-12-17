@@ -98,12 +98,26 @@ class _Case(NamedTuple):
 
 
 CASES = [
-    _Case('llm_openai', 'llm_openai', {'openai': {'apikey': _KEY}}, {'model': 'gpt-4o'}, '_chat', _openai),
-    _Case('llm_deepseek', 'llm_deepseek', {'deepseek': {'apikey': _KEY}}, {'model': 'deepseek-chat'}, '_chat', _openai),
-    _Case('llm_glm', 'llm_glm', {'zai': {'apikey': _KEY, 'region': 'china'}}, {'model': 'glm-5.2'}, '_chat', _openai),
+    _Case('llm_openai', 'rocketride.llm_openai', {'openai': {'apikey': _KEY}}, {'model': 'gpt-4o'}, '_chat', _openai),
+    _Case(
+        'llm_deepseek',
+        'rocketride.llm_deepseek',
+        {'deepseek': {'apikey': _KEY}},
+        {'model': 'deepseek-chat'},
+        '_chat',
+        _openai,
+    ),
+    _Case(
+        'llm_glm',
+        'rocketride.llm_glm',
+        {'zai': {'apikey': _KEY, 'region': 'china'}},
+        {'model': 'glm-5.2'},
+        '_chat',
+        _openai,
+    ),
     _Case(
         'llm_kimi',
-        'llm_kimi',
+        'rocketride.llm_kimi',
         {'moonshot': {'apikey': _KEY, 'region': 'china'}},
         {'model': 'kimi-k2.6'},
         '_chat',
@@ -111,7 +125,7 @@ CASES = [
     ),
     _Case(
         'llm_minimax',
-        'llm_minimax',
+        'rocketride.llm_minimax',
         {'minimax': {'apikey': _KEY, 'region': 'china'}},
         {'model': 'MiniMax-M2'},
         '_chat',
@@ -119,7 +133,7 @@ CASES = [
     ),
     _Case(
         'llm_baidu_qianfan',
-        'llm_baidu_qianfan',
+        'rocketride.llm_baidu_qianfan',
         {'qianfan': {'apikey': _KEY, 'region': 'global'}},
         {'model': 'ernie-4.5-turbo-128k'},
         '_chat',
@@ -127,7 +141,7 @@ CASES = [
     ),
     _Case(
         'llm_gmi_cloud',
-        'llm_gmi_cloud',
+        'rocketride.llm_gmi_cloud',
         {'gmi': {'apikey': _KEY, 'deployment': 'my-deployment'}},
         {'model': 'deepseek-ai/DeepSeek-V3-0324'},
         '_chat',
@@ -135,30 +149,50 @@ CASES = [
     ),
     _Case(
         'llm_openai_api',
-        'llm_openai_api',
+        'rocketride.llm_openai_api',
         {'openai_compatible': {'apikey': _KEY, 'url': 'http://127.0.0.1:11434/v1'}},
         {'model': 'any-model', 'modelTotalTokens': 200000, 'modelOutputTokens': 4096},
         '_chat',
         _openai,
     ),
-    _Case('llm_perplexity', 'llm_perplexity', {'perplexity': {'apikey': _KEY}}, {'model': 'sonar'}, '_chat', _openai),
+    _Case(
+        'llm_perplexity',
+        'rocketride.llm_perplexity',
+        {'perplexity': {'apikey': _KEY}},
+        {'model': 'sonar'},
+        '_chat',
+        _openai,
+    ),
     _Case(
         'llm_qwen',
-        'llm_qwen',
+        'rocketride.llm_qwen',
         {'dashscope': {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/'}},
         {'model': 'qwen-flash'},
         '_chat',
         _openai,
     ),
-    _Case('llm_xai', 'llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, '_chat', _xai),
-    _Case('llm_anthropic', 'llm_anthropic', {'anthropic': {'apikey': _KEY}}, {}, '_chat', _anthropic),
-    _Case('llm_ollama', 'llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, '_chat', _openai),
-    _Case('llm_vision_ollama', 'image_vision_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, '_chat', _openai),
-    _Case('llm_mistral', 'llm_mistral', {'mistral': {'apikey': _KEY}}, {}, '_chat', _mistral),
-    _Case('llm_vision_mistral', 'image_vision_mistral', {'mistral': {'apikey': _KEY}}, {}, '_chat', _mistral),
-    _Case('llm_gemini', 'llm_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
-    _Case('llm_vision_gemini', 'image_vision_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
-    _Case('accessibility_describe', 'accessibility_describe', {'gemini': {'apikey': _KEY}}, {}, 'chat', _gemini),
+    _Case(
+        'llm_xai', 'rocketride.llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, '_chat', _xai
+    ),
+    _Case('llm_anthropic', 'rocketride.llm_anthropic', {'anthropic': {'apikey': _KEY}}, {}, '_chat', _anthropic),
+    _Case('llm_ollama', 'rocketride.llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, '_chat', _openai),
+    _Case(
+        'llm_vision_ollama',
+        'rocketride.image_vision_ollama',
+        {},
+        {'serverbase': 'http://127.0.0.1:11434'},
+        '_chat',
+        _openai,
+    ),
+    _Case('llm_mistral', 'rocketride.llm_mistral', {'mistral': {'apikey': _KEY}}, {}, '_chat', _mistral),
+    _Case(
+        'llm_vision_mistral', 'rocketride.image_vision_mistral', {'mistral': {'apikey': _KEY}}, {}, '_chat', _mistral
+    ),
+    _Case('llm_gemini', 'rocketride.llm_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
+    _Case('llm_vision_gemini', 'rocketride.image_vision_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
+    _Case(
+        'accessibility_describe', 'rocketride.accessibility_describe', {'gemini': {'apikey': _KEY}}, {}, 'chat', _gemini
+    ),
 ]
 
 
@@ -225,7 +259,9 @@ def test_the_sdk_async_client_reads_nothing_from_the_environment_and_closes_with
 
 
 def test_each_embedder_gets_an_async_client_of_its_own_and_closes_it(monkeypatch):
-    glb = _iglobal(monkeypatch, 'embedding_openai', 'embedding_openai', StandInServer({'openai': {'apikey': _KEY}}), {})
+    glb = _iglobal(
+        monkeypatch, 'embedding_openai', 'rocketride.embedding_openai', StandInServer({'openai': {'apikey': _KEY}}), {}
+    )
     wrapper_module = importlib.import_module(type(glb).__module__.rsplit('.', 1)[0] + '.OpenAIEmbeddingWrapper')
 
     class _Embeddings(wrapper_module.OpenAIEmbeddings):

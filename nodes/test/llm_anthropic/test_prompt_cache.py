@@ -83,7 +83,7 @@ def _chat(monkeypatch):
         'model': 'custom',
         'custom': {'customModel': 'claude-sonnet-4-6', 'modelTotalTokens': 200000, 'modelOutputTokens': 8192},
     }
-    schema = rocketlib.getServiceSchema('llm_anthropic')
+    schema = rocketlib.getServiceSchema('rocketride.llm_anthropic')
     assert schema is not None, 'llm_anthropic is not registered with the engine'
     spec = importlib.util.spec_from_file_location('_llm_anthropic_cache_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)

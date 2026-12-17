@@ -49,7 +49,7 @@ const DOWN: IGateConnection = { connected: false, connecting: false, hasCredenti
 // =============================================================================
 
 test('a held catalog opens the canvas, whatever the connection says', () => {
-	assert.equal(catalogGate(3, CONNECTED, { services: { llm_openai: {} } }), null);
+	assert.equal(catalogGate(3, CONNECTED, { services: { 'rocketride.llm_openai': {} } }), null);
 	assert.equal(catalogGate(3, { ...DOWN, authRefused: true, lastError: 'Invalid or revoked API key' }, null), null);
 });
 

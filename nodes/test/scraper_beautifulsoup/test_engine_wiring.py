@@ -594,7 +594,7 @@ def test_end_global_drops_the_fetchers():
 # -- the call's settings through the engine-resolved schema -----------------
 
 
-def control_for(config, logical_type='scraper_beautifulsoup', node_id='scraper_beautifulsoup_1'):
+def control_for(config, logical_type='rocketride.scraper_beautifulsoup', node_id='scraper_beautifulsoup_1'):
     """A started IGlobal for ``config`` (the stored, path-addressed tree), resolved by the engine's schema."""
     control = IGlobal()
     control.glb = SimpleNamespace(connConfig=config, logicalType=logical_type, id=node_id)
@@ -673,7 +673,7 @@ def test_source_settings_are_configuration_in_the_parameters_group():
 # -- IValidator: the allow-list grammar at save time --------------------------
 
 
-def validator_for(config, logical_type='scraper_beautifulsoup'):
+def validator_for(config, logical_type='rocketride.scraper_beautifulsoup'):
     """The IValidator the engine builds in CONFIG mode for ``config``."""
     validator = IValidator()
     validator.glb = SimpleNamespace(connConfig=config, logicalType=logical_type)
@@ -683,8 +683,11 @@ def validator_for(config, logical_type='scraper_beautifulsoup'):
 @pytest.mark.parametrize(
     'logical_type,config',
     [
-        ('scraper_beautifulsoup', {'urlAllowList': [{'allowPattern': 'news\\.example'}]}),
-        ('scraper_beautifulsoup_source', {'parameters': {'urlAllowList': [{'allowPattern': 'news\\.example'}]}}),
+        ('rocketride.scraper_beautifulsoup', {'urlAllowList': [{'allowPattern': 'news\\.example'}]}),
+        (
+            'rocketride.scraper_beautifulsoup_source',
+            {'parameters': {'urlAllowList': [{'allowPattern': 'news\\.example'}]}},
+        ),
     ],
 )
 def test_validator_warns_about_an_unpinned_allow_list(monkeypatch, logical_type, config):

@@ -37,7 +37,7 @@ def _resolved(logical_type: str, config: dict) -> dict:
 
     The store reads its configuration by key (``score``, ...), with the schema's
     defaults applied; a raw dict misses every default. ``logical_type`` is the
-    service's name in the engine (store_postgres registers as ``postgres``).
+    service's name in the engine (store_postgres registers as ``rocketride.postgres``).
     """
     import rocketlib
     from rocketlib.config import resolveConfig
@@ -117,7 +117,7 @@ def store_env(monkeypatch):
             spec.loader.exec_module(module)
         # The session is the store's, opened with the caller's login: a stand-in opens the test database
         config = {'collection': table, 'similarity': 'cosine', 'database': psycopg2.extensions.parse_dsn(dsn)['dbname']}
-        store = module.Store(driver, _resolved(driver, config), {}, _DirectLogin(dsn))
+        store = module.Store(driver, _resolved(f'rocketride.{driver}', config), {}, _DirectLogin(dsn))
         yield store, raw, table
     finally:
         try:

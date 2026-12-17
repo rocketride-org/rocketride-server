@@ -371,11 +371,13 @@ def _started(cls, monkeypatch, logical_type: str, upstream: _Upstream, stored=No
 
 
 def _parser(nodes, monkeypatch, upstream):
-    return _started(nodes.Parse, monkeypatch, 'landing_ai_parse', upstream)
+    return _started(nodes.Parse, monkeypatch, 'rocketride.landing_ai_parse', upstream)
 
 
 def _extractor(nodes, monkeypatch, upstream):
-    return _started(nodes.Extract, monkeypatch, 'landing_ai_extract', upstream, {'schema_file': _SCHEMA_FILE})
+    return _started(
+        nodes.Extract, monkeypatch, 'rocketride.landing_ai_extract', upstream, {'schema_file': _SCHEMA_FILE}
+    )
 
 
 # =============================================================================
@@ -479,7 +481,9 @@ def test_a_key_landing_ai_refuses_names_the_connection(nodes, monkeypatch, statu
     ('region', 'base_url'), [('', 'https://api.va.landing.ai'), ('eu', 'https://api.va.eu-west-1.landing.ai')]
 )
 def test_the_connections_region_picks_ades_api_base(nodes, monkeypatch, region, base_url):
-    iglobal = _iglobal(nodes.Parse, monkeypatch, 'landing_ai_parse', None, {'apikey': _KEY, 'region': region})
+    iglobal = _iglobal(
+        nodes.Parse, monkeypatch, 'rocketride.landing_ai_parse', None, {'apikey': _KEY, 'region': region}
+    )
     iglobal.beginGlobal()
     assert iglobal._parser._base_url == base_url
     iglobal.endGlobal()

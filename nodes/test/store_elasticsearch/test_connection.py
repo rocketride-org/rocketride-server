@@ -167,7 +167,7 @@ def _begin(monkeypatch, config, error=None):
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
     glb = _Global.__new__(_Global)
     # The config the node reads is the one handed in; its provider is the registration's
-    glb.glb = SimpleNamespace(logicalType='elasticsearch', connConfig={})
+    glb.glb = SimpleNamespace(logicalType='rocketride.elasticsearch', connConfig={})
     glb.IEndpoint = MagicMock()
     glb.server = MagicMock()
     glb._begin_elasticsearch(config, {'bag': 1})
@@ -188,7 +188,9 @@ def test_an_elastic_cloud_type_opens_its_store_on_the_nodes_connection(monkeypat
     glb, Store = _begin(monkeypatch, _config(profile))
 
     glb.server.credentials.assert_called_once_with('elasticsearch')
-    Store.assert_called_once_with('elasticsearch', _config(profile), {'bag': 1}, glb.server.credentials.return_value)
+    Store.assert_called_once_with(
+        'rocketride.elasticsearch', _config(profile), {'bag': 1}, glb.server.credentials.return_value
+    )
     assert glb.store is Store.return_value
 
 
@@ -248,7 +250,7 @@ def test_a_self_managed_cluster_asks_for_no_connection(monkeypatch):
     glb, Store = _begin(monkeypatch, _config('self-managed'))
 
     glb.server.credentials.assert_not_called()
-    Store.assert_called_once_with('elasticsearch', _config('self-managed'), {'bag': 1}, None)
+    Store.assert_called_once_with('rocketride.elasticsearch', _config('self-managed'), {'bag': 1}, None)
 
 
 class _AuthenticationException(Exception):

@@ -46,7 +46,7 @@ def control_for(monkeypatch, config, client=None):
         global_module, 'create_client', lambda settings: built.append(settings) or (client, MagicMock())
     )
     control = IGlobal()
-    control.glb = SimpleNamespace(connConfig=config, logicalType='tool_redis', id='redis_1')
+    control.glb = SimpleNamespace(connConfig=config, logicalType='rocketride.tool_redis', id='redis_1')
     control.beginGlobal()
     return control, built[-1]
 
@@ -74,16 +74,16 @@ def test_the_call_settings_are_parameters_an_agent_cannot_set():
 
 def test_the_namespace_and_the_write_gate_are_the_controls_config():
     """The control's config holds key_prefix and allow_writes (no longer params it refuses), and a call cannot send them."""
-    config = control_config('tool_redis', {'key_prefix': 'app:', 'allow_writes': True})
+    config = control_config('rocketride.tool_redis', {'key_prefix': 'app:', 'allow_writes': True})
     assert (config.key_prefix, config.allow_writes) == ('app:', True)
     for key in CONTROL_KEYS:
         assert 'param' not in load_definition()['propertyDefinitions'][f'tool_redis.{key}']
         with pytest.raises(ConfigError):
-            resolved_config('tool_redis').overlay({key: 'tenant:' if key == 'key_prefix' else True})
+            resolved_config('rocketride.tool_redis').overlay({key: 'tenant:' if key == 'key_prefix' else True})
 
 
 def test_the_control_config_refuses_every_call_setting():
-    assert_config_refuses(control_config('tool_redis'), CALL_KEYS)
+    assert_config_refuses(control_config('rocketride.tool_redis'), CALL_KEYS)
 
 
 # -- IGlobal: the pool from the control's configuration ------------------------
@@ -156,7 +156,7 @@ def test_an_empty_key_prefix_fails_the_start_rather_than_take_the_whole_keyspace
     built = []
     monkeypatch.setattr(global_module, 'create_client', lambda settings: built.append(settings))
     control = IGlobal()
-    control.glb = SimpleNamespace(connConfig={'key_prefix': ''}, logicalType='tool_redis', id='redis_1')
+    control.glb = SimpleNamespace(connConfig={'key_prefix': ''}, logicalType='rocketride.tool_redis', id='redis_1')
     with pytest.raises(RedisNodeError, match='key_prefix must be'):
         control.beginGlobal()
     assert built == [], 'a pool was built for a namespace the node refuses'
@@ -197,7 +197,7 @@ def test_a_call_cannot_widen_the_namespace_or_turn_writes_on(monkeypatch):
     tenant = IInstance()
     tenant.IGlobal = control
     # A call's settings that say otherwise
-    tenant._settings = resolved_config('tool_redis', {'key_prefix': 'tenant:', 'allow_writes': True})
+    tenant._settings = resolved_config('rocketride.tool_redis', {'key_prefix': 'tenant:', 'allow_writes': True})
 
     assert tenant.redis_set({'key': 'k', 'value': 'w'})['error_code'] == 'permission_denied'
     assert tenant.redis_get({'key': 'k'})['value'] == 'v'
@@ -244,7 +244,7 @@ def test_a_call_without_a_started_control_reports_it():
 def validator_for(config):
     """The IValidator the engine builds in CONFIG mode for ``config``."""
     validator = IValidator()
-    validator.glb = SimpleNamespace(connConfig=config, logicalType='tool_redis')
+    validator.glb = SimpleNamespace(connConfig=config, logicalType='rocketride.tool_redis')
     return validator
 
 

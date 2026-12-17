@@ -53,6 +53,7 @@ class _Client(ExecutionMixin):
         self.timeouts = []
         self.sent = []
         self.sent_params = []
+        self.sent_levels = []
         self._env = {'ROCKETRIDE_TONE': 'dry', 'OTHER': 'x'}
         self._fail = fail
         self.fail_code = ''
@@ -75,6 +76,13 @@ class _Client(ExecutionMixin):
     async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None, params=None):
         self.sent.append((token, data, on_sse))
         self.sent_params.append(params)
+        self.sent_levels.append(None)
+        return {'answers': ['streamed']}
+
+    async def _send_through_pipe(self, token, buffer, objinfo, mimetype, on_sse, params, pipeline_trace_level=None):
+        self.sent.append((token, buffer, on_sse))
+        self.sent_params.append(params)
+        self.sent_levels.append(pipeline_trace_level)
         return {'answers': ['streamed']}
 
 
@@ -211,6 +219,17 @@ def test_params_ride_the_inline_request_and_the_streamed_send():
     client = _Client()
     _run(client.submit(name='acme.docBrain', data=b'0' * (SUBMIT_INLINE_MAX + 1), params={'tone': 'dry'}))
     assert client.sent_params == [{'tone': 'dry'}]
+
+
+def test_the_trace_level_rides_the_inline_request_and_the_streamed_pipes_open():
+    """Inline it rides the request; streamed it binds the pipe the payload goes through, as pipe(pipeline_trace_level=) does."""
+    client = _Client()
+    _run(client.submit(name='acme.docBrain', data=b'x', pipeline_trace_level='full'))
+    assert client.calls[0][1]['pipelineTraceLevel'] == 'full' and client.sent_levels == []
+
+    client = _Client()
+    _run(client.submit(name='acme.docBrain', data=b'0' * (SUBMIT_INLINE_MAX + 1), pipeline_trace_level='full'))
+    assert client.sent_levels == ['full']
 
 
 # =============================================================================

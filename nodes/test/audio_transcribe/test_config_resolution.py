@@ -29,7 +29,7 @@ _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'audio_transcribe')
 _SERVICES_JSON = os.path.join(_NODE_DIR, 'services.json')
 _DISCOVERY_PY = os.path.join(_HERE, '..', 'framework', 'discovery.py')
 
-_LOGICAL_TYPE = 'audio_transcribe'
+_LOGICAL_TYPE = 'rocketride.audio_transcribe'
 
 # Every key the node reads out of the resolved config (model and compute_type by the
 # IGlobal, the rest from each call's settings).

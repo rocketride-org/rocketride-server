@@ -314,7 +314,7 @@ def _control(conn_config):
     """Start the node's IGlobal on a stored config, through the real resolver."""
     IGlobal, _ = _import_node_classes()
     iglobal = IGlobal()
-    iglobal.glb = SimpleNamespace(logicalType='chunker', id='node_1', connConfig=conn_config)
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.chunker', id='node_1', connConfig=conn_config)
     iglobal.beginGlobal()
     return iglobal
 
@@ -397,7 +397,7 @@ class TestInstanceStrategy:
         from chunker.IValidator import IValidator
 
         validator = IValidator()
-        validator.glb = SimpleNamespace(logicalType='chunker', id='node_1', connConfig=stored)
+        validator.glb = SimpleNamespace(logicalType='rocketride.chunker', id='node_1', connConfig=stored)
         with pytest.raises(ConfigError, match='must be less than chunk_size'):
             validator.validateConfig()
         # The shape-only check does not compare them

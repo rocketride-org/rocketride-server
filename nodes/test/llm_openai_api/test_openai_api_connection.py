@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_openai_api import IGlobal as node_global  # noqa: E402
 from llm_openai_api import openai_client as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_openai_api'
+_LOGICAL_TYPE = 'rocketride.llm_openai_api'
 _TYPE = 'openai_compatible'
 _CONFIG = {'model': 'any-model', 'modelTotalTokens': 200000, 'modelOutputTokens': 4096}
 
@@ -57,7 +57,7 @@ def _node(monkeypatch, server, logical_type=_LOGICAL_TYPE, config=_CONFIG):
 
 def test_the_nebius_preset_fetches_its_nebius_key_for_the_nebius_api(monkeypatch):
     server = StandInServer({'nebius': {'apikey': _KEY}})
-    node = _node(monkeypatch, server, 'llm_nebius', {'model': 'meta-llama/Llama-3.3-70B-Instruct'})
+    node = _node(monkeypatch, server, 'rocketride.llm_nebius', {'model': 'meta-llama/Llama-3.3-70B-Instruct'})
 
     node.beginGlobal()
     (llm,) = _ChatOpenAI.built

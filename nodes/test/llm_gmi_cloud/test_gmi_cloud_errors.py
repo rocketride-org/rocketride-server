@@ -27,7 +27,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_gmi_cloud import IGlobal as node_global  # noqa: E402
 from llm_gmi_cloud import gmi_cloud as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_gmi_cloud'
+_LOGICAL_TYPE = 'rocketride.llm_gmi_cloud'
 _TYPE = 'gmi'
 _FIELDS = {'apikey': 'sk-test-connection-key', 'deployment': 'api'}  # gitleaks:allow
 _CONFIG = {'model': 'deepseek-ai/DeepSeek-V3-0324'}

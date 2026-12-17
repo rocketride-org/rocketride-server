@@ -116,16 +116,14 @@ KIND_NO_TRANSACTION = 'no_transaction'
 KIND_NO_TRANSACTION_WORK = 'no_transaction_work'
 #: A generated query while the transaction is open (``db_connection.GeneratedQueryInTransactionError``).
 KIND_GENERATED_IN_TRANSACTION = 'generated_in_transaction'
-#: A result over its row cap or 64 MiB; its unit rolled back.
+#: A result over its row cap or MAX_REPLY_BYTES (1 MiB); its unit rolled back.
 KIND_OVERFLOW = 'overflow'
 #: A statement over its timeout; its unit rolled back.
 KIND_TIMEOUT = 'timeout'
 
 #: Every kind a failure may carry.
-#: A request that waited its whole timeout for one of the doors' workers and never ran (its engine at
-#: MAX_ENGINE_OPERATIONS; a commit, at MAX_ENGINE_COMMITS of the commit pool): nothing it asked for happened, and
-#: NOTHING about the handle's transaction changed, so a commit answered busy did not commit. The node's door must
-#: not read it as ending a transaction. Rollbacks and closes never wait.
+#: No longer sent: the kind of a request that waited out its turn for a worker and never ran, before the
+#: doors moved onto the task's connection. Kept because rocketlib and the database nodes still name it.
 KIND_BUSY = 'busy'
 
 KINDS = (
@@ -146,9 +144,10 @@ KINDS = (
 #
 # Each limit is one constant here, and each overflow is refused in words that
 # name the limit and its value, never cut silently. Several sit below what a
-# node accepted before the doors; each is a change to one line here. The open-transaction
-# cap (C13) is database.MAX_OPEN_TRANSACTIONS; the graph door's own timeout
-# ceiling is graph.MAX_GRAPH_TIMEOUT (600, rocketride_graph's maximum).
+# node accepted before the doors; each is a change to one line here. There is no
+# cap on open transactions of its own: a transaction lives on a handle, and
+# handles are capped (service.MAX_BINDING_HANDLES, MAX_INSTANCE_HANDLES). The
+# graph door's timeout ceiling is graph.MAX_GRAPH_TIMEOUT, the same 30 seconds.
 
 #: Rows a result may hold at most (``DEFAULT_MAX_EXECUTE_ROWS``, C15); a larger ``maxRows`` is an overflow.
 MAX_ROWS = 25000
@@ -286,13 +285,11 @@ class DoorQueryFailure(Exception):
 
 class DoorMemoryFailure(DoorQueryFailure):
     """
-    A refusal the doors' byte pool caused (:mod:`.memory`): temporary, so the node may ask again.
+    No longer raised: the refusal of the byte pool the doors had before they moved onto the task's connection.
 
-    Answered with ``class`` ``memory`` (rocketlib ``DoorMemoryError``, a
-    ``DoorQueryError``), its kind exactly what it says of where the node
-    stands (``busy``, ``timeout``, ``aborted``, ``cursor_gone``, ``not_committed``); parked
-    pages the pool could not hold carry none (``service.PARKED_MEMORY_REFUSAL``).
-    Its words name the limit that held it (:func:`.memory.short_of`).
+    The pool and its module are gone; a result that does not fit a reply is a
+    :class:`DoorQueryFailure` of kind ``overflow``. The class and its ``memory``
+    error class stay because rocketlib still maps the class to ``DoorMemoryError``.
     """
 
     error_class = 'memory'
@@ -345,7 +342,7 @@ class Target:
             never sent, hidden from ``repr``.
         holder: The binding a handle's backend is built for, ``<engine>:<correlationId>``
             (the listener sets it on the target it builds a backend with), '' for none:
-            what the open-transaction slots count by (:attr:`slot_key`).
+            what the handle caps count by (:attr:`slot_key`).
     """
 
     key: str
@@ -361,7 +358,7 @@ class Target:
     @property
     def slot_key(self) -> str:
         """
-        What the open-transaction slots (C13, ``database.MAX_OPEN_TRANSACTIONS``) are counted by.
+        What a binding's handles (``service.MAX_BINDING_HANDLES``) are counted by.
 
         The binding (:attr:`holder`), so one pipe's transactions are bounded
         and no other pipe of the org shares that bound;

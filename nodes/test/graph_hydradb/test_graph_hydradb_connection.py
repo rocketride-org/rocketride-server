@@ -42,8 +42,8 @@ from rocketlib.testing.credentials import CredentialRefused, StandInServer
 from test._operator_ca import client_context, common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
 
-#: The node's logical type (its protocol, db_hydradb://).
-PROVIDER = 'db_hydradb'
+#: The node's logical type (its protocol, rocketride.db_hydradb://).
+PROVIDER = 'rocketride.db_hydradb'
 
 #: The key of the node's HydraDB connection, as the stand-in serves it.
 CONNECTION_KEY = 'hdb-connection-key'  # gitleaks:allow (a fixture)

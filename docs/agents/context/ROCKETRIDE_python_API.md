@@ -101,7 +101,7 @@ A Qdrant node with its collection written in; the service's server and key are t
 ```json
 {
 	"id": "qdrant_1",
-	"provider": "qdrant",
+	"provider": "rocketride.qdrant",
 	"config": { "collection": "my_documents" },
 	"input": [{ "lane": "documents", "from": "embedding_transformer_1" }]
 }
@@ -213,7 +213,7 @@ Deauthenticate: sends a `deauth` request to the server and clears client-side au
 
 #### `def get_account_info() -> Optional[ConnectResult]`
 
-Return the `ConnectResult` from the last successful `login()`, or `None` if not authenticated. `ConnectResult` includes (all optional): `userToken` (durable `rr_` token the SDK reuses for reconnects), `userId`, `displayName`, `email`, `devTeam`, `organization` (with `id`, `name`, `permissions`, `teams`), `apps`, and `serverVersion`.
+Return the `ConnectResult` from the last successful `login()`, or `None` if not authenticated. `ConnectResult` includes (all optional): `userToken` (durable `rr_` token the SDK reuses for reconnects), `userId`, `displayName`, `email`, `devTeam`, `organization` (with `id`, `name`, `permissions`, `teams`), `apps`, `serverVersion`, and `platformPlan` (`{'appId', 'status', 'plan'}`: the organization's RocketRide plan, `status` `''` and `plan` `None` when it has none; absent on an open-source server, which sells no plans).
 
 #### `def get_apikey() -> Optional[str]`
 
@@ -347,11 +347,20 @@ A spec call addresses your own `@spec` rung: the server reuses your live control
 # A document pipeline: webhook source -> parse -> text response
 pipeline = {
     'components': [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source', 'type': 'webhook'}},
-        {'id': 'parse_1', 'provider': 'parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
+        {
+            'id': 'webhook_1',
+            'provider': 'rocketride.webhook',
+            'config': {'mode': 'Source', 'type': 'rocketride.webhook'},
+        },
+        {
+            'id': 'parse_1',
+            'provider': 'rocketride.parse',
+            'config': {},
+            'input': [{'lane': 'tags', 'from': 'webhook_1'}],
+        },
         {
             'id': 'response_text_1',
-            'provider': 'response_text',
+            'provider': 'rocketride.response_text',
             'config': {'laneName': 'text'},
             'input': [{'lane': 'text', 'from': 'parse_1'}],
         },
@@ -389,7 +398,7 @@ result = await client.use(pipeline=pipeline, args=['--trace=debugOut'])
 
 One request through a named or inline pipeline: `use()` plus one `send()`, sharing one resolver. Pass exactly one of `name`, `pipeline`, `filepath` or `app` (an app's own pipe by reference, as on `use()`). `app_id` names the app a spec is run for, as on `use()` (spec calls only; a name call lists `appId` in `ignored`).
 
-- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
+- **`name`** is the address `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through fixed rungs and the first that answers wins: your live `@spec` control (attach only; a name never starts a spec run), your `@me` deployment, the first team in your team order that publishes it (a key scoped to endpoints uses its own team), then your active organization's `@org` publication, then `@public`. A rooted address walks only its root's rung and never falls through: `@me/acme.docBrain`, `@spec/...`, `@public/...`, `@Production/...` (a team by name, any case) or `=team/<tid>/...` (by id; a scoped key's frozen team refuses any other), and `@org/...` or `=org/<oid>/...` (your active organization only); nothing there is `TASK_NOT_REGISTERED` naming that one rung. `=user/<uid>/...` is refused, and `@team/...` and `@user/...` are retired. A `:<version>` suffix (`acme.docBrain:12`) runs that registry version on the rung that answers (`@spec` refuses one): the rung's published version is an ordinary call, any other version needs `task.control` on that rung (an org admin on `@org`), and `@public` serves only `ready` versions; a version whose deploy failed is `TASK_NOT_REGISTERED` on every rung; a pinned run is a control of its own. The per-call `team` option is gone: write the root instead. A published rung starts from its artifact when nothing is live. An address without a source (`acme.docBrain`) means the pipe's default source (the `source` of the version the rung publishes, or its one marked source): your live run of that source answers, or the publication starts it; another live source answers only by its full address, for every call that takes a name, monitoring included. A pipe with several sources and no default needs the source named (`TASK_SOURCE_REQUIRED` lists the live ones); so do several of your own live `@spec` runs, which keep no default. On a team rung, a pipe whose source runs on its own (a listener or a scan, not a webhook or other request source) is started by name only for a caller holding `task.control` on that team; with `task.data` alone the call is refused. A request source starts on `task.data`. `threads`/`args`/`ttl` are ignored on a name call and listed in `ignored`.
 - **`pipeline` / `filepath`** address your own `@spec` rung. `project_id` is REQUIRED (`invalid_argument`, `field: 'project_id'`). The control with the same `project_id` and the same resolved configuration is reused (`converged: 'none'`); otherwise one is created (`converged: 'started'`). A different configuration under the same `project_id` is a new control on the same engine; nothing is stopped for anyone.
 - Data up to `SUBMIT_INLINE_MAX` (1 MiB) travels inline in the one request; larger data streams through a pipe on the control the server answered with (a call with `on_sse` goes inline to a server whose login answer names `process` in `serverFeatures`; to any other it streams). Same result either way.
 - No timeout of its own, on either side: the request runs until the pipeline answers or fails (a request timeout configured on the client still applies, as your own bound). To stop a request, stream it through your own `pipe()` and call `cancel()` on it. The pipeline stays up afterwards and expires on its idle ttl.
@@ -448,7 +457,7 @@ databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])
 dialect = await client.tool(address='acme.docBrain', node_id=databases[0]['nodeId'], tool='dialect')
 ```
 
-The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{'name', 'default', 'type'?, 'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?}`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default). The node and field behind a name are not told.
+The answer also carries `parameters`: the pipeline's per-call parameters as a caller sees them, in the publisher's order. Each is `{'name', 'default', 'type'?, 'title'?, 'description'?, 'enum'?, 'minimum'?, 'maximum'?, 'items'?}`: `name` is the key a call sets in `params`, `default` is what a call gets when it omits it (the publisher's configured value, else the node's default), and `items` (`{'type'}`) is the item type of a list parameter whose items are single values. The node and field behind a name are not told.
 
 ```python
 parameters = (await client.interfaces('acme.docBrain')).get('parameters', [])
@@ -474,7 +483,7 @@ Validate a pipeline configuration server-side without starting it. It checks wha
 result = await client.validate(pipeline, source='webhook_1')
 ```
 
-A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
+A whole pipeline without its format marker (`"schema": 2` at its root: a number with an integer value of at least 2, so `2.0` is the same marker; a fraction, a number below 2, a boolean, a string and `null` do not count) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `async get_services() -> SERVICES_RESPONSE`
 
@@ -482,11 +491,11 @@ Retrieve all service (component/connector) summaries from the server. Returns a 
 
 ### `async get_service(service: str) -> SERVICE_DEFINITION`
 
-Retrieve one service's FULL definition by name (e.g. `'ocr'`, `'parse'`, `'chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
+Retrieve one service's FULL definition by name (e.g. `'rocketride.ocr'`, `'rocketride.parse'`, `'rocketride.chat'`) including the configuration schema sections. Raises `ValueError` for an empty name and `RuntimeError` for an unknown service.
 
 ```python
 services = await client.get_services()
-ocr = await client.get_service('ocr')
+ocr = await client.get_service('rocketride.ocr')
 ```
 
 ### `async tool(*, token: str, tool: str, node_id: str = '', input: dict = None, timeout: float = None) -> Any`
@@ -1017,10 +1026,12 @@ Python parity.
 the App Builder does — workspace-rooted zip layout, `appManifest.include`
 honored, hierarchical gitignore filtering with the hard baseline
 (node_modules/, dist/, .git/), symlink containment, and the 50MB zipped /
-512MB uncompressed caps — then ships it through the registry rail. Every
+100MB uncompressed caps — then ships it through the registry rail. Every
 step can narrate through `on_progress`, and `deploy.verify_app` runs the
 same checks as a purely local dry run first (no server call): manifest
-shape, id grammar, declared assets, include entries, pack size.
+shape, id grammar, the listing fields' types and `mode`, declared assets,
+include entries, pipe format markers, and the pack against the server's file
+and size caps.
 
 ```python
 # Run from the workspace root (or pass workspace_root=...); use the
@@ -1131,6 +1142,8 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 **Subscriptions:**
 
+A call that takes an `app_id` takes `'rocketride.platform'` for RocketRide's own plans (Builder, Pro, Team), and an app's registry name for that app's plans.
+
 - `async get_details(org_id: str) -> list[BillingDetail]` — per-app subscription rows for the org.
 - `async get_product_prices(app_id: str) -> list[AppPrice]` — active plans for an app, month-first, formatted for a plan picker.
 - `async create_checkout_session(org_id: str, app_id: str, price_id: str, promotion_code: str | None = None) -> SubscribeResult` — create a Stripe subscription; returns `{'clientSecret', 'subscriptionId', 'status', 'intentType', 'trialDays'}`. `clientSecret` is `None` when the first invoice is $0 — the subscription is already active. `intentType` is `'payment'`, or `'setup'` for a plan with a free trial (the card is saved, nothing is charged yet: confirm a SETUP); `trialDays` is the plan's trial length (0 = none); with a trial and a card on file `clientSecret` is `None` and the trial has started.
@@ -1147,6 +1160,7 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 - `async list_credit_packs() -> list[CreditPack]` — purchasable credit packs from the catalog.
 - `async purchase_topup(org_id: str, price_id: str) -> dict` — charge the card on file for a top-up pack; returns `{'status'}` (`'succeeded'` or `'requires_action'`) plus `clientSecret` for 3DS when needed.
 - `async create_credit_checkout(org_id: str, pack_id: str, return_url: str) -> dict` — one-off Stripe Checkout for a credit pack; returns `{'url'}`.
+- `async create_topup_checkout(org_id: str, price_id: str, return_url: str) -> dict` — hosted Stripe Checkout for a token top-up pack, named by its Stripe price id; unlike `purchase_topup` it needs no card on file and no subscription (the tokens are credited when Stripe confirms the payment); org admins only; returns `{'url'}`.
 
 **Transactions and usage:**
 
@@ -1165,7 +1179,7 @@ Billing and subscription operations: plans, checkout, portal, and compute credit
 
 ### `client.credentials` (Agent Connections)
 
-The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async get(credential_id) -> CredentialRecord` (one connection, with `secretFieldsHeld`: the names of the secret fields it holds; or `heldUnknown` and `heldUnknownReason` when not known) · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None, clear_secret_fields=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None, node=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`. `test` answers "not available" (`available: False`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call.
+The person's keyring, as Settings > Agent Connections uses it; no call ever returns a secret. `async types() -> list[CredentialTypeInfo]` (each `{type, label, description, fields, sendingFields}`: `sendingFields` names the fields that decide where the type's key goes: every non-secret field but `scopes`, `[]` for a type whose only other fields are secret) · `async list(*, type=None, scope=None, status=None) -> list[CredentialRecord]` (each with `id`, `type`, `fields`, `canEdit`, ...) · `async create(*, type, scope, name, secret_fields, fields=None, team_id=None)` · `async get(credential_id) -> CredentialRecord` (one connection, with `secretFieldsHeld`: the names of the secret fields it holds; or `heldUnknown` and `heldUnknownReason` when not known) · `async update(credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None, clear_secret_fields=None) -> CredentialRecord` · `async delete(credential_id)` · `async allow(credential_id, scopes)` · `async test(credential_id, scopes=None, node=None)` · `async choose(agent_key, node_id, changes)` · `async agents()` · `async context()`. `create` needs no `destination`. `test` answers "not available" (`available: False`) for every type: a node reaches its provider itself, so a wrong key shows on the node's first call. `*`, `?`, `[` and `]` are pattern characters in a connection's scopes: a scope holding one is always a pattern (`logs-*`), never the name it spells, and a database, bucket, collection or user whose name contains one cannot be reached through a connection (a node naming one is refused at validation and at start).
 
 #### Updating a connection's key
 
@@ -1290,7 +1304,7 @@ pipeline = {
     'components': [
         {
             'id': str,  # Unique component identifier
-            'provider': str,  # Component type (e.g., 'webhook', 'parse', 'response_text')
+            'provider': str,  # Component type (e.g., 'rocketride.webhook', 'rocketride.parse', 'rocketride.response_text')
             'name': str,  # Human-readable name (optional)
             'description': str,  # Component description (optional)
             'config': dict,  # Component-specific configuration
@@ -1436,7 +1450,7 @@ except CommandException as e:
 ### What Actually Raises What
 
 - `connect()` / `login()`: `AuthenticationException` on rejected credentials; transport failures surface as connection errors.
-- `use()`: `ValueError` (neither `pipeline` nor `filepath` given), `FileNotFoundError` (bad `filepath`), `RuntimeError` (server refused to start or returned no token).
+- `use()`: `ValueError` (neither `pipeline` nor `filepath` given, or both), `FileNotFoundError` (bad `filepath`), `RuntimeError` (server refused to start or returned no token).
 - `send()` / `send_files()` / `chat()` / pipe `open()`/`write()`/`close()`: `PipeException` on transfer failure. `PipeException` also inherits `RuntimeError`, so legacy `except RuntimeError` handlers still catch it.
 - Every other typed API — `terminate()`, `restart()`, `validate()`, `get_services()`, all `fs_*` methods, and the `deploy`, `log`, `account`, `billing`, `database`, dashboard, and app methods — raises **`RuntimeError`** carrying the server's error message when the server signals failure; client-side argument problems raise `ValueError`.
 - `ConnectionException`, `ExecutionException`, and `ValidationException` complete the importable hierarchy; current SDK code paths predominantly raise the types listed above.

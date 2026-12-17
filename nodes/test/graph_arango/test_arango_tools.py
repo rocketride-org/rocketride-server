@@ -217,3 +217,78 @@ def test_execute_without_a_statement_is_refused(node, args):
     with pytest.raises(ValueError, match='query'):
         _make(node, glb).execute(args)
     assert glb.calls == []
+
+
+# ---------------------------------------------------------------------------
+# A failed question fails: on the wired text/answers lanes, else by raising
+# ---------------------------------------------------------------------------
+
+#: What the lanes carry for a failure whose text the node did not write (the cause goes to the log).
+_QUESTION_FAILED = 'Failed to answer the question'
+
+
+class _FailingGlobal(_Global):
+    """A database whose every read raises, as an unreachable server does."""
+
+    def _run_query(self, aql: str, bind_vars=None, *, max_rows: int) -> List[Dict]:
+        """Fail the read."""
+        self.calls.append(('_run_query', aql, {'max_rows': max_rows}))
+        raise ConnectionError('connection refused')
+
+
+class _RejectingGlobal(_Global):
+    """A database whose EXPLAIN rejects every generated query."""
+
+    def _validate_query(self, aql: str) -> Tuple[bool, str]:
+        """Reject the query, as EXPLAIN does a syntax error."""
+        self.calls.append(('_validate_query', aql, {}))
+        return False, 'syntax error, unexpected RETURN'
+
+
+def _ask(inst):
+    """Put one real question on the instance's questions lane."""
+    question = Question(type=QuestionType.QUESTION)
+    question.addQuestion('show me the users')
+    inst.writeQuestions(question)
+
+
+def test_a_failed_query_reaches_the_wired_lanes(node):
+    """The database fails the read: text and answers carry the failure instead of nothing at all."""
+    inst = _make(node, _FailingGlobal())
+
+    _ask(inst)
+
+    assert inst.instance.text == [_QUESTION_FAILED]
+    assert [answer.answer for answer in inst.instance.answers] == [_QUESTION_FAILED]
+    assert inst.instance.tables == []
+
+
+def test_a_failure_after_the_text_answer_goes_only_to_the_lanes_not_yet_written(node):
+    """The table write fails after the text lane carried the answer: text keeps that one answer, answers gets the failure."""
+    inst = _make(node, _Global())
+
+    def _closed(value):
+        """The table lane refuses the write."""
+        raise RuntimeError('table lane closed')
+
+    inst.instance.writeTable = _closed
+
+    _ask(inst)
+
+    assert inst.instance.text == [str(_ROWS)]
+    assert [answer.answer for answer in inst.instance.answers] == [_QUESTION_FAILED]
+
+
+@pytest.mark.parametrize(
+    'glb, message',
+    [(_FailingGlobal(), _QUESTION_FAILED), (_RejectingGlobal(), 'unexpected RETURN')],
+    ids=['failed-read', 'rejected-query'],
+)
+def test_a_failed_question_with_no_lane_to_carry_it_fails_the_object(node, glb, message):
+    """Only a table is wired, which carries no error: the question raises instead of completing with no output."""
+    inst = _make(node, glb)
+    inst.instance.getListeners = lambda: ['table']
+
+    with pytest.raises(RuntimeError, match=message):
+        _ask(inst)
+    assert inst.instance.tables == []

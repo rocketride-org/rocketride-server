@@ -49,17 +49,17 @@ from .framework.controls import assert_config_refuses, assert_params, bind_call,
 
 #: logical type -> its param leaf paths (every one is caller-only)
 SCHEMAS = {
-    'tool_calendar': ['access', 'allowDelete', 'allowPublicSharing'],
-    'tool_docs': ['access'],
-    'tool_drive': ['access', 'allowPublicSharing', 'allowHardDelete'],
-    'tool_gmail': ['access', 'allowHardDelete'],
-    'tool_sheets': [],
+    'rocketride.tool_calendar': ['access', 'allowDelete', 'allowPublicSharing'],
+    'rocketride.tool_docs': ['access'],
+    'rocketride.tool_drive': ['access', 'allowPublicSharing', 'allowHardDelete'],
+    'rocketride.tool_gmail': ['access', 'allowHardDelete'],
+    'rocketride.tool_sheets': [],
     # The Microsoft 365 tier and gates are each node's configuration, never a call's
-    'tool_excel': [],
-    'tool_onedrive': [],
-    'tool_outlook_calendar': [],
-    'tool_outlook_mail': [],
-    'tool_word': [],
+    'rocketride.tool_excel': [],
+    'rocketride.tool_onedrive': [],
+    'rocketride.tool_outlook_calendar': [],
+    'rocketride.tool_outlook_mail': [],
+    'rocketride.tool_word': [],
 }
 
 
@@ -135,7 +135,7 @@ def test_one_google_control_serves_two_tiers_building_each_service_once(monkeypa
         return SimpleNamespace(_http=SimpleNamespace(), close=lambda: None)
 
     monkeypatch.setattr(base_global, 'build_service', build_service)
-    glb = _begin(calendar_global.IGlobal, 'tool_calendar', {'service': {'adminEmail': 'a@b.c'}}, monkeypatch)
+    glb = _begin(calendar_global.IGlobal, 'rocketride.tool_calendar', {'service': {'adminEmail': 'a@b.c'}}, monkeypatch)
     assert built == []  # nothing is minted before a call asks for a tier
 
     reader = bind_call(calendar_instance.IInstance(), glb, {'access': 'readonly'})
@@ -180,7 +180,7 @@ def test_one_graph_auth_serves_every_call_at_the_controls_tier(monkeypatch):
         lambda service, auth_type, cfg: built.append((service, auth_type, cfg)) or object(),
     )
     stored = {'service': {'userPrincipalName': 'u@x.y'}, 'access': 'readonly'}
-    glb = _begin(onedrive_global.IGlobal, 'tool_onedrive', stored, monkeypatch)
+    glb = _begin(onedrive_global.IGlobal, 'rocketride.tool_onedrive', stored, monkeypatch)
 
     reader = bind_call(onedrive_instance.IInstance(), glb)
     again = bind_call(onedrive_instance.IInstance(), glb)
@@ -213,7 +213,7 @@ def test_one_graph_auth_serves_every_call_at_the_controls_tier(monkeypatch):
 #: Every Microsoft 365 service, with the module its IGlobal is in: each starts on the engine's own
 #: config view, which holds its access tier and gates.
 # The five services share MicrosoftToolGlobalBase.beginGlobal; one stands for them
-MICROSOFT_SERVICES = (('tool_outlook_mail', 'nodes.tool_microsoft_365.outlook_mail.IGlobal'),)
+MICROSOFT_SERVICES = (('rocketride.tool_outlook_mail', 'nodes.tool_microsoft_365.outlook_mail.IGlobal'),)
 
 
 @pytest.mark.parametrize(('logical_type', 'module'), MICROSOFT_SERVICES)
@@ -263,14 +263,18 @@ def test_a_user_grant_is_checked_against_the_controls_tier(monkeypatch):
             raise ValueError('missing required scopes: Mail.Send')
 
     monkeypatch.setattr(base_instance, 'require_token_scopes', require_token_scopes)
-    reading = _begin(mail_global.IGlobal, 'tool_outlook_mail', {'authType': 'user', 'access': 'readonly'}, monkeypatch)
+    reading = _begin(
+        mail_global.IGlobal, 'rocketride.tool_outlook_mail', {'authType': 'user', 'access': 'readonly'}, monkeypatch
+    )
 
     reader = bind_call(mail_instance.IInstance(), reading)
     assert reader._auth() is reading.auth
     reader._auth()
     assert len(checked) == 1  # once per binding
 
-    sending = _begin(mail_global.IGlobal, 'tool_outlook_mail', {'authType': 'user', 'access': 'send'}, monkeypatch)
+    sending = _begin(
+        mail_global.IGlobal, 'rocketride.tool_outlook_mail', {'authType': 'user', 'access': 'send'}, monkeypatch
+    )
     sender = bind_call(mail_instance.IInstance(), sending)
     with pytest.raises(ValueError, match='Mail.Send'):
         sender._auth()

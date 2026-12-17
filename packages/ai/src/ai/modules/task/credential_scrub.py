@@ -62,8 +62,11 @@ What is NOT masked, by design:
   breaks, with them escaped, and as the engine flattens them into one line of a warning's or an error's text), and
   line by line only for lines of :data:`MIN_LINE_LENGTH` characters or more.
 - **Fewer than** :data:`MIN_TAIL` **characters of a value a cut split.** Where a text is cut inside a value (a capped
-  trace's preview; a lane's text the engine cut at :data:`ENGINE_TRACE_TEXT_BYTES`), the value's start left at the
-  text's end is masked only when it is that long.
+  trace's preview; a lane's text the engine cut at :data:`ENGINE_TRACE_TEXT_BYTES`; a node's output line the engine's
+  output sink ended at its longest line or after its partial wait), the value's start left at the text's end is
+  masked only when it is that long. A sink's cut is framed (:data:`OUTPUT_CUT`), so the rest of the value, at the
+  head of the line's next piece, is masked whatever its length: the server keeps the end of the cut piece in memory,
+  per engine and stream, for that (``TaskEngine._output_cuts``), never logged or sent.
 - **Dictionary keys, tuples and bytes.** Only text, and the values of mappings and lists, are walked.
 - **A key file's public members.** Only its secret members are held (:data:`SECRET_MEMBER_MARKS`: its private key, a
   token document's tokens, a client secret, an AWS document's secret key and session token, a passphrase); its
@@ -117,6 +120,23 @@ MAX_GROUPS_PER_CONTROL = 256
 
 def _as_given(value: str) -> str:
     return value
+
+
+def _line_end_trimmed(value: str) -> str:
+    """
+    ``value`` as it reads printed last on an engine line: without its trailing blanks.
+
+    The stdio reader outputs every engine line, and the last piece of a line the engine's output sink cut, with the
+    line's trailing blanks removed (``TransportStdio._read_stream``), before the server masks it. A value that ends in
+    blanks (a key pasted with its trailing space), printed last on its line, reaches the masking without them.
+
+    Args:
+        value: The held value.
+
+    Returns:
+        The value without its trailing blanks; a value that ends in none unchanged.
+    """
+    return value.rstrip()
 
 
 def _url_encoded(value: str) -> str:
@@ -382,6 +402,8 @@ def _single_quote_escaped_raw(value: str) -> str:
 FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
     # Printed, logged, or inside quotes of any kind ("...", '...', `...`)
     ('as given', _as_given),
+    # Printed last on an engine line, whose trailing blanks the stdio reader removes before the server masks it
+    ('trailing blanks trimmed at a line end', _line_end_trimmed),
     # In a URL's path or query (percent-encoding, as a client library builds a query string)
     ('URL-encoded', _url_encoded),
     # In a form body or a query a library encodes with + for a space
@@ -948,6 +970,29 @@ def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
     Returns:
         The text, each held form and the tail replaced by :data:`MASK`; the text itself when it holds neither.
     """
+    best = _cut_tail(text, forms)
+    # The whole forms and the tail as spans of the text as it arrived; the tail runs to the text's end, so it takes in
+    # every whole form that reaches it and the spans stay merged for the one cut
+    spans = held_spans(text, forms)
+    if best:
+        start = len(text) - best
+        while spans and spans[-1][1] >= start:
+            start = min(start, spans.pop()[0])
+        spans.append((start, len(text)))
+    return replace_spans(text, spans, lambda _held: MASK) if spans else text
+
+
+def _cut_tail(text: str, forms: Sequence[str]) -> int:
+    """
+    How long the longest tail of ``text`` is that begins a held form, :data:`MIN_TAIL` characters or more; 0 for none.
+
+    Args:
+        text: The cut text.
+        forms: The held forms.
+
+    Returns:
+        The tail's length in characters.
+    """
     best = 0
     for form in forms:
         # A tail is a proper start of the form, so it is at most one character shorter than the form: only that much
@@ -965,15 +1010,7 @@ def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
                 best = reach - at
                 break
             at = window.find(head, at + 1)
-    # The whole forms and the tail as spans of the text as it arrived; the tail runs to the text's end, so it takes in
-    # every whole form that reaches it and the spans stay merged for the one cut
-    spans = held_spans(text, forms)
-    if best:
-        start = len(text) - best
-        while spans and spans[-1][1] >= start:
-            start = min(start, spans.pop()[0])
-        spans.append((start, len(text)))
-    return replace_spans(text, spans, lambda _held: MASK) if spans else text
+    return best
 
 
 #: The shortest tail of a cut value :func:`_mask_cut_tail` masks: shorter would mask ordinary endings of a cut text
@@ -1202,7 +1239,66 @@ def mask_answer(body: Any, forms: Sequence[str]) -> Any:
         raise MaskingFailed(type(e).__name__) from None
 
 
-def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
+#: The member the stdio reader sets on an ``output`` event that is a piece of one node line the engine's output sink
+#: cut (its ``>CUT`` frame): True on a piece the sink ended itself, the node's line going on in the next piece of the
+#: same stream; False on the last piece, which the node's own newline ended. A plain line has no such member.
+#: :func:`mask_event` takes it off: it is the server's own, and no reader is sent it
+OUTPUT_CUT = 'cut'
+
+
+def _mask_piece(text: str, goes_on: bool, forms: Sequence[str], cuts: Dict[str, str], stream: str) -> str:
+    """
+    One piece of a node line the engine's output sink cut, masked across the cut.
+
+    The line's text before this piece (``cuts[stream]``, kept by the piece before) is read in front of it, so the
+    rest of a value that started there is masked at this piece's head, and a whole value inside the piece is masked
+    as on any line. A piece the line goes on after has its tail masked at once when that tail, read with the carry,
+    begins a held form (as a cut trace text's is, :func:`_mask_cut_tail`): nothing is held back waiting for the rest.
+    The end of such a piece becomes the stream's carry, as long as the longest form less one character (what a value
+    the next cut splits can have left here); the last piece drops it.
+
+    Args:
+        text: The piece as the reader delivered it, ending in the newline the reader gave it.
+        goes_on: Whether the sink ended the piece and the node's line goes on in the next piece of the stream.
+        forms: The held forms, longest first.
+        cuts: The engine's carry per stream, changed in place.
+        stream: The piece's stream (the output event's category).
+
+    Returns:
+        The piece, each held form and each part of one the cut split replaced by :data:`MASK`.
+    """
+    # The newline the reader ended the piece with is no part of the node's line
+    own = text[:-1] if text.endswith('\n') else text
+    # The line before this piece, as it arrived: a value that started there ends here
+    before = cuts.pop(stream, '')
+    joined = before + own
+    start = len(before)
+
+    # Every held form that reaches into this piece is masked in it: a whole one, and the rest of one the cut split
+    spans = [(max(begin, start) - start, end - start) for begin, end in held_spans(joined, forms) if end > start]
+
+    if goes_on:
+        # The line goes on: a tail that begins a held form is masked now, before its rest arrives, and the piece's end
+        # is kept for the next piece. The tail is read across the carry, so short pieces add up to a tail too
+        tail = _cut_tail(joined, forms)
+        if tail and len(own) > len(joined) - tail - start:
+            spans.append((max(len(joined) - tail - start, 0), len(own)))
+        keep = len(forms[0]) - 1 if forms else 0
+        if keep > 0:
+            cuts[stream] = joined[-keep:]
+
+    # The spans merged in order, so the piece is cut once (replace_spans takes merged spans)
+    merged: List[Tuple[int, int]] = []
+    for begin, end in sorted(spans):
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        elif end > begin:
+            merged.append((begin, end))
+    masked = replace_spans(own, merged, lambda _held: MASK) if merged else own
+    return masked + text[len(own) :]
+
+
+def mask_event(event_type: str, body: Any, control_keys: Iterable[str], cuts: Optional[Dict[str, str]] = None) -> None:
     """
     Mask, in place, the text members of an engine event that is a log, a trace, an error or an exit (:data:`TEXT_MEMBERS`).
 
@@ -1211,22 +1307,35 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
     are never touched, and neither is any event that carries pipeline data. The held forms are taken once for the
     event. A trace is expected capped already (the engine caps it before this); a capped trace's preview, cut at a
     byte count, has any tail that begins a held form masked too (:func:`_mask_cut_tail`), and so has a lane's text
-    the engine cut at its own limit with no flag (:func:`_engine_cut_members`). A tail shorter than :data:`MIN_TAIL`
-    characters of a value either cut split is left showing.
+    the engine cut at its own limit with no flag (:func:`_engine_cut_members`). An ``output`` event that is a piece of
+    a node line the engine's output sink cut (:data:`OUTPUT_CUT`) is masked across the cut with the engine's carry
+    (:func:`_mask_piece`). A tail shorter than :data:`MIN_TAIL` characters of a value any of these cuts split is left
+    showing.
 
     Args:
         event_type: The event's name.
         body: The event's body, changed in place.
         control_keys: The controls whose values the event may quote.
+        cuts: The engine's carry of the line its sink last cut, per stream, kept by the caller across the engine's
+            events and changed in place; None masks a piece as a line of its own.
     """
     members = TEXT_MEMBERS.get(event_type)
     if not members or not isinstance(body, dict):
         return
+    # A piece of a node line the sink cut: its member is the server's own and comes off here, whatever is held
+    piece = body.pop(OUTPUT_CUT, None) if event_type == 'output' else None
+    stream = str(body.get('category', ''))
     keys = _keys(control_keys)
     if not _holds_any(keys):
+        # Nothing to mask, so nothing of the line is carried to its next piece
+        if cuts is not None and piece is not None:
+            cuts.pop(stream, None)
         return
     try:
         forms = _snapshot(keys)
+        if piece is not None and cuts is not None and isinstance(body.get('output'), str):
+            body['output'] = _mask_piece(body['output'], bool(piece), forms, cuts, stream)
+            return
         # Which lane texts the engine cut is read from their lengths as they arrived: masking changes a length
         engine_cut = _engine_cut_members(body.get('trace')) if event_type == 'apaevt_trace' else []
         # The trace as it arrived (the walk builds new containers): a cut text is masked from it, not from the
@@ -1251,6 +1360,9 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
             both = sorted(set(forms) | set(escaped), key=_longest_first)
             trace['preview'] = _mask_cut_tail(arrived['preview'], both)
     except Exception:
+        # Withheld whole, and nothing of a cut line is carried past a piece that could not be masked
+        if cuts is not None and piece is not None:
+            cuts.pop(stream, None)
         for member in members:
             if member in body:
                 body[member] = WITHHELD

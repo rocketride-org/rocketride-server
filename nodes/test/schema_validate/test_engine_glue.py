@@ -99,7 +99,7 @@ def _begin_call(conn_config):
     beginInstance builds its validation rules from its settings.
     """
     control = IGlobalBase()
-    control.glb = types.SimpleNamespace(logicalType='schema_validate', connConfig=conn_config)
+    control.glb = types.SimpleNamespace(logicalType='rocketride.schema_validate', connConfig=conn_config)
     inst = IInstance.__new__(IInstance)
     inst.IGlobal = control
     inst.beginInstance()

@@ -69,7 +69,7 @@ class ParseFilterTest : public GenericParseFilterTest {
 public:
     ParseFilterTest()
         : GenericParseFilterTest(
-              {"parse"_itv, "response"}) {}
+              {"rocketride.parse"_itv, "rocketride.response"}) {}
 };
 
 TEST_CASE("store::parse") {

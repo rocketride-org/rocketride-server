@@ -657,7 +657,7 @@ class TestIGlobalLifecycle:
         )
         iglobal = IGlobal()
         iglobal._config_restricted = control_config(
-            'memory_persistent', {'backend': 'redis', 'redis': {'redis_host': 'cache', 'redis_port': 6380}}
+            'rocketride.memory_persistent', {'backend': 'redis', 'redis': {'redis_host': 'cache', 'redis_port': 6380}}
         )
         iglobal.beginGlobal()
         assert built == [{'host': 'cache', 'port': 6380, 'password': None}]

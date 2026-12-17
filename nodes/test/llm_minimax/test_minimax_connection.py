@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_minimax import IGlobal as node_global  # noqa: E402
 from llm_minimax import minimax as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_minimax'
+_LOGICAL_TYPE = 'rocketride.llm_minimax'
 _TYPE = 'minimax'
 _CONFIG = {'model': 'MiniMax-M2'}
 

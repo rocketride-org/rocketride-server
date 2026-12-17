@@ -8,6 +8,7 @@ bare `return False` (as opposed to raising).
 Also checks concise setup and model-name errors for pipeline lanes and agent tools (#2476).
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -333,3 +334,74 @@ def test_a_question_with_a_vector_and_a_model_name_is_searched():
     store.dispatchSearch(MagicMock(), _semantic_question([0.1, 0.2, 0.3], 'test-model'))
 
     store.searchSemantic.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# The question's pending documents are part of what the store emits
+# ---------------------------------------------------------------------------
+
+
+class _FindingStore(_FakeStore):
+    """A store whose keyword search finds one document."""
+
+    def searchKeyword(self, query, docFilter):
+        return [Doc(page_content='found by the store', score=0.8, metadata=DocMetadata(objectId='f', chunkId=0))]
+
+
+def _store_node(listeners):
+    """The store node dispatchSearch writes through, with these lanes wired."""
+    node = MagicMock()
+    node.instance.getListeners.return_value = listeners
+    return node
+
+
+def _sent_keyword_question():
+    """
+    A keyword question carrying one document, parsed as the data connection parses a client's request.
+
+    Returns:
+        The question the pipeline receives from the data connection's questions lane.
+    """
+    from ai.modules.data.data_conn import DataConn
+
+    sent = {
+        'type': 'keyword',
+        'questions': [{'text': 'refund policy'}],
+        'documents': [
+            {
+                'page_content': 'a document sent with the question',
+                'score': 1.0,
+                'metadata': {'objectId': 'c', 'chunkId': 0},
+            }
+        ],
+    }
+    received = []
+
+    # A connection with its constructor bypassed: _write_sync reads only these
+    conn = DataConn.__new__(DataConn)
+    conn.debug_message = lambda *args, **kwargs: None
+    conn._reset_pipe_activity = lambda conn_pipe: None
+
+    # The pipe stand-in keeps the parsed question
+    conn_pipe = SimpleNamespace(
+        pipe=SimpleNamespace(writeQuestions=received.append),
+        lane='questions',
+        mime_type='application/rocketride-question',
+        written=0,
+        has_failed=False,
+    )
+    conn._write_sync(conn_pipe, json.dumps(sent).encode('utf-8'))
+    return received[0]
+
+
+def test_the_questions_pending_documents_are_emitted_with_what_the_store_found():
+    """The documents the question holds are pending input of the search: emitted with what was found, by score."""
+    store = _FindingStore(create_result=True)
+    node = _store_node(['documents', 'answers'])
+
+    store.dispatchSearch(node, _sent_keyword_question())
+
+    (emitted,) = node.instance.writeDocuments.call_args[0]
+    assert [doc.page_content for doc in emitted] == ['a document sent with the question', 'found by the store']
+    (answer,) = node.instance.writeAnswers.call_args[0]
+    assert 'a document sent with the question' in answer.answer

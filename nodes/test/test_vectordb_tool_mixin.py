@@ -284,7 +284,7 @@ class FakeStore:
 
 
 class FakeGlb:
-    def __init__(self, logical_type: str = 'pinecone') -> None:
+    def __init__(self, logical_type: str = 'rocketride.pinecone') -> None:
         """Store the logical type used for fallback namespacing."""
         self.logicalType = logical_type
 
@@ -295,7 +295,7 @@ class FakeIGlobal:
         store: Optional[FakeStore] = None,
         server_name: Optional[str] = None,
         embed_query: Optional[Callable] = None,
-        logical_type: str = 'pinecone',
+        logical_type: str = 'rocketride.pinecone',
         embed_model_name: Optional[str] = None,
     ) -> None:
         """Assemble a fake IGlobal with optional embedder and server name."""
@@ -374,6 +374,13 @@ def test_collect_tool_methods_returns_bare_names() -> None:
     # Each value is a callable bound to the fake instance
     for bound in methods.values():
         assert callable(bound)
+
+
+def test_the_server_label_of_a_node_with_no_server_name_is_its_name_after_the_namespace() -> None:
+    """The label is one segment of ``<server>.<tool>``: a full node name gives its last part, never a dot."""
+    instance = FakeIInstance(FakeIGlobal(store=FakeStore(), logical_type='rocketride.pinecone'))
+
+    assert instance._vectordb_server_name() == 'pinecone'
 
 
 # ---------------------------------------------------------------------------

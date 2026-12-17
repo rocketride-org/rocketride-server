@@ -91,7 +91,7 @@ def _iglobal(monkeypatch, server_address, client_cls):
     spec.loader.exec_module(sys.modules[package])
     glb = importlib.import_module(f'{package}.IGlobal').IGlobal()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='embedding_1', name='embedding_1', logicalType='embedding_transformer',
+        controlId='c1', id='embedding_1', name='embedding_1', logicalType='rocketride.embedding_transformer',
         physicalType='python', capabilities=0, connConfig={'profile': 'custom', 'custom': {'model': MODEL}},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))

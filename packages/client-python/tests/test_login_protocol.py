@@ -94,6 +94,140 @@ def test_a_refused_protocol_fails_the_login():
         _login(refusal)
 
 
+GOOD_KEY = 'rr_good'
+
+
+class _ServerSocket:
+    """
+    A socket to a server that ends a connection once it has refused its login, as the task server's ``on_auth`` does.
+
+    The refusal is answered first; the close follows a moment later, as the server's drain closes the socket after
+    its handlers finish. Until then the socket is still open, and the server discards whatever arrives on it.
+    """
+
+    instances: list = []
+
+    def __init__(self, uri=None):
+        self.callbacks = {}
+        self.auths = []
+        self._connected = False
+        self._draining = False
+        self._drain_task = None
+        self._refused = False
+        _ServerSocket.instances.append(self)
+
+    def bind(self, **callbacks):
+        # Later binds replace a callback, as TransportBase.bind does
+        self.callbacks.update({name: handler for name, handler in callbacks.items() if handler is not None})
+
+    async def connect(self, timeout=None):
+        self._connected = True
+
+    def is_connected(self):
+        return self._connected
+
+    def is_draining(self):
+        return self._draining
+
+    def get_connection_info(self):
+        return 'ws://localhost:5565/task/service'
+
+    async def send(self, message):
+        # A server closing the connection discards what arrives meanwhile
+        if self._refused:
+            return
+        loop = asyncio.get_running_loop()
+        reply = {'type': 'response', 'request_seq': message['seq'], 'command': message['command'], 'success': True}
+        if message['command'] == 'auth':
+            self.auths.append(message['arguments']['auth'])
+            if message['arguments']['auth'] != GOOD_KEY:
+                # Refused: the answer goes out, then the server closes the connection
+                self._refused = True
+                reply = {**reply, 'success': False, 'message': 'Invalid API key'}
+                loop.call_later(0.05, self.disconnect)
+            else:
+                reply['body'] = {'userId': 'u-1'}
+        loop.call_soon(lambda: asyncio.ensure_future(self.callbacks['on_receive'](reply)))
+
+    def disconnect(self):
+        """Close once, whoever asks first: the client, or the server after a refusal."""
+        self._draining = True
+        if self._drain_task is None:
+            self._drain_task = asyncio.ensure_future(self._close())
+        return self._drain_task
+
+    async def _close(self):
+        await asyncio.sleep(0)
+        self._connected = False
+        self._draining = False
+        await self.callbacks['on_disconnected']('Connection closed', False)
+
+
+@pytest.mark.parametrize('persist', [False, True])
+def test_a_login_right_after_a_refused_one_succeeds(persist):
+    """
+    The server ends the connection after refusing a login, so the next login opens a new one.
+
+    Not the socket being closed: the server discards whatever arrives on it, so a credential sent there is never
+    answered.
+    """
+    from unittest.mock import patch
+
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', auth='rr_bad', env={}, persist=persist)
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
+            with pytest.raises(AuthenticationException, match='Invalid API key'):
+                await client.login()
+            # At once, as a caller retrying with the right key does
+            try:
+                result = await asyncio.wait_for(client.login(GOOD_KEY), timeout=2)
+            except (ConnectionError, asyncio.TimeoutError) as error:
+                pytest.fail(f'the login after a refused one failed: {type(error).__name__}: {error}')
+            assert result == {'userId': 'u-1'}
+            assert client.is_authenticated()
+            await client.disconnect()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    # One socket per login: the refused one was not used again
+    assert [socket.auths for socket in _ServerSocket.instances] == [['rr_bad'], [GOOD_KEY]]
+
+
+def test_a_persistent_client_never_sends_a_refused_key_again():
+    """
+    After a refused login a persistent client stays attached and reconnects without logging in, as TypeScript does.
+
+    The refused key is refused again on every connection; sending it there only spends the server's attempts.
+    """
+    from unittest.mock import patch
+
+    _ServerSocket.instances = []
+    client = RocketRideClient(uri='http://localhost:5565', auth='rr_bad', env={}, persist=True)
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _ServerSocket):
+            with pytest.raises(AuthenticationException, match='Invalid API key'):
+                await client.login()
+            # Past the 250 ms reconnect delay, so a reconnect that logs in has had its chance to
+            await asyncio.sleep(0.75)
+            await client.detach()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()
+
+    # One auth in all, over every socket the client opened
+    assert [key for socket in _ServerSocket.instances for key in socket.auths] == ['rr_bad']
+
+
 def test_logout_gives_up_on_a_silent_server_after_5_s():
     """The deauth request waits at most 5000 ms, as TypeScript's best-effort deauth does; the client is logged out either way."""
     client = RocketRideClient(uri='http://localhost:5565', auth='rr_key', env={})
@@ -110,3 +244,111 @@ def test_logout_gives_up_on_a_silent_server_after_5_s():
 
     assert timeouts == [5000]
     assert client.is_authenticated() is False
+
+
+class _HoldingSocket(_ServerSocket):
+    """
+    A server socket that can keep its answers to monitor requests back until the test releases them.
+
+    While ``hold`` is set, a ``rrext_monitor`` request is recorded and left unanswered, which is a
+    reconnect whose login was accepted and whose monitor restore is still under way.
+    """
+
+    hold = False
+    held: list = []
+
+    def __init__(self, uri=None):
+        super().__init__(uri)
+        self.monitors = []
+
+    async def send(self, message):
+        if message['command'] != 'rrext_monitor':
+            await super().send(message)
+            return
+        self.monitors.append(message['arguments']['token'])
+        reply = {'type': 'response', 'request_seq': message['seq'], 'command': 'rrext_monitor', 'success': True}
+
+        def answer():
+            asyncio.ensure_future(self.callbacks['on_receive'](reply))
+
+        if _HoldingSocket.hold:
+            _HoldingSocket.held.append(answer)
+        else:
+            asyncio.get_running_loop().call_soon(answer)
+
+
+def test_a_login_during_a_reconnects_monitor_restore_leaves_the_restore_running():
+    """
+    A login with the same credential, made while a reconnect restores the monitors, does not cancel that restore.
+
+    The reconnect has logged in and waits for the answer to its first monitor request when ``login()`` is
+    called. That call returns the reconnect's login as its own, so the reconnect has to finish what the login
+    owes: the second monitor's request and the caller's ``on_connected``.
+
+    Failed first: ``login()`` cancelled the reconnect as if it were still sleeping before its attempt, so the
+    new connection was asked for ``a`` only and ``on_connected`` ran once, for the first login alone.
+    """
+    from unittest.mock import patch
+
+    _ServerSocket.instances = []
+    _HoldingSocket.hold = False
+    _HoldingSocket.held = []
+    connected = []
+
+    async def on_connected(info):
+        connected.append(info)
+
+    client = RocketRideClient(
+        uri='http://localhost:5565', auth=GOOD_KEY, env={}, persist=True, on_connected=on_connected
+    )
+
+    async def until(condition, what):
+        """Give the loop turns until ``condition`` holds, at most 2 s."""
+        for _ in range(200):
+            if condition():
+                return
+            await asyncio.sleep(0.01)
+        pytest.fail(f'never happened: {what}')
+
+    async def run():
+        with patch('rocketride.mixins.connection.TransportWebSocket', _HoldingSocket):
+            await client.login()
+            await client.add_monitor({'token': 'a'}, ['summary'])
+            await client.add_monitor({'token': 'b'}, ['summary'])
+            first = _ServerSocket.instances[0]
+            assert first.monitors == ['a', 'b'] and len(connected) == 1
+
+            # The connection drops, and the reconnect's monitor answers are kept back
+            _HoldingSocket.hold = True
+            first.disconnect()
+            await until(
+                lambda: len(_ServerSocket.instances) == 2 and _ServerSocket.instances[1].monitors == ['a'],
+                'the reconnect asking for its first monitor',
+            )
+            second = _ServerSocket.instances[1]
+            assert client.is_authenticated(), 'the reconnect had not logged in'
+            reconnect = client._reconnect_timer
+            assert reconnect is not None and not reconnect.done(), 'the reconnect was not mid-restore'
+
+            # Same credential, while the restore waits for the answer about `a`
+            assert await asyncio.wait_for(client.login(), timeout=2) == {'userId': 'u-1'}
+            # A cancelled retry is dropped from the field at once, so this is the cancellation itself
+            assert client._reconnect_timer is reconnect, 'the login cancelled the reconnect mid-restore'
+
+            _HoldingSocket.hold = False
+            for answer in _HoldingSocket.held:
+                answer()
+            await until(reconnect.done, 'the reconnect finishing')
+            assert not reconnect.cancelled(), 'the reconnect was cancelled'
+
+            assert second.monitors == ['a', 'b'], 'the second monitor was never asked for again'
+            assert len(connected) == 2, 'on_connected did not run for the reconnect'
+            assert second.auths == [GOOD_KEY], 'the login sent a second auth on the reconnected socket'
+            assert client._reconnect_timer is None
+            await client.disconnect()
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(run())
+    finally:
+        loop.close()

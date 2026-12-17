@@ -71,7 +71,7 @@ std::vector<std::string> fields(const std::string &line) {
 // and a FULL binding side by side and only the FULL one speaks.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::bindings") {
-    IFilterTest test({"pipe", "null", "bottom"});
+    IFilterTest test({"pipe", "rocketride.null", "bottom"});
     REQUIRE_NO_ERROR(test.connect());
 
     // Reach the endpoint the way a native source does
@@ -501,7 +501,7 @@ void quarantine(const ServicePipe &pipe) {
 }  // namespace
 
 TEST_CASE("store::calls from another thread") {
-    IFilterTest test({"pipe", "null", "bottom"});
+    IFilterTest test({"pipe", "rocketride.null", "bottom"});
     REQUIRE_NO_ERROR(test.connect());
 
     auto first = test.getPipe();

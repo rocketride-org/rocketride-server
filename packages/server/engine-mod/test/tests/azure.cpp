@@ -231,9 +231,9 @@ struct Rig {
     /// node reads nothing but the node name out of now
     json::Value settings(TextView mode) const {
         json::Value node = json::ValueType::objectValue;
-        node["type"] = "azure";
+        node["type"] = "rocketride.azure";
         node["name"] = "Azure";
-        node["key"] = _ts("azure://", Account);
+        node["key"] = _ts("rocketride.azure://", Account);
         node["mode"] = Text{mode};
         node["parameters"]["account"] = Account;
         node["containers"].append("alpha");
@@ -309,8 +309,9 @@ void requireProvider(const std::vector<test::StandInRequest> &requests) {
 /// An entry for a blob path under the account label
 Entry blobEntry(TextView path) {
     Url url;
-    if (auto ccode = Url::toUrl(
-            "azure"_itv, engine::store::Path{_ts(Account, "/", path)}, url))
+    if (auto ccode = Url::toUrl("rocketride.azure"_itv,
+                                engine::store::Path{_ts(Account, "/", path)},
+                                url))
         throw ccode;
     Entry entry(url);
     entry.objectId("obj1");
@@ -451,8 +452,9 @@ TEST_CASE("azure: a container the node does not list never leaves") {
 
         // The read, into a target that keeps nothing
         auto nullTask =
-            Rig::taskOf(json::parse(R"({"type": "null", "mode": "target",
-            "key": "null://Null", "name": "Null endpoint", "parameters": {}})")
+            Rig::taskOf(json::parse(R"({"type": "rocketride.null",
+            "mode": "target", "key": "rocketride.null://Null",
+            "name": "Null endpoint", "parameters": {}})")
                             .value());
         auto nullConfig = nullTask["config"];
         auto nullService = nullConfig["service"];
@@ -626,9 +628,9 @@ TEST_CASE("azure: a credential the node cannot use fails the open, and "
 
     const auto settings = [&] {
         json::Value node = json::ValueType::objectValue;
-        node["type"] = "azure";
+        node["type"] = "rocketride.azure";
         node["name"] = "Azure";
-        node["key"] = _ts("azure://", Account);
+        node["key"] = _ts("rocketride.azure://", Account);
         node["mode"] = "source";
         node["parameters"]["account"] = Account;
         node["containers"].append("alpha");
@@ -789,8 +791,9 @@ TEST_CASE("azure: one mapping for every call, over status, body and a "
 
         // A READ
         auto nullTask =
-            Rig::taskOf(json::parse(R"({"type": "null", "mode": "target",
-            "key": "null://Null", "name": "Null endpoint", "parameters": {}})")
+            Rig::taskOf(json::parse(R"({"type": "rocketride.null",
+            "mode": "target", "key": "rocketride.null://Null",
+            "name": "Null endpoint", "parameters": {}})")
                             .value());
         auto nullConfig = nullTask["config"];
         auto nullService = nullConfig["service"];
@@ -1222,8 +1225,9 @@ TEST_CASE(
 
     SECTION("render") {
         auto nullTask =
-            Rig::taskOf(json::parse(R"({"type": "null", "mode": "target",
-            "key": "null://Null", "name": "Null endpoint", "parameters": {}})")
+            Rig::taskOf(json::parse(R"({"type": "rocketride.null",
+            "mode": "target", "key": "rocketride.null://Null",
+            "name": "Null endpoint", "parameters": {}})")
                             .value());
         auto nullConfig = nullTask["config"];
         auto nullService = nullConfig["service"];
@@ -1646,7 +1650,8 @@ TEST_CASE(
 
     size_t checked = 0;
     for (const auto &one : (*table)["cases"]) {
-        if (one["service"].asString() != "azure" || one["stateKey"].isNull())
+        if (one["service"].asString() != "rocketride.azure" ||
+            one["stateKey"].isNull())
             continue;
         INFO(one["name"].asString());
         const auto accountName = one["old"]["accountName"].asString();

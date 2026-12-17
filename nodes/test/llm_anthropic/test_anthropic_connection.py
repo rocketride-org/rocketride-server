@@ -47,7 +47,7 @@ def _iglobal(monkeypatch, server):
     cls.server = server
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='llm_1', name='llm_1', logicalType='llm_anthropic', physicalType='python',
+        controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.llm_anthropic', physicalType='python',
         capabilities=0, connConfig={'model': 'claude-sonnet-4-6'},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))

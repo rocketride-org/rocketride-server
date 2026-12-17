@@ -572,7 +572,7 @@ class TestBeginGlobalResolution:
 
         monkeypatch.setattr(_IG, 'open_database', _open)
         ig = IGlobal.__new__(IGlobal)
-        ig.glb = SimpleNamespace(logicalType='db_arango', connConfig=conn_config)
+        ig.glb = SimpleNamespace(logicalType='rocketride.db_arango', connConfig=conn_config)
         ig._reflect_schema = lambda: {'collections': {}, 'graphs': [], 'views': []}
         ig.beginGlobal()
         return ig, opened['config']
@@ -591,9 +591,9 @@ class TestBeginGlobalResolution:
 
         from .framework.controls import resolved_config
 
-        assert resolved_config('db_arango').overlay({'max_execute_rows': 25000})['max_execute_rows'] == 25000
+        assert resolved_config('rocketride.db_arango').overlay({'max_execute_rows': 25000})['max_execute_rows'] == 25000
         with pytest.raises(ConfigError, match='max_execute_rows'):
-            resolved_config('db_arango').overlay({'max_execute_rows': 25001})
+            resolved_config('rocketride.db_arango').overlay({'max_execute_rows': 25001})
 
     def test_the_execute_gate_is_the_controls_config(self, monkeypatch):
         """The control's config holds allow_execute (it is no longer a param it refuses), and a call cannot send it."""
@@ -601,11 +601,11 @@ class TestBeginGlobalResolution:
 
         from .framework.controls import control_config, resolved_config
 
-        assert control_config('db_arango', {'allow_execute': True}).allow_execute is True
+        assert control_config('rocketride.db_arango', {'allow_execute': True}).allow_execute is True
         ig, _config = self._begin_with({'allow_execute': True}, monkeypatch)
         assert ig.allow_execute is True
         with pytest.raises(ConfigError):
-            resolved_config('db_arango').overlay({'allow_execute': True})
+            resolved_config('rocketride.db_arango').overlay({'allow_execute': True})
 
     def test_execute_is_off_unless_the_config_turns_it_on(self, monkeypatch):
         """Only an explicit true turns raw AQL on; a config without the key, or one that gives None, keeps it off."""

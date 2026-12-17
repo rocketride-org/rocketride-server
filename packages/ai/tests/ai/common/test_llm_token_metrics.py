@@ -109,13 +109,13 @@ def test_the_provider_of_a_langchain_model_with_no_node_is_its_integration_packa
 @pytest.mark.parametrize(
     'node_provider, named',
     [
-        ('llm_deepseek', 'deepseek'),
-        ('image_vision_openai', 'openai'),
+        ('rocketride.llm_deepseek', 'deepseek'),
+        ('rocketride.image_vision_openai', 'openai'),
         ('', ''),
     ],
 )
 def test_a_call_an_llm_node_makes_is_named_for_the_node(node_provider, named):
-    """R520: the node's provider name without its kind and its vision part, never the client it calls through."""
+    """R520: the node's provider name without its namespace, kind and vision part, never the client it calls through."""
     from ai.common.llm_adapter import usage_provider_name
 
     assert usage_provider_name(node_provider) == named
@@ -126,7 +126,7 @@ def test_a_chat_carries_its_nodes_name_and_a_node_on_another_providers_client_is
     from ai.common.chat import ChatBase
     from ai.common.llm_adapter import report_usage_metadata
 
-    chat = ChatBase('llm_deepseek', {'model': 'deepseek-chat'}, {})
+    chat = ChatBase('rocketride.llm_deepseek', {'model': 'deepseek-chat'}, {})
     assert chat.usage_provider == 'deepseek'
 
     openai_cls = type(

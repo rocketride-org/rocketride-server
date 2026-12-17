@@ -578,7 +578,7 @@ def _answering_use(fake_engine, **answer):
 @pytest.mark.asyncio
 async def test_run_dropper_pipe_refuses_a_source_that_drives_itself_and_ends_the_run(fake_engine):
     """A scan source (the default for a service that declares no sourceKind) never takes an upload."""
-    _answering_use(fake_engine, provider='ocr')
+    _answering_use(fake_engine, provider='rocketride.ocr')
     registry = ToolRegistry()
     execution.register(registry)
     tasks = TaskRegistry()
@@ -597,12 +597,12 @@ async def test_run_dropper_pipe_refuses_a_source_that_drives_itself_and_ends_the
 @pytest.mark.asyncio
 async def test_run_dropper_pipe_refuses_a_source_entered_by_tool_calls(fake_engine):
     """A Tools endpoint transfers no data: its requests are tool calls."""
-    fake_engine._service_defs['tools'] = {
+    fake_engine._service_defs['rocketride.tools'] = {
         'classType': ['source', 'tools'],
         'sourceKind': 'request',
         'invoke': {'tool': {}},
     }
-    _answering_use(fake_engine, provider='tools')
+    _answering_use(fake_engine, provider='rocketride.tools')
     registry = ToolRegistry()
     execution.register(registry)
 
@@ -616,7 +616,7 @@ async def test_run_dropper_pipe_refuses_a_source_entered_by_tool_calls(fake_engi
 @pytest.mark.asyncio
 async def test_run_dropper_pipe_leaves_a_reused_run_it_refuses_running(fake_engine):
     """A run the call attached to belongs to whoever started it: refused, never terminated here."""
-    _answering_use(fake_engine, provider='ocr', reused=True)
+    _answering_use(fake_engine, provider='rocketride.ocr', reused=True)
     registry = ToolRegistry()
     execution.register(registry)
 

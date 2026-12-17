@@ -34,7 +34,7 @@ from rocketlib.config import ConfigError
 from rocketlib.testing.credentials import StandInServer
 
 
-_LOGICAL_TYPE = 'tool_cognee'
+_LOGICAL_TYPE = 'rocketride.tool_cognee'
 
 #: The path of the connection's URL: a Cognee served under a base path.
 _BASE = '/cognee'

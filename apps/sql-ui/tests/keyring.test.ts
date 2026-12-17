@@ -68,7 +68,7 @@ const RECORD_A: DirectConnection = {
 	id: 'aaaa1111-0000',
 	name: 'Shop DB',
 	mode: 'direct',
-	provider: 'db_postgres',
+	provider: 'rocketride.db_postgres',
 	config: { host: 'db.example.com', port: 5433, user: 'shop', password: PASSWORD_A, database: 'shop', table: 'orders', allow_execute: true },
 };
 
@@ -77,7 +77,7 @@ const RECORD_B: DirectConnection = {
 	id: 'bbbb2222-0000',
 	name: 'Broken',
 	mode: 'direct',
-	provider: 'db_mysql',
+	provider: 'rocketride.db_mysql',
 	config: { user: 'root', password: PASSWORD_B, database: 'crm' },
 };
 
@@ -86,7 +86,7 @@ const RECORD_C: DirectConnection = {
 	id: 'cccc3333-0000',
 	name: 'Legacy',
 	mode: 'direct',
-	provider: 'db_mysql',
+	provider: 'rocketride.db_mysql',
 	config: { profile: 'default', default: { host: 'mysql.local', user: 'app', password: PASSWORD_C, database: 'legacy', sslmode: 'require', table: 't' } },
 };
 
@@ -95,7 +95,7 @@ const RECORD_D: DirectConnection = {
 	id: 'dddd4444-0000',
 	name: 'Echo',
 	mode: 'direct',
-	provider: 'db_postgres',
+	provider: 'rocketride.db_postgres',
 	config: { host: 'echo.local', user: 'e', password: PASSWORD_D, database: 'echo' },
 };
 
@@ -114,7 +114,7 @@ const NAMED: DirectConnection = {
 	id: 'nnnn6666-0000',
 	name: 'Named',
 	mode: 'direct',
-	provider: 'db_postgres',
+	provider: 'rocketride.db_postgres',
 	config: { database: 'named' },
 	connectionId: 'conn-named',
 };
@@ -183,7 +183,7 @@ function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]
 		},
 		allow: async () => { throw new Error('not used'); },
 		delete: async (connectionId) => { deleted.push(connectionId); },
-		credentialType: async (provider) => (provider === 'db_mysql' ? 'mysql' : 'postgres'),
+		credentialType: async (provider) => (provider === 'rocketride.db_mysql' ? 'mysql' : 'postgres'),
 	};
 	return { keyring, created, deleted };
 }
@@ -262,8 +262,8 @@ describe('moving saved passwords into connections', () => {
 		assert.deepEqual(written[4], RECORD_D);
 
 		// Each moved record names its connection and holds no login field in any shape
-		assert.deepEqual(written[0], { id: RECORD_A.id, name: 'Shop DB', mode: 'direct', provider: 'db_postgres', config: { database: 'shop', table: 'orders', allow_execute: true }, connectionId: 'conn-1' });
-		assert.deepEqual(written[3], { id: RECORD_C.id, name: 'Legacy', mode: 'direct', provider: 'db_mysql', config: { profile: 'default', default: { database: 'legacy', table: 't' } }, connectionId: 'conn-2' });
+		assert.deepEqual(written[0], { id: RECORD_A.id, name: 'Shop DB', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'shop', table: 'orders', allow_execute: true }, connectionId: 'conn-1' });
+		assert.deepEqual(written[3], { id: RECORD_C.id, name: 'Legacy', mode: 'direct', provider: 'rocketride.db_mysql', config: { profile: 'default', default: { database: 'legacy', table: 't' } }, connectionId: 'conn-2' });
 
 		// The connections were made from the records' logins, at the person's own level
 		assert.deepEqual(created[0], {
@@ -656,7 +656,7 @@ describe('the temp pipeline\'s connection choice', () => {
 	const projectOf = (call: [string, unknown] | undefined): string => (call![1] as { pipeline: { project_id: string } }).pipeline.project_id;
 
 	it('refuses a revival once the record is deleted or no longer direct, never starting from the copy it was opened with', async () => {
-		const conn: DirectConnection = { id: 'c11', name: 'Gone', mode: 'direct', provider: 'db_postgres', config: { database: 'g' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c11', name: 'Gone', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'g' }, connectionId: 'conn-k1' };
 		await loadSavedConnections(fakeStoreClient([conn]).client);
 		const { client, calls } = recordingClient();
 		const endpoint = await resolveEndpoint(client, conn);
@@ -674,7 +674,7 @@ describe('the temp pipeline\'s connection choice', () => {
 	});
 
 	it('stops a live temp pipeline started with the previous connection before reopening the record with its new one', async () => {
-		const conn: DirectConnection = { id: 'c12', name: 'Switch', mode: 'direct', provider: 'db_postgres', config: { database: 's' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c12', name: 'Switch', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 's' }, connectionId: 'conn-k1' };
 		await loadSavedConnections(fakeStoreClient([conn]).client);
 		const { client, calls } = recordingClient();
 
@@ -703,7 +703,7 @@ describe('the temp pipeline\'s connection choice', () => {
 	});
 
 	it('refuses a start whose record was deleted or moved while the previous connection\'s control was being stopped', async () => {
-		const conn: DirectConnection = { id: 'c13', name: 'Racing', mode: 'direct', provider: 'db_postgres', config: { database: 'r' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c13', name: 'Racing', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'r' }, connectionId: 'conn-k1' };
 		await loadSavedConnections(fakeStoreClient([conn]).client);
 		const { client, calls } = recordingClient();
 		const endpoint = await resolveEndpoint(client, conn);
@@ -735,7 +735,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		// A fresh realm (a reload, another document) knows no live control:
 		// the record's connection is still in its project id, so a control a
 		// stop that failed left behind under the old one is never answered
-		const conn: DirectConnection = { id: 'c14', name: 'Fresh', mode: 'direct', provider: 'db_postgres', config: { database: 'f' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c14', name: 'Fresh', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'f' }, connectionId: 'conn-k1' };
 		const first = recordingClient();
 		const endpoint = await resolveEndpoint(first.client, conn);
 		await releaseDirectEndpoint(first.client, endpoint.key);
@@ -749,7 +749,7 @@ describe('the temp pipeline\'s connection choice', () => {
 	});
 
 	it('drops the cached address before stopping the control it names, so a refused restart leaves no holder on it', async () => {
-		const conn: DirectConnection = { id: 'c17', name: 'Cached', mode: 'direct', provider: 'db_postgres', config: { database: 'old' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c17', name: 'Cached', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'old' }, connectionId: 'conn-k1' };
 		await loadSavedConnections(fakeStoreClient([conn]).client);
 		const calls: Array<[string, unknown]> = [];
 		let uses = 0;
@@ -776,7 +776,7 @@ describe('the temp pipeline\'s connection choice', () => {
 	});
 
 	it('restarts once a control of the connection that runs the record\'s previous settings', async () => {
-		const conn: DirectConnection = { id: 'c15', name: 'Edited', mode: 'direct', provider: 'db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c15', name: 'Edited', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
 		const { client, calls } = recordingClient([['pipeline']]);
 		const endpoint = await resolveEndpoint(client, conn);
 
@@ -788,7 +788,7 @@ describe('the temp pipeline\'s connection choice', () => {
 	});
 
 	it('refuses a start that attaches to the previous settings again, running nothing against them', async () => {
-		const conn: DirectConnection = { id: 'c16', name: 'Stuck', mode: 'direct', provider: 'db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c16', name: 'Stuck', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'new' }, connectionId: 'conn-k1' };
 		const { client, calls } = recordingClient([['pipeline'], ['pipeline']]);
 		await assert.rejects(resolveEndpoint(client, conn), /Stuck is still running with its previous settings and could not be restarted with the new ones: close every query tab using it and open it again/);
 
@@ -802,7 +802,7 @@ describe('the temp pipeline\'s connection choice', () => {
 
 	it('chooses the record\'s connection under dev:<project id> for <provider>_1, before the pipeline starts', async () => {
 		const { client, calls } = recordingClient();
-		const conn: DirectConnection = { id: 'c9', name: 'Shop', mode: 'direct', provider: 'db_postgres', config: { database: 'shop', host: 'stale', password: 'stale-secret' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c9', name: 'Shop', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'shop', host: 'stale', password: 'stale-secret' }, connectionId: 'conn-k1' };
 		await resolveEndpoint(client, conn);
 
 		assert.deepEqual(calls.map(([name]) => name), ['choose', 'use']);
@@ -814,17 +814,31 @@ describe('the temp pipeline\'s connection choice', () => {
 		assert.equal(choose.agentKey, 'dev:sqlconn-c9-conn-k1');
 		assert.equal(choose.agentKey, `dev:${spec.pipeline.project_id}`);
 		assert.equal(choose.nodeId, 'db_postgres_1');
-		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'db_postgres')!.id);
+		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'rocketride.db_postgres')!.id);
 		assert.deepEqual(choose.changes, [{ level: { kind: 'user' }, connectionId: 'conn-k1' }]);
 
 		// The node config the pipeline starts with carries no login field
 		assert.deepEqual(spec.pipeline.components[1]!.config, { database: 'shop' });
 	});
 
+	it('gives a database node named tools an id of its own, never the tools source\'s', async () => {
+		// The catalog offers a developer's database node too, and acme.tools is a name a developer may publish
+		const { client, calls } = recordingClient();
+		const conn: DirectConnection = { id: 'c18', name: 'Tools', mode: 'direct', provider: 'acme.tools', config: { database: 't' }, connectionId: 'conn-k1' };
+		const endpoint = await resolveEndpoint(client, conn);
+
+		const choose = calls[0]![1] as { nodeId: string };
+		const spec = calls[1]![1] as { pipeline: { components: Array<{ id: string; provider: string }> } };
+		const ids = spec.pipeline.components.map((c) => c.id);
+		assert.deepEqual(ids, ['tools_1', 'tools_2']);
+		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'acme.tools')!.id);
+		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
 	it('refuses a record naming no connection before any control starts, choosing nothing', async () => {
 		const { client, calls } = recordingClient();
 		await assert.rejects(
-			resolveEndpoint(client, { id: 'c10', name: 'Old', mode: 'direct', provider: 'db_mysql', config: { database: 'x' } }),
+			resolveEndpoint(client, { id: 'c10', name: 'Old', mode: 'direct', provider: 'rocketride.db_mysql', config: { database: 'x' } }),
 			/Old names no connection: choose one for it, then open it again/,
 		);
 		assert.deepEqual(calls, []);
@@ -843,7 +857,7 @@ describe('a retired record and connection pair', () => {
 	type Validated = { pipeline: { project_id: string; components: Array<{ id: string; provider: string }> }; source: string };
 
 	it('leaves the keyring when the record moves to another connection: its choice cleared, its listing removed', async () => {
-		const conn: DirectConnection = { id: 'c20', name: 'Moving', mode: 'direct', provider: 'db_postgres', config: { database: 'm' }, connectionId: 'conn-k1' };
+		const conn: DirectConnection = { id: 'c20', name: 'Moving', mode: 'direct', provider: 'rocketride.db_postgres', config: { database: 'm' }, connectionId: 'conn-k1' };
 		const { client, forgets } = fakeStoreClient([conn]);
 		await loadSavedConnections(client);
 
@@ -858,12 +872,12 @@ describe('a retired record and connection pair', () => {
 		// key, so the requirements the Agent Connections listing shows go
 		const validated = forgets[1]![1] as Validated;
 		assert.equal(validated.pipeline.project_id, 'sqlconn-c20-conn-k1');
-		assert.deepEqual(validated.pipeline.components.map((c) => c.provider), ['tools']);
+		assert.deepEqual(validated.pipeline.components.map((c) => c.provider), ['rocketride.tools']);
 		assert.equal(validated.source, 'tools_1');
 	});
 
 	it('leaves the keyring when the record is deleted, and stays when only its settings change', async () => {
-		const conn: DirectConnection = { id: 'c21', name: 'Kept', mode: 'direct', provider: 'db_mysql', config: { database: 'a' }, connectionId: 'conn-k3' };
+		const conn: DirectConnection = { id: 'c21', name: 'Kept', mode: 'direct', provider: 'rocketride.db_mysql', config: { database: 'a' }, connectionId: 'conn-k3' };
 		const { client, forgets } = fakeStoreClient([conn]);
 		await loadSavedConnections(client);
 
@@ -880,7 +894,7 @@ describe('a retired record and connection pair', () => {
 	});
 
 	it('keeps the choice of a pair a later change brought back before the first write landed (A -> B -> A)', async () => {
-		const conn: DirectConnection = { id: 'c24', name: 'Back', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k7' };
+		const conn: DirectConnection = { id: 'c24', name: 'Back', mode: 'direct', provider: 'rocketride.db_mysql', config: {}, connectionId: 'conn-k7' };
 		const { client, forgets } = fakeStoreClient([conn]);
 		await loadSavedConnections(client);
 
@@ -897,8 +911,8 @@ describe('a retired record and connection pair', () => {
 	});
 
 	it('forgets nothing when the write retiring it failed, and survives a keyring that refuses', async () => {
-		const held: DirectConnection = { id: 'c22', name: 'Held', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k4' };
-		const other: DirectConnection = { id: 'c23', name: 'Other', mode: 'direct', provider: 'db_mysql', config: {}, connectionId: 'conn-k6' };
+		const held: DirectConnection = { id: 'c22', name: 'Held', mode: 'direct', provider: 'rocketride.db_mysql', config: {}, connectionId: 'conn-k4' };
+		const other: DirectConnection = { id: 'c23', name: 'Other', mode: 'direct', provider: 'rocketride.db_mysql', config: {}, connectionId: 'conn-k6' };
 		const { client, forgets, store } = fakeStoreClient([held, other]);
 		await loadSavedConnections(client);
 

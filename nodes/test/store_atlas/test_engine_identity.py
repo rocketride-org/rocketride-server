@@ -199,7 +199,9 @@ def warnings(monkeypatch):
 def _validator(uri):
     """The validator over a stored config, as the engine builds it in CONFIG mode."""
     instance = atlas_validator.IValidator()
-    instance.glb = SimpleNamespace(logicalType='mongodb', connConfig={'host': uri}, id='atlas_1', name='atlas_1')
+    instance.glb = SimpleNamespace(
+        logicalType='rocketride.mongodb', connConfig={'host': uri}, id='atlas_1', name='atlas_1'
+    )
     return instance
 
 
@@ -246,7 +248,7 @@ def _start(monkeypatch, uri):
     driver.MongoClient = mongo_client
     monkeypatch.setitem(sys.modules, 'nodes.store_atlas.atlas', driver)
     glb = IGlobal.__new__(IGlobal)
-    glb.glb = SimpleNamespace(logicalType='mongodb', connConfig={'host': uri})
+    glb.glb = SimpleNamespace(logicalType='rocketride.mongodb', connConfig={'host': uri})
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
     return glb, mongo_client
 

@@ -174,3 +174,50 @@ async def test_a_running_engine_passes_either_wait():
     engine = _engine_that(TASK_STATE.RUNNING.value, self_driven=False)
 
     await engine.wait_for_running(start=False)
+
+
+def _control_for_data():
+    """A live control whose refusal can name its source and address."""
+    return SimpleNamespace(
+        dormant=False, teamId='team-1', source='listen_1', provider='rocketride.telegram', address='acme.bot.listen_1'
+    )
+
+
+@pytest.mark.asyncio
+async def test_data_for_an_engine_another_caller_started_as_a_listener_is_refused():
+    """The data check is made on the engine that is returned, not only on the one this call starts.
+
+    Failing first: ``authorize`` is asked only when this call starts the engine. A restart that moved the control
+    to a listener, with another caller waking it during the waits, returned that engine without the question, and
+    the data then waited for a target the listener never binds.
+    """
+    conn = _conn()
+    conn._server.ensure_engine = AsyncMock(return_value=SimpleNamespace(self_driven=True))
+
+    with pytest.raises(TaskError) as refused:
+        await engine_for(conn, _control_for_data(), 'task.data', data=True)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
+    assert 'drives itself' in str(refused.value)
+
+    # A tool call carries no data: the same engine is returned to it
+    engine = await engine_for(conn, _control_for_data(), 'task.data')
+    assert engine.self_driven is True
+
+
+@pytest.mark.asyncio
+async def test_data_is_refused_for_the_shape_this_call_would_start():
+    """The engine_for callback refuses a self-driven shape for a data request, and lets a tool call start it."""
+    conn = _conn()
+    asked = {}
+
+    async def ensure_engine(control, *, authorize):
+        asked['authorize'] = authorize
+        authorize(SimpleNamespace(self_driven=True))
+        return SimpleNamespace(self_driven=False)
+
+    conn._server.ensure_engine = ensure_engine
+    control = _control_for_data()
+    control.rung = None
+
+    with pytest.raises(TaskError, match='drives itself'):
+        await engine_for(conn, control, 'task.data', data=True)

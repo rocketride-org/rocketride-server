@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_qwen import IGlobal as node_global  # noqa: E402
 from llm_qwen import qwen_client as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_qwen'
+_LOGICAL_TYPE = 'rocketride.llm_qwen'
 _TYPE = 'dashscope'
 _CONFIG = {'model': 'qwen-flash'}
 

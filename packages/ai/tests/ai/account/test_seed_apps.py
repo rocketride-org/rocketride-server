@@ -545,3 +545,29 @@ async def test_a_seeded_apps_pipe_resolves_by_reference(static_apps, store, monk
 
     assert pipeline['project_id'] == 'home-query'
     assert (ref.app_id, ref.version, ref.path, ref.project_id) == (APP_ID, version, PIPE_PATH, 'home-query')
+
+
+# =============================================================================
+# a registered app whose build left no local bundle: its seed fails and is not bound
+# =============================================================================
+
+#: A registered app with plans and nothing built for it under static_apps
+UNBUILT_ENTRY = {
+    'id': 'rocketride.plans',
+    'name': 'Plans',
+    'version': '1.0.0',
+    'mode': 'subscription',
+    'billing': {'plans': [{'nickname': 'Builder', 'amountCents': 15000}]},
+}
+
+
+@pytest.mark.asyncio
+async def test_an_app_with_no_local_bundle_fails_its_build_and_is_not_bound(static_apps):
+    # The real copy finds nothing: the version is stamped failed and its binding withheld
+    registry = _Registry()
+
+    assert await seed_manifest_app(registry, 'org', UNBUILT_ENTRY, seed_apps.SYSTEM_ACTOR) is False
+    assert registry.build_stamps[-1]['status'] == 'failed'
+    assert 'rebuild the app' in registry.build_stamps[-1]['errors'][0]
+    assert registry.bindings == []
+    assert registry.public is None

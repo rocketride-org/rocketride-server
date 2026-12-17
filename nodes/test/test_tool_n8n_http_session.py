@@ -112,7 +112,9 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     # Start the caller: one session, nothing read from the environment
     glb = gmod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_n8n', connConfig={'baseUrl': 'https://n8n.test:5678', 'apiKey': 'k'})
+    glb.glb = SimpleNamespace(
+        logicalType='rocketride.tool_n8n', connConfig={'baseUrl': 'https://n8n.test:5678', 'apiKey': 'k'}
+    )
     glb.beginGlobal()
     assert len(_Session.built) == 1
     http = _Session.built[0]

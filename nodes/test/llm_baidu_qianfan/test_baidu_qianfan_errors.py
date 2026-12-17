@@ -27,7 +27,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_baidu_qianfan import IGlobal as node_global  # noqa: E402
 from llm_baidu_qianfan import qianfan_client as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_baidu_qianfan'
+_LOGICAL_TYPE = 'rocketride.llm_baidu_qianfan'
 _TYPE = 'qianfan'
 _FIELDS = {'apikey': 'sk-test-connection-key', 'region': 'global'}  # gitleaks:allow
 _CONFIG = {'model': 'ernie-4.5-turbo-128k'}

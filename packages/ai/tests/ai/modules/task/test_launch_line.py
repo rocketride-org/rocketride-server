@@ -72,7 +72,7 @@ APIKEY = 'sk-config-value-91ad-never-shown'
 SPEC = {
     'schema': 2,
     'source': 'c',
-    'components': [{'id': 'c', 'provider': 'prompt', 'config': {'instructions': ['Be brief.']}}],
+    'components': [{'id': 'c', 'provider': 'rocketride.prompt', 'config': {'instructions': ['Be brief.']}}],
 }
 
 

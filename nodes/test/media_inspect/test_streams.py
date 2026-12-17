@@ -40,6 +40,8 @@ from media_inspect._support.workspace import Workspace
 from media_inspect._support.media import run_ffmpeg, probe
 
 NODE = 'media_inspect'
+#: The node's name, as the engine registers it
+SERVICE = 'rocketride.media_inspect'
 
 # What a node's self.process is, for the helpers the tests call directly
 PROCESS = ProcessApi()
@@ -96,8 +98,8 @@ class Output:
 
 def _schema():
     """The engine-resolved schema of the node."""
-    schema = rocketlib.getServiceSchema(NODE)
-    assert schema is not None, f'{NODE} is not registered with the engine'
+    schema = rocketlib.getServiceSchema(SERVICE)
+    assert schema is not None, f'{SERVICE} is not registered with the engine'
     return schema
 
 

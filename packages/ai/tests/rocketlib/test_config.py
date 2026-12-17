@@ -231,27 +231,27 @@ class TestEngineWrittenType:
     """An older engine wrote "type" onto every component: null or the provider is skipped where no setting declares it."""
 
     def test_null_and_the_components_own_provider_are_ignored_on_a_node_that_declares_none(self):
-        for stored in ({'type': None}, {'type': 'tool_redis'}):
+        for stored in ({'type': None}, {'type': 'rocketride.tool_redis'}):
             before = copy.deepcopy(stored)
-            view = resolveConfig(EXCLUSIVE, stored, provider='tool_redis')
+            view = resolveConfig(EXCLUSIVE, stored, provider='rocketride.tool_redis')
             assert view.timeout == 3.0
             assert stored == before
 
     def test_the_provider_comes_from_the_node_when_none_is_passed(self):
         node = NodeInfo(
-            id='r_1', name='r_1', provider='tool_redis', physicalType='python', capabilities=0, controlId=''
+            id='r_1', name='r_1', provider='rocketride.tool_redis', physicalType='python', capabilities=0, controlId=''
         )
-        assert resolveConfig(EXCLUSIVE, {'type': 'tool_redis'}, node=node).timeout == 3.0
+        assert resolveConfig(EXCLUSIVE, {'type': 'rocketride.tool_redis'}, node=node).timeout == 3.0
 
     def test_any_other_value_is_refused_as_an_unknown_key(self):
         for value in ('webhook', '', 0, {'x': 1}):
             with pytest.raises(ConfigError, match='unknown config key "type"'):
-                resolveConfig(EXCLUSIVE, {'type': value}, provider='tool_redis')
+                resolveConfig(EXCLUSIVE, {'type': value}, provider='rocketride.tool_redis')
 
     def test_with_no_provider_known_only_null_is_ignored(self):
         assert resolveConfig(EXCLUSIVE, {'type': None}).timeout == 3.0
         with pytest.raises(ConfigError, match='unknown config key "type"'):
-            resolveConfig(EXCLUSIVE, {'type': 'tool_redis'})
+            resolveConfig(EXCLUSIVE, {'type': 'rocketride.tool_redis'})
 
     def test_a_node_that_declares_type_reads_its_own_setting(self):
         declared = {
@@ -259,13 +259,13 @@ class TestEngineWrittenType:
                 {'name': 'type', 'path': 'type', 'type': 'string', 'default': 'auto', 'enum': ['auto', 'keyword']}
             ]
         }
-        assert resolveConfig(declared, {'type': 'keyword'}, provider='search_exa').type == 'keyword'
+        assert resolveConfig(declared, {'type': 'keyword'}, provider='rocketride.search_exa').type == 'keyword'
         # Its own field wins: the provider's name is no value of it
         with pytest.raises(ConfigError, match='"type" must be one of'):
-            resolveConfig(declared, {'type': 'search_exa'}, provider='search_exa')
+            resolveConfig(declared, {'type': 'rocketride.search_exa'}, provider='rocketride.search_exa')
         # A constant declared "type" (a source's) takes any stored value as it always did
         assert (
-            resolveConfig(DEPTH_ESTIMATE, {'type': 'depth_estimate'}, provider='depth_estimate').type
+            resolveConfig(DEPTH_ESTIMATE, {'type': 'depth_estimate'}, provider='rocketride.depth_estimate').type
             == 'depth_estimate'
         )
 
@@ -363,6 +363,27 @@ class TestHardErrors:
     def test_required(self):
         with pytest.raises(ConfigError, match='"service.adminEmail" is required'):
             resolveConfig(GOOGLE_WORKSPACE, {})
+
+    @pytest.mark.parametrize('blank', ['   ', '\t', '\r\n', ' \t \n '], ids=['spaces', 'tab', 'crlf', 'mixed'])
+    def test_a_required_string_of_only_whitespace_is_missing(self, blank):
+        """Text with nothing but whitespace in it is no value: a required leaf holding it is missing."""
+        with pytest.raises(ConfigError, match='"service.adminEmail" is required'):
+            resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': blank}})
+
+    def test_a_required_strings_surrounding_whitespace_is_kept_as_written(self):
+        """Only a blank value is missing; a value with text in it resolves unchanged, its spaces included."""
+        assert resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': ' a@b.c '}}).adminEmail == ' a@b.c '
+
+    def test_an_optional_string_of_only_whitespace_resolves_as_written(self):
+        """A leaf that is not required may hold whitespace: the rule is about missing values only."""
+        view = resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b.c', 'customerId': '   '}})
+        assert view.customerId == '   '
+
+    def test_a_required_item_field_of_only_whitespace_is_missing(self):
+        """The rule holds inside an array item, which a call's parameters set as well as a saved config."""
+        view = resolveConfig(DETECTOR, {'iqr': {'quantiles': 4}})
+        with pytest.raises(ConfigError, match=r'"rules\[0\].field" is required'):
+            view.overlay({'rules': [{'field': '  ', 'limit': 1}]})
 
     def test_min_length(self):
         with pytest.raises(ConfigError, match='"cloud.apikey.key" must be at least 4 characters'):
@@ -783,7 +804,7 @@ class TestNodeGroup:
     NODE = NodeInfo(
         id='depth_1',
         name='Depth',
-        provider='depth_estimate',
+        provider='rocketride.depth_estimate',
         physicalType='python',
         capabilities=CAP_GPU,
         controlId='control-1',

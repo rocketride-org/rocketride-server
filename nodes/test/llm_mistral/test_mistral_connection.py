@@ -60,7 +60,7 @@ def _iglobal(monkeypatch, server):
     cls.server = server
     glb = cls()
     glb.glb = SimpleNamespace(
-        controlId='c1', id='llm_1', name='llm_1', logicalType='llm_mistral', physicalType='python',
+        controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.llm_mistral', physicalType='python',
         capabilities=0, connConfig={},
     )  # fmt: skip
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -119,7 +119,7 @@ def test_a_call_error_the_node_does_not_word_is_sanitized(monkeypatch):
     question = Question()
     question.addQuestion('Say hello.')
     try:
-        with chat.calling(chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('llm_mistral'), {}))):
+        with chat.calling(chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('rocketride.llm_mistral'), {}))):
             with pytest.raises(Exception) as raised:
                 chat.chat(question)
     finally:

@@ -188,10 +188,10 @@ def test_the_served_nodes_of_a_type_the_engine_carries_settle_with_it_for_the_ca
     the engine registered.
     """
     served = [
-        _served_copy('embedding_openai', 'types_embedding_copy'),
-        _served_copy('image_vision_openai', 'types_vision_copy'),
-        _served_copy('tts_openai', 'types_tts_copy'),
-        _served_copy('llm_openai', 'types_llm_copy'),
+        _served_copy('rocketride.embedding_openai', 'types_embedding_copy'),
+        _served_copy('rocketride.image_vision_openai', 'types_vision_copy'),
+        _served_copy('rocketride.tts_openai', 'types_tts_copy'),
+        _served_copy('rocketride.llm_openai', 'types_llm_copy'),
     ]
     assert all(definition['credentials']['type'] == 'openai' for definition in served)
     assert _types(served)['openai'] == _types()['openai']
@@ -204,7 +204,7 @@ def test_a_served_node_whose_form_leaves_out_a_field_of_its_type_is_refused_nami
     A form that only left a field out was taken before, so a served node and a walked one held two forms.
     The refusal names the walked node, the one that has the field.
     """
-    copy = _served_copy('qdrant', 'types_qdrant_other')
+    copy = _served_copy('rocketride.qdrant', 'types_qdrant_other')
     listed = copy['credentials']['properties']
     last = listed[-1]
     # The field's name as the engine keys it: the specifier's last dotted part (a name, or a {base} or inline field)
@@ -221,7 +221,7 @@ def test_a_served_node_whose_form_leaves_out_a_field_of_its_type_is_refused_nami
 
 
 def test_a_served_node_whose_form_lists_its_types_fields_in_another_order_is_refused():
-    copy = _served_copy('qdrant', 'types_qdrant_other')
+    copy = _served_copy('rocketride.qdrant', 'types_qdrant_other')
     copy['credentials']['properties'] = list(reversed(copy['credentials']['properties']))
     with pytest.raises(Exception, match='every node of a type declares the same form') as refused:
         getCredentialTypes([copy])
@@ -318,7 +318,8 @@ def test_every_declarer_of_a_shared_type_resolves_alone_to_the_same_form():
     for kind, names in _shared().items():
         forms = {}
         for name in names:
-            probe = f'probe_alone_{name}'
+            # A type's name holds no dot, and a node's does
+            probe = f'probe_alone_{name.replace(".", "_")}'
             resolved = _types([_probe(name, probe, probe)])[probe]
             forms[name] = {key: value for key, value in resolved.items() if key != 'type'}
         first = names[0]

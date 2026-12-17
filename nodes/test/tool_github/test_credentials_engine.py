@@ -49,7 +49,7 @@ def node(monkeypatch):
             # The engine's own resolver reads the stored, path-addressed config
             glb = iglobal.IGlobal()
             glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-            glb.glb = SimpleNamespace(logicalType='tool_github', connConfig=to_conn_config(cfg))
+            glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig=to_conn_config(cfg))
             glb.beginGlobal()
             inst = iinstance.IInstance()
             inst.IGlobal = glb
@@ -104,7 +104,7 @@ def test_a_rows_map_through_the_real_resolver(node):
         {'credentialRepository': 'beta/web', 'credentialValue': 'ghp_beta'},
     ]
     conn = to_conn_config({'credentialMap': rows})
-    glb.glb = SimpleNamespace(logicalType='tool_github', connConfig=conn)
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn)
     glb.beginGlobal()
     inst = node.IInstance()
     inst.IGlobal = glb
@@ -138,7 +138,7 @@ def test_a_call_cannot_lift_the_controls_read_only_mode(node):
     # A call whose settings say writes are on still reads the control's gate
     settled = node.IInstance()
     settled.IGlobal = reader.IGlobal
-    settled._settings = resolved_config('tool_github', to_conn_config({'token': TOKEN, 'readOnly': False}))
+    settled._settings = resolved_config('rocketride.tool_github', to_conn_config({'token': TOKEN, 'readOnly': False}))
     refused = _invoke(settled, 'issue_add_labels', args)
 
     assert refused['message'].startswith('issue_add_labels refused by readOnly')

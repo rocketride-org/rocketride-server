@@ -118,11 +118,11 @@ async def test_on_rrext_services_returns_specific_service(monkeypatch):
     caller = SimpleNamespace(userId='u1')
     asked = []
 
-    async def fake_get_service(name, account_info):
+    async def fake_get_served(name, account_info):
         asked.append((name, account_info))
         return schema if name == 'ocr' else None
 
-    monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
+    monkeypatch.setattr(cmd_misc.services_catalog, 'get_served', fake_get_served)
 
     conn = _make_conn(account_info=caller)
     result = await MiscCommands.on_rrext_services(conn, {'arguments': {'service': 'ocr'}})
@@ -135,10 +135,10 @@ async def test_on_rrext_services_returns_specific_service(monkeypatch):
 async def test_on_rrext_services_unknown_service_raises(monkeypatch):
     """An unknown service id raises ValueError (re-raised after debug log)."""
 
-    async def fake_get_service(name, account_info):
+    async def fake_get_served(name, account_info):
         return None
 
-    monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
+    monkeypatch.setattr(cmd_misc.services_catalog, 'get_served', fake_get_served)
 
     conn = _make_conn()
     with pytest.raises(ValueError, match="Service 'unknown' not found"):
@@ -277,7 +277,7 @@ def _no_source_warnings(body):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_warns_when_no_source_resolves(monkeypatch):
     """No explicit source, no pipeline.source and no Source-mode component: one warning, no error."""
-    pipeline = {'schema': 2, 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}]}
     body = await _validate_body(monkeypatch, {'pipeline': pipeline})
 
     assert [w['message'] for w in body['warnings']] == [
@@ -285,6 +285,74 @@ async def test_on_rrext_validate_warns_when_no_source_resolves(monkeypatch):
         'Node rules (a reserved value, say) are checked from a source: pass one to check them.'
     ]
     assert body['errors'] == []
+
+
+#: A webhook source as the canvas writes one
+_WEBHOOK = {
+    'id': 'webhook_1',
+    'provider': 'rocketride.webhook',
+    'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+}
+
+
+def _chain(length):
+    """A webhook source feeding ``length`` prompts one after another, each on the questions lane of the one before."""
+    components = [_WEBHOOK]
+    for index in range(1, length + 1):
+        components.append(
+            {
+                'id': f'prompt_{index}',
+                'provider': 'rocketride.prompt',
+                'config': {'instructions': ['Answer.']},
+                'input': [{'lane': 'questions', 'from': components[-1]['id']}],
+            }
+        )
+    return {'schema': 2, 'source': 'webhook_1', 'components': components}
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_errors_on_a_chain_deeper_than_the_engine_calls(monkeypatch):
+    """The 65th component down a source's lanes is past the engine's nested-call limit: an error naming it."""
+    deep = await _validate_body(monkeypatch, {'pipeline': _chain(65)})
+    at_limit = await _validate_body(monkeypatch, {'pipeline': _chain(64)})
+
+    assert [entry['id'] for entry in deep['errors'] if '64 nested lane calls' in entry['message']] == ['prompt_65']
+    assert not [entry for entry in at_limit['errors'] if '64 nested lane calls' in entry['message']]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_measures_a_chain_from_a_source_node_nothing_marks(monkeypatch):
+    """
+    No source resolves, but an address naming the source node starts it: validate measures from that node, as
+    publish does, and still warns that no source resolves.
+    """
+    pipeline = _chain(70)
+    del pipeline['source']
+    pipeline['components'][0] = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    assert [entry['id'] for entry in body['errors'] if '64 nested lane calls' in entry['message']] == ['prompt_65']
+    assert len(_no_source_warnings(body)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')], ids=['NaN', 'Infinity', '-Infinity'])
+async def test_on_rrext_validate_errors_on_a_number_json_cannot_hold(monkeypatch, number):
+    """NaN and the infinities are no JSON, which the CLI's own reader refuses: validate names each where it sits."""
+    pipeline = {
+        'schema': 2,
+        'source': 'webhook_1',
+        'components': [{**_WEBHOOK, 'ui': {'position': {'x': number, 'y': 0}}}],
+        'viewport': {'zoom': number},
+    }
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    named = [(entry['id'], entry['message']) for entry in body['errors']]
+    assert [owner for owner, message in named if 'not a number JSON can hold' in message] == ['webhook_1', 'pipeline']
+    assert any('webhook_1: ui.position.x' in message for _, message in named)
+    assert any('pipeline: viewport.zoom' in message for _, message in named)
 
 
 @pytest.mark.asyncio
@@ -305,7 +373,7 @@ async def test_on_rrext_validate_no_warning_with_pipeline_source_field(monkeypat
     pipeline = {
         'schema': 2,
         'source': 'webhook_1',
-        'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}],
+        'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}],
     }
     body = await _validate_body(monkeypatch, {'pipeline': pipeline})
 
@@ -315,7 +383,10 @@ async def test_on_rrext_validate_no_warning_with_pipeline_source_field(monkeypat
 @pytest.mark.asyncio
 async def test_on_rrext_validate_no_warning_when_source_is_implied(monkeypatch):
     """One Source-mode component is the implied source start uses: no warning (real resolver)."""
-    pipeline = {'schema': 2, 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source'}}]}
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}],
+    }
     body = await _validate_body(monkeypatch, {'pipeline': pipeline})
 
     assert _no_source_warnings(body) == []
@@ -324,7 +395,7 @@ async def test_on_rrext_validate_no_warning_when_source_is_implied(monkeypatch):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_single_component_form_gets_no_source_warning(monkeypatch):
     """A single component is validated alone and never needs a source."""
-    component = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+    component = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}
     body = await _validate_body(monkeypatch, {'pipeline': {'version': 1, 'component': component}})
 
     assert _no_source_warnings(body) == []
@@ -400,7 +471,7 @@ async def test_on_rrext_validate_does_not_wrap_single_component_payload(monkeypa
     )
 
     conn = _make_conn()
-    component = {'id': 'llm_gemini_1', 'provider': 'llm_gemini', 'config': {}}
+    component = {'id': 'llm_gemini_1', 'provider': 'rocketride.llm_gemini', 'config': {}}
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {'version': 1, 'component': component}}})
 
     assert set(captured.keys()) == {'version', 'component'}
@@ -426,7 +497,7 @@ async def test_on_rrext_validate_unwraps_the_mcp_tools_component_envelope(monkey
     )
 
     conn = _make_conn()
-    component = {'id': 'llm_openai_api_1', 'provider': 'llm_openai_api', 'config': {}}
+    component = {'id': 'llm_openai_api_1', 'provider': 'rocketride.llm_openai_api', 'config': {}}
     envelope = {'pipeline': {'version': 1, 'component': component}}
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': envelope}})
 
@@ -446,7 +517,7 @@ async def test_on_rrext_validate_does_not_infer_source_for_a_single_component(mo
     )
 
     conn = _make_conn()
-    component = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source'}}
+    component = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': {'version': 1, 'component': component}}})
 
     assert seen == []
@@ -480,7 +551,7 @@ async def test_on_rrext_validate_answers_a_secret_where_it_was_sent_never_sealed
         'components': [
             {
                 'id': 'q1',
-                'provider': 'memory_persistent',
+                'provider': 'rocketride.memory_persistent',
                 'config': {
                     'backend': 'redis',
                     'redis': {'redis_host': 'redis.example.com', 'redis_password': branch_secret},
@@ -488,11 +559,11 @@ async def test_on_rrext_validate_answers_a_secret_where_it_was_sent_never_sealed
             },
             {
                 'id': 'q2',
-                'provider': 'memory_persistent',
+                'provider': 'rocketride.memory_persistent',
                 'config': {'backend': 'memory', 'redis': {'redis_password': unselected_secret}},
             },
             # tool_oura: a node whose secret is its own config at the root (tool_deepl's key is its connection's)
-            {'id': 'o1', 'provider': 'tool_oura', 'config': {'token': root_secret}},
+            {'id': 'o1', 'provider': 'rocketride.tool_oura', 'config': {'token': root_secret}},
         ],
     }
     sent = copy.deepcopy(pipeline)
@@ -548,7 +619,7 @@ def _keyed_llm(component_id, model, apikey):
     """
     return {
         'id': component_id,
-        'provider': 'llm_bedrock',
+        'provider': 'rocketride.llm_bedrock',
         'config': {
             'model': 'custom',
             'custom': {'customModel': model},
@@ -588,7 +659,7 @@ def _fake_validator(payload, custom=()):
         for section in component['config'].values():
             if not isinstance(section, dict):
                 continue
-            if component['provider'] == 'llm_openai' and 'apikey' in section:
+            if component['provider'] == 'rocketride.llm_openai' and 'apikey' in section:
                 moved = json.dumps({'apikey': section.pop('apikey')}).encode()
                 section['secureParameters'] = {'secure': ['apikey'], 'token': hashlib.sha256(moved).hexdigest()}
             if 'model' in section:
@@ -608,7 +679,7 @@ async def test_on_rrext_validate_refuses_a_setting_without_the_form_its_node_dec
     """An old scope value on a database node: validate names it, in the leaf's own words, as publish refuses it."""
     from ai.common.node_config import node_schema
 
-    if node_schema('rocketride_vector') is None:
+    if node_schema('rocketride.rocketride_vector') is None:
         pytest.skip('rocketride_vector service definition is not loaded')
     conn = _validate_conn(monkeypatch, schemas=True)
     pipeline = {
@@ -616,8 +687,12 @@ async def test_on_rrext_validate_refuses_a_setting_without_the_form_its_node_dec
         'project_id': 'docBrain',
         'source': 'hook',
         'components': [
-            {'id': 'hook', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}},
-            {'id': 'vec_1', 'provider': 'rocketride_vector', 'config': {'scope': 'org'}},
+            {
+                'id': 'hook',
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
+            },
+            {'id': 'vec_1', 'provider': 'rocketride.rocketride_vector', 'config': {'scope': 'org'}},
         ],
     }
 
@@ -646,7 +721,11 @@ async def test_on_rrext_validate_returns_submitted_config_never_the_engines_echo
         cmd_misc, 'validatePipeline', lambda payload, custom: calls.append(payload) or _fake_validator(payload)
     )
     conn = _validate_conn(monkeypatch)
-    config = {'schema': 2, 'components': [_llm('llm_1', 'llm_openai'), _llm('llm_2', 'llm_opnai')], 'source': 'llm_1'}
+    config = {
+        'schema': 2,
+        'components': [_llm('llm_1', 'rocketride.llm_openai'), _llm('llm_2', 'rocketride.llm_opnai')],
+        'source': 'llm_1',
+    }
     request = {'arguments': {'pipeline': {'pipeline': config} if enveloped else config}}
     sent = copy.deepcopy(request)
 
@@ -671,7 +750,7 @@ async def test_on_rrext_validate_single_component_returns_submitted_config(monke
         cmd_misc, 'validatePipeline', lambda payload, custom: calls.append(payload) or _fake_validator(payload)
     )
     conn = _validate_conn(monkeypatch)
-    component = _llm('llm_1', 'llm_openai')
+    component = _llm('llm_1', 'rocketride.llm_openai')
     request = {'arguments': {'pipeline': {'version': 1, 'component': component, 'extra': CUSTOM_MODEL}}}
     sent = copy.deepcopy(request)
 
@@ -693,7 +772,7 @@ async def test_on_rrext_validate_echoes_a_component_id_holding_dollar_brace_as_w
     """An id holding ${...} is text: the reply carries it as written."""
     monkeypatch.setattr(cmd_misc, 'validatePipeline', _fake_validator)
     conn = _validate_conn(monkeypatch)
-    component = _llm('${ROCKETRIDE_NODE_ID}', 'llm_opnai')
+    component = _llm('${ROCKETRIDE_NODE_ID}', 'rocketride.llm_opnai')
     pipeline = {'version': 1, 'component': component} if single else {'schema': 2, 'components': [component]}
 
     reply = await _reply(conn, copy.deepcopy(pipeline))
@@ -717,7 +796,12 @@ async def test_on_rrext_validate_drops_diagnostics_the_caller_sends(monkeypatch)
     monkeypatch.setattr(cmd_misc, 'validatePipeline', _validator)
     conn = _validate_conn(monkeypatch)
     supplied = [{'message': 'x', 'id': 'stale_1'}]
-    payload = {'version': 1, 'component': _llm('llm_1', 'llm_opnai'), 'errors': supplied, 'warnings': supplied}
+    payload = {
+        'version': 1,
+        'component': _llm('llm_1', 'rocketride.llm_opnai'),
+        'errors': supplied,
+        'warnings': supplied,
+    }
 
     reply = await _reply(conn, payload)
 
@@ -733,7 +817,11 @@ async def test_on_rrext_validate_validates_once_and_answers_the_validators_resul
     calls = []
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: calls.append(payload) or {'ok': True})
     conn = _validate_conn(monkeypatch)
-    request = {'arguments': {'pipeline': {'schema': 2, 'source': 'llm_1', 'components': [_llm('llm_1', 'llm_opnai')]}}}
+    request = {
+        'arguments': {
+            'pipeline': {'schema': 2, 'source': 'llm_1', 'components': [_llm('llm_1', 'rocketride.llm_opnai')]}
+        }
+    }
 
     result = await MiscCommands.on_rrext_validate(conn, request)
 
@@ -751,8 +839,8 @@ async def test_on_rrext_validate_multiple_sources_keeps_fixed_reason(monkeypatch
     pipeline = {
         'schema': 2,
         'components': [
-            {'id': 'source-1', 'provider': 'source', 'config': {'mode': 'Source', 'model': CUSTOM_MODEL}},
-            {'id': 'source-2', 'provider': 'source', 'config': {'mode': 'Source'}},
+            {'id': 'source-1', 'provider': 'rocketride.source', 'config': {'mode': 'Source', 'model': CUSTOM_MODEL}},
+            {'id': 'source-2', 'provider': 'rocketride.source', 'config': {'mode': 'Source'}},
         ],
     }
     request = {'seq': 7, 'command': 'rrext_validate', 'arguments': {'pipeline': pipeline}}
@@ -776,7 +864,7 @@ async def test_on_rrext_validate_error_reaches_the_reply_and_the_log_as_raised(m
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', _raise)
     conn = _validate_conn(monkeypatch)
-    pipeline = {'schema': 2, 'components': [_llm('llm_1', 'llm_opnai')]}
+    pipeline = {'schema': 2, 'components': [_llm('llm_1', 'rocketride.llm_opnai')]}
     request = {'seq': 7, 'command': 'rrext_validate', 'arguments': {'pipeline': pipeline}}
 
     # The dispatcher's own path: the handler raises, build_exception makes the reply
@@ -799,7 +887,7 @@ async def test_on_rrext_validate_no_source_warning_follows_the_validators_own(mo
         return result
 
     monkeypatch.setattr(cmd_misc, 'validatePipeline', validator)
-    component = {'id': 'node-1', 'provider': 'tool_git', 'config': {'authType': 'token'}}
+    component = {'id': 'node-1', 'provider': 'rocketride.tool_git', 'config': {'authType': 'token'}}
     request = {
         'seq': 7,
         'command': 'rrext_validate',
@@ -809,7 +897,8 @@ async def test_on_rrext_validate_no_source_warning_follows_the_validators_own(mo
 
     assert handled
     messages = [w['message'] for w in response['body']['warnings']]
-    assert messages == ['invalid setting token', cmd_misc._NO_SOURCE_WARNING]
+    # A lone tool is a pipeline nothing can enter: the warning is publish's own refusal (see _no_source_warning)
+    assert messages == ['invalid setting token', cmd_misc._no_source_warning({'components': [component]})]
 
 
 def _spy_validator(monkeypatch):
@@ -830,20 +919,20 @@ def _spy_validator(monkeypatch):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
     """The engine's own validator: the reply is the submitted config, every key where it was written."""
-    if not node_config.node_schema('llm_bedrock'):
+    if not node_config.node_schema('rocketride.llm_bedrock'):
         pytest.skip('llm_bedrock service definition is not loaded')
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
     literal = {
         'id': 'llm_3',
-        'provider': 'llm_bedrock',
+        'provider': 'rocketride.llm_bedrock',
         'config': {
             'model': 'anthropic.claude-3-7-sonnet-20250219-v1:0',
             'accessKey': 'typed-literal',
             'secretKey': 'typed-literal',
         },
     }
-    components = [_keyed_llm('llm_1', CUSTOM_MODEL, SERVICE_TOKEN), _llm('llm_2', 'llm_opnai'), literal]
+    components = [_keyed_llm('llm_1', CUSTOM_MODEL, SERVICE_TOKEN), _llm('llm_2', 'rocketride.llm_opnai'), literal]
 
     reply = await _reply(conn, {'schema': 2, 'version': 1, 'components': components})
 
@@ -867,7 +956,7 @@ async def test_on_rrext_validate_engine_returns_submitted_config(monkeypatch):
 @pytest.mark.asyncio
 async def test_on_rrext_validate_engine_single_component_returns_submitted_config(monkeypatch):
     """The engine's single-component validator, stopped by an unknown model id before any node code runs."""
-    if not node_config.node_schema('llm_bedrock'):
+    if not node_config.node_schema('rocketride.llm_bedrock'):
         pytest.skip('llm_bedrock service definition is not loaded')
     calls = _spy_validator(monkeypatch)
     conn = _validate_conn(monkeypatch, schemas=True)
@@ -1451,7 +1540,7 @@ def _schemas(monkeypatch):
     from tests.rocketlib.schemas import QDRANT
 
     monkeypatch.setattr(
-        node_config, 'getServiceSchema', lambda provider: QDRANT if provider == 'store_qdrant' else None
+        node_config, 'getServiceSchema', lambda provider: QDRANT if provider == 'rocketride.store_qdrant' else None
     )
 
 
@@ -1461,11 +1550,13 @@ async def test_on_rrext_resolve_config_returns_the_view_the_node_receives(monkey
     _schemas(monkeypatch)
 
     conn = _make_conn()
-    request = {'arguments': {'provider': 'store_qdrant', 'config': {'mode': 'local', 'local': {'port': 7000}}}}
+    request = {
+        'arguments': {'provider': 'rocketride.store_qdrant', 'config': {'mode': 'local', 'local': {'port': 7000}}}
+    }
     result = await MiscCommands.on_rrext_resolve_config(conn, request)
 
     body = result['body']
-    assert body['provider'] == 'store_qdrant'
+    assert body['provider'] == 'rocketride.store_qdrant'
     assert body['resolved'] == {
         'type': 'store_qdrant',
         'mode': 'local',
@@ -1492,7 +1583,9 @@ async def test_on_rrext_resolve_config_rejects_a_key_the_schema_does_not_declare
     conn = _make_conn()
     config = {'mode': 'local', 'bogus': 1}
     with pytest.raises(ConfigError, match='unknown config key "bogus"'):
-        await MiscCommands.on_rrext_resolve_config(conn, {'arguments': {'provider': 'store_qdrant', 'config': config}})
+        await MiscCommands.on_rrext_resolve_config(
+            conn, {'arguments': {'provider': 'rocketride.store_qdrant', 'config': config}}
+        )
 
 
 @pytest.mark.asyncio
@@ -1508,7 +1601,7 @@ async def test_on_rrext_resolve_config_rejects_a_non_object_config():
     conn = _make_conn()
 
     with pytest.raises(ValueError):
-        await MiscCommands.on_rrext_resolve_config(conn, {'arguments': {'provider': 'ocr', 'config': []}})
+        await MiscCommands.on_rrext_resolve_config(conn, {'arguments': {'provider': 'rocketride.ocr', 'config': []}})
 
 
 @pytest.mark.asyncio
@@ -1563,8 +1656,12 @@ async def test_on_rrext_validate_reports_config_errors_on_the_engine_list(monkey
         'schema': 2,
         'source': 'q1',
         'components': [
-            {'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local', 'local': {'port': 70000}, 'bogus': 1}},
-            {'id': 'ok', 'provider': 'store_qdrant', 'config': {'mode': 'local', 'name': 'My store'}},
+            {
+                'id': 'q1',
+                'provider': 'rocketride.store_qdrant',
+                'config': {'mode': 'local', 'local': {'port': 70000}, 'bogus': 1},
+            },
+            {'id': 'ok', 'provider': 'rocketride.store_qdrant', 'config': {'mode': 'local', 'name': 'My store'}},
         ],
     }
     result = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
@@ -1574,7 +1671,7 @@ async def test_on_rrext_validate_reports_config_errors_on_the_engine_list(monkey
     assert [e['id'] for e in errors[1:]] == ['q1'], 'the editor-owned name on the second component is tolerated'
     assert 'unknown config key "bogus"' in errors[1]['message']
     assert '"local.port"' in errors[1]['message'], 'every problem of a component is in its one entry'
-    assert errors[1]['message'].startswith('store_qdrant: ')
+    assert errors[1]['message'].startswith('rocketride.store_qdrant: ')
 
 
 @pytest.mark.asyncio
@@ -1584,10 +1681,14 @@ async def test_on_rrext_validate_rejects_a_config_that_is_not_an_object(monkeypa
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): {})
 
     conn = _make_conn()
-    pipeline = {'schema': 2, 'source': 'q1', 'components': [{'id': 'q1', 'provider': 'store_qdrant', 'config': []}]}
+    pipeline = {
+        'schema': 2,
+        'source': 'q1',
+        'components': [{'id': 'q1', 'provider': 'rocketride.store_qdrant', 'config': []}],
+    }
     result = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
-    assert result['body']['errors'] == [{'id': 'q1', 'message': 'store_qdrant: config must be an object'}]
+    assert result['body']['errors'] == [{'id': 'q1', 'message': 'rocketride.store_qdrant: config must be an object'}]
 
 
 @pytest.mark.asyncio
@@ -1600,7 +1701,7 @@ async def test_on_rrext_validate_adds_no_errors_key_when_every_config_fits(monke
     pipeline = {
         'schema': 2,
         'source': 'q1',
-        'components': [{'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local'}}],
+        'components': [{'id': 'q1', 'provider': 'rocketride.store_qdrant', 'config': {'mode': 'local'}}],
     }
     result = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -1615,7 +1716,11 @@ async def test_on_rrext_validate_leaves_an_unknown_provider_to_the_engine(monkey
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): {'ok': True})
 
     conn = _make_conn()
-    pipeline = {'schema': 2, 'source': 'n1', 'components': [{'id': 'n1', 'provider': 'nope', 'config': {'bogus': 1}}]}
+    pipeline = {
+        'schema': 2,
+        'source': 'n1',
+        'components': [{'id': 'n1', 'provider': 'rocketride.nope', 'config': {'bogus': 1}}],
+    }
     result = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
     body = dict(result['body'])
@@ -1629,7 +1734,7 @@ async def test_on_rrext_validate_checks_the_single_component_form(monkeypatch):
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): {})
 
     conn = _make_conn()
-    component = {'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local', 'score': 7}}
+    component = {'id': 'q1', 'provider': 'rocketride.store_qdrant', 'config': {'mode': 'local', 'score': 7}}
     result = await MiscCommands.on_rrext_validate(
         conn, {'arguments': {'pipeline': {'version': 1, 'component': component}}}
     )
@@ -1655,7 +1760,10 @@ async def test_on_rrext_validate_refuses_a_whole_pipeline_without_its_format_mar
 
     conn = _make_conn()
     # old shape on purpose: a whole pipeline without its marker, which validate refuses
-    pipeline = {'source': 'q1', 'components': [{'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local'}}]}
+    pipeline = {
+        'source': 'q1',
+        'components': [{'id': 'q1', 'provider': 'rocketride.store_qdrant', 'config': {'mode': 'local'}}],
+    }
     with pytest.raises(TaskError) as refused:
         await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
 
@@ -1681,6 +1789,38 @@ async def test_on_rrext_validate_names_the_marker_on_a_root_with_no_components_e
     assert seen == []
 
 
+def _two_sources(hook_type):
+    """A pipeline whose own source is the search node (its "type" is its own setting), its webhook typed as given."""
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'type': hook_type}}
+    search = {'id': 'search_1', 'provider': 'rocketride.search_exa', 'config': {'type': 'keyword'}}
+    return {'schema': 2, 'source': 'search_1', 'components': [hook, search]}
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_checks_the_source_the_request_names_not_the_pipelines_own(monkeypatch):
+    """The request's source overrides the pipeline's, so the node names are checked against it, as a start checks them."""
+    seen = []
+    pipeline = _two_sources('rocketride.webhook')
+    validator = lambda payload, custom: seen.append(payload) or {'errors': [], 'warnings': []}  # noqa: E731
+    await _validate_body(monkeypatch, {'pipeline': pipeline, 'source': 'hook_1'}, validator=validator)
+
+    # Not refused: the engine was asked, with the request's source
+    assert [payload['pipeline']['source'] for payload in seen] == ['hook_1']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_refuses_a_bare_type_on_the_source_the_request_names(monkeypatch):
+    from ai.modules.task.types import TaskError
+
+    with pytest.raises(TaskError) as refused:
+        await _validate_body(monkeypatch, {'pipeline': _two_sources('webhook'), 'source': 'hook_1'})
+
+    assert str(refused.value) == (
+        'Pipeline component "hook_1" is a source whose "type" is "webhook": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+
 @pytest.mark.asyncio
 async def test_on_rrext_validate_takes_the_single_component_form_without_a_format_marker(monkeypatch):
     """The node config panel's single-component form is no pipeline: it carries no marker and is validated."""
@@ -1689,7 +1829,7 @@ async def test_on_rrext_validate_takes_the_single_component_form_without_a_forma
     monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom=(): seen.append(payload) or {})
 
     conn = _make_conn()
-    component = {'id': 'q1', 'provider': 'store_qdrant', 'config': {'mode': 'local'}}
+    component = {'id': 'q1', 'provider': 'rocketride.store_qdrant', 'config': {'mode': 'local'}}
     result = await MiscCommands.on_rrext_validate(
         conn, {'arguments': {'pipeline': {'version': 1, 'component': component}}}
     )
@@ -1734,7 +1874,9 @@ async def test_on_rrext_validate_of_an_apps_pipe_by_reference_answers_no_form_of
     loaded = {
         'schema': 2,
         'name': 'P',
-        'components': [{'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': {'url': SEALED_URL, 'region': 'eu'}}],
+        'components': [
+            {'id': 'f1', 'provider': 'rocketride.fixture', 'name': 'F', 'config': {'url': SEALED_URL, 'region': 'eu'}}
+        ],
     }
 
     async def resolve(conn, args):
@@ -1774,7 +1916,7 @@ async def test_on_rrext_validate_by_reference_answers_a_credential_error_without
         'schema': 2,
         'name': 'P',
         'source': 'db_1',
-        'components': [{'id': 'db_1', 'provider': 'qdrant', 'name': 'DB', 'config': {}}],
+        'components': [{'id': 'db_1', 'provider': 'rocketride.qdrant', 'name': 'DB', 'config': {}}],
     }
 
     async def resolve(conn, args):
@@ -1783,7 +1925,7 @@ async def test_on_rrext_validate_by_reference_answers_a_credential_error_without
     async def check(components, **_):
         found = task_credentials.CredentialCheck()
         found.errors.append({'id': 'db_1', 'message': f'the connection does not reach the scope {private_host}'})
-        found.bindings = [{'id': 'db_1', 'provider': 'qdrant', 'type': 'qdrant', 'status': 'insufficient'}]
+        found.bindings = [{'id': 'db_1', 'provider': 'rocketride.qdrant', 'type': 'qdrant', 'status': 'insufficient'}]
         return found
 
     async def record(*_args, **_kwargs):
@@ -1823,7 +1965,7 @@ async def test_on_rrext_validate_records_the_pipelines_requirements_under_its_de
     monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [{'node_id': 'qdrant_1'}])
     conn = _validate_conn(monkeypatch)
     info = conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
-    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    component = {'id': 'qdrant_1', 'provider': 'rocketride.qdrant', 'config': {}}
     pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
 
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
@@ -1856,7 +1998,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_refuses_a_session_replaced_
     from ai.modules.task.task_control import AppPipeRef
 
     recorded, checked = [], []
-    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    component = {'id': 'qdrant_1', 'provider': 'rocketride.qdrant', 'config': {}}
     loaded = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
     conn = _validate_conn(monkeypatch)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
@@ -1893,7 +2035,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_never_answers_a_session_rep
     from ai.modules.task.task_control import AppPipeRef
 
     recorded = []
-    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    component = {'id': 'qdrant_1', 'provider': 'rocketride.qdrant', 'config': {}}
     loaded = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
     conn = _validate_conn(monkeypatch)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
@@ -1929,7 +2071,7 @@ async def test_on_rrext_validate_of_another_orgs_app_pipe_records_against_its_pu
     from ai.modules.task.task_control import AppPipeRef
 
     recorded = []
-    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    component = {'id': 'qdrant_1', 'provider': 'rocketride.qdrant', 'config': {}}
     loaded = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
 
     async def record(org_id, key, nodes, user_id=None, served_org=''):
@@ -1963,7 +2105,7 @@ async def test_on_rrext_validate_of_an_apps_own_pipe_checks_and_records_under_th
     from ai.modules.task.types import TaskError
 
     recorded, checked, resolved = [], [], []
-    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    component = {'id': 'qdrant_1', 'provider': 'rocketride.qdrant', 'config': {}}
     loaded = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
 
     async def record(org_id, key, nodes, user_id=None, served_org=''):
@@ -2045,7 +2187,7 @@ async def test_on_rrext_validate_records_requirements_only_for_the_session_that_
         return await checked(*args, **kwargs)
 
     monkeypatch.setattr(cmd_misc, 'check_credentials', check_then_replaced)
-    component = {'id': 'qdrant_1', 'provider': 'qdrant', 'config': {}}
+    component = {'id': 'qdrant_1', 'provider': 'rocketride.qdrant', 'config': {}}
     pipeline = {'schema': 2, 'project_id': 'docBrain', 'source': 'qdrant_1', 'components': [component]}
 
     await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
@@ -2090,14 +2232,14 @@ def connections(monkeypatch):
 
     def field_scoped(provider):
         service = served(provider)
-        if provider == 'qdrant' and service:
+        if provider == 'rocketride.qdrant' and service:
             service = {**service, 'credentials': {'type': 'qdrant', 'scopes': [{'field': 'collection'}]}}
         return service
 
     def configured(provider):
         # the collection is configuration again, not a parameter (a field scope's rule, D3)
         schema = schema_of(provider)
-        if provider == 'qdrant' and isinstance(schema, dict):
+        if provider == 'rocketride.qdrant' and isinstance(schema, dict):
             params = [param for param in schema.get('params') or [] if param.get('field') != 'collection']
             schema = {**schema, 'params': params}
         return schema
@@ -2120,7 +2262,7 @@ def connections(monkeypatch):
 
 def _qdrant(node_id, collection):
     """A store_qdrant component reading ``collection``."""
-    return {'id': node_id, 'provider': 'qdrant', 'config': {'collection': collection}}
+    return {'id': node_id, 'provider': 'rocketride.qdrant', 'config': {'collection': collection}}
 
 
 @pytest.mark.asyncio
@@ -2290,7 +2432,7 @@ async def test_on_rrext_validate_names_a_config_that_does_not_fit_its_schema(mon
     """Node 1's score is no value its enum lists: it is reported against the node."""
     conn = _validate_conn(monkeypatch, schemas=True)
     conn._account_info = SimpleNamespace(userId='user-1', devTeam='team-1', organization={'id': 'org-1'})
-    broken = {'id': 'placeholder_1', 'provider': 'qdrant', 'config': {'collection': 'docs', 'score': 0.5}}
+    broken = {'id': 'placeholder_1', 'provider': 'rocketride.qdrant', 'config': {'collection': 'docs', 'score': 0.5}}
     pipeline = {
         'schema': 2,
         'project_id': 'docBrain',
@@ -2403,7 +2545,7 @@ async def test_on_rrext_validate_answers_even_when_the_requirements_cannot_be_re
         'schema': 2,
         'project_id': 'docBrain',
         'source': 'a',
-        'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}],
+        'components': [{'id': 'a', 'provider': 'rocketride.webhook', 'config': {}}],
     }
 
     reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
@@ -2448,7 +2590,7 @@ async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_conne
     def with_a_tier(provider):
         # The node needs a name the team's connection allows beside a collection it does not list
         service = served(provider)
-        if provider == 'qdrant' and service:
+        if provider == 'rocketride.qdrant' and service:
             service = {**service, 'credentials': {'type': 'qdrant', 'scopes': ['read', {'field': 'collection'}]}}
         return service
 
@@ -2475,7 +2617,7 @@ async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_conne
     [entry] = reply['body']['credentials']
     assert entry == {
         'id': 'more_1',
-        'provider': 'qdrant',
+        'provider': 'rocketride.qdrant',
         'type': 'qdrant',
         'status': 'insufficient',
         'level': 'team',
@@ -2491,22 +2633,22 @@ async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_conne
 
 def _response_branches():
     """Two webhook sources, each feeding its own response_text node; only r2's result key is reserved."""
-    hook = {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}
+    hook = {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'}
     return {
         'schema': 2,
         'project_id': 'docBrain',
         'components': [
-            {'id': 'hook1', 'provider': 'webhook', 'config': dict(hook)},
-            {'id': 'hook2', 'provider': 'webhook', 'config': dict(hook)},
+            {'id': 'hook1', 'provider': 'rocketride.webhook', 'config': dict(hook)},
+            {'id': 'hook2', 'provider': 'rocketride.webhook', 'config': dict(hook)},
             {
                 'id': 'r1',
-                'provider': 'response_text',
+                'provider': 'rocketride.response_text',
                 'config': {'laneName': 'my_text'},
                 'input': [{'lane': 'text', 'from': 'hook1'}],
             },
             {
                 'id': 'r2',
-                'provider': 'response_text',
+                'provider': 'rocketride.response_text',
                 'config': {'laneName': 'metadata'},
                 'input': [{'lane': 'text', 'from': 'hook2'}],
             },
@@ -2520,7 +2662,7 @@ async def test_on_rrext_validate_applies_a_nodes_reserved_values_only_from_the_s
     from ai.common.node_config import node_schema
     from ai.modules.task.engine_key import pipeline_stack
 
-    if node_schema('response_text') is None or pipeline_stack({'components': []}, '') is None:
+    if node_schema('rocketride.response_text') is None or pipeline_stack({'components': []}, '') is None:
         pytest.skip('the engine (its schemas and its walk) is not loaded')
     conn = _validate_conn(monkeypatch, schemas=True)
 
@@ -2539,7 +2681,7 @@ async def test_on_rrext_validate_with_no_source_checks_no_node_rule_and_says_so(
     """No source at all: no node rule is applied, and a warning says to pass one."""
     from ai.common.node_config import node_schema
 
-    if node_schema('response_text') is None:
+    if node_schema('rocketride.response_text') is None:
         pytest.skip('the engine (its schemas and its walk) is not loaded')
     conn = _validate_conn(monkeypatch, schemas=True)
     pipeline = _response_branches()
@@ -2558,14 +2700,84 @@ async def test_on_rrext_validate_keeps_its_ordinary_problems_when_the_walk_canno
     """A pipeline the walk cannot resolve (a node no service serves) still gets its ordinary problems, no exception."""
     from ai.common.node_config import node_schema
 
-    if node_schema('response_text') is None:
+    if node_schema('rocketride.response_text') is None:
         pytest.skip('the engine (its schemas and its walk) is not loaded')
     conn = _validate_conn(monkeypatch, schemas=True)
     pipeline = _response_branches()
     pipeline['components'].append(
-        {'id': 'x1', 'provider': 'no_such_node', 'config': {}, 'input': [{'lane': 'text', 'from': 'hook2'}]}
+        {'id': 'x1', 'provider': 'rocketride.no_such_node', 'config': {}, 'input': [{'lane': 'text', 'from': 'hook2'}]}
     )
 
     body = await _reply(conn, {**pipeline, 'source': 'hook2'})
 
     assert any('no_such_node' in str(e.get('message')) for e in body.get('errors') or []), body
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_judges_a_pipeline_without_its_notes_and_answers_it_with_them(monkeypatch):
+    """
+    A sticky note the canvas keeps among the components is no node: the engine is handed the pipeline without it,
+    no check names it, and the reply's pipeline is the caller's own document, note and all.
+    """
+    captured = {}
+
+    def validator(payload, custom):
+        captured.update(payload)
+        return {'errors': [], 'warnings': [], 'pipeline': payload['pipeline']}
+
+    hook = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    note = {'id': 'annotation_1', 'provider': 'annotation', 'config': {}, 'ui': {'nodeType': 'annotation'}}
+    pipeline = {'schema': 2, 'components': [hook, note], 'project_id': 'p1'}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline}, validator=validator)
+
+    assert [component['id'] for component in captured['pipeline']['components']] == ['webhook_1']
+    assert not [entry for entry in body.get('errors') or [] if 'annotation' in str(entry.get('message'))], body
+    assert [component['id'] for component in body['pipeline']['components']] == ['webhook_1', 'annotation_1']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_warns_in_publishs_words_for_a_pipeline_publish_refuses(monkeypatch):
+    """
+    A pipeline nothing can enter: validate warns with the sentence publish refuses it with, and says publish will.
+
+    Validate said "add a source ... or pass a source when starting" for it, and publish then refused the same
+    pipeline in other words, so an author who validated clean was refused at the next door with no warning of it.
+    """
+    from ai.modules.task.component_checks import NO_SOURCE_NODE_RULES, publish_problem
+
+    pipeline = {'schema': 2, 'components': [{'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}}]}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    refusal = publish_problem(pipeline)
+    assert refusal is not None and refusal.startswith(_NO_SOURCE), refusal
+    # Still a warning, never an error: validate also runs on a pipeline being drawn
+    assert body['errors'] == []
+    assert [w['message'] for w in body['warnings']] == [
+        f'{refusal}. Publish refuses this pipeline. {NO_SOURCE_NODE_RULES}'
+    ]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_keeps_the_plain_warning_for_a_pipeline_publish_takes(monkeypatch):
+    """A source node nothing names or marks: a start that names it runs and publish takes it, so the plain warning stays."""
+    from ai.modules.task.component_checks import publish_problem
+
+    pipeline = {'schema': 2, 'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}]}
+
+    body = await _validate_body(monkeypatch, {'pipeline': pipeline})
+
+    assert publish_problem(pipeline) is None
+    assert [w['message'] for w in body['warnings']] == [cmd_misc._NO_SOURCE_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(monkeypatch):
+    """A note is no node, but it is part of the document that is saved and published: its numbers are checked."""
+    hook = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    note = {'id': 'annotation_1', 'provider': 'annotation', 'config': {'width': float('nan')}}
+
+    body = await _validate_body(monkeypatch, {'pipeline': {'schema': 2, 'components': [hook, note]}})
+
+    assert [e for e in body.get('errors') or [] if 'annotation_1: config.width' in str(e.get('message'))], body

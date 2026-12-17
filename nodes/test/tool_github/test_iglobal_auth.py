@@ -18,7 +18,7 @@ from ._stubs import conn_config, scoped_stubs
 def _make_global(IGlobal):
     """An IGlobal on the stored config the enclosing ``scoped_stubs`` bound; ``self.config`` resolves it."""
     glb = IGlobal()
-    glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
     return glb
 
 

@@ -41,7 +41,7 @@ REPLY = {
     'address': 'acme.docBrain.webhook_1',
     'projectId': 'docBrain',
     'source': 'webhook_1',
-    'provider': 'webhook',
+    'provider': 'rocketride.webhook',
     'engineKey': 'engine-1',
     'converged': 'none',
 }

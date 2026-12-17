@@ -1,7 +1,7 @@
 {
 	"title": "n8n",
 	"version": "1.0.0",
-	"protocol": "tool_n8n://",
+	"protocol": "rocketride.tool_n8n://",
 	"classType": ["data", "tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

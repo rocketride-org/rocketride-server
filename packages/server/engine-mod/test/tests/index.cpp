@@ -41,7 +41,7 @@ auto indexConfig = R"(
 TEST_CASE("store::index") {
     // Adds a huge number of unique words
     SECTION("write lots of words") {
-        IFilterTest filter({"indexer"_itv}, indexConfig);
+        IFilterTest filter({"rocketride.indexer"_itv}, indexConfig);
         Error ccode;
 
         // Build and connect the endpoint

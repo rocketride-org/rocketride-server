@@ -373,11 +373,11 @@ runs it. Save this pipeline, which needs no keys, as `hello.pipe`:
 	"project_id": "11111111-2222-3333-4444-555555555555",
 	"version": 1,
 	"components": [
-		{ "id": "webhook_1", "provider": "webhook", "config": { "mode": "Source", "type": "webhook" } },
-		{ "id": "parse_1", "provider": "parse", "config": {}, "input": [{ "lane": "tags", "from": "webhook_1" }] },
+		{ "id": "webhook_1", "provider": "rocketride.webhook", "config": { "mode": "Source", "type": "rocketride.webhook" } },
+		{ "id": "parse_1", "provider": "rocketride.parse", "config": {}, "input": [{ "lane": "tags", "from": "webhook_1" }] },
 		{
 			"id": "response_text_1",
-			"provider": "response_text",
+			"provider": "rocketride.response_text",
 			"config": { "laneName": "text" },
 			"input": [{ "lane": "text", "from": "parse_1" }]
 		}

@@ -98,11 +98,16 @@ def rar5_stored(name: str, data: bytes) -> bytes:
 COMPONENTS = [
     {
         'id': 'webhook_1',
-        'provider': 'webhook',
-        'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+        'provider': 'rocketride.webhook',
+        'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
     },
-    {'id': 'parse_1', 'provider': 'parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
-    {'id': 'response_1', 'provider': 'response_text', 'config': {}, 'input': [{'lane': 'text', 'from': 'parse_1'}]},
+    {'id': 'parse_1', 'provider': 'rocketride.parse', 'config': {}, 'input': [{'lane': 'tags', 'from': 'webhook_1'}]},
+    {
+        'id': 'response_1',
+        'provider': 'rocketride.response_text',
+        'config': {},
+        'input': [{'lane': 'text', 'from': 'parse_1'}],
+    },
 ]
 
 

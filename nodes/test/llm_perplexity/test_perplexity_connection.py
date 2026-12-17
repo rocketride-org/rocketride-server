@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_perplexity import IGlobal as node_global  # noqa: E402
 from llm_perplexity import perplexity as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_perplexity'
+_LOGICAL_TYPE = 'rocketride.llm_perplexity'
 _TYPE = 'perplexity'
 _CONFIG = {'model': 'sonar'}
 

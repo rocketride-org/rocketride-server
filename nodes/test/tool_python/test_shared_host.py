@@ -25,7 +25,7 @@ def _begin(monkeypatch, *flags, config=_CONFIG):
     """One call's sandbox limits under a stored config, resolved through the engine's schema."""
     monkeypatch.setattr(sys, 'argv', [*(a for a in sys.argv if a not in _FLAGS), *flags])
     control = IGlobal.__new__(IGlobal)
-    control.glb = SimpleNamespace(logicalType='tool_python', connConfig=dict(config))
+    control.glb = SimpleNamespace(logicalType='rocketride.tool_python', connConfig=dict(config))
     # The limits are one call's: read from its settings (no params: the control's stored values)
     allowed_modules, timeout = sandbox_limits(control.config.overlay(None))
     return SimpleNamespace(allowed_modules=allowed_modules, timeout=timeout)

@@ -37,7 +37,7 @@ def _begin(cfg):
         from tool_github.IInstance import IInstance
 
         glb = IGlobal()
-        glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
         with connected(IGlobal):
             glb.beginGlobal()
         inst = IInstance()
@@ -139,7 +139,7 @@ def _control(cfg=None, *, view=None):
     from tool_github.IGlobal import IGlobal
 
     glb = IGlobal()
-    glb.glb = types.SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
+    glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
     if view is not None:
         glb._config_restricted = view
     with connected(IGlobal):

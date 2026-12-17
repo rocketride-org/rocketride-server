@@ -467,8 +467,10 @@ export type { LaunchableEntry } from './modules/desktop/launch';
 import { formatCategory } from './modules/desktop/formatCategory';
 // Whether the server withholds a subscription app's bundle from this account
 // (never subscribed, past due, canceled, first payment not made): the one
-// test the shell's load, its checkout gate and the catalog's action share.
-import { awaitsSubscription } from './util/appServing';
+// test the shell's load, its checkout gate and the catalog's action share;
+// and the app whose checkout serves a withheld entry: the platform plan's for
+// a dev tool (it is sold by the plan, not by itself), the entry's own otherwise.
+import { awaitsSubscription, checkoutAppOf } from './util/appServing';
 // The node-config form: the one form handler over a service's resolved
 // property model (plan §5.6.5) — a recursive render over get/set/delete(path),
 // ghost defaults, selector recursion, descriptor validation, secret masking,
@@ -604,13 +606,17 @@ import AccountView from './modules/account';
 import { DesktopView } from './modules/desktop';
 import { EnvironmentView } from './modules/environment';
 import { CheckoutModal, PlanPicker } from './modules/checkout';
-import { UpgradeModal } from './modules/billing';
+import { UpgradeModal, PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId } from './modules/billing';
 
 export {
 	formatNumber, formatTime, formatUptime, formatTimeAgo, formatDayTime,
 	AccountView, DesktopView, EnvironmentView,
 	CheckoutModal, PlanPicker, UpgradeModal,
+	PlanTokensCard, PLATFORM_APP_ID, PLATFORM_APP_NAME, holdsPlatformPlan, isPlatformAppId,
 };
+
+// The org's platform plan as the sign-in reply carries it (what holdsPlatformPlan takes).
+export type { PlatformPlan } from './modules/billing';
 
 // The shared desktop page's type surface (the component itself is exported
 // above and on shellApi; its default server adapter stays internal).
@@ -846,6 +852,14 @@ export const shellApi = {
 	// The shared desktop page (greeting + quote + app-card grid) — consumed
 	// by every launcher host (hello, home, rocket-ui's Desktop page).
 	get DesktopView() { return DesktopView; },
+	// The org's plan and tokens, which a cloud desktop host places above its
+	// apps (DesktopView's aboveApps), and the platform app's id, name and
+	// "holds a plan" test for a host that gates on the plan.
+	get PlanTokensCard() { return PlanTokensCard; },
+	get PLATFORM_APP_ID() { return PLATFORM_APP_ID; },
+	get PLATFORM_APP_NAME() { return PLATFORM_APP_NAME; },
+	get holdsPlatformPlan() { return holdsPlatformPlan; },
+	get isPlatformAppId() { return isPlatformAppId; },
 	// The catalog picker (Open / Add / Adding tiles over rrext_public_catalog
 	// + rrext_app desktop_add) — the one picker both launcher hosts mount.
 	// Desktop version selector — session override read + apply/clear
@@ -895,6 +909,8 @@ export const shellApi = {
 	get readmeImageAllowed() { return readmeImageAllowed; },
 	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
 	get ConnectionTestView() { return ConnectionTestView; },
+	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
+	get checkoutAppOf() { return checkoutAppOf; },
 } as const;
 
 // =============================================================================
@@ -951,6 +967,8 @@ export {
 	awaitsSubscription,
 	// Whether a published document's image may load (our artifact store or an inline data:image)
 	readmeImageAllowed,
+	// The app whose checkout serves a withheld entry (the platform plan's for a dev tool)
+	checkoutAppOf,
 };
 
 /**

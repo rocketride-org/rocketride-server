@@ -33,7 +33,7 @@ import { MessageDisplay } from './MessageDisplay';
 import { commonStyles } from 'shell';
 import type { CheckoutPlan } from 'shell';
 import type { ServiceStatus, DockerStatus, VersionOption } from '../components/panels/shared';
-import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
+import { PLATFORM_APP_ID } from '../../../shared/types';
 import { TOOL_SETTINGS_CONTRIBUTIONS } from 'shared/tools/toolSettingsContributions';
 import { INTEGRATIONS_SETTINGS, INTEGRATIONS_APP_ID } from '../../../shared/integrationsSettings';
 import { useMirroredWorkspaceSettings } from './settingsMirror';
@@ -91,12 +91,12 @@ const CONNECTIONS_GROUP = { id: 'connections', label: 'Connections' };
 /** The Account group's nav identity (Profile / Billing / API Keys children). */
 const ACCOUNT_GROUP = { id: 'account', label: 'Account' };
 
-/** The one subscribable app this host offers (the identity the old Account
- *  page hardcoded into its CheckoutModal). */
-const PIPE_BUILDER_APP = {
-	id: 'rocketride.pipeBuilder',
-	name: 'Pipe Builder',
-	description: 'Visual AI pipeline editor: run and deploy pipelines on RocketRide Cloud.',
+/** The one subscribable app this host offers: the platform app, which sells
+ *  RocketRide's plans and token packs (its manifest's name and description). */
+const PLATFORM_APP = {
+	id: PLATFORM_APP_ID,
+	name: 'RocketRide',
+	description: "RocketRide's plans and token packs.",
 };
 
 /** Legacy open-args focus ids → the new nav section ids. */
@@ -403,7 +403,7 @@ export const Settings: React.FC = () => {
 			setShowUnavailable(true);
 			return;
 		}
-		cm.emit('shell:subscribe', { app: PIPE_BUILDER_APP } as never);
+		cm.emit('shell:subscribe', { app: PLATFORM_APP } as never);
 	}, [cm, stripe]);
 
 	// Dirty-state tracking — the footer Save/Cancel appear only when the user has edited something
@@ -761,14 +761,14 @@ export const Settings: React.FC = () => {
 	}, [cm]);
 
 	const handleFetchPlans = useCallback((): Promise<CheckoutPlan[]> => {
-		return needClient().billing.getProductPrices(PIPE_BUILDER_APP_ID) as Promise<CheckoutPlan[]>;
+		return needClient().billing.getProductPrices(PLATFORM_APP_ID) as Promise<CheckoutPlan[]>;
 	}, [needClient]);
 
 	const handleCreateCheckout = useCallback(
 		(priceId: string): Promise<{ clientSecret: string; subscriptionId: string }> => {
 			const orgId = cm.getAccountInfo()?.organization?.id;
 			if (!orgId) return Promise.reject(new Error('No organisation found'));
-			return needClient().billing.createCheckoutSession(orgId, PIPE_BUILDER_APP_ID, priceId) as Promise<{ clientSecret: string; subscriptionId: string }>;
+			return needClient().billing.createCheckoutSession(orgId, PLATFORM_APP_ID, priceId) as Promise<{ clientSecret: string; subscriptionId: string }>;
 		},
 		[cm, needClient]
 	);
@@ -777,7 +777,7 @@ export const Settings: React.FC = () => {
 		async (subscriptionId: string, priceId: string): Promise<void> => {
 			// No SDK method exists for confirm_pending; wrap the public call()
 			// exactly as BillingApi wraps its other verbs.
-			await needClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: PIPE_BUILDER_APP_ID, subscriptionId, priceId });
+			await needClient().call('rrext_account_billing', { subcommand: 'confirm_pending', appId: PLATFORM_APP_ID, subscriptionId, priceId });
 		},
 		[needClient]
 	);

@@ -62,7 +62,7 @@ def _chat(driver):
 
     from ..framework.controls import control_config
 
-    return driver.Chat('llm_vision_ollama', control_config('image_vision_ollama'), {}, process=ProcessApi())
+    return driver.Chat('llm_vision_ollama', control_config('rocketride.image_vision_ollama'), {}, process=ProcessApi())
 
 
 def test_the_client_trusts_the_system_store_and_reads_nothing_from_the_environment(monkeypatch, made):

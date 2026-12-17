@@ -60,7 +60,7 @@ _NODE_ID = 'grabber_1'
 
 def _schema():
     """The engine-resolved schema the node's config and settings resolve against."""
-    schema = rocketlib.getServiceSchema('frame_grabber')
+    schema = rocketlib.getServiceSchema('rocketride.frame_grabber')
     assert schema is not None, 'frame_grabber is not registered with the engine'
     return schema
 
@@ -68,7 +68,12 @@ def _schema():
 def _config(stored=None):
     """A control's config as its IGlobal would hold it."""
     node = NodeInfo(
-        id=_NODE_ID, name=_NODE_ID, provider='frame_grabber', physicalType='python', capabilities=0, controlId=''
+        id=_NODE_ID,
+        name=_NODE_ID,
+        provider='rocketride.frame_grabber',
+        physicalType='python',
+        capabilities=0,
+        controlId='',
     )
     return resolveConfig(_schema(), stored or {}, node=node)
 

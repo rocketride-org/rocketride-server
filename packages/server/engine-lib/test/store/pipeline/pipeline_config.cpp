@@ -23,6 +23,8 @@
 
 #include "test.h"
 
+#include <limits>
+
 using namespace engine::store::pipeline;
 
 
@@ -34,12 +36,12 @@ TEST_CASE("PipelineConfig") {
             "components": [
                 {
                     "id": "source_1",
-                    "provider": "filesys",
+                    "provider": "rocketride.filesys",
                     "config": {}
                 },
                 {
                     "id": "parse_1",
-                    "provider": "parse",
+                    "provider": "rocketride.parse",
                     "config": {
                         "profile": "default"
                     },
@@ -52,7 +54,7 @@ TEST_CASE("PipelineConfig") {
                 },
                 {
                     "id": "summarization_1",
-                    "provider": "summarization",
+                    "provider": "rocketride.summarization",
                     "config": {},
                     "input": [
                         {
@@ -63,7 +65,7 @@ TEST_CASE("PipelineConfig") {
                 },
                 {
                     "id": "llm_perplexity_1",
-                    "provider": "llm_perplexity",
+                    "provider": "rocketride.llm_perplexity",
                     "config": {},
                     "control": [
                         {
@@ -106,7 +108,7 @@ TEST_CASE("PipelineConfig") {
         // source is optional
         pipeline["components"].append(R"({
             "id": "source_2",
-            "provider": "filesys",
+            "provider": "rocketride.filesys",
             "config": {}
         })"_json);
 
@@ -198,7 +200,7 @@ TEST_CASE("PipelineConfig") {
         SECTION("id:duplicate") {
             pipeline["components"].append(R"({
                 "id": "source_1",
-                "provider": "filesys",
+                "provider": "rocketride.filesys",
                 "config": {}
             })"_json);
 
@@ -353,7 +355,7 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
         REQUIRE_NO_ERROR(root.parse(
             _ts(R"({"pipeline": {)", marker,
                 R"("source": "s",
-            "components": [{"id": "s", "provider": "webhook", "config": {}}]}})")));
+            "components": [{"id": "s", "provider": "rocketride.webhook", "config": {}}]}})")));
         REQUIRE(root.isObject());
         return root;
     };
@@ -373,24 +375,73 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
                 != Text::npos);
     }
 
-    SECTION("exactly 2, as an integer") {
+    SECTION("below 2, a fraction, or no number at all: refused") {
         for (auto marker : {
                  R"("schema": 1,)",
-                 R"("schema": 3,)",
+                 R"("schema": 1.0,)",
+                 R"("schema": 0,)",
+                 R"("schema": -2,)",
+                 R"("schema": 1.9,)",
+                 R"("schema": 2.5,)",
                  R"("schema": "2",)",
-                 R"("schema": 2.0,)",
                  R"("schema": null,)",
-                 // Above the signed int range, stored as a uintValue: this
-                 // would have reached asInt()'s own assertion rather than a
-                 // refusal, which is why the comparison is made in the
-                 // widest type
-                 R"("schema": 4294967298,)",
                  // `true` reads as 1 through an integer accessor, so a bool
                  // needs its own test
                  R"("schema": true,)",
+                 R"("schema": false,)",
              }) {
             INFO(marker);
             PipelineConfig config(pipelineWith(marker));
+            REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
+        }
+    }
+
+    SECTION("an integer of at least 2: accepted") {
+        for (auto marker : {
+                 R"("schema": 2,)",
+                 R"("schema": 3,)",
+                 R"("schema": 10,)",
+                 // Above the signed int range, stored as a uintValue: read
+                 // through asInt() it would reach that accessor's assertion,
+                 // which is why the comparison is made in the widest type
+                 R"("schema": 4294967298,)",
+             }) {
+            INFO(marker);
+            PipelineConfig config(pipelineWith(marker));
+            REQUIRE_NO_ERROR(config.validate(false));
+        }
+    }
+
+    SECTION("2.0 is the same JSON number as 2: a whole real accepted") {
+        // A .pipe read by the Python SDK keeps 2.0 a float and sends it as
+        // 2.0; the TypeScript SDK reads the same file as 2. One file is one
+        // pipeline, so the engine takes both. Parsed as a REAL here, which
+        // the integer branches alone do not admit
+        for (auto marker : {
+                 R"("schema": 2.0,)",
+                 R"("schema": 2e0,)",
+                 R"("schema": 20e-1,)",
+                 R"("schema": 3.0,)",
+             }) {
+            INFO(marker);
+            auto root = pipelineWith(marker);
+            REQUIRE(root["pipeline"]["schema"].type() == json::realValue);
+
+            PipelineConfig config(root);
+            REQUIRE_NO_ERROR(config.validate(false));
+        }
+    }
+
+    SECTION("NaN and an infinity are no marker, though one compares above 2") {
+        // Set on the value, not parsed: this reader takes no NaN or Infinity
+        // literal, and a value built in code can still carry one
+        for (double real : {std::numeric_limits<double>::infinity(),
+                            -std::numeric_limits<double>::infinity(),
+                            std::numeric_limits<double>::quiet_NaN()}) {
+            INFO(real);
+            auto root = pipelineWith(R"("schema": 2.0,)");
+            root["pipeline"]["schema"] = real;
+            PipelineConfig config(root);
             REQUIRE_ERROR(config.validate(false), Ec::InvalidParam, "schema");
         }
     }
@@ -439,7 +490,7 @@ TEST_CASE("PipelineConfig::a sealed block is ignored") {
         json::Value root;
         REQUIRE_NO_ERROR(root.parse(
             _ts(R"({"pipeline": {"schema": 2, "source": "s",
-            "components": [{"id": "s", "provider": "webhook",
+            "components": [{"id": "s", "provider": "rocketride.webhook",
                             "config": {"secureParameters": )",
                 block, R"(}}]}})")));
         REQUIRE(root.isObject());

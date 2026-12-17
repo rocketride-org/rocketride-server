@@ -291,7 +291,9 @@ def _driver(node: str, module: str, config: dict, transport=None, lib=None):
     the httpx flavour lib (the SDK's), so every client of the chat sends
     through it.
     """
-    schema = rocketlib.getServiceSchema(node)
+    # The engine knows the node by its full name; ``node`` is its folder
+    provider = f'rocketride.{node}'
+    schema = rocketlib.getServiceSchema(provider)
     if schema is None:
         pytest.skip(f'{node} is not registered with the engine')
     view = resolveConfig(schema, config)
@@ -302,7 +304,7 @@ def _driver(node: str, module: str, config: dict, transport=None, lib=None):
         # A module of this test's own: replaced outright, never restored
         mod.DefaultHttpxClient = lambda **kwargs: lib.Client(transport=lib.MockTransport(transport))
     # The IGlobal's view refuses the per-call leaves; the call's settings serve them
-    return mod, _Serving(mod.Chat(node, view.restricted(refuse_params=True), {}, _KEY), view)
+    return mod, _Serving(mod.Chat(provider, view.restricted(refuse_params=True), {}, _KEY), view)
 
 
 def _anthropic_http_lib():

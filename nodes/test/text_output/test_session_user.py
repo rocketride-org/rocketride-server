@@ -10,16 +10,18 @@ no user may run on any session already open to that server. These tests check
 that:
 
 * every smbclient call the node makes names the configured user and password,
-  so a call only ever runs as the endpoint's own user;
+  so a call only ever runs as the global's own user;
 * an empty user name or password, or one of only whitespace, is refused at
   validation, at start and at each write, rather than logging in with the
   engine's own account;
-* a start that fails after its connection is registered closes the endpoint's
+* a start that fails after its connection is registered closes the target's
   own cache itself;
 * the password field names no environment variable.
 
 smbclient is replaced by a recorder in ``sys.modules``; the node imports it
-lazily inside its methods, so the recorder sees every call.
+lazily inside its methods, so the recorder sees every call. The node's
+configuration is a plain mapping put where ``IGlobalBase.config`` caches its
+resolved view, so no engine schema is needed.
 """
 
 import importlib.util
@@ -37,9 +39,13 @@ while str(NODES_SRC) in sys.path:
     sys.path.remove(str(NODES_SRC))
 sys.path.insert(0, str(NODES_SRC))
 
-from text_output import IEndpoint as endpoint_module  # noqa: E402
-from text_output.IEndpoint import IEndpoint  # noqa: E402
+from text_output import IGlobal as global_module  # noqa: E402
+from text_output import IInstance as instance_module  # noqa: E402
+from text_output import IValidator as validator_module  # noqa: E402
+from text_output import smb as smb_module  # noqa: E402
+from text_output.IGlobal import IGlobal  # noqa: E402
 from text_output.IInstance import IInstance  # noqa: E402
+from text_output.IValidator import IValidator  # noqa: E402
 
 SERVER = 'files.example.com'
 USER_A = ('DOMAIN\\alice', 'alice-secret')
@@ -108,37 +114,44 @@ def smb_calls():
 
 @pytest.fixture
 def recorded(monkeypatch):
-    """Capture engLib.error / engLib.warning instead of reporting to the engine."""
-    calls = {'error': [], 'warning': []}
-    monkeypatch.setattr(endpoint_module.engLib, 'error', lambda *a, **k: calls['error'].append(a))
-    monkeypatch.setattr(endpoint_module.engLib, 'warning', lambda *a, **k: calls['warning'].append(a))
-    monkeypatch.setattr(endpoint_module.engLib, 'debug', lambda *a, **k: None, raising=False)
+    """Capture the validator's warning instead of reporting to the engine; a config mistake raises instead."""
+    calls = {'warning': []}
+    monkeypatch.setattr(validator_module, 'warning', lambda *a, **k: calls['warning'].append(a))
+    monkeypatch.setattr(smb_module, 'debug', lambda *a, **k: None)
     return calls
 
 
-def make_endpoint(user=USER_A, task_type='action'):
-    """Build an IEndpoint over a stub carrying its parameters; no engine object is needed."""
+def node_config(user=USER_A):
+    """The node's resolved configuration for one user: what ``self.config`` serves."""
     username, password = user
-    endpoint = IEndpoint.__new__(IEndpoint)
-    endpoint.endpoint = types.SimpleNamespace(
-        parameters={
-            'server': SERVER,
-            'username': username,
-            'password': password,
-            'storePath': 'share/folder',
-            'anonymize': False,
-        },
-        jobConfig={'type': task_type},
-    )
-    return endpoint
+    return {
+        'server': SERVER,
+        'username': username,
+        'password': password,
+        'storePath': 'share/folder',
+        'anonymize': False,
+    }
 
 
-def make_instance(endpoint):
-    """Build an IInstance bound to the given endpoint, ready to write one object."""
+def make_global(user=USER_A):
+    """Build an IGlobal (not yet started) over the configuration for one user; no engine object is needed."""
+    glb = IGlobal()
+    # The seam IGlobalBase.config reads: its cached node-facing view
+    glb._config_restricted = node_config(user)
+    return glb
+
+
+def make_validator(user=USER_A):
+    """Build the node's IValidator over the configuration for one user, as the engine does in CONFIG mode."""
+    validator = IValidator()
+    validator._config_restricted = node_config(user)
+    return validator
+
+
+def make_instance(glb):
+    """Build an IInstance bound to the given global, ready to write one object."""
     instance = IInstance()
-    instance.instance = types.SimpleNamespace(targetObjectPath='share/folder/sub/report')
-    instance.IEndpoint = endpoint
-    instance.TRANFORM_KEY_TAG_NAME = f'text-output://{SERVER}/status'
+    instance.IGlobal = glb
     instance.target_dir_path = None
     return instance
 
@@ -166,13 +179,10 @@ def _entry():
     return _Entry()
 
 
-def write_one_object(endpoint, monkeypatch):
+def write_one_object(glb, monkeypatch):
     """Run one object through open/writeText/close, so every share call is made."""
-    import text_output.IInstance as instance_module
-
-    monkeypatch.setattr(instance_module.engLib, 'debug', lambda *a, **k: None, raising=False)
-    endpoint.settings_changed_value = True
-    instance = make_instance(endpoint)
+    monkeypatch.setattr(instance_module, 'debug', lambda *a, **k: None)
+    instance = make_instance(glb)
     instance.open(_entry())
     instance.writeText('body')
     instance.close()
@@ -208,12 +218,12 @@ def assert_every_call_names(calls, user):
 
 
 # -----------------------------------------------------------------------------
-# Every share call names the endpoint's own user
+# Every share call names the global's own user
 # -----------------------------------------------------------------------------
 
 
 def test_connect_names_the_configured_user_on_every_call(smb_calls, recorded):
-    make_endpoint().beginEndpoint()
+    make_global().beginGlobal()
 
     names = [name for name, _a, _k in smb_calls]
     assert 'register_session' in names
@@ -222,23 +232,23 @@ def test_connect_names_the_configured_user_on_every_call(smb_calls, recorded):
 
 
 def test_writing_an_object_names_the_configured_user_on_every_call(smb_calls, recorded, monkeypatch):
-    run_endpoint(make_endpoint(), monkeypatch)
+    run_global(make_global(), monkeypatch)
 
     names = {name for name, _a, _k in smb_calls}
     assert {'stat', 'makedirs', 'open_file'} <= names
     assert_every_call_names(smb_calls, USER_A)
 
 
-def test_two_endpoints_on_one_server_each_name_their_own_user(smb_calls, recorded, monkeypatch):
+def test_two_globals_on_one_server_each_name_their_own_user(smb_calls, recorded, monkeypatch):
     """A second configuration naming the same server never runs on the first one's user."""
-    first = make_endpoint(USER_A)
-    first.beginEndpoint()
+    first = make_global(USER_A)
+    first.beginGlobal()
     write_one_object(first, monkeypatch)
     first_calls = list(smb_calls)
     smb_calls.clear()
 
-    second = make_endpoint(USER_B)
-    second.beginEndpoint()
+    second = make_global(USER_B)
+    second.beginGlobal()
     write_one_object(second, monkeypatch)
 
     assert_every_call_names(first_calls, USER_A)
@@ -260,31 +270,33 @@ EMPTY_CREDENTIALS = [
 @pytest.mark.parametrize('user', [pytest.param(('DOMAIN\\alice', ''), id='no-password')])
 @pytest.mark.parametrize('syntax_only', [True, False])
 def test_validation_refuses_empty_credentials(smb_calls, recorded, user, syntax_only):
-    make_endpoint(user, task_type='config').validateConfig(syntaxOnly=syntax_only)
+    with pytest.raises(ValueError):
+        make_validator(user).validateConfig(syntaxOnly=syntax_only)
 
-    assert recorded['error'], 'empty credentials must fail validation'
+    assert not recorded['warning'], 'empty credentials must fail validation, not be downgraded to a warning'
     assert smb_calls == [], 'validation must not reach the share without credentials'
 
 
 @pytest.mark.parametrize('user', EMPTY_CREDENTIALS)
 def test_start_refuses_empty_credentials(smb_calls, recorded, user):
+    glb = make_global(user)
     with pytest.raises(ValueError, match='(?i)user name and password'):
-        make_endpoint(user).beginEndpoint()
+        glb.beginGlobal()
 
     assert smb_calls == [], 'start must not reach the share without credentials'
+    assert glb.target is None, 'a refused start keeps no target'
 
 
 @pytest.mark.parametrize('user', [pytest.param(('DOMAIN\\alice', ''), id='no-password')])
 def test_writing_refuses_empty_credentials(smb_calls, recorded, monkeypatch, user):
     """A write with no configured user fails the object and never reaches the share."""
-    import text_output.IInstance as instance_module
-
-    monkeypatch.setattr(instance_module.engLib, 'debug', lambda *a, **k: None, raising=False)
-    endpoint = make_endpoint(user)
-    endpoint.settings_changed_value = True
-    # The endpoint's cache is open, so the credential check alone refuses the write
-    endpoint.smb_connection_cache = {}
-    instance = make_instance(endpoint)
+    monkeypatch.setattr(instance_module, 'debug', lambda *a, **k: None)
+    glb = make_global(user)
+    # A target that skipped the start's checks, with its cache open, so the
+    # credential check alone refuses the write
+    glb.target = smb_module.SmbTarget(glb.config)
+    glb.target.smb_connection_cache = {}
+    instance = make_instance(glb)
     entry = _entry()
     instance.open(entry)
     instance.writeText('body')
@@ -299,7 +311,7 @@ def test_writing_refuses_empty_credentials(smb_calls, recorded, monkeypatch, use
 def test_password_whitespace_around_text_is_kept(smb_calls, recorded, monkeypatch):
     """Only a password of nothing but whitespace is refused; one with text is sent exactly as configured."""
     user = ('DOMAIN\\alice', ' pass word ')
-    run_endpoint(make_endpoint(user), monkeypatch)
+    run_global(make_global(user), monkeypatch)
 
     assert_every_call_names(smb_calls, user)
 
@@ -320,8 +332,8 @@ class _SignInRefused(Exception):
         pytest.param('stat', ConnectionRefusedError(111, 'refused'), id='unreachable'),
     ],
 )
-def test_failed_start_closes_its_own_cache(smb_calls, recorded, failing_call, failure):
-    """A start that fails once its connection is in the cache closes that cache itself, without endEndpoint."""
+def test_failed_start_closes_its_own_cache(smb_calls, recorded, monkeypatch, failing_call, failure):
+    """A start that fails once its connection is in the cache closes that cache itself, without endGlobal."""
 
     def registering(server, **kwargs):
         smb_calls.append(('register_session', (server,), kwargs))
@@ -338,23 +350,36 @@ def test_failed_start_closes_its_own_cache(smb_calls, recorded, failing_call, fa
 
     smb_calls.module.register_session = registering
     smb_calls.module.stat = stat
-    endpoint = make_endpoint()
+
+    # Keep the target the start builds, to look at its own state afterwards
+    built = []
+
+    class _KeptTarget(smb_module.SmbTarget):
+        def __init__(self, config):
+            super().__init__(config)
+            built.append(self)
+
+    monkeypatch.setattr(global_module, 'SmbTarget', _KeptTarget)
+    glb = make_global()
 
     with pytest.raises(type(failure)):
-        endpoint.beginEndpoint()
+        glb.beginGlobal()
 
     caches = caches_used(smb_calls)
     assert len(caches) == 1
     (cache,) = caches.values()
-    assert cache, 'the connection was registered in the endpoint cache'
+    assert cache, 'the connection was registered in the target cache'
     resets = reset_caches(smb_calls)
     assert len(resets) == 1 and resets[0] is cache, 'the failed start closes its own cache, and only it'
     assert smb_calls[-1][0] == RESET, 'the cache is closed after the last share call'
-    assert endpoint.smb_connection_cache is None
+    (target,) = built
+    assert target.smb_connection_cache is None
+    assert glb.target is None, 'a failed start keeps no target'
 
-    # An endEndpoint that does follow finds nothing left to close
+    # An endGlobal, or the target's own close, that does follow finds nothing left to close
     smb_calls.clear()
-    endpoint.endEndpoint()
+    glb.endGlobal()
+    target.close()
     assert smb_calls == []
 
 
@@ -384,58 +409,59 @@ def test_no_property_names_an_environment_variable():
 
 
 # -----------------------------------------------------------------------------
-# Each endpoint keeps its sessions in a cache of its own
+# Each global keeps its sessions in a cache of its own
 # -----------------------------------------------------------------------------
 
 
-def run_endpoint(endpoint, monkeypatch):
-    """Start the endpoint and write one object, as an action run does."""
-    endpoint.beginEndpoint()
-    write_one_object(endpoint, monkeypatch)
+def run_global(glb, monkeypatch):
+    """Start the global and write one object, as a pipeline run does."""
+    glb.beginGlobal()
+    write_one_object(glb, monkeypatch)
 
 
 def test_same_user_with_different_passwords_never_shares_a_session_cache(smb_calls, recorded, monkeypatch):
     """A second configuration naming the same server and user never reaches the first one's session."""
-    first = make_endpoint(('DOMAIN\\alice', 'first-password'))
-    run_endpoint(first, monkeypatch)
+    first = make_global(('DOMAIN\\alice', 'first-password'))
+    run_global(first, monkeypatch)
     first_caches = caches_used(smb_calls)
     smb_calls.clear()
 
-    second = make_endpoint(('DOMAIN\\alice', 'second-password'))
-    run_endpoint(second, monkeypatch)
+    second = make_global(('DOMAIN\\alice', 'second-password'))
+    run_global(second, monkeypatch)
     second_caches = caches_used(smb_calls)
 
-    assert len(first_caches) == 1, 'one endpoint uses one cache on every call'
-    assert len(second_caches) == 1, 'one endpoint uses one cache on every call'
+    assert len(first_caches) == 1, 'one global uses one cache on every call'
+    assert len(second_caches) == 1, 'one global uses one cache on every call'
     first_cache = next(iter(first_caches.values()))
     second_cache = next(iter(second_caches.values()))
     assert first_cache is not None and second_cache is not None, 'every call names its cache'
-    assert first_cache is not second_cache, 'two endpoints must never share a session cache'
+    assert first_cache is not second_cache, 'two globals must never share a session cache'
 
 
-def test_end_closes_the_endpoints_own_cache(smb_calls, recorded, monkeypatch):
-    endpoint = make_endpoint()
-    run_endpoint(endpoint, monkeypatch)
+def test_end_closes_the_globals_own_cache(smb_calls, recorded, monkeypatch):
+    glb = make_global()
+    run_global(glb, monkeypatch)
     (cache,) = caches_used(smb_calls).values()
     smb_calls.clear()
 
-    endpoint.endEndpoint()
+    glb.endGlobal()
 
     resets = reset_caches(smb_calls)
-    assert resets and all(reset is cache for reset in resets), 'end must close this endpoint cache, and only it'
+    assert resets and all(reset is cache for reset in resets), 'end must close this global cache, and only it'
     assert session_calls(smb_calls) == []
+    assert glb.target is None
 
 
 def test_end_closes_only_its_own_cache(smb_calls, recorded, monkeypatch):
-    first = make_endpoint(USER_A)
-    run_endpoint(first, monkeypatch)
+    first = make_global(USER_A)
+    run_global(first, monkeypatch)
     (first_cache,) = caches_used(smb_calls).values()
     smb_calls.clear()
-    second = make_endpoint(USER_B)
-    run_endpoint(second, monkeypatch)
+    second = make_global(USER_B)
+    run_global(second, monkeypatch)
     smb_calls.clear()
 
-    second.endEndpoint()
+    second.endGlobal()
 
     resets = reset_caches(smb_calls)
     assert resets, 'end must close a cache'
@@ -443,7 +469,8 @@ def test_end_closes_only_its_own_cache(smb_calls, recorded, monkeypatch):
 
 
 def test_validation_probe_closes_its_cache_on_success(smb_calls, recorded):
-    make_endpoint(task_type='config').validateConfig(syntaxOnly=False)
+    # A clean probe returns: it does not raise
+    make_validator().validateConfig(syntaxOnly=False)
 
     caches = caches_used(smb_calls)
     assert len(caches) == 1, 'the probe uses one cache on every call'
@@ -451,7 +478,7 @@ def test_validation_probe_closes_its_cache_on_success(smb_calls, recorded):
     assert cache is not None, 'the probe must not use the process-wide pool'
     assert reset_caches(smb_calls) and all(reset is cache for reset in reset_caches(smb_calls))
     assert smb_calls[-1][0] == RESET, 'the probe closes its cache after its last call'
-    assert not recorded['error']
+    assert not recorded['warning']
 
 
 @pytest.mark.parametrize(
@@ -467,7 +494,8 @@ def test_validation_probe_closes_its_cache_on_failure(smb_calls, recorded, failu
 
     smb_calls.module.stat = failing_stat
 
-    make_endpoint(task_type='config').validateConfig(syntaxOnly=False)
+    # Neither failure is classified as a config mistake (the fake smbprotocol has no NtStatus): it warns
+    make_validator().validateConfig(syntaxOnly=False)
 
     caches = caches_used(smb_calls)
     assert len(caches) == 1

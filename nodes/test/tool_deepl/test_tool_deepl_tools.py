@@ -22,7 +22,7 @@ import pytest
 
 from test.framework.controls import bind_call, control_config
 
-_LOGICAL_TYPE = 'tool_deepl'
+_LOGICAL_TYPE = 'rocketride.tool_deepl'
 
 #: The control's client, as the recorder sees it: the node passes it, never builds one.
 _CLIENT = object()

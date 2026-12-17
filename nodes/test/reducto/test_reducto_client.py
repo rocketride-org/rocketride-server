@@ -246,7 +246,7 @@ def node(request, monkeypatch):
 def _iglobal(node, monkeypatch, fields=None):
     """A control's IGlobal; ``self.server`` serves it a Reducto connection with ``fields`` (none: no connection)."""
     iglobal = node.IGlobal()
-    iglobal._config_restricted = control_config('reducto')
+    iglobal._config_restricted = control_config('rocketride.reducto')
     iglobal.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
     iglobal.stand_in = StandInServer({} if fields is None else {'reducto': fields})
     # ``server`` is a property of the engine's base class: the node's own class shadows it

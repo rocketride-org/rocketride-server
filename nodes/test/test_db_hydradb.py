@@ -329,7 +329,7 @@ def _iglobal(node, monkeypatch, conn_config):
     # The node's own httpx client: a stand-in recording how it was built
     monkeypatch.setattr(node.iglobal_mod, 'httpx', SimpleNamespace(Client=_Http))
     g = node.iglobal_mod.IGlobal()
-    g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig=conn_config)
+    g.glb = SimpleNamespace(logicalType='rocketride.db_hydradb', connConfig=conn_config)
     return g
 
 

@@ -110,6 +110,10 @@ def test_validate_sends_app_in_place_of_a_pipeline():
             lambda c: c.use(app=APP, pipeline={'schema': 2, 'components': []}),
             'exactly one of pipeline, filepath or app',
         ),
+        (
+            lambda c: c.use(pipeline={'schema': 2, 'components': [], 'project_id': 'p'}, filepath='x.pipe'),
+            'exactly one of pipeline, filepath or app',
+        ),
         (lambda c: c.use(app=APP, token='renamed'), 'takes no token'),
         (lambda c: c.submit(app=APP, name='acme.docBrain'), 'exactly one of name, pipeline, filepath or app'),
         (lambda c: c.submit(app=APP, app_id='store.viewer'), 'takes no app_id'),

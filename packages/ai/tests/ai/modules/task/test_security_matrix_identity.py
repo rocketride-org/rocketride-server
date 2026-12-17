@@ -38,6 +38,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from rocketride import EVENT_TYPE
+from starlette.datastructures import QueryParams
 
 from ai.account.models import AccountInfo
 from ai.modules.task.address import (
@@ -165,7 +166,7 @@ def _pipeline(*components: str, source='parsePDF', project_id='docBrain'):
         'schema': 2,
         'project_id': project_id,
         'source': source,
-        'components': [{'id': cid, 'provider': 'webhook', 'config': {}} for cid in components],
+        'components': [{'id': cid, 'provider': 'rocketride.webhook', 'config': {}} for cid in components],
     }
 
 
@@ -799,7 +800,8 @@ async def test_s10_reserved_query_names_never_reach_the_door(reserved):
 
     request = MagicMock()
     request.path_params = {'address': 'acme.docBrain.parsePDF'}
-    request.query_params = {reserved: 'x', 'question': 'hi'}
+    # The door reads repeated keys through starlette's QueryParams, as a live request carries
+    request.query_params = QueryParams({reserved: 'x', 'question': 'hi'})
     request.state.account = _account()
     request.app.state.server.get_port = MagicMock(return_value=9999)
     request.headers = {'Content-Type': 'application/octet-stream'}
@@ -821,7 +823,7 @@ async def test_s10_bare_door_needs_a_single_endpoint_key():
     def _request(account):
         request = MagicMock()
         request.path_params = {}
-        request.query_params = {}
+        request.query_params = QueryParams('')
         request.state.account = account
         request.app.state.server.get_port = MagicMock(return_value=9999)
         request.headers = {'Content-Type': 'application/octet-stream'}

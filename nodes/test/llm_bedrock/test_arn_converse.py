@@ -231,7 +231,7 @@ def _driver(model: str, provider=None):
         'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
-    schema = rocketlib.getServiceSchema('llm_bedrock')
+    schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
     chat = module.Chat('llm_bedrock', resolveConfig(schema, config), {})
     chat.getTokens = lambda value: (len(value) + 3) // 4

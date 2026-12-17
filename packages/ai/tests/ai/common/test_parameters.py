@@ -33,11 +33,11 @@ from tests.rocketlib.schemas import DETECTOR
 #: Resolved schemas as the engine emits them: a leaf's ``param`` flag lives in
 #: the ``params`` descriptors only.
 SCHEMAS = {
-    'webhook': {
-        'properties': [{'name': 'type', 'path': 'type', 'type': 'constant', 'default': 'webhook'}],
+    'rocketride.webhook': {
+        'properties': [{'name': 'type', 'path': 'type', 'type': 'constant', 'default': 'rocketride.webhook'}],
         'params': [],
     },
-    'depth_estimate': {
+    'rocketride.depth_estimate': {
         'properties': [
             {'name': 'max_edge', 'path': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1},
             {
@@ -48,9 +48,9 @@ SCHEMAS = {
         ],
         'params': [{'field': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1, 'tool': True}],
     },
-    'detector': DETECTOR,
+    'rocketride.detector': DETECTOR,
     # A selector with three choices, each carrying its own windowSize: one short name, three settings
-    'windowed': {
+    'rocketride.windowed': {
         'properties': [
             {
                 'name': 'method',
@@ -101,9 +101,9 @@ def catalog(monkeypatch):
 
 def _pipeline(**kwargs):
     components = [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
-        {'id': 'depth_1', 'provider': 'depth_estimate', 'config': {}},
-        {'id': 'detect_1', 'provider': 'detector', 'config': {'iqr': {'quantiles': 4}}},
+        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}},
+        {'id': 'depth_1', 'provider': 'rocketride.depth_estimate', 'config': {}},
+        {'id': 'detect_1', 'provider': 'rocketride.detector', 'config': {'iqr': {'quantiles': 4}}},
     ]
     return {'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': components, **kwargs}
 
@@ -172,7 +172,7 @@ def test_a_schema_path_names_the_leaf_too(catalog):
 
 def test_a_component_that_does_not_resolve_is_not_a_second_error(catalog):
     pipeline = _pipeline(parameters={'x': 'ghost_1.key'})
-    pipeline['components'].append({'id': 'ghost_1', 'provider': 'unknown_node', 'config': {}})
+    pipeline['components'].append({'id': 'ghost_1', 'provider': 'rocketride.unknown_node', 'config': {}})
     assert parameters.validate_parameters(pipeline) == []
 
 
@@ -188,7 +188,7 @@ def test_a_selector_and_a_leaf_of_any_branch_may_be_exposed(catalog):
 def _windowed(**parameters):
     """A pipeline with one ``windowed`` node, ``det``, and the given map."""
     pipeline = _pipeline(parameters=parameters)
-    pipeline['components'].append({'id': 'det', 'provider': 'windowed', 'config': {}})
+    pipeline['components'].append({'id': 'det', 'provider': 'rocketride.windowed', 'config': {}})
     return pipeline
 
 
@@ -329,6 +329,15 @@ def test_an_entry_that_names_no_parameter_leaf_is_left_out(catalog):
     )
     # An unknown component, a secret, a leaf without the param flag and a malformed target tell nothing
     assert [entry['name'] for entry in parameters.describe_parameters(pipeline)] == ['maxEdge']
+
+
+def test_a_list_parameter_names_the_type_of_its_items(catalog):
+    # A text caller (the HTTP doors' query string) converts each item by it;
+    # an item that is a group of fields names no single type
+    pipeline = _pipeline(parameters={'frames': 'detect_1.frames', 'rules': 'detect_1.rules'})
+    described = {entry['name']: entry for entry in parameters.describe_parameters(pipeline)}
+    assert described['frames']['type'] == 'array' and described['frames'].get('items') == {'type': 'integer'}
+    assert 'items' not in described['rules']
 
 
 def test_a_pipeline_without_a_map_has_no_parameters(catalog):

@@ -594,7 +594,7 @@ def _global(monkeypatch, cfg, client=None):
     monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _ControlPlane(**kwargs), raising=False)
     glb = mod.IGlobal()
     # The stored config; self.config resolves it through the engine's schema for tool_tenki.
-    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig=dict(cfg))
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig=dict(cfg))
     return glb, built
 
 
@@ -803,7 +803,9 @@ def test_the_control_plane_channel_follows_no_environment_proxy_and_keeps_the_sd
     # The real SDK client in place of the stub this module loads the node with; the node's own code builds the rest
     monkeypatch.setattr(mod, 'Client', sdk.Client)
     glb = mod.IGlobal()
-    glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, 'base_url': 'https://api.luxor.ai'})
+    glb.glb = SimpleNamespace(
+        logicalType='rocketride.tool_tenki', connConfig={'apikey': _KEY, 'base_url': 'https://api.luxor.ai'}
+    )
     glb.beginGlobal()
 
     assert [name for name, _ in built] == ['secure_channel']  # one channel: the control plane's
@@ -937,7 +939,7 @@ def _editor_warnings(monkeypatch, cfg):
     told = []
     monkeypatch.setattr(validator_mod, 'warning', lambda message, *a, **kw: told.append(str(message)))
     validator = validator_mod.IValidator()
-    validator.glb = SimpleNamespace(logicalType='tool_tenki', connConfig={'apikey': _KEY, **cfg})
+    validator.glb = SimpleNamespace(logicalType='rocketride.tool_tenki', connConfig={'apikey': _KEY, **cfg})
     validator.validateConfig()
     return told
 

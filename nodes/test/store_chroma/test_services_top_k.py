@@ -42,7 +42,7 @@ _CHROMA_PY = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'store_chro
 
 def _resolve(conn_config):
     """Resolve a node config exactly as IGlobal.beginGlobal() would."""
-    schema = rocketlib.getServiceSchema('chroma')
+    schema = rocketlib.getServiceSchema('rocketride.chroma')
     assert schema is not None, 'chroma is not registered with the engine'
     return resolveConfig(schema, conn_config)
 
@@ -80,7 +80,7 @@ def _leaves(properties, out):
 
 def _top_k_leaf() -> dict:
     """The resolved top_k leaf: a root field, so its path carries no branch prefix."""
-    leaves = _leaves(rocketlib.getServiceSchema('chroma')['properties'], {})
+    leaves = _leaves(rocketlib.getServiceSchema('rocketride.chroma')['properties'], {})
     assert 'top_k' in leaves, f'top_k must be a root field; leaves: {sorted(leaves)}'
     return leaves['top_k']
 

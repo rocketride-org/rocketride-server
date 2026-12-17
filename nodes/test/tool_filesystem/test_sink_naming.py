@@ -30,7 +30,7 @@ def _load_services(name='services.tool.json'):
 class TestServicesContract:
     def test_source_variant_identity(self):
         d = _load_services('services.source.json')
-        assert d['protocol'] == 'filestore_source://'
+        assert d['protocol'] == 'rocketride.filestore_source://'
         assert d['title'] == 'File Store Source'
         assert d['classType'] == ['source']
         assert d['register'] == 'endpoint'

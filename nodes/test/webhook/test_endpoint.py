@@ -40,7 +40,7 @@ def _make_endpoint():
     ep = IEndpoint.__new__(IEndpoint)
     ep.target = MagicMock(name='target-endpoint')
     ep.endpoint = MagicMock(name='endpoint')
-    ep.endpoint.logicalType = 'webhook'
+    ep.endpoint.logicalType = 'rocketride.webhook'
     return ep
 
 

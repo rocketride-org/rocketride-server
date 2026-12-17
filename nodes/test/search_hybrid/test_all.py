@@ -563,7 +563,7 @@ class TestIGlobalAlphaClamp:
         from rocketlib.config import ConfigError
 
         ig = IGlobal.__new__(IGlobal)
-        ig.glb = types.SimpleNamespace(logicalType='search_hybrid', connConfig=bad_cfg)
+        ig.glb = types.SimpleNamespace(logicalType='rocketride.search_hybrid', connConfig=bad_cfg)
 
         # The control's stored values resolve with its config, whichever door reads it first
         with pytest.raises(ConfigError) as exc:
@@ -575,13 +575,14 @@ class TestIGlobalAlphaClamp:
         import types
 
         ig = IGlobal.__new__(IGlobal)
-        ig.glb = types.SimpleNamespace(logicalType='search_hybrid', connConfig={'profile': 'semantic'})
+        ig.glb = types.SimpleNamespace(logicalType='rocketride.search_hybrid', connConfig={'profile': 'semantic'})
         settings = ig.config.overlay(None)
         assert (settings.alpha, settings.top_k, settings.rrf_k) == (0.8, 10, 60)
 
         ig = IGlobal.__new__(IGlobal)
         ig.glb = types.SimpleNamespace(
-            logicalType='search_hybrid', connConfig={'profile': 'semantic', 'semantic': {'alpha': 0.6}, 'top_k': 3}
+            logicalType='rocketride.search_hybrid',
+            connConfig={'profile': 'semantic', 'semantic': {'alpha': 0.6}, 'top_k': 3},
         )
         settings = ig.config.overlay(None)
         assert (settings.alpha, settings.top_k) == (0.6, 3)
@@ -883,3 +884,37 @@ class TestIInstanceMissingScores:
 
         # A real 0.0 stays 0.0; a missing score stays None. The two must not collapse.
         assert captured['vector_scores'] == [0.9, None, 0.0]
+
+
+# ===========================================================================
+# The documents a question holds are ranked
+# ===========================================================================
+
+
+class TestTheQuestionsDocumentsAreRanked:
+    """The hybrid rerank ranks every document on the question it receives, as a client sends it."""
+
+    def test_the_documents_a_sent_question_holds_are_ranked_and_emitted(self, search_hybrid_pkg):
+        """A question parsed from a client's JSON with two documents: both are ranked and emitted."""
+        pkg = search_hybrid_pkg
+        question = pkg.Question.model_validate(
+            {
+                'type': 'keyword',
+                'questions': [{'text': 'refund policy'}],
+                'documents': [
+                    {'page_content': 'shipping takes a week', 'score': 0.4},
+                    {'page_content': 'the refund policy allows 30 days', 'score': 0.8},
+                ],
+            }
+        )
+        inst, downstream = pkg.make_instance(engine=HybridSearchEngine(alpha=0.5))
+
+        # Only the documents lane is wired
+        downstream.hasListener.side_effect = lambda lane: lane == 'documents'
+
+        inst.writeQuestions(question)
+
+        # Both documents were ranked and emitted, the one matching the query first
+        downstream.writeDocuments.assert_called_once()
+        (emitted,) = downstream.writeDocuments.call_args[0]
+        assert [doc.page_content for doc in emitted] == ['the refund policy allows 30 days', 'shipping takes a week']

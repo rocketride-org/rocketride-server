@@ -203,14 +203,13 @@ A local build only checks that the app compiles. Nothing serves `./dist/`, and h
 
 ## The App Manifest
 
-Declared in `package.json` under the `appManifest` key. This metadata is available at boot without loading the app bundle, used for the app store, authentication gating, and settings.
+Declared in `package.json` under the `appManifest` key. This metadata is available at boot without loading the app bundle, used for the app store, authentication gating, and settings. It has no status-bar or header switch: the status bar is the `<AppLayout showStatus>` prop, and a `publisher`, `showHeader` or `showStatusBar` key written here is not read.
 
 ```typescript
 interface AppManifest {
-  /** Stable unique identifier (e.g. 'rocketride.myApp'). */
+  /** The app's slug (e.g. 'myApp'). The deploying organization's developer id is attached at deploy
+      ('acme.myApp'); a prefix written here is discarded. The store derives the publisher from it. */
   id: string;
-  /** Publisher name shown in the app store (e.g. 'My Company'). */
-  publisher?: string;
   /** Display name shown in the app switcher. */
   name: string;
   /** Short description for the app store. */
@@ -225,10 +224,6 @@ interface AppManifest {
   shells?: string[];
   /** When false, the app runs without authentication. Default: true. */
   authenticated?: boolean;
-  /** When false, the shell header (app name/icon in the sidebar) is hidden. Default: true. */
-  showHeader?: boolean;
-  /** When false, the status bar is hidden for this app. Default: true. */
-  showStatusBar?: boolean;
   /** Settings contribution (VSCode `contributes.configuration` shape). Shown in the shell's Settings overlay. */
   contributes?: { configuration?: AppConfiguration };
   /** Internal: MF module identifier (derived from id). */

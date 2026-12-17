@@ -2782,11 +2782,11 @@ def test_the_gates_are_the_controls_config():
 
     from .framework.controls import control_config, resolved_config
 
-    config = control_config('db_hotdata', {'allow_execute': True, 'allow_destructive_load': True})
+    config = control_config('rocketride.db_hotdata', {'allow_execute': True, 'allow_destructive_load': True})
     assert (config.allow_execute, config.allow_destructive_load) == (True, True)
     for key in ('allow_execute', 'allow_destructive_load'):
         with pytest.raises(ConfigError):
-            resolved_config('db_hotdata').overlay({key: True})
+            resolved_config('rocketride.db_hotdata').overlay({key: True})
 
     g = _begun(allow_execute=True, allow_destructive_load=True)
     try:

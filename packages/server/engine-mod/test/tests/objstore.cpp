@@ -171,7 +171,7 @@ json::Value s3Connection(TextView endpoint, bool withSessionToken = false) {
 //-------------------------------------------------------------------------
 json::Value objstoreService(TextView mode, TextView extra = "{}") {
     auto service = json::parse(_ts(
-        R"({"type": "objstore", "name": "S3", "mode": ")", mode,
+        R"({"type": "rocketride.objstore", "name": "S3", "mode": ")", mode,
         R"(", "parameters": {}, "buckets": ["photos", "docs"],
             "include": ["photos/2024/*", "docs/*"],
             "credential": {"control": "=control/)",
@@ -356,7 +356,7 @@ int closedPort() {
 Entry objectEntry(TextView path) {
     Url url;
     REQUIRE_NO_ERROR(
-        Url::toUrl("objstore"_itv, engine::store::Path{path}, url));
+        Url::toUrl("rocketride.objstore"_itv, engine::store::Path{path}, url));
     Entry entry{url};
     entry.size(ObjectBody.size());
     return entry;
@@ -1058,8 +1058,8 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
 
         // An entry whose url has no path segment at all
         Url url;
-        REQUIRE_NO_ERROR(
-            Url::toUrl("objstore"_itv, engine::store::Path{""}, url));
+        REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv,
+                                    engine::store::Path{""}, url));
         Entry empty{url};
 
         auto stat = (*pipe)->stat(empty);
@@ -1163,9 +1163,9 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
         // 403 - and a store behind an untrusted CA gave the SDK's raw
         // text with no sentence naming the CA field
         {
-            auto nullJob = jobFor(json::parse(R"({"type": "null",
-                "mode": "target", "key": "null://Null", "name": "Null",
-                "parameters": {}})")
+            auto nullJob = jobFor(json::parse(R"({"type": "rocketride.null",
+                "mode": "target", "key": "rocketride.null://Null",
+                "name": "Null", "parameters": {}})")
                                       .value());
             auto nullTarget = IServiceEndpoint::getTargetEndpoint(
                 {.jobConfig = nullJob,
@@ -1259,8 +1259,8 @@ TEST_CASE("objstore: every operation that names a bucket refuses one the node "
     SECTION("a read") {
         // Rendered into a target that keeps nothing: the read is refused
         // before the first byte is asked for
-        auto nullJob = jobFor(json::parse(R"({"type": "null",
-            "mode": "target", "key": "null://Null", "name": "Null",
+        auto nullJob = jobFor(json::parse(R"({"type": "rocketride.null",
+            "mode": "target", "key": "rocketride.null://Null", "name": "Null",
             "parameters": {}})")
                                   .value());
         auto target = IServiceEndpoint::getTargetEndpoint(
@@ -1417,8 +1417,9 @@ TEST_CASE("objstore: gets an object from the provider, its session token "
     // MUST is proved by the list test's prefix: the SDK drops an empty path
     // segment itself, so a GET passed on the old code too)
     Url url;
-    REQUIRE_NO_ERROR(Url::toUrl(
-        "objstore"_itv, engine::store::Path{"photos/2024/a.txt"}, url));
+    REQUIRE_NO_ERROR(Url::toUrl("rocketride.objstore"_itv,
+                                engine::store::Path{"photos/2024/a.txt"},
+                                url));
     Entry entry{url};
     entry.size(ObjectBody.size());
 
@@ -1943,7 +1944,7 @@ TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
     for (const auto *bucket :
          {"logs with space", "logs+2024", "l@gs", "logs#x", "café"}) {
         INFO("aws bucket " << bucket);
-        auto ccode = validate("aws", bucket);
+        auto ccode = validate("rocketride.aws", bucket);
         REQUIRE(ccode);
         REQUIRE(ccode.message().find("can only hold letters, numbers, "
                                      "periods, hyphens and underscores") !=
@@ -1956,9 +1957,9 @@ TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
          std::vector<Text>{"my.logs-2024", "ab", "My_Legacy.Bucket", "a..b",
                            "192.168.5.4", Text(255, 'a')}) {
         INFO("aws bucket " << bucket);
-        REQUIRE_NO_ERROR(validate("aws", bucket));
+        REQUIRE_NO_ERROR(validate("rocketride.aws", bucket));
     }
-    REQUIRE_NO_ERROR(validate("objstore", "logs with space"));
+    REQUIRE_NO_ERROR(validate("rocketride.objstore", "logs with space"));
     REQUIRE(provider.requests().empty());
 }
 
@@ -2107,7 +2108,8 @@ TEST_CASE(
     size_t checked = 0;
     for (const auto &one : stateKeyCases()) {
         const auto service = one["service"].asString();
-        if (service != "objstore" && service != "aws") continue;
+        if (service != "rocketride.objstore" && service != "rocketride.aws")
+            continue;
         if (one["stateKey"].isNull() || one["oldDiffers"].asBool()) continue;
         INFO(one["name"].asString());
         const auto url = one["old"]["url"].asString();
@@ -2123,6 +2125,7 @@ TEST_CASE(
     REQUIRE(checked >= 6);
 
     // A node never converted keys by its buckets, as before
-    REQUIRE(endpointKeyOf("objstore", false, {}) == "s3/docs,photos");
+    REQUIRE(endpointKeyOf("rocketride.objstore", false, {}) ==
+            "s3/docs,photos");
     REQUIRE(provider.requests().empty());
 }

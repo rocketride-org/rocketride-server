@@ -48,7 +48,7 @@ Wire the LLM to the node's `llm` connection and tools to `tool`, as for any
 agent. Wire each Subagent to the Manager's `crewai` connection:
 
 ```json
-{ "id": "subagent_1", "provider": "agent_crewai_subagent",
+{ "id": "subagent_1", "provider": "rocketride.agent_crewai_subagent",
   "control": [{ "classType": "crewai", "from": "manager_1" }] }
 ```
 

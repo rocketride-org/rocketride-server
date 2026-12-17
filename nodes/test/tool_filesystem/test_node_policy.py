@@ -71,7 +71,7 @@ def call_of(control, params=None):
 
 @pytest.mark.parametrize(
     'logical_type,keys',
-    [('tool_filesystem', TOOL_SETTINGS), ('filestore', SINK_SETTINGS)],
+    [('rocketride.tool_filesystem', TOOL_SETTINGS), ('rocketride.filestore', SINK_SETTINGS)],
 )
 def test_a_call_cannot_send_a_setting(logical_type, keys):
     """The engine refuses each setting as a call's parameter: it is no longer one."""
@@ -86,7 +86,9 @@ def test_a_call_cannot_send_a_setting(logical_type, keys):
 
 def test_a_call_cannot_turn_a_gate_on_or_widen_the_whitelist():
     """A call that sends the old parameters, or whose settings say otherwise, keeps the control's policy."""
-    control = control_for('tool_filesystem', {'allowWrite': False, 'pathWhitelist': [{'whitelistPattern': '^docs/'}]})
+    control = control_for(
+        'rocketride.tool_filesystem', {'allowWrite': False, 'pathWhitelist': [{'whitelistPattern': '^docs/'}]}
+    )
     widening = {'allowDelete': True, 'allowWrite': True, 'pathWhitelist': []}
 
     sent = call_of(control, widening)
@@ -126,7 +128,7 @@ SWITCH_DEFAULTS = {
 def test_a_switch_reads_through_the_resolved_view(switch, stored):
     """As a control starts: absent and None take the schema's default, false and true are read as written."""
     config = {} if stored == 'absent' else {switch: stored}
-    policy = control_for('tool_filesystem', config).policy
+    policy = control_for('rocketride.tool_filesystem', config).policy
     expected = SWITCH_DEFAULTS[switch] if stored in ('absent', None) else stored
     assert getattr(policy, f'allow_{switch[5:].lower()}') is expected
 
@@ -170,7 +172,7 @@ def test_a_blank_whitelist_row_is_skipped():
 
 def test_the_sink_reads_its_settings_from_the_configuration():
     control = control_for(
-        'filestore',
+        'rocketride.filestore',
         {
             'targetDir': 'exports/',
             'onConflict': 'overwrite',
@@ -194,7 +196,7 @@ def test_the_sink_reads_its_settings_from_the_configuration():
 
 def test_a_call_cannot_move_the_sink_replace_files_or_mint_a_longer_url():
     """A call that sends the old sink parameters writes where, and as, the control says."""
-    control = control_for('filestore', {'urlExpiresIn': 60})
+    control = control_for('rocketride.filestore', {'urlExpiresIn': 60})
     call = call_of(
         control, {'targetDir': 'tool_gcs/', 'onConflict': 'overwrite', 'emitUrl': True, 'urlExpiresIn': 3600}
     )
@@ -213,7 +215,7 @@ def test_a_call_cannot_move_the_sink_replace_files_or_mint_a_longer_url():
 
 
 def test_a_signed_url_lives_as_long_as_the_configuration_says():
-    call = call_of(control_for('filestore', {'emitUrl': True, 'urlExpiresIn': 60}), {'urlExpiresIn': 3600})
+    call = call_of(control_for('rocketride.filestore', {'emitUrl': True, 'urlExpiresIn': 60}), {'urlExpiresIn': 3600})
     assert call._sink_ref('output/report.txt')['url'] == 'https://x/signed'
     call.files.get_url.assert_called_once_with('output/report.txt', expires_in=60)
 
@@ -255,7 +257,7 @@ def test_a_sink_value_the_node_refuses_fails_the_start(stored, setting):
 
 def test_the_tool_definition_never_writes_through_the_sink_without_its_write_switch():
     """The sink's write is on only under the sink's definition; under the tool's it follows allowWrite."""
-    call = call_of(control_for('tool_filesystem', {'allowWrite': False}))
+    call = call_of(control_for('rocketride.tool_filesystem', {'allowWrite': False}))
     with pytest.raises(ValueError, match='write access is not enabled'):
         call._sink_write(b'd', 'report.txt')
     call.files.write.assert_not_called()

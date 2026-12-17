@@ -419,7 +419,7 @@ async def test_a_real_declarations_when_decides_whether_the_node_may_fetch(keyri
     """tool_slack's own services.json: its slack connection applies only while no webhook URL is set."""
     monkeypatch.setattr(task_credentials, 'node_credential', _REAL_NODE_CREDENTIAL)
     keyring.add('row-s', 'user', 'user-a', 'placeholder-slack-key', provider='slack')
-    control = _control('row-s', provider='tool_slack', type_name='slack')
+    control = _control('row-s', provider='rocketride.tool_slack', type_name='slack')
     control.config = [stored]
     engine = _bound(control)
 
@@ -656,7 +656,7 @@ def _login_row(keyring, row_id, owner, scopes):
 )
 async def test_another_callers_row_must_allow_what_the_node_needs(keyring, monkeypatch, allowed, served):
     """A db_postgres node for database hr: another caller's own connection is served only if it allows write and hr."""
-    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
     _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
     _login_row(keyring, 'row-b', 'user-b', allowed)
     engine = _bound(control, _caller('user-b'))
@@ -677,7 +677,7 @@ async def test_another_callers_row_must_allow_what_the_node_needs(keyring, monke
 @pytest.mark.parametrize(('allowed', 'served'), [((), False), (('docs',), True)])
 async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyring, monkeypatch, allowed, served):
     """The Qdrant store chooses its collection per call: a row listing none would refuse every call, so it is refused."""
-    control = _real_node_control(monkeypatch, 'qdrant', 'qdrant', {})
+    control = _real_node_control(monkeypatch, 'rocketride.qdrant', 'qdrant', {})
     assert control.credentials['store_1'].scopes.per_call
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
     keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key', scopes=allowed)
@@ -694,7 +694,7 @@ async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyrin
 @pytest.mark.asyncio
 async def test_the_controls_own_caller_still_gets_the_row_its_start_chose(keyring, monkeypatch):
     """The start checked the control's own row: its caller is served it as before, no ladder walked."""
-    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
     _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
     _login_row(keyring, 'row-b', 'user-b', ('write', 'hr'))
     keyring.choices.clear()
@@ -835,7 +835,7 @@ def logged(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_served_fetch_is_logged_by_its_ids_and_never_a_value(keyring, monkeypatch, logged):
     """The control's own caller and another caller: one line each, naming who and which row, quoting no field."""
-    control = _real_node_control(monkeypatch, 'db_postgres', 'postgres', {'database': 'hr'})
+    control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
     _login_row(keyring, 'row-a', 'user-a', ('write', 'read', 'hr'))
     _login_row(keyring, 'row-b', 'user-b', ('write', 'read', 'hr'))
     engine = _engine(control)
@@ -925,7 +925,7 @@ def _shaped(ids, rows, *, caller_id='user-a'):
     control = _control('', caller_id=caller_id)
     control.pipeline = {
         'schema': 2,
-        'components': [{'id': ids[0], 'provider': 'webhook'}]
+        'components': [{'id': ids[0], 'provider': 'rocketride.webhook'}]
         + [{'id': node_id, 'provider': 'store_qdrant'} for node_id in ids[1:]],
     }
     control.config = [{} for _ in ids]

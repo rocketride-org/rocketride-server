@@ -253,6 +253,40 @@ def test_begin_write_end_still_drains_normally():
     assert sys.modules['sounddevice'].stream_calls == ['stop', 'close']
 
 
+def test_a_failed_decoder_still_stops_and_closes_the_sound_stream():
+    """
+    The reader's stop() raises when ffmpeg exited nonzero by itself. The sound
+    device stream must still be stopped and closed, and the error must still
+    reach the caller of END.
+    """
+    from rocketlib import AVI_ACTION
+
+    player = _player_with_queued_audio()
+    # ffmpeg exited nonzero by itself: the reader's stop() raises after its cleanup
+    player._exit_code = 1
+    hw, stop_hw, callback_errors = _start_simulated_hardware(player)
+    errors = []
+
+    def _end():
+        """Send END, keeping what it raises."""
+        try:
+            player.writeAVI(AVI_ACTION.END, 'audio/wav', b'')
+        except Exception as e:  # noqa: BLE001 - recorded, asserted on below
+            errors.append(e)
+
+    t = threading.Thread(target=_end, daemon=True)
+    t.start()
+    t.join(timeout=5)
+    stop_hw.set()
+    hw.join(timeout=2)
+
+    assert not t.is_alive(), 'END did not return'
+    assert not callback_errors, f'callback thread raised unexpectedly: {callback_errors!r}'
+    assert len(errors) == 1 and 'exit code 1' in str(errors[0]), errors
+    assert sys.modules['sounddevice'].stream_calls == ['stop', 'close']
+    assert player._stream is None
+
+
 def test_stop_waiting_before_the_callback_leaves_only_its_own_sentinel():
     """
     Force the order a loaded machine can produce: stop() enters its drain loop

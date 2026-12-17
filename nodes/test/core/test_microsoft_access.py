@@ -133,7 +133,10 @@ def _view(logical_type, stored):
 
 @pytest.mark.parametrize(
     ('logical_type', 'spec', 'default', 'stored'),
-    [('tool_excel', EXCEL, 'write', {}), ('tool_outlook_mail', OUTLOOK_MAIL, 'modify', {'access': None})],
+    [
+        ('rocketride.tool_excel', EXCEL, 'write', {}),
+        ('rocketride.tool_outlook_mail', OUTLOOK_MAIL, 'modify', {'access': None}),
+    ],
     ids=['excel-absent', 'mail-none'],
 )
 def test_an_absent_or_none_tier_starts_with_the_schemas_default(logical_type, spec, default, stored):
@@ -142,7 +145,7 @@ def test_an_absent_or_none_tier_starts_with_the_schemas_default(logical_type, sp
 
 
 def test_a_stored_readonly_tier_starts_read_only():
-    access = resolve_control_access(_view('tool_excel', {'access': 'readonly'}), EXCEL)
+    access = resolve_control_access(_view('rocketride.tool_excel', {'access': 'readonly'}), EXCEL)
     assert (access.tier, access.can_write) == ('readonly', False)
 
 
@@ -151,14 +154,14 @@ def test_a_boolean_tier_never_starts():
     from rocketlib.config import ConfigError
 
     with pytest.raises((ConfigError, MicrosoftAccessError)):
-        resolve_control_access(_view('tool_onedrive', {'access': False}), ONEDRIVE)
+        resolve_control_access(_view('rocketride.tool_onedrive', {'access': False}), ONEDRIVE)
 
 
 #: Each gate, where it lives, and its schema default (off)
 GATES = [
-    ('tool_onedrive', ONEDRIVE, 'allowPublicSharing'),
-    ('tool_onedrive', ONEDRIVE, 'allowHardDelete'),
-    ('tool_outlook_mail', OUTLOOK_MAIL, 'allowHardDelete'),
+    ('rocketride.tool_onedrive', ONEDRIVE, 'allowPublicSharing'),
+    ('rocketride.tool_onedrive', ONEDRIVE, 'allowHardDelete'),
+    ('rocketride.tool_outlook_mail', OUTLOOK_MAIL, 'allowHardDelete'),
 ]
 
 

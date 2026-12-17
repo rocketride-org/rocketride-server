@@ -69,7 +69,7 @@ FAKE_ADDRESS = 'acme.proj-fake.src-fake'
 
 # The provider of the entry source use() answers with, and its service
 # definition: a source its callers send data to, as the webhook declares it.
-FAKE_SOURCE_PROVIDER = 'webhook'
+FAKE_SOURCE_PROVIDER = 'rocketride.webhook'
 FAKE_SOURCE_DEF = {'title': 'Webhook', 'classType': ['source', 'webhook'], 'sourceKind': 'request'}
 
 
@@ -150,15 +150,15 @@ class FakeEngineClient:
             if services is not None
             else {
                 'services': {
-                    'ocr': {
+                    'rocketride.ocr': {
                         'title': 'OCR',
-                        'protocol': 'ocr',
+                        'protocol': 'rocketride.ocr',
                         'classType': ['source'],
                         'description': 'Optical character recognition component',
                     },
-                    'anthropic': {
+                    'rocketride.anthropic': {
                         'title': 'Anthropic LLM',
-                        'protocol': 'anthropic',
+                        'protocol': 'rocketride.anthropic',
                         'classType': ['agent', 'tool'],
                         'description': 'Anthropic-backed LLM component',
                     },

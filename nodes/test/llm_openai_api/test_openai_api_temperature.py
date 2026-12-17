@@ -51,7 +51,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_openai_api import openai_client  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_openai_api'
+_LOGICAL_TYPE = 'rocketride.llm_openai_api'
 
 # What each endpoint answered a request carrying `temperature: 0` (status, body).
 OPENAI = (

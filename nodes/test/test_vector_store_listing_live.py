@@ -250,7 +250,7 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     # store_postgres registers as postgres; the reader opens its own session with a login on the same test database
     # (store_env skips unless RR_TEST_PG_DSN is set)
     login = _DirectLogin(os.environ['RR_TEST_PG_DSN'])
-    reader = type(store)('postgres', _resolved('postgres', _reader_config(store)), {}, login)
+    reader = type(store)('postgres', _resolved('rocketride.postgres', _reader_config(store)), {}, login)
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)
         stats = _tools(reader, allow_write=False).stats({})

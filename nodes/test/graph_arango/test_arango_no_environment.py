@@ -173,7 +173,7 @@ def _unstarted(node, token: str):
     """The node's global on a token login to the endpoint, as the engine builds it before the start."""
     glb = node.IGlobal.__new__(node.IGlobal)
     glb.glb = SimpleNamespace(
-        logicalType='db_arango',
+        logicalType='rocketride.db_arango',
         connConfig={'endpoint': _ENDPOINT, 'database': '_system', 'auth_method': 'token', 'token': {'token': token}},
     )
     return glb

@@ -42,7 +42,7 @@ def _iglobal(monkeypatch, server):
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(module.IGlobal, 'server', server)
     iglobal = module.IGlobal()
-    iglobal.glb = types.SimpleNamespace(logicalType='tool_cognee', connConfig={})
+    iglobal.glb = types.SimpleNamespace(logicalType='rocketride.tool_cognee', connConfig={})
     return iglobal
 
 

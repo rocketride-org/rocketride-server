@@ -2251,7 +2251,7 @@ assert 'secureParameters' not in dumped, dumped
 # The stack-only build EaaS runs at launch resolves the node the same way; the
 # source is not built there, so the custom node is a filter behind one
 source = {'pipeline': {'schema': 2, 'source': 's1', 'version': 1, 'components': [
-    {'id': 's1', 'provider': 'webhook', 'config': {}},
+    {'id': 's1', 'provider': 'rocketride.webhook', 'config': {}},
     {'id': 'c1', 'provider': 'custom_py', 'config': {}, 'input': [{'lane': 'text', 'from': 's1'}]}]}}
 try:
     engLib.ILoader.getPipeStack(source)
@@ -2327,7 +2327,7 @@ Text registeredType() {
 // validate and written to the task file in plain text.
 //
 // WHAT THIS CASE ACTUALLY ASSERTS, since the list is not empty: that the
-// registered paths are EXACTLY the ones listed, 48 of them today. It is an
+// registered paths are EXACTLY the ones listed, 46 of them today. It is an
 // inventory, not a guarantee that no shipped node declares a secret - a new
 // path appearing fails it, which is the point, but a passing run means the
 // inventory matches and not that the inventory is empty. Emptying it is a
@@ -2337,8 +2337,8 @@ Text registeredType() {
 // It walks the REGISTERED map (def->flaggedPaths, SECURE entries) rather
 // than the service FILES, which matters: a walk of the files misses a secret
 // declared in a differently-named file (services.sharepoint.json) and one
-// inherited through a base definition (llm_bedrock's aws.*, pinecone's and
-// weaviate's vector.apikey), and both are registered here all the same.
+// inherited through a base definition (llm_bedrock's aws.*), and both are
+// registered here all the same.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::secretFieldsRemaining") {
     auto schemas = IServices::getServiceSchemas(true);
@@ -2382,60 +2382,59 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     REQUIRE(unreadable.empty());
 
     // The 48 paths measured on the v3 tip a94fc79ed5, after #3765 moved
-    // eight onto connections. Each row is `<logical type> <registered path>`,
+    // eight onto connections, less the two that left with Pinecone's and
+    // Weaviate's keys (now their connections'). Each row is `<logical type> <registered path>`,
     // the spelling the engine registers, which is what a conversion deletes
     // here in the same change. Emptying this list is the gate on removing the
     // sealing: with it empty, the assertions below read "no shipped node
     // declares a secret field"
     const std::vector<Text> allowed = {
-        "aparavi_aql password",
-        "db_arango token.token",
-        "db_arango userpass.password",
-        "db_clickhouse password",
-        "discord parameters.botToken",
-        "graph_falkordb password",
-        "graph_falkordb url.url",
-        "graph_neo4j token.token",
-        "graph_neo4j userpass.password",
-        "llm_bedrock accessKey",
-        "llm_bedrock secretKey",
-        "mcp_client sse.bearer",
-        "mcp_client streamable-http.bearer",
-        "memory_persistent redis.redis_password",
-        "mongodb host",
-        "ms_sharepointcpp parameters.clientSecret",
-        "opensearch basic.password",
-        "pinecone apikey",
-        "telegram parameters.botToken",
-        "text_output parameters.password",
-        "tool_butterbase bearer",
-        "tool_daytona apikey",
-        "tool_git ssh.sshKey",
-        "tool_git ssh.sshPassphrase",
-        "tool_git token.token",
-        "tool_github app.privateKey",
-        "tool_github credentialMap",
-        "tool_github pat.token",
-        "tool_guild apiKeyId",
-        "tool_guild apiKeySecret",
-        "tool_http_request api_key.authHeaderValue",
-        "tool_http_request basic.authPassword",
-        "tool_http_request bearer.authToken",
-        "tool_laserdata_memory cloud.connection_string",
-        "tool_laserdata_memory local.connection_string",
-        "tool_masky apikey",
-        "tool_mem0 api_key",
-        "tool_n8n apiKey",
-        "tool_n8n basic.webhookPassword",
-        "tool_n8n bearer.webhookToken",
-        "tool_n8n header.webhookHeaderValue",
-        "tool_n8n jwt.webhookToken",
-        "tool_oura token",
-        "tool_pipedrive apiToken",
-        "tool_redis password",
-        "tool_slack webhookUrl",
-        "tool_tenki apikey",
-        "weaviate cloud.apikey",
+        "rocketride.aparavi_aql password",
+        "rocketride.db_arango token.token",
+        "rocketride.db_arango userpass.password",
+        "rocketride.db_clickhouse password",
+        "rocketride.discord parameters.botToken",
+        "rocketride.graph_falkordb password",
+        "rocketride.graph_falkordb url.url",
+        "rocketride.graph_neo4j token.token",
+        "rocketride.graph_neo4j userpass.password",
+        "rocketride.llm_bedrock accessKey",
+        "rocketride.llm_bedrock secretKey",
+        "rocketride.mcp_client sse.bearer",
+        "rocketride.mcp_client streamable-http.bearer",
+        "rocketride.memory_persistent redis.redis_password",
+        "rocketride.mongodb host",
+        "rocketride.ms_sharepointcpp parameters.clientSecret",
+        "rocketride.opensearch basic.password",
+        "rocketride.telegram parameters.botToken",
+        "rocketride.text_output parameters.password",
+        "rocketride.tool_butterbase bearer",
+        "rocketride.tool_daytona apikey",
+        "rocketride.tool_git ssh.sshKey",
+        "rocketride.tool_git ssh.sshPassphrase",
+        "rocketride.tool_git token.token",
+        "rocketride.tool_github app.privateKey",
+        "rocketride.tool_github credentialMap",
+        "rocketride.tool_github pat.token",
+        "rocketride.tool_guild apiKeyId",
+        "rocketride.tool_guild apiKeySecret",
+        "rocketride.tool_http_request api_key.authHeaderValue",
+        "rocketride.tool_http_request basic.authPassword",
+        "rocketride.tool_http_request bearer.authToken",
+        "rocketride.tool_laserdata_memory cloud.connection_string",
+        "rocketride.tool_laserdata_memory local.connection_string",
+        "rocketride.tool_masky apikey",
+        "rocketride.tool_mem0 api_key",
+        "rocketride.tool_n8n apiKey",
+        "rocketride.tool_n8n basic.webhookPassword",
+        "rocketride.tool_n8n bearer.webhookToken",
+        "rocketride.tool_n8n header.webhookHeaderValue",
+        "rocketride.tool_n8n jwt.webhookToken",
+        "rocketride.tool_oura token",
+        "rocketride.tool_pipedrive apiToken",
+        "rocketride.tool_redis password",
+        "rocketride.tool_slack webhookUrl",
+        "rocketride.tool_tenki apikey",
     };
 
     // The list is EXACT, not a ceiling: it fails in both directions, so it

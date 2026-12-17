@@ -60,18 +60,39 @@ function names(files: string[]): string[] {
 
 describe('upload file expansion', () => {
 	it('should match a wildcard in a native absolute path', () => {
-		expect(names(findFiles([path.join(workDir, '*.txt')]))).toEqual(['alpha.txt', 'beta.txt']);
+		expect(names(findFiles([path.join(workDir, '*.txt')]).files)).toEqual(['alpha.txt', 'beta.txt']);
 	});
 
 	it('should take every file under a directory', () => {
-		expect(names(findFiles([workDir]))).toEqual(['alpha.txt', 'beta.txt', 'gamma.pdf', path.join('nested', 'delta.txt')]);
+		expect(names(findFiles([workDir]).files)).toEqual(['alpha.txt', 'beta.txt', 'gamma.pdf', path.join('nested', 'delta.txt')]);
 	});
 
 	it('should take a literal file as it is', () => {
-		expect(names(findFiles([path.join(workDir, 'gamma.pdf')]))).toEqual(['gamma.pdf']);
+		expect(names(findFiles([path.join(workDir, 'gamma.pdf')]).files)).toEqual(['gamma.pdf']);
 	});
 
 	it('should list a file once when patterns overlap', () => {
-		expect(names(findFiles([path.join(workDir, '*.txt'), path.join(workDir, 'alpha.txt')]))).toEqual(['alpha.txt', 'beta.txt']);
+		expect(names(findFiles([path.join(workDir, '*.txt'), path.join(workDir, 'alpha.txt')]).files)).toEqual(['alpha.txt', 'beta.txt']);
+	});
+
+	it('should match nothing for a pattern nothing fits, and report the pattern', () => {
+		const pattern = path.join(workDir, 'none-*.txt');
+		const found = findFiles([pattern]);
+		expect(found.files).toEqual([]);
+		expect(found.unmatched).toEqual([pattern]);
+	});
+
+	it('should report a named file that does not exist', () => {
+		const missing = path.join(workDir, 'missing.txt');
+		expect(findFiles([path.join(workDir, 'alpha.txt'), missing]).unmatched).toEqual([missing]);
+	});
+
+	it('should leave hidden entries out of a directory walk and count them', () => {
+		fs.writeFileSync(path.join(workDir, '.hidden'), 'hidden');
+		fs.mkdirSync(path.join(workDir, '.git'));
+		fs.writeFileSync(path.join(workDir, '.git', 'config'), 'config');
+		const found = findFiles([workDir]);
+		expect(names(found.files)).toEqual(['alpha.txt', 'beta.txt', 'gamma.pdf', path.join('nested', 'delta.txt')]);
+		expect(found.hiddenSkipped).toBe(2);
 	});
 });

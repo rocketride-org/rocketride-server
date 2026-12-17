@@ -78,7 +78,7 @@ class _FakeGlobal:
         self._result = result
         self.seen = []
         self.settings_seen = []
-        self.config = control_config('image_orient')
+        self.config = control_config('rocketride.image_orient')
 
     def orient(self, image_bytes, mime, want_image, settings):
         self.seen.append((image_bytes, mime, want_image))

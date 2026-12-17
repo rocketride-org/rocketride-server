@@ -81,8 +81,10 @@ def test_no_key_on_a_network_address_refuses_to_start(account, host):
         _start(account, {'host': host})
 
 
-def test_an_empty_key_counts_as_no_key(account, monkeypatch):
-    monkeypatch.setenv('RR_APIKEY', '')
+@pytest.mark.parametrize('blank', ['', ' ', '\n', '\r\n'])
+def test_an_empty_key_counts_as_no_key(account, monkeypatch, blank):
+    # Whitespace is never part of the key, so a key of whitespace alone is none
+    monkeypatch.setenv('RR_APIKEY', blank)
     with pytest.raises(SystemExit, match='RR_APIKEY'):
         _start(account, {'host': '0.0.0.0'})
 

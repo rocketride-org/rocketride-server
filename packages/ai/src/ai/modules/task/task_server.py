@@ -120,7 +120,7 @@ from ai.constants import (
 )
 from ai.common.parameters import validate_parameters
 from ai.common.utils.outbound import Outbound, OutboundSettingError, normalize_environment, read_settings
-from .pipeline import format_marker_problem
+from .pipeline import format_marker_problem, without_notes
 from ai.common.dap import TransportWebSocket, DAPBase
 from rocketride import EVENT_TYPE
 from ai.web import WebServer
@@ -2411,7 +2411,9 @@ class TaskServer(DAPBase):
           among the live runs of that version (``_published_among``): a run
           of another version is passed over, so the published version's one
           live run answers, or its publication does when none runs; several
-          live sources of the published version still hold the refusal.
+          live sources of the published version still hold the refusal, and
+          a run of it the caller may not act on holds its permission refusal
+          there the same way.
         - A rung whose publication's artifact cannot be read gives no
           control: its pin keeps the rung's place, and its error is raised
           when the caller reaches it, so an earlier publication answers first.
@@ -2564,11 +2566,13 @@ class TaskServer(DAPBase):
         Returns:
             ``(control, None)`` when one live run of the published version answers; ``(None, None)`` when
             none does (the rung's publication then answers, at its place among the candidates); and
-            ``(None, refusal)`` when the rung has no publication (``held`` stands) or several live sources
-            of the published version answer (their own ``TASK_SOURCE_REQUIRED``).
+            ``(None, refusal)`` when the rung has no publication (``held`` stands), several live sources
+            of the published version answer (their own ``TASK_SOURCE_REQUIRED``), or, on a read or a start,
+            the caller may not act on its one live run (that ``TaskPermissionDenied``, given the rung and team
+            so it is held at the rung's place).
 
         Raises:
-            PermissionError: No permission, or outside the key's endpoints scope.
+            PermissionError: On an attach, no permission, or outside the key's endpoints scope.
         """
         # Step 1: the publication of the ambiguous rung (on @team, of the team whose runs were ambiguous);
         # a rung that publishes nothing has no version to choose by, and its refusal stands
@@ -2584,6 +2588,14 @@ class TaskServer(DAPBase):
                 parsed, account_info, require, live_only, [], one_rung, unattended, expect_version=pin.version
             )
             return control, None
+        except TaskPermissionDenied as e:
+            # An attach acts on the run it found, so the refusal is its answer. A read or a start ranks the rung
+            # after an earlier publication: the refusal is held at the rung's place, as the ambiguity it replaces
+            # was, and is raised only when the caller reaches it
+            if unattended:
+                raise
+            e.rung, e.teamId = rung, team_id
+            return None, e
         except TaskError as e:
             # Several live sources of the published version itself: the caller names one
             if e.code != TaskError.SOURCE_REQUIRED:
@@ -2615,7 +2627,8 @@ class TaskServer(DAPBase):
         ``TASK_SOURCE_REQUIRED``): on ``@spec``, whose run keeps no author's default once started
         (``_admit_spec`` stamps the run's own source on its pipeline), on a rung that publishes nothing,
         for a publication with several sources and no default, and, on an attach, for a publication
-        whose artifact cannot be read. On ``@team`` the default is the one of the team the walk stopped
+        whose artifact cannot be read and, on an attach that names no version, for publications that
+        cannot be read at all. On ``@team`` the default is the one of the team the walk stopped
         at, a later team's included (``resolve_pins`` gives the first publishing team's alone). A ``:N``
         call on the rung's published version (``expect_pin``) means that version's default, among
         that version's runs, read from the publication the call read for it even when the rung has been
@@ -2629,7 +2642,8 @@ class TaskServer(DAPBase):
             rungs: Filled with the rungs the last walk tried, in order.
             plan: The rungs (and, on ``@team``, the teams) to walk.
             unattended: An attach: fall back to the run with no caller (``_walk_rungs``), and read a
-                publication whose artifact cannot be read as one with no default.
+                publication whose artifact cannot be read as one with no default (with no ``expect_pin``,
+                publications that cannot be read as well).
             expect_pin: The publication a ``:N`` call read: the walk is held to its version
                 (``_walk_rungs``), and on its rung its version's default is the bare name's meaning.
             reads: What the request has read so far, shared by its walks and filled by this one; None
@@ -2643,6 +2657,8 @@ class TaskServer(DAPBase):
             TaskError: TASK_SOURCE_REQUIRED.
             PermissionError: No permission, or outside the key's endpoints scope.
             StorageError: A start or a read on a publication whose artifact cannot be read.
+            Exception: The failed read of the publications themselves, except on an attach that names no
+                version.
         """
         # The version the call is held to, when it names one
         expect_version = expect_pin.version if expect_pin is not None else None
@@ -2653,6 +2669,34 @@ class TaskServer(DAPBase):
                 parsed, account_info, require, live_only, rungs, plan, unattended, expect_version
             )
             return control, None
+
+        async def _pins_of(published: Tuple[str, ...], teams: Tuple[str, ...]) -> Tuple[Pin, ...]:
+            """
+            The serving publications of ``published`` (on ``@team``, of ``teams``) under the bare name.
+
+            An unversioned attach reads registered runs only, and before it learned what a bare name means it
+            read none: a lookup that fails there (the publication rows cannot be read) leaves every rung's
+            default unknown, so the live sources decide, as for an artifact that cannot be read
+            (``_published_default``). A start, a read and a call naming its version surface the failure.
+
+            Raises:
+                TaskError, PermissionError: The lookup's refusals, on every verb.
+                Exception: The failed lookup, except on an unversioned attach.
+            """
+            try:
+                found = await resolve_pins('pipe', account_info, build_address(*parsed), rungs=published, teams=teams)
+            except (TaskError, PermissionError):
+                raise
+            except Exception as e:
+                if not unattended or expect_pin is not None:
+                    raise
+                # Not remembered beyond this request: the next request reads the rows again
+                warning(
+                    f'The publications of {build_address(*parsed)} could not be read ({e}); '
+                    f'a bare name is read as having no default source'
+                )
+                return ()
+            return tuple(found.pins)
 
         # Each pass reads the default of the one rung the walk stopped at; a rung is read once per request,
         # so the passes are bounded by the plan's rungs. A call held to the published version means that
@@ -2676,15 +2720,9 @@ class TaskServer(DAPBase):
             except _DefaultUnread as unread:
                 slot = unread.slot
 
-            # The plan's publications, read once per request
+            # The plan's publications, read once per request (none known after a failed read on an attach)
             if reads.pins is None:
-                reads.pins = tuple(
-                    (
-                        await resolve_pins(
-                            'pipe', account_info, build_address(*parsed), rungs=plan.published, teams=plan.teams
-                        )
-                    ).pins
-                )
+                reads.pins = await _pins_of(plan.published, plan.teams)
 
             # The rung's default: none for a rung that publishes nothing (on @team, the team the walk stopped at)
             rung, team_id = slot
@@ -2702,10 +2740,8 @@ class TaskServer(DAPBase):
             # decides there, as it does for an address rooted at that team. With no @team publication at all, no
             # team of the plan publishes
             if pin is None and rung == 'team' and any(p.rung == 'team' for p in reads.pins):
-                later = (
-                    await resolve_pins('pipe', account_info, build_address(*parsed), rungs=('team',), teams=(team_id,))
-                ).pins
-                reads.later_teams += tuple(later)
+                later = await _pins_of(('team',), (team_id,))
+                reads.later_teams += later
                 pin = next(iter(later), None)
 
             # A call held to a version means that version's default on the rung it read: the publication the call
@@ -3109,14 +3145,10 @@ class TaskServer(DAPBase):
         Returns:
             True for a listener or a scan, or a source whose kind cannot be read.
         """
-        from ai.account.node_deploy import pipeline_node_name
-
         component = next((c for c in components if c.get('id') == source), None)
         if component is None:
             return True
-        # A stored pipeline may name a platform node by its rail id (``rocketride.webhook``); the engine and
-        # the resolved nodes know it by its one form, and an unknown name would read as a source of no kind
-        provider = str(pipeline_node_name(component.get('provider')) or '')
+        provider = str(component.get('provider') or '')
         try:
             if nodes is None:
                 kind = provider_source_kind(provider)
@@ -6228,11 +6260,16 @@ class TaskServer(DAPBase):
 
             # A new control attached to an engine another holder already runs:
             # that engine's start told its own holders, not this one, so this
-            # start sends the control's begin, as a request's join does (R59)
+            # start sends the control's begin, as a request's join does (R59).
+            # The control is busy until the join settles, as through a request:
+            # the TTL pass never releases it before the call returns its token,
+            # and its idle clock runs from the join's end
             if not built:
+                control.begin_request()
                 try:
                     await self._announce_joined(control, control.task)
                 finally:
+                    control.end_request()
                     joining.set()
                     if control.restarting is joining:
                         control.restarting = None
@@ -6311,6 +6348,11 @@ class TaskServer(DAPBase):
                 pipeline without its format marker.
             ValueError: The source component is not in the pipeline.
         """
+        # Step 0: a note is no node. The control runs the pipeline without its
+        # notes, so nothing resolved, keyed, written to the task file or
+        # fetched for the run ever meets one (the stored document keeps them)
+        control.pipeline = without_notes(control.pipeline)
+
         # Step 1: the resolved source stamped, and a config for the source
         # component, so a stored pipeline and a started one read the same
         _apply_source_defaults(control.pipeline, control.source)
@@ -6406,12 +6448,6 @@ class TaskServer(DAPBase):
             PermissionError: A spec on ``@public`` declares roots, or names a
                 published node no rung serves its owner.
         """
-        from ai.account.node_deploy import with_node_names
-
-        # Step 0: a node of the platform's namespace is named in one form from here on: `rocketride.<type>`
-        # and `<type>` are the same node, and the engine loads it by its type
-        control.pipeline = with_node_names(control.pipeline)
-
         # The nodes the pipeline names, as the owner's rungs serve them: the published ones (``nodes``,
         # whose versions the server keeps apart on one disk) and the seeded ones (``platform_nodes``), both
         # handed to the run when it asks for its nodes over its data channel (node_fetch). Every lookup of
@@ -7616,18 +7652,14 @@ class TaskServer(DAPBase):
             # and ``ttl`` are ignored, and the reply names them (``ignored``).
             # A run with no person (an unattended team, org or public run)
             # has no personal layer to keep
-            from ai.account.node_deploy import with_node_names
-
             launch_args = args
             kept_roots = None
             kept_nodes = None
             compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
-                # The control's pipeline names its nodes in their one form (``_build_spec``, step 0): the body
-                # is compared in that form, so ``rocketride.<type>`` for ``<type>`` is no change
                 compared = _canonical_pipeline(control.pipeline)
-                if _canonical_pipeline(with_node_names(candidate.pipeline)) != compared:
+                if _canonical_pipeline(candidate.pipeline) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
                 kept_roots = control.roots

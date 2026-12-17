@@ -182,7 +182,7 @@ def _texts(outputs):
 
 def _run(calls):
     """Play the calls alternately on two replicas and on one."""
-    return run_alternating_and_alone(NODE_DIR, 'tool_gcs', NODE_ID, calls)
+    return run_alternating_and_alone(NODE_DIR, 'rocketride.tool_gcs', NODE_ID, calls)
 
 
 # ==== The schema =================================================================
@@ -190,11 +190,11 @@ def _run(calls):
 
 def test_the_bucket_settings_are_caller_only_params():
     assert_params(
-        'tool_gcs',
+        'rocketride.tool_gcs',
         ['bucketName', 'prefix', 'maxDownloadBytes'],
         caller_only=['bucketName', 'prefix', 'maxDownloadBytes'],
     )
-    assert_config_refuses(control_config('tool_gcs'), ['bucketName', 'prefix', 'maxDownloadBytes'])
+    assert_config_refuses(control_config('rocketride.tool_gcs'), ['bucketName', 'prefix', 'maxDownloadBytes'])
 
 
 # ==== Two replicas ================================================================

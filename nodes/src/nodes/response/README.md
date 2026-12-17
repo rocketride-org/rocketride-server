@@ -23,23 +23,23 @@ The node has no Python dependencies of its own (`requirements.txt` is empty); it
 
 ### Service variants
 
-The same implementation is registered as eleven services. The generic **HTTP Results** service (`response://`) accepts all nine lane types and lets you map each lane to its own result key. Ten single-lane variants accept exactly one lane each and expose a single `laneName` field:
+The same implementation is registered as eleven services. The generic **HTTP Results** service (`rocketride.response://`) accepts all nine lane types and lets you map each lane to its own result key. Ten single-lane variants accept exactly one lane each and expose a single `laneName` field:
 
 | Service title      | Protocol                  | Lane        | Default result key |
 |--------------------|---------------------------|-------------|--------------------|
-| HTTP Results       | `response://`             | all nine    | the lane type name |
-| Return Answers     | `response_answers://`     | `answers`   | `answers`          |
-| Return Audio       | `response_audio://`       | `audio`     | `audio`            |
-| Return Documents   | `response_documents://`   | `documents` | `documents`        |
-| Return Fingerprint | `response_hash://`        | `tags`      | `hash`             |
-| Return Image       | `response_image://`       | `image`     | `image`            |
-| Return JSON        | `response_json://`        | `json`      | `json`             |
-| Return Questions   | `response_questions://`   | `questions` | `questions`        |
-| Return Table       | `response_table://`       | `table`     | `table`            |
-| Return Text        | `response_text://`        | `text`      | `text`             |
-| Return Video       | `response_video://`       | `video`     | `video`            |
+| HTTP Results       | `rocketride.response://`             | all nine    | the lane type name |
+| Return Answers     | `rocketride.response_answers://`     | `answers`   | `answers`          |
+| Return Audio       | `rocketride.response_audio://`       | `audio`     | `audio`            |
+| Return Documents   | `rocketride.response_documents://`   | `documents` | `documents`        |
+| Return Fingerprint | `rocketride.response_hash://`        | `tags`      | `hash`             |
+| Return Image       | `rocketride.response_image://`       | `image`     | `image`            |
+| Return JSON        | `rocketride.response_json://`        | `json`      | `json`             |
+| Return Questions   | `rocketride.response_questions://`   | `questions` | `questions`        |
+| Return Table       | `rocketride.response_table://`       | `table`     | `table`            |
+| Return Text        | `rocketride.response_text://`        | `text`      | `text`             |
+| Return Video       | `rocketride.response_video://`       | `video`     | `video`            |
 
-All variants are `classType: infrastructure` and register as a `filter`. The generic `response://` service additionally carries the `internal` capability.
+All variants are `classType: infrastructure` and register as a `filter`. The generic `rocketride.response://` service additionally carries the `internal` capability.
 
 ---
 

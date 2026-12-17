@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_xai import IGlobal as node_global  # noqa: E402
 from llm_xai import xai as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_xai'
+_LOGICAL_TYPE = 'rocketride.llm_xai'
 _TYPE = 'xai'
 _CONFIG = {'model': 'grok-4-1-fast-reasoning'}
 

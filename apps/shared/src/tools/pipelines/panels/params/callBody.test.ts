@@ -45,21 +45,21 @@ describe('acceptedLanes', () => {
 });
 
 describe('pipeAddressLanes', () => {
-	const services = { webhook: { classType: ['source'], ...WEBHOOK }, chat: { classType: ['source'], lanes: { _source: ['questions'] } }, llm: { classType: ['llm'] } };
-	const wired = [{ id: 'llm_1', provider: 'llm', config: {}, input: [{ lane: 'json', from: 'webhook_1' }] }];
+	const services = { 'rocketride.webhook': { classType: ['source'], ...WEBHOOK }, 'rocketride.chat': { classType: ['source'], lanes: { _source: ['questions'] } }, 'rocketride.llm': { classType: ['llm'] } };
+	const wired = [{ id: 'llm_1', provider: 'rocketride.llm', config: {}, input: [{ lane: 'json', from: 'webhook_1' }] }];
 
 	it('reads the default source the pipeline names', () => {
-		const pipeline = { source: 'webhook_1', components: [{ id: 'webhook_1', provider: 'webhook' }, { id: 'chat_1', provider: 'chat' }, ...wired] };
+		const pipeline = { source: 'webhook_1', components: [{ id: 'webhook_1', provider: 'rocketride.webhook' }, { id: 'chat_1', provider: 'rocketride.chat' }, ...wired] };
 		assert.deepEqual(pipeAddressLanes(pipeline, services), ['json']);
 	});
 
 	it('reads the only source when the pipeline names none, a source the author marked included', () => {
-		assert.deepEqual(pipeAddressLanes({ components: [{ id: 'chat_1', provider: 'chat' }, ...wired] }, services), ['questions']);
+		assert.deepEqual(pipeAddressLanes({ components: [{ id: 'chat_1', provider: 'rocketride.chat' }, ...wired] }, services), ['questions']);
 		assert.deepEqual(pipeAddressLanes({ components: [{ id: 'mine_1', provider: 'custom', config: { mode: 'Source' } }, { id: 'n', provider: 'x', input: [{ lane: 'text', from: 'mine_1' }] }] }, services), ['text']);
 	});
 
 	it('is undefined when several sources and no default leave the address without one', () => {
-		assert.equal(pipeAddressLanes({ components: [{ id: 'webhook_1', provider: 'webhook' }, { id: 'chat_1', provider: 'chat' }] }, services), undefined);
+		assert.equal(pipeAddressLanes({ components: [{ id: 'webhook_1', provider: 'rocketride.webhook' }, { id: 'chat_1', provider: 'rocketride.chat' }] }, services), undefined);
 		assert.equal(pipeAddressLanes({ components: [] }, services), undefined);
 	});
 });

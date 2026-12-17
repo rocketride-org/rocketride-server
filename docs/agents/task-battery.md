@@ -32,8 +32,15 @@ CONCEPTS, README, the stub, and both API docs, with mixed-topology semantics
 front doors (`New App wizard`, `client.deploy.createApp`, `rocketride app
 create`, `local.<slug>` default id); **scriptable app packaging** —
 `deploy.addApp`/`add_app` (packs exactly as the App Builder: include entries,
-gitignore + baseline, 50MB/512MB caps), `deploy.verifyApp`/`verify_app`
-(local dry run), and the `rocketride app create/verify/deploy` CLI trio;
+gitignore + baseline; the packer refuses a source over 512 MB uncompressed or
+a zip over 50 MB, and the server refuses an upload that unpacks to more than
+100 MB), `deploy.verifyApp`/`verify_app` (local dry run: it measures the
+uncompressed source against the packer's 512 MB only. It does not build the
+zip, so it does not check the 50 MB zip limit, and it does not hold the
+server's 100 MB: a 60 MB source that does not compress passes the dry run and
+fails at pack, and a source between 100 MB and 512 MB that compresses under
+50 MB passes the dry run and the pack and is refused at deploy), and the
+`rocketride app create/verify/deploy` CLI trio;
 the **server-matched client version note**; and the **pnpm requirement** for
 app work. These land mostly on operational-correctness ground the battery
 touches lightly, so the headline barely moved (2295 → 2307 points) — but they

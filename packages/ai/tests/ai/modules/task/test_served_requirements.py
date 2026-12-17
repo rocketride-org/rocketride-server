@@ -102,6 +102,10 @@ class _Registry:
         self.review_ladder = True
         self.fail = False
 
+    def platform_org_id(self) -> str:
+        # No platform org here: the dev-tool rule (app_rows.needs_subscription) applies to none of these apps
+        return ''
+
     async def deployments_kinds(self, org_id, names):
         return {name: self.kinds[name] for name in names if name in self.kinds}
 
@@ -908,18 +912,18 @@ async def test_a_version_whose_platform_nodes_definition_cannot_be_read_is_unkno
     from ai.modules.task import node_store
 
     ring, registry = world
-    registry.artifacts[1] = {'schema': 2, 'components': [{'id': 'store_1', 'provider': 'seeded_store'}]}
+    registry.artifacts[1] = {'schema': 2, 'components': [{'id': 'store_1', 'provider': 'rocketride.seeded_store'}]}
     _serve(registry, 1, _row(1, TEAM))
     ring.needs[(ORG, PIPE, None)] = [_need('store_1')]
 
     async def rows_served(account_info, providers):
-        return {provider: {'nodeId': f'rocketride.{provider}', 'sha256': 'd1'} for provider in providers}
+        return {provider: {'nodeId': provider, 'sha256': 'd1'} for provider in providers}
 
     async def unreadable(node):
         raise OSError('the store is down')
 
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None)
-    monkeypatch.setattr(node_deploy, 'resolve_platform_nodes', rows_served)
+    monkeypatch.setattr(node_deploy, 'resolve_nodes', rows_served)
     monkeypatch.setattr(node_store, 'expanded', unreadable)
 
     await served.on_serve_change(ORG, PIPE, 'deploy')

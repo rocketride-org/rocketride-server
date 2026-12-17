@@ -116,7 +116,7 @@ def shared_global(monkeypatch):
         StandInServer({'llamaparse': {'apikey': 'llx-test-key'}}),
     )
     glb = iglobal_class()
-    glb._config_restricted = control_config('llamaparse')
+    glb._config_restricted = control_config('rocketride.llamaparse')
     glb.beginGlobal()
     yield glb
     glb.endGlobal()

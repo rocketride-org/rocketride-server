@@ -794,7 +794,7 @@ async def test_a_run_that_drives_itself_is_not_repointed_to_a_version_where_its_
 
     # Version 2 keeps the id prompt_1, its provider now one that takes requests
     answers_requests = _pipeline(instructions=['v2'])
-    answers_requests['components'][1]['provider'] = 'webhook'
+    answers_requests['components'][1]['provider'] = 'rocketride.webhook'
     answers_requests['components'][1].pop('input')
     deployments.deploy('=team/team-1', version=2, pipeline=answers_requests)
     with pytest.raises(TaskError) as excinfo:
@@ -951,7 +951,9 @@ async def _answer(ts, target, account, mode):
 
 def _two_webhooks(default, instructions):
     """webhook_1 and webhook_2 both feed the prompt; ``default`` is the artifact's ``source``."""
-    pipeline = _pipeline(instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'webhook', 'config': {}})
+    pipeline = _pipeline(
+        instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'rocketride.webhook', 'config': {}}
+    )
     pipeline['components'][1]['input'].append({'lane': 'questions', 'from': 'webhook_2'})
     pipeline['source'] = default
     return pipeline
@@ -1098,6 +1100,41 @@ async def test_a_pipe_with_no_default_answers_its_published_versions_one_live_so
         with pytest.raises(TaskError) as excinfo:
             await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)
         assert excinfo.value.code == TaskError.SOURCE_REQUIRED, mode
+
+
+async def test_a_refused_run_of_a_later_teams_published_version_never_blocks_an_earlier_publication(
+    catalog, engines, deployments
+):
+    """No default on team-1, webhook_1 still on version 1 and prompt_1 on version 2, and a caller without
+    task.control there: the personal publication ranks first and answers a read and a start; the team's refusal
+    stands where the team's run would, and an attach still enforces it.
+    """
+    deployments.deploy('=user/user-a')
+    deployments.deploy('=team/team-1', version=2, pipeline=_no_default())
+    ts = _server()
+    _live_team_sources(ts, 'prompt_1')
+    _live_team_sources(ts, 'webhook_1', version=1)
+    reader = _team_reader(['task.data'])
+
+    # The personal publication answers before the team's refused run is reached (a refusal is the answer when not)
+    answers = {}
+    for mode in (RESOLVE_READ, RESOLVE_START):
+        try:
+            answers[mode] = await ts.resolve_target(reader, 'acme.docBrain', 'task.control', mode=mode)
+        except PermissionError as e:
+            answers[mode] = e
+    read, start = answers[RESOLVE_READ], answers[RESOLVE_START]
+    assert getattr(read, 'control', 'refused') is None and read.pin.rung == 'me', read
+    started = getattr(start, 'control', None)
+    assert (getattr(started, 'rung', None), getattr(started, 'address', None)) == ('me', ADDRESS), start
+
+    # Reached, the refusal is raised: the team root on a read and a start, and the bare name on an attach
+    for mode in (RESOLVE_READ, RESOLVE_START):
+        with pytest.raises(PermissionError, match='task.control'):
+            await ts.resolve_target(reader, '=team/team-1/acme.docBrain', 'task.control', mode=mode)
+    ts._unregister_control(started)
+    with pytest.raises(PermissionError, match='task.control'):
+        await _attach(ts, 'acme.docBrain', reader, 'task.control')
 
 
 async def test_an_attach_walks_on_past_a_rung_whose_live_runs_are_all_of_an_earlier_version(
@@ -1341,6 +1378,45 @@ async def test_an_unreadable_later_publication_never_blocks_an_earlier_one(monke
     for mode in (RESOLVE_READ, RESOLVE_START):
         with pytest.raises(StorageError, match='sha256 mismatch'):
             await ts.resolve_target(_caller(), '=team/team-1/acme.docBrain', 'task.data', mode=mode)
+
+
+async def test_unreadable_publication_rows_leave_a_bare_attach_to_the_callers_one_live_run(
+    monkeypatch, catalog, engines, deployments
+):
+    """The publish rows cannot be read: a stop, a monitor or a status by the bare name reaches the caller's one live
+    personal run, no default being known; a read, a start and a call naming its version still meet the failure.
+    """
+    from ai.account.store import StorageError
+    from ai.modules.task import task_server as task_server_module
+
+    deployments.deploy('=user/user-a', version=1)
+    ts = _server()
+    mine = _control(ts, run_kind='deploy', owner_kind='user', source='prompt_1')
+    mine.version = 1
+
+    async def publish_of_app(org_id, kind, app_id):
+        # The publication table is unreachable
+        raise StorageError('publish rows unavailable')
+
+    monkeypatch.setattr(deployments, 'publish_of_app', publish_of_app)
+    warned = []
+    monkeypatch.setattr(task_server_module, 'warning', lambda message: warned.append(message))
+
+    # Every attach by the bare name answers the run (the failure is its answer when not)
+    for require in ('task.monitor', 'task.control'):
+        try:
+            answer = await _attach(ts, 'acme.docBrain', _caller(), require)
+        except StorageError as e:
+            answer = e
+        assert answer is mine, (require, answer)
+    assert warned and all('acme.docBrain' in line for line in warned)
+
+    # A read and a start rank publications, and a version names one: each surfaces the failed read
+    for mode in (RESOLVE_READ, RESOLVE_START):
+        with pytest.raises(StorageError, match='publish rows unavailable'):
+            await ts.resolve_target(_caller(), 'acme.docBrain', 'task.data', mode=mode)
+    with pytest.raises(StorageError, match='publish rows unavailable'):
+        await _attach(ts, 'acme.docBrain:1', _caller(), 'task.data')
 
 
 async def test_a_callers_own_run_of_another_source_keeps_an_attach_off_the_teams_unattended_run(

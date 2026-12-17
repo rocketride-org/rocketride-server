@@ -252,7 +252,7 @@ def node(request, monkeypatch):
 def _iglobal(node, monkeypatch, fields=None):
     """A control's IGlobal; ``self.server`` serves it a TwelveLabs connection with ``fields`` (none: no connection)."""
     iglobal = node.IGlobal.IGlobal()
-    iglobal._config_restricted = control_config('twelvelabs')
+    iglobal._config_restricted = control_config('rocketride.twelvelabs')
     iglobal.stand_in = StandInServer({} if fields is None else {'twelvelabs': fields})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(node.IGlobal.IGlobal, 'server', iglobal.stand_in)
@@ -290,7 +290,7 @@ def test_the_service_declares_a_twelvelabs_credential_and_no_key():
 
 
 def test_the_config_holds_no_key():
-    schema = rocketlib.getServiceSchema('twelvelabs')
+    schema = rocketlib.getServiceSchema('rocketride.twelvelabs')
     assert schema is not None, 'twelvelabs is not registered with the engine'
     with pytest.raises(ConfigError, match='apikey'):
         resolveConfig(schema, {'apikey': 'tlk_REAL'})

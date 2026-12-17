@@ -76,8 +76,8 @@ def _validator(logical_type, **config):
 @pytest.mark.parametrize(
     'logical_type, config',
     [
-        ('elasticsearch', {}),
-        ('opensearch', {'basic': {'password': 'pw'}}),
+        ('rocketride.elasticsearch', {}),
+        ('rocketride.opensearch', {'basic': {'password': 'pw'}}),
     ],
     ids=['es-self-managed', 'os-basic'],
 )
@@ -90,7 +90,7 @@ def test_validate_calls_nothing_outside_the_process(no_network, warnings, logica
 
 @pytest.mark.parametrize(
     'logical_type, config, name',
-    [('elasticsearch', {'bogus': 1}, 'bogus')],
+    [('rocketride.elasticsearch', {'bogus': 1}, 'bogus')],
 )
 def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, logical_type, config, name):
     with pytest.raises(ConfigError, match=name):
@@ -101,19 +101,19 @@ def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, logic
     'logical_type, config, words',
     [
         (
-            'elasticsearch',
+            'rocketride.elasticsearch',
             {'index': 'Bad/Index'},
             "Index name is invalid. Use 1-255 lowercase chars: letters, digits, '_', '-', '.'; no '/' or spaces",
         ),
-        ('elasticsearch', {'self-managed': {'port': 0}}, 'Port cannot be 0'),
-        ('opensearch', {'host': '', 'auth': 'none'}, 'Host is required for OpenSearch'),
+        ('rocketride.elasticsearch', {'self-managed': {'port': 0}}, 'Port cannot be 0'),
+        ('rocketride.opensearch', {'host': '', 'auth': 'none'}, 'Host is required for OpenSearch'),
         (
-            'opensearch',
+            'rocketride.opensearch',
             {'collection': 'bad/name', 'auth': 'none'},
             "Collection name is invalid. Use 1-255 chars: letters, digits, '_', '-', '.'; no '/' or spaces",
         ),
         (
-            'opensearch',
+            'rocketride.opensearch',
             {'basic': {'username': '', 'password': 'pw'}},
             'Username is required when basic auth is enabled',
         ),
@@ -128,7 +128,7 @@ def test_a_local_check_still_warns_with_its_words(no_network, warnings, logical_
 
 def test_a_port_the_schema_lets_through_as_text_is_a_warning_not_an_exception(no_network, warnings):
     """The schema passes a blank value untyped; int() of it used to raise out of the save."""
-    _validator('elasticsearch', **{'self-managed': {'port': ''}}).validateConfig()
+    _validator('rocketride.elasticsearch', **{'self-managed': {'port': ''}}).validateConfig()
 
     assert warnings == ['Port must be a whole number']
 
@@ -136,7 +136,7 @@ def test_a_port_the_schema_lets_through_as_text_is_a_warning_not_an_exception(no
 def test_a_port_holding_a_placeholder_is_refused_by_the_schema(no_network, warnings):
     """A value holding ${...} is type-checked as written: text where a port is a whole number is refused."""
     with pytest.raises(ConfigError, match='"self-managed.port" expects integer, got str'):
-        _validator('elasticsearch', **{'self-managed': {'port': '${ROCKETRIDE_ES_PORT}'}}).validateConfig()
+        _validator('rocketride.elasticsearch', **{'self-managed': {'port': '${ROCKETRIDE_ES_PORT}'}}).validateConfig()
 
     assert warnings == []
 
@@ -175,10 +175,14 @@ def test_every_check_runs_whatever_another_found(warnings, port, port_words):
 @pytest.mark.parametrize(
     'logical_type, config, field',
     [
-        ('elasticsearch', {'index': ['${ROCKETRIDE_ES_INDEX}']}, 'index'),
-        ('opensearch', {'host': ['${ROCKETRIDE_OS_HOST}'], 'auth': 'none'}, 'host'),
-        ('opensearch', {'collection': ['${ROCKETRIDE_OS_COLLECTION}'], 'auth': 'none'}, 'collection'),
-        ('opensearch', {'basic': {'username': ['${ROCKETRIDE_OS_USER}'], 'password': 'pw'}}, 'basic.username'),
+        ('rocketride.elasticsearch', {'index': ['${ROCKETRIDE_ES_INDEX}']}, 'index'),
+        ('rocketride.opensearch', {'host': ['${ROCKETRIDE_OS_HOST}'], 'auth': 'none'}, 'host'),
+        ('rocketride.opensearch', {'collection': ['${ROCKETRIDE_OS_COLLECTION}'], 'auth': 'none'}, 'collection'),
+        (
+            'rocketride.opensearch',
+            {'basic': {'username': ['${ROCKETRIDE_OS_USER}'], 'password': 'pw'}},
+            'basic.username',
+        ),
     ],
     ids=['es-index', 'os-host', 'os-collection', 'os-username'],
 )
@@ -256,7 +260,9 @@ def _begin_elasticsearch(monkeypatch, conn_config, error):
     stub.Store.return_value.client.options.return_value.info.side_effect = error
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
     with pytest.raises(Exception) as raised:
-        _iglobal('elasticsearch', conn_config)._begin_elasticsearch(_resolve('elasticsearch', conn_config), {})
+        _iglobal('rocketride.elasticsearch', conn_config)._begin_elasticsearch(
+            _resolve('rocketride.elasticsearch', conn_config), {}
+        )
     return raised.value
 
 
@@ -268,7 +274,7 @@ def _begin_opensearch(monkeypatch, conn_config, error):
     module.OpenSearchClient = client
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.opensearch_client', module)
     with pytest.raises(Exception) as raised:
-        _iglobal('opensearch', conn_config)._begin_opensearch(_resolve('opensearch', conn_config))
+        _iglobal('rocketride.opensearch', conn_config)._begin_opensearch(_resolve('rocketride.opensearch', conn_config))
     return raised.value
 
 
@@ -317,7 +323,7 @@ def test_the_elasticsearch_start_check_is_bounded_at_ten_seconds(monkeypatch):
     stub.Store = MagicMock()
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
 
-    _iglobal('elasticsearch', {})._begin_elasticsearch(_resolve('elasticsearch', {}), {})
+    _iglobal('rocketride.elasticsearch', {})._begin_elasticsearch(_resolve('rocketride.elasticsearch', {}), {})
 
     client = stub.Store.return_value.client
     # One attempt: the timeout bounds an attempt, and the transport retries 3 times by default
@@ -337,8 +343,8 @@ def test_the_opensearch_start_check_is_bounded_at_ten_seconds(monkeypatch):
     module.OpenSearchClient = client
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.opensearch_client', module)
 
-    glb = _iglobal('opensearch', {'auth': 'none'})
-    glb._begin_opensearch(_resolve('opensearch', {'auth': 'none'}))
+    glb = _iglobal('rocketride.opensearch', {'auth': 'none'})
+    glb._begin_opensearch(_resolve('rocketride.opensearch', {'auth': 'none'}))
 
     store_kwargs, probe_kwargs = (call.kwargs for call in client.call_args_list)
     assert 'max_retries' not in store_kwargs
@@ -360,8 +366,8 @@ def test_a_server_that_answers_lets_the_start_go_on(monkeypatch, error):
     stub.Store = MagicMock()
     stub.Store.return_value.client.options.return_value.info.side_effect = error
     monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
-    glb = _iglobal('elasticsearch', {})
+    glb = _iglobal('rocketride.elasticsearch', {})
 
-    glb._begin_elasticsearch(_resolve('elasticsearch', {}), {})
+    glb._begin_elasticsearch(_resolve('rocketride.elasticsearch', {}), {})
 
     assert glb.store is stub.Store.return_value

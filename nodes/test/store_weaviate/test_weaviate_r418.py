@@ -11,8 +11,9 @@ schema check (a config that does not fit is a hard ``ConfigError``) and the
 local collection-name check with its words, and no longer calls ``/v1/meta``,
 lists the collections or opens a gRPC channel. A refused key, an unreachable
 host or a closed gRPC port is named when the IGlobal opens the caller's client
-(``weaviate.open_client``), in one fixed sentence that carries neither the
-host, the key nor the client's text. A 403 is not a refused key: it is named
+(``weaviate.open_client``), in one fixed sentence that points at the field of
+the node's Weaviate connection to check (its URL, gRPC port or API key) and
+carries neither the host, the key nor the client's text. A 403 is not a refused key: it is named
 with its status and Weaviate's own words, sanitized (no host, URL or key).
 """
 
@@ -28,9 +29,12 @@ import nodes.store_weaviate.IValidator as weaviate_validator
 
 from .test_record_updates import _load_store_class
 
-_LOGICAL_TYPE = 'weaviate'
+_LOGICAL_TYPE = 'rocketride.weaviate'
 _KEY = 'wv-REAL-secret-key'
 _HOST = '10.0.0.5'
+
+#: Where every sentence sends the user: the address, the gRPC port and the key are the connection's.
+_CONNECTION = 'the connection chosen for this node in Agent Connections'
 
 
 def _forbid(*_args, **_kwargs):
@@ -76,7 +80,7 @@ def _validator(**config):
 
 @pytest.mark.parametrize(
     'config',
-    [{}, {'profile': 'cloud', 'cloud': {'host': 'my-cluster.weaviate.cloud', 'apikey': _KEY}}],
+    [{}, {'profile': 'cloud'}],
     ids=['local', 'cloud'],
 )
 @pytest.mark.parametrize('syntax_only', [False])
@@ -143,8 +147,13 @@ def _raising(error):
     return connect
 
 
-def _open(monkeypatch, connect, profile='local', logged=None):
-    """Open the client whose connect is ``connect``; return what it raised (its debug lines into ``logged``)."""
+def _open(monkeypatch, connect, profile='local', logged=None, key=None):
+    """
+    Open the client whose connect is ``connect``; return what it raised (its debug lines into ``logged``).
+
+    The host type is the node's config, the address and the key the connection's fields: a key on Weaviate
+    Cloud (``_KEY`` unless ``key`` names one), none on an own server unless ``key`` names one.
+    """
     driver = _load_store_class().__init__.__globals__
     monkeypatch.setitem(
         driver,
@@ -153,38 +162,35 @@ def _open(monkeypatch, connect, profile='local', logged=None):
     )
     if logged is not None:
         monkeypatch.setitem(driver, 'debug', logged.append)
-    config = {
-        'collection': 'ROCKETRIDE',
-        'host': _HOST,
-        'port': 8080,
-        'grpc_port': 50051,
-        'apikey': _KEY if profile == 'cloud' else None,
-        'score': 0.5,
-        'profile': profile,
-    }
+    config = {'collection': 'ROCKETRIDE', 'score': 0.5, 'profile': profile}
+    fields = {'url': f'http://{_HOST}:8080', 'grpcPort': 50051}
+    if key is not None or profile == 'cloud':
+        fields['apikey'] = key or _KEY
     with pytest.raises(RuntimeError) as raised:
-        driver['open_client'](config)
+        driver['open_client'](config, fields)
     return raised.value
 
 
-def test_an_unreachable_local_server_names_the_host_and_port_fields(monkeypatch):
+def test_an_unreachable_local_server_names_the_connections_url(monkeypatch):
     error = _open(monkeypatch, _refused_connection)
 
-    assert str(error) == "Weaviate: could not reach Weaviate (unreachable): check the node's Host and Port"
+    assert str(error) == f'Weaviate: could not reach Weaviate (unreachable): check the URL of {_CONNECTION}'
     assert _HOST not in str(error)
     assert isinstance(error.__cause__, _WeaviateStartUpError)
 
 
-def test_a_closed_grpc_port_names_the_grpc_port_field(monkeypatch):
+def test_a_closed_grpc_port_names_the_connections_grpc_port(monkeypatch):
     error = _open(monkeypatch, _raising(_WeaviateGRPCUnavailableError(f'gRPC health check against {_HOST}:50051')))
 
-    assert str(error) == "Weaviate: could not reach Weaviate (unreachable): check the node's gRPC Port"
+    assert str(error) == f'Weaviate: could not reach Weaviate (unreachable): check the gRPC port of {_CONNECTION}'
 
 
-def test_a_refused_cloud_key_names_the_api_key_field_without_the_key(monkeypatch):
-    error = _open(monkeypatch, _raising(_AuthenticationFailedError(f'401: bad key {_KEY}')), profile='cloud')
+@pytest.mark.parametrize('profile', ['cloud', 'local'])
+def test_a_refused_key_names_the_connections_api_key_without_the_key(monkeypatch, profile):
+    """Weaviate Cloud's key, and an own server's (the connection may now hold one), are the connection's."""
+    error = _open(monkeypatch, _raising(_AuthenticationFailedError(f'401: bad key {_KEY}')), profile=profile, key=_KEY)
 
-    assert str(error) == "Weaviate: Weaviate refused the key: check the node's API key"
+    assert str(error) == f'Weaviate: Weaviate refused the key: check the API key of {_CONNECTION}'
     assert _KEY not in str(error)
 
 
@@ -246,7 +252,7 @@ def test_a_403_with_no_words_points_to_the_run_log(monkeypatch):
 def test_a_401_answer_is_a_refused_key(monkeypatch):
     error = _open(monkeypatch, _raising(_InsufficientPermissionsError({'error': []}, status_code=401)), 'cloud')
 
-    assert str(error) == "Weaviate: Weaviate refused the key: check the node's API key"
+    assert str(error) == f'Weaviate: Weaviate refused the key: check the API key of {_CONNECTION}'
 
 
 def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out(monkeypatch):
@@ -256,14 +262,14 @@ def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out(monkeyp
     for cause in (NewConnectionError(None, 'Connection refused'), NameResolutionError(_HOST, None, OSError())):
         error = _open(monkeypatch, _raising(_wrapped(cause)))
 
-        assert str(error) == "Weaviate: could not reach Weaviate (unreachable): check the node's Host and Port"
+        assert str(error) == f'Weaviate: could not reach Weaviate (unreachable): check the URL of {_CONNECTION}'
 
 
 def test_an_httpx_connect_timeout_is_still_timed_out(monkeypatch):
     """An httpx ConnectTimeout, which 4.25 lets through on a connect that never answers, is a timeout."""
     error = _open(monkeypatch, _raising(_wrapped(httpx.ConnectTimeout('timed out'))), profile='cloud')
 
-    assert str(error) == "Weaviate: could not reach Weaviate (timed out): check the node's Host"
+    assert str(error) == f'Weaviate: could not reach Weaviate (timed out): check the URL of {_CONNECTION}'
 
 
 def test_a_403_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
@@ -285,7 +291,7 @@ def test_a_failure_that_is_not_about_reaching_weaviate_is_left_as_it_is(monkeypa
         'weaviate',
         types.SimpleNamespace(connect_to_local=_raising(KeyError('host'))),
     )
-    config = {'collection': 'ROCKETRIDE', 'host': 'h', 'port': 1, 'grpc_port': 2, 'score': 0.5, 'profile': 'local'}
+    config = {'collection': 'ROCKETRIDE', 'score': 0.5, 'profile': 'local'}
 
     with pytest.raises(KeyError):
-        driver['open_client'](config)
+        driver['open_client'](config, {'url': 'http://h:1', 'grpcPort': 2})

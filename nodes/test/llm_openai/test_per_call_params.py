@@ -124,7 +124,7 @@ def _replica(server):
     The IGlobal's ``self.server`` is the stand-in, which serves the node's
     connection as the engine's does.
     """
-    replica = Replica(server, NODE_DIR, 'llm_openai', NODE_ID)
+    replica = Replica(server, NODE_DIR, 'rocketride.llm_openai', NODE_ID)
     replica._global_class.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
     replica._global_class.server = StandInServer({'openai': {'apikey': KEY}})
     return replica

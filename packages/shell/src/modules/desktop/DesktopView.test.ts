@@ -16,18 +16,28 @@
  * prefs hub, so the answer is driven through the view's own `startDesktop`
  * (what its `answer` calls) and the notice through `StarterAddsNotice` (what
  * it renders), called as functions and their trees walked.
+ *
+ * The content a host passes above the apps is checked on the view itself,
+ * drawn by the shallow render: it sits above the grid with or without the
+ * header and on an empty desktop, and absent it draws nothing.
+ *
+ * The plan box's column is checked the same way, on the styles the view
+ * gives it: there is no layout engine here, so where the row wraps is worked
+ * out from its flex bases and gap, as a browser's flex line breaking does.
  */
 
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
-import type React from 'react';
+import React, { Children, createElement, Fragment, isValidElement, type CSSProperties } from 'react';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
-import { find } from '../../util/testShallow';
-import { StarterAddsNotice, startDesktop } from './DesktopView';
+import { ShellIdentityContext } from '../../hooks/useAuthUser';
+import { find, shallow } from '../../util/testShallow';
+import { PlanTokensCard } from '../billing/components/PlanTokensCard';
+import { DesktopView, StarterAddsNotice, startDesktop } from './DesktopView';
 import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
-import type { DesktopAdapter } from './types';
+import type { DesktopAdapter, DesktopViewProps } from './types';
 
 // =============================================================================
 // HELPERS
@@ -81,8 +91,14 @@ function noticeText(tree: React.ReactElement): string {
 	return String((span.props as AnyProps).children);
 }
 
-// The failure tests silence the view's log; put console back after each
-afterEach(() => mock.restoreAll());
+/** The identity context's value slot, which the shallow render's useContext reads. */
+const identity = ShellIdentityContext as unknown as { _currentValue: unknown };
+
+// The failure tests silence the view's log, and the plan box tests sign a user in; undo both after each
+afterEach(() => {
+	mock.restoreAll();
+	identity._currentValue = null;
+});
 
 // =============================================================================
 // TESTS
@@ -181,6 +197,52 @@ test('every add landing shows no banner', async () => {
 	assert.equal(StarterAddsNotice({ failed, onDismiss: () => {} }), null);
 });
 
+/** What a host passes above the cards, found in the tree by its type. */
+const Plan = (): React.ReactElement => createElement('span', null, 'plan');
+
+/**
+ * The view's root column's direct children that draw something, in order.
+ * The card cascade's effect looks for its keyframes in the document, so a
+ * stub that already has them stands in for the page while the view draws.
+ *
+ * @param props - The view's props.
+ * @returns Its drawn children.
+ */
+function drawn(props: DesktopViewProps): React.ReactElement[] {
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	try {
+		// The view always returns its root column, never a bare node
+		const tree = shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, props).render();
+		// The desktop's own content is one group inside the root (it moves beside the plan box as a whole)
+		const top = Children.toArray((tree.props as AnyProps).children).filter(isValidElement);
+		return top.flatMap((child) => (child.type === Fragment ? Children.toArray((child.props as AnyProps).children).filter(isValidElement) : [child]));
+	} finally {
+		Reflect.deleteProperty(globalThis, 'document');
+	}
+}
+
+test('content passed above the apps is drawn above the grid, header or not, empty desktop or not', () => {
+	for (const showHeader of [true, false]) {
+		for (const apps of [[], [{ id: 'acme.one', moduleId: 'acme_one', name: 'One' }]]) {
+			const children = drawn({ apps, showHeader, showQuote: false, onAddApps: () => {}, aboveApps: createElement(Plan) });
+			const above = children.findIndex((child) => !!find(child, (element) => element.type === Plan));
+			// The grid is the child holding the add tile
+			const grid = children.findIndex((child) => !!find(child, (element) => element.type === 'button'));
+			assert.ok(above >= 0, `nothing above the apps (header ${showHeader}, ${apps.length} apps)`);
+			assert.ok(grid > above, `the content is not above the grid (header ${showHeader}, ${apps.length} apps)`);
+		}
+	}
+});
+
+test('without content above the apps, nothing extra is drawn', () => {
+	const props: DesktopViewProps = { apps: [], showQuote: false, onAddApps: () => {} };
+	const baseline = drawn(props);
+	assert.equal(drawn({ ...props, aboveApps: createElement(Plan) }).length, baseline.length + 1);
+	for (const aboveApps of [undefined, null, false]) {
+		assert.equal(drawn({ ...props, aboveApps }).length, baseline.length, `${aboveApps} drew something`);
+	}
+});
+
 test('a failed removal is not a failed starter add', async () => {
 	mock.method(console, 'log', () => {});
 	// The untouched sign-up desktop: a "user" answer takes the builder off
@@ -188,4 +250,115 @@ test('a failed removal is not a failed starter add', async () => {
 	const record = freshRecord();
 	assert.deepEqual(await startDesktop('user', [...SIGNUP_DESKTOP], adapter, record.setMode), []);
 	assert.equal(record.mode, 'user');
+});
+
+// =============================================================================
+// THE PLAN BOX'S COLUMN
+// =============================================================================
+
+/** What the plan box's row is drawn with: the row, the desktop's column, the box's column and the app grid. */
+interface IPlanRow {
+	row: CSSProperties;
+	main: CSSProperties;
+	side: CSSProperties;
+	grid: CSSProperties;
+	/** Whether the desktop's column comes before the box's in the document. */
+	mainFirst: boolean;
+}
+
+/**
+ * Draws the desktop for an admin of an org on a server that sells plans, and
+ * reads the styles of the row that holds the plan box.
+ *
+ * @returns The row's parts.
+ */
+function planRow(): IPlanRow {
+	identity._currentValue = { userId: 'u1', organization: { id: 'o1', name: 'Acme', permissions: ['org.admin'] }, platformPlan: { appId: 'rocketride.platform', status: '', plan: null } };
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	try {
+		const tree = shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, { apps: [{ id: 'acme.one', moduleId: 'acme_one', name: 'One' }], showQuote: false, onAddApps: () => {} }).render();
+		const holdsCard = (node: React.ReactElement): boolean => !!find(node, (element) => element.type === PlanTokensCard);
+		// The row: two columns, the box's being the one that holds the card
+		const row = find(tree, (element) => {
+			const columns = Children.toArray((element.props as AnyProps).children).filter(isValidElement);
+			return columns.length === 2 && columns.filter(holdsCard).length === 1;
+		});
+		assert.ok(row, 'no row holds the plan box');
+		const columns = Children.toArray((row.props as AnyProps).children).filter(isValidElement) as React.ReactElement[];
+		const sideIndex = columns.findIndex(holdsCard);
+		const grid = find(tree, (element) => !!((element.props as AnyProps).style as CSSProperties | undefined)?.gridTemplateColumns);
+		assert.ok(grid, 'no app grid');
+		const style = (element: React.ReactElement): CSSProperties => ((element.props as AnyProps).style ?? {}) as CSSProperties;
+		return { row: style(row), main: style(columns[1 - sideIndex]), side: style(columns[sideIndex]), grid: style(grid), mainFirst: sideIndex === 1 };
+	} finally {
+		Reflect.deleteProperty(globalThis, 'document');
+	}
+}
+
+/**
+ * A column's flex basis in pixels, from its `flex` shorthand ('1 1 300px').
+ *
+ * @param column - The column's style.
+ * @returns The basis; 0 for a '0' or absent basis.
+ */
+function basis(column: CSSProperties): number {
+	const parts = String(column.flex ?? '').trim().split(/\s+/);
+	return parseFloat(parts[2] ?? '0') || 0;
+}
+
+/**
+ * Whether the row puts the box on a line of its own at a content width: a
+ * wrapping flex row breaks when its items' bases and the gap overflow it.
+ *
+ * @param layout - The row's parts.
+ * @param width - The view's content width.
+ * @returns True when the box is stacked.
+ */
+function stacksAt(layout: IPlanRow, width: number): boolean {
+	const wraps = layout.row.flexWrap === 'wrap' || layout.row.flexWrap === 'wrap-reverse';
+	return wraps && basis(layout.main) + Number(layout.row.gap ?? 0) + basis(layout.side) > width;
+}
+
+/**
+ * The least width of an app grid track, from its template ('minmax(300px, 1fr)').
+ *
+ * @param grid - The grid's style.
+ * @returns The track's least width.
+ */
+function trackMin(grid: CSSProperties): number {
+	const match = /minmax\((\d+)px/.exec(String(grid.gridTemplateColumns));
+	assert.ok(match, `no least track width in ${grid.gridTemplateColumns}`);
+	return Number(match[1]);
+}
+
+test('beside a narrow desktop the plan box stacks, so the app tiles never run into its column', () => {
+	const layout = planRow();
+
+	// Before the fix the row never wrapped: at 500px the box kept 260px and the gap 32, leaving the
+	// grid 208px for a 300px track, and the tiles spilled under the box
+	assert.equal(stacksAt(layout, 500), true, 'the box stays beside the desktop at 500px');
+	assert.equal(stacksAt(layout, 591), true, 'the box stays beside the desktop at 591px');
+	// Side by side, the desktop's column is never narrower than one track of the grid
+	assert.ok(basis(layout.main) >= trackMin(layout.grid), `the desktop column's basis ${basis(layout.main)} is under the grid's track ${trackMin(layout.grid)}`);
+});
+
+test('at a wide desktop the box keeps its column, 260px, level with the greeting', () => {
+	const layout = planRow();
+
+	for (const width of [592, 900, 1372]) assert.equal(stacksAt(layout, width), false, `the box stacks at ${width}px`);
+	assert.equal(basis(layout.side), 260);
+	assert.equal(layout.row.gap, 32);
+	// The columns' tops line up: the cross axis's start is the top for 'wrap', its end for 'wrap-reverse'
+	assert.equal(layout.row.alignItems, layout.row.flexWrap === 'wrap-reverse' ? 'flex-end' : 'flex-start');
+});
+
+test('stacked, the plan box is drawn above the desktop, at its own width', () => {
+	const layout = planRow();
+
+	// The desktop's column comes first in the document (as before, for reading order); 'wrap-reverse'
+	// stacks the lines from the bottom, so the box's line is the top one
+	assert.equal(layout.mainFirst, true);
+	assert.equal(layout.row.flexWrap, 'wrap-reverse');
+	// The box does not grow to the row's width: it keeps the width it is drawn for
+	assert.equal(String(layout.side.flex).split(/\s+/)[0], '0');
 });

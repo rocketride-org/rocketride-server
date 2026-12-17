@@ -32,7 +32,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_baidu_qianfan import IValidator as qianfan_validator  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_baidu_qianfan'
+_LOGICAL_TYPE = 'rocketride.llm_baidu_qianfan'
 _MODEL = 'ernie-4.5-turbo-128k'
 
 
@@ -72,14 +72,23 @@ def test_a_full_validation_makes_no_call_and_warns_nothing(warnings):
     assert warnings == []
 
 
-def test_a_blank_custom_model_name_is_warned_about(warnings):
-    _validator({'model': 'custom', 'custom': {'customModel': '   '}}).validateConfig(syntaxOnly=False)
+@pytest.mark.parametrize('syntax_only', [False, True])
+def test_a_blank_custom_model_name_is_refused_by_the_schema(warnings, syntax_only):
+    """The schema's required check counts a model name of nothing but whitespace as missing."""
+    validator = _validator({'model': 'custom', 'custom': {'customModel': '   '}})
+    with pytest.raises(ConfigError, match='"custom.customModel" is required'):
+        validator.validateConfig(syntaxOnly=syntax_only)
 
-    assert warnings == ['Baidu Qianfan model name must not be empty.']
+    assert warnings == []
 
 
 def test_syntax_only_skips_the_local_checks(warnings):
-    _validator({'model': 'custom', 'custom': {'customModel': '   '}}).validateConfig(syntaxOnly=True)
+    # A view with no model name, which the local checks would warn about: the schema refuses
+    # one in a stored config, so the view stands in for it
+    validator = _validator({'model': _MODEL})
+    validator._config_restricted = _View()
+
+    validator.validateConfig(syntaxOnly=True)
 
     assert warnings == []
 

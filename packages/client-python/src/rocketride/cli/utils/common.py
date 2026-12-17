@@ -37,7 +37,7 @@ import getpass
 import re
 import ssl
 import sys
-from typing import Any, Awaitable, Callable, List, Optional
+from typing import Any, Awaitable, Callable, Iterable, List, Optional
 
 from .output import Output
 
@@ -150,24 +150,38 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     return ''
 
 
-async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]]) -> int:
+async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: Iterable[Optional[str]] = ()) -> int:
     """
     Run one CLI command action with uniform lifecycle handling.
 
     Owns the Output construction and flush, error conversion, and client
-    cleanup.
+    cleanup. A ``--json=FILE`` that names one of the local files the
+    command reads (``inputs``) is refused before the command runs: the
+    result would replace it.
 
     Args:
         args: Parsed argparse namespace (carries ``json`` and ``uri``).
         fn: The command body; returns its exit code.
+        inputs: The local files the command reads, as the command line
+            named them (a ``.pipe`` to validate or start, a file to
+            upload). A remote path, such as a store path, is never one; an
+            argument not given is None and is skipped.
 
     Returns:
         The command's exit code.
     """
-    out = Output(getattr(args, 'json', None))
+    # Only the local files the command reads are inputs the JSON file must not overwrite
+    out = Output(getattr(args, 'json', None), [path for path in inputs if path])
     code = 0
     try:
-        code = await fn(out)
+        if out.input_clash:
+            # Refused before anything runs: nothing is sent, and the input keeps its content
+            code = out.fail(
+                f'--json={out.input_clash} names a file this command reads',
+                'write the JSON result to another file',
+            )
+        else:
+            code = await fn(out)
     except Exception as err:  # noqa: BLE001
         code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)))
     finally:

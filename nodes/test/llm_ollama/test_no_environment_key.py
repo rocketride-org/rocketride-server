@@ -67,7 +67,7 @@ def environment(monkeypatch):
 
 def _chat(config=None, apikey=...):
     """The node's driver over the resolved config; ``apikey`` adds a stored key (None included)."""
-    schema = rocketlib.getServiceSchema('llm_ollama')
+    schema = rocketlib.getServiceSchema('rocketride.llm_ollama')
     assert schema is not None, 'llm_ollama is not registered with the engine'
     view = resolveConfig(schema, config or {})
     if apikey is not ...:
@@ -171,7 +171,7 @@ def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, 'ChatOpenAI', refusing)
-    view = resolveConfig(rocketlib.getServiceSchema('llm_ollama'), {})
+    view = resolveConfig(rocketlib.getServiceSchema('rocketride.llm_ollama'), {})
 
     with pytest.raises(ValueError, match='refused'):
         module.Chat('llm_ollama', view, {})

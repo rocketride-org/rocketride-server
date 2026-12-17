@@ -927,7 +927,7 @@ _FULL_CONFIG = {'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'wor
 def _run_begin_global(cfg):
     """Start the node's IGlobal on a stored config; ``self.config`` resolves it through the engine's schema."""
     g = _gmod.IGlobal()
-    g.glb = types.SimpleNamespace(logicalType='tool_guild', connConfig=cfg)
+    g.glb = types.SimpleNamespace(logicalType='rocketride.tool_guild', connConfig=cfg)
     g.beginGlobal()
     return g
 
@@ -1010,9 +1010,9 @@ def test_a_session_cap_the_node_refuses_fails_the_start():
 
 
 def test_begin_global_refuses_a_blank_owner_or_workspace():
-    """A whitespace-only value passes `required` but would address /api/workspaces//...: refused by name."""
+    """A whitespace-only value would address /api/workspaces//...: a required setting of only spaces is no value."""
     for field in ('owner', 'workspace'):
-        with pytest.raises(ValueError, match=f'tool_guild: {field} must not be blank'):
+        with pytest.raises(ValueError, match=f'"{field}" is required'):
             _run_begin_global({**_FULL_CONFIG, field: '   '})
 
 

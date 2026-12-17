@@ -636,8 +636,9 @@ async def test_close_fails_text_that_ends_inside_a_character(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_close_after_a_failed_write_does_not_raise_a_second_error(monkeypatch):
-    """A pipe whose write already failed closes as before, without a new decode error."""
+    """A pipe whose write already failed closes without a new decode error, and answers with the write's error."""
     conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
     await conn._write({}, {'pipeId': 1, 'data': 'П'.encode('utf-8')[:1]})
     with pytest.raises(UnicodeDecodeError):
         await conn._write({}, {'pipeId': 1, 'data': b'\xff'})
@@ -645,7 +646,92 @@ async def test_close_after_a_failed_write_does_not_raise_a_second_error(monkeypa
     result = await conn._close({}, {'pipeId': 1})
 
     assert result['objectId'] == 'obj-1'
+    # The refused write failed the object, so the close says so instead of answering a clean object
+    assert 'error' in result, 'the close answered a clean object after a refused write'
+    assert 'The write was refused' in result['error']['message']
     conn_pipe.pipe.close.assert_called_once_with()
+
+
+def _kept_outcome(entry):
+    """Make a binding's object keep its outcome as the engine's Entry does: a completionCode fails it."""
+
+    def completion_code(*args):
+        entry.objectFailed = True
+        entry.completionError = {'message': ' '.join(str(a) for a in args if not isinstance(a, Ec))}
+
+    entry.completionCode = MagicMock(side_effect=completion_code)
+    return entry
+
+
+# ---------------------------------------------------------------------------
+# A write the server refuses fails the OBJECT, not only the binding
+# ---------------------------------------------------------------------------
+
+
+def _json_binding(entry, write_json):
+    """A binding on the json lane whose engine write is ``write_json``."""
+    pipe = MagicMock()
+    pipe.writeJson.side_effect = write_json
+    return DataConnPipe(pipe_id=1, pipe=pipe, mime_type='application/json', lane='json', is_open=True, entry=entry)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_write_fails_the_object_with_its_own_error(monkeypatch):
+    """Before, only the binding failed: a later close answered a clean object."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    _kept_outcome(conn_pipe.entry)
+
+    with pytest.raises(UnicodeDecodeError):
+        await conn._write({}, {'pipeId': 1, 'data': b'ok \xff'})
+
+    assert conn_pipe.has_failed
+    assert conn_pipe.entry.objectFailed, 'only the binding was failed: a close would answer a clean object'
+    assert 'The write was refused' in conn_pipe.entry.completionError['message']
+
+
+def test_a_write_a_node_failed_keeps_the_nodes_own_error():
+    """The binder failed the object with the node's error before the write raised: that error stands."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+
+    def node_throws(value):
+        # What the binder does when a node raises: the object carries the node's error, then the write raises it
+        entry.completionCode('the node threw')
+        raise RuntimeError('the node threw')
+
+    binding = _json_binding(entry, node_throws)
+
+    with pytest.raises(RuntimeError, match='the node threw'):
+        conn._write_sync(binding, b'{"a": 1}')
+
+    assert binding.has_failed
+    assert entry.completionCode.call_count == 1 and entry.completionError == {'message': 'the node threw'}
+
+
+def test_a_write_refused_for_a_cancelled_request_is_left_to_the_cancel():
+    """The cancel fails the object itself; the write adds no failure of its own."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+    binding = _json_binding(entry, RuntimeError('Pipeline request cancelled'))
+    binding.cancelled = True
+
+    with pytest.raises(RuntimeError):
+        conn._write_sync(binding, b'{"a": 1}')
+
+    assert entry.completionCode.call_count == 0
+
+
+def test_a_streamed_value_the_server_refuses_fails_the_object():
+    """The streamed-write path writes a held value through the same write, so it fails the object the same way."""
+    conn = _make_conn()
+    entry = _kept_outcome(SimpleNamespace(objectFailed=False, completionError=None))
+    binding = _json_binding(entry, None)
+
+    with pytest.raises(ValueError):
+        conn._stream_write_sync(binding, [(b'{"a": ', False), (b'not json', True)])
+
+    assert entry.objectFailed and 'The write was refused' in entry.completionError['message']
+    binding.pipe.writeJson.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -737,7 +823,9 @@ async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch
     target.getPipe.assert_called_once_with('full', caller=caller)
     record = conn._pipe_map[7]
     assert record.caller == caller and record.hold_started is not None
-    # The Entry never carries the context (nodes copy metadata into stored documents)
+    # The Entry never carries the context (nodes copy metadata into stored documents): the declared type is all
+    # that is set on it
+    assert entry.mimeType == 'application/octet-stream'
     entry.fromDict.assert_not_called()
 
 
@@ -1678,6 +1766,52 @@ async def test_a_text_body_is_written_bound_to_its_request_tree(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('body', [b'5', b'2.5', b'"text"', b'true', b'null'])
+async def test_the_json_lane_refuses_a_top_level_value_that_is_not_an_object_or_an_array(monkeypatch, body):
+    """A bare number, string, boolean or null is the lane's ValueError, like a body that does not parse.
+
+    The engine's IJson is left real: a scalar that reached it would raise a binding TypeError that names no lane.
+    """
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.lane = 'json'
+
+    with pytest.raises(ValueError, match='json lane takes a JSON object or an array'):
+        await conn._write({}, {'pipeId': 1, 'data': body})
+
+    # Nothing reached the pipeline, and the request is failed as a bad body is
+    conn_pipe.pipe.writeJson.assert_not_called()
+    assert conn_pipe.has_failed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'body, value',
+    [
+        (b'{"k": 1}', {'k': 1}),
+        (b'[]', []),
+        (b'[["a", 1], ["a", 2]]', [['a', 1], ['a', 2]]),
+        (b'[{"a": 1}, {"a": 2}]', [{'a', 1}, {'a', 2}]),
+    ],
+)
+async def test_the_json_lane_writes_an_object_or_an_array_as_it_parsed(monkeypatch, body, value):
+    """An object and an array, empty or holding pairs or objects, are handed to the engine wrapper unchanged."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.lane = 'json'
+
+    # The wrapper is recorded rather than built: what the lane hands it is the question here, and the
+    # engine's own tests cover what IJson makes of an array
+    wrapped = []
+    monkeypatch.setattr(data_conn, 'IJson', lambda parsed: wrapped.append(parsed) or ('IJson', parsed))
+
+    await conn._write({}, {'pipeId': 1, 'data': body})
+
+    assert wrapped == [value]
+    assert type(wrapped[0]) is type(value)
+    conn_pipe.pipe.writeJson.assert_called_once_with(('IJson', value))
+    assert not conn_pipe.has_failed
+
+
+@pytest.mark.asyncio
 async def test_close_still_closes_the_pipe_when_end_is_refused(monkeypatch):
     """After a cancel the END lane write is refused; pipe.close() must still run so the slot is released."""
     from rocketlib import Ec
@@ -2490,6 +2624,34 @@ async def test_a_one_frame_request_opens_writes_and_closes_on_a_pipe_no_later_fr
     assert body == {'objectId': 'obj-1', 'traceId': 31}
     assert conn._pipe_map == {} and conn._open_by_correlation == {} and conn._processing == set()
     assert conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'mime_type', ['text/plain; charset=UTF-8', 'text/plain;charset="ISO-8859-1"', 'application/octet-stream']
+)
+async def test_the_declared_type_rides_on_the_object_before_it_is_opened(monkeypatch, mime_type):
+    """
+    The type the data was declared with, its charset included, is set on the object before the pipe opens it: a
+    parser reading the raw bytes (parse, on the tags lane) takes it as its hint for the type and the charset.
+    """
+    pipe = MagicMock(pipeId=7, traceId=34)
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=False)
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+    entry.mimeType = None
+    seen_at_open = []
+    pipe.open.side_effect = lambda opened: seen_at_open.append(opened.mimeType)
+    try:
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments(mimeType=mime_type)
+        )
+    finally:
+        data_conn._TRACE_BINDINGS.pop(34, None)
+
+    # The type is on the object at the moment the pipe opens it
+    assert seen_at_open == [mime_type]
+    pipe.open.assert_called_once_with(entry)
 
 
 @pytest.mark.asyncio

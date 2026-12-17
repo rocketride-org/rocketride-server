@@ -43,12 +43,15 @@ class FakeNodeWebSocket extends EventEmitter {
 	static instances: FakeNodeWebSocket[] = [];
 
 	readonly url: string;
+	/** What the transport passed to the ws constructor besides the URL. */
+	readonly options: unknown;
 	readyState = FakeNodeWebSocket.CONNECTING;
 	sent: unknown[] = [];
 
-	constructor(url: string) {
+	constructor(url: string, options?: unknown) {
 		super();
 		this.url = url;
+		this.options = options;
 		FakeNodeWebSocket.instances.push(this);
 	}
 
@@ -558,6 +561,28 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 		await transport.disconnect();
 	});
 
+	test('a message over the server limit is refused before anything is sent, naming the limit', async () => {
+		const transport = new TransportWebSocket(harness.uri('over-limit'));
+		const connected = transport.connect(CONNECT_TIMEOUT_MS);
+		await harness.waitForAttempts('over-limit');
+		const socket = harness.currentSocket(transport);
+		await harness.open('over-limit', socket);
+		await connected;
+		// A small limit stands in for the server's 250 MiB, so the case allocates nothing large
+		(transport as unknown as { _maxMessageBytes: number })._maxMessageBytes = 64;
+
+		// A binary frame (header + newline + data) and a JSON frame, each over the limit
+		await expect(transport.send({ type: 'request', seq: 1, command: 'big', arguments: { data: new Uint8Array(100) } })).rejects.toThrow(/at most 64 bytes/);
+		await expect(transport.send({ type: 'request', seq: 2, command: 'big', arguments: { text: 'x'.repeat(100) } })).rejects.toThrow(/at most 64 bytes/);
+		expect((socket as { sent: unknown[] }).sent).toEqual([]);
+
+		// The connection is still up: a message within the limit goes out on it
+		await transport.send({ type: 'request', seq: 3, command: 'ok' });
+		expect((socket as { sent: unknown[] }).sent).toHaveLength(1);
+		expect(transport.isConnected()).toBe(true);
+		await transport.disconnect();
+	});
+
 	test('a synchronous socket close clears its fallback timer before disconnect resolves', async () => {
 		const transport = new TransportWebSocket(harness.uri('synchronous-close'));
 		const connected = transport.connect(CONNECT_TIMEOUT_MS);
@@ -779,5 +804,20 @@ test('a refused connect to a host with two addresses names both address errors',
 		error: { message: `Failed to connect to ${harness.uri('two-addresses')}: connect ECONNREFUSED ::1:9, connect ECONNREFUSED 127.0.0.1:9` },
 	});
 	await transport.disconnect();
+	await harness.cleanup();
+});
+
+test('the node socket accepts an answer as large as the server may send', async () => {
+	const harness = new NodeHarness();
+	await harness.start();
+	const transport = new TransportWebSocket(harness.uri('receive-limit'));
+	const connected = outcome(transport.connect(CONNECT_TIMEOUT_MS));
+	await harness.waitForAttempts('receive-limit');
+
+	// The ws library's own default is 100 MiB; the server sends up to its CONST_WEB_WS_MAX_SIZE, 250 MiB
+	expect(harness.attemptSocket('receive-limit').options).toEqual({ maxPayload: 250 * 1024 * 1024 });
+
+	await transport.disconnect();
+	await connected;
 	await harness.cleanup();
 });

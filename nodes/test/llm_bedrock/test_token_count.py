@@ -104,7 +104,7 @@ def _chat(monkeypatch, model: str):
         'secretKey': 'secret-example',
         'region': 'us-east-1',
     }
-    schema = rocketlib.getServiceSchema('llm_bedrock')
+    schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
     spec = importlib.util.spec_from_file_location('_llm_bedrock_token_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)

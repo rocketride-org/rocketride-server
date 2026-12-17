@@ -184,7 +184,7 @@ def test_the_validator_prefixes_a_message_once(monkeypatch) -> None:
     monkeypatch.setattr(validator_mod, 'warning', warned.append)
     validator = validator_mod.IValidator()
     validator.glb = types.SimpleNamespace(
-        logicalType='landing_ai_extract',
+        logicalType='rocketride.landing_ai_extract',
         connConfig={'schema_file': 'data:application/json;base64,!!not-base64!!'},
     )
     validator.validateConfig()

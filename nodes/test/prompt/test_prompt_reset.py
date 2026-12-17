@@ -50,8 +50,9 @@ _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'prompt')
 
 # ---------------------------------------------------------------------------
 # Fake schema collaborator. Shape matches ai.common.schema.Question as the node
-# uses it: addQuestion/addContext/addDocuments/addHistory/addInstruction/getPrompt,
-# over the list fields the real model declares (question.py:306).
+# uses it: addQuestion/addContext/addDocuments/addHistory/addInstruction/
+# addExample/addGoal/getPrompt, over the list fields the real model declares,
+# and its role, expectJson, filter and type.
 # ---------------------------------------------------------------------------
 
 
@@ -64,6 +65,20 @@ class FakeQuestion:
         self.history = []
         self.messages = []
         self.tools = []
+        self.examples = []
+        self.goals = []
+        # The single-valued fields at the real model's defaults; the filter's is
+        # None here, since the fake has no DocFilter and no test sets one
+        self.role = ''
+        self.expectJson = False
+        self.filter = None
+        self.type = 'question'
+
+    def addExample(self, given, result):
+        self.examples.append((given, result))
+
+    def addGoal(self, goal):
+        self.goals.append(goal)
 
     def addHistory(self, item):
         self.history.append(item)

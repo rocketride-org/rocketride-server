@@ -90,10 +90,10 @@ def warnings(monkeypatch):
 def test_opensearch_with_basic_auth_sends_a_password_holding_dollar_brace_as_written(opensearch_client):
     """With basic auth on, the password reaches the client as its text."""
     stored = {'basic': {'password': PLACEHOLDER}}
-    config = _resolve('opensearch', stored)
+    config = _resolve('rocketride.opensearch', stored)
 
     try:
-        _iglobal('opensearch', stored)._begin_opensearch(config)
+        _iglobal('rocketride.opensearch', stored)._begin_opensearch(config)
     except ValueError as refused:
         pytest.fail(f'the store refused the password: {refused}')
 
@@ -103,12 +103,12 @@ def test_opensearch_with_basic_auth_sends_a_password_holding_dollar_brace_as_wri
 def test_the_opensearch_password_is_required_with_basic_auth():
     """The basic-auth branch requires the password: the resolver names it."""
     with pytest.raises(ConfigError, match='password'):
-        _resolve('opensearch', {})
+        _resolve('rocketride.opensearch', {})
 
 
 def test_a_save_says_nothing_of_a_password_holding_dollar_brace(opensearch_client, warnings):
     """A save warns of nothing about the password's text, and sends nothing to the server."""
-    _validator('opensearch', {'basic': {'password': PLACEHOLDER}}).validateConfig()
+    _validator('rocketride.opensearch', {'basic': {'password': PLACEHOLDER}}).validateConfig()
 
     assert not [line for line in warnings if PLACEHOLDER in line or 'placeholder' in line]
     opensearch_client.assert_not_called()
@@ -141,7 +141,7 @@ def test_the_self_managed_elasticsearch_store_sends_no_key(monkeypatch):
     assert sys.modules[store_module].Elasticsearch is elasticsearch.Elasticsearch
 
     config = _resolve(
-        'elasticsearch', {'profile': 'self-managed', 'self-managed': {'host': 'es.internal', 'port': 9201}}
+        'rocketride.elasticsearch', {'profile': 'self-managed', 'self-managed': {'host': 'es.internal', 'port': 9201}}
     )
     Store('elasticsearch', config, {})
 

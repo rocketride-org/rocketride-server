@@ -1450,9 +1450,23 @@ class AccountBase(ABC):
         """
         await self._deployment_backend().history_append(org_id, project_id, action, actor, version=version, data=data)
 
-    async def deployments_set_state(self, org_id: str, team_id: str, project_id: str, state: str, actor: dict) -> dict:
-        """Enable/disable/error/soft-remove a team deployment."""
-        return await self._deployment_backend().set_state(org_id, team_id, project_id, state, actor)
+    async def deployments_set_state(
+        self,
+        org_id: str,
+        team_id: str,
+        project_id: str,
+        state: str,
+        actor: dict,
+        only_version: 'int | None' = None,
+    ) -> dict:
+        """Enable/disable/error/soft-remove a team deployment.
+
+        ``only_version`` writes only while the deployment still points at that version, and raises
+        ``deployment_backend.DeploymentMoved`` otherwise (``DeploymentBackend.set_state``).
+        """
+        return await self._deployment_backend().set_state(
+            org_id, team_id, project_id, state, actor, only_version=only_version
+        )
 
     async def deployments_schedule_set(
         self,

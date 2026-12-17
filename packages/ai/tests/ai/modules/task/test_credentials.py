@@ -105,7 +105,7 @@ serving = sharing.serving
 # =============================================================================
 
 #: A vector store whose service declares a qdrant credential.
-STORE = 'store_q'
+STORE = 'rocketride.store_q'
 
 #: Its credentials block, a reference to the shared qdrant type: a fixed name, a field value and a field map.
 BLOCK = {
@@ -273,7 +273,7 @@ class _Egress:
 def stores(catalog, monkeypatch):
     """The small catalog with STORE beside its nodes: defaults, a credentials block and a schema."""
     monkeypatch.setitem(sharing.DEFAULTS, STORE, {'collection': 'docs', 'access': 'readonly', 'k': 3})
-    monkeypatch.setitem(sharing.PATHS, STORE, f'nodes.{STORE}')
+    monkeypatch.setitem(sharing.PATHS, STORE, 'nodes.store_q')
     monkeypatch.setitem(sharing.CLASSES, STORE, ['store'])
     base = rocketlib.getServiceDefinition
 
@@ -1362,7 +1362,9 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         },
     )
     # The pin is checked against the node's own rule, looked up by its provider
-    monkeypatch.setattr(state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None)
+    monkeypatch.setattr(
+        state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'rocketride.objstore' else None
+    )
     pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
 
     def connection(origin):
@@ -1384,7 +1386,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
         own_nodes=contextlib.nullcontext,
     )
-    components = [{'id': i, 'provider': 'objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
+    components = [{'id': i, 'provider': 'rocketride.objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
     entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
 
     TaskControl._with_credentials(control, entries, components)
@@ -1967,7 +1969,11 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('collection', ['a/b', 'a%62'], ids=['a slash', 'an escape'])
+@pytest.mark.parametrize(
+    'collection',
+    ['a/b', 'a%62', 'db*prod', 'db?prod', 'db[prod', 'db]prod'],
+    ids=['a slash', 'an escape', 'a star', 'a question mark', 'an opening bracket', 'a closing bracket'],
+)
 async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_match_alike(
     catalog, engines, stores, keyring, collection
 ):
@@ -1980,6 +1986,8 @@ async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_ma
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
+    # The refusal names the field, never the value
+    assert collection not in str(refused.value)
     assert keyring.calls == [] and len(ts._task_control) == 0
     # The validation of the same node says the same, and reads no connection either
     errors = (
@@ -2042,7 +2050,7 @@ async def test_a_dotted_node_id_is_refused_by_a_start(catalog, engines, stores, 
 
 #: An LLM node that reaches its provider through a connection, and the type it declares
 #: (``"credentials": {"type": ...}`` in nodes/src/nodes/<node>/services.json): no scopes.
-LLMS = {'llm_openai': 'openai'}
+LLMS = {'rocketride.llm_openai': 'openai'}
 
 
 @pytest.fixture
@@ -2050,7 +2058,7 @@ def llms(catalog, monkeypatch):
     """The LLM nodes beside the catalog's: a model leaf and the credentials block of their service."""
     for provider in LLMS:
         monkeypatch.setitem(sharing.DEFAULTS, provider, {'model': 'gpt-4o'})
-        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
+        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider.rpartition(".")[2]}')
         monkeypatch.setitem(sharing.CLASSES, provider, ['llm'])
     base = rocketlib.getServiceDefinition
 
@@ -2376,11 +2384,25 @@ def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
 
     ctype = parse_type('buckets', bearer(scoped=True))
     decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
-    assert node_scopes(decl, {'bucket': ['logs-*', 'logs-[a']}, 'store_1').targets == ('logs-*', 'logs-[a')
+    assert node_scopes(decl, {'bucket': ['logs-a', 'docs']}, 'store_1').targets == ('logs-a', 'docs')
     # A connection allows a target by its name, or by a pattern it lists (the same rule for every type)
-    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a', 'logs-*'))) == []
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a',))) == []
     assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == []
     assert needs_beyond(ctype, ['docs'], NodeScopes((), ('logs-a', 'docs'))) == ['logs-a']
+    # A target holding a pattern character is beyond every connection, one listing the identical text included
+    assert needs_beyond(ctype, ['logs-*', '*'], NodeScopes((), ('logs-a', 'logs-*'))) == ['logs-*']
+
+
+@pytest.mark.parametrize('bucket', ['logs-*', 'logs-?', 'logs-[a]', 'logs-]'])
+def test_a_node_that_names_a_target_holding_a_pattern_character_is_refused_naming_the_field(bucket):
+    decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
+    with pytest.raises(TaskError) as refused:
+        node_scopes(decl, {'bucket': ['docs', bucket]}, 'store_1')
+
+    # The pattern characters are a connection's to write: a node names buckets, and no bucket's name holds one
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert str(refused.value) == f'Node "store_1": {target_refusal("bucket")}'
+    assert bucket not in str(refused.value)
 
 
 def _acting_user_scopes(user):

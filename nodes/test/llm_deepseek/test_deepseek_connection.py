@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_deepseek import IGlobal as node_global  # noqa: E402
 from llm_deepseek import deepseek as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_deepseek'
+_LOGICAL_TYPE = 'rocketride.llm_deepseek'
 _TYPE = 'deepseek'
 _CONFIG = {'model': 'deepseek-chat'}
 

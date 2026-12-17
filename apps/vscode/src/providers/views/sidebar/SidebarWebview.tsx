@@ -32,7 +32,7 @@ import { ToolHostProvider, useArmedToolPeers } from 'shared/tools/core';
 import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { ConnectionManager, SidebarFooter, SidebarFooterExtras, realmPrefsHub, createSidebarBusPeer, createWorkspaceFs, appPartition, containerIdOf, moveModule, pinIdOf, readModuleList, saveModuleList, writeModuleList } from 'shell';
-import type { ModuleListEdit } from 'shell';
+import type { AuthUser, ModuleListEdit } from 'shell';
 import { registerBuiltinTools } from 'shared/tools/builtins';
 import { pushSourceDiagnostics } from 'shared/tools/pipelines/diagnostics';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
@@ -43,7 +43,7 @@ import type { DevToolHostInfo } from './DevToolSidebarMount';
 import type { SidebarHostToWebview, SidebarWebviewToHost } from './messages';
 
 import { buildFooterMenuItems } from './footerMenu';
-import { isAppSubscribed } from 'shared/utils/subscriptionGate';
+import { holdsPlatformPlan } from '../../../shared/util/subscriptionGate';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { attachBusRealm } from '../hooks/busRealm';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
@@ -93,6 +93,10 @@ const SidebarViewWebview: React.FC = () => {
 
 	// ── Subscription state ─────────────────────────────────────────────────
 	const [subscribed, setSubscribed] = useState(true);
+	// The mirrored account (the sign-in reply): this realm has no shell identity
+	// context, so SidebarChrome takes it as a prop for its dev-tool lock. Null
+	// while there is none; a server that sells no plans sends no platformPlan.
+	const [account, setAccount] = useState<AuthUser | null>(null);
 
 	// ── Deploy connection state ─────────────────────────────────────────────
 	const [deployConnectionState, setDeployConnectionState] = useState('disconnected');
@@ -218,7 +222,11 @@ const SidebarViewWebview: React.FC = () => {
 		const cm = ConnectionManager.getInstance();
 		// Seed from the CURRENT state first — on() does not replay events, and
 		// the mirror replay may have fired before these listeners attached.
-		const applyAccount = (): void => setSubscribed(isAppSubscribed(cm.getAccountInfo(), PIPE_BUILDER_APP_ID));
+		const applyAccount = (): void => {
+			const info = cm.getAccountInfo();
+			setSubscribed(holdsPlatformPlan(info));
+			setAccount(info ?? null);
+		};
 		const applyDevToolHost = (): void => setDevToolHost(cm.isConnected() ? { engineHttpUrl: (cm.getHttpUrl() || 'http://localhost:5565').replace(/\/$/, '') } : null);
 		applyAccount();
 		applyDevToolHost();
@@ -269,7 +277,7 @@ const SidebarViewWebview: React.FC = () => {
 				setUserName(a.userName || undefined);
 				setUserEmail(a.userEmail || undefined);
 			}),
-			// Subscription gate — the shared predicate over the mirrored account.
+			// Subscription gate and the chrome's dev-tool lock — both over the mirrored account.
 			cm.on('shell:accountUpdate', applyAccount),
 			// devToolSidebar mount facts: the MF entry URL only, derived from
 			// the mirrored engine base; no token ever crosses into this realm.
@@ -364,8 +372,7 @@ const SidebarViewWebview: React.FC = () => {
 		pipelineAction: onSourceAction,
 		newPipeline: () => sendRef.current({ type: 'sidebar:command', command: 'rocketride.sidebar.files.createFile' }),
 		openUnknownTask: onOpenUnknownTask,
-		isSubscribed: subscribed,
-	}), [workspaceFs, openPage, onOpenFile, onSourceAction, onOpenUnknownTask, subscribed]);
+	}), [workspaceFs, openPage, onOpenFile, onSourceAction, onOpenUnknownTask]);
 
 
 	// Shared builtin-strip glue: items (with per-tool scoped prefs), store
@@ -511,6 +518,9 @@ const SidebarViewWebview: React.FC = () => {
 		[connection.state, developmentMode, devProgressMessage, devProgressLog, deployConnectionState, deployTargetMode, deployProgressMessage, deployProgressLog, cloudConnected, subscribed, runCommand]
 	);
 
+	/** A locked dev tool's "Choose a plan": this realm has no checkout, so it opens Settings at Account > Billing, as the footer's Subscribe does. */
+	const onChoosePlan = useCallback(() => runCommand('rocketride.page.settings.open', ['account:billing']), [runCommand]);
+
 	const footerSlot = <SidebarFooter collapsed={false} userName={userName} userEmail={userEmail} onOpenDocs={onOpenDocs} menuItems={footerMenuItems} extras={<SidebarFooterExtras onOpenDocs={onOpenDocs} />} />;
 
 	// ── Render ───────────────────────────────────────────────────────────────
@@ -532,7 +542,7 @@ const SidebarViewWebview: React.FC = () => {
 
 	return (
 		<ToolHostProvider value={toolServices}>
-			<SidebarChrome items={builtinItems} footerSlot={footerSlot} sidebarMode={sidebarMode} onSidebarModeChange={onSidebarModeChange} toolTabs={{ tools, onOpenTool, onFocusTool, onShowTool, onRemoveTool, onRefreshTools, renderToolPanel, builtins: builtinStoreRows, onToggleBuiltin: toggleBuiltin }} tabOrder={tabOrder} onMoveTab={onMoveTab} />
+			<SidebarChrome items={builtinItems} footerSlot={footerSlot} sidebarMode={sidebarMode} onSidebarModeChange={onSidebarModeChange} toolTabs={{ tools, onOpenTool, onFocusTool, onShowTool, onRemoveTool, onRefreshTools, renderToolPanel, builtins: builtinStoreRows, onToggleBuiltin: toggleBuiltin }} tabOrder={tabOrder} onMoveTab={onMoveTab} account={account} onChoosePlan={onChoosePlan} />
 		</ToolHostProvider>
 	);
 };

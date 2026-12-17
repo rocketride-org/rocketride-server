@@ -427,7 +427,7 @@ def _service() -> Dict[str, Any]:
 
 def _resolve(conn_config):
     """Resolve a node config exactly as the engine does at start."""
-    return resolveConfig(rocketlib.getServiceSchema('rocketride_vector'), conn_config)
+    return resolveConfig(rocketlib.getServiceSchema('rocketride.rocketride_vector'), conn_config)
 
 
 # ---- the Store: its settings -------------------------------------------------------
@@ -1641,7 +1641,7 @@ def _validate(conn_config, monkeypatch, syntaxOnly=False) -> List[str]:
     seen: List[str] = []
     monkeypatch.setattr(validator, 'warning', seen.append)
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_vector', connConfig=conn_config)
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_vector', connConfig=conn_config)
     v.validateConfig(syntaxOnly)
     return seen
 

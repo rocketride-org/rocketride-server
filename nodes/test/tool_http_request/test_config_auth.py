@@ -50,7 +50,7 @@ def _conn_config(flat: dict) -> dict:
 def _control(iglobal, cfg: dict):
     """A control started (beginGlobal) on the stored config ``cfg``."""
     control = object.__new__(iglobal.IGlobal)
-    control.glb = types.SimpleNamespace(logicalType='tool_http_request', connConfig=_conn_config(cfg))
+    control.glb = types.SimpleNamespace(logicalType='rocketride.tool_http_request', connConfig=_conn_config(cfg))
     control.beginGlobal()
     return control
 

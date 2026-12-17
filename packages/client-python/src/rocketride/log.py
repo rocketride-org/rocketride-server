@@ -329,7 +329,8 @@ class LogApi:
                 tree the run's log lives in. Wins over ``team_id``.
             version: A pinned run's version (its stream is its own).
             before_time: Epoch-seconds cutoff (exclusive).
-            all: Remove the entire stream.
+            all: Remove the entire stream (a boolean: the server refuses
+                any other value).
 
         Returns:
             The number of segments deleted.
@@ -338,8 +339,10 @@ class LogApi:
         kwargs.update(_scope(team_id, run_kind, owner, version))
         if before_time is not None:
             kwargs['beforeTime'] = before_time
-        if all:
-            kwargs['all'] = True
+        # The flag goes as given, never coerced: the server refuses one that is not a boolean, where the
+        # truthiness of a string such as 'false' would delete the whole stream
+        if all is not False:
+            kwargs['all'] = all
         return await self._client.call('rrext_log', **kwargs)
 
 

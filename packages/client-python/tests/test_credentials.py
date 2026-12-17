@@ -128,6 +128,34 @@ async def test_allow_sends_the_credential_and_the_scopes_and_returns_the_record(
 
 
 @pytest.mark.asyncio
+async def test_allow_refuses_one_bare_scope_text_rather_than_granting_each_of_its_characters():
+    # A text is a sequence of its characters: 'logs-*' read as a list would grant 'l', 'o', 'g', 's', '-' and '*',
+    # and '*' admits every target. It is refused before anything is sent; a list of the one pattern is granted as is
+    fake = FakeClient({**RECORD, 'scopes': ['logs-*']})
+    with pytest.raises(TypeError, match='scopes'):
+        await CredentialsApi(fake).allow('row-1', 'logs-*')
+    assert fake.calls == []
+
+    await CredentialsApi(fake).allow('row-1', ['logs-*'])
+    assert fake.calls == [('rrext_credentials', {'subcommand': 'allow', 'credentialId': 'row-1', 'scopes': ['logs-*']})]
+
+
+@pytest.mark.asyncio
+async def test_every_list_of_names_refuses_one_bare_text():
+    # The same reading of a text as its characters, on every argument that takes a list of names
+    fake = FakeClient(RECORD)
+    api = CredentialsApi(fake)
+    for call, argument in (
+        (lambda: api.test('row-1', scopes='logs-*'), 'scopes'),
+        (lambda: api.update('row-1', fields={'scopes': ['a']}, scopes_loaded='a*'), 'scopes_loaded'),
+        (lambda: api.update('row-1', clear_secret_fields='sslkey'), 'clear_secret_fields'),
+    ):
+        with pytest.raises(TypeError, match=argument):
+            await call()
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summary():
     fake = FakeClient(SUMMARY)
     created = await CredentialsApi(fake).create(

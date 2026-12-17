@@ -2,12 +2,12 @@
   "components": [
     {
       "id": "chat_1",
-      "provider": "chat",
+      "provider": "rocketride.chat",
       "name": "Chat",
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "type": "chat"
+        "type": "rocketride.chat"
       },
       "ui": {
         "position": {
@@ -24,7 +24,7 @@
     },
     {
       "id": "agent_rocketride_1",
-      "provider": "agent_rocketride",
+      "provider": "rocketride.agent_rocketride",
       "name": "Agent",
       "config": {
         "agent_description": "Repository assistant that can read code, issues and pull requests.",
@@ -51,7 +51,7 @@
     },
     {
       "id": "llm_anthropic_1",
-      "provider": "llm_anthropic",
+      "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
       "config": {"model": "claude-sonnet-4-6"},
       "control": [
@@ -75,10 +75,10 @@
     },
     {
       "id": "tool_github_1",
-      "provider": "tool_github",
+      "provider": "rocketride.tool_github",
       "name": "GitHub",
       "config": {
-        "type": "tool_github",
+        "type": "rocketride.tool_github",
         "defaultRepo": "rocketride-org/rocketride-server",
         "readOnly": true
       },
@@ -103,7 +103,7 @@
     },
     {
       "id": "response_answers_1",
-      "provider": "response_answers",
+      "provider": "rocketride.response_answers",
       "name": "Return Answers",
       "config": {
         "laneName": "answers"

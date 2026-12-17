@@ -65,6 +65,11 @@ from .audience import audience_fields, audience_of_fields, compose_handle, is_au
 from .legacy_audience import translate_legacy_audience
 from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError
 
+
+class DeploymentMoved(StorageError):
+    """A state write named the version it judged, and the deployment points at another one now."""
+
+
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
 _CAS_ATTEMPTS = 5
@@ -788,8 +793,11 @@ class FileDeploymentBackend:
                 dep['version'] = version
                 # A pointer move revives a removed/errored deployment — and
                 # RE-STAMPS the billing team: each pointer move re-decides.
+                # A disabled one stays disabled: it is the owner's kill switch,
+                # and only enable lifts it, whatever version it points at
                 dep['billingTeamId'] = billing_team_id
-                dep['state'] = 'enabled'
+                if dep.get('state') != 'disabled':
+                    dep['state'] = 'enabled'
             dep['updatedAt'] = now
             dep['updatedBy'] = who
             # The pointer-move stamp: "published on". Only deploy() writes it —
@@ -811,11 +819,30 @@ class FileDeploymentBackend:
         project_id: str,
         state: str,
         actor: Dict[str, Any],
+        only_version: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Change a team deployment's state (enable/disable/errored/removed).
 
         'removed' is the soft delete: listings hide it, history and the
         registry keep everything.
+
+        Args:
+            org_id: The org the deployment belongs to.
+            team_id: The audience it is deployed for.
+            project_id: The pipeline.
+            state: The state to write.
+            actor: Who writes it.
+            only_version: Write only while the deployment still points at this version, checked in the
+                same update that writes the state. A caller that judged one version (the scheduler, of a
+                version that failed) names it, so a deployment moved to another version meanwhile is
+                left as it is. None writes whatever the version.
+
+        Returns:
+            The deployment as it is after the write.
+
+        Raises:
+            DeploymentMoved: ``only_version`` is not the version the deployment points at any more.
+            StorageError: There is no such deployment.
         """
         _safe_id(org_id, 'org_id')
         team_id = normalize_audience(team_id)
@@ -832,6 +859,11 @@ class FileDeploymentBackend:
             dep = self._pointer_of(meta, team_id)
             if dep is None or dep.get('state') == 'removed':
                 raise StorageError(f'No deployment of {project_id} for team {team_id}')
+            if only_version is not None and dep.get('version') != only_version:
+                raise DeploymentMoved(
+                    f'{project_id} for team {team_id} points at version {dep.get("version")}, '
+                    f'not at version {only_version} any more: its state is left as it is'
+                )
             now = time.time()
             dep['state'] = state
             dep['updatedAt'] = now

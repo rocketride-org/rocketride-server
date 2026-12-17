@@ -163,7 +163,7 @@ def _anthropic_chat(monkeypatch, bodies):
 
     # The chat is built as the IGlobal builds it, from the control's view and the connection's
     # key; the model and its windows are the call's, resolved from the node's settings (the same view here)
-    schema = rocketlib.getServiceSchema('llm_anthropic')
+    schema = rocketlib.getServiceSchema('rocketride.llm_anthropic')
     assert schema is not None, 'llm_anthropic is not registered with the engine'
     view = resolveConfig(schema, {'model': 'claude-sonnet-4-6'})
     spec = importlib.util.spec_from_file_location('_turn_llm_anthropic', NODES_SRC / 'llm_anthropic' / 'anthropic.py')

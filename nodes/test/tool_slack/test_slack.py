@@ -980,7 +980,7 @@ def _make_iglobal(conn_config=None):
 
     # A plain namespace, not a Mock: the base reads the node identity off glb
     # for config.node, so an auto-created attribute would masquerade as one
-    iglobal.glb = SimpleNamespace(logicalType='tool_slack', connConfig=conn_config or {})
+    iglobal.glb = SimpleNamespace(logicalType='rocketride.tool_slack', connConfig=conn_config or {})
     return iglobal
 
 

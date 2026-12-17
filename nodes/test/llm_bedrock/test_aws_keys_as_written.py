@@ -24,7 +24,7 @@ from rocketlib.config import resolveConfig
 import ai.common.config as config_module
 
 _NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_bedrock')
-_LOGICAL_TYPE = 'llm_bedrock'
+_LOGICAL_TYPE = 'rocketride.llm_bedrock'
 PLACEHOLDER = '${ROCKETRIDE_AWS_KEY}'
 
 

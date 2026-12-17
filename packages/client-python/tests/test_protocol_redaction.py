@@ -1,5 +1,5 @@
 """
-Protocol tracing never prints a credential.get reply's body.
+Protocol tracing never prints a credential.get reply's body, a login's credential or a session or task token.
 
 The DebugProtocol level prints whole DAP frames. These run the real transports' send and receive paths with tracing
 on (a bound ``on_debug_protocol``) and check what was printed.
@@ -107,6 +107,85 @@ def test_a_frame_that_cannot_be_redacted_is_withheld_whole_never_raised(monkeypa
     monkeypatch.setattr(redaction, 'loggable', broken)
 
     assert redaction.traced('SEND', REPLY) == f'SEND: {WITHHELD} (the frame could not be redacted)'
+
+
+#: The login a client sends, as ConnectionMixin._internal_login builds it
+APIKEY = 'rr_live_APIKEY-0123456789'  # gitleaks:allow (a fixture)
+LOGIN = {
+    'type': 'request',
+    'seq': 1,
+    'command': 'auth',
+    'arguments': {'auth': APIKEY, 'protocol': 2, 'clientName': 'Python SDK'},
+}
+
+#: The server's answer to it: the session token the client keeps for reconnects
+USER_TOKEN = 'rr_user_SESSION-TOKEN-0123'
+LOGIN_REPLY = {
+    'type': 'response',
+    'request_seq': 1,
+    'command': 'auth',
+    'success': True,
+    'body': {'userToken': USER_TOKEN, 'userId': 'u-1', 'displayName': 'Ada'},
+}
+
+#: A request addressed to a running task by its token
+TASK_TOKEN = 'tk_TASK-TOKEN-0123456789'
+TASK_REQUEST = {
+    'type': 'request',
+    'seq': 2,
+    'command': 'rrext_process',
+    'arguments': {'subcommand': 'open', 'token': TASK_TOKEN, 'mimeType': 'text/plain'},
+}
+
+
+def test_a_login_traced_on_send_prints_no_api_key():
+    """The ``auth`` request's credential never reaches the protocol trace; the wire still carries it."""
+    transport, printed = _traced()
+
+    asyncio.run(transport.send(LOGIN))
+
+    assert printed, 'tracing printed nothing'
+    assert APIKEY not in '\n'.join(printed)
+    # The rest of the frame is still there to debug with
+    assert "'command': 'auth'" in printed[0] and "'protocol': 2" in printed[0]
+    assert any(APIKEY in str(sent) for sent in transport._websocket.sent)
+
+
+def test_a_login_reply_traced_on_receive_prints_no_session_token():
+    """The ``userToken`` a login answers with is a credential too: withheld from the trace."""
+    transport, printed = _traced()
+
+    asyncio.run(transport._transport_receive(LOGIN_REPLY))
+
+    assert printed, 'tracing printed nothing'
+    assert USER_TOKEN not in '\n'.join(printed)
+    assert "'userId': 'u-1'" in printed[0]
+
+
+def test_a_task_token_is_withheld_from_the_trace_and_the_frame_is_unchanged():
+    """A request's ``token`` addresses a running task and is withheld, as TypeScript's trace withholds it."""
+    printed = loggable(TASK_REQUEST)
+
+    assert TASK_TOKEN not in str(printed)
+    assert printed['arguments']['subcommand'] == 'open'
+    assert TASK_REQUEST['arguments']['token'] == TASK_TOKEN
+
+
+def test_credential_fields_are_withheld_whatever_their_spelling_or_depth():
+    """The field names TypeScript's trace withholds, matched without case or separators, at any depth."""
+    frame = {
+        'type': 'event',
+        'body': {
+            'nested': [{'apiKey': 'S1', 'access_token': 'S2', 'Authorization': 'S3', 'client-secret': 'S4'}],
+            'password': 'S5',
+            'refreshToken': 'S6',
+        },
+    }
+
+    printed = str(loggable(frame))
+
+    for secret in ('S1', 'S2', 'S3', 'S4', 'S5', 'S6'):
+        assert f"'{secret}'" not in printed
 
 
 def test_a_late_response_is_logged_redacted():

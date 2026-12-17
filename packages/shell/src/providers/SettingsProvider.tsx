@@ -69,6 +69,7 @@ import { useWorkspace } from '../components/workspace/WorkspaceContext';
 import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from '../components/workspace/settingsSections';
 import { useShellConnection } from '../connection/ConnectionContext';
 import { ConnectionManager } from '../connection/connection';
+import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
 import type { SettingValue } from '../components/workspace/types';
@@ -914,9 +915,6 @@ export interface ISettingsProviderProps {
 /** The Account group's nav identity (Profile / Billing / API Keys children). */
 const ACCOUNT_GROUP = { id: 'account', label: 'Account' };
 
-/** The one subscribable product app (same identity CheckoutFlow consumers use). */
-const PIPE_BUILDER_ID = 'rocketride.pipeBuilder';
-
 /**
  * Builds the workspace-switch guard for one render: a dirty schema draft is
  * confirmed-and-discarded BEFORE the switch commits — a workspace-A draft
@@ -934,7 +932,7 @@ function switchGuardOf(ctx?: ISettingsRichContext): () => boolean {
 }
 
 const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }) => {
-	const { settingsRegistry, settingsOverrides, updateSetting, appManifest } = useWorkspace();
+	const { settingsRegistry, settingsOverrides, updateSetting } = useWorkspace();
 	const authUser = useAuthUser();
 	const isSaas = (authUser?.capabilities ?? []).includes('saas');
 
@@ -954,8 +952,8 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 		if (isSaas) {
 			const onSubscribe = (): void => {
 				// Shell.tsx mounts the global CheckoutFlow — the emit is enough.
-				const app = appManifest.find((a) => a.id === PIPE_BUILDER_ID);
-				ConnectionManager.getInstance().emit('shell:subscribe', { app: app ?? { id: PIPE_BUILDER_ID, name: 'Rocket Builder' } } as never);
+				// The platform app sells the plans; it is listed for billing staff only, so it is named by id.
+				ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } } as never);
 			};
 			sections.push(
 				{
@@ -982,7 +980,7 @@ const SettingsProvider: React.FC<ISettingsProviderProps> = ({ initialSectionId }
 			sections.push({ id: 'privacy', title: 'Privacy', order: 50, render: () => <PrivacyPanel /> });
 		}
 		return sections;
-	}, [isSaas, appManifest, privacyAvailable]);
+	}, [isSaas, privacyAvailable]);
 
 	// Signed out, the workspace store never writes — changes would apply in
 	// memory and vanish on reload. Say so instead of failing silently.

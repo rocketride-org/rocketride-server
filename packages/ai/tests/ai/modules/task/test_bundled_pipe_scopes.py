@@ -176,7 +176,7 @@ def test_shipped_pipelines_are_found_and_some_use_a_credential():
     assert any(path.startswith('apps/') for path in files)
     assert any(path.startswith('packages/client-mcp/') for path in files)
     assert len(_doc_pipelines()) >= 10
-    assert any(component.get('provider') == 'qdrant' for _, component in _credentialed())
+    assert any(component.get('provider') == 'rocketride.qdrant' for _, component in _credentialed())
 
 
 def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:

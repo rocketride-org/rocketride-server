@@ -48,7 +48,7 @@ from .framework.controls import bind_call, control_config
 
 # ==== The node, imported over a stand-in SDK =====================================
 
-LOGICAL_TYPE = 'tool_apify'
+LOGICAL_TYPE = 'rocketride.tool_apify'
 
 #: The run bounds: the node's settings, none of them a param.
 BOUNDS = ['max_items', 'run_timeout_secs', 'max_cost_usd']

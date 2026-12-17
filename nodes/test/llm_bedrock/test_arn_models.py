@@ -59,7 +59,7 @@ def _config(model: str, provider=None) -> dict:
 def _driver(model: str, provider=None):
     """The node's module and its driver, built from a resolved config as the node builds it."""
     module = _load('_llm_bedrock_arn_test', 'bedrock.py')
-    schema = rocketlib.getServiceSchema('llm_bedrock')
+    schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
     return module, module.Chat('llm_bedrock', resolveConfig(schema, _config(model, provider)), {})
 
@@ -177,7 +177,7 @@ def _validator(monkeypatch, conn_config: dict):
     warned: list = []
     monkeypatch.setattr(module, 'warning', warned.append)
     validator = module.IValidator()
-    validator.glb = types.SimpleNamespace(logicalType='llm_bedrock', connConfig=conn_config)
+    validator.glb = types.SimpleNamespace(logicalType='rocketride.llm_bedrock', connConfig=conn_config)
     return validator, warned
 
 

@@ -38,15 +38,15 @@ def _engine(definitions, **kwargs):
 # neither read the caller's variables nor wire one as a ${NAME} placeholder.
 def _catalog_definitions():
     return {
-        'ocr': {
+        'rocketride.ocr': {
             'title': 'OCR',
-            'protocol': 'ocr',
+            'protocol': 'rocketride.ocr',
             'classType': ['source'],
             'description': 'Optical character recognition component',
             # No secret anywhere -- must never appear as an integration.
             'properties': [{'name': 'language', 'type': 'string'}],
         },
-        'store_qdrant': {
+        'rocketride.store_qdrant': {
             'title': 'Qdrant',
             'protocol': 'qdrant',
             'classType': ['store'],
@@ -63,7 +63,7 @@ def _catalog_definitions():
                 },
             ],
         },
-        'store_pinecone': {
+        'rocketride.store_pinecone': {
             'title': 'Pinecone',
             'protocol': 'pinecone',
             'classType': ['store'],
@@ -111,11 +111,11 @@ async def test_list_integrations_bare_lists_only_credentialed_nodes():
 
     assert result['ok'] is True
     assert 'note' in result
-    # 'ocr' declares no secret, so it needs no setup and must not be listed
+    # 'rocketride.ocr' declares no secret, so it needs no setup and must not be listed
     # as an integration at all.
     assert result['integrations'] == [
-        {'name': 'store_pinecone', 'title': 'Pinecone', 'status': 'set on the node'},
-        {'name': 'store_qdrant', 'title': 'Qdrant', 'status': 'set on the node'},
+        {'name': 'rocketride.store_pinecone', 'title': 'Pinecone', 'status': 'set on the node'},
+        {'name': 'rocketride.store_qdrant', 'title': 'Qdrant', 'status': 'set on the node'},
     ]
 
 
@@ -139,15 +139,15 @@ async def test_list_integrations_bare_lists_a_node_by_its_listed_secrets_not_its
     # a definition's secret setting that the list does not carry lists nothing
     definitions = _catalog_definitions()
     listing = _listing(definitions)
-    del listing['services']['store_qdrant']['secrets']
-    listing['services']['ocr']['secrets'] = [{'path': 'token', 'title': 'Token', 'required': True}]
+    del listing['services']['rocketride.store_qdrant']['secrets']
+    listing['services']['rocketride.ocr']['secrets'] = [{'path': 'token', 'title': 'Token', 'required': True}]
     engine = FakeEngineClient(services=listing, service_defs=definitions)
     registry = ToolRegistry()
     integrations.register(registry)
 
     result = await registry.handler('list_integrations')(engine, None, {})
 
-    assert [row['name'] for row in result['integrations']] == ['ocr', 'store_pinecone']
+    assert [row['name'] for row in result['integrations']] == ['rocketride.ocr', 'rocketride.store_pinecone']
 
 
 # --- name detail --------------------------------------------------------------
@@ -159,13 +159,13 @@ async def test_list_integrations_detail_of_a_secret_only_node_names_its_settings
     registry = ToolRegistry()
     integrations.register(registry)
 
-    result = await registry.handler('list_integrations')(engine, None, {'name': 'store_qdrant'})
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'rocketride.store_qdrant'})
 
     # The secret setting by title and path, never a value, a variable or a wiring;
     # the plain setting that names a variable is not a credential
     assert result == {
         'ok': True,
-        'name': 'store_qdrant',
+        'name': 'rocketride.store_qdrant',
         'title': 'Qdrant',
         'fields': [{'path': 'apikey', 'title': 'API key', 'required': True}],
         'status': 'set on the node',
@@ -176,7 +176,7 @@ async def test_list_integrations_detail_of_a_secret_only_node_names_its_settings
         },
     }
     # The detail reads that one node's full definition, and not the list
-    assert engine.get_service_calls == ['store_qdrant']
+    assert engine.get_service_calls == ['rocketride.store_qdrant']
     assert engine.get_services_calls == 0
 
 
@@ -186,11 +186,11 @@ async def test_list_integrations_detail_of_a_node_with_no_credential_is_bad_requ
     registry = ToolRegistry()
     integrations.register(registry)
 
-    result = await registry.handler('list_integrations')(engine, None, {'name': 'ocr'})
+    result = await registry.handler('list_integrations')(engine, None, {'name': 'rocketride.ocr'})
 
     assert result['ok'] is False
     assert result['error_type'] == 'BadRequest'
-    assert engine.get_service_calls == ['ocr']
+    assert engine.get_service_calls == ['rocketride.ocr']
 
 
 @pytest.mark.asyncio
@@ -204,7 +204,7 @@ async def test_no_reply_of_the_catalog_or_the_tool_holds_a_placeholder():
     handler = registry.handler('list_integrations')
 
     replies = [await handler(engine, None, {})]
-    for name in ('store_qdrant', 'store_pinecone'):
+    for name in ('rocketride.store_qdrant', 'rocketride.store_pinecone'):
         replies.append(await handler(engine, None, {'name': name}))
     catalogs = (
         credentials_mod.catalog_from_definitions(definitions),
@@ -280,7 +280,7 @@ async def test_list_integrations_a_lost_connection_during_the_detail_is_still_ra
     integrations.register(registry)
 
     with pytest.raises(ConnectionError):
-        await registry.handler('list_integrations')(Engine(), None, {'name': 'store_qdrant'})
+        await registry.handler('list_integrations')(Engine(), None, {'name': 'rocketride.store_qdrant'})
 
 
 @pytest.mark.asyncio
@@ -414,8 +414,8 @@ async def test_list_integrations_lists_connection_nodes_with_their_readiness():
     assert by_name['llm_anthropic']['status'] == 'available'
     assert by_name['llm_xai']['status'] == 'unavailable here'
     # The secret-only nodes keep their own status and carry no connection
-    assert by_name['store_pinecone']['status'] == 'set on the node'
-    assert 'connection' not in by_name['store_pinecone']
+    assert by_name['rocketride.store_pinecone']['status'] == 'set on the node'
+    assert 'connection' not in by_name['rocketride.store_pinecone']
     # Three round trips whatever the number of types: types, one unfiltered
     # list and the context
     assert engine.credential_types_calls == 1
@@ -428,7 +428,7 @@ async def test_list_integrations_lists_a_secret_only_node_through_its_block_once
     # The same Pinecone definition with a credentials block added: listed as a
     # connection node, with nothing else changed
     definitions = _connection_definitions()
-    definitions['store_pinecone']['credentials'] = {'type': 'pinecone', 'label': 'Pinecone'}
+    definitions['rocketride.store_pinecone']['credentials'] = {'type': 'pinecone', 'label': 'Pinecone'}
     engine = _connection_engine(
         definitions,
         credential_types=[{'type': 'openai', 'label': 'OpenAI'}, {'type': 'pinecone', 'label': 'Pinecone'}],
@@ -438,10 +438,10 @@ async def test_list_integrations_lists_a_secret_only_node_through_its_block_once
     integrations.register(registry)
 
     rows = {row['name']: row for row in (await registry.handler('list_integrations')(engine, None, {}))['integrations']}
-    detail = await registry.handler('list_integrations')(engine, None, {'name': 'store_pinecone'})
+    detail = await registry.handler('list_integrations')(engine, None, {'name': 'rocketride.store_pinecone'})
 
-    assert rows['store_pinecone'] == {
-        'name': 'store_pinecone',
+    assert rows['rocketride.store_pinecone'] == {
+        'name': 'rocketride.store_pinecone',
         'title': 'Pinecone',
         'status': 'connected',
         'connection': 'pinecone',
@@ -451,7 +451,7 @@ async def test_list_integrations_lists_a_secret_only_node_through_its_block_once
     assert detail['setup']['connections'] == [{'id': 'conn-2', 'name': 'Vectors', 'level': 'user'}]
     assert 'settings' not in detail['setup']
     # The node without a block is still set on the node
-    assert rows['store_qdrant']['status'] == 'set on the node'
+    assert rows['rocketride.store_qdrant']['status'] == 'set on the node'
 
 
 @pytest.mark.asyncio

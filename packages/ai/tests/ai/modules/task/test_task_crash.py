@@ -25,7 +25,7 @@ from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TASK_DATA_PATH
 from rocketride import TASK_STATE, RocketRideClient
 
 _SERVER_DIR = Path(sys.executable).resolve().parent
-_PROVIDER = 'test_crash'
+_PROVIDER = 'rocketride.test_crash'
 _APIKEY = 'MYAPIKEY'
 
 pytestmark = pytest.mark.skipif(
@@ -45,9 +45,9 @@ def _pipeline(provider: str) -> dict:
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
+                'provider': 'rocketride.webhook',
                 'name': 'Webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': 'crash_probe_1',

@@ -231,7 +231,7 @@ def test_the_iglobal_holds_only_the_settings():
     """Before the database door it built an engine from the env DSN and reflected the schema; now the settings alone."""
     glb = IGlobal.__new__(IGlobal)
     glb.glb = SimpleNamespace(
-        logicalType='rocketride_sql',
+        logicalType='rocketride.rocketride_sql',
         connConfig={'table': ' widgets ', 'max_attempts': 3, 'db_description': ' sales ', 'allow_execute': True},
     )
     glb.beginGlobal()
@@ -632,14 +632,14 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     by a value the pattern takes.
     """
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': 'nonsense'})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': 'nonsense'})
     with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
         v.validateConfig(syntax_only)
 
     # A validator of its own: a control's config is resolved once and kept (IGlobalBase.config), so a second glb
     # on the same validator would be judged by the first one's view
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': 'org'})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': 'org'})
     with pytest.raises(ConfigError, match=r'"scope" must be @org \(the default\)'):
         v.validateConfig(syntax_only)
 
@@ -648,7 +648,7 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     # trimmed name, so the two disagreed about a padded name (below) until the leaf's length was taken
     # off. The resolver's own 1,024-character cap still bounds what a pattern is searched over.
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 65})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': '@' + 'a' * 65})
     with pytest.raises(ConfigError, match='at most 64 characters'):
         v.validateConfig(syntax_only)
 
@@ -656,11 +656,13 @@ def test_a_scope_the_door_would_refuse_is_a_validation_error(syntax_only):
     # 86 raw code points, so the leaf's old maxLength of 65 refused it before the name rule could trim
     # it -- a configuration that resolved before this PR and must still resolve.
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + ' ' * 20 + 'a' * 64 + '	'})
+    v.glb = SimpleNamespace(
+        logicalType='rocketride.rocketride_sql', connConfig={'scope': '@' + ' ' * 20 + 'a' * 64 + '	'}
+    )
     v.validateConfig(syntax_only)
 
     # A value past the resolver's search cap is refused on its length, which is the only length left
     v = validator.IValidator()
-    v.glb = SimpleNamespace(logicalType='rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
+    v.glb = SimpleNamespace(logicalType='rocketride.rocketride_sql', connConfig={'scope': '@' + 'a' * 1100})
     with pytest.raises(ConfigError, match='at most 1024 characters'):
         v.validateConfig(syntax_only)

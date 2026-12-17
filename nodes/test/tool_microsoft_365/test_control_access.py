@@ -51,11 +51,11 @@ FIELDS = {'tenantId': 'the-tenant', 'clientId': 'the-client', 'clientSecret': 't
 
 #: logical type -> (its subpackage, the gate flags its AccessSpec declares)
 SERVICES = {
-    'tool_excel': ('excel', ()),
-    'tool_onedrive': ('onedrive', ('allowPublicSharing', 'allowHardDelete')),
-    'tool_outlook_calendar': ('outlook_calendar', ()),
-    'tool_outlook_mail': ('outlook_mail', ('allowHardDelete',)),
-    'tool_word': ('word', ()),
+    'rocketride.tool_excel': ('excel', ()),
+    'rocketride.tool_onedrive': ('onedrive', ('allowPublicSharing', 'allowHardDelete')),
+    'rocketride.tool_outlook_calendar': ('outlook_calendar', ()),
+    'rocketride.tool_outlook_mail': ('outlook_mail', ('allowHardDelete',)),
+    'rocketride.tool_word': ('word', ()),
 }
 
 #: A call's settings that would widen a read-only, gates-off OneDrive control.
@@ -164,7 +164,9 @@ def test_a_calls_params_cannot_set_the_tier_or_a_gate(logical_type):
 
 def test_the_start_resolves_the_controls_tier_and_gates(monkeypatch):
     glb, _instance, _server = _control(
-        monkeypatch, 'tool_onedrive', {'access': 'readonly', 'allowHardDelete': True, 'allowPublicSharing': False}
+        monkeypatch,
+        'rocketride.tool_onedrive',
+        {'access': 'readonly', 'allowHardDelete': True, 'allowPublicSharing': False},
     )
 
     assert (glb.access.tier, glb.access.can_write) == ('readonly', False)
@@ -178,7 +180,10 @@ def test_the_start_resolves_the_controls_tier_and_gates(monkeypatch):
 
 @pytest.mark.parametrize(
     ('logical_type', 'check'),
-    [('tool_onedrive', 'onedrive_check_connection'), ('tool_outlook_mail', 'outlook_mail_check_connection')],
+    [
+        ('rocketride.tool_onedrive', 'onedrive_check_connection'),
+        ('rocketride.tool_outlook_mail', 'outlook_mail_check_connection'),
+    ],
 )
 def test_the_connection_check_refuses_a_call_that_sends_the_tier(monkeypatch, logical_type, check):
     """The diagnostics' own catch-all never swallows the refusal: the call is refused, not answered at the control's tier."""
@@ -192,7 +197,7 @@ def test_the_connection_check_refuses_a_call_that_sends_the_tier(monkeypatch, lo
 
 def test_a_call_cannot_raise_the_tier_or_turn_a_gate_on(monkeypatch):
     """Whatever a call's settings say, every call is held to the control's read-only tier with its gates off."""
-    glb, instance_module, _server = _control(monkeypatch, 'tool_onedrive', {'access': 'readonly'})
+    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'access': 'readonly'})
     sent = []
     monkeypatch.setattr(instance_module, 'request', lambda *args, **kwargs: sent.append(args) or {})
 
@@ -210,7 +215,7 @@ def test_a_call_cannot_raise_the_tier_or_turn_a_gate_on(monkeypatch):
 
 def test_a_write_control_keeps_its_gates_whatever_a_call_says(monkeypatch):
     """At the write tier the gates still hold: a call cannot turn on permanent delete or anonymous links."""
-    glb, instance_module, _server = _control(monkeypatch, 'tool_onedrive', {'access': 'write'})
+    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'access': 'write'})
     sent = []
     monkeypatch.setattr(instance_module, 'request', lambda *args, **kwargs: sent.append(args) or {})
 
@@ -226,7 +231,9 @@ def test_a_write_control_keeps_its_gates_whatever_a_call_says(monkeypatch):
 
 def test_a_control_that_turns_a_gate_on_lets_every_call_use_it(monkeypatch):
     """The gate is the control's: turned on in its config, a call with no settings of its own may use it."""
-    glb, instance_module, _server = _control(monkeypatch, 'tool_onedrive', {'access': 'write', 'allowHardDelete': True})
+    glb, instance_module, _server = _control(
+        monkeypatch, 'rocketride.tool_onedrive', {'access': 'write', 'allowHardDelete': True}
+    )
     sent = []
     monkeypatch.setattr(instance_module, 'request', lambda *args, **kwargs: sent.append(args) or {})
 

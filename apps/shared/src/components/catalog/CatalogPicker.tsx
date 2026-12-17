@@ -21,13 +21,14 @@
 // it records of the viewer's actions (`onEvent`).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, EmptyState, awaitsSubscription, formatCategory, getShellApi } from 'shell';
+import { Button, EmptyState, checkoutAppOf, formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
 import { CatalogBody } from './CatalogBody';
 import { CategoryFilter } from './CategoryFilter';
 import { canLaunchEntry, isAgentEntry, isAnonymousEntry, launchEntry, type LaunchSurface } from './agentEntry';
+import { catalogActionLabel, catalogActionRoute } from './catalogAction';
 import { SHELL_PALETTE, type CatalogView, type ICatalogPalette } from './palette';
 import { useCatalogApps } from './useCatalogApps';
 
@@ -225,14 +226,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		clearTimer.current = setTimeout(() => { clearTimer.current = null; setDetailApp(null); }, 350);
 	}, []);
 
-	/** The action's label for an entry. Signed out, account flags left from an earlier session are ignored. */
-	const getCtaLabel = useCallback((app: AppManifestEntry): string => {
-		if (!identity) return 'Get App';
-		if (app.onDesktop) return 'Open';
-		const status = app.appStatus ?? 'free';
-		if (status === 'unsubscribed') return 'Subscribe';
-		return isAgentEntry(app) ? 'Get Agent' : 'Get App';
-	}, [identity]);
+	/** The action's label for an entry (catalogActionLabel). */
+	const getCtaLabel = useCallback((app: AppManifestEntry): string => catalogActionLabel(app, identity), [identity]);
 
 	/**
 	 * Opens an entry. An agent this host cannot open is not sent: its detail
@@ -248,32 +243,24 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 	}, [cm, detailSnapshot, handleAppClick, panelOpen]);
 
 	const handleCta = useCallback((app: AppManifestEntry) => {
-		// Signed out: the click asks for a sign-in, whatever flags the entry carries
-		const status = identity ? (app.appStatus ?? 'free') : 'auth';
-		if (status === 'auth') {
+		// Where the click goes is decided by catalogActionRoute (sign-in, checkout, nothing, open, add)
+		const route = catalogActionRoute(app, identity);
+		if (route === 'signin') {
 			onEvent?.({ type: 'signin', appId: app.id });
 			if (onSignIn) onSignIn(app);
 			else cm.emit('shell:loginRequest', {});
 			return;
 		}
-		// A subscription app whose subscription lapsed or never completed
-		// (past due, canceled, first payment not made) is not served: the
-		// click goes to checkout exactly as an unsubscribed one does, on the
-		// desktop or off it.
-		if (status !== 'unsubscribed' && awaitsSubscription(app)) {
+		if (route === 'checkout') {
+			// The entry's own checkout, or the platform plan's for a RocketRide dev tool (checkoutAppOf)
 			onEvent?.({ type: 'subscribe', appId: app.id });
-			cm.emit('shell:subscribe', { app });
+			cm.emit('shell:subscribe', { app: checkoutAppOf(app) });
 			return;
 		}
-		if (status === 'past_due' || status === 'canceled') return;
-		if (identity && app.onDesktop) {
+		if (route === 'none') return;
+		if (route === 'open') {
 			// An app opens by its id; an agent opens its host app bound to its address
 			openEntry(app);
-			return;
-		}
-		if (status === 'unsubscribed') {
-			onEvent?.({ type: 'subscribe', appId: app.id });
-			cm.emit('shell:subscribe', { app });
 			return;
 		}
 		// free, subscribed, trialing: onto the desktop. The flip is shown at once

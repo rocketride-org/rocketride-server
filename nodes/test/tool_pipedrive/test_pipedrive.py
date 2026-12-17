@@ -1113,7 +1113,7 @@ class TestTheSurfaceIsTheNodesSetting:
         """``(read_only, allow_raw_request)`` as a control starts with them: its stored config, the real view."""
         from test.framework.controls import control_config
 
-        glb = _started(control_config('tool_pipedrive', {'apiToken': TEST_TOKEN, **stored}))
+        glb = _started(control_config('rocketride.tool_pipedrive', {'apiToken': TEST_TOKEN, **stored}))
         try:
             assert (glb.read_only, glb.allow_raw_request) == expected
         finally:
@@ -1128,7 +1128,7 @@ class TestTheSurfaceIsTheNodesSetting:
         for key in _SURFACE_KEYS:
             assert 'param' not in _MANIFEST['propertyDefinitions'][f'pipedrive.{key}']
             with pytest.raises(ConfigError):
-                resolved_config('tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
+                resolved_config('rocketride.tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
 
     @patch('requests.Session.request')
     def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):

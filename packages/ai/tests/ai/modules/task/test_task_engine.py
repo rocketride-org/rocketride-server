@@ -238,10 +238,10 @@ def test_check_pipeline_creates_config_dict_if_missing():
 def test_check_pipeline_fills_mode_and_type_defaults():
     """Missing mode defaults to 'Source'; missing type defaults to the component's provider."""
     t = _task(source='src')
-    component = {'id': 'src', 'provider': 'kafka', 'config': {}}
+    component = {'id': 'src', 'provider': 'rocketride.kafka', 'config': {}}
     TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
     assert component['config']['mode'] == 'Source'
-    assert component['config']['type'] == 'kafka'
+    assert component['config']['type'] == 'rocketride.kafka'
 
 
 def test_check_pipeline_preserves_existing_mode_and_type():
@@ -249,7 +249,7 @@ def test_check_pipeline_preserves_existing_mode_and_type():
     t = _task(source='src')
     component = {
         'id': 'src',
-        'provider': 'kafka',
+        'provider': 'rocketride.kafka',
         'config': {'mode': 'Custom', 'type': 'overridden'},
     }
     TaskEngine._check_pipeline(t, {'schema': 2, 'components': [component]})
@@ -323,7 +323,7 @@ def test_build_task_supplies_pipeline_version_default(monkeypatch, tmp_path):
 
 def test_the_task_file_carries_its_nodes_requirement_files_by_folder_unchanged():
     """A top-level ``nodeRequirements``: {node folder: {path: text}}, each text as the server read it."""
-    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'rocketride.chroma'}]}
     t = _task(pipeline=pipeline)
     # Line ends, a character outside ASCII and a nested path: nothing is rewritten on the way
     requirements = {
@@ -345,7 +345,7 @@ def test_the_task_file_carries_its_nodes_requirement_files_by_folder_unchanged()
 
 
 def test_a_task_file_whose_nodes_have_no_requirement_file_has_no_such_member():
-    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'chroma'}]}
+    pipeline = {'schema': 2, 'source': 'src', 'components': [{'id': 'src', 'provider': 'rocketride.chroma'}]}
     t = _task(pipeline=pipeline)
     t.node_requirements = {}
 
@@ -850,7 +850,7 @@ async def test_a_private_engines_environment_never_holds_a_database_connection_s
     for name in _RETIRED_DB_NAMES:
         monkeypatch.setenv(name, 'postgresql://stale@parent/db')
     monkeypatch.setenv('RR_SUBPROCESS_ENV', '*')
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'db', 'provider': 'rocketride_sql'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'db', 'provider': 'rocketride.rocketride_sql'}]})
     # A private engine: its key names its owner
     assert not t.shared and t.engine_key.endswith(':user-1')
 
@@ -877,7 +877,7 @@ async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_o
         monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
 
     # a task with no database and one with one: both build their env here
-    for pipeline in ({}, {'schema': 2, 'components': [{'id': 'db', 'provider': 'rocketride_sql'}]}):
+    for pipeline in ({}, {'schema': 2, 'components': [{'id': 'db', 'provider': 'rocketride.rocketride_sql'}]}):
         env = await _build_env(_env_task(pipeline=pipeline))
         assert CONST_DOTENV_DISABLED_ENV == 'PYTHON_DOTENV_DISABLED'
         assert env[CONST_DOTENV_DISABLED_ENV] == '1'
@@ -888,11 +888,11 @@ async def test_every_task_subprocess_loads_no_dotenv_whatever_the_parent_or_an_o
     'components',
     [
         # A cloud database node beside a source.
-        [{'id': 'src', 'provider': 'webhook'}, {'id': 'db', 'provider': 'rocketride_sql'}],
+        [{'id': 'src', 'provider': 'rocketride.webhook'}, {'id': 'db', 'provider': 'rocketride.rocketride_sql'}],
         # A DB node with its scope written in its setting.
         [
-            {'id': 'src', 'provider': 'tools'},
-            {'id': 'db', 'provider': 'rocketride_graph', 'config': {'scope': '@team'}},
+            {'id': 'src', 'provider': 'rocketride.tools'},
+            {'id': 'db', 'provider': 'rocketride.rocketride_graph', 'config': {'scope': '@team'}},
         ],
     ],
 )
@@ -1015,7 +1015,7 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
     # And no runner variable makes the hosted start refuse before the spawn
     _without_credentialed_urls(monkeypatch)
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': user}
@@ -1071,7 +1071,7 @@ async def test_a_hosted_engine_takes_only_trace_from_a_pipelines_own_options(mon
     # No runner variable makes the hosted start refuse for another reason first
     _without_credentialed_urls(monkeypatch)
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': ['--trace=debugOut', option]}
@@ -1105,7 +1105,7 @@ def _flag_task(engine, monkeypatch):
     """A private engine with one tools component, ready for start_task up to the spawn."""
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(engine, 'startup_args', lambda: [])
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': []}
@@ -1195,7 +1195,7 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
     monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
     # A controlled environment: no runner variable (a credentialed PIP_INDEX_URL) refuses a hosted start first
     _without_credentialed_urls(monkeypatch)
-    t = _env_task(pipeline=pipeline or {'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline=pipeline or {'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {'args': list(user)}
@@ -1581,9 +1581,9 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
     monkeypatch.setattr(
         engine, 'saas_pipeline_violation', lambda *a, **k: checked.append(k['shared_host']) or gate(*a, **k)
     )
-    components = [{'id': 'src', 'provider': 'llm_openai'}]
+    components = [{'id': 'src', 'provider': 'rocketride.llm_openai'}]
     if stdio:
-        components.append({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'stdio'}})
+        components.append({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'stdio'}})
     t = _env_task(pipeline={'components': components})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
@@ -1614,9 +1614,12 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
 
 #: The services a run below names, as the engine defines them: two work on the server's files (#3508)
 _FILE_NODES = {
-    'webhook': {'capabilities': [], 'path': 'nodes.webhook'},
-    'filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
-    'local_text_output': {'capabilities': ['nosaas', 'filesystem', 'security'], 'path': 'nodes.local_text_output'},
+    'rocketride.webhook': {'capabilities': [], 'path': 'nodes.webhook'},
+    'rocketride.filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
+    'rocketride.local_text_output': {
+        'capabilities': ['nosaas', 'filesystem', 'security'],
+        'path': 'nodes.local_text_output',
+    },
 }
 
 
@@ -1639,7 +1642,7 @@ async def _start_in(monkeypatch, runtime, provider, *, saas=False, shared=False,
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda p: _FILE_NODES.get(p.lower()))
     monkeypatch.setattr(engine.node_store, 'served', lambda p: (served or {}).get(p.lower()))
     components = [
-        {'id': 'src', 'provider': 'webhook'},
+        {'id': 'src', 'provider': 'rocketride.webhook'},
         {'id': 'out_1', 'name': 'Report', 'provider': provider, 'input': [{'lane': 'text', 'from': 'src'}]},
     ]
     t = _env_task(pipeline={'schema': 2, 'components': components})
@@ -1669,10 +1672,10 @@ async def _start_in(monkeypatch, runtime, provider, *, saas=False, shared=False,
 @pytest.mark.parametrize(
     'provider, served',
     [
-        ('filesys', None),
-        ('local_text_output', None),
+        ('rocketride.filesys', None),
+        ('rocketride.local_text_output', None),
         # A node EaaS serves is judged by its own definition
-        ('custom_out', {'custom_out': {'capabilities': ['filesystem']}}),
+        ('rocketride.custom_out', {'rocketride.custom_out': {'capabilities': ['filesystem']}}),
     ],
     ids=['filesys', 'local_text_output', 'served'],
 )
@@ -1700,9 +1703,9 @@ async def test_a_container_or_pod_task_refuses_a_node_that_works_on_the_servers_
 @pytest.mark.parametrize('runtime', [DockerLauncher, K8sLauncher, SubprocessLauncher], ids=['docker', 'k8s', 'spawn'])
 async def test_a_hosted_engine_refuses_such_a_node_in_the_hosted_policys_words_on_every_runtime(monkeypatch, runtime):
     """Both shipped nodes are nosaas: a tenant reads that, never a word about the server's runtime."""
-    refusal, launcher = await _start_in(monkeypatch, runtime, 'local_text_output', saas=True)
+    refusal, launcher = await _start_in(monkeypatch, runtime, 'rocketride.local_text_output', saas=True)
 
-    assert refusal == 'Node "Report" (local_text_output) is not available on RocketRide Cloud.'
+    assert refusal == 'Node "Report" (rocketride.local_text_output) is not available on RocketRide Cloud.'
     launcher.start.assert_not_awaited()
 
 
@@ -2933,7 +2936,7 @@ async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monk
     """
     import ai.modules.task.task_engine as engine
 
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
     t.source = 'src'
 
     async def build_while_stopping():
@@ -2964,7 +2967,7 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
     """
     import ai.modules.task.task_engine as engine
 
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
@@ -2998,7 +3001,7 @@ async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(
     import ai.modules.task.task_engine as engine
 
     # A start whose runtime never comes back with the task
-    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'tools'}]})
+    t = _env_task(pipeline={'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.tools'}]})
     t.source = 'src'
     t._status = SimpleNamespace(name='', state=engine.TASK_STATE.NONE.value, exitMessage='', completed=False)
     t._launch_args = {}
@@ -3105,6 +3108,8 @@ def _event_task(run_kind='dev'):
     t._run_kind = run_kind
     t._last_pipeline_event = 0.0
     t._status_trace = []
+    # No node line cut yet, as __init__ leaves it: the output branch masks with this carry
+    t._output_cuts = {}
     # The trace branch walks the per-pipe execution stack before anything else.
     t._status.pipeflow = SimpleNamespace(byPipe={})
     t._update_status = MagicMock()
@@ -3337,12 +3342,12 @@ async def test_a_trace_never_sets_the_engine_wide_pipe_count():
 # ---------------------------------------------------------------------------
 
 _SERVICES = {
-    'mcp_client': {'capabilities': ['invoke'], 'path': 'nodes.tool_mcp_client'},
-    'tool_butterbase': {'capabilities': ['invoke'], 'path': 'nodes.tool_mcp_client'},
-    'filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
-    'llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
+    'rocketride.mcp_client': {'capabilities': ['invoke'], 'path': 'nodes.tool_mcp_client'},
+    'rocketride.tool_butterbase': {'capabilities': ['invoke'], 'path': 'nodes.tool_mcp_client'},
+    'rocketride.filesys': {'capabilities': ['filesystem', 'noremote', 'security', 'nosaas'], 'path': 'nodes.filesys'},
+    'rocketride.llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
 }
-_DEFAULT_TRANSPORT = {'mcp_client': 'stdio', 'tool_butterbase': 'streamable-http'}
+_DEFAULT_TRANSPORT = {'rocketride.mcp_client': 'stdio', 'rocketride.tool_butterbase': 'streamable-http'}
 
 
 def _get_service(provider):
@@ -3369,14 +3374,16 @@ def _violation(*components):
 
 
 def test_saas_gate_allows_ordinary_nodes_and_http_mcp():
-    assert _violation({'id': 'a', 'provider': 'llm_openai'}) is None
-    assert _violation({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'streamable-http'}}) is None
-    assert _violation({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'sse'}}) is None
-    assert _violation({'id': 'b', 'provider': 'tool_butterbase', 'config': {}}) is None  # HTTP by default
+    assert _violation({'id': 'a', 'provider': 'rocketride.llm_openai'}) is None
+    assert (
+        _violation({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'streamable-http'}}) is None
+    )
+    assert _violation({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'sse'}}) is None
+    assert _violation({'id': 'b', 'provider': 'rocketride.tool_butterbase', 'config': {}}) is None  # HTTP by default
 
 
 def test_saas_gate_refuses_nosaas_nodes():
-    assert 'not available on RocketRide Cloud' in _violation({'id': 'f', 'provider': 'filesys'})
+    assert 'not available on RocketRide Cloud' in _violation({'id': 'f', 'provider': 'rocketride.filesys'})
 
 
 @pytest.mark.parametrize(
@@ -3389,7 +3396,8 @@ def test_saas_gate_refuses_nosaas_nodes():
 )
 def test_saas_gate_refuses_stdio_mcp(config):
     problem = _violation(
-        {'id': 'm', 'provider': 'llm_openai'}, {'id': 'm2', 'provider': 'mcp_client', 'config': config}
+        {'id': 'm', 'provider': 'rocketride.llm_openai'},
+        {'id': 'm2', 'provider': 'rocketride.mcp_client', 'config': config},
     )
     assert problem and 'stdio MCP transport' in problem
 
@@ -3399,9 +3407,9 @@ def test_saas_gate_refuses_stdio_mcp(config):
     [
         # another service built on the MCP client node, switched to stdio
         # old shape on purpose: the MCP transport a service resolves to; never started
-        {'id': 'b', 'provider': 'tool_butterbase', 'config': {'transport': 'stdio', 'commandLine': 'x'}},
+        {'id': 'b', 'provider': 'rocketride.tool_butterbase', 'config': {'transport': 'stdio', 'commandLine': 'x'}},
         # provider lookup is case-insensitive, so this is the MCP client with its stdio default
-        {'id': 'c', 'provider': 'MCP_Client', 'config': {}},
+        {'id': 'c', 'provider': 'RocketRide.MCP_Client', 'config': {}},
     ],
 )
 def test_saas_gate_matches_the_node_not_the_provider_name(component):
@@ -3419,20 +3427,20 @@ def test_saas_gate_sees_a_nosaas_node_that_the_request_resolved_from_the_rail(mo
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: True)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: None)
-    pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'text_output'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.text_output'}]}
 
     # Unknown to both: refused, the gate fails closed (whether the node is nosaas cannot be read)
     with engine.node_store.using({}):
         refusal = engine.hosted_refusal(pipeline)
     assert refusal and 'not known to this server' in refusal
 
-    resolved = {'text_output': {'definition': {'capabilities': ['nosaas']}, 'entry': {}, 'schema': {}}}
+    resolved = {'rocketride.text_output': {'definition': {'capabilities': ['nosaas']}, 'entry': {}, 'schema': {}}}
     with engine.node_store.using(resolved):
         refusal = engine.hosted_refusal(pipeline)
     assert refusal and 'not available on RocketRide Cloud' in refusal
 
 
-@pytest.mark.parametrize('provider', ['no_such_node', ''])
+@pytest.mark.parametrize('provider', ['rocketride.no_such_node', ''])
 def test_saas_gate_refuses_a_node_with_no_definition(provider):
     """
     Fails closed: a provider with no service definition (or none named) cannot be shown not to be nosaas, so it is
@@ -3441,7 +3449,10 @@ def test_saas_gate_refuses_a_node_with_no_definition(provider):
     problem = saas_pipeline_violation(
         {
             'schema': 2,
-            'components': [{'id': 'a', 'provider': 'llm_openai'}, {'id': 'x', 'name': 'Mystery', 'provider': provider}],
+            'components': [
+                {'id': 'a', 'provider': 'rocketride.llm_openai'},
+                {'id': 'x', 'name': 'Mystery', 'provider': provider},
+            ],
         },
         _get_service,
         _mcp_node_config,
@@ -3481,8 +3492,8 @@ def test_saas_gate_off_the_engine_host_allows_stdio_mcp_but_not_nosaas():
             {'schema': 2, 'components': [component]}, _get_service, _mcp_node_config, shared_host=False
         )
 
-    assert violation({'id': 'm', 'provider': 'mcp_client', 'config': {'transport': 'stdio'}}) is None
-    assert 'not available on RocketRide Cloud' in violation({'id': 'f', 'provider': 'filesys'})
+    assert violation({'id': 'm', 'provider': 'rocketride.mcp_client', 'config': {'transport': 'stdio'}}) is None
+    assert 'not available on RocketRide Cloud' in violation({'id': 'f', 'provider': 'rocketride.filesys'})
 
 
 # ---------------------------------------------------------------------------
@@ -3493,13 +3504,13 @@ def test_saas_gate_off_the_engine_host_allows_stdio_mcp_but_not_nosaas():
 _REPO_ROOT = Path(__file__).resolve().parents[6]
 
 _ENV_SERVICES = {
-    'graph_hydradb': {'capabilities': ['invoke'], 'path': 'nodes.graph_hydradb'},
-    'reducto': {'capabilities': [], 'path': 'nodes.reducto'},
-    'twelvelabs': {'capabilities': [], 'path': 'nodes.twelvelabs'},
-    'llamaparse': {'capabilities': [], 'path': 'nodes.llamaparse'},
+    'rocketride.graph_hydradb': {'capabilities': ['invoke'], 'path': 'nodes.graph_hydradb'},
+    'rocketride.reducto': {'capabilities': [], 'path': 'nodes.reducto'},
+    'rocketride.twelvelabs': {'capabilities': [], 'path': 'nodes.twelvelabs'},
+    'rocketride.llamaparse': {'capabilities': [], 'path': 'nodes.llamaparse'},
     # another provider on the HydraDB node: matching is on the module
-    'hydra_alias': {'capabilities': [], 'path': 'nodes.graph_hydradb'},
-    'llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
+    'rocketride.hydra_alias': {'capabilities': [], 'path': 'nodes.graph_hydradb'},
+    'rocketride.llm_openai': {'capabilities': ['invoke'], 'path': 'nodes.llm_openai'},
 }
 
 _HYDRADB_ELSEWHERE = 'https://hydradb.example.internal/'
@@ -3520,7 +3531,11 @@ def _sentence(variable):
 
 @pytest.mark.parametrize(
     ('provider', 'variable'),
-    [('reducto', 'REDUCTO_BASE_URL'), ('twelvelabs', 'TWELVELABS_BASE_URL'), ('llamaparse', 'LLAMA_CLOUD_BASE_URL')],
+    [
+        ('rocketride.reducto', 'REDUCTO_BASE_URL'),
+        ('rocketride.twelvelabs', 'TWELVELABS_BASE_URL'),
+        ('rocketride.llamaparse', 'LLAMA_CLOUD_BASE_URL'),
+    ],
 )
 def test_env_refusal_refuses_a_node_while_its_variable_is_set(provider, variable):
     """Set, the variable refuses the component, naming it and the variable, never the value."""
@@ -3534,7 +3549,7 @@ def test_env_refusal_refuses_a_node_while_its_variable_is_set(provider, variable
 @pytest.mark.parametrize('value', [None, '', '   '])
 def test_env_refusal_passes_a_node_whose_variable_is_unset_or_blank(value):
     environ = {} if value is None else {'REDUCTO_BASE_URL': value}
-    assert _env_violation(environ, {'id': 'n1', 'provider': 'reducto'}) is None
+    assert _env_violation(environ, {'id': 'n1', 'provider': 'rocketride.reducto'}) is None
 
 
 def test_env_refusal_reads_each_nodes_own_variable_only():
@@ -3545,8 +3560,13 @@ def test_env_refusal_reads_each_nodes_own_variable_only():
         'LLAMA_CLOUD_BASE_URL': 'x',
         'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE,
     }
-    assert _env_violation(environ, {'id': 'a', 'provider': 'llm_openai'}, {'id': 'b', 'provider': 'unknown'}) is None
-    assert _env_violation({'REDUCTO_BASE_URL': 'x'}, {'id': 't', 'provider': 'twelvelabs'}) is None
+    assert (
+        _env_violation(
+            environ, {'id': 'a', 'provider': 'rocketride.llm_openai'}, {'id': 'b', 'provider': 'rocketride.unknown'}
+        )
+        is None
+    )
+    assert _env_violation({'REDUCTO_BASE_URL': 'x'}, {'id': 't', 'provider': 'rocketride.twelvelabs'}) is None
 
 
 @pytest.mark.parametrize(
@@ -3560,9 +3580,9 @@ def test_env_refusal_reads_each_nodes_own_variable_only():
 def test_env_refusal_refuses_hydradb_while_the_engine_names_another_endpoint(config):
     """The connection's endpoint cannot be seen here, so any HydraDB component is refused, naming no value."""
     refusal = _env_violation(
-        {'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, {'id': 'h', 'provider': 'graph_hydradb', 'config': config}
+        {'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, {'id': 'h', 'provider': 'rocketride.graph_hydradb', 'config': config}
     )
-    assert refusal == f'Node "h" (graph_hydradb): {_sentence("HYDRA_DB_BASE_URL")}'
+    assert refusal == f'Node "h" (rocketride.graph_hydradb): {_sentence("HYDRA_DB_BASE_URL")}'
     assert 'internal' not in refusal
 
 
@@ -3575,12 +3595,14 @@ def test_env_refusal_refuses_hydradb_while_the_engine_names_another_endpoint(con
     ],
 )
 def test_env_refusal_passes_hydradb_when_the_variable_names_the_default_or_nothing(value):
-    component = {'id': 'h', 'provider': 'graph_hydradb', 'config': {}}
+    component = {'id': 'h', 'provider': 'rocketride.graph_hydradb', 'config': {}}
     assert _env_violation({'HYDRA_DB_BASE_URL': value}, component) is None
 
 
 def test_env_refusal_matches_the_hydradb_node_not_the_provider_name():
-    refusal = _env_violation({'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, {'id': 'h', 'provider': 'Hydra_Alias'})
+    refusal = _env_violation(
+        {'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE}, {'id': 'h', 'provider': 'RocketRide.Hydra_Alias'}
+    )
     assert refusal and 'HYDRA_DB_BASE_URL is set on this engine' in refusal
 
 
@@ -3608,10 +3630,10 @@ def test_hosted_refusal_runs_the_env_table_on_every_engine(monkeypatch, saas):
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
     asked = []
     monkeypatch.setattr(engine, 'saas_pipeline_violation', lambda *a, **k: asked.append(True))
-    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'graph_hydradb', 'config': {}}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'h', 'provider': 'rocketride.graph_hydradb', 'config': {}}]}
 
     refusal = engine.hosted_refusal(pipeline, environ={'HYDRA_DB_BASE_URL': _HYDRADB_ELSEWHERE})
-    assert refusal == f'Node "h" (graph_hydradb): {_sentence("HYDRA_DB_BASE_URL")}'
+    assert refusal == f'Node "h" (rocketride.graph_hydradb): {_sentence("HYDRA_DB_BASE_URL")}'
     assert asked == []
 
     # Unset: nothing refused here, and a hosted engine goes on to its own policy
@@ -3626,12 +3648,12 @@ def test_hosted_refusal_reads_the_engine_process_environment_by_default(monkeypa
 
     monkeypatch.setattr(engine, '_is_saas_engine', lambda: False)
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
-    pipeline = {'schema': 2, 'components': [{'id': 'r', 'provider': 'reducto'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 'r', 'provider': 'rocketride.reducto'}]}
 
     monkeypatch.delenv('REDUCTO_BASE_URL', raising=False)
     assert engine.hosted_refusal(pipeline) is None
     monkeypatch.setenv('REDUCTO_BASE_URL', 'https://eu.platform.reducto.ai')
-    assert engine.hosted_refusal(pipeline) == f'Node "r" (reducto): {_sentence("REDUCTO_BASE_URL")}'
+    assert engine.hosted_refusal(pipeline) == f'Node "r" (rocketride.reducto): {_sentence("REDUCTO_BASE_URL")}'
 
 
 @pytest.mark.asyncio
@@ -3644,7 +3666,7 @@ async def test_a_self_hosted_engine_start_refuses_a_node_whose_variable_is_set(m
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', _env_service)
     monkeypatch.setenv('TWELVELABS_BASE_URL', 'https://elsewhere.example')
     t = _flag_task(engine, monkeypatch)
-    t._pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'twelvelabs'}]}
+    t._pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'rocketride.twelvelabs'}]}
     spawn = AsyncMock()
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
 
@@ -5014,7 +5036,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     t, _ = _startable_task(monkeypatch)
     t._status.name = ''
     t.shared, t.self_driven, t.app_id = False, True, ''
-    t._pipeline = {'schema': 2, 'source': 'src-id', 'components': [{'id': 'src-id', 'provider': 'discord'}]}
+    t._pipeline = {'schema': 2, 'source': 'src-id', 'components': [{'id': 'src-id', 'provider': 'rocketride.discord'}]}
     control = SimpleNamespace(
         owner='=user/user-1',
         owner_id='user-1',
@@ -5045,7 +5067,7 @@ async def test_a_private_engines_metrics_get_its_launched_sources_kind(monkeypat
     # The catalog: Discord is a source of the given kind; nothing else is known
     monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda name: None, raising=False)
     monkeypatch.setattr(
-        task_engine.node_store, 'served', lambda name: {'sourceKind': kind} if name == 'discord' else None
+        task_engine.node_store, 'served', lambda name: {'sourceKind': kind} if name == 'rocketride.discord' else None
     )
     metrics = MagicMock()
     monkeypatch.setattr(task_engine, 'TaskMetrics', metrics)

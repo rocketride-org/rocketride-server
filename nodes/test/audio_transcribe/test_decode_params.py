@@ -87,7 +87,7 @@ def _begin(stored_config):
     IGlobal, debug_lines = _load_iglobal()
 
     ig = IGlobal.__new__(IGlobal)
-    ig.glb = types.SimpleNamespace(logicalType='audio_transcribe', connConfig=stored_config)
+    ig.glb = types.SimpleNamespace(logicalType='rocketride.audio_transcribe', connConfig=stored_config)
     ig.beginGlobal()
     return ig, debug_lines
 

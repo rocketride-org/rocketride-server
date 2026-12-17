@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from starlette.datastructures import Headers, UploadFile
+from starlette.datastructures import Headers, QueryParams, UploadFile
 from starlette.requests import ClientDisconnect
 
 from ai.modules.task_http.task_data import (
@@ -635,7 +635,7 @@ async def test_task_data_returns_error_on_client_connect_failure(monkeypatch):
     req.app.state.server.get_port = MagicMock(return_value=9999)
     req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
     req.path_params = {'address': 'acme.docBrain.parsePDF'}
-    req.query_params = {}
+    req.query_params = QueryParams('')
     req.headers = {'Content-Type': 'application/octet-stream'}
 
     result = await task_Data(req, authorization='Bearer ak_x')
@@ -689,7 +689,7 @@ def _door_request(path_address, account):
     req.app.state.server.get_port = MagicMock(return_value=9999)
     req.state.account = account
     req.path_params = {} if path_address is None else {'address': path_address}
-    req.query_params = {}
+    req.query_params = QueryParams('')
     req.headers = {'Content-Type': 'application/octet-stream'}
     return req
 
@@ -1101,3 +1101,291 @@ async def test_every_field_of_a_form_hands_the_query_params_to_its_pipe(monkeypa
 
     assert client.pipe.await_count == 2
     assert [call.kwargs['params'] for call in client.pipe.await_args_list] == [{'laneName': 'transcription'}] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'content_type, opened',
+    [
+        # A declared charset rides with the type, so the data path can decode the body in it
+        ('text/plain; charset=ISO-8859-1', 'text/plain; charset=ISO-8859-1'),
+        ('Text/Plain;charset=utf-8', 'text/plain; charset=utf-8'),
+        # A ';' and a 'charset=' inside another parameter's quotes declare nothing. Failing first: the
+        # header was split at every ';', so iso-8859-1 was read out of the note and UTF-8 text mis-decoded
+        ('text/plain; note="a;charset=iso-8859-1"; charset=utf-8', 'text/plain; charset=utf-8'),
+        ('text/plain; note="a;charset=iso-8859-1"', 'text/plain'),
+        ('text/plain; charset="utf-8"', 'text/plain; charset=utf-8'),
+        # None declared: the type alone
+        ('text/plain', 'text/plain'),
+        ('APPLICATION/PDF', 'application/pdf'),
+    ],
+)
+async def test_a_raw_body_opens_its_pipe_with_the_declared_charset(monkeypatch, content_type, opened):
+    """The pipe a raw body opens carries its lowercased type and the charset it declared, and no other parameter."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'answer'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'ame.parser.dropper_1')
+
+    await asyncio.wait_for(proc._processSingle(_Request([b'caf\xe9'], content_type=content_type)), 5)
+
+    assert client.pipe.await_args.args[2] == opened
+
+
+@pytest.mark.asyncio
+async def test_a_form_file_opens_its_pipe_with_its_declared_charset(monkeypatch):
+    """A form file's pipe carries the charset its own part declared."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'a'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'ame.parser.dropper_1')
+    upload = UploadFile(
+        io.BytesIO(b'caf\xe9'),
+        filename='notes.txt',
+        headers=Headers({'content-type': 'text/plain; charset=windows-1252'}),
+    )
+
+    await asyncio.wait_for(proc._send_file(upload, 'notes'), 5)
+
+    assert client.pipe.await_args.args[2] == 'text/plain; charset=windows-1252'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'content_type, lane',
+    [
+        # A charset on a lane or tag type rides to the data path, which routes on the bare type
+        ('lane/text; charset=utf-8', 'text'),
+        ('application/rocketlib-tag; charset=utf-8', 'tag'),
+        ('text/plain; charset=ISO-8859-1', 'text'),
+    ],
+)
+async def test_a_declared_charset_never_changes_the_lane_the_body_reaches(monkeypatch, content_type, lane):
+    """The type the door opens the pipe with routes to the same lane as the type with no charset."""
+    from ai.modules.data.data_conn import DataConn
+
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'answer'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'ame.parser.dropper_1')
+
+    await asyncio.wait_for(proc._processSingle(_Request([b'body'], content_type=content_type)), 5)
+
+    # The data path routes the type the pipe was opened with, on a pipeline that reads text
+    engine_pipe = MagicMock()
+    engine_pipe.getListeners = MagicMock(return_value={'text'})
+    assert DataConn._determine_lane(DataConn.__new__(DataConn), client.pipe.await_args.args[2], engine_pipe) == lane
+
+
+# ---------------------------------------------------------------------------
+# Query-string params take the type their public parameter declares
+# ---------------------------------------------------------------------------
+
+#: A node with one parameter of each declared shape, as the engine resolves it:
+#: the params descriptors flag the leaves, the leaves carry the item types.
+_KNOBS_SCHEMA = {
+    'properties': [
+        {'name': 'count', 'path': 'count', 'type': 'integer', 'default': 1, 'minimum': 0},
+        {'name': 'ratio', 'path': 'ratio', 'type': 'number', 'default': 0.5},
+        {'name': 'flag', 'path': 'flag', 'type': 'boolean', 'default': False},
+        {'name': 'code', 'path': 'code', 'type': 'string', 'default': 'x'},
+        {
+            'name': 'tags',
+            'path': 'tags',
+            'type': 'array',
+            'default': [],
+            'item': {'name': 'tag', 'path': 'tags[].tag', 'type': 'string'},
+        },
+        {
+            'name': 'ids',
+            'path': 'ids',
+            'type': 'array',
+            'default': [],
+            'items': {'type': 'integer', 'minimum': 0},
+        },
+    ],
+    'params': [
+        {'field': 'count', 'type': 'integer', 'default': 1, 'minimum': 0, 'tool': True},
+        {'field': 'ratio', 'type': 'number', 'default': 0.5, 'tool': True},
+        {'field': 'flag', 'type': 'boolean', 'default': False, 'tool': True},
+        {'field': 'code', 'type': 'string', 'default': 'x', 'tool': True},
+        {'field': 'tags', 'type': 'array', 'default': [], 'tool': True},
+        {'field': 'ids', 'type': 'array', 'default': [], 'tool': True},
+    ],
+}
+
+#: The pipeline's parameters map: public name -> nodeId.configKey.
+_KNOBS_MAP = {name: f'knobs_1.{name}' for name in ('count', 'ratio', 'flag', 'code', 'tags', 'ids')}
+
+
+@pytest.fixture
+def knobs(monkeypatch):
+    """A pipeline exposing the knobs node's parameters, resolved through the real config resolver."""
+    import rocketlib
+
+    from ai.common import node_config
+
+    # The resolver answers from the knobs schema, as the engine's catalog would
+    monkeypatch.setattr(
+        node_config, 'resolve_node_config', lambda provider, config: rocketlib.resolveConfig(_KNOBS_SCHEMA, config)
+    )
+    return {
+        'schema': 2,
+        'components': [{'id': 'knobs_1', 'provider': 'knobs', 'config': {}}],
+        'parameters': dict(_KNOBS_MAP),
+    }
+
+
+async def _door_params(monkeypatch, pipeline, query):
+    """
+    Drive ``task_Data`` with ``query`` against ``pipeline``.
+
+    The loopback client answers ``interfaces()`` with the pipeline's declared
+    parameters (``describe_parameters``, what the server answers), so the door
+    reads the same declaration the server holds.
+
+    Returns:
+        ``(params handed to the request or None, response body, fake client)``.
+    """
+    from ai.common.parameters import describe_parameters
+    from ai.modules.task_http import task_data as task_data_mod
+
+    # A connected loopback client whose interfaces() is the server's answer
+    fake_client = MagicMock()
+    fake_client.connect = AsyncMock()
+    fake_client.disconnect = AsyncMock()
+    fake_client.debug_message = MagicMock()
+    fake_client.interfaces = AsyncMock(return_value={'parameters': describe_parameters(pipeline)})
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', MagicMock(return_value=fake_client))
+    handed = {}
+
+    class _CaptureProc(RequestProcessing):
+        """Records the params the door hands the request."""
+
+        def __init__(self, client, address, params=None):
+            super().__init__(client, address, params)
+            handed['params'] = params
+
+        async def process(self, request):
+            return task_data_mod.response({'objectsCompleted': 0, 'objectsRequested': 0})
+
+    # The request the door receives: the knobs address, the query under test
+    monkeypatch.setattr(task_data_mod, 'RequestProcessing', _CaptureProc)
+    request = _door_request('acme.knobs.webhook_1', SimpleNamespace(auth='rr_x', endpoints=None))
+    request.query_params = QueryParams(query)
+    result = await task_Data(request, authorization='Bearer rr_x')
+    return handed.get('params'), result.body.decode(), fake_client
+
+
+def _admitted(pipeline, params):
+    """What the data open's value check makes of ``params`` (the DAP side's own validation)."""
+    from ai.common.parameters import resolve_call_params
+
+    return resolve_call_params(pipeline, pipeline['parameters'], params)
+
+
+@pytest.mark.asyncio
+async def test_query_text_takes_the_declared_scalar_type(monkeypatch, knobs):
+    """?count=5&ratio=0.25&flag=true&code=007: integer, number and boolean convert; text stays text."""
+    params, _, _ = await _door_params(monkeypatch, knobs, 'count=5&ratio=0.25&flag=true&code=007')
+    assert params == {'count': 5, 'ratio': 0.25, 'flag': True, 'code': '007'}
+    # The open's value check admits every one of them
+    per_node, errors = _admitted(knobs, params)
+    assert errors == [] and per_node == {'knobs_1': {'count': 5, 'ratio': 0.25, 'flag': True, 'code': '007'}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('text', 'value'),
+    [('true', True), ('TRUE', True), ('1', True), ('yes', True), ('on', True)]
+    + [('false', False), ('0', False), ('no', False), ('off', False)],
+)
+async def test_a_boolean_parameter_reads_every_form_of_true_and_false(monkeypatch, knobs, text, value):
+    """The forms rocketlib's coercion reads as a boolean, in any case."""
+    params, _, _ = await _door_params(monkeypatch, knobs, f'flag={text}')
+    assert params == {'flag': value}
+
+
+@pytest.mark.asyncio
+async def test_a_whole_number_on_a_number_parameter_is_a_number(monkeypatch, knobs):
+    """?ratio=2 is the number 2, which the number leaf admits."""
+    params, _, _ = await _door_params(monkeypatch, knobs, 'ratio=2')
+    assert params == {'ratio': 2}
+    assert _admitted(knobs, params)[1] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('query', 'expected'),
+    [
+        ('tags=a&tags=b', {'tags': ['a', 'b']}),
+        ('tags=a', {'tags': ['a']}),
+        ('ids=3&ids=1&ids=2', {'ids': [3, 1, 2]}),
+        ('ids=7', {'ids': [7]}),
+    ],
+)
+async def test_every_occurrence_of_a_list_parameter_is_one_item_in_order(monkeypatch, knobs, query, expected):
+    """A repeated key forms the list; each item takes the list's declared item type."""
+    params, _, _ = await _door_params(monkeypatch, knobs, query)
+    assert params == expected
+    assert _admitted(knobs, params)[1] == []
+
+
+@pytest.mark.asyncio
+async def test_text_that_does_not_parse_stays_text_and_the_value_check_refuses_it(monkeypatch, knobs):
+    """?count=five reaches the open as text, which refuses it with the validator's own message."""
+    params, _, _ = await _door_params(monkeypatch, knobs, 'count=five&ids=1&ids=x')
+    assert params == {'count': 'five', 'ids': [1, 'x']}
+    _, errors = _admitted(knobs, params)
+    reasons = {error['name']: error['reason'] for error in errors}
+    assert reasons['count'] == '"count" expects integer, got str'
+    assert reasons['ids'] == '"ids[1]" expects integer, got str'
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_key_on_a_single_value_parameter_is_refused_by_name(monkeypatch, knobs):
+    """?count=1&count=2 is refused at the door, naming the parameter; no value silently wins."""
+    params, body, _ = await _door_params(monkeypatch, knobs, 'count=1&count=2')
+    assert params is None
+    assert 'Error' in body and "'count'" in body and 'list' in body
+
+
+@pytest.mark.asyncio
+async def test_an_empty_value_on_a_typed_parameter_is_no_value(monkeypatch, knobs):
+    """?flag=&count=&ids=: no value for a number or a boolean; text keeps the empty string."""
+    params, _, _ = await _door_params(monkeypatch, knobs, 'flag=&count=&ids=&code=&tags=')
+    assert params == {'ids': [], 'code': '', 'tags': ['']}
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_not_a_declared_parameter_goes_to_the_open_as_text(monkeypatch, knobs):
+    """An undeclared name is handed on as text; the open's name check is the one that refuses it."""
+    params, _, _ = await _door_params(monkeypatch, knobs, 'nope=5&count=2')
+    assert params == {'nope': '5', 'count': 2}
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_a_query_string_never_asks_for_the_declaration(monkeypatch, knobs):
+    """No query string: no interfaces() round trip, and no params."""
+    params, _, client = await _door_params(monkeypatch, knobs, '')
+    assert params == {}
+    client.interfaces.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['teamId', 'runKind', 'auth', 'token'])
+async def test_a_reserved_name_is_refused_before_any_connection(monkeypatch, knobs, name):
+    """The reserved names are never parameters, whatever the pipeline declares."""
+    params, body, client = await _door_params(monkeypatch, knobs, f'{name}=x&count=1')
+    assert params is None and 'Error' in body and name in body
+    client.connect.assert_not_awaited()
+
+
+def test_the_dap_path_still_refuses_a_string_for_an_integer(knobs):
+    """An SDK caller sends typed values: '5' for an integer is refused there, never converted."""
+    per_node, errors = _admitted(knobs, {'count': '5'})
+    assert per_node == {}
+    assert errors == [{'name': 'count', 'reason': '"count" expects integer, got str'}]
