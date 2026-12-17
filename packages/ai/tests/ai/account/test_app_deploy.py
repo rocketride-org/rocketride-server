@@ -615,6 +615,23 @@ async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registr
     assert registry.publish_calls == [] and _written(content_store) == {}
 
 
+@pytest.mark.asyncio
+async def test_add_refuses_a_pipe_whose_other_source_has_a_bare_type(registry, content_store):
+    """A run of the pipe may start from either source, and a start from chat_1 refuses its bare type: so does deploy."""
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    chat = {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {'mode': 'Source', 'type': 'chat'}}
+    two = json.dumps({'pipeline': {'schema': 2, 'project_id': 'two', 'source': 'hook_1', 'components': [hook, chat]}})
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/two.pipe': two})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == (
+        'pipelines/two.pipe: Pipeline component "chat_1" is a source whose "type" is "chat": write the node\'s full '
+        'name there too, "rocketride.chat"'
+    )
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
 def test_the_marker_check_reads_each_entry_once_however_often_a_name_repeats(monkeypatch):
     """A zip holding one pipe name many times is read entry by entry, never the last entry once per record."""
     import zipfile

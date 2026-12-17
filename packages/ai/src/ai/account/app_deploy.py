@@ -1183,10 +1183,11 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     """
     Why the first of a version's listed pipes that carries no format marker cannot run, or None when each carries it.
 
-    A run of an app's own pipe is refused without the root ``schema: 2``; a deploy refuses the version instead, in
-    the same words, after the file's path. Only entries named by a pipe ``pipes_of_zip`` listed are read, each entry
-    once through its own ``ZipInfo``, never again by name: a zip holding one name many times would otherwise have
-    its last (largest) entry decompressed once per record. So the bytes read here are bounded by what
+    A run of an app's own pipe is refused without the root ``schema: 2``, or for a node or a source's type not
+    named in full; a deploy refuses the version instead, in the same words, after the file's path. Only entries
+    named by a pipe ``pipes_of_zip`` listed are read, each entry once through its own ``ZipInfo``, never again by
+    name: a zip holding one name many times would otherwise have its last (largest) entry decompressed once per
+    record. So the bytes read here are bounded by what
     ``_zip_guard`` already let through, its decompressed-size cap (``_ZIP_MAX_UNPACKED``). An entry that does not
     parse to a pipeline object is no runnable pipe (``pipe_record`` would not have listed it) and is passed over.
 
@@ -1200,6 +1201,7 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
     import json as _json
 
     # Deferred, as the backends import it: the task package's init pulls the task server
+    from ai.modules.task.component_checks import source_type_problem
     from ai.modules.task.pipeline import format_marker_problem
 
     listed = {record['path'] for record in pipes}
@@ -1213,7 +1215,8 @@ def unmarked_pipe(archive: Any, pipes: List[Dict[str, Any]]) -> Optional[str]:
         pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
         if not isinstance(pipeline, dict):
             continue
-        problem = format_marker_problem(pipeline)
+        # A run of the pipe may start from any of its sources, each refused for a type that is not its node's name
+        problem = format_marker_problem(pipeline) or source_type_problem(pipeline)
         if problem is not None:
             return f'{item.filename}: {problem}'
     return None

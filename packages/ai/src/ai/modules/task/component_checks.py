@@ -42,7 +42,13 @@ from ai.common.node_config import node_schema
 from ai.common.parameters import validate_parameters
 
 from .address import validate_segment
-from .pipeline import engine_env_macro_errors, format_marker_problem, non_finite_number_errors, without_notes
+from .pipeline import (
+    engine_env_macro_errors,
+    format_marker_problem,
+    node_name_problem,
+    non_finite_number_errors,
+    without_notes,
+)
 from .types import TaskError
 
 
@@ -490,6 +496,22 @@ def start_sources(pipeline: Dict[str, Any]) -> List[str]:
     return list(dict.fromkeys([*sources, *nodes]))
 
 
+def source_type_problem(pipeline: Dict[str, Any]) -> Optional[str]:
+    """
+    Why a start from one of a pipeline's sources would be refused for the source's type, or None.
+
+    A start checks the type of the source it starts from only (``node_name_problem``), and a published pipe or an
+    app's pipe may later be started from any of them (``start_sources``), so publish and app deploy check each.
+
+    Args:
+        pipeline: The whole pipeline.
+
+    Returns:
+        The refusal of the first such source, or None.
+    """
+    return next(filter(None, (node_name_problem(pipeline, source) for source in start_sources(pipeline))), None)
+
+
 def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     """
     Why publish refuses a pipe's content, or None: every check a pipe's registry version must pass, in order.
@@ -499,10 +521,11 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     component id grammar) is the caller's, which holds them. In order: the format marker; the engine's ``$ENV[...]``
     macro, which every start refuses; a NaN or an infinity, which no JSON reader takes; what a start refuses in a
     component (no provider, one no node serves, a config its node's schema refuses); the shape the engine's validate
-    refuses (a duplicate id, an input, a control or a source naming no component); a pipe nothing can enter; a
-    component one of its sources reaches deeper than the engine calls; a node's own rule (a reserved value) on a node
-    one of them reaches; and the parameters map, which is frozen into the artifact. A wiring fault only validate
-    names (a lane a node does not take) is not refused: it never stops a start.
+    refuses (a duplicate id, an input, a control or a source naming no component); a pipe nothing can enter; one of
+    its sources whose type is not its node's full name; a component one of its sources reaches deeper than the
+    engine calls; a node's own rule (a reserved value) on a node one of them reaches; and the parameters map, which
+    is frozen into the artifact. A wiring fault only validate names (a lane a node does not take) is not refused: it
+    never stops a start.
 
     Args:
         pipeline: The pipe's flat pipeline.
@@ -537,11 +560,14 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if not refused:
         problem = no_source_problem(pipeline)
         refused = [{'message': problem}] if problem else []
-    # A published pipe is entered by any of its sources: a component one of them reaches deeper than the engine
-    # calls, then a node's own rules on every node one of them reaches (the depth check bounds the size first)
+    # A published pipe is entered by any of its sources: a source whose type is not its node's full name (the
+    # marker check above read only the default's), a component one of them reaches deeper than the engine calls,
+    # then a node's own rules on every node one of them reaches (the depth check bounds the size first)
     if not refused:
         sources = start_sources(pipeline)
-        refused = chain_depth_problems(pipeline, sources)
+        named = source_type_problem(pipeline)
+        refused = [{'message': named}] if named else []
+        refused = refused or chain_depth_problems(pipeline, sources)
         refused = refused or node_rule_problems(pipeline.get('components'), reached_ids(pipeline, sources))
     if refused:
         return '; '.join(entry['message'] for entry in refused)

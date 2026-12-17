@@ -658,6 +658,26 @@ def test_publish_measures_every_source_node_an_address_can_name_beside_the_defau
     assert problem is not None and 'the data of source hook2' in problem, problem
 
 
+@pytest.mark.parametrize('config', [{'mode': 'Source', 'type': 'chat'}, {'type': 'chat'}])
+def test_publish_checks_the_type_of_every_source_a_start_can_name(config):
+    """
+    A published pipe may be started from any of its sources, and a start refuses a source whose type is not its
+    node's full name, so publish refuses it too: a marked source and an unmarked source node beside the default.
+    """
+    from ai.modules.task.component_checks import publish_problem
+
+    chat = {'id': 'chat_1', 'provider': 'rocketride.chat', 'config': config}
+    pipeline = {'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), chat]}
+
+    assert publish_problem(pipeline) == (
+        'Pipeline component "chat_1" is a source whose "type" is "chat": write the node\'s full name there too, '
+        '"rocketride.chat"'
+    )
+    # Named in full there, the same pipe is published
+    chat['config'] = {**config, 'type': 'rocketride.chat'}
+    assert publish_problem(pipeline) is None
+
+
 def test_every_number_json_cannot_hold_is_named_by_its_place():
     """NaN and the infinities, at any depth, in a component or the pipeline's own fields; a bool and a finite number pass."""
     from ai.modules.task.pipeline import non_finite_number_errors
