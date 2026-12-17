@@ -365,19 +365,25 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 	// switches toolbars: the module list's store, and typed for the selection.
 	const appPrefs = useMemo(() => realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(activeAppId)), [activeAppId]);
 	const shellPrefs = useMemo(() => typedPrefs<SidebarPrefsMap>(appPrefs), [appPrefs]);
+	// A container can be dragged only when the app's stored module list names
+	// it: the list is what a drag edits, so a container outside it (an app that
+	// declares its own views and keeps no list) has no order to change.
+	const storedModules = usePref(shellPrefs, 'devToolPins');
+	const movable = useCallback((id: string): boolean => storedModules?.includes(pinIdOf(id)) === true, [storedModules]);
 	/** A drop: the dragged container's module beside the target's, every other entry in its place. */
 	const moveView = useCallback(
 		(dragId: string, targetId: string, after: boolean) => {
+			if (!movable(dragId) || !movable(targetId)) return;
 			void writeModuleList(appPrefs, moveModule(pinIdOf(dragId), pinIdOf(targetId), after));
 		},
-		[appPrefs],
+		[appPrefs, movable],
 	);
 
 	// --- The container switcher as a ViewMenu (TabControl's input) ----------------
 	// One declaration both the cursor strip and the overflow menu read: the
 	// container's title is the tab label (its tooltip when icons-only), the
-	// badge rides as the entry count, and every entry is draggable because
-	// the toolbar order is the person's to arrange.
+	// badge rides as the entry count, and an entry the module list names is
+	// draggable because the toolbar order is the person's to arrange.
 	const viewMenu: ViewMenu = useMemo(
 		() => ({
 			entries: views.map((v) => ({
@@ -385,10 +391,10 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 				label: v.title,
 				...(v.icon !== undefined ? { icon: v.icon } : {}),
 				...(typeof v.badge === 'number' && v.badge !== 0 ? { count: v.badge } : {}),
-				draggable: true,
+				draggable: movable(v.id),
 			})),
 		}),
-		[views],
+		[views, movable],
 	);
 
 	/** TabControl's drop → the same module-list move the rail makes. */
@@ -505,7 +511,10 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 			closePanel();
 			return;
 		}
-		setActiveViewId(id);
+		// Reopening the panel on the view already shown writes no selection: the
+		// shown view may be a fallback (the stored one is not declared now), and
+		// the stored one is what returns when it is declared again.
+		if (activeView?.id !== id) setActiveViewId(id);
 		if (!open) openPanel();
 	}, [open, activeView?.id, activeAppId, closePanel, openPanel, views]);
 
@@ -716,7 +725,7 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 									aria-selected={isActive}
 									title={v.title}
 									aria-label={v.title}
-									draggable
+									draggable={movable(v.id)}
 									onClick={() => activate(v.id)}
 									onMouseEnter={() => setHoveredRailId(v.id)}
 									onMouseLeave={() => setHoveredRailId(null)}
