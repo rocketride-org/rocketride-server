@@ -221,6 +221,43 @@ clang_libcxx_works() {
     [ "$ok" = 1 ]
 }
 
+# LLVM major of an llvm-ar or ld.lld, from its --version ("LLVM version 18.1.8",
+# "Ubuntu LLD 18.1.8 (compatible with GNU linkers)"), or empty.
+llvm_tool_major() {
+    "$1" --version 2>/dev/null | sed -nE 's/.*(LLVM version|LLD) ([0-9]+).*/\2/p' | head -1
+}
+
+# What is wrong with the $1 (llvm-ar or ld.lld) that bare clang runs, for clang
+# major $2: nothing when it is from that LLVM or a newer one, "none" when clang
+# finds none, "old <path> <major>" or "noversion <path>" otherwise. The python3
+# port's ThinLTO build is LLVM bitcode, which an older llvm-ar or ld.lld cannot
+# read (a newer one can), and ld.lld also compiles it (ThinLTO generates code at
+# the link).
+# -print-prog-name names the file clang runs (the bare name when there is none),
+# which is not always the one on the PATH: /usr/bin/clang-18 runs /usr/bin/ld.lld
+# before the one in its own LLVM folder.
+clang_tool_problem() {
+    local tool major
+    tool=$(clang -print-prog-name="$1" 2>/dev/null)
+    if [[ "$tool" != /* ]] || [ ! -x "$tool" ]; then
+        echo none
+        return 0
+    fi
+    major=$(llvm_tool_major "$tool")
+    if [ -z "$major" ]; then
+        echo "noversion $tool"
+    elif [ "$major" -lt "$2" ]; then
+        echo "old $tool $major"
+    fi
+    return 0
+}
+
+# The path in a "old <path> <major>" answer of clang_tool_problem.
+old_tool_path() {
+    local r="${1#old }"
+    echo "${r% *}"
+}
+
 # Major version the unversioned `clang` package would install (i.e. what bare clang
 # would become), or empty. Lets us decide whether apt/dnf can cleanly provide a
 # compatible compiler on a box that has no clang at all.
@@ -358,18 +395,18 @@ select_system_clang() {
         # matching libc++ — dnf can't assemble a 16-18 toolchain. Only the (rare)
         # in-range default is usable; otherwise fall back to the tarball.
         in_clang_range "$cand" || return 1
-        CLANG_PKGS=(clang libcxx-devel libcxxabi-devel lld); CLANG_VERSION="$cand"
+        CLANG_PKGS=(clang libcxx-devel libcxxabi-devel lld llvm); CLANG_VERSION="$cand"
     elif in_clang_range "$cand"; then
         # Default clang package is already 16-18 (e.g. Ubuntu 24.04) — bare clang++
         # becomes it, no alternatives needed.
-        CLANG_PKGS=(clang libc++-dev libc++abi-dev lld); CLANG_VERSION="$cand"
+        CLANG_PKGS=(clang libc++-dev libc++abi-dev lld llvm); CLANG_VERSION="$cand"
     else
         # Install versioned clang-18, from the archive or apt.llvm.org, then repoint.
         # Its versioned libc++1-N replaces the distro's unversioned libc++1 (dropped
         # below) to avoid the apt "held broken packages" ping-pong.
         local v="$MAX_CLANG"
         apt_archive_has_clang "$v" || LLVM_APT_VERSION="$v"
-        CLANG_PKGS=(clang-"$v" libc++-"$v"-dev libc++abi-"$v"-dev libc++1-"$v" libc++abi1-"$v" lld-"$v")
+        CLANG_PKGS=(clang-"$v" libc++-"$v"-dev libc++abi-"$v"-dev libc++1-"$v" libc++abi1-"$v" lld-"$v" llvm-"$v")
         CLANG_ALT_VERSION="$v"; CLANG_VERSION="$v"
     fi
 
@@ -386,8 +423,10 @@ select_system_clang() {
 }
 
 # Compiler policy (uniform Fedora/Ubuntu):
-#   1. bare clang is 16-18 with a complete toolchain (libc++ works + ld.lld, since
-#      Crashpad forces -fuse-ld=lld) → use it as-is.
+#   1. bare clang is 16-18 with a complete toolchain (libc++ works, and the ld.lld
+#      and llvm-ar it runs are from its LLVM or a newer one: Crashpad forces
+#      -fuse-ld=lld, and those two tools read the ThinLTO Python's bitcode) → use
+#      it as-is.
 #   2. --system-compiler → install a compatible clang system-wide via apt/dnf
 #      (apt: archive or apt.llvm.org, + repoint clang++). Needs root.
 #   3. otherwise → self-contained LLVM toolchain into ~/toolchains (root-free); the
@@ -402,10 +441,38 @@ select_linux_triplet() {
     export CXX=clang++
 
     INSTALLED_CLANG=$(detect_installed_clang || true)
-    if [ -n "$INSTALLED_CLANG" ] && command_exists ld.lld && clang_libcxx_works; then
-        CLANG_VERSION="$INSTALLED_CLANG"
-        echo "✓ Compiler: system clang-$CLANG_VERSION (in range; libc++ + lld OK)"
-        return 0
+    # What an in-range clang with a working libc++ lacks, and what to install for it
+    local lacks=""
+    if [ -n "$INSTALLED_CLANG" ] && clang_libcxx_works; then
+        local v="$INSTALLED_CLANG" lld ar lld_fix lld_relink ar_fix ar_relink
+        if [ "$mgr" = "dnf" ]; then
+            lld_fix="install lld"; lld_relink="$lld_fix"
+            ar_fix="install llvm"; ar_relink="$ar_fix"
+        else
+            lld_fix="install lld-$v"
+            lld_relink="point that ld.lld (the path shown) at ld.lld-$v, or remove the unversioned lld package"
+            ar_fix="install llvm-$v"
+            ar_relink="install llvm-$v and link llvm-ar to its llvm-ar-$v"
+        fi
+        lld=$(clang_tool_problem ld.lld "$v")
+        ar=$(clang_tool_problem llvm-ar "$v")
+        case "$lld" in
+            "") ;;
+            none) lacks="it finds no ld.lld ($lld_fix)" ;;
+            old\ *) lacks="the ld.lld it runs, $(old_tool_path "$lld"), is from LLVM ${lld##* }, older than the compiler's $v ($lld_relink)" ;;
+            *) lacks="the ld.lld it runs, ${lld#noversion }, prints no LLVM version ($lld_relink)" ;;
+        esac
+        case "$ar" in
+            "") ;;
+            none) lacks="${lacks:+$lacks and }it finds no llvm-ar ($ar_fix)" ;;
+            old\ *) lacks="${lacks:+$lacks and }the llvm-ar it runs, $(old_tool_path "$ar"), is from LLVM ${ar##* }, older than the compiler's $v ($ar_relink)" ;;
+            *) lacks="${lacks:+$lacks and }the llvm-ar it runs, ${ar#noversion }, prints no LLVM version ($ar_relink)" ;;
+        esac
+        if [ -z "$lacks" ]; then
+            CLANG_VERSION="$v"
+            echo "✓ Compiler: system clang-$CLANG_VERSION (in range; libc++ OK; ld.lld + llvm-ar from LLVM $v or newer)"
+            return 0
+        fi
     fi
 
     if [ -n "$SYSTEM_COMPILER" ] && select_system_clang "$mgr"; then
@@ -416,6 +483,8 @@ select_linux_triplet() {
     CLANG_VERSION="$MAX_CLANG"
     if [ -n "$SYSTEM_COMPILER" ]; then
         echo "→ $mgr has no clang $MIN_CLANG-$MAX_CLANG; using ~/toolchains/llvm-$MAX_CLANG"
+    elif [ -n "$lacks" ]; then
+        echo "→ system clang-$INSTALLED_CLANG is in range, but $lacks; using ~/toolchains/llvm-$MAX_CLANG"
     elif command_exists clang; then
         echo "→ system clang incompatible (need $MIN_CLANG-$MAX_CLANG); using ~/toolchains/llvm-$MAX_CLANG"
     else

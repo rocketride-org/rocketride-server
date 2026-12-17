@@ -87,7 +87,13 @@ const {
 const { runCompilerSetup } = require('../../../scripts/compiler');
 const cmake = require('../../../scripts/lib/cmake');
 const vcpkg = require('../../vcpkg/scripts/tasks');
-const { parseNmSymbols, multiarchLibDir, realCompiler, embeddedPythonProblems } = require('./runtime-libs');
+const {
+	parseNmSymbols,
+	multiarchLibDir,
+	realCompiler,
+	embeddedPythonProblems,
+	embeddedPythonBuildProblems,
+} = require('./runtime-libs');
 
 // Paths
 const PACKAGES_DIR = path.join(PROJECT_ROOT, 'packages');
@@ -1344,8 +1350,8 @@ function makeCheckRuntimeLibsAction() {
 	};
 }
 
-// The embedded Python's direct binding, checked in the staged engine (see
-// embeddedPythonProblems)
+// The embedded Python's direct binding and its ThinLTO build, checked in the
+// staged engine (see embeddedPythonProblems and embeddedPythonBuildProblems)
 async function checkEmbeddedPython() {
 	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
 	const engineLib = path.join(DIST_DIR, 'libengine.so');
@@ -1362,6 +1368,7 @@ async function checkEmbeddedPython() {
 		throw new Error(reason);
 	}
 
+	const fs = require('fs');
 	const { execFile } = require('child_process');
 	const { promisify } = require('util');
 	const read = async (flag) => {
@@ -1370,8 +1377,15 @@ async function checkEmbeddedPython() {
 		return stdout;
 	};
 	const problems = embeddedPythonProblems(await read('-d'), await read('-r'));
+	// The current version's dir: staging keeps an old version's dir after a Python bump
+	const pythonLib = await getPythonLibDest();
+	const sysconfig = await glob('_sysconfigdata_*.py', { cwd: pythonLib, absolute: true, nodir: true });
+	if (sysconfig.length !== 1) {
+		throw new Error(`Expected one staged _sysconfigdata in ${pythonLib}, found ${sysconfig.length}`);
+	}
+	problems.push(...embeddedPythonBuildProblems(fs.readFileSync(sysconfig[0], 'utf8')));
 	if (problems.length) {
-		throw new Error(`${engineLib} does not bind its embedded Python directly:\n  ${problems.join('\n  ')}`);
+		throw new Error(`The embedded Python staged in ${DIST_DIR} lacks a setting:\n  ${problems.join('\n  ')}`);
 	}
 	return { checked: true };
 }
@@ -1380,7 +1394,9 @@ function makeCheckEmbeddedPythonAction() {
 	return {
 		run: async (ctx, task) => {
 			const result = await checkEmbeddedPython();
-			task.output = result.checked ? 'libengine.so binds its embedded Python directly' : result.reason;
+			task.output = result.checked
+				? 'libengine.so binds its embedded Python directly; the Python is built with ThinLTO'
+				: result.reason;
 		},
 	};
 }
@@ -1946,8 +1962,8 @@ function makeBuildAction() {
 			// at its first use in a run
 			'server:check-runtime-libs',
 			// Linux: the engine's Python calls its own functions and reads its
-			// thread state directly. A lost setting only makes it slower, so
-			// nothing else would fail
+			// thread state directly, and is built with ThinLTO. A lost setting
+			// only makes it slower, so nothing else would fail
 			'server:check-embedded-python',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.

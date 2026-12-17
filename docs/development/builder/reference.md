@@ -321,8 +321,12 @@ Ubuntu, and macOS**:
 
 - **macOS** — uses the system **Apple Clang** (Xcode Command Line Tools) as-is.
 - **Linux**:
-  1. if bare `clang` is 16–18 with a working libc++ **and** `ld.lld` (Crashpad links
-     with `-fuse-ld=lld`) → used as-is;
+  1. if bare `clang` is 16–18 with a working libc++, and the `ld.lld` and `llvm-ar`
+     it runs (`clang -print-prog-name=<tool>`) are from its own LLVM version
+     or a newer one (Crashpad and the engine library link with `-fuse-ld=lld`, and
+     those two tools read the LLVM bitcode of the embedded Python, which is built
+     with ThinLTO) → used as-is; otherwise the script says which is missing or
+     older and what to install;
   2. otherwise, by default, a **self-contained LLVM 18 toolchain** (latest 18.x
      `clang+llvm` release, bundles its own libc++) is unpacked into
      **`~/toolchains/llvm-18`** — **user-local, no root, system compiler untouched**.
@@ -335,8 +339,8 @@ Ubuntu, and macOS**:
 Both install the non-compiler build dependencies via `apt`/`dnf` (needs root). They
 differ only in **where the C++ compiler goes**:
 
-- **`--autoinstall`** (default) — keeps clang **local**: uses the system clang if it's
-  already 16–18, else the `~/toolchains/llvm-18` toolchain. **Never touches the system
+- **`--autoinstall`** (default) — keeps clang **local**: uses the system clang if it
+  passes step 1 above, else the `~/toolchains/llvm-18` toolchain. **Never touches the system
   compiler.**
 - **`--autoinstall --system-compiler`** — installs a compatible clang **system-wide**
   via the package manager and repoints the default `clang++`:
