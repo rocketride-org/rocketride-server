@@ -65,8 +65,8 @@ describe('sourceInputLanes', () => {
 });
 
 describe('pipeAddressLanes', () => {
-	const services = { webhook: { classType: ['source'], ...WEBHOOK }, chat: { classType: ['source'], lanes: { _source: ['questions'] } }, llm: { classType: ['llm'] } };
-	const wired = [{ id: 'llm_1', provider: 'llm', config: {}, input: [{ lane: 'json', from: 'webhook_1' }] }];
+	const services = { 'rocketride.webhook': { classType: ['source'], ...WEBHOOK }, 'rocketride.chat': { classType: ['source'], lanes: { _source: ['questions'] } }, 'rocketride.llm': { classType: ['llm'] } };
+	const wired = [{ id: 'llm_1', provider: 'rocketride.llm', config: {}, input: [{ lane: 'json', from: 'webhook_1' }] }];
 
 	it('reads the default source the pipeline names', () => {
 		const pipeline = { source: 'webhook_1', components: [{ id: 'webhook_1', provider: 'rocketride.webhook' }, { id: 'chat_1', provider: 'rocketride.chat' }, ...wired] };

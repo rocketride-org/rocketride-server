@@ -67,15 +67,15 @@ function node(o: { title: string; credentials?: string; models?: Record<string, 
 
 /** The engine's nodes in these tests: three providers, and the nodes the rule leaves out. */
 const SERVICES = {
-	llm_anthropic: node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-4-6', models: { 'claude-sonnet-4-6': 'Claude Sonnet 4.6', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-opus-5': 'Claude Opus 5', 'claude-fable-5-1': 'Anthropic: Claude Fable 5.1', custom: 'Custom model' } }),
-	llm_openai: node({ title: 'OpenAI', credentials: 'openai', default: 'gpt-5.2', models: { 'gpt-5.2': 'GPT-5.2', 'gpt-5.4': 'GPT-5.4', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-6.1-sol': 'GPT-6.1 Sol', custom: 'Custom model' } }),
-	llm_openai_api: node({ title: 'OpenAI-Compatible API', credentials: 'openai_compatible' }),
+	'rocketride.llm_anthropic': node({ title: 'Anthropic', credentials: 'anthropic', default: 'claude-sonnet-4-6', models: { 'claude-sonnet-4-6': 'Claude Sonnet 4.6', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-opus-5': 'Claude Opus 5', 'claude-fable-5-1': 'Anthropic: Claude Fable 5.1', custom: 'Custom model' } }),
+	'rocketride.llm_openai': node({ title: 'OpenAI', credentials: 'openai', default: 'gpt-5.2', models: { 'gpt-5.2': 'GPT-5.2', 'gpt-5.4': 'GPT-5.4', 'gpt-6-sol': 'GPT-6 Sol', 'gpt-6.1-sol': 'GPT-6.1 Sol', custom: 'Custom model' } }),
+	'rocketride.llm_openai_api': node({ title: 'OpenAI-Compatible API', credentials: 'openai_compatible' }),
 	// its key is still in its config, so it declares no credential type
-	llm_glm: node({ title: 'GLM', default: 'glm-5', models: { 'glm-5': 'GLM-5' } }),
-	image_vision_openai: node({ title: 'OpenAI Vision', credentials: 'openai', classType: ['image'], lanes: { image: ['text'] }, default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4' } }),
+	'rocketride.llm_glm': node({ title: 'GLM', default: 'glm-5', models: { 'glm-5': 'GLM-5' } }),
+	'rocketride.image_vision_openai': node({ title: 'OpenAI Vision', credentials: 'openai', classType: ['image'], lanes: { image: ['text'] }, default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4' } }),
 	// an LLM node that takes documents, not questions, does not chat
-	llm_summary: node({ title: 'Summary', credentials: 'openai', lanes: { documents: ['text'] }, default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4' } }),
-	search_exa: node({ title: 'Exa', credentials: 'exa', classType: ['search'], lanes: { questions: ['answers', 'text'] } }),
+	'rocketride.llm_summary': node({ title: 'Summary', credentials: 'openai', lanes: { documents: ['text'] }, default: 'gpt-5.4', models: { 'gpt-5.4': 'GPT-5.4' } }),
+	'rocketride.search_exa': node({ title: 'Exa', credentials: 'exa', classType: ['search'], lanes: { questions: ['answers', 'text'] } }),
 };
 
 /** The services list as `getServices()` serves it: each node's summary, which holds no `properties`. */
@@ -633,7 +633,7 @@ test("a provider's listed models share one pipeline that holds no key and takes 
 });
 
 test("a provider is a chat node that takes a connection, and offers its current models as its node lists them, else its node's default alone: vision nodes, nodes with the key in their config and other answering nodes are not providers", () => {
-	const services = { ...SERVICES, llm_kimi: node({ title: 'Kimi', credentials: 'kimi', default: 'kimi-k2.6', models: { 'kimi-k2': 'Kimi K2', 'kimi-k2.6': 'Kimi K2.6' } }) };
+	const services = { ...SERVICES, 'rocketride.llm_kimi': node({ title: 'Kimi', credentials: 'kimi', default: 'kimi-k2.6', models: { 'kimi-k2': 'Kimi K2', 'kimi-k2.6': 'Kimi K2.6' } }) };
 	const providers = providersOf(summariesOf(services) as never, services as never);
 	assert.deepEqual(
 		providers.map(({ id, title, credentialType }) => [id, title, credentialType]),
@@ -667,14 +667,14 @@ test('every current model is one its node lists, so the list cannot drift from t
 	for (const dir of readdirSync(nodes).filter((name) => name.startsWith('llm_'))) {
 		for (const file of readdirSync(path.join(nodes, dir)).filter((name) => /^services.*\.json$/.test(name))) {
 			const text = readFileSync(path.join(nodes, dir, file), 'utf8');
-			const provider = /"protocol":\s*"llm_(\w+):\/\//.exec(text)?.[1];
+			const provider = /"protocol":\s*"rocketride\.llm_(\w+):\/\//.exec(text)?.[1];
 			if (provider) definitions.set(provider, text);
 		}
 	}
 	for (const [provider, { offers, default: model }] of Object.entries(CURRENT_MODELS)) {
 		const text = definitions.get(provider);
-		assert.ok(text, `llm_${provider} is a node`);
-		for (const offer of offers) assert.ok(text.includes(`"${offer.model}": {`), `llm_${provider} lists ${offer.model}`);
+		assert.ok(text, `rocketride.llm_${provider} is a node`);
+		for (const offer of offers) assert.ok(text.includes(`"${offer.model}": {`), `rocketride.llm_${provider} lists ${offer.model}`);
 		assert.ok(
 			offers.some((offer) => offer.model === model),
 			`${provider}'s default is one of its models`
@@ -703,9 +703,9 @@ test("the picker has a tab per provider with a usable connection at the person's
 	const agent = (provider: string, choices: Record<string, unknown>) => ({ key: `dev:rocket-agent-${provider}`, name: `rocket-agent-${provider}`, nodes: [{ nodeId: `llm_${provider}_1`, title: 'LLM', type: provider, scopes: [], choices: { teams: {}, ...choices } }] });
 	const services = {
 		...SERVICES,
-		llm_gemini: node({ title: 'Gemini', credentials: 'gemini', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }),
-		llm_mistral: node({ title: 'Mistral AI', credentials: 'mistral', default: 'mistral-large-2512', models: { 'mistral-large-2512': 'Mistral Large' } }),
-		llm_xai: node({ title: 'xAI', credentials: 'xai', default: 'grok-3', models: { 'grok-3': 'Grok 3' } }),
+		'rocketride.llm_gemini': node({ title: 'Gemini', credentials: 'gemini', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }),
+		'rocketride.llm_mistral': node({ title: 'Mistral AI', credentials: 'mistral', default: 'mistral-large-2512', models: { 'mistral-large-2512': 'Mistral Large' } }),
+		'rocketride.llm_xai': node({ title: 'xAI', credentials: 'xai', default: 'grok-3', models: { 'grok-3': 'Grok 3' } }),
 	};
 	let connections = [
 		connection('user', 'u1', 'anthropic'),
@@ -737,7 +737,7 @@ test("the picker has a tab per provider with a usable connection at the person's
 	);
 	await readModelOffers(() => client as never);
 	assert.deepEqual(validated, ['rocket-agent-anthropic', 'rocket-agent-gemini', 'rocket-agent-mistral'], 'each agent is registered once per page');
-	assert.deepEqual(asked, ['llm_anthropic', 'llm_openai', 'llm_openai_api', 'llm_gemini', 'llm_mistral', 'llm_xai'], "only the providers' nodes are read singly, once per page");
+	assert.deepEqual(asked, ['rocketride.llm_anthropic', 'rocketride.llm_openai', 'rocketride.llm_openai_api', 'rocketride.llm_gemini', 'rocketride.llm_mistral', 'rocketride.llm_xai'], "only the providers' nodes are read singly, once per page");
 	connections = [];
 	assert.deepEqual(await readModelOffers(() => client as never), [], 'no usable connection, no tab');
 	const offline = {
@@ -756,7 +756,7 @@ test('a provider whose node cannot be read is left out of that read alone, and t
 	const logged: string[] = [];
 	t.mock.method(console, 'log', (message: string) => void logged.push(message));
 	const asked: string[] = [];
-	const failing = new Set(['llm_openai']);
+	const failing = new Set(['rocketride.llm_openai']);
 	let listFails = true;
 	const reads = nodeReads(SERVICES, asked, failing);
 	const client = {
@@ -772,11 +772,11 @@ test('a provider whose node cannot be read is left out of that read alone, and t
 	listFails = false;
 	const partial = await readModelOffers(() => client as never);
 	assert.deepEqual(partial?.map(({ id }) => id), ['anthropic'], "OpenAI's node could not be read, so only it is missing");
-	assert.ok(logged.includes('[agent] could not read the llm_openai node: no llm_openai node'), 'the failed node is logged');
+	assert.ok(logged.includes('[agent] could not read the rocketride.llm_openai node: no rocketride.llm_openai node'), 'the failed node is logged');
 	failing.clear();
 	const whole = await readModelOffers(() => client as never);
 	assert.deepEqual(whole?.map(({ id }) => id), ['anthropic', 'openai']);
-	assert.deepEqual(asked, ['llm_anthropic', 'llm_openai', 'llm_openai_api', 'llm_anthropic', 'llm_openai', 'llm_openai_api'], 'the incomplete read was not kept');
+	assert.deepEqual(asked, ['rocketride.llm_anthropic', 'rocketride.llm_openai', 'rocketride.llm_openai_api', 'rocketride.llm_anthropic', 'rocketride.llm_openai', 'rocketride.llm_openai_api'], 'the incomplete read was not kept');
 	await readModelOffers(() => client as never);
 	assert.equal(asked.length, 6, 'the complete read is kept');
 });
@@ -784,7 +784,7 @@ test('a provider whose node cannot be read is left out of that read alone, and t
 test('a send to a provider whose node could not be read fails as retryable, and one the engine lacks does not', async (t) => {
 	t.mock.method(console, 'log', () => undefined);
 	const question = { role: '', instructions: [], history: [], goals: [], context: [], question: 'Hi.', expectJson: false, cachePrefix: false };
-	const reads = nodeReads(SERVICES, [], new Set(['llm_openai']));
+	const reads = nodeReads(SERVICES, [], new Set(['rocketride.llm_openai']));
 	const client = { ...MODEL_READS, getServices: reads.getServices, getService: reads.getService };
 	const failureOf = async (provider: string) =>
 		openChatModel({ provider, model: 'any' } as never, () => client as never)
@@ -809,18 +809,18 @@ test("a turn keeps the conversation's model when its provider's node could not b
 	const own = { provider: 'openai', model: 'gpt-5.4' } as const;
 	const last = { provider: 'anthropic', model: 'claude-opus-5' } as const;
 
-	const failing = nodeReads(SERVICES, [], new Set(['llm_openai']));
+	const failing = nodeReads(SERVICES, [], new Set(['rocketride.llm_openai']));
 	const unread = { ...MODEL_READS, getServices: failing.getServices, getService: failing.getService };
 	assert.deepEqual((await turnModel(() => unread as never, [own, last])).choice, own, 'not moved to the last pick over a failed read');
 
 	// A whole read without the provider: the engine has none, so the turn asks the last pick
-	const { llm_openai: _dropped, ...withoutOpenAi } = SERVICES;
+	const { 'rocketride.llm_openai': _dropped, ...withoutOpenAi } = SERVICES;
 	const whole = nodeReads(withoutOpenAi);
 	const lacking = { ...MODEL_READS, getServices: whole.getServices, getService: whole.getService };
 	assert.deepEqual((await turnModel(() => lacking as never, [own, last])).choice, last);
 
 	// Another provider's node failing says nothing about this one: the engine still has no OpenAI
-	const other = nodeReads(withoutOpenAi, [], new Set(['llm_openai_api']));
+	const other = nodeReads(withoutOpenAi, [], new Set(['rocketride.llm_openai_api']));
 	const otherUnread = { ...MODEL_READS, getServices: other.getServices, getService: other.getService };
 	assert.deepEqual((await turnModel(() => otherUnread as never, [own, last])).choice, last, 'an unrelated failed read does not hold the turn on a provider the engine lacks');
 });
@@ -852,8 +852,8 @@ test("a conversation keeps its model: a turn asks it, it is saved with it, and a
 	assert.deepEqual(
 		engine.started.map((sent) => [sent.pipeline.components[1].provider, sent.params.model]),
 		[
-			['llm_openai', 'gpt-5.4'],
-			['llm_anthropic', 'claude-opus-5'],
+			['rocketride.llm_openai', 'gpt-5.4'],
+			['rocketride.llm_anthropic', 'claude-opus-5'],
 		]
 	);
 	assert.deepEqual({ asked: ended.model, fellBack: fellBack.model, kept: dropped.model }, { asked: 'gpt-5.4', fellBack: 'claude-opus-5', kept: gone }, 'the fallback is for the turn; the conversation keeps its own');

@@ -1153,7 +1153,7 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 	const { client } = scriptedClient({
 		use: { token: 'tk_run_0001', output: `the run printed ${canaries.runResult} and ${canaries.quotedField}` },
 		getTaskStatus: () => Promise.reject(new Error(`token rejected: ${canaries.toolError}`)),
-		getServices: { services: { chat: {}, llm_openai: {} } },
+		getServices: { services: { 'rocketride.chat': {}, 'rocketride.llm_openai': {} } },
 		validate: { errors: [], warnings: [] },
 		'deploy.get': { pipelineName: `Nightly digest ${canaries.cardName}` },
 		'deploy.setSchedule': {},
@@ -1221,7 +1221,7 @@ const TWO_SOURCES = [
 ];
 
 /** The catalog the engine lists for TWO_SOURCES' providers. */
-const CATALOG = { webhook: { classType: ['source'] }, chat: { classType: ['source'] }, llm_openai: { classType: ['llm'] } };
+const CATALOG = { 'rocketride.webhook': { classType: ['source'] }, 'rocketride.chat': { classType: ['source'] }, 'rocketride.llm_openai': { classType: ['llm'] } };
 
 /**
  * A client whose validate picks its source as the engine does: the call's, else the pipeline's, else the one
@@ -1301,12 +1301,12 @@ test('a save validate fails on a node with no usable connection, naming it and A
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
 	assert.deepEqual(validation, {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: ['llm_1: model is deprecated'],
 	});
 	assert.equal(
 		validateNote(validation, (t) => t),
-		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
+		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
 	);
 	// step: warnings and notes alone leave the save valid
 	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');
@@ -1331,7 +1331,7 @@ test('a save validate leaves out the engine error for a node with no usable conn
 	});
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	assert.deepEqual(await validateSaved(() => client, ws, 'pipelines/p.pipe'), {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: [],
 	});
 });

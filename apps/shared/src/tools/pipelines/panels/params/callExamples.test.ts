@@ -119,8 +119,8 @@ describe('exampleValue', () => {
 describe('pipelineExampleParams', () => {
 	const descriptor = (over: Record<string, unknown>) => ({ field: 'f', type: 'string', title: null, description: null, default: null, ...over }) as never;
 	const DESCRIPTORS: Record<string, never[]> = {
-		thumbnail: [descriptor({ field: 'maxEdge', type: 'integer', default: 1024 }), descriptor({ field: 'output.format', enum: ['png', 'webp'] })],
-		llm_openai: [descriptor({ field: 'temperature', type: 'number', minimum: 0 })],
+		'rocketride.thumbnail': [descriptor({ field: 'maxEdge', type: 'integer', default: 1024 }), descriptor({ field: 'output.format', enum: ['png', 'webp'] })],
+		'rocketride.llm_openai': [descriptor({ field: 'temperature', type: 'number', minimum: 0 })],
 	};
 	const COMPONENTS = [
 		{ id: 'thumb_1', provider: 'rocketride.thumbnail', config: { maxEdge: 2048 } },
@@ -164,7 +164,7 @@ describe('paramTargetProviders', () => {
 	const COMPONENTS = [{ id: 'thumb_1', provider: 'rocketride.thumbnail' }, { id: 'thumb_2', provider: 'rocketride.thumbnail' }, { id: 'llm_1', provider: 'rocketride.llm_openai' }, null];
 
 	it('lists the providers the map targets, each once, in map order', () => {
-		assert.deepEqual(paramTargetProviders({ a: 'llm_1.temperature', b: 'thumb_1.maxEdge', c: 'thumb_2.output.format' }, COMPONENTS), ['llm_openai', 'thumbnail']);
+		assert.deepEqual(paramTargetProviders({ a: 'llm_1.temperature', b: 'thumb_1.maxEdge', c: 'thumb_2.output.format' }, COMPONENTS), ['rocketride.llm_openai', 'rocketride.thumbnail']);
 	});
 
 	it('skips a target that names no component, and answers nothing without a map', () => {

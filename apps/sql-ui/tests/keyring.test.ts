@@ -183,7 +183,7 @@ function fakeKeyring(): { keyring: SqlKeyring; created: CreateCredentialParams[]
 		},
 		allow: async () => { throw new Error('not used'); },
 		delete: async (connectionId) => { deleted.push(connectionId); },
-		credentialType: async (provider) => (provider === 'db_mysql' ? 'mysql' : 'postgres'),
+		credentialType: async (provider) => (provider === 'rocketride.db_mysql' ? 'mysql' : 'postgres'),
 	};
 	return { keyring, created, deleted };
 }
@@ -828,7 +828,7 @@ describe('the temp pipeline\'s connection choice', () => {
 		assert.equal(choose.agentKey, 'dev:sqlconn-c9-conn-k1');
 		assert.equal(choose.agentKey, `dev:${spec.pipeline.project_id}`);
 		assert.equal(choose.nodeId, 'db_postgres_1');
-		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'db_postgres')!.id);
+		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'rocketride.db_postgres')!.id);
 		assert.deepEqual(choose.changes, [{ level: { kind: 'user' }, connectionId: 'conn-k1' }]);
 
 		// The node config the pipeline starts with carries no login field
@@ -872,7 +872,7 @@ describe('a retired record and connection pair', () => {
 		// key, so the requirements the Agent Connections listing shows go
 		const validated = forgets[1]![1] as Validated;
 		assert.equal(validated.pipeline.project_id, 'sqlconn-c20-conn-k1');
-		assert.deepEqual(validated.pipeline.components.map((c) => c.provider), ['tools']);
+		assert.deepEqual(validated.pipeline.components.map((c) => c.provider), ['rocketride.tools']);
 		assert.equal(validated.source, 'tools_1');
 	});
 

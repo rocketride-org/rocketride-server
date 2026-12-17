@@ -33,7 +33,7 @@ describe('sourceKindOf', () => {
 });
 
 describe('sourceKindIn', () => {
-	const services = { webhook: { sourceKind: 'request' }, telegram: { sourceKind: 'listener' }, filesys: {} };
+	const services = { 'rocketride.webhook': { sourceKind: 'request' }, 'rocketride.telegram': { sourceKind: 'listener' }, 'rocketride.filesys': {} };
 	const pipeline = {
 		schema: 2,
 		components: [
