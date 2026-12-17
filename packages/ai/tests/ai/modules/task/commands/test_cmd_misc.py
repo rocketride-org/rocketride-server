@@ -179,11 +179,11 @@ async def test_on_rrext_services_returns_specific_service(monkeypatch):
     caller = SimpleNamespace(userId='u1')
     asked = []
 
-    async def fake_get_service(name, account_info):
+    async def fake_get_served(name, account_info):
         asked.append((name, account_info))
         return schema if name == 'ocr' else None
 
-    monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
+    monkeypatch.setattr(cmd_misc.services_catalog, 'get_served', fake_get_served)
 
     conn = _make_conn(account_info=caller)
     result = await MiscCommands.on_rrext_services(conn, {'arguments': {'service': 'ocr'}})
@@ -196,10 +196,10 @@ async def test_on_rrext_services_returns_specific_service(monkeypatch):
 async def test_on_rrext_services_unknown_service_raises(monkeypatch):
     """An unknown service id raises ValueError (re-raised after debug log)."""
 
-    async def fake_get_service(name, account_info):
+    async def fake_get_served(name, account_info):
         return None
 
-    monkeypatch.setattr(cmd_misc.services_catalog, 'get_service', fake_get_service)
+    monkeypatch.setattr(cmd_misc.services_catalog, 'get_served', fake_get_served)
 
     conn = _make_conn()
     with pytest.raises(ValueError, match="Service 'unknown' not found"):

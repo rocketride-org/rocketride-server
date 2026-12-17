@@ -975,7 +975,14 @@ async def test_the_catalogue_lists_a_node_to_its_callers_from_its_row_and_serves
 
     # One node, for its caller: its full entry, as the engine expanded its definition, with no icon
     one = (await MiscCommands.on_rrext_services(owner, {'arguments': {'service': 'acme.echo'}}))['body']
-    assert one == {'title': 'Echo', 'protocol': 'acme.echo://', 'properties': {'p': 1}}
+    # With the digest of the version answered beside it: the row's, the one the list gave
+    digest = listed.get('sha256')
+    assert len(digest or '') == 64 and one.get('sha256') == digest
+    assert {key: value for key, value in one.items() if key != 'sha256'} == {
+        'title': 'Echo',
+        'protocol': 'acme.echo://',
+        'properties': {'p': 1},
+    }
     assert expanded == ['acme.echo']
     with pytest.raises(ValueError, match="Service 'acme.echo' not found"):
         await MiscCommands.on_rrext_services(other, {'arguments': {'service': 'acme.echo'}})

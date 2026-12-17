@@ -1,0 +1,704 @@
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+/**
+ * The workspace node catalog as a cache of what the server serves
+ * (client-common `syncServiceCatalog`). The schema files are each node's
+ * full definition, fetched one node at a time and only where the node has
+ * no file, no record, a different digest or list version, or no digest at
+ * all; `.rocketride/services-sync.json` records what each file holds. The
+ * sync never works through a link, writes every file whole, and runs one at
+ * a time per workspace. The Python twin's tests
+ * (`packages/client-python/tests/test_service_catalog_sync.py`) hold the
+ * same cases. Cases that need a file symlink are skipped where the platform
+ * refuses one (Windows without the privilege); Linux and macOS CI run them.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { syncServiceCatalog } from '../../client-common/typescript/src/provision';
+
+// The module object itself: the sync's `import * as fs` reads its members from it at each call
+const nodeFs = require('fs') as typeof fs;
+
+let ws: string;
+
+beforeEach(() => {
+	ws = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-catalog-sync-'));
+});
+
+afterEach(() => {
+	jest.restoreAllMocks();
+	fs.rmSync(ws, { recursive: true, force: true });
+});
+
+/** Serves full definitions one node at a time, and records what it was asked. */
+class FakeServer {
+	asked: string[] = [];
+	inFlight = 0;
+	mostInFlight = 0;
+
+	constructor(public definitions: Record<string, Record<string, unknown> | Error | undefined>) {}
+
+	/** One node's full definition, after a short wait so concurrent fetches overlap. */
+	getService = async (name: string): Promise<Record<string, unknown> | undefined> => {
+		this.asked.push(name);
+		this.inFlight++;
+		this.mostInFlight = Math.max(this.mostInFlight, this.inFlight);
+		try {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			const answer = this.definitions[name];
+			if (answer instanceof Error) throw answer;
+			return answer;
+		} finally {
+			this.inFlight--;
+		}
+	};
+}
+
+type Fetch = (name: string) => Promise<Record<string, unknown> | undefined>;
+
+/** Run the sync as its callers do: the list, a fetcher, a progress sink and the list's version. */
+function sync(root: string, services: Record<string, unknown>, fetch: Fetch, lines: string[] = [], version = 7): Promise<unknown> {
+	// A sync that throws before its first await is a rejection here too
+	return new Promise((resolve) => resolve(syncServiceCatalog(root, services, fetch, (line) => lines.push(line), { engineVersion: version })));
+}
+
+/** The sync's error, or null when it finished. */
+function syncError(root: string, services: Record<string, unknown>, fetch: Fetch, lines: string[] = [], version = 7): Promise<unknown> {
+	return sync(root, services, fetch, lines, version).then(
+		() => null,
+		(err: unknown) => err
+	);
+}
+
+/** A service list: name -> summary carrying the given digest (null for a node the list gives no digest). */
+function listing(digests: Record<string, string | null>): Record<string, Record<string, unknown>> {
+	const services: Record<string, Record<string, unknown>> = {};
+	for (const [name, digest] of Object.entries(digests)) {
+		const entry: Record<string, unknown> = { title: name, classType: ['filter'], description: `The ${name} node. More.`, lanes: {} };
+		if (digest !== null) entry.sha256 = digest;
+		services[name] = entry;
+	}
+	return services;
+}
+
+/** A full definition, settings included. */
+const definition = (name: string, marker = 'v1'): Record<string, unknown> => ({ title: name, properties: [{ name: 'setting', path: 'setting', marker }] });
+
+const cachePath = (root: string, ...parts: string[]): string => path.join(root, '.rocketride', ...parts);
+const schema = (root: string, name: string): unknown => JSON.parse(fs.readFileSync(cachePath(root, 'schema', `${name}.json`), 'utf-8'));
+/** The sync record, or an empty one when the sync wrote none. */
+const sidecar = (root: string): { version: unknown; nodes: Record<string, unknown> } => (fs.existsSync(cachePath(root, 'services-sync.json')) ? JSON.parse(fs.readFileSync(cachePath(root, 'services-sync.json'), 'utf-8')) : { version: null, nodes: {} });
+const catalog = (root: string): Record<string, Record<string, unknown>> => Object.fromEntries((JSON.parse(fs.readFileSync(cachePath(root, 'services-catalog.json'), 'utf-8')) as Array<Record<string, unknown>>).map((entry) => [entry.name as string, entry]));
+const schemaListing = (root: string): string[] => fs.readdirSync(cachePath(root, 'schema')).sort();
+
+/** Writes a workspace-relative file, creating its folders. */
+function seed(root: string, rel: string, content = 'old'): void {
+	fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+	fs.writeFileSync(path.join(root, rel), content);
+}
+
+const read = (root: string, rel: string): string => fs.readFileSync(path.join(root, rel), 'utf-8');
+
+/** Whether this platform lets the test create a link of `type` (a file symlink needs a privilege on Windows). */
+function canLink(type: 'file' | 'junction'): boolean {
+	const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-link-probe-'));
+	try {
+		const target = path.join(probe, type === 'file' ? 'target.txt' : 'target');
+		if (type === 'file') fs.writeFileSync(target, 'x');
+		else fs.mkdirSync(target);
+		fs.symlinkSync(target, path.join(probe, 'link'), type);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		fs.rmSync(probe, { recursive: true, force: true });
+	}
+}
+
+const FILE_LINKS = canLink('file');
+const DIR_LINKS = canLink('junction');
+
+/** The platform's refusal stood in for: each named `fs` call on a path ending in `fileName` fails. */
+function refuse(fileName: string, ...calls: Array<'unlinkSync' | 'rmSync' | 'rmdirSync'>): void {
+	for (const call of calls) {
+		const real = nodeFs[call] as (...args: unknown[]) => unknown;
+		jest.spyOn(nodeFs, call).mockImplementation(((target: unknown, ...rest: unknown[]) => {
+			if (String(target).endsWith(fileName)) throw new Error('EPERM: operation not permitted');
+			return real.call(nodeFs, target, ...rest);
+		}) as never);
+	}
+}
+
+const FULL_NAMES = { 'rocketride.webhook': 'hw', 'rocketride.chat': 'hc' };
+const fullServer = (): FakeServer => new FakeServer({ 'rocketride.webhook': definition('rocketride.webhook'), 'rocketride.chat': definition('rocketride.chat') });
+
+describe('syncServiceCatalog: the index', () => {
+	it('holds what a chooser reads and the digest, and nothing else', async () => {
+		const services = listing({ a: 'ha', bare: null });
+		Object.assign(services.a, { description: '<b>Reads</b> a store. Then more.', invoke: { llm: { min: 1, max: 1 } }, capabilities: 5, sourceKind: 'scan', icon: '3' });
+
+		await sync(ws, services, new FakeServer({ a: definition('a'), bare: definition('bare') }).getService);
+
+		expect(catalog(ws).a).toEqual({ name: 'a', classType: ['filter'], description: 'Reads a store.', lanes: {}, invoke: { llm: { min: 1, max: 1 } }, sha256: 'ha' });
+		expect(catalog(ws).bare).toEqual({ name: 'bare', classType: ['filter'], description: 'The bare node.', lanes: {} });
+	});
+});
+
+describe('syncServiceCatalog: the cache', () => {
+	it('the first sync fetches every node, writes its definition and records each', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		const lines: string[] = [];
+
+		const result = await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, lines);
+
+		expect([...server.asked].sort()).toEqual(['a', 'b']);
+		// The definition as served, settings included: the list carries none
+		expect(schema(ws, 'a')).toEqual(definition('a'));
+		expect(sidecar(ws)).toEqual({ version: 7, nodes: { a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 7 } } });
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.');
+		expect(result).toEqual({ fetched: 2, kept: 0, removed: 0, failed: [], skipped: [] });
+	});
+
+	it('a second sync with unchanged digests fetches nothing and rewrites no schema file', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
+		// A file the sync rewrote would lose this content
+		seed(ws, '.rocketride/schema/a.json', 'untouched');
+		server.asked = [];
+		const lines: string[] = [];
+
+		const result = await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, lines);
+
+		expect(server.asked).toEqual([]);
+		expect(read(ws, '.rocketride/schema/a.json')).toBe('untouched');
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 0 fetched, 2 kept, 0 removed, 0 failed.');
+		expect(result).toEqual({ fetched: 0, kept: 2, removed: 0, failed: [], skipped: [] });
+	});
+
+	it('one changed digest fetches exactly that node', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
+		server.asked = [];
+		server.definitions.b = definition('b', 'v2');
+
+		await sync(ws, listing({ a: 'ha', b: 'hb2' }), server.getService);
+
+		expect(server.asked).toEqual(['b']);
+		expect(schema(ws, 'b')).toEqual(definition('b', 'v2'));
+		expect(sidecar(ws).nodes.b).toEqual({ sha256: 'hb2', version: 7 });
+	});
+
+	it('a node dropped from the list loses its file and its record', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
+		const lines: string[] = [];
+
+		await sync(ws, listing({ a: 'ha' }), server.getService, lines);
+
+		expect(schemaListing(ws)).toEqual(['a.json']);
+		expect(sidecar(ws).nodes).toEqual({ a: { sha256: 'ha', version: 7 } });
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (1 components): 0 fetched, 1 kept, 1 removed, 0 failed.');
+	});
+
+	it('a failed fetch keeps the old file, is named, and is retried next time', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
+		server.definitions.b = new Error('connection lost');
+		server.definitions.c = undefined;
+		server.asked = [];
+		const lines: string[] = [];
+
+		const result = await sync(ws, listing({ a: 'ha', b: 'hb2', c: 'hc' }), server.getService, lines);
+
+		expect([...server.asked].sort()).toEqual(['b', 'c']);
+		expect(schema(ws, 'b')).toEqual(definition('b'));
+		expect(fs.existsSync(cachePath(ws, 'schema', 'c.json'))).toBe(false);
+		// b keeps the record of the file it still has; the top-level version stays until no node fails
+		expect(sidecar(ws).nodes).toEqual({ a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 7 } });
+		expect(lines).toContain('Could not fetch the definition of b (connection lost); kept its previous schema file.');
+		expect(lines).toContain('Could not fetch the definition of c (the server returned no definition); it has no schema file.');
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (3 components): 0 fetched, 1 kept, 0 removed, 2 failed.');
+		expect(result).toEqual({ fetched: 0, kept: 1, removed: 0, failed: ['b', 'c'], skipped: [] });
+
+		server.definitions.b = definition('b', 'v2');
+		server.definitions.c = definition('c');
+		server.asked = [];
+
+		await sync(ws, listing({ a: 'ha', b: 'hb2', c: 'hc' }), server.getService);
+
+		expect([...server.asked].sort()).toEqual(['b', 'c']);
+		expect(schema(ws, 'b')).toEqual(definition('b', 'v2'));
+		expect(Object.keys(sidecar(ws).nodes).sort()).toEqual(['a', 'b', 'c']);
+	});
+
+	it('a node the list gives no digest is fetched every time', async () => {
+		const server = new FakeServer({ a: definition('a'), bare: definition('bare') });
+		await sync(ws, listing({ a: 'ha', bare: null }), server.getService);
+		server.asked = [];
+
+		await sync(ws, listing({ a: 'ha', bare: null }), server.getService);
+
+		expect(server.asked).toEqual(['bare']);
+		expect('bare' in sidecar(ws).nodes).toBe(false);
+	});
+
+	it('a node fetched under another list version is fetched again, and only it', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 8);
+		// a was fetched under version 7, b under 8: the version is kept per node
+		seed(ws, '.rocketride/services-sync.json', JSON.stringify({ version: 7, nodes: { a: { sha256: 'ha', version: 7 }, b: { sha256: 'hb', version: 8 } } }));
+		server.asked = [];
+
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 8);
+
+		expect(server.asked).toEqual(['a']);
+		expect(sidecar(ws)).toEqual({ version: 8, nodes: { a: { sha256: 'ha', version: 8 }, b: { sha256: 'hb', version: 8 } } });
+	});
+
+	it('a failed fetch after a version change is retried next time', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 7);
+		server.definitions.b = new Error('connection lost');
+
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 8);
+
+		// The digest did not change: b's record still names the version its file was fetched under
+		expect(sidecar(ws).nodes.b).toEqual({ sha256: 'hb', version: 7 });
+		expect(sidecar(ws).version).toBe(7);
+		server.definitions.b = definition('b', 'v2');
+		server.asked = [];
+
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService, [], 8);
+
+		expect(server.asked).toEqual(['b']);
+		expect(schema(ws, 'b')).toEqual(definition('b', 'v2'));
+		expect(sidecar(ws).version).toBe(8);
+	});
+
+	it('records the digest the server served and does not write it into the file', async () => {
+		// The list was read before a publish; the single-node answer is the newer version, and says so
+		const server = new FakeServer({ a: { ...definition('a', 'v2'), sha256: 'ha2' } });
+
+		await sync(ws, listing({ a: 'ha' }), server.getService);
+
+		expect(schema(ws, 'a')).toEqual(definition('a', 'v2'));
+		expect(sidecar(ws).nodes.a).toEqual({ sha256: 'ha2', version: 7 });
+	});
+
+	it('no more than four fetches are in flight', async () => {
+		const digests = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`n${i}`, `h${i}`]));
+		const server = new FakeServer(Object.fromEntries(Object.keys(digests).map((name) => [name, definition(name)])));
+
+		await sync(ws, listing(digests), server.getService);
+
+		expect(server.asked).toHaveLength(10);
+		expect(server.mostInFlight).toBe(4);
+	});
+});
+
+describe('syncServiceCatalog: the schema folder holds exactly what the server serves', () => {
+	it('removes older files and folders after a rename to full names', async () => {
+		seed(ws, '.rocketride/schema/webhook.json', JSON.stringify(definition('webhook')));
+		seed(ws, '.rocketride/services-sync.json', JSON.stringify({ version: 7, nodes: { webhook: { sha256: 'h' } } }));
+		seed(ws, '.rocketride/schema/webhook/services.json');
+		seed(ws, '.rocketride/schema/deep/one/two/x.json');
+		seed(ws, '.rocketride/schema/notes.txt');
+		const lines: string[] = [];
+
+		const error = await syncError(ws, listing(FULL_NAMES), fullServer().getService, lines);
+
+		expect(error).toBeNull();
+		expect(schemaListing(ws)).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(Object.keys(sidecar(ws).nodes).sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
+		expect(Object.keys(catalog(ws)).sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
+		// Each top-level entry removed counts once: webhook.json, webhook/, deep/ and notes.txt
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 2 fetched, 0 kept, 4 removed, 0 failed.');
+	});
+
+	it('touches nothing outside the schema folder', async () => {
+		seed(ws, '.rocketride/schema/webhook/services.json');
+		seed(ws, '.rocketride/docs/x.md', 'docs');
+		seed(ws, '.rocketride/client/rocketride.tgz', 'tgz');
+		seed(ws, '.rocketride/keep.txt', 'keep');
+		seed(ws, 'beside.txt', 'beside');
+
+		const error = await syncError(ws, listing(FULL_NAMES), fullServer().getService);
+
+		expect(error).toBeNull();
+		expect(read(ws, '.rocketride/docs/x.md')).toBe('docs');
+		expect(read(ws, '.rocketride/client/rocketride.tgz')).toBe('tgz');
+		expect(read(ws, '.rocketride/keep.txt')).toBe('keep');
+		expect(read(ws, 'beside.txt')).toBe('beside');
+		expect(fs.readdirSync(cachePath(ws)).sort()).toEqual(['client', 'docs', 'keep.txt', 'schema', 'services-catalog.json', 'services-sync.json']);
+	});
+
+	it('replaces an expected name present as a folder with the file', async () => {
+		seed(ws, '.rocketride/schema/rocketride.chat.json/inside.json');
+		// A record matching the list: a folder must not pass for a current schema file
+		seed(ws, '.rocketride/services-sync.json', JSON.stringify({ version: 7, nodes: { 'rocketride.chat': { sha256: 'hc' } } }));
+
+		const error = await syncError(ws, listing(FULL_NAMES), fullServer().getService);
+
+		expect(error).toBeNull();
+		expect(fs.statSync(cachePath(ws, 'schema', 'rocketride.chat.json')).isFile()).toBe(true);
+		expect(schema(ws, 'rocketride.chat')).toEqual(definition('rocketride.chat'));
+	});
+
+	// Creating a file symlink needs a privilege on Windows: skipped where the platform refuses one
+	(FILE_LINKS ? it : it.skip)('unlinks a symlink to a file outside the folder and leaves its target', async () => {
+		seed(ws, 'outside.json', 'target');
+		fs.mkdirSync(cachePath(ws, 'schema'), { recursive: true });
+		fs.symlinkSync(path.join(ws, 'outside.json'), cachePath(ws, 'schema', 'link.json'), 'file');
+
+		const error = await syncError(ws, listing(FULL_NAMES), fullServer().getService);
+
+		expect(error).toBeNull();
+		expect(schemaListing(ws)).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(read(ws, 'outside.json')).toBe('target');
+	});
+
+	(DIR_LINKS ? it : it.skip)('unlinks a link to a folder outside without deleting what it points at', async () => {
+		seed(ws, 'outside/kept.txt', 'kept');
+		fs.mkdirSync(cachePath(ws, 'schema'), { recursive: true });
+		fs.symlinkSync(path.join(ws, 'outside'), cachePath(ws, 'schema', 'linked'), 'junction');
+
+		const error = await syncError(ws, listing(FULL_NAMES), fullServer().getService);
+
+		expect(error).toBeNull();
+		expect(schemaListing(ws)).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(read(ws, 'outside/kept.txt')).toBe('kept');
+	});
+
+	it('names an entry it cannot remove and goes on', async () => {
+		seed(ws, '.rocketride/schema/notes.txt');
+		const lines: string[] = [];
+		refuse('notes.txt', 'unlinkSync', 'rmSync');
+
+		const error = await syncError(ws, listing(FULL_NAMES), fullServer().getService, lines);
+
+		expect(error).toBeNull();
+		expect(lines).toContain('Could not remove notes.txt from .rocketride/schema (EPERM: operation not permitted).');
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.');
+	});
+});
+
+/**
+ * The cache boundary: the sync never works through a link. Each case puts a
+ * sentinel tree OUTSIDE the workspace (beside it, in the temp folder) and
+ * asserts it is byte-identical after the sync.
+ */
+describe('syncServiceCatalog: the cache boundary', () => {
+	let outside: string;
+	let workspace: string;
+
+	beforeEach(() => {
+		// ws (the suite's temp folder) holds both: the workspace, and the tree outside it
+		workspace = path.join(ws, 'ws');
+		outside = path.join(ws, 'outside');
+		fs.mkdirSync(workspace);
+		for (const [rel, text] of [
+			['sentinel.txt', 'S1'],
+			['Documents/doc1.txt', 'D1'],
+			['Documents/deep/doc2.txt', 'D2'],
+			['rocketride.chat.json', 'OUTSIDE-CHAT'],
+			['services-catalog.json', 'OUTSIDE-CATALOG'],
+			['services-sync.json', 'OUTSIDE-SIDECAR'],
+			['schema/precious/doc.txt', 'P'],
+		]) {
+			fs.mkdirSync(path.dirname(path.join(outside, rel)), { recursive: true });
+			fs.writeFileSync(path.join(outside, rel), text);
+		}
+	});
+
+	/** Every path under `folder` with its bytes (null for a folder), links not followed. */
+	function tree(folder: string): Record<string, string | null> {
+		const found: Record<string, string | null> = {};
+		const walk = (dir: string): void => {
+			for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+				const full = path.join(dir, entry.name);
+				const rel = path.relative(folder, full);
+				if (entry.isDirectory()) {
+					found[rel] = null;
+					walk(full);
+				} else {
+					found[rel] = fs.readFileSync(full).toString('base64');
+				}
+			}
+		};
+		walk(folder);
+		return found;
+	}
+
+	for (const linked of ['.rocketride', '.rocketride/schema']) {
+		(DIR_LINKS ? it : it.skip)(`refuses a linked ${linked} before anything is touched`, async () => {
+			if (linked === '.rocketride/schema') fs.mkdirSync(path.join(workspace, '.rocketride'));
+			const folder = path.join(workspace, ...linked.split('/'));
+			fs.symlinkSync(outside, folder, 'junction');
+			const before = tree(outside);
+			const server = fullServer();
+			const lines: string[] = [];
+
+			const error = await syncError(workspace, listing(FULL_NAMES), server.getService, lines);
+
+			expect(tree(outside)).toEqual(before);
+			expect(server.asked).toEqual([]);
+			const message = `${folder} is a link; the service catalog is not synced through a link.`;
+			expect(lines).toEqual([message]);
+			// By its name: the case runs on a sync that has no such error too
+			expect((error as Error | null)?.name).toBe('ServiceCatalogSyncRefused');
+			expect((error as Error | null)?.message).toBe(message);
+		});
+	}
+
+	it('refuses a schema folder that is a file, and keeps it', async () => {
+		seed(workspace, '.rocketride/schema', 'a file');
+		const lines: string[] = [];
+
+		const error = await syncError(workspace, listing(FULL_NAMES), fullServer().getService, lines);
+
+		const message = `${cachePath(workspace, 'schema')} is not a folder; the service catalog is not synced.`;
+		expect(lines).toEqual([message]);
+		expect((error as Error | null)?.name).toBe('ServiceCatalogSyncRefused');
+		expect((error as Error | null)?.message).toBe(message);
+		expect(read(workspace, '.rocketride/schema')).toBe('a file');
+		expect(fs.readdirSync(cachePath(workspace))).toEqual(['schema']);
+	});
+
+	for (const name of ['...', '. ', 'd ']) {
+		(DIR_LINKS ? it : it.skip)(`names a link called ${JSON.stringify(name)} and leaves it alone`, async () => {
+			const schemaDir = cachePath(workspace, 'schema');
+			fs.mkdirSync(schemaDir, { recursive: true });
+			fs.symlinkSync(outside, path.join(schemaDir, name), 'junction');
+			const before = tree(outside);
+			const lines: string[] = [];
+
+			const error = await syncError(workspace, listing(FULL_NAMES), fullServer().getService, lines);
+
+			expect(error).toBeNull();
+			expect(tree(outside)).toEqual(before);
+			expect(fs.readdirSync(schemaDir)).toContain(name);
+			expect(lines).toContain(`Skipped '${name}' in .rocketride/schema: a name that ends in a dot or a space cannot be removed safely on Windows; remove it by hand.`);
+		});
+	}
+
+	(DIR_LINKS ? it : it.skip)('fails a node whose name is held by a link it cannot remove, and writes nothing to it', async () => {
+		const schemaDir = cachePath(workspace, 'schema');
+		fs.mkdirSync(schemaDir, { recursive: true });
+		fs.symlinkSync(outside, path.join(schemaDir, 'rocketride.chat.json'), 'junction');
+		const before = tree(outside);
+		const server = fullServer();
+		const lines: string[] = [];
+		refuse('rocketride.chat.json', 'unlinkSync', 'rmSync', 'rmdirSync');
+
+		const error = await syncError(workspace, listing(FULL_NAMES), server.getService, lines);
+
+		expect(error).toBeNull();
+		// The node is not even fetched: nothing is written through what holds its name
+		expect(server.asked).toEqual(['rocketride.webhook']);
+		expect(lines).toContain('Could not write the schema file of rocketride.chat: what holds its name could not be removed.');
+		expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 1 fetched, 0 kept, 0 removed, 1 failed.');
+		expect(tree(outside)).toEqual(before);
+	});
+
+	// Creating a file symlink needs a privilege on Windows: skipped where the platform refuses one
+	(FILE_LINKS ? it : it.skip)('never writes through a file symlink at a node name it cannot remove', async () => {
+		const schemaDir = cachePath(workspace, 'schema');
+		fs.mkdirSync(schemaDir, { recursive: true });
+		fs.symlinkSync(path.join(outside, 'rocketride.chat.json'), path.join(schemaDir, 'rocketride.chat.json'), 'file');
+		const before = tree(outside);
+		refuse('rocketride.chat.json', 'unlinkSync', 'rmSync');
+
+		expect(await syncError(workspace, listing(FULL_NAMES), fullServer().getService)).toBeNull();
+		expect(tree(outside)).toEqual(before);
+	});
+
+	(DIR_LINKS ? it : it.skip)('unlinks a link deep inside a stray folder without following it', async () => {
+		const deep = cachePath(workspace, 'schema', 'old', 'deep');
+		fs.mkdirSync(deep, { recursive: true });
+		fs.writeFileSync(path.join(deep, 'f.txt'), 'x');
+		fs.symlinkSync(outside, path.join(deep, 'link'), 'junction');
+		const before = tree(outside);
+
+		expect(await syncError(workspace, listing(FULL_NAMES), fullServer().getService)).toBeNull();
+		expect(schemaListing(workspace)).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(tree(outside)).toEqual(before);
+	});
+
+	it('replaces a hard link at an expected name and never writes through it', async () => {
+		fs.mkdirSync(cachePath(workspace, 'schema'), { recursive: true });
+		fs.linkSync(path.join(outside, 'rocketride.chat.json'), cachePath(workspace, 'schema', 'rocketride.chat.json'));
+		// A record matching the list: a file shared with another name must not pass for a current one
+		seed(workspace, '.rocketride/services-sync.json', JSON.stringify({ version: 7, nodes: { 'rocketride.chat': { sha256: 'hc' } } }));
+		const before = tree(outside);
+		const server = fullServer();
+
+		const error = await syncError(workspace, listing(FULL_NAMES), server.getService);
+
+		expect(error).toBeNull();
+		expect(tree(outside)).toEqual(before);
+		expect([...server.asked].sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
+		expect(schema(workspace, 'rocketride.chat')).toEqual(definition('rocketride.chat'));
+		expect(fs.lstatSync(cachePath(workspace, 'schema', 'rocketride.chat.json')).nlink).toBe(1);
+	});
+
+	it('replaces a hard-linked catalog and sync record and never writes through them', async () => {
+		fs.mkdirSync(cachePath(workspace), { recursive: true });
+		fs.linkSync(path.join(outside, 'services-catalog.json'), cachePath(workspace, 'services-catalog.json'));
+		fs.linkSync(path.join(outside, 'services-sync.json'), cachePath(workspace, 'services-sync.json'));
+		const before = tree(outside);
+
+		const error = await syncError(workspace, listing(FULL_NAMES), fullServer().getService);
+
+		expect(error).toBeNull();
+		expect(tree(outside)).toEqual(before);
+		expect(Object.keys(catalog(workspace)).sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
+		expect(Object.keys(sidecar(workspace).nodes).sort()).toEqual(['rocketride.chat', 'rocketride.webhook']);
+		expect(fs.lstatSync(cachePath(workspace, 'services-catalog.json')).nlink).toBe(1);
+		expect(fs.lstatSync(cachePath(workspace, 'services-sync.json')).nlink).toBe(1);
+	});
+});
+
+describe('syncServiceCatalog: every file is written whole', () => {
+	it('a failed write leaves the old file whole and no temporary file', async () => {
+		const server = new FakeServer({ a: definition('a'), b: definition('b') });
+		await sync(ws, listing({ a: 'ha', b: 'hb' }), server.getService);
+		const old = read(ws, '.rocketride/schema/b.json');
+		server.definitions.b = definition('b', 'v2');
+		const realRename = nodeFs.renameSync;
+		const realWrite = nodeFs.writeFileSync;
+		// The disk refuses the file's last step (full, a lock): the target is never reached
+		jest.spyOn(nodeFs, 'renameSync').mockImplementation(((source: fs.PathLike, target: fs.PathLike) => {
+			if (String(target).endsWith('b.json')) throw new Error('ENOSPC: no space left on device');
+			realRename(source, target);
+		}) as never);
+		// A sync that writes in place truncates the file first and then fails mid-write
+		jest.spyOn(nodeFs, 'writeFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, options?: fs.WriteFileOptions) => {
+			if (String(target).endsWith('b.json')) {
+				realWrite(target, '');
+				throw new Error('ENOSPC: no space left on device');
+			}
+			realWrite(target, data, options);
+		}) as never);
+		const lines: string[] = [];
+
+		const error = await syncError(ws, listing({ a: 'ha', b: 'hb2' }), server.getService, lines);
+
+		jest.restoreAllMocks();
+		expect(error).toBeNull();
+		expect(read(ws, '.rocketride/schema/b.json')).toBe(old);
+		expect(schemaListing(ws)).toEqual(['a.json', 'b.json']);
+		expect(lines).toContain('Could not fetch the definition of b (ENOSPC: no space left on device); kept its previous schema file.');
+		// b keeps its old record, so the next sync fetches it again
+		expect(sidecar(ws).nodes.b).toEqual({ sha256: 'hb', version: 7 });
+	});
+
+	it('removes a temporary file a stopped sync left', async () => {
+		seed(ws, '.rocketride/.services-catalog.json.123-abcd.rr-sync-tmp', 'half');
+		seed(ws, '.rocketride/schema/.a.json.123-abcd.rr-sync-tmp', 'half');
+
+		const error = await syncError(ws, listing({ a: 'ha' }), new FakeServer({ a: definition('a') }).getService);
+
+		expect(error).toBeNull();
+		expect(fs.readdirSync(cachePath(ws)).sort()).toEqual(['schema', 'services-catalog.json', 'services-sync.json']);
+		expect(schemaListing(ws)).toEqual(['a.json']);
+	});
+});
+
+describe('syncServiceCatalog: one sync per workspace', () => {
+	const writeLock = (pid: number, timestamp: number): void => seed(ws, '.rocketride/services-sync.lock', JSON.stringify({ pid, timestamp }));
+
+	it('holds the workspace lock while it runs and removes it after', async () => {
+		const held: unknown[] = [];
+		const fetch: Fetch = async (name) => {
+			const lockPath = cachePath(ws, 'services-sync.lock');
+			held.push(fs.existsSync(lockPath) ? JSON.parse(fs.readFileSync(lockPath, 'utf-8')).pid : null);
+			return definition(name);
+		};
+
+		await sync(ws, listing({ a: 'ha' }), fetch);
+
+		expect(held).toEqual([process.pid]);
+		expect(fs.existsSync(cachePath(ws, 'services-sync.lock'))).toBe(false);
+	});
+
+	it('refuses the sync when another running sync holds the lock past the wait', async () => {
+		// The parent process runs, and its lock is fresh
+		writeLock(process.ppid, Date.now());
+		const lock = read(ws, '.rocketride/services-sync.lock');
+		const server = new FakeServer({ a: definition('a') });
+		const lines: string[] = [];
+
+		const error = await syncError(ws, listing({ a: 'ha' }), server.getService, lines);
+
+		const message = `Another sync of this workspace is running (process ${process.ppid}); the service catalog was not synced.`;
+		expect((error as Error | null)?.name).toBe('ServiceCatalogSyncRefused');
+		expect((error as Error | null)?.message).toBe(message);
+		expect(lines).toEqual([message]);
+		expect(server.asked).toEqual([]);
+		// The other sync's lock stays, and nothing else was written
+		expect(read(ws, '.rocketride/services-sync.lock')).toBe(lock);
+		expect(fs.readdirSync(cachePath(ws))).toEqual(['services-sync.lock']);
+	}, 20_000);
+
+	it('takes over a stale lock', async () => {
+		// Older than any sync runs
+		writeLock(process.ppid, Date.now() - 3_600_000);
+		const server = new FakeServer({ a: definition('a') });
+
+		const error = await syncError(ws, listing({ a: 'ha' }), server.getService);
+
+		expect(error).toBeNull();
+		expect(server.asked).toEqual(['a']);
+		expect(fs.readdirSync(cachePath(ws)).sort()).toEqual(['schema', 'services-catalog.json', 'services-sync.json']);
+	});
+
+	it('a second sync in this process waits for the first', async () => {
+		const order: string[] = [];
+		let release: () => void = () => {};
+		const released = new Promise<void>((resolve) => (release = resolve));
+		const slow: Fetch = async (name) => {
+			order.push(`first:${name}`);
+			await released;
+			return definition(name);
+		};
+		const fast: Fetch = async (name) => {
+			order.push(`second:${name}`);
+			return definition(name);
+		};
+
+		const first = sync(ws, listing({ a: 'ha' }), slow);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const second = sync(ws, listing({ b: 'hb' }), fast);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		release();
+		await Promise.all([first, second]);
+
+		expect(order).toEqual(['first:a', 'second:b']);
+		expect(schemaListing(ws)).toEqual(['b.json']);
+	});
+});

@@ -226,7 +226,8 @@ class MiscCommands(DAPConn):
         Returns:
             Dict[str, Any]: DAP response containing:
                 - body: If service specified, that node's full entry
-                  (config schema included); otherwise
+                  (config schema included) with ``sha256``, the digest of
+                  the version answered; otherwise
                   ``{'services': {name: summary}, 'icons': {id: svg}, 'version': N}``.
 
         Raises:
@@ -250,8 +251,9 @@ class MiscCommands(DAPConn):
                     field='definitions',
                 )
             if service:
-                # The one node's full entry (config schema included), as the rail serves it to the caller
-                schema = await services_catalog.get_service(service, self._account_info)
+                # The one node's full entry (config schema included), as the rail serves it to the caller, with
+                # the digest of the version it is (``sha256``), which a client that keeps definitions records
+                schema = await services_catalog.get_served(service, self._account_info)
 
                 # Validate the service exists
                 if not schema:

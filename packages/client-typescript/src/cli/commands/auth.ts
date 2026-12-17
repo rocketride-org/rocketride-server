@@ -49,7 +49,7 @@ import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/c
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
-import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
+import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
 
@@ -560,11 +560,35 @@ pair unless --no-deploy.`,
 					apikey = login.apikey;
 				}
 
-				// step: services catalog + schemas over one connection
+				// step: services catalog + schemas over one connection: the list,
+				// then the full definition of each node that is missing or whose
+				// digest changed, one node per request
 				const client = await connectClient({ uri, apikey });
 				const servicesResponse = await client.getServices();
 				const services = (servicesResponse.services || {}) as Record<string, unknown>;
-				syncServiceCatalog(workspaceRoot, services, (line) => out.line(line));
+				let catalog: Record<string, unknown>;
+				let catalogDegraded = false;
+				try {
+					const synced = await syncServiceCatalog(
+						workspaceRoot,
+						services,
+						(name) => client.getService(name),
+						(line) => out.line(line),
+						{ engineVersion: servicesResponse.version }
+					);
+					catalog = { ...synced };
+					if (synced.failed.length > 0) {
+						// The rest of the catalog is current; the next init fetches these again
+						catalogDegraded = true;
+						out.line(`warning: the service catalog is incomplete: ${synced.failed.length} node(s) could not be fetched (${synced.failed.join(', ')}); run \`rocketride init\` again to retry them.`);
+					}
+				} catch (err) {
+					if (!(err instanceof ServiceCatalogSyncRefused)) throw err;
+					// A linked catalog folder, or another sync of this workspace that held its lock: nothing was touched
+					catalogDegraded = true;
+					catalog = { refused: err.message };
+					out.line(`warning: the service catalog was not synced: ${err.message}`);
+				}
 				await disconnectAll();
 
 				// step: vendor the platform packages from the same server
@@ -611,15 +635,22 @@ pair unless --no-deploy.`,
 						// client — that is not an initialized workspace; only
 						// --no-install defers the link intentionally
 						out.line('pnpm install failed — run it manually to link the vendored client.');
-						out.result({ uri, workspaceRoot, initialized: false, installFailed: true });
+						out.result({ uri, workspaceRoot, initialized: false, installFailed: true, catalog });
 						return 1;
 					}
 				}
 
 				out.line('');
+				if (catalogDegraded) {
+					// Everything else is on disk; the catalog said above what it could not do
+					out.line(`Workspace set up against ${uri}, but its service catalog is not complete.`);
+					out.line('Run `rocketride init` again once the warning above is resolved.');
+					out.result({ uri, workspaceRoot, initialized: false, catalog });
+					return 1;
+				}
 				out.line(`Workspace initialized against ${uri}.`);
 				out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.');
-				out.result({ uri, workspaceRoot, initialized: true });
+				out.result({ uri, workspaceRoot, initialized: true, catalog });
 				return 0;
 			});
 		});

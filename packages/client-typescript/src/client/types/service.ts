@@ -156,6 +156,15 @@ export interface ServiceSummary {
 	 * on a node with no `credentials` block that has such settings.
 	 */
 	secrets?: ServiceSecretField[];
+	/**
+	 * The digest of the node version the server serves this caller: for a
+	 * node the rail serves, its publish row's digest; for a node the engine
+	 * serves itself, a digest of its full definition, so an edited definition
+	 * gives another digest. A client that keeps definitions (the workspace
+	 * catalog sync) asks again only for a node whose digest changed. A server
+	 * that predates it sends none.
+	 */
+	sha256?: string;
 }
 
 /**
@@ -221,6 +230,14 @@ export interface ServiceDefinition extends ServiceSummary {
 	properties?: ServiceProperty[];
 	/** Descriptors of the `param`-flagged properties, in schema order. */
 	params?: ServiceParamDescriptor[];
+	/**
+	 * On `getService(name)`'s answer: the digest of the version this answer
+	 * is, which can be newer than the list's when a node was published
+	 * between the two requests. It describes the answer and is not part of
+	 * the definition; the workspace catalog sync records it and writes the
+	 * definition without it. A server that predates it sends none.
+	 */
+	sha256?: string;
 	/** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
 	[section: string]: unknown;
 }

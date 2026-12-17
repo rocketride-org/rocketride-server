@@ -43,7 +43,7 @@ Flags are never abbreviated: write `--uri`, not `--ur`.
 | Step | Do this |
 |---|---|
 | Set up or refresh the workspace | `rocketride init` (first time and whenever the server changes); `rocketride login --apikey ""` when development credentials are rejected, `rocketride login --deploy --uri <uri> --apikey ""` for deployment ones (see `login` below) |
-| Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init`; there is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
+| Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init` (and by the editor on connect); each schema file is the node's full definition as the server serves it to the workspace's connection, fetched only when the node has no file or its digest or the server's version changed, and the folder holds exactly the nodes the server serves. A failed fetch leaves the previous file (or none) and `init` reports the catalog as incomplete (exit 1, `catalog` in its `--json` result); a linked `.rocketride` or `.rocketride/schema` is refused. Restart a local server after editing a node's definition before syncing. There is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
 | Validate a pipeline | `rocketride validate path/to/pipeline.pipe` (globs allowed) |
 | Run a pipeline | `rocketride start --pipeline file.pipe` prints the task token; `rocketride upload files/* --pipeline file.pipe` starts, uploads, and terminates in one go |
 | See what is running, stop it | `rocketride list`, `rocketride stop --token TOKEN` |
@@ -66,7 +66,14 @@ loop is a command.
   `rocketride.tgz` into `.rocketride/`, install this documentation set and
   the CLAUDE.md stub, and ensure `.gitignore` covers `.rocketride/` and
   `.env`. Idempotent — re-run any time to refresh against the connected
-  server.
+  server. The catalog step fetches each node's full definition with
+  `getService(name)`, only for a node with no file or a changed digest or
+  server version. A node that could not be fetched, a refused sync (a
+  linked `.rocketride` or `.rocketride/schema`) or another sync of the
+  workspace still running after a short wait makes the run degraded: the
+  other steps still run, `init` exits 1, and the `--json` result carries
+  `initialized: false` and `catalog` (`{fetched, kept, removed, failed,
+  skipped}`, or `{refused}` with the reason). Run `init` again to retry.
 - `rocketride login [--deploy] [--apikey <key>]` — (re)authenticate and
   save credentials to `.env` (and make `.env` git-ignored in the same
   step). OSS servers take an API key; saas servers open the browser to

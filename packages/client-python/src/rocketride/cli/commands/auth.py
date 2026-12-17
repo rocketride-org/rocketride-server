@@ -46,7 +46,7 @@ import threading
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from rocketride_common.env import (
     ENV_DEPLOY_APIKEY,
@@ -58,6 +58,7 @@ from rocketride_common.env import (
 from rocketride_common.auth_defaults import DEFAULT_CLI_CLIENT_ID, DEFAULT_ZITADEL_URL
 from rocketride_common.pkce import build_authorize_url, encode_cd_credential, generate_pkce
 from rocketride_common.provision import (
+    ServiceCatalogSyncRefused,
     ensure_gitignore,
     fetch_artifact,
     install_docs_bundle,
@@ -648,11 +649,36 @@ async def run_init(args) -> int:
             uri = login['uri']
             apikey = login['apikey']
 
-        # step: services catalog + schemas over one connection
+        # step: services catalog + schemas over one connection: the list,
+        # then the full definition of each node that is missing or whose
+        # digest changed, one node per request
         client = await connect_client(uri, apikey)
         services_response = await client.get_services()
         services = services_response.get('services', {}) or {}
-        sync_service_catalog(workspace_root, services, out.line)
+        catalog: Dict[str, Any]
+        catalog_degraded = False
+        try:
+            catalog = dict(
+                await sync_service_catalog(
+                    workspace_root,
+                    services,
+                    client.get_service,
+                    out.line,
+                    engine_version=services_response.get('version'),
+                )
+            )
+            if catalog['failed']:
+                # The rest of the catalog is current; the next init fetches these again
+                catalog_degraded = True
+                out.line(
+                    f'warning: the service catalog is incomplete: {len(catalog["failed"])} node(s) could not be '
+                    f'fetched ({", ".join(catalog["failed"])}); run `rocketride init` again to retry them.'
+                )
+        except ServiceCatalogSyncRefused as err:
+            # A linked catalog folder, or another sync of this workspace that held its lock: nothing was touched
+            catalog_degraded = True
+            catalog = {'refused': str(err)}
+            out.line(f'warning: the service catalog was not synced: {err}')
         await disconnect_all()
 
         # step: vendor the platform packages from the same server — every
@@ -700,11 +726,17 @@ async def run_init(args) -> int:
             # are missing, so the fix is to re-run once the server answers
             out.line(f'Workspace set up against {uri}, but some downloads failed.')
             out.line('Run `rocketride init` again once the server is reachable to finish provisioning.')
-            out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False})
+            out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False, 'catalog': catalog})
+            return 1
+        if catalog_degraded:
+            # Everything else is on disk; the catalog said above what it could not do
+            out.line(f'Workspace set up against {uri}, but its service catalog is not complete.')
+            out.line('Run `rocketride init` again once the warning above is resolved.')
+            out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': False, 'catalog': catalog})
             return 1
         out.line(f'Workspace initialized against {uri}.')
         out.line('Docs: .rocketride/docs/ROCKETRIDE_README.md is the starting point.')
-        out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': True})
+        out.result({'uri': uri, 'workspaceRoot': workspace_root, 'initialized': True, 'catalog': catalog})
         return 0
 
     return await run_cli_command(args, action)
