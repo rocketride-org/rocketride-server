@@ -4,37 +4,7 @@ A RocketRide transformation node that merges multiple pipeline inputs into a sin
 
 ## What it does
 
-Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node.
-
-Each input lane maps to a different section of the rendered prompt. Inputs are collected as they arrive; the fully assembled question is not emitted until the node is flushed, at which point all accumulated inputs are merged with the configured instructions and the enriched question is emitted on the `questions` lane.
-
-If no `instructions` are configured, the default profile supplies a single instruction: `"Please provide a detailed and helpful response to the following question:"`. If an error occurs during the merge, the node logs the error and the enriched question is not emitted. A node that received nothing during the object emits nothing.
-
-### Questions are carried whole
-
-A question arriving on the `questions` lane is carried forward with everything this
-node renders from it: its questions, its conversation (history, or messages and
-tools), and its context, documents and instructions, whoever put them there. A
-client's question (a `chat()` question with its own instructions, context or
-documents) reaches the model with all of them; so does a question an upstream node
-built or added to. So prompt nodes chain (prompt → prompt) and join (two prompt
-branches → one prompt):
-
-- Items keep the order they arrived in; this node's own instructions are added after
-  every instruction it received, so a downstream prompt refines what came before it.
-- An item already held from an earlier input is held once: a context string, a
-  document or an instruction (title and text) equal to one already held is not added
-  again, so two branches that carry the same input give the join one copy of it. This
-  applies to the node's own instructions too. Within one question nothing is dropped.
-- A turn has one conversation: the history, or the messages and tools, come from the
-  first question that has them.
-- A question that carries only context, documents or instructions is input: a join
-  fed by two prompt branches emits.
-
-Every item it received reaches the model, so a chain of prompt nodes sends more
-context (and uses more tokens) than its last node alone would. A question's `role`,
-`examples`, `goals`, `expectJson`, `filter` and `type` are not carried: the emitted
-question has the defaults.
+Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node. A question arriving on the `questions` lane is carried forward with its conversation, context, documents and instructions, so prompt nodes can be chained and joined; the rules are under Notes.
 
 Use Prompt instead of Question when a downstream LLM needs a question together
 with instructions or accumulated context. Use Question when text only needs to
@@ -72,6 +42,38 @@ hardware requirement comes from the downstream LLM or agent that consumes the
 result.
 
 ## Notes
+
+### Merging and emitting
+
+Each input lane maps to a different section of the rendered prompt. Inputs are collected as they arrive; the fully assembled question is not emitted until the node is flushed, at which point all accumulated inputs are merged with the configured instructions and the enriched question is emitted on the `questions` lane.
+
+If no `instructions` are configured, the default profile supplies a single instruction: `"Please provide a detailed and helpful response to the following question:"`. If an error occurs during the merge, the node logs the error and the enriched question is not emitted. A node that received nothing during the object emits nothing.
+
+### Questions are carried whole
+
+A question arriving on the `questions` lane is carried forward with everything this
+node renders from it: its questions, its conversation (history, or messages and
+tools), and its context, documents and instructions, whoever put them there. A
+client's question (a `chat()` question with its own instructions, context or
+documents) reaches the model with all of them; so does a question an upstream node
+built or added to. So prompt nodes chain (prompt → prompt) and join (two prompt
+branches → one prompt):
+
+- Items keep the order they arrived in; this node's own instructions are added after
+  every instruction it received, so a downstream prompt refines what came before it.
+- An item already held from an earlier input is held once: a context string, a
+  document or an instruction (title and text) equal to one already held is not added
+  again, so two branches that carry the same input give the join one copy of it. This
+  applies to the node's own instructions too. Within one question nothing is dropped.
+- A turn has one conversation: the history, or the messages and tools, come from the
+  first question that has them.
+- A question that carries only context, documents or instructions is input: a join
+  fed by two prompt branches emits.
+
+Every item it received reaches the model, so a chain of prompt nodes sends more
+context (and uses more tokens) than its last node alone would. A question's `role`,
+`examples`, `goals`, `expectJson`, `filter` and `type` are not carried: the emitted
+question has the defaults.
 
 ### Rendered prompt structure
 
