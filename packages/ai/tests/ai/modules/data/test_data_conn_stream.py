@@ -624,6 +624,101 @@ async def test_a_close_whose_write_never_returns_answers_at_its_deadline_and_the
     assert conn_pipe.has_failed and 1 not in conn._closing
 
 
+async def test_a_close_whose_streamed_frame_never_returns_answers_at_its_deadline(monkeypatch):
+    """A streamed frame's worker is work on the pipe too: the close answers at its deadline, and the frame frees the slot."""
+    monkeypatch.setattr(data_conn, 'CONST_DATA_PIPE_TIMEOUT', 0.1)
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    conn._pipe_sem = asyncio.Semaphore(1)
+    await conn._pipe_sem.acquire()
+    conn_pipe.semaphore_acquired = True
+    started, release = threading.Event(), threading.Event()
+    order = []
+
+    def stuck(data):
+        """A node's write of a streamed frame that does not return until the test lets it."""
+        started.set()
+        release.wait(5)
+        order.append('written')
+
+    conn_pipe.pipe.writeTagData.side_effect = stuck
+    conn_pipe.pipe.writeTagEndObject.side_effect = lambda: order.append('ended')
+    put_back = conn._server._target.putPipe
+    put_back.side_effect = lambda pipe: order.append('put back')
+
+    _event(conn, 0, b'a')
+    await asyncio.to_thread(started.wait, 5)
+    try:
+        # The close answers at its deadline, with nothing run beside the frame's worker and the slot still held
+        with pytest.raises(TimeoutError, match='did not finish'):
+            await asyncio.wait_for(conn._close({}, {'pipeId': 1}), 3)
+        await _settle()
+        assert order == [], 'the close reached the engine while a streamed frame was still being written'
+        assert conn._pipe_sem._value == 0 and put_back.call_count == 0
+    finally:
+        release.set()
+
+    # The frame's worker ends: the pipe goes back failed, with no END framing, and the slot is released once
+    await _settle()
+    assert order == ['written', 'put back']
+    assert put_back.call_count == 1 and conn._pipe_sem._value == 1
+
+
+async def test_a_close_that_timed_out_puts_the_pipe_back_only_once_a_streamed_frame_has_ended_too(monkeypatch):
+    """A tool call and a streamed frame run on one pipe: the pipe goes back when both have ended, not when the tool has."""
+    monkeypatch.setattr(data_conn, 'CONST_DATA_PIPE_TIMEOUT', 0.1)
+    conn, conn_pipe = _make_stream_conn(monkeypatch)
+    conn._pipe_sem = asyncio.Semaphore(1)
+    await conn._pipe_sem.acquire()
+    conn_pipe.semaphore_acquired = True
+    frame_started, frame_release = threading.Event(), threading.Event()
+    tool_started, tool_release = threading.Event(), threading.Event()
+    order = []
+
+    def stuck_frame(data):
+        """A node's write of a streamed frame that outlives the tool call."""
+        frame_started.set()
+        frame_release.wait(5)
+        order.append('frame written')
+
+    def slow_tool(call, pipe, caller):
+        """A tool call that outlives the close's deadline, then ends before the frame does."""
+        tool_started.set()
+        tool_release.wait(5)
+        order.append('tool')
+        return 'done', 21
+
+    conn_pipe.pipe.writeTagData.side_effect = stuck_frame
+    monkeypatch.setattr(conn, '_tool_call', slow_tool)
+    put_back = conn._server._target.putPipe
+    put_back.side_effect = lambda pipe: order.append('put back')
+
+    # Both workers are inside the pipeline when the close arrives
+    _event(conn, 0, b'a')
+    await asyncio.to_thread(frame_started.wait, 5)
+    calling = asyncio.ensure_future(conn._tool({}, {'tool': 'ask', 'pipeId': 1}))
+    await asyncio.to_thread(tool_started.wait, 5)
+    try:
+        with pytest.raises(TimeoutError, match='did not finish'):
+            await asyncio.wait_for(conn._close({}, {'pipeId': 1}), 3)
+
+        # The tool call ends; the streamed frame is still being written, so nothing is put back yet
+        tool_release.set()
+        await asyncio.gather(calling, return_exceptions=True)
+        await _settle()
+        assert order == ['tool'], 'the pipe went back while a streamed frame was still being written'
+        assert put_back.call_count == 0 and conn._pipe_sem._value == 0
+        assert conn._closing[1] is conn_pipe
+    finally:
+        tool_release.set()
+        frame_release.set()
+
+    # The frame ends too: the pipe goes back, and the slot is released once
+    await _settle()
+    assert order == ['tool', 'frame written', 'put back']
+    assert put_back.call_count == 1 and conn._pipe_sem._value == 1
+    assert 1 not in conn._closing
+
+
 async def test_a_tool_call_that_starts_after_a_close_timed_out_runs_no_tool(monkeypatch):
     """A tool call still queued when the close answers its deadline is the cancelled request's: its tool never runs."""
     monkeypatch.setattr(data_conn, 'CONST_DATA_PIPE_TIMEOUT', 0.1)

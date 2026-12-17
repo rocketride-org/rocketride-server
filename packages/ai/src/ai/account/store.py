@@ -263,6 +263,10 @@ class IStore(ABC):
     #: Object stores (S3, Azure) keep every spelling apart; the filesystem store sits on a volume that may not.
     folds_names: bool = False
 
+    #: Whether a name ending in a dot or a space opens the name without them here (Windows' path rules).
+    #: Object stores, and a filesystem store on Linux or macOS, open every name as written.
+    drops_trailing_dots: bool = False
+
     def __init__(self, url: str, secret_key: Optional[str] = None):
         """
         Initialize storage backend.

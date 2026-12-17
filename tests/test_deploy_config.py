@@ -54,6 +54,10 @@ DOCS = ROOT / 'docs' / 'public' / 'product' / 'operate' / 'self-hosting'
 #: The engine's public health address: registered whatever the server's standard endpoints
 HEALTH_PATH = '/version'
 
+#: How a template reads the probe address: the readiness probe's HTTP path, or the public health address
+#: when that probe is an exec or tcpSocket handler and has no httpGet block
+PROBE_PATH_LOOKUP = f'dig "httpGet" "path" "{HEALTH_PATH}" .Values.engine.readinessProbe'
+
 #: The folders the engine writes at run time in the image, besides the store, each of which must be a mount
 #: under a read-only root: /tmp (the run-log spool, task homes, app-build scratch), /opt/data (every task's
 #: paths.base), the engine cache (install.lock and the install verdicts), the run folders, the nodes a run
@@ -110,14 +114,14 @@ def test_helm_test_pod_asks_the_probe_address():
     """The helm test pod asks the address the probes ask, read from the values, not a path of its own."""
     template = (TEMPLATES / 'tests' / 'test-connection.yaml').read_text(encoding='utf-8')
     assert '/ping' not in template
-    assert '.Values.engine.readinessProbe.httpGet.path' in template
+    assert PROBE_PATH_LOOKUP in template
 
 
 def test_chart_notes_name_no_ping():
     """The install notes send the operator to the probe address."""
     notes = (TEMPLATES / 'NOTES.txt').read_text(encoding='utf-8')
     assert '/ping' not in notes
-    assert '.Values.engine.readinessProbe.httpGet.path' in notes
+    assert PROBE_PATH_LOOKUP in notes
 
 
 @pytest.mark.parametrize('path', [CHART / 'README.md', DOCS / 'kubernetes.md'], ids=['chart README', 'kubernetes.md'])

@@ -33,6 +33,7 @@ uniform denial (no existence leak), the normalization-bypass fuzz family, and
 cross-user write-lock exclusion on shared team paths.
 """
 
+import os
 import shutil
 import tempfile
 from types import SimpleNamespace
@@ -525,7 +526,10 @@ class TestWindowsAliasesOfSystemTrees:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('spelling', _WINDOWS_ALIASES)
-    async def test_an_alias_is_refused_for_every_verb_on_the_filesystem_store(self, store, spelling):
+    async def test_an_alias_is_refused_for_every_verb_on_a_windows_filesystem_store(self, store, monkeypatch, spelling):
+        # The store as it is on Windows, which drops a trailing dot or space when it opens a name
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', True, raising=False)
+
         # The tree the alias would open, as the run-log writer keeps it
         internal = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
         await internal.write('.logs/a.txt', b'secret')
@@ -538,11 +542,41 @@ class TestWindowsAliasesOfSystemTrees:
         assert await internal.read('.deployments/x') == b'secret'
 
     @pytest.mark.parametrize('name', ['a.txt.', 'a.txt ', 'dir./a.txt', 'dir /a.txt', '...'])
-    def test_a_name_ending_in_a_dot_or_a_space_is_refused_on_the_filesystem_store(self, store, name):
+    def test_a_name_ending_in_a_dot_or_a_space_is_refused_on_a_windows_filesystem_store(self, store, monkeypatch, name):
         # Windows drops those characters when it opens the name, so the spelling would reach another name
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', True, raising=False)
         fs = _fs(store, _account())
         with pytest.raises(ValueError, match='ends in'):
             fs._full_path(name)
+
+    @pytest.mark.parametrize('name', ['report.', 'Q1 ', 'dir./a.txt', 'dir /a.txt', '.logs./a.txt'])
+    def test_a_name_ending_in_a_dot_or_a_space_is_its_own_on_a_posix_filesystem_store(self, store, monkeypatch, name):
+        # The store as it is on Linux or macOS: the name is opened as written, so it reaches no other name
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', False, raising=False)
+        fs = _fs(store, _account())
+        assert fs._full_path(name) == f'users/user-1/files/{name}'
+
+    @pytest.mark.parametrize('drops', [True, False])
+    def test_a_short_name_is_refused_on_every_filesystem_store(self, store, monkeypatch, drops):
+        # The volume answers a short name (NTFS, whichever system mounts it), not the path rules of the server
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', drops, raising=False)
+        fs = _fs(store, _account())
+        with pytest.raises(ValueError, match='short name'):
+            fs._full_path('LOGS~1/a.txt')
+
+    def test_the_filesystem_store_drops_trailing_dots_only_on_windows(self):
+        # Only Windows' path rules drop them (the store resolves every path through them there)
+        assert getattr(FilesystemStore, 'drops_trailing_dots', True) is (os.name == 'nt')
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(os.name == 'nt', reason='Windows opens report. as report')
+    async def test_a_file_ending_in_a_dot_is_listed_read_and_deleted_on_a_posix_filesystem_store(self, store):
+        # A file whose name ends in a dot, as the volume holds it, reached through every verb
+        fs = _fs(store, _account())
+        await fs.write('report.', b'kept')
+        assert await fs.read('report.') == b'kept'
+        await fs.delete('report.')
+        assert (await fs.stat('report.'))['exists'] is False
 
     @pytest.mark.parametrize('name', ['a.txt.', 'a.txt ', 'dir./a.txt', 'dir /a.txt', '...'])
     def test_normalize_path_keeps_a_name_ending_in_a_dot_or_a_space(self, name):

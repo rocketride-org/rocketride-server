@@ -162,11 +162,17 @@ container after (see [Persistence](#persistence)):
 ```bash
 docker pull --platform linux/amd64 ghcr.io/rocketride-org/rocketride-engine:latest
 
-# Copy the server variables out of the old container: .env exists once a client saved one
-mkdir -p rocketride-backup
-docker cp rocketride-engine:/opt/rocketride/.env rocketride-backup/ 2>/dev/null || true
+# Copy the server variables out of the old container (.env exists once a client saved one) into
+# a new, empty folder: mkdir refuses a folder left by an earlier upgrade (move or delete that one
+# first), so no stale .env is restored. The old container is removed only when the folder was
+# made and the container has no .env or the copy succeeded; otherwise it is kept, and the run
+# below fails on its name until you fix what failed
+if mkdir rocketride-backup &&
+   { docker exec rocketride-engine sh -c 'test ! -e /opt/rocketride/.env' ||
+     docker cp rocketride-engine:/opt/rocketride/.env rocketride-backup/.env; }; then
+  docker rm -f rocketride-engine
+fi
 
-docker rm -f rocketride-engine
 # re-run the docker run command you started it with, with both volumes (see the notes below first)
 
 # Copy it into the new container, hand it to the engine's user, and restart it to read it
