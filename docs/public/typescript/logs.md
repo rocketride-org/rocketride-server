@@ -29,8 +29,10 @@ from its beginning returns `truncatedAtSeq`. `chapters()` lists only the newest
 512 runs, even when older runs' data is still held.
 
 A status event that has grown past the per-event cap (64 KB) is stored cut: it
-carries `__truncated: true`, keeps the newest `errors` and `warnings`, and
-every message cut short ends with `…[truncated]`. Every entry a list keeps is a
+carries `__truncated: true`, its `pipeflow` is always replaced by
+`{"__truncated": true}` (even when cutting the lists below would have made it
+fit), it keeps the newest `errors` and `warnings`, and every message cut short
+ends with `…[truncated]`. Every entry a list keeps is a
 real message: the body's `__truncatedCount` says how many of each list's
 oldest entries were left out (`{"errors": 985}`). A status still too large
 after that keeps every count, its state and its other scalar fields, and loses

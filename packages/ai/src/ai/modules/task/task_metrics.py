@@ -2406,8 +2406,10 @@ class TaskMetrics:
         """
         from ai.account import account
 
-        rates = account.get_billing_rates()
-        rate = rates.get('cpu_compute', 0.0)
+        # A rate that is no positive finite number is no price (_usable_rate):
+        # no share is posted at it, and the posting below never raises after
+        # the window is taken, which would lose the window's charges and counts
+        rate = _usable_rate(account.get_billing_rates().get('cpu_compute'))
 
         # Step 1: what each control measured since the last report: its closed
         # trees' final figures plus its open trees' running ones (a control
@@ -2506,7 +2508,7 @@ class TaskMetrics:
         for key in deltas:
             ms = shares.get(key, 0.0)
             count = requests.get(key, 0)
-            if ms > 0 and rate > 0:
+            if ms > 0 and rate is not None:
                 self._post_cpu_share(self._controls[key], ms, rate, requests=count)
             elif count > 0:
                 self._post_requests(key, count)
@@ -3033,17 +3035,21 @@ class TaskMetrics:
                 # response). Forged on a tree a claim is still to come for,
                 # the mark only starts that wait early (a claim later than
                 # the grace then finds the tree given up: its reserved share
-                # is charged to nobody, never to another caller). A figure of
-                # the copy that is not a figure leaves the tree's last valid
-                # one in place: an earlier closed copy's, else its open
-                # figures held so far
+                # is charged to nobody, never to another caller). Its figures
+                # are running totals, as a claimed tree's are (_take_bucket):
+                # each kept at its highest over what is held (an earlier
+                # closed copy's, else its open figures so far), so a delayed
+                # copy never lowers a figure a split already weighed, and a
+                # figure of the copy that is not a figure leaves the held one
                 earlier = self._orphans.get(trace_id)
                 held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
                 held_counts = _finite_figures(earlier[0].get('counters'), CONST_COUNTER_MAX) if earlier else {}
+                timers = _finite_figures(bucket.get('timers'))
+                counts = _finite_figures(bucket.get('counters'), CONST_COUNTER_MAX)
                 bucket = {
                     **bucket,
-                    'timers': _keep_last_valid(held, bucket.get('timers', {})),
-                    'counters': _keep_last_valid(held_counts, bucket.get('counters', {}), CONST_COUNTER_MAX),
+                    'timers': {k: max(timers.get(k, 0.0), held.get(k, 0.0)) for k in {*timers, *held}},
+                    'counters': {k: max(counts.get(k, 0.0), held_counts.get(k, 0.0)) for k in {*counts, *held_counts}},
                 }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
@@ -3299,10 +3305,11 @@ class TaskMetrics:
         # At the rate in force now, not the windows' it was reserved in
         from ai.account import account
 
-        rate = account.get_billing_rates().get('cpu_compute', 0.0)
+        # A rate that is no price (_usable_rate) posts nothing: the reserved share goes to nobody
+        rate = _usable_rate(account.get_billing_rates().get('cpu_compute'))
         # Held to the control's bound like any share; what it cannot take is charged to nobody
         reserved = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
-        if rate > 0 and reserved > 0:
+        if rate is not None and reserved > 0:
             self._post_cpu_share(control, reserved, rate)
 
     def _give_up(self, trace_id: int) -> None:

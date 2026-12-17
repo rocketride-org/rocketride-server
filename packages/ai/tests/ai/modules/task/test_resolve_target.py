@@ -952,6 +952,14 @@ def _live_team_sources(ts, *sources, version=2):
     return controls
 
 
+async def _answer(ts, target, account, mode):
+    """The control ``target`` resolves to in ``mode`` for ``account``, or the code of the refusal it meets."""
+    try:
+        return (await ts.resolve_target(account, target, 'task.data', mode=mode)).control
+    except TaskError as e:
+        return e.code
+
+
 def _two_webhooks(default, instructions):
     """webhook_1 and webhook_2 both feed the prompt; ``default`` is the artifact's ``source``."""
     pipeline = _pipeline(instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'webhook', 'config': {}})
@@ -973,6 +981,21 @@ async def test_the_default_sources_run_answers_a_bare_name_among_several_live_so
 
     # The other live source is reached by naming it
     assert await _attach(ts, 'acme.docBrain.prompt_1', reader, 'task.data') is live['prompt_1']
+
+
+async def test_a_call_naming_the_published_version_also_means_its_default_source(catalog, engines, deployments):
+    """``:2`` on the published version is an ordinary call held to it: its default's run answers every verb."""
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reader = _team_reader(['task.data'])
+
+    for target in ('acme.docBrain:2', '@Team-1/acme.docBrain:2'):
+        for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+            assert await _answer(ts, target, reader, mode) is live['webhook_1'], (target, mode)
+
+    # A source named beside the version is still that source
+    assert await _attach(ts, 'acme.docBrain.prompt_1:2', reader, 'task.data') is live['prompt_1']
 
 
 async def test_a_pipe_with_no_default_still_needs_a_source_among_several_live_ones(catalog, engines, deployments):
@@ -1013,6 +1036,21 @@ async def test_a_pipe_with_no_default_answers_its_published_versions_one_live_so
         assert excinfo.value.code == TaskError.SOURCE_REQUIRED, mode
 
 
+async def test_an_attach_walks_on_past_a_rung_whose_live_runs_are_all_of_an_earlier_version(
+    catalog, engines, deployments
+):
+    """No default, both team runs still on version 1 and none on version 2: the team rung has no run of the name,
+    so an attach goes on to the caller's org run, as it would past a team rung with no run at all.
+    """
+    deployments.deploy('=team/team-1', version=2, pipeline=_no_default())
+    ts = _server()
+    _live_team_sources(ts, 'webhook_1', 'prompt_1', version=1)
+    org = _control(ts, run_kind='deploy', owner_kind='org', team_id='', source='webhook_1')
+    reader = _team_reader(['task.data'])
+
+    assert await _answer(ts, 'acme.docBrain', reader, RESOLVE_ATTACH) is org
+
+
 async def test_a_bare_name_starts_the_default_beside_a_live_run_of_another_source(catalog, engines, deployments):
     """Only prompt_1 runs: the bare name still means webhook_1 and starts it; prompt_1's run is untouched."""
     deployments.deploy('=team/team-1', version=2)
@@ -1050,6 +1088,43 @@ async def test_a_key_scoped_to_the_default_reaches_it_by_the_bare_name(catalog, 
     # The other source stays outside the key's scope by its own name
     with pytest.raises(PermissionError):
         await _resolve(ts, 'acme.docBrain.prompt_1', scoped, 'task.data')
+
+
+async def test_a_later_teams_bare_name_means_its_own_publications_default(catalog, engines, deployments):
+    """Both teams publish; the caller runs only team-2's prompt_1. Team-2's own default (webhook_1) decides there,
+    as it does for a team-2 root, though team-1's publication is the one the ladder offers: the attach finds nothing.
+    """
+    deployments.deploy('=team/team-1', version=1)
+    deployments.deploy('=team/team-2', version=3)
+    ts = _server()
+    prompt = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-2', source='prompt_1')
+    prompt.version = 3
+    reader = _caller(teams=('team-1', 'team-2'))
+
+    for target in ('acme.docBrain', '=team/team-2/acme.docBrain'):
+        with pytest.raises(TaskError) as excinfo:
+            await _attach(ts, target, reader, 'task.data')
+        assert excinfo.value.code == TaskError.NOT_REGISTERED, target
+
+    # The run is reached by its source's name
+    assert await _attach(ts, 'acme.docBrain.prompt_1', reader, 'task.data') is prompt
+
+
+async def test_a_later_teams_ambiguous_runs_are_read_among_its_own_published_version(catalog, engines, deployments):
+    """Both teams publish; team-2's version 3 has no default, and the caller runs prompt_1 on it and webhook_1 still on
+    version 2 there: team-2's own published version decides, so its one run of version 3 answers the bare attach.
+    """
+    deployments.deploy('=team/team-1', version=1)
+    deployments.deploy('=team/team-2', version=3, pipeline=_no_default())
+    ts = _server()
+    current = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-2', source='prompt_1')
+    current.version = 3
+    stale = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-2', source='webhook_1')
+    stale.version = 2
+    reader = _caller(teams=('team-1', 'team-2'))
+
+    for target in ('acme.docBrain', '=team/team-2/acme.docBrain'):
+        assert await _answer(ts, target, reader, RESOLVE_ATTACH) is current, target
 
 
 async def test_on_the_me_rung_a_bare_name_also_means_the_default(catalog, engines, deployments):

@@ -2001,6 +2001,33 @@ def test_a_delayed_copy_claimed_late_never_lowers_what_was_weighed(fake_psutil, 
     assert _cpu_shares(posts) == pytest.approx({'a': 0.3})
 
 
+def test_a_delayed_closed_copy_of_an_unclaimed_tree_never_lowers_what_it_holds(fake_psutil, monkeypatch):
+    """X's closed tree is weighed at 500 ms unclaimed; a delayed closed copy showing 100 ms arrives before the claim.
+
+    The tree's hold keeps its 500 ms, so its control's closed figures count
+    the 500 ms its claim marked as seen: X's next tree's 400 ms weighs for
+    X, and A pays only its own 400 ms of the 800 ms window.
+    """
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    _window(tm, 600.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    posts.clear()
+
+    # The delayed copy, built before the one above and sent after it
+    _window(tm, 700.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.1})
+    posts.clear()
+
+    # The claim lands, with X's reserved 0.5; X's next tree and A each measure 400 ms more
+    owners.update({2: 'x', 3: 'x'})
+    _window(tm, 1500.0, 0.0, t1=(600.0, 0.0, 0.0, False), t3=(400.0, 0.0, 0.0, False))
+    _report(tm, monkeypatch)
+    assert _cpu_shares(posts) == pytest.approx({'x': 0.9, 'a': 0.4})
+
+
 def test_an_open_trees_busy_cpu_waits_for_its_claim(fake_psutil, monkeypatch):
     """The same while X's tree is open: its 500 ms, then 800 ms, of thread CPU is X's alone once claimed."""
     owners = {1: 'a'}
@@ -3904,6 +3931,76 @@ def test_a_rate_that_is_not_a_finite_number_posts_nothing_for_a_request(monkeypa
     monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
     usage = task_metrics.TraceUsage(control_key='a', timers={'gpu_compute': 600.0, 'gpu_memory': 3.0})
     assert task_metrics.TaskMetrics._priced(usage) == [('gpu_memory', 'tokens', 6.0)]
+
+
+_UNUSABLE_RATES = pytest.mark.parametrize(
+    'rate', [None, 'text', float('nan'), float('inf')], ids=['none', 'text', 'nan', 'inf']
+)
+
+
+@_UNUSABLE_RATES
+def test_a_cpu_rate_that_is_no_price_posts_no_share_and_still_counts_the_windows_requests(
+    fake_psutil, monkeypatch, rate
+):
+    """A shared engine's split at a ``cpu_compute`` rate that is no positive finite number: no share, every count posted.
+
+    The window is taken once its charges are worked out, so whatever its
+    posting loop does not post is lost: at such a rate each control's
+    requests are posted with no tokens, as a control with no share's are,
+    and nothing is charged against its bound.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    _window(tm, 3000.0, 0.0, t1=(200.0, 0.0, 0.0, False), t2=(1800.0, 0.0, 0.0, False))
+    tm._in_flight['a'].requests = 2
+    tm._in_flight['b'].requests = 3
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': rate}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+
+    raised = None
+    try:
+        tm._bill_cpu()
+    except Exception as e:  # noqa: BLE001 - what the split raised is asserted last, after what it left behind
+        raised = e
+
+    # The window was taken, and each control's requests posted with it, with no tokens
+    assert tm._busy_cpu_ms == 0.0
+    assert sorted(posts) == [('a', {'tokens': 0.0}, 2), ('b', {'tokens': 0.0}, 3)]
+    assert posts.shares == []
+    assert tm._in_flight['a'].charged_ms == 0.0 and tm._in_flight['b'].charged_ms == 0.0
+    assert raised is None
+
+
+@_UNUSABLE_RATES
+def test_a_claim_landing_at_a_cpu_rate_that_is_no_price_posts_no_share_and_takes_the_snapshot(
+    fake_psutil, monkeypatch, rate
+):
+    """X's tree is claimed with 0.5 reserved while ``cpu_compute`` is no positive finite number: nothing is posted for it.
+
+    The claim lands while a snapshot is merged: the rest of that snapshot
+    (A's next figures) is taken all the same, and the reserved share goes
+    to nobody, as a share at a rate that is no price does.
+    """
+    owners = {1: 'a'}
+    tm, _, posts = _engine_metrics(fake_psutil, owners)
+    _window(tm, 600.0, 0.0, t1=(100.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
+    _report(tm, monkeypatch)
+    assert tm._reserved == pytest.approx({2: 500.0})
+    posts.clear()
+    rates = {**_TEST_BILLING_RATES, 'cpu_compute': rate}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+
+    owners[2] = 'x'
+    raised = None
+    try:
+        _window(tm, 700.0, 0.0, t1=(200.0, 0.0, 0.0, False))
+    except Exception as e:  # noqa: BLE001 - what the merge raised is asserted last, after what it left behind
+        raised = e
+
+    assert tm.traces[1].timers['cpu_thread'] == 200.0
+    assert 2 not in tm._orphans and tm._reserved == {}
+    assert posts.shares == []
+    assert tm._in_flight['x'].charged_ms == 0.0
+    assert raised is None
 
 
 def test_an_invalid_engine_wide_figure_leaves_the_last_valid_one_and_a_valid_one_replaces_it(fake_psutil):

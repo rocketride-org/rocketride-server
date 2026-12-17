@@ -211,7 +211,7 @@ async def test_two_spellings_are_two_files_on_disk_or_one_lock(files):
     """Write ``a.txt`` and ``a.txt.``: either two distinct files on disk (no alias), or the second open is refused."""
     engine = _Engine()
     await _ask(engine, 'fs_put_json', correlationId='a1', path='a.txt', value='one')
-    # A store that folds names refuses the second spelling outright: Windows opens 'a.txt.' as 'a.txt', so
+    # A store that drops trailing dots refuses the second spelling outright: Windows opens 'a.txt.' as 'a.txt', so
     # the refusal is what keeps the two from being one file. The first file must then be untouched.
     try:
         await _ask(engine, 'fs_put_json', correlationId='a1', path='a.txt.', value='two')
