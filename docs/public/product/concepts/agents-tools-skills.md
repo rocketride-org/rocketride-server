@@ -58,8 +58,9 @@ connection.
 ## Memory
 
 `agent_rocketride` keeps tool results in a **memory** node (`memory_internal`)
-while it answers one question, wired the same way as any other helper. That
-memory is cleared when the answer is sent: to continue a conversation, send the
+while it answers one question, wired the same way as any other helper. The run
+tries to clear that memory when the answer is sent (a failed clear is logged and
+the value stays): to continue a conversation, send the
 earlier messages with each question as history. See
 [How agents run](/concepts/how-agents-run#memory-and-conversations).
 
