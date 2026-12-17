@@ -1,0 +1,78 @@
+[
+	{
+		"name": "status-signed-in",
+		"why": "status names the server (without the user and password in its address), its kind and version, says the key was accepted, and names the account, organization and team the key signs in as.",
+		"argv": ["status", "--uri", "http://ci:s3cret@127.0.0.1:{PORT}", "--apikey", "k"],
+		"server": {
+			"rrext_public_probe": { "version": "3.1.0", "capabilities": ["saas"] },
+			"auth": { "userId": "u1", "displayName": "Ann Lee", "email": "ann@example.com", "devTeam": "t1", "organization": { "id": "o1", "name": "Acme", "permissions": [], "teams": [{ "id": "t1", "name": "Platform", "permissions": [] }] } }
+		},
+		"expect": {
+			"exit": 0,
+			"stdout": "Server: {URI} (cloud, version 3.1.0)\nAPI key: accepted\nAccount: Ann Lee <ann@example.com>\nOrganization: Acme\nTeam: Platform\n",
+			"sent": [{ "command": "rrext_public_probe", "arguments": {} }]
+		}
+	},
+	{
+		"name": "status-json",
+		"why": "status --json carries the same facts, and leaves out what the server did not send (here the version and the team) and the user and password in the address.",
+		"argv": ["status", "--uri", "http://ci:s3cret@127.0.0.1:{PORT}", "--apikey", "k", "--json"],
+		"server": { "auth": { "userId": "u1", "email": "ann@example.com" } },
+		"expect": { "exit": 0, "json": { "server": { "uri": "{URI}", "mode": "self-hosted" }, "account": { "name": "ann@example.com", "email": "ann@example.com" } } }
+	},
+	{
+		"name": "status-no-key",
+		"why": "With no API key, status still checks the server, then exits 1 naming the variable to set.",
+		"argv": ["status", "--uri", "{URI}"],
+		"expect": {
+			"exit": 1,
+			"stdout": "Server: {URI} (self-hosted)\n",
+			"stderr": "Error: No API key is set — set ROCKETRIDE_APIKEY in .env or pass --apikey; `rocketride login` writes it\n",
+			"sent": [{ "command": "rrext_public_probe", "arguments": {} }]
+		}
+	},
+	{
+		"name": "status-key-refused",
+		"why": "A key the server refuses exits 1 after the server line, with the same refused-key error and hint as every other command.",
+		"argv": ["status", "--uri", "{URI}", "--apikey", "bad"],
+		"server": { "auth": { "$error": "Invalid authorization provided" } },
+		"expect": {
+			"exit": 1,
+			"stdout": "Server: {URI} (self-hosted)\n",
+			"stderr": "Error: API key rejected (expired, revoked or for another host). Server said: Invalid authorization provided — Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey \"\"` for a new one (add `--deploy --uri <uri>` for the deployment key).\n"
+		}
+	},
+	{
+		"name": "status-protocol-newer",
+		"why": "A server on a newer wire protocol exits 1 naming the version problem and the CLI update, so a good key is not blamed.",
+		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "rrext_public_probe": { "protocol": 99 } },
+		"expect": {
+			"exit": 1,
+			"stdout": "Server: {URI} (self-hosted)\n",
+			"stderr": "Error: This CLI speaks protocol 2; the server speaks protocol 99 — update the CLI (pip install -U rocketride, npm install -g rocketride)\n"
+		}
+	},
+	{
+		"name": "status-protocol-older",
+		"why": "A server on an older wire protocol exits 1 saying the server is the one to update, since a newer CLI would not help.",
+		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "rrext_public_probe": { "protocol": 1 } },
+		"expect": {
+			"exit": 1,
+			"stdout": "Server: {URI} (self-hosted)\n",
+			"stderr": "Error: This CLI speaks protocol 2; the server speaks protocol 1 — update the server, or use an older CLI release that speaks protocol 1\n"
+		}
+	},
+	{
+		"name": "status-waitlisted",
+		"why": "A waitlisted account exits 1 after naming the account, since every other command would be refused.",
+		"argv": ["status", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "auth": { "userId": "u1", "email": "ann@example.com", "waitlisted": true } },
+		"expect": {
+			"exit": 1,
+			"stdout": "Server: {URI} (self-hosted)\nAPI key: accepted\nAccount: ann@example.com\n",
+			"stderr": "Error: The account is waitlisted: its access is not active yet — you will be emailed when it is activated; nothing needs changing in this workspace\n"
+		}
+	}
+]

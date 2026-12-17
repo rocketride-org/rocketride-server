@@ -52,6 +52,7 @@ Flags are never abbreviated: write `--uri`, not `--ur`.
 | Step | Do this |
 |---|---|
 | Set up or refresh the workspace | `rocketride init` (first time and whenever the server changes); `rocketride login --apikey ""` when development credentials are rejected, `rocketride login --deploy --uri <uri> --apikey ""` for deployment ones (see `login` below) |
+| Check the setup works | `rocketride status`: server, API key and account; exit 1 with the reason when one fails |
 | Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init`; there is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
 | Validate a pipeline | `rocketride validate path/to/pipeline.pipe` (globs allowed) |
 | Run a pipeline | `rocketride start --pipeline file.pipe` prints the task token; `rocketride upload files/* --pipeline file.pipe` starts, uploads, and terminates in one go |
@@ -97,6 +98,16 @@ loop is a command.
   because `--uri` defaults to `ROCKETRIDE_URI`, the development server. `--apikey <key>` saves that key without
   opening a browser, on either kind of server, which is how to sign in
   from CI or an agent.
+- `rocketride status` — check the development connection without changing
+  anything: whether the server answers (and whether it is RocketRide Cloud
+  or self-hosted, and its version), whether it accepts the API key, and
+  the account, organization and team the key signs in as. Exit 0 when all
+  pass; exit 1 at the first that fails (server or sign-in not answering
+  within 15 seconds, the server speaks another protocol than this CLI, no
+  `ROCKETRIDE_APIKEY`, key refused, account waitlisted), with the reason and
+  the fix on stderr. `--json` gives `{"server": {...}, "account": {...}}`.
+  It does not read the deployment pair; to check that target, run
+  `rocketride status --uri <deploy uri> --apikey <deploy key>`.
 
 ## Validate
 
