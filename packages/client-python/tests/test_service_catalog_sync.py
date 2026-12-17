@@ -553,3 +553,182 @@ async def test_an_entry_that_cannot_be_removed_is_named_and_the_sync_goes_on(tmp
     assert error is None
     assert 'Could not remove notes.txt from .rocketride/schema (EPERM: operation not permitted).' in lines
     assert lines[-1] == 'Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.'
+
+
+# ==== The cache boundary: the sync never works through a link ==================
+#
+# Each case puts a sentinel tree OUTSIDE the workspace and asserts it is byte-identical after the sync: the old
+# sync wrote into a linked .rocketride, deleted through a linked schema folder, and (Python on Windows) deleted
+# a junction's whole target when the junction's name ended in a dot or a space.
+
+
+def _outside(tmp_path):
+    """A sentinel tree beside the workspace, with a file named like a schema file and a folder named like one."""
+    outside = tmp_path / 'outside'
+    for rel, text in (
+        ('sentinel.txt', 'S1'),
+        ('Documents/doc1.txt', 'D1'),
+        ('Documents/deep/doc2.txt', 'D2'),
+        ('rocketride.chat.json', 'OUTSIDE-CHAT'),
+        ('schema/precious/doc.txt', 'P'),
+    ):
+        target = outside / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding='utf-8')
+    return outside
+
+
+def _tree(folder):
+    """Every path under ``folder`` with its bytes (None for a folder), links not followed."""
+    found = {}
+    for dirpath, dirnames, filenames in os.walk(folder):
+        for name in dirnames:
+            found[os.path.relpath(os.path.join(dirpath, name), folder)] = None
+        for name in filenames:
+            with open(os.path.join(dirpath, name), 'rb') as f:
+                found[os.path.relpath(os.path.join(dirpath, name), folder)] = f.read()
+    return found
+
+
+def _extended(target):
+    """The extended-length form of an absolute path on Windows, so a name ending in a dot or a space is kept."""
+    return '\\\\?\\' + target if os.name == 'nt' else target
+
+
+def _refuse_removal_of(monkeypatch, file_name):
+    """The platform's refusal stood in for: unlinking or rmdir-ing ``file_name`` fails."""
+    real_unlink, real_rmdir = os.unlink, os.rmdir
+
+    def refuse(real):
+        def call(target, *args, **kwargs):
+            if str(target).endswith(file_name):
+                raise PermissionError('EPERM: operation not permitted')
+            return real(target, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, 'unlink', refuse(real_unlink))
+    monkeypatch.setattr(os, 'remove', refuse(real_unlink))
+    monkeypatch.setattr(os, 'rmdir', refuse(real_rmdir))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('linked', ['.rocketride', '.rocketride/schema'])
+async def test_a_linked_catalog_folder_is_refused_before_anything_is_touched(tmp_path, linked):
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    outside = _outside(tmp_path)
+    if linked == '.rocketride/schema':
+        (ws / '.rocketride').mkdir()
+    folder = os.path.join(str(ws), *linked.split('/'))
+    if not _make_dir_link(str(outside), folder):
+        pytest.skip('this platform refuses both a directory symlink and a junction here')
+    before = _tree(str(outside))
+    server = _full_server()
+    lines = []
+
+    error = await _sync_error(str(ws), server, lines)
+
+    assert _tree(str(outside)) == before, 'nothing outside the workspace is written or removed'
+    assert server.asked == []
+    message = f'{folder} is a link; the service catalog is not synced through a link.'
+    assert lines == [message]
+    # By its name: the case runs on the old code too, where no such error exists
+    assert type(error).__name__ == 'ServiceCatalogSyncRefused' and str(error) == message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', ['...', '. ', 'd '])
+async def test_a_link_whose_name_ends_in_a_dot_or_a_space_is_named_and_left_alone(tmp_path, name):
+    # On Windows an ordinary path trims a name's last dots and spaces: '...' and '. ' then stand for the schema
+    # folder itself and 'd ' for 'd', while a listing through the untrimmed name goes into the link's target
+    ws = tmp_path / 'ws'
+    schema_dir = ws / '.rocketride' / 'schema'
+    schema_dir.mkdir(parents=True)
+    outside = _outside(tmp_path)
+    held = None
+    if name == 'd ':
+        # A folder 'd' the sync cannot finish removing: on Windows a file Python holds open cannot be deleted
+        (schema_dir / 'd' / 'Documents').mkdir(parents=True)
+        (schema_dir / 'd' / 'Documents' / 'held.txt').write_text('H', encoding='utf-8')
+        held = open(schema_dir / 'd' / 'Documents' / 'held.txt', 'rb')  # noqa: SIM115 - held across the sync
+    try:
+        if not _make_dir_link(str(outside), _extended(str(schema_dir) + os.sep + name)):
+            pytest.skip('this platform refuses both a directory symlink and a junction here')
+        before = _tree(str(outside))
+        lines = []
+
+        error = await _sync_error(str(ws), _full_server(), lines)
+    finally:
+        if held:
+            held.close()
+
+    assert _tree(str(outside)) == before, 'nothing outside the workspace is written or removed'
+    assert error is None
+    assert name in os.listdir(str(schema_dir))
+    assert (
+        f"Skipped '{name}' in .rocketride/schema: a name that ends in a dot or a space cannot be removed safely on "
+        'Windows; remove it by hand.'
+    ) in lines
+
+
+@pytest.mark.asyncio
+async def test_an_expected_name_held_by_a_link_that_cannot_be_removed_fails_and_is_not_written(tmp_path, monkeypatch):
+    ws = tmp_path / 'ws'
+    schema_dir = ws / '.rocketride' / 'schema'
+    schema_dir.mkdir(parents=True)
+    outside = _outside(tmp_path)
+    if not _make_dir_link(str(outside), str(schema_dir / 'rocketride.chat.json')):
+        pytest.skip('this platform refuses both a directory symlink and a junction here')
+    before = _tree(str(outside))
+    _refuse_removal_of(monkeypatch, 'rocketride.chat.json')
+    server = _full_server()
+    lines = []
+
+    error = await _sync_error(str(ws), server, lines)
+
+    assert error is None
+    # The node is not even fetched: nothing is written through what holds its name
+    assert server.asked == ['rocketride.webhook']
+    assert 'Could not write the schema file of rocketride.chat: what holds its name could not be removed.' in lines
+    assert lines[-1] == 'Service catalog synced (2 components): 1 fetched, 0 kept, 0 removed, 1 failed.'
+    assert _tree(str(outside)) == before
+
+
+@pytest.mark.asyncio
+async def test_a_file_symlink_at_an_expected_name_that_cannot_be_removed_is_never_written_through(
+    tmp_path, monkeypatch
+):
+    ws = tmp_path / 'ws'
+    schema_dir = ws / '.rocketride' / 'schema'
+    schema_dir.mkdir(parents=True)
+    outside = _outside(tmp_path)
+    try:
+        os.symlink(str(outside / 'rocketride.chat.json'), str(schema_dir / 'rocketride.chat.json'))
+    except OSError as err:
+        pytest.skip(f'this platform refuses a file symlink here (a privilege on Windows): {err}')
+    before = _tree(str(outside))
+    _refuse_removal_of(monkeypatch, 'rocketride.chat.json')
+
+    error = await _sync_error(str(ws), _full_server())
+
+    assert error is None
+    assert _tree(str(outside)) == before, 'the link target outside keeps its content'
+
+
+@pytest.mark.asyncio
+async def test_a_link_deep_inside_a_stray_folder_is_unlinked_and_never_followed(tmp_path):
+    ws = tmp_path / 'ws'
+    deep = ws / '.rocketride' / 'schema' / 'old' / 'deep'
+    deep.mkdir(parents=True)
+    (deep / 'f.txt').write_text('x', encoding='utf-8')
+    outside = _outside(tmp_path)
+    if not _make_dir_link(str(outside), str(deep / 'link')):
+        pytest.skip('this platform refuses both a directory symlink and a junction here')
+    before = _tree(str(outside))
+
+    error = await _sync_error(str(ws), _full_server())
+
+    assert error is None
+    assert _schema_listing(str(ws)) == ['rocketride.chat.json', 'rocketride.webhook.json']
+    assert _tree(str(outside)) == before

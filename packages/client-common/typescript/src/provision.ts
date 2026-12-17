@@ -304,24 +304,80 @@ function isRegularFile(target: string): boolean {
 	}
 }
 
+/** The sync refused to run: the workspace's catalog folder is a link or does not resolve inside the workspace. */
+export class ServiceCatalogSyncRefused extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ServiceCatalogSyncRefused';
+	}
+}
+
 /**
- * Remove one direct child of the schema folder: a link (a symlink or a
- * junction) is unlinked and never followed, so what it points at stays; a
- * folder goes with everything in it; anything else is deleted.
+ * Whether a listed name cannot be addressed safely on Windows: one that
+ * ends in a dot or a space. Windows trims those from the last part of an
+ * ordinary path, so such an entry would be read, listed or removed as a
+ * different one. It is named and left alone on every platform, so both
+ * clients treat a workspace alike; no schema file the sync writes has
+ * such a name.
  *
- * @param target - The child's path, built from its name in the folder's listing.
+ * @param name - The entry's name in its folder's listing.
+ * @returns True for a name the sync does not touch.
  */
-function removeSchemaEntry(target: string): void {
-	const stat = fs.lstatSync(target);
-	if (stat.isSymbolicLink()) {
+function unsafeEntryName(name: string): boolean {
+	return name.endsWith('.') || name.endsWith(' ');
+}
+
+/**
+ * Remove one entry the sync owns, never following a link: a link (a
+ * symlink or a junction) is unlinked and what it points at stays, a folder
+ * is emptied the same way entry by entry (a link found deeper is unlinked
+ * too) and removed, anything else is deleted. What an entry is comes from
+ * its folder's listing, never from a path rebuilt from its name.
+ *
+ * @param target - The entry's absolute path, built from its folder's listing.
+ * @param entry - The entry as that listing gives it.
+ */
+function removeEntry(target: string, entry: fs.Dirent): void {
+	if (entry.isSymbolicLink()) {
 		// Removes the link itself, a link to a folder and a junction included
 		fs.unlinkSync(target);
-	} else if (stat.isDirectory()) {
-		// A recursive removal unlinks the links it meets inside, never following them
-		fs.rmSync(target, { recursive: true });
+	} else if (entry.isDirectory()) {
+		for (const child of fs.readdirSync(target, { withFileTypes: true })) {
+			removeEntry(path.join(target, child.name), child);
+		}
+		fs.rmdirSync(target);
 	} else {
 		fs.unlinkSync(target);
 	}
+}
+
+/**
+ * Why the sync must not run through one of its folders, or undefined when
+ * the folder is safe (or absent).
+ *
+ * @param folder - `<workspace>/.rocketride` or its `schema` folder.
+ * @param expectedReal - The path the folder must resolve to: the same relative path under the workspace's real path.
+ * @returns The refusal, or undefined.
+ */
+function checkCatalogFolder(folder: string, expectedReal: string): string | undefined {
+	const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+	if (!stat) return undefined;
+	if (stat.isSymbolicLink()) return `${folder} is a link; the service catalog is not synced through a link.`;
+	if (!stat.isDirectory()) return `${folder} is not a folder; the service catalog is not synced.`;
+	const real = fs.realpathSync.native(folder);
+	const same = process.platform === 'win32' || process.platform === 'darwin' ? real.toLowerCase() === expectedReal.toLowerCase() : real === expectedReal;
+	if (!same) return `${folder} resolves to ${real}, not ${expectedReal}; the service catalog is not synced through a link.`;
+	return undefined;
+}
+
+/**
+ * The platform's reason for a refused removal.
+ *
+ * @param err - What the removal threw.
+ * @returns Its message.
+ */
+function reasonOf(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
 }
 
 /**
@@ -346,7 +402,12 @@ function removeSchemaEntry(target: string): void {
  * first-sentence description, lanes, and the optional invoke, sourceKind,
  * capabilities and sha256) and `services-sync.json`, both rewritten whole
  * from the list each run. Nothing else under `.rocketride/` or in the
- * workspace is touched.
+ * workspace is touched. The sync never works through a link: a
+ * `.rocketride` or schema folder that is a link, or resolves outside its
+ * place in the workspace, is refused before anything is read, written or
+ * removed; an entry whose name ends in a dot or a space is named and left
+ * alone; and a node whose name is held by something that could not be
+ * removed fails, with nothing written to it.
  *
  * The schema file is the fetched definition VERBATIM: the node's
  * configuration schema as `getService(name)` answers it for this
@@ -358,10 +419,30 @@ function removeSchemaEntry(target: string): void {
  * @param fetchService - Asks the server for one node's full definition.
  * @param onProgress - Progress line sink.
  * @param options - The list's `version`.
+ * @throws ServiceCatalogSyncRefused when `.rocketride` or its schema folder is a link, not a folder, or resolves
+ *   elsewhere; the reason is also sent to `onProgress`, and nothing was touched.
  */
 export async function syncServiceCatalog(workspaceRoot: string, services: Record<string, unknown>, fetchService: ServiceFetcher, onProgress: ProgressSink = () => {}, options: SyncServiceCatalogOptions = {}): Promise<void> {
-	const schemaDir = path.join(workspaceRoot, '.rocketride', 'schema');
-	const sidecarPath = path.join(workspaceRoot, '.rocketride', SERVICES_SYNC_FILE);
+	const root = path.resolve(workspaceRoot);
+	const cacheDir = path.join(root, '.rocketride');
+	const schemaDir = path.join(cacheDir, 'schema');
+	const sidecarPath = path.join(cacheDir, SERVICES_SYNC_FILE);
+
+	// step: the boundary, before anything is read, written or removed. A
+	// .rocketride or schema folder that is a link (or resolves elsewhere)
+	// would carry every write and every removal of the sync to where it points
+	// A workspace folder not created yet has no links under it to resolve
+	const realRoot = fs.existsSync(root) ? fs.realpathSync.native(root) : root;
+	for (const [folder, relative] of [
+		[cacheDir, ['.rocketride']],
+		[schemaDir, ['.rocketride', 'schema']],
+	] as const) {
+		const refusal = checkCatalogFolder(folder, path.join(realRoot, ...relative));
+		if (refusal) {
+			onProgress(refusal);
+			throw new ServiceCatalogSyncRefused(refusal);
+		}
+	}
 	fs.mkdirSync(schemaDir, { recursive: true });
 
 	const recorded = readSyncRecord(sidecarPath);
@@ -390,22 +471,39 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 	// stray file, a folder with everything in it, a link (never followed),
 	// and an expected name present as a folder. An older entry left beside
 	// the current ones would be read as a node the server serves
+	// What each entry is comes from the listing itself, never from a path
+	// rebuilt from its name
 	let removed = 0;
-	for (const entryName of fs.readdirSync(schemaDir)) {
-		const target = path.join(schemaDir, entryName);
-		if (expected.has(entryName) && isRegularFile(target)) continue;
+	const blocked = new Set<string>();
+	for (const entry of fs.readdirSync(schemaDir, { withFileTypes: true })) {
+		const entryName = entry.name;
+		if (unsafeEntryName(entryName)) {
+			onProgress(`Skipped '${entryName}' in .rocketride/schema: a name that ends in a dot or a space cannot be removed safely on Windows; remove it by hand.`);
+			continue;
+		}
+		if (expected.has(entryName) && entry.isFile()) continue;
 		try {
-			removeSchemaEntry(target);
+			removeEntry(path.join(schemaDir, entryName), entry);
 			removed++;
 		} catch (err) {
 			// One entry the platform will not let go of (locked, a permission) does not stop the sync
-			onProgress(`Could not remove ${entryName} from .rocketride/schema (${err instanceof Error ? err.message : String(err)}).`);
+			onProgress(`Could not remove ${entryName} from .rocketride/schema (${reasonOf(err)}).`);
+			// Something that is not a schema file holds a node's name: nothing is written through it
+			if (expected.has(entryName)) blocked.add(entryName);
 		}
 	}
 
 	// step: decide per component whether its schema file is current
 	const toFetch: string[] = [];
+	const fetched = new Set<string>();
+	const failed = new Set<string>();
 	for (const [name, schemaPath] of schemaPaths) {
+		if (blocked.has(path.basename(schemaPath))) {
+			// A write would go through whatever holds the name (a link it could not unlink): the node fails
+			failed.add(name);
+			onProgress(`Could not write the schema file of ${name}: what holds its name could not be removed.`);
+			continue;
+		}
 		const digest = digestOf(services[name]);
 		const record = recorded.nodes[name];
 		if (versionChanged || !digest || !record || record.sha256 !== digest || !isRegularFile(schemaPath)) {
@@ -414,8 +512,6 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 	}
 
 	// step: fetch the stale components, a few at a time
-	const fetched = new Set<string>();
-	const failed = new Set<string>();
 	let next = 0;
 	const worker = async (): Promise<void> => {
 		while (next < toFetch.length) {
@@ -471,7 +567,7 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 		}
 		return entry;
 	});
-	writeIfChanged(path.join(workspaceRoot, '.rocketride', 'services-catalog.json'), JSON.stringify(catalog, null, 2));
+	writeIfChanged(path.join(cacheDir, 'services-catalog.json'), JSON.stringify(catalog, null, 2));
 
 	// step: the sidecar, last: a record only for a node whose file now
 	// matches its digest; a failed node keeps its old record so its digest

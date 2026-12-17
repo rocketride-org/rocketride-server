@@ -38,8 +38,8 @@ import io
 import json
 import os
 import re
-import shutil
 import stat
+import sys
 import urllib.error
 import urllib.request
 import zipfile
@@ -349,32 +349,129 @@ def _is_regular_file(target: str) -> bool:
         return False
 
 
-def _remove_schema_entry(target: str) -> None:
-    """
-    Remove one direct child of the schema folder.
+class ServiceCatalogSyncRefused(RuntimeError):
+    """The sync refused to run: the workspace's catalog folder is a link or does not resolve inside the workspace."""
 
-    A link (a symlink or a Windows junction) is unlinked and never followed, so what it points at stays; a folder
-    goes with everything in it; anything else is deleted.
+
+# A reparse tag with this bit set names another place (a symlink, a junction, a WSL link): a link, never a folder
+_REPARSE_NAME_SURROGATE = 0x20000000
+
+
+def _is_link(info: os.stat_result) -> bool:
+    """
+    Whether an lstat result (or a listing entry's stat with no follow) is a link: a symlink, or on Windows a junction
+    or any other reparse point that names another place.
 
     Args:
-        target: The child's path, built from its name in the folder's listing.
+        info: The stat result, taken without following a link.
+
+    Returns:
+        True for a link.
+    """
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return bool(getattr(info, 'st_reparse_tag', 0) & _REPARSE_NAME_SURROGATE)
+    return False
+
+
+def _extended_path(target: str) -> str:
+    """
+    The path a removal is made through: on Windows the extended-length (``\\\\?\\``) form of the absolute path.
+
+    Without it Windows trims trailing dots and spaces from the last part of a path, so a removal of ``schema\\...``
+    acts on the schema folder itself, and a listing of it goes through whatever ``...`` is. Elsewhere the path as is.
+
+    Args:
+        target: An absolute path.
+
+    Returns:
+        The path to remove through.
+    """
+    if os.name != 'nt' or target.startswith('\\\\?\\'):
+        return target
+    if target.startswith('\\\\'):
+        return '\\\\?\\UNC\\' + target[2:]
+    return '\\\\?\\' + target
+
+
+def _unsafe_entry_name(name: str) -> bool:
+    """
+    Whether a listed name cannot be addressed safely on Windows: one that ends in a dot or a space.
+
+    Windows trims those from the last part of an ordinary path, so such an entry would be read, listed or removed
+    as a different one. It is named and left alone on every platform, so both clients treat a workspace alike;
+    no schema file the sync writes has such a name.
+
+    Args:
+        name: The entry's name in its folder's listing.
+
+    Returns:
+        True for a name the sync does not touch.
+    """
+    return name.endswith('.') or name.endswith(' ')
+
+
+def _remove_entry(target: str, info: os.stat_result) -> None:
+    """
+    Remove one entry the sync owns, never following a link: a link is unlinked and what it points at stays, a
+    folder is emptied the same way entry by entry (a link found deeper is unlinked too) and removed, anything else
+    is deleted.
+
+    Args:
+        target: The entry's path (extended-length on Windows), built from its folder's listing.
+        info: The entry's stat taken with no follow, from that listing.
 
     Raises:
-        OSError: The platform refuses the removal (a locked file, a permission).
+        OSError: The platform refuses a removal (a locked file, a permission).
     """
-    info = os.lstat(target)
-    attributes = getattr(info, 'st_file_attributes', 0)
-    if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-        if attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
+    if _is_link(info):
+        if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_DIRECTORY:
             # A Windows link to a folder or a junction: rmdir removes the link alone, never its target's contents
             os.rmdir(target)
         else:
             os.unlink(target)
     elif stat.S_ISDIR(info.st_mode):
-        # rmtree unlinks the links it meets inside, never following them
-        shutil.rmtree(target)
+        with os.scandir(target) as children:
+            listed = [(child.path, child.stat(follow_symlinks=False)) for child in children]
+        for child_path, child_info in listed:
+            _remove_entry(child_path, child_info)
+        os.rmdir(target)
     else:
         os.unlink(target)
+
+
+def _reason(err: OSError) -> str:
+    """The platform's reason for a refused removal, without the (extended-length) path it was made through."""
+    return err.strerror if err.strerror else str(err)
+
+
+def _check_catalog_folder(folder: str, expected_real: str) -> Optional[str]:
+    """
+    Why the sync must not run through one of its folders, or None when the folder is safe (or absent).
+
+    Args:
+        folder: ``<workspace>/.rocketride`` or its ``schema`` folder.
+        expected_real: The path the folder must resolve to: the same relative path under the workspace's real path.
+
+    Returns:
+        The refusal, or None.
+    """
+    try:
+        info = os.lstat(folder)
+    except FileNotFoundError:
+        return None
+    if _is_link(info):
+        return f'{folder} is a link; the service catalog is not synced through a link.'
+    if not stat.S_ISDIR(info.st_mode):
+        return f'{folder} is not a folder; the service catalog is not synced.'
+    real = os.path.realpath(folder)
+    same = (
+        real.lower() == expected_real.lower() if os.name == 'nt' or sys.platform == 'darwin' else real == expected_real
+    )
+    if not same:
+        return f'{folder} resolves to {real}, not {expected_real}; the service catalog is not synced through a link.'
+    return None
 
 
 async def sync_service_catalog(
@@ -408,6 +505,12 @@ async def sync_service_catalog(
     ``sourceKind``, ``capabilities`` and ``sha256``) and
     ``services-sync.json``, both rewritten whole from the list each run.
     Nothing else under ``.rocketride/`` or in the workspace is touched.
+    The sync never works through a link: a ``.rocketride`` or schema folder
+    that is a link, or resolves outside its place in the workspace, is
+    refused before anything is read, written or removed; an entry whose
+    name ends in a dot or a space is named and left alone; and a node
+    whose name is held by something that could not be removed fails, with
+    nothing written to it.
 
     The schema file is the fetched definition VERBATIM: the node's
     configuration schema as ``get_service(name)`` answers it for this
@@ -420,10 +523,25 @@ async def sync_service_catalog(
         fetch_service: Asks the server for one node's full definition.
         on_progress: Progress line sink.
         engine_version: The list's ``version``.
+
+    Raises:
+        ServiceCatalogSyncRefused: ``.rocketride`` or its schema folder is a link, not a folder, or resolves
+            elsewhere; the reason is also sent to ``on_progress``, and nothing was touched.
     """
     progress = on_progress or (lambda line: None)
-    schema_dir = os.path.join(workspace_root, '.rocketride', 'schema')
-    sidecar_path = os.path.join(workspace_root, '.rocketride', SERVICES_SYNC_FILE)
+    workspace_root = os.path.abspath(workspace_root)
+    cache_dir = os.path.join(workspace_root, '.rocketride')
+    schema_dir = os.path.join(cache_dir, 'schema')
+    sidecar_path = os.path.join(cache_dir, SERVICES_SYNC_FILE)
+
+    # step: the boundary, before anything is read, written or removed. A .rocketride or schema folder that is a
+    # link (or resolves elsewhere) would carry every write and every removal of the sync to where it points
+    real_root = os.path.realpath(workspace_root)
+    for folder, relative in ((cache_dir, ('.rocketride',)), (schema_dir, ('.rocketride', 'schema'))):
+        refusal = _check_catalog_folder(folder, os.path.join(real_root, *relative))
+        if refusal:
+            progress(refusal)
+            raise ServiceCatalogSyncRefused(refusal)
     os.makedirs(schema_dir, exist_ok=True)
 
     recorded_version, recorded_nodes = _read_sync_record(sidecar_path)
@@ -449,21 +567,41 @@ async def sync_service_catalog(
     # stray file, a folder with everything in it, a link (never followed),
     # and an expected name present as a folder. An older entry left beside
     # the current ones would be read as a node the server serves
+    # What each entry is comes from the listing itself, never from a path rebuilt from its name; removals go
+    # through the extended-length path on Windows, so no trimmed name can stand for another entry
     removed = 0
-    for entry_name in os.listdir(schema_dir):
-        target = os.path.join(schema_dir, entry_name)
-        if entry_name in expected and _is_regular_file(target):
+    blocked: Set[str] = set()
+    with os.scandir(_extended_path(schema_dir)) as listing:
+        entries = [(entry.name, entry.path, entry.stat(follow_symlinks=False)) for entry in listing]
+    for entry_name, target, info in entries:
+        if _unsafe_entry_name(entry_name):
+            progress(
+                f"Skipped '{entry_name}' in .rocketride/schema: a name that ends in a dot or a space cannot be "
+                'removed safely on Windows; remove it by hand.'
+            )
+            continue
+        if entry_name in expected and stat.S_ISREG(info.st_mode) and not _is_link(info):
             continue
         try:
-            _remove_schema_entry(target)
+            _remove_entry(target, info)
             removed += 1
         except OSError as err:
             # One entry the platform will not let go of (locked, a permission) does not stop the sync
-            progress(f'Could not remove {entry_name} from .rocketride/schema ({err}).')
+            progress(f'Could not remove {entry_name} from .rocketride/schema ({_reason(err)}).')
+            if entry_name in expected:
+                # Something that is not a schema file holds a node's name: nothing is written through it
+                blocked.add(entry_name)
 
     # step: decide per component whether its schema file is current
     to_fetch: List[str] = []
+    fetched: Set[str] = set()
+    failed: Set[str] = set()
     for name, schema_path in schema_paths.items():
+        if os.path.basename(schema_path) in blocked:
+            # A write would go through whatever holds the name (a link it could not unlink): the node fails
+            failed.add(name)
+            progress(f'Could not write the schema file of {name}: what holds its name could not be removed.')
+            continue
         digest = _digest_of(services[name])
         record = recorded_nodes.get(name)
         if (
@@ -476,8 +614,6 @@ async def sync_service_catalog(
             to_fetch.append(name)
 
     # step: fetch the stale components, a few at a time
-    fetched: Set[str] = set()
-    failed: Set[str] = set()
     pending = iter(to_fetch)
 
     async def worker() -> None:

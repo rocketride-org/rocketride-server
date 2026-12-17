@@ -440,3 +440,160 @@ describe('syncServiceCatalog: the schema folder holds exactly what the server se
 		}
 	});
 });
+
+/**
+ * The cache boundary: the sync never works through a link. Each case puts a
+ * sentinel tree OUTSIDE the workspace (beside it, in the temp folder) and
+ * asserts it is byte-identical after the sync. The Python twin holds the
+ * same cases; its trailing-dot cases are where the old sync deleted a
+ * junction's whole target (Node addresses every path in its extended form,
+ * so there the old sync removed the link instead of naming it).
+ */
+describe('syncServiceCatalog: the cache boundary', () => {
+	const FULL_NAMES = { 'rocketride.webhook': 'hw', 'rocketride.chat': 'hc' };
+	const fullServer = (): FakeServer => new FakeServer({ 'rocketride.webhook': definition('rocketride.webhook'), 'rocketride.chat': definition('rocketride.chat') });
+	let outside: string;
+	let workspace: string;
+
+	beforeEach(() => {
+		// ws (the suite's temp folder) holds both: the workspace, and the tree outside it
+		workspace = path.join(ws, 'ws');
+		outside = path.join(ws, 'outside');
+		fs.mkdirSync(workspace);
+		for (const [rel, text] of [
+			['sentinel.txt', 'S1'],
+			['Documents/doc1.txt', 'D1'],
+			['Documents/deep/doc2.txt', 'D2'],
+			['rocketride.chat.json', 'OUTSIDE-CHAT'],
+			['schema/precious/doc.txt', 'P'],
+		]) {
+			fs.mkdirSync(path.dirname(path.join(outside, rel)), { recursive: true });
+			fs.writeFileSync(path.join(outside, rel), text);
+		}
+	});
+
+	/** Every path under `folder` with its bytes (null for a folder), links not followed. */
+	function tree(folder: string): Record<string, string | null> {
+		const found: Record<string, string | null> = {};
+		const walk = (dir: string): void => {
+			for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+				const full = path.join(dir, entry.name);
+				const rel = path.relative(folder, full);
+				if (entry.isDirectory()) {
+					found[rel] = null;
+					walk(full);
+				} else {
+					found[rel] = fs.readFileSync(full).toString('base64');
+				}
+			}
+		};
+		walk(folder);
+		return found;
+	}
+
+	async function sync(server: FakeServer, lines: string[]): Promise<unknown> {
+		return syncServiceCatalog(workspace, listing(FULL_NAMES), server.getService, (line) => lines.push(line), { engineVersion: 7 }).then(
+			() => null,
+			(err: unknown) => err
+		);
+	}
+
+	for (const linked of ['.rocketride', '.rocketride/schema']) {
+		(canLink('junction') ? it : it.skip)(`refuses a linked ${linked} before anything is touched`, async () => {
+			if (linked === '.rocketride/schema') fs.mkdirSync(path.join(workspace, '.rocketride'));
+			const folder = path.join(workspace, ...linked.split('/'));
+			fs.symlinkSync(outside, folder, 'junction');
+			const before = tree(outside);
+			const server = fullServer();
+			const lines: string[] = [];
+
+			const error = await sync(server, lines);
+
+			expect(tree(outside)).toEqual(before);
+			expect(server.asked).toEqual([]);
+			const message = `${folder} is a link; the service catalog is not synced through a link.`;
+			expect(lines).toEqual([message]);
+			// By its name: the case runs on the old code too, where no such error exists
+			expect((error as Error).name).toBe('ServiceCatalogSyncRefused');
+			expect((error as Error).message).toBe(message);
+		});
+	}
+
+	for (const name of ['...', '. ', 'd ']) {
+		(canLink('junction') ? it : it.skip)(`names a link called ${JSON.stringify(name)} and leaves it alone`, async () => {
+			const schemaDir = path.join(workspace, '.rocketride', 'schema');
+			fs.mkdirSync(schemaDir, { recursive: true });
+			fs.symlinkSync(outside, path.join(schemaDir, name), 'junction');
+			const before = tree(outside);
+			const lines: string[] = [];
+
+			const error = await sync(fullServer(), lines);
+
+			expect(error).toBeNull();
+			expect(tree(outside)).toEqual(before);
+			expect(fs.readdirSync(schemaDir)).toContain(name);
+			expect(lines).toContain(`Skipped '${name}' in .rocketride/schema: a name that ends in a dot or a space cannot be removed safely on Windows; remove it by hand.`);
+		});
+	}
+
+	(canLink('junction') ? it : it.skip)('fails a node whose name is held by a link it cannot remove, and writes nothing to it', async () => {
+		const schemaDir = path.join(workspace, '.rocketride', 'schema');
+		fs.mkdirSync(schemaDir, { recursive: true });
+		fs.symlinkSync(outside, path.join(schemaDir, 'rocketride.chat.json'), 'junction');
+		const before = tree(outside);
+		const server = fullServer();
+		const lines: string[] = [];
+		// The module object itself: the sync's `import * as fs` reads its members from it at each call
+		const nodeFs = require('fs') as typeof fs;
+		const realUnlink = nodeFs.unlinkSync;
+		// The platform's refusal stood in for: removing the link at the node's name fails
+		const unlink = jest.spyOn(nodeFs, 'unlinkSync').mockImplementation((target) => {
+			if (String(target).endsWith('rocketride.chat.json')) throw new Error('EPERM: operation not permitted');
+			realUnlink(target);
+		});
+		try {
+			const error = await sync(server, lines);
+
+			expect(error).toBeNull();
+			// The node is not even fetched: nothing is written through what holds its name
+			expect(server.asked).toEqual(['rocketride.webhook']);
+			expect(lines).toContain('Could not write the schema file of rocketride.chat: what holds its name could not be removed.');
+			expect(lines[lines.length - 1]).toBe('Service catalog synced (2 components): 1 fetched, 0 kept, 0 removed, 1 failed.');
+			expect(tree(outside)).toEqual(before);
+		} finally {
+			unlink.mockRestore();
+		}
+	});
+
+	// Creating a file symlink needs a privilege on Windows: skipped where the platform refuses one
+	(canLink('file') ? it : it.skip)('never writes through a file symlink at a node name it cannot remove', async () => {
+		const schemaDir = path.join(workspace, '.rocketride', 'schema');
+		fs.mkdirSync(schemaDir, { recursive: true });
+		fs.symlinkSync(path.join(outside, 'rocketride.chat.json'), path.join(schemaDir, 'rocketride.chat.json'), 'file');
+		const before = tree(outside);
+		const nodeFs = require('fs') as typeof fs;
+		const realUnlink = nodeFs.unlinkSync;
+		const unlink = jest.spyOn(nodeFs, 'unlinkSync').mockImplementation((target) => {
+			if (String(target).endsWith('rocketride.chat.json')) throw new Error('EPERM: operation not permitted');
+			realUnlink(target);
+		});
+		try {
+			expect(await sync(fullServer(), [])).toBeNull();
+			expect(tree(outside)).toEqual(before);
+		} finally {
+			unlink.mockRestore();
+		}
+	});
+
+	(canLink('junction') ? it : it.skip)('unlinks a link deep inside a stray folder without following it', async () => {
+		const deep = path.join(workspace, '.rocketride', 'schema', 'old', 'deep');
+		fs.mkdirSync(deep, { recursive: true });
+		fs.writeFileSync(path.join(deep, 'f.txt'), 'x');
+		fs.symlinkSync(outside, path.join(deep, 'link'), 'junction');
+		const before = tree(outside);
+
+		expect(await sync(fullServer(), [])).toBeNull();
+		expect(fs.readdirSync(path.join(workspace, '.rocketride', 'schema')).sort()).toEqual(['rocketride.chat.json', 'rocketride.webhook.json']);
+		expect(tree(outside)).toEqual(before);
+	});
+});
