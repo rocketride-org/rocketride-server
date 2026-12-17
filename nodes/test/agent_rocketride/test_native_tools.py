@@ -379,6 +379,19 @@ def test_a_turn_with_no_call_and_no_usable_answer_is_reported(wave, turn, proble
     assert problems == [problem]
 
 
+def test_a_refused_turn_runs_none_of_its_calls(wave):
+    """A refusal that arrives beside a valid call must not run the call: the turn was refused."""
+    turn = _turn(_call('web.get', {'url': 'x'}), TextBlock(text="I can't do that."), stop='refusal')
+
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert not plan['done'] and plan['tool_calls'] == []
+    assert problems == [
+        'the provider ended it with a refusal, so its text is not taken as the final answer'
+        ' and its 1 tool call was not run'
+    ]
+
+
 def test_an_unusable_turn_is_asked_for_once_more(wave):
     """The retry is the JSON path's, with the native fix in the CRITICAL instruction."""
     replies = iter([_turn(stop='end_turn'), _turn(TextBlock(text='Twelve.'), stop='end_turn')])

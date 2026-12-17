@@ -744,9 +744,9 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
     - A turn cut off at the output limit runs none of its calls, complete or not: the
       model did not finish what it meant to do, so the calls that arrived are not run
       and the planner asks again, saying how many were not run.
-    - A turn the provider ended with a refusal or a content filter, and that made no
-      call, is not an answer: its text is not taken as a finished run, and the planner
-      asks again.
+    - A turn the provider ended with a refusal or a content filter is not an answer:
+      its text is not taken as a finished run, and none of its calls is run, even a
+      valid one that came with it. The planner asks again, saying how many were not run.
     - A turn that made calls never finishes the run, even if its notes say done: the
       model has not seen what the calls returned.
 
@@ -762,10 +762,10 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
     asked = [block for block in blocks if isinstance(block, ToolCallBlock)]
 
     cut_off = answer.stopReason == 'max_tokens'
-    refused = answer.stopReason == 'refusal' and not asked
+    refused = answer.stopReason == 'refusal'
     problems: List[str] = []
     calls: List[Dict[str, Any]] = []
-    for block in [] if cut_off else asked:
+    for block in [] if cut_off or refused else asked:
         args = block.args
         if isinstance(args, str):
             if not args.strip():
@@ -789,7 +789,10 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
             + (f', so its {len(asked)} tool call{"s were" if len(asked) != 1 else " was"} not run' if asked else '')
         )
     elif refused:
-        problems.append('the provider ended it with a refusal, so its text is not taken as the final answer')
+        problems.append(
+            'the provider ended it with a refusal, so its text is not taken as the final answer'
+            + (f' and its {len(asked)} tool call{"s were" if len(asked) != 1 else " was"} not run' if asked else '')
+        )
     elif asked:
         reply['tool_calls'] = calls
         if notes is None and text:
