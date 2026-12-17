@@ -127,7 +127,7 @@ class FakeServer:
 
 
 def _listing(**digests):
-    """A service list: name -> summary carrying the given digest (None for an engine-own node)."""
+    """A service list: name -> summary carrying the given digest (None for a node the list gives no digest)."""
     services = {}
     for name, digest in digests.items():
         entry = {'title': name, 'classType': ['filter'], 'description': f'The {name} node. More.', 'lanes': {}}
@@ -195,14 +195,14 @@ async def test_the_index_says_how_work_reaches_a_source_and_what_flags_it_declar
 @pytest.mark.asyncio
 async def test_the_index_carries_the_digest_of_each_node_that_has_one(tmp_path):
     root = str(tmp_path)
-    server = FakeServer({'a': _definition('a'), 'own': _definition('own')})
+    server = FakeServer({'a': _definition('a'), 'bare': _definition('bare')})
 
-    await sync_service_catalog(root, _listing(a='ha', own=None), server.get_service, engine_version=7)
+    await sync_service_catalog(root, _listing(a='ha', bare=None), server.get_service, engine_version=7)
 
     with open(os.path.join(root, '.rocketride', 'services-catalog.json'), 'r', encoding='utf-8') as f:
         catalog = {entry['name']: entry for entry in json.load(f)}
     assert catalog['a'].get('sha256') == 'ha'
-    assert 'sha256' not in catalog['own']
+    assert 'sha256' not in catalog['bare']
 
 
 # ==== The schema files =========================================================
@@ -323,16 +323,16 @@ async def test_a_failed_fetch_keeps_the_old_file_is_named_and_is_retried_next_ti
 
 
 @pytest.mark.asyncio
-async def test_a_node_with_no_digest_is_fetched_every_time(tmp_path):
+async def test_a_node_the_list_gives_no_digest_is_fetched_every_time(tmp_path):
     root = str(tmp_path)
-    server = FakeServer({'a': _definition('a'), 'own': _definition('own')})
-    await sync_service_catalog(root, _listing(a='ha', own=None), server.get_service, engine_version=7)
+    server = FakeServer({'a': _definition('a'), 'bare': _definition('bare')})
+    await sync_service_catalog(root, _listing(a='ha', bare=None), server.get_service, engine_version=7)
     server.asked.clear()
 
-    await sync_service_catalog(root, _listing(a='ha', own=None), server.get_service, engine_version=7)
+    await sync_service_catalog(root, _listing(a='ha', bare=None), server.get_service, engine_version=7)
 
-    assert server.asked == ['own']
-    assert 'own' not in _sidecar(root)['nodes']
+    assert server.asked == ['bare']
+    assert 'bare' not in _sidecar(root)['nodes']
 
 
 @pytest.mark.asyncio

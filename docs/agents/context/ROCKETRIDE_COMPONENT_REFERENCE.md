@@ -6,7 +6,7 @@
 
 ## How Component Information Is Organized
 
-The connected server's catalog describes every component. The client's `getServices()` lists each one's name, class, lanes, and `invoke` requirements, and `getService(name)` returns one component's full definition, config schema included (Python: `get_services()` / `get_service(name)`). In a local checkout, `rocketride init` and the RocketRide VS Code extension (on connect) also copy both into a `.rocketride/` directory in your workspace. Each schema file is the node's full definition as the server serves it to the workspace's connection, fetched again only when the node's digest (`sha256` on its catalog entry) changes; `getService(name)` is the live source:
+The connected server's catalog describes every component. The client's `getServices()` lists each one's name, class, lanes, and `invoke` requirements, and `getService(name)` returns one component's full definition, config schema included (Python: `get_services()` / `get_service(name)`). In a local checkout, `rocketride init` and the RocketRide VS Code extension (on connect) also copy both into a `.rocketride/` directory in your workspace. Each schema file is the node's full definition as the server serves it to the workspace's connection, fetched again only when the node's digest (`sha256` on its catalog entry) changes; `getService(name)` is the live source. A local server started from node sources serves every node itself, and its digests come from the definitions, so a node whose definition file you edit is fetched again on the next sync:
 
 ```text
 .rocketride/
@@ -56,7 +56,7 @@ Each entry in `services-catalog.json` has this structure:
 - `classType`: component category: source, data, text, image, audio, video, embedding, llm, store, database, tool, agent, memory, infrastructure, target, preprocessor
 - `lanes`: the definitive reference for data flow. Each key is an input lane; its value array lists the output lanes produced. An empty array `[]` means the component consumes data with no lane output (e.g., storage, response). Source components use `_source` as the input lane key
 - `invoke`: (optional) defines what control-plane connections the component requires or accepts. Each key is a `classType` (e.g., `llm`, `tool`, `memory`) with `min`/`max` constraints and a description. Components with `invoke` need corresponding entries in the `control` array of the pipeline definition
-- `sha256`: (optional) the digest of the node version the server serves your connection; absent for a node the engine serves from its own folder
+- `sha256`: the digest of the node version the server serves your connection: the rail row's digest for a published node, a digest of the definition for a node the engine serves itself. A server that predates it sends none
 
 ### Reading Component Schemas
 

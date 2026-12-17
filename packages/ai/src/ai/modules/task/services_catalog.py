@@ -38,11 +38,13 @@ Two questions, and no other:
 
             Each summary holds the node's display fields, and ``credentials``
             (its credential type, label and scopes) or ``secrets`` (each
-            setting flagged secret, by path). A rail node's summary also
-            carries ``sha256``, the digest of the node version the caller is
-            served (the row's ``content_digest``, computed at publish), so a
-            client that keeps definitions asks again only for nodes whose
-            digest changed; an engine's own node has no row and no digest.
+            setting flagged secret, by path). Every summary also carries
+            ``sha256``, the digest of the node version the caller is served,
+            so a client that keeps definitions asks again only for nodes
+            whose digest changed: a rail node's is its row's
+            ``content_digest``, computed at publish; an engine's own node has
+            no row, and its digest is of its full entry as ``get_service``
+            answers it, computed once per process.
             Many nodes share an icon, so each distinct SVG is stored once in
             ``icons`` and referenced by an opaque id keyed by CONTENT; ids
             hold within one answer only.
@@ -62,6 +64,8 @@ into the icon table and the path never reaches a client.
 import asyncio
 import contextlib
 import functools
+import hashlib
+import json
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from rocketlib import PROTOCOL_CAPS, debug, getServiceDefinition, getServiceDefinitions, warning
@@ -72,8 +76,9 @@ from ai.common.utils import decode_data_url
 from . import node_store
 
 # The engine's own nodes (a server started --nodes=<folder>): (lower-case name -> full entry with no icon,
-# name -> summary with its icon SVG under 'iconSvg', the engine's version). The engine's registered services
-# never change in a process, so they are read once, at the first call that needs them
+# name -> summary with its icon SVG under 'iconSvg' and its entry's digest under 'sha256', the engine's version).
+# The engine's registered services never change in a process, so they are read once, at the first call that
+# needs them
 _engine_listing: Optional[Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Any]] = None
 _engine_lock = asyncio.Lock()
 
@@ -112,14 +117,31 @@ def _internal(summary: Dict[str, Any]) -> bool:
     return isinstance(capabilities, int) and bool(capabilities & PROTOCOL_CAPS.INTERNAL)
 
 
+def _entry_digest(entry: Dict[str, Any]) -> str:
+    """
+    The digest of an engine's own node: SHA-256 of its full entry as ``get_service`` answers it.
+
+    An engine's own node has no publish row to carry a digest, so one is computed from what a client would
+    fetch: the same entry gives the same digest in every process, and an edited definition gives another.
+
+    Args:
+        entry: The node's full entry, without its icon.
+
+    Returns:
+        The hex digest of the entry serialised canonically (sorted keys, no whitespace, UTF-8).
+    """
+    canonical = json.dumps(entry, sort_keys=True, separators=(',', ':'), ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
 def _read_engine_listing() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Any]:
     """
     The engine's own nodes, its internal ones included: their full entries, their summaries, and the engine's version.
 
-    A blocking read: every icon file is read once.
+    A blocking read: every icon file is read once, and every entry's digest is computed once.
 
     Returns:
-        ``(lower-case name -> full entry with no icon, name -> summary with 'iconSvg', version)``.
+        ``(lower-case name -> full entry with no icon, name -> summary with 'iconSvg' and 'sha256', version)``.
     """
     listed = as_dict(getServiceDefinitions([], True))
     entries: Dict[str, Dict[str, Any]] = {}
@@ -131,8 +153,9 @@ def _read_engine_listing() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[st
         icon_path = entry.get('icon')
         if icon_path not in svg_by_path:
             svg_by_path[icon_path] = _read_icon(icon_path)
-        entries[str(name).lower()] = _entry_without_icon(entry)
-        summaries[str(name)] = summary_of(entry, svg_by_path[icon_path])
+        full = _entry_without_icon(entry)
+        entries[str(name).lower()] = full
+        summaries[str(name)] = {**summary_of(entry, svg_by_path[icon_path]), 'sha256': _entry_digest(full)}
     return entries, summaries, listed.get('version')
 
 
@@ -153,8 +176,9 @@ async def get_summary(account_info: Any) -> Dict[str, Any]:
     Built from the rail's rows alone (``node_deploy.list_nodes``), with the engine's own nodes added; an
     engine's node wins over a rail node of the same name. Every summary carries an ``icon`` id into the
     deduplicated ``icons`` table in place of its SVG; the configuration schema is served by
-    :func:`get_service`. A rail node's summary carries its row's ``sha256``; an engine's own node carries
-    none. The internal nodes are left out.
+    :func:`get_service`. Every summary carries a ``sha256``: a rail node's is its row's, an engine's own
+    node's is the digest of its full entry (``_entry_digest``), and an engine's node that wins over a rail
+    node of the same name carries the engine's. The internal nodes are left out.
 
     Args:
         account_info: The caller, or None for no caller (the platform's public nodes).
@@ -167,7 +191,8 @@ async def get_summary(account_info: Any) -> Dict[str, Any]:
     _, engine_summaries, version = await _engine_own()
     summaries: Dict[str, Dict[str, Any]] = {}
     # provider -> the digest of the version its row serves the caller. Added here, not to the stored summary:
-    # the row already holds it, and an engine's own node has no row to take one from
+    # the row already holds it. An engine's own node carries its own digest in its summary, so a rail node it
+    # wins over loses the row's
     digests: Dict[str, str] = {}
     for provider, node in (await list_nodes(account_info)).items():
         summary = node.get('summary')

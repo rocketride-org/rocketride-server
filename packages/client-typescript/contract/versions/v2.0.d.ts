@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: b75d1a2a3d24aaf84e4f21ffcce88bd02b67e931
+// Source commit: f1ac142d47decad0db5a9231293dece5264efc17
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4180,8 +4180,9 @@ export interface ServiceSummary {
      */
     secrets?: ServiceSecretField[];
     /**
-     * The digest of the node version the server serves this caller; absent
-     * for a node the engine serves from its own folder.
+     * The digest of the node version the server serves this caller: the
+     * rail row's digest for a published node, a digest of the definition for
+     * a node the engine serves itself. A server that predates it sends none.
      */
     sha256?: string;
 }

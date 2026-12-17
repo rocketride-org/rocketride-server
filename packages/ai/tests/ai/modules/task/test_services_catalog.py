@@ -11,6 +11,10 @@ appears in either answer.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+
 import pytest
 
 from ai.account import node_deploy
@@ -184,10 +188,53 @@ async def test_a_rail_nodes_entry_carries_its_rows_digest(monkeypatch, tmp_path,
     assert services['acme.echo'].get('sha256') == 'abc123'
 
 
+async def _engine_digest(name):
+    """An engine's own node's digest as the list gives it, read afresh (as a new process would)."""
+    services_catalog._engine_listing = None
+    return (await services_catalog.get_summary(None))['services'][name].get('sha256')
+
+
 @pytest.mark.asyncio
-async def test_an_engines_own_nodes_entry_has_no_digest(monkeypatch, tmp_path, fresh):
+async def test_an_engines_own_nodes_entry_carries_the_digest_of_what_get_service_answers(monkeypatch, tmp_path):
     _engine(monkeypatch, tmp_path)
-    # The engine's ocr wins over the rail's: the rail row's digest must not ride on the engine's entry
+
+    digest = (await services_catalog.get_summary(None))['services']['ocr'].get('sha256')
+
+    assert re.fullmatch(r'[0-9a-f]{64}', digest or '')
+    entry = await services_catalog.get_service('ocr', None)
+    canonical = json.dumps(entry, sort_keys=True, separators=(',', ':'), ensure_ascii=False, default=str)
+    assert digest == hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_an_engines_own_nodes_digest_is_the_same_across_calls_and_reads(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
+
+    first = (await services_catalog.get_summary(None))['services']['ocr'].get('sha256')
+    second = (await services_catalog.get_summary(None))['services']['ocr'].get('sha256')
+    reread = await _engine_digest('ocr')
+
+    assert re.fullmatch(r'[0-9a-f]{64}', first or '')
+    assert first == second == reread
+
+
+@pytest.mark.asyncio
+async def test_an_engines_own_nodes_digest_changes_with_its_definition(monkeypatch, tmp_path):
+    raw = _engine(monkeypatch, tmp_path)
+    before, twin_before = await _engine_digest('ocr'), await _engine_digest('ocr_twin')
+
+    # The same engine listing but for one property of one node
+    raw['services']['ocr']['properties'] = [{'name': 'language', 'path': 'language', 'default': 'deu'}]
+    after, twin_after = await _engine_digest('ocr'), await _engine_digest('ocr_twin')
+
+    assert before is not None and after is not None and before != after
+    assert twin_before == twin_after
+
+
+@pytest.mark.asyncio
+async def test_an_engines_own_node_that_wins_over_a_rail_node_carries_the_engines_digest(monkeypatch, tmp_path, fresh):
+    _engine(monkeypatch, tmp_path)
+    engines = await _engine_digest('ocr')
     fresh['nodes'] = {
         'ocr': {'sha256': 'rail-digest', 'summary': {'title': 'Rail OCR', 'protocol': 'ocr://'}},
         'acme.echo': {'sha256': 'echo-digest', 'summary': {'title': 'Echo', 'protocol': 'acme.echo://'}},
@@ -195,9 +242,8 @@ async def test_an_engines_own_nodes_entry_has_no_digest(monkeypatch, tmp_path, f
 
     services = (await services_catalog.get_summary(None))['services']
 
-    assert {name: entry.get('sha256') for name, entry in services.items() if 'sha256' in entry} == {
-        'acme.echo': 'echo-digest'
-    }
+    assert engines is not None
+    assert (services['ocr'].get('sha256'), services['acme.echo'].get('sha256')) == (engines, 'echo-digest')
 
 
 @pytest.mark.asyncio

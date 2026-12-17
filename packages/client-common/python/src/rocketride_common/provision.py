@@ -289,7 +289,11 @@ SERVICE_FETCH_CONCURRENCY = 4
 
 def _digest_of(entry: Any) -> Optional[str]:
     """
-    The digest the list gives a node, or None for a node with none (one the engine serves from its own folder).
+    The digest the list gives a node, or None for a node with none.
+
+    Every node of a current server has one (a published node its row's, a node the engine serves itself a digest
+    of its definition); only a server that predates the digests sends none, and such a node is fetched on every
+    sync.
 
     Args:
         entry: The node's list entry.
@@ -344,7 +348,7 @@ async def sync_service_catalog(
     ``SERVICE_FETCH_CONCURRENCY`` at a time, only when it has no schema
     file, the sidecar (``.rocketride/services-sync.json``) has no record
     of it, its digest differs from the recorded one, the list gives it no
-    digest, or the list's ``version`` differs from the recorded one (an
+    digest (a server that predates the digests), or the list's ``version`` differs from the recorded one (an
     engine upgrade can change an expansion without changing a digest).
     Every other schema file is left untouched. A node whose fetch fails
     keeps its schema file and its old record, so the next sync retries it.

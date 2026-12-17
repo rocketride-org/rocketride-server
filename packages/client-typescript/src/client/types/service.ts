@@ -159,8 +159,9 @@ export interface ServiceSummary {
 	 */
 	secrets?: ServiceSecretField[];
 	/**
-	 * The digest of the node version the server serves this caller; absent
-	 * for a node the engine serves from its own folder.
+	 * The digest of the node version the server serves this caller: the
+	 * rail row's digest for a published node, a digest of the definition for
+	 * a node the engine serves itself. A server that predates it sends none.
 	 */
 	sha256?: string;
 }

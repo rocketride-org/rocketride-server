@@ -74,7 +74,7 @@ class FakeServer {
 	};
 }
 
-/** A service list: name -> summary carrying the given digest (null for an engine-own node). */
+/** A service list: name -> summary carrying the given digest (null for a node the list gives no digest). */
 function listing(digests: Record<string, string | null>): Record<string, unknown> {
 	const services: Record<string, unknown> = {};
 	for (const [name, digest] of Object.entries(digests)) {
@@ -171,14 +171,14 @@ describe('syncServiceCatalog', () => {
 	});
 
 	it('the catalog carries the digest of each node that has one', async () => {
-		const server = new FakeServer({ a: definition('a'), own: definition('own') });
+		const server = new FakeServer({ a: definition('a'), bare: definition('bare') });
 
-		await syncServiceCatalog(ws, listing({ a: 'ha', own: null }), server.getService, () => {}, { engineVersion: 7 });
+		await syncServiceCatalog(ws, listing({ a: 'ha', bare: null }), server.getService, () => {}, { engineVersion: 7 });
 
 		const entries = JSON.parse(fs.readFileSync(path.join(ws, '.rocketride', 'services-catalog.json'), 'utf-8')) as Array<Record<string, unknown>>;
 		const catalog = Object.fromEntries(entries.map((entry) => [entry.name, entry]));
 		expect(catalog.a.sha256).toBe('ha');
-		expect('sha256' in catalog.own).toBe(false);
+		expect('sha256' in catalog.bare).toBe(false);
 	});
 
 	it('a second sync with unchanged digests fetches nothing and rewrites no schema file', async () => {
@@ -250,15 +250,15 @@ describe('syncServiceCatalog', () => {
 		expect(sidecar().nodes).toEqual({ a: { sha256: 'ha' }, b: { sha256: 'hb2' }, c: { sha256: 'hc' } });
 	});
 
-	it('a node with no digest is fetched every time', async () => {
-		const server = new FakeServer({ a: definition('a'), own: definition('own') });
-		await syncServiceCatalog(ws, listing({ a: 'ha', own: null }), server.getService, () => {}, { engineVersion: 7 });
+	it('a node the list gives no digest is fetched every time', async () => {
+		const server = new FakeServer({ a: definition('a'), bare: definition('bare') });
+		await syncServiceCatalog(ws, listing({ a: 'ha', bare: null }), server.getService, () => {}, { engineVersion: 7 });
 		server.asked = [];
 
-		await syncServiceCatalog(ws, listing({ a: 'ha', own: null }), server.getService, () => {}, { engineVersion: 7 });
+		await syncServiceCatalog(ws, listing({ a: 'ha', bare: null }), server.getService, () => {}, { engineVersion: 7 });
 
-		expect(server.asked).toEqual(['own']);
-		expect('own' in sidecar().nodes).toBe(false);
+		expect(server.asked).toEqual(['bare']);
+		expect('bare' in sidecar().nodes).toBe(false);
 	});
 
 	it('a changed list version refetches every node', async () => {
