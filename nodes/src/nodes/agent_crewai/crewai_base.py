@@ -64,6 +64,21 @@ _DETAILED_KEYWORDS = frozenset(
 _MAX_SHOWN_SCHEMAS = 500
 
 
+def _conflicts_with_renderer(value: Any) -> bool:
+    """CrewAI walks literal JSON values too, mistaking keys for unions or references."""
+    if isinstance(value, dict):
+        return any(k in ('anyOf', 'oneOf', '$ref') or _conflicts_with_renderer(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_conflicts_with_renderer(item) for item in value)
+    return False
+
+
+def _filter_shown_default(schema: Dict[str, Any]) -> None:
+    """Pydantic adds optional defaults outside the annotated schema. Keep the runtime value intact."""
+    if _conflicts_with_renderer(schema.get('default')):
+        schema.pop('default')
+
+
 def _lookup_ref(ref: str, root: Dict[str, Any]) -> Any:
     """Return what a local reference (``#/$defs/Guest``) points to in ``root``; raises when it points nowhere."""
     if not ref.startswith('#/'):
@@ -134,9 +149,10 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
                 out[key] = [expand(child, open_refs) for child in value]
             elif key == '$ref':
                 continue  # replaced above
-            elif key in ('const', 'default', 'enum', 'examples', 'required', 'type') or not isinstance(
-                value, (dict, list)
-            ):
+            elif key in ('const', 'default', 'enum', 'examples'):
+                if not _conflicts_with_renderer(value):
+                    out[key] = value
+            elif key in ('required', 'type') or not isinstance(value, (dict, list)):
                 out[key] = value
         return out
 
@@ -535,7 +551,7 @@ class CrewBase(AgentBase):
                     # models routinely send "field": null for "not applicable".
                     field_defs[key] = (
                         Optional[annotation],
-                        Field(default=prop.get('default', None), description=desc),
+                        Field(default=prop.get('default'), description=desc, json_schema_extra=_filter_shown_default),
                     )
             if not field_defs:
                 return _NoArgsInput

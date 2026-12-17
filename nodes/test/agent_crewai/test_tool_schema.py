@@ -289,6 +289,50 @@ class TestNestedSchema:
         schema = {'type': 'object', 'properties': {'filters': {'type': 'object', 'properties': {'x': choice}}}}
         assert _shown(schema, 'filters')['properties']['x'][keyword] == choice[keyword]
 
+    @pytest.mark.parametrize(
+        'key,value',
+        [
+            ('examples', [{'anyOf': ['sale', 'clearance']}]),
+            ('examples', [{'oneOf': 1}]),
+            ('examples', [{'$ref': '#/$defs/Discount'}]),
+            ('default', {'tags': {'oneOf': ['sale']}}),
+            ('const', {'anyOf': ['sale']}),
+            ('enum', [{'anyOf': ['sale']}]),
+        ],
+    )
+    def test_literals_that_look_like_schemas_do_not_reach_the_renderer(self, key, value):
+        # CrewAI also walks JSON data as schemas. A literal union key can hide every argument.
+        tags = {'type': 'object', 'additionalProperties': True, key: value}
+        filters = {'type': 'object', 'properties': {'tags': tags, 'kind': {'enum': ['sale', 'clearance']}}}
+        schema = {'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}}
+
+        shown = _shown(schema, 'filters')['properties']
+        assert key not in shown['tags']
+        assert shown['kind']['enum'] == ['sale', 'clearance']
+        assert 'loyalty_id' in _shown(schema, 'guest')['properties']
+        assert tags[key] == value
+
+    @pytest.mark.parametrize('value', [{'anyOf': ['sale']}, {'oneOf': 1}, {'$ref': '#/$defs/Discount'}])
+    def test_unsafe_optional_default_is_hidden_but_still_used(self, value):
+        filters = {'type': 'object', 'properties': {'category': {'type': 'string'}}, 'default': value}
+        model = _schema_of({'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}})
+        props = model.model_json_schema()['properties']
+
+        assert 'default' not in props['filters']
+        assert 'category' in props['filters']['anyOf'][0]['properties']
+        assert 'guest' in props
+        assert model.model_validate({}).filters == value
+        assert model.model_validate({'filters': {'category': 'other'}}).filters == {'category': 'other'}
+
+    def test_safe_literals_are_still_shown(self):
+        tag = {'type': 'object', 'properties': {'code': {'type': 'string'}}, 'default': {'code': 'sale'}}
+        tag['examples'] = [{'code': 'sale'}, {'code': 'clearance'}]
+        model = _schema_of({'type': 'object', 'properties': {'tag': tag}})
+        shown = model.model_json_schema()['properties']['tag']
+
+        assert shown['default'] == tag['default']
+        assert shown['anyOf'][0]['examples'] == tag['examples']
+
     def test_references_are_replaced(self):
         schema = {
             'type': 'object',
