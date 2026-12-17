@@ -17,6 +17,7 @@ Key behavior to know:
 - The incoming question is **deep-copied** before processing, so shared question objects in fan-out pipelines are never mutated.
 - The query text is taken from the question's **first** question entry; a missing or whitespace-only query raises an error.
 - Documents whose `page_content` is missing, non-string, or whitespace-only are **silently skipped** (Cohere rejects whitespace-only documents). If no usable document content remains, the node raises an error.
+- Every document the question carries is reranked, including documents the caller put on the question they sent (on a `chat()` question, for example). They leave on the `documents` lane, and a Prompt node wired to that lane adds them to its prompt like any other document, although a Prompt node drops the caller's own documents when they arrive on a question.
 - Reranked documents preserve the original document `metadata`; the `score` field is replaced with Cohere's `relevance_score`.
 - The `min_score` filter is applied **after** the top-N cut, so you can receive fewer than `top_n` results.
 - Config validation only checks presence and format of required fields. It does **not** make a live API call, so a Cohere outage or rate limit at config time cannot surface a misleading error.

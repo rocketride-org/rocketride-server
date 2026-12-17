@@ -27,7 +27,7 @@
 import copy
 
 from rocketlib import IInstanceBase
-from ai.common.schema import Answer, Doc, Question, node_attachments
+from ai.common.schema import Answer, Doc, Question
 from .IGlobal import IGlobal
 
 
@@ -43,17 +43,21 @@ class IInstance(IInstanceBase):
         documents are written to the documents output lane, and an answer
         with the reranked documents is written to the answers output lane.
 
-        Only the documents an upstream node attached are reranked. Those the
-        caller put on the question they sent are not: re-emitted as new
-        documents they would reach a prompt node as if a node had found them.
+        Every document the question holds is reranked, those the caller put on
+        the question they sent included: ranking the documents it is given is
+        what this node is for, and the pipeline's author wired it to receive
+        them. The reranked documents are new objects that leave on the
+        documents lane (and as answer text on the answers lane), never on a
+        question, so a prompt node behind this one takes them as it takes any
+        document on its documents lane.
 
         Args:
             question: The incoming question.
 
         Raises:
             RuntimeError: The reranker was not initialized.
-            ValueError: The question has no text, no node-attached documents,
-                or none with content.
+            ValueError: The question has no text, no documents, or none with
+                content.
         """
         # Deep copy to avoid mutating the shared question object in fan-out pipelines
         question = copy.deepcopy(question)
@@ -75,9 +79,9 @@ class IInstance(IInstanceBase):
         if not isinstance(query_text, str) or not query_text.strip():
             raise ValueError('No query text found in question')
 
-        # The documents a node attached, never those the caller sent: what this
-        # node emits reaches a prompt node as a node's documents
-        documents = node_attachments(question, 'documents')
+        # Every document the question holds, whoever attached it: the author
+        # wired this node to rank what the question carries
+        documents = question.documents or []
         if not documents:
             raise ValueError('No documents found in question to rerank')
 
