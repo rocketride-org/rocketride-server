@@ -58,7 +58,7 @@ function fakeWindow(search: string, hash = ''): SettingsLinkWindow & { urls: str
 
 test('the link names the section, decoded once, and leaves the rest of the query; an empty link still comes off', () => {
 	assert.deepEqual(splitSettingsLink(AUTH_QUERY), { section: 'agent-connections:agent:dev%3AdocBrain', search: '?appid=rocketride.pipeBuilder' });
-	assert.deepEqual(splitSettingsLink('?settings=environment'), { section: 'environment', search: '' });
+	assert.deepEqual(splitSettingsLink('?settings=account:profile'), { section: 'account:profile', search: '' });
 	// An empty link names no section but still comes off the query
 	assert.deepEqual(splitSettingsLink('?settings=&appid=x'), { section: null, search: '?appid=x' });
 	assert.deepEqual(splitSettingsLink('?settings=%20%20'), { section: null, search: '' });

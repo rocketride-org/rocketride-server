@@ -406,9 +406,9 @@ pipeline it is ordinary text: neither the server, the engine nor a client fills 
 setting takes it as it takes any other text (a setting that must be a number refuses it). A node that reads
 it as a key or a URL gets those characters, not a value. The engine's `$ENV[...]` macro is
 refused at validate and every start, naming the node and the field, its sentence ending "Put
-the value in the node's settings or its connection." The
-org, team and user variables on their settings page are still stored and shown, but no pipeline
-reads them.
+the value in the node's settings or its connection." Stored org, team and user environment
+variables have been removed: nothing reads them, and the account calls that read or wrote them
+are refused.
 
 Every value goes in one of three places:
 
@@ -429,6 +429,11 @@ Every value goes in one of three places:
 3. **A value that should vary per request is a pipeline parameter:** a field the node marks
    `"param": true`, mapped in the pipeline's `parameters` and passed per call with
    `submit`/`pipe`/`send` params. Only a param field can be one, and never a secret.
+   Each entry of the map points a public name at one setting, `"<public name>": "<nodeId>.<setting>"`.
+   When more than one setting of the node carries the short name (a setting each choice of a
+   selector has, such as `windowSize` under `iqr`, `rolling_avg` and `z_score`), write the
+   specific path: `"window": "det.iqr.windowSize"`. Validate, publish and start refuse the short
+   form (`det.windowSize`) with `is ambiguous: name one of ...`, listing each path it could mean.
 
 Two kinds of field are always written in:
 

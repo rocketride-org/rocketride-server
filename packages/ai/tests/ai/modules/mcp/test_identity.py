@@ -126,7 +126,7 @@ async def test_caller_auth_contextvar_survives_into_sdk_dispatch(monkeypatch):
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -142,6 +142,21 @@ async def test_caller_auth_contextvar_survives_into_sdk_dispatch(monkeypatch):
 
 
 _JWT_MCP_PROJECT = '999000111222333444'
+_JWT_ISSUER = 'https://auth.rocketride.ai'  # oauth_resource.DEFAULT_AUTHORIZATION_SERVER
+
+
+def _make_e2e_jwt(private_key, *, aud=_JWT_MCP_PROJECT, iss=_JWT_ISSUER, expires_in=3600, sub='e2e-oauth-caller'):
+    """Mint a Zitadel-shaped access token, mirroring test_auth.py's `make_token`."""
+    import time
+
+    import jwt
+
+    now = int(time.time())
+    return jwt.encode(
+        {'iss': iss, 'sub': sub, 'aud': aud, 'iat': now, 'exp': now + expires_in},
+        private_key,
+        algorithm='RS256',
+    )
 
 
 @pytest.mark.asyncio
@@ -166,7 +181,7 @@ async def test_rejected_request_builds_no_engine_client_and_leaves_caller_auth_u
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -272,7 +287,7 @@ def _recording_factory(built):
     from .conftest import FakeEngineClient
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 

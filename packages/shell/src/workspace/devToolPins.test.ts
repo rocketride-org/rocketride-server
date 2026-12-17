@@ -22,13 +22,12 @@
 // =============================================================================
 
 // =============================================================================
-// DEV TOOL PINS — a workspace with no list reads the default with the Playground
+// DEV TOOL PINS — the module list's reader, writer and edits
 // =============================================================================
 //
-// Until the first install, removal or move, a workspace's toolbar is today's
-// default (the host's builtins) with the Playground after them, where a first
-// install would put it. The first write stores the list, and from then on the
-// stored list is read as it is, even when it is empty.
+// The default list and when it is saved, the list made whole (Files at the
+// top, Modules at the bottom), and the edits every chrome makes: install,
+// remove, move, and the one-time offer of a setting-controlled built-in.
 // =============================================================================
 
 // The shell tsconfig deliberately keeps the browser surface node-free
@@ -37,92 +36,183 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyContainerOrder, containerIdOf, DEFAULT_STORE_TOOL_PINS, DEV_TOOL_PINS_KEY, hasDevToolPins, keepDefaultStoreTools, orderByPins, readDevToolPinsOrDefault, storeToolIds } from './devToolPins';
-
-/** A host's builtins as Rocket Builder materialises them on a first install. */
-const BUILTINS = ['builtin.apps', 'builtin.nodes', 'builtin.pipelines'];
+import { addModule, containerIdOf, DEFAULT_MODULE_LIST, DEV_TOOL_PINS_KEY, FILES_MODULE, MODULES_MODULE, moveModule, offerModule, readModuleList, removeModule, saveModuleList, storeToolIds, writeModuleList } from './devToolPins';
+import type { ModuleListStore } from './devToolPins';
 
 /** The Playground's app id, as the manifest lists it. */
 const PLAYGROUND = 'rocketride.playground';
 
-test('only a stored list counts: absent and unreadable are no list, an empty list is one', () => {
-	assert.equal(hasDevToolPins(undefined), false);
-	assert.equal(hasDevToolPins({}), false);
-	assert.equal(hasDevToolPins({ [DEV_TOOL_PINS_KEY]: undefined }), false);
-	assert.equal(hasDevToolPins({ [DEV_TOOL_PINS_KEY]: 'rocketride.sql' }), false);
-	assert.equal(hasDevToolPins({ [DEV_TOOL_PINS_KEY]: [] }), true);
-	assert.equal(hasDevToolPins({ [DEV_TOOL_PINS_KEY]: ['rocketride.sql'] }), true);
+/** The SQL tool's app id. */
+const SQL = 'rocketride.sql';
+
+/** Source Control's list entry. */
+const SCM = 'builtin.scm';
+
+/** The record of Source Control's offer. */
+const SCM_OFFERED = 'sourceControlOffered';
+
+/** A prefs bag that reads empty until `load` hands it the workspace file's values, as a mirrored store does. */
+function fakeStore(): { store: ModuleListStore; load: (file: Record<string, unknown>) => void; writes: number } {
+	let values: Record<string, unknown> = {};
+	let resolveReady!: () => void;
+	const ready = new Promise<void>((resolve) => (resolveReady = resolve));
+	const fake = {
+		writes: 0,
+		store: {
+			ready,
+			snapshot: () => values,
+			set: (key: string, value: unknown) => {
+				values = { ...values, [key]: value };
+				fake.writes += 1;
+			},
+		},
+		load: (file: Record<string, unknown>) => {
+			values = { ...file };
+			resolveReady();
+		},
+	};
+	return fake;
+}
+
+/** The stored list in a fake store. */
+function stored(store: ModuleListStore): unknown {
+	return store.snapshot()[DEV_TOOL_PINS_KEY];
+}
+
+// ── 3. The default list ─────────────────────────────────────────────────────
+
+test('the default is Files, Agent, Apps, Pipelines, Nodes, Modules, and no Playground', () => {
+	assert.deepEqual(DEFAULT_MODULE_LIST, ['builtin.explorer', 'builtin.agent', 'builtin.apps', 'builtin.pipelines', 'builtin.nodes', 'builtin.toolStore']);
+	assert.deepEqual(DEFAULT_MODULE_LIST.map(containerIdOf), ['explorer', 'agent', 'apps', 'pipelines', 'nodes', 'toolStore']);
+	assert.ok(!DEFAULT_MODULE_LIST.includes(PLAYGROUND));
+	assert.deepEqual(storeToolIds(DEFAULT_MODULE_LIST), [], 'the default loads no catalog module');
 });
 
-test('a workspace with no list reads as the builtins with the Playground after them', () => {
-	assert.deepEqual(readDevToolPinsOrDefault({}, BUILTINS), [...BUILTINS, PLAYGROUND]);
-	assert.deepEqual(readDevToolPinsOrDefault(undefined, BUILTINS), [...BUILTINS, PLAYGROUND]);
-	// A host that cannot know its builtins (the VS Code extension host) reads the Playground alone
-	assert.deepEqual(readDevToolPinsOrDefault({}, []), [PLAYGROUND]);
-	// The store tools a host loads for it: the Playground
-	assert.deepEqual(storeToolIds(readDevToolPinsOrDefault({}, BUILTINS)), [PLAYGROUND]);
-	// The rail's containers, in the order the toolbar shows them
-	assert.deepEqual(readDevToolPinsOrDefault({}, BUILTINS).map(containerIdOf), ['apps', 'nodes', 'pipelines', `tool:${PLAYGROUND}`]);
+test('an empty or absent list reads as the default', () => {
+	assert.deepEqual(readModuleList(undefined), DEFAULT_MODULE_LIST);
+	assert.deepEqual(readModuleList({}), DEFAULT_MODULE_LIST);
+	assert.deepEqual(readModuleList({ [DEV_TOOL_PINS_KEY]: [] }), DEFAULT_MODULE_LIST);
+	assert.deepEqual(readModuleList({ [DEV_TOOL_PINS_KEY]: 'not a list' }), DEFAULT_MODULE_LIST);
+	// A fresh list each read: changing one changes nothing shared
+	readModuleList({}).push(SQL);
+	assert.deepEqual(readModuleList({}), DEFAULT_MODULE_LIST);
 });
 
-test('a stored list is read as it is: the default never comes back', () => {
-	const arranged = ['builtin.pipelines', 'rocketride.sql', 'builtin.apps'];
-	assert.deepEqual(readDevToolPinsOrDefault({ [DEV_TOOL_PINS_KEY]: arranged }, BUILTINS), arranged);
-	assert.deepEqual(readDevToolPinsOrDefault({ [DEV_TOOL_PINS_KEY]: [] }, BUILTINS), []);
-	assert.deepEqual(readDevToolPinsOrDefault({ [DEV_TOOL_PINS_KEY]: [PLAYGROUND, 'rocketride.sql'] }, BUILTINS), [PLAYGROUND, 'rocketride.sql']);
+test('the default is saved, and only once the workspace file has loaded', async () => {
+	const fake = fakeStore();
+	const saved = saveModuleList(fake.store);
+	await Promise.resolve();
+	assert.equal(fake.writes, 0, 'nothing is written while the bag reads empty');
+	fake.load({});
+	await saved;
+	assert.deepEqual(stored(fake.store), DEFAULT_MODULE_LIST);
 });
 
-test('the default is a fresh list each read: writing to it changes nothing shared', () => {
-	const first = readDevToolPinsOrDefault({}, BUILTINS);
-	first.push('rocketride.sql');
-	assert.deepEqual(readDevToolPinsOrDefault({}, BUILTINS), [...BUILTINS, PLAYGROUND]);
-	assert.deepEqual(DEFAULT_STORE_TOOL_PINS, [PLAYGROUND]);
-	assert.deepEqual(BUILTINS, ['builtin.apps', 'builtin.nodes', 'builtin.pipelines']);
+test('a save before the load keeps the real list the file holds', async () => {
+	const fake = fakeStore();
+	const saved = saveModuleList(fake.store);
+	const real = [FILES_MODULE, 'builtin.pipelines', SQL, MODULES_MODULE];
+	fake.load({ [DEV_TOOL_PINS_KEY]: real });
+	await saved;
+	assert.deepEqual(stored(fake.store), real);
+	assert.equal(fake.writes, 0, 'a whole stored list is not written again');
 });
 
-test('an install or a move from the default stores the Playground where it showed', () => {
-	// An install appends to the list the rail shows
-	const installed = [...readDevToolPinsOrDefault({}, BUILTINS), 'rocketride.sql'];
-	assert.deepEqual(readDevToolPinsOrDefault({ [DEV_TOOL_PINS_KEY]: installed }, BUILTINS), [...BUILTINS, PLAYGROUND, 'rocketride.sql']);
-	// A move folds the new order into it; the Playground keeps its place among the rest
-	const moved = applyContainerOrder(['pipelines', 'apps', 'nodes', `tool:${PLAYGROUND}`], readDevToolPinsOrDefault({}, BUILTINS));
-	assert.deepEqual(moved, ['builtin.pipelines', 'builtin.apps', 'builtin.nodes', PLAYGROUND]);
-	// A move in a chrome that does not show the Playground (the server does not list it) keeps it waiting in the list
-	const unlisted = applyContainerOrder(['nodes', 'apps', 'pipelines'], readDevToolPinsOrDefault({}, BUILTINS));
-	assert.deepEqual(unlisted, ['builtin.nodes', 'builtin.apps', 'builtin.pipelines', PLAYGROUND]);
+test('Modules cannot be removed, so a saved list is never empty again', async () => {
+	assert.equal(removeModule(MODULES_MODULE)(DEFAULT_MODULE_LIST), null);
+	const fake = fakeStore();
+	fake.load({});
+	// An edit that drops everything still saves Files and Modules
+	await writeModuleList(fake.store, () => []);
+	assert.deepEqual(stored(fake.store), [FILES_MODULE, MODULES_MODULE]);
+	assert.deepEqual(readModuleList(fake.store.snapshot()), [FILES_MODULE, MODULES_MODULE]);
 });
 
-/** Rocket Builder's rail as it declares it: Explorer first, the tools before Dev Tools. */
-const RAIL = ['explorer', 'scm', 'apps', 'nodes', 'pipelines', `tool:${PLAYGROUND}`, 'tool:rocketride.sql', 'toolStore'].map((id) => ({ id }));
-const order = (pins: string[]): string[] => orderByPins(RAIL, pins).map((c) => c.id);
+// ── 4. Listed and shown ─────────────────────────────────────────────────────
 
-test('orderByPins: a list that names only some containers leaves the rest where they were (Explorer stays first after an install)', () => {
-	// What a first install writes: the builtin tools, then the tools
-	assert.deepEqual(
-		order([...BUILTINS, PLAYGROUND, 'rocketride.sql']),
-		RAIL.map((c) => c.id)
-	);
-	// Two named containers swap their slots; nothing else moves
-	assert.deepEqual(order(['builtin.pipelines', 'builtin.apps']), ['explorer', 'scm', 'pipelines', 'nodes', 'apps', `tool:${PLAYGROUND}`, 'tool:rocketride.sql', 'toolStore']);
+test('a stored list that lacks Files gets it at the top', () => {
+	assert.deepEqual(readModuleList({ [DEV_TOOL_PINS_KEY]: ['builtin.apps', MODULES_MODULE] }), [FILES_MODULE, 'builtin.apps', MODULES_MODULE]);
 });
 
-test('orderByPins: a container the list never named keeps its declared slot', () => {
-	// The list predates Source Control: it stays second, not last
-	const before = ['builtin.explorer', 'builtin.apps', 'builtin.nodes', 'builtin.pipelines', PLAYGROUND, 'rocketride.sql', 'builtin.toolStore'];
-	assert.deepEqual(
-		order(before),
-		RAIL.map((c) => c.id)
-	);
+test('a stored list that lacks Modules gets it at the bottom', () => {
+	assert.deepEqual(readModuleList({ [DEV_TOOL_PINS_KEY]: [FILES_MODULE, 'builtin.apps', SQL] }), [FILES_MODULE, 'builtin.apps', SQL, MODULES_MODULE]);
+	// Lacking both: one at each end
+	assert.deepEqual(readModuleList({ [DEV_TOOL_PINS_KEY]: ['builtin.nodes'] }), [FILES_MODULE, 'builtin.nodes', MODULES_MODULE]);
 });
 
-test('keepDefaultStoreTools: a first write keeps the Playground it could not draw, before Dev Tools', () => {
-	const folded = applyContainerOrder(['nodes', 'explorer', 'scm', 'apps', 'pipelines', 'toolStore'], []);
-	assert.deepEqual(keepDefaultStoreTools(folded), ['builtin.nodes', 'builtin.explorer', 'builtin.scm', 'builtin.apps', 'builtin.pipelines', PLAYGROUND, 'builtin.toolStore']);
-	// With no Dev Tools container, last
-	assert.deepEqual(keepDefaultStoreTools(['builtin.apps']), ['builtin.apps', PLAYGROUND]);
-	// Already there (the chrome drew it): unchanged, and a copy
-	const drawn = ['builtin.apps', PLAYGROUND, 'builtin.toolStore'];
-	const kept = keepDefaultStoreTools(drawn);
-	assert.deepEqual(kept, drawn);
-	assert.notEqual(kept, drawn);
+test('a stored list is otherwise read as it is: its order, its entries, nothing from the catalog', () => {
+	const arranged = ['builtin.pipelines', MODULES_MODULE, SQL, FILES_MODULE, PLAYGROUND];
+	assert.deepEqual(readModuleList({ [DEV_TOOL_PINS_KEY]: arranged }), arranged);
+	// Each entry once, in its first place
+	assert.deepEqual(readModuleList({ [DEV_TOOL_PINS_KEY]: [FILES_MODULE, SQL, MODULES_MODULE, SQL] }), [FILES_MODULE, SQL, MODULES_MODULE]);
+});
+
+test('a catalog module enters the list when it is installed, at the end', async () => {
+	assert.deepEqual(addModule(SQL)(DEFAULT_MODULE_LIST), [...DEFAULT_MODULE_LIST, SQL]);
+	assert.equal(addModule(SQL)([...DEFAULT_MODULE_LIST, SQL]), null, 'installed already: no change');
+	const fake = fakeStore();
+	fake.load({});
+	await writeModuleList(fake.store, addModule(SQL));
+	assert.deepEqual(stored(fake.store), [...DEFAULT_MODULE_LIST, SQL]);
+});
+
+test('an install made before the load lands in the stored list, not in the default', async () => {
+	const fake = fakeStore();
+	const installed = writeModuleList(fake.store, addModule(SQL));
+	fake.load({ [DEV_TOOL_PINS_KEY]: [FILES_MODULE, 'builtin.apps', MODULES_MODULE] });
+	await installed;
+	assert.deepEqual(stored(fake.store), [FILES_MODULE, 'builtin.apps', MODULES_MODULE, SQL]);
+});
+
+test('removing a module takes it out of the list; a module the list lacks changes nothing', () => {
+	assert.deepEqual(removeModule('builtin.agent')(DEFAULT_MODULE_LIST), DEFAULT_MODULE_LIST.filter((id) => id !== 'builtin.agent'));
+	assert.equal(removeModule(SQL)(DEFAULT_MODULE_LIST), null);
+});
+
+test('a move puts one module beside another; every other entry, a hidden one included, keeps its place', () => {
+	const list = [FILES_MODULE, SCM, 'builtin.agent', 'builtin.apps', MODULES_MODULE];
+	// Source Control is hidden while the drag happens: the chrome moves Apps above the Agent
+	assert.deepEqual(moveModule('builtin.apps', 'builtin.agent', false)(list), [FILES_MODULE, SCM, 'builtin.apps', 'builtin.agent', MODULES_MODULE]);
+	assert.deepEqual(moveModule(FILES_MODULE, MODULES_MODULE, true)(list), [SCM, 'builtin.agent', 'builtin.apps', MODULES_MODULE, FILES_MODULE]);
+	assert.equal(moveModule('builtin.apps', 'builtin.apps', true)(list), null);
+	assert.equal(moveModule(SQL, 'builtin.apps', true)(list), null, 'a module the list lacks is not moved into it');
+});
+
+test('a setting-controlled built-in is added at the end the first time its setting shows it', async () => {
+	const fake = fakeStore();
+	fake.load({ [DEV_TOOL_PINS_KEY]: [...DEFAULT_MODULE_LIST, SQL] });
+	await offerModule(fake.store, SCM, SCM_OFFERED);
+	assert.deepEqual(stored(fake.store), [...DEFAULT_MODULE_LIST, SQL, SCM]);
+	assert.equal(fake.store.snapshot()[SCM_OFFERED], true);
+});
+
+test('a setting-controlled built-in the person removed is not added again', async () => {
+	const fake = fakeStore();
+	fake.load({});
+	await offerModule(fake.store, SCM, SCM_OFFERED);
+	await writeModuleList(fake.store, removeModule(SCM));
+	assert.ok(!readModuleList(fake.store.snapshot()).includes(SCM));
+	// The setting shows it again (the workspace goes back to manual commit)
+	await offerModule(fake.store, SCM, SCM_OFFERED);
+	assert.ok(!readModuleList(fake.store.snapshot()).includes(SCM));
+});
+
+test('a setting-controlled built-in already in the list keeps its place when offered', async () => {
+	const fake = fakeStore();
+	const list = [FILES_MODULE, SCM, 'builtin.agent', MODULES_MODULE];
+	fake.load({ [DEV_TOOL_PINS_KEY]: list });
+	await offerModule(fake.store, SCM, SCM_OFFERED);
+	assert.deepEqual(stored(fake.store), list);
+	assert.equal(fake.store.snapshot()[SCM_OFFERED], true);
+});
+
+test('an offer made before the load waits for it', async () => {
+	const fake = fakeStore();
+	const offered = offerModule(fake.store, SCM, SCM_OFFERED);
+	await Promise.resolve();
+	assert.equal(fake.writes, 0);
+	// The file records an earlier offer, and the person removed the module since
+	fake.load({ [DEV_TOOL_PINS_KEY]: [...DEFAULT_MODULE_LIST], [SCM_OFFERED]: true });
+	await offered;
+	assert.equal(fake.writes, 0);
 });

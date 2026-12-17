@@ -578,6 +578,13 @@ def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(c
     assert '***' in preview
 
 
+# A ratio of two times, so both sides must run untraced: `full` takes it out of the quick suite, which runs under
+# --cov of packages/ai/src/ai. There the masked side (credential_scrub.py, inside the measured source) pays the
+# coverage tracer on every line and the plain side (a loop in this file, outside it) pays nothing: the ratio reads
+# about 2.3 for code that measures 1.5 untraced, and 4.63 was read on a CI runner against the bound of 3.
+# @pytest.mark.no_cover does not help: under xdist the tracer stays installed in the test (2.3 with it too).
+
+
 def _least(*cases, rounds=101):
     """
     The least wall time of one pass over each ``(run, lines)`` case, over ``rounds`` passes alternated on this worker.

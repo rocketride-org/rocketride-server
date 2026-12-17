@@ -23,7 +23,7 @@
 /**
  * node:test suite for the shell's built-in settings sources: with only the
  * shell's built-ins loaded (no app module, no connection) the realm lists
- * the Agent Connections group at order 25, between Environment Variables and
+ * the Agent Connections group at order 25, between Account and
  * Integrations, and a Settings link for an agent (the server's
  * TASK_AUTH_REQUIRED `authUrl`) names that agent's section of the group,
  * whose page is the agent's. Run via `./builder shell:test`.

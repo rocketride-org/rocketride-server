@@ -16,9 +16,6 @@ from ai.modules.mcp.tools import integrations
 
 from .conftest import FakeEngineClient
 
-#: The account variables the definitions below still name; the caller has every one.
-_VARIABLES = ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY', 'ROCKETRIDE_PINECONE_APIKEY']
-
 
 def _listing(definitions):
     """The services list the server serves for ``definitions``.
@@ -106,7 +103,7 @@ def test_list_integrations_description_names_the_set_on_the_node_status_and_no_v
 
 @pytest.mark.asyncio
 async def test_list_integrations_bare_lists_only_credentialed_nodes():
-    engine = _engine(_catalog_definitions(), env_keys=_VARIABLES)
+    engine = _engine(_catalog_definitions())
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -120,8 +117,6 @@ async def test_list_integrations_bare_lists_only_credentialed_nodes():
         {'name': 'store_pinecone', 'title': 'Pinecone', 'status': 'set on the node'},
         {'name': 'store_qdrant', 'title': 'Qdrant', 'status': 'set on the node'},
     ]
-    # The caller's variables are never read, whatever they hold
-    assert engine.get_environment_keys_calls == 0
 
 
 @pytest.mark.asyncio
@@ -155,25 +150,12 @@ async def test_list_integrations_bare_lists_a_node_by_its_listed_secrets_not_its
     assert [row['name'] for row in result['integrations']] == ['ocr', 'store_pinecone']
 
 
-async def test_list_integrations_does_not_depend_on_a_variable_read():
-    # A variable read that would fail changes nothing: none is made
-    engine = _engine(_catalog_definitions(), env_keys=RuntimeError('scope denied'))
-    registry = ToolRegistry()
-    integrations.register(registry)
-
-    result = await registry.handler('list_integrations')(engine, None, {})
-
-    assert result['ok'] is True
-    assert {row['status'] for row in result['integrations']} == {'set on the node'}
-    assert engine.get_environment_keys_calls == 0
-
-
 # --- name detail --------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_list_integrations_detail_of_a_secret_only_node_names_its_settings():
-    engine = _engine(_catalog_definitions(), env_keys=_VARIABLES)
+    engine = _engine(_catalog_definitions())
     registry = ToolRegistry()
     integrations.register(registry)
 
@@ -193,7 +175,6 @@ async def test_list_integrations_detail_of_a_secret_only_node_names_its_settings
             'docs': 'https://qdrant.tech/documentation/',
         },
     }
-    assert engine.get_environment_keys_calls == 0
     # The detail reads that one node's full definition, and not the list
     assert engine.get_service_calls == ['store_qdrant']
     assert engine.get_services_calls == 0
@@ -213,11 +194,11 @@ async def test_list_integrations_detail_of_a_node_with_no_credential_is_bad_requ
 
 
 @pytest.mark.asyncio
-async def test_no_reply_of_the_catalog_or_the_tool_holds_a_placeholder_with_the_variables_present():
-    # The caller has every variable the definitions name: a catalog that still
-    # wired variables would answer ${ROCKETRIDE_...} for each node here
+async def test_no_reply_of_the_catalog_or_the_tool_holds_a_placeholder():
+    # A catalog that still wired the variables the definitions name would
+    # answer ${ROCKETRIDE_...} for each node here
     definitions = _catalog_definitions()
-    engine = _engine(definitions, env_keys=_VARIABLES)
+    engine = _engine(definitions)
     registry = ToolRegistry()
     integrations.register(registry)
     handler = registry.handler('list_integrations')
@@ -405,7 +386,6 @@ def _openai_record(**extra):
 
 def _connection_engine(definitions=None, **overrides):
     kwargs = {
-        'env_keys': _VARIABLES,
         # xai is not served here; anthropic is served but nobody has one
         'credential_types': [{'type': 'openai', 'label': 'OpenAI'}, {'type': 'anthropic', 'label': 'Anthropic'}],
         # The record is the caller's home team's, so it serves their own runs
@@ -437,11 +417,10 @@ async def test_list_integrations_lists_connection_nodes_with_their_readiness():
     assert by_name['store_pinecone']['status'] == 'set on the node'
     assert 'connection' not in by_name['store_pinecone']
     # Three round trips whatever the number of types: types, one unfiltered
-    # list and the context; and no variable read
+    # list and the context
     assert engine.credential_types_calls == 1
     assert engine.credential_list_calls == 1
     assert engine.credential_context_calls == 1
-    assert engine.get_environment_keys_calls == 0
 
 
 @pytest.mark.asyncio
@@ -510,5 +489,3 @@ async def test_list_integrations_detail_of_a_connection_node_names_connections_o
     reply = json.dumps(result)
     for leaked in ('https://private.example', 'team-secret-id', 'Research'):
         assert leaked not in reply, leaked
-    # A connection node needs no variable read
-    assert engine.get_environment_keys_calls == 0

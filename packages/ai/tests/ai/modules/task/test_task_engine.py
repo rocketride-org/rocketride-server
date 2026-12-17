@@ -2561,8 +2561,8 @@ def test_filter_subprocess_env_opt_in_names_and_prefixes():
     }
 
 
-def test_filter_subprocess_env_ignores_caller_writable_opt_in():
-    """ROCKETRIDE_* is writable by any authenticated client (account set_env),
+def test_filter_subprocess_env_ignores_an_opt_in_in_the_clients_namespace():
+    """ROCKETRIDE_* is the clients' namespace, not the server's settings,
     so an opt-in spelled there must have no effect (and the name itself passes no more than any other there).
     """
     env = filter_subprocess_env(

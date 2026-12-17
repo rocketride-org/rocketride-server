@@ -137,6 +137,27 @@ class _FakeLogApi:
         return self._session
 
 
+class _FakeCredentialsApi:
+    """Stand-in for RocketRideClient.credentials (the rrext_credentials sub-API)."""
+
+    def __init__(self) -> None:
+        self.types_calls = 0
+        self.list_calls = []
+        self.context_calls = 0
+
+    async def types(self) -> list:
+        self.types_calls += 1
+        return [{'type': 'openai', 'label': 'OpenAI', 'description': '', 'fields': []}]
+
+    async def list(self, *, type=None, scope=None, status=None) -> list:
+        self.list_calls.append({'type': type, 'scope': scope, 'status': status})
+        return [{'id': 'c1', 'name': 'Mine', 'scope': 'user', 'type': 'openai', 'status': 'active'}]
+
+    async def context(self) -> dict:
+        self.context_calls += 1
+        return {'user': {'id': 'u1', 'name': 'User'}, 'homeTeam': {'id': 't1', 'name': 'Home'}}
+
+
 class _FakeUnderlyingClient:
     """Stand-in for RocketRideClient that records lifecycle calls without any I/O."""
 
@@ -151,6 +172,7 @@ class _FakeUnderlyingClient:
         self.fs_get_url_calls = []
         self.deploy = _FakeDeployApi()
         self.log = _FakeLogApi()
+        self.credentials = _FakeCredentialsApi()
 
     async def connect(self) -> None:
         self.connect_calls += 1

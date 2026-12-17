@@ -1336,6 +1336,7 @@ def stand_in(monkeypatch):
     module.LISTS = [[0]]
     module.NESTED_TABLE = {'a': [0]}
     module.NESTED_PAIRS = [('a', [0])]
+    module.DEEP_LISTS = [[[0]], [[0]]]  # sum() decomposes each item's own contents into the running total, #4304
     held = [0]
     module.ITER = iter([held])
     module.ULIST = collections.UserList([[0]])
@@ -1345,6 +1346,17 @@ def stand_in(monkeypatch):
     module.TYPE_MRO = vars(type)['mro']
     module.READ = functools.partial(int)  # a callable the module holds
     module.BUILTINS_OF = lambda: vars(builtins)  # a call that hands out Python's builtins dict
+
+    class Addable:
+        """A type _guarded_binop does not recognise: its own + makes a brand-new instance every time."""
+
+        def __init__(self, n):
+            self.n = n
+
+        def __add__(self, other):
+            return Addable(self.n + other.n)
+
+    module.ADDABLE_CONST = Addable(1)
 
     class Backwards(list):
         """A list whose reverse order is its own."""
@@ -1394,6 +1406,7 @@ def stand_in(monkeypatch):
     assert module.NESTED == ([0],) and module.NESTED_SET == ({0},) and Holder.shared == [0]
     assert module.MODS == [os] and module.PAIR == ('os', os)
     assert module.LISTS == [[0]] and module.NESTED_TABLE == {'a': [0]} and module.NESTED_PAIRS == [('a', [0])]
+    assert module.DEEP_LISTS == [[[0]], [[0]]]
     assert held == [0] and module.ULIST == [[0]] and module.ENUMS == (enum.Enum,)
     assert module.DICTS == [{'k': 0}] and module.MODKEYS == {os: 1} and backwards_item == [9]
 
@@ -1488,6 +1501,341 @@ def test_copy_by_a_builtin_or_a_slice_keeps_the_items_the_script_did_not_create(
     out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
     assert _refused(out)
     assert 'copy.deepcopy(x)' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'x = (h.LISTS + [])[0]',
+        'x = (h.NESTED + (1,))[0]',
+        'x = (h.NESTED_TABLE | {})["a"]',
+        'x = sum(h.DEEP_LISTS, [])[0]',
+        'x = sum([h.LISTS], [])[0]',
+        'x = sum([[1]], h.LISTS)[0]',
+        'x = (h.ULIST + [])[0]',
+        'x = [*h.LISTS][0]',
+        'x = (*h.NESTED,)[0]',
+        'def f(*a):\n    return a\nx = f(*h.LISTS)[0]',
+        'x = {**h.NESTED_TABLE}["a"]',
+        'def f(**k):\n    return k\nx = f(**h.NESTED_TABLE)["a"]',
+    ],
+)
+def test_operator_or_spread_on_an_object_the_script_did_not_create_keeps_the_items_refused(stand_in, body):
+    """A plain operator and `*`/`**` spread run past every attribute/item guard in C (#4304): the result's own
+    container is the script's, but the items it pulls out of state a module holds stay refused for change,
+    exactly as a builtin's or a slice's copy already is.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nx[0] = 1\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'copy.deepcopy(x)' in out['stderr']
+
+
+def test_operator_does_not_refuse_an_item_the_operator_itself_drops(stand_in):
+    """``h.MODS * 0`` never hands any of MODS's items back (CodeRabbit review of #4428): the module inside MODS
+    must not be refused merely for sitting in the foreign operand when the operator itself discards it.
+    """
+    out = execute_sandboxed(f'import {_STAND_IN} as h\nresult = h.MODS * 0', allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == []
+
+
+def test_mapping_spread_refuses_a_foreign_non_mapping_the_same_as_the_scripts_own(stand_in):
+    """``**`` needs ``.keys()``, native or guarded (CodeRabbit review of #4428): a foreign list of pairs is
+    refused the same way the script's own already is, even though ``dict()`` itself would accept one.
+    """
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'hit = False\n'
+        'try:\n'
+        '    x = {**h.NESTED_PAIRS}\n'
+        'except TypeError:\n'
+        '    hit = True\n'
+        'result = hit'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('x = [1] + [2]\nresult = x', [1, 2]),
+        ('x = (1,) + (2,)\nresult = x', '(1, 2)'),
+        ('x = {"a": 1} | {"b": 2}\nresult = x', {'a': 1, 'b': 2}),
+        ('result = sum([[1], [2]], [])', [1, 2]),
+        ('result = [*[1, 2]]', [1, 2]),
+        ('result = (*[1, 2],)', '(1, 2)'),
+        ('def f(*a):\n    return a\nresult = f(*[1, 2])', '(1, 2)'),
+        ('result = {**{"a": 1}, "b": 2}', {'a': 1, 'b': 2}),
+        ('def f(**k):\n    return k\nresult = f(**{"a": 1})', {'a': 1}),
+    ],
+)
+def test_plain_operators_and_spread_on_the_scripts_own_values_still_work(code, expected):
+    """The #4304 AST transform wraps every BinOp, Starred and **-keyword node; ordinary use is unaffected.
+
+    A tuple result comes back as its repr (a str), not a tuple: execute_sandboxed only passes through
+    str/int/float/bool/list/dict/None as they are.
+    """
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_operator_checks_a_dict_unions_surviving_key_even_when_its_value_is_overridden():
+    """A dict union keeps a surviving key's own object in the result even where the other operand's value for
+    it wins (CPython's dict union never swaps out a surviving key's object, only its paired value): the key
+    must get the item check in its own right, not only when its paired value also happened to survive, or a
+    foreign key whose value lost to the other operand's would go through unchecked (a review of #4428 found
+    the two gated together).
+
+    Called directly, not through a sandboxed script: extracting a disallowed module's reference into a bare
+    variable first, to build the colliding operand, would itself already be refused on that line, before the
+    union this test is about ever runs (the same review's own finding, about an earlier version of this test).
+    """
+    import ai.common.sandbox as sandbox
+
+    key = object()
+    foreign_dict = {key: ['original']}
+    foreign = {id(foreign_dict): foreign_dict}
+    result = sandbox._guarded_binop('|=', foreign_dict, {key: ['overridden']}, foreign=foreign)
+    assert result == {key: ['overridden']}
+    assert id(key) in foreign
+
+
+def test_operator_dict_union_does_not_check_a_discarded_equal_but_distinct_key():
+    """CPython's dict union keeps the LEFT operand's key object for a key both operands share (only the value
+    comes from the right operand): a right-hand key that is merely equal, not identical, to a surviving left-hand
+    key is never itself stored in the result. Telling survival by ``key in result`` (equality) instead of by
+    identity would treat that discarded right-hand key as surviving too, checking (and possibly refusing) an
+    object the result never actually exposes (a review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Dupe:
+        """Two instances compare equal and hash alike, but are not the same object."""
+
+        def __eq__(self, other):
+            return isinstance(other, Dupe)
+
+        def __hash__(self):
+            return 42
+
+    left_key, right_key = Dupe(), Dupe()
+    left_dict = {left_key: 'a'}
+    right_dict = {right_key: 'b'}
+    foreign = {id(left_dict): left_dict, id(right_dict): right_dict}
+    result = sandbox._guarded_binop('|=', left_dict, right_dict, foreign=foreign)
+    assert result == {left_key: 'b'}
+    assert id(left_key) in foreign
+    assert id(right_key) not in foreign
+
+
+def test_operator_dict_union_checks_a_surviving_value_under_a_discarded_key():
+    """A dict union's value check must not be nested under its key's own survival: for a key both operands
+    share, the LEFT operand's key object is what survives (CPython never swaps it out), but the RIGHT operand's
+    value is what wins. Checking the winning value only when ``id(key) in retained_keys`` is true for the SAME
+    operand's own key would never check it at all for the right operand, since its key is never the one that
+    survives — only the left operand's is (a second review of #4428, on the very fix this test's sibling above
+    was written for).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Dupe:
+        def __eq__(self, other):
+            return isinstance(other, Dupe)
+
+        def __hash__(self):
+            return 42
+
+    left_key, right_key = Dupe(), Dupe()
+    winning_value = object()
+    left_dict = {left_key: 'a'}
+    right_dict = {right_key: winning_value}
+    foreign = {id(left_dict): left_dict, id(right_dict): right_dict}
+    result = sandbox._guarded_binop('|=', left_dict, right_dict, foreign=foreign)
+    assert result == {left_key: winning_value}
+    assert id(winning_value) in foreign
+
+
+def test_operator_dict_union_checks_a_foreign_values_survival_under_any_key_not_only_its_own():
+    """A dict union never moves a value from one key to another, but the exact same object can legitimately
+    sit under two different keys in the two operands at once: the script can alias a foreign value out through
+    an existing, already-documented gap (a method result such as ``.get()`` is not itself tracked) and place
+    that alias at a key of its own choosing in the other operand. The foreign operand's own value, discarded
+    under its own key by the union, still ends up in the result verbatim under that other key. Checking
+    survival only via ``result[key]`` (the operand's own key) missed exactly this; checking by identity against
+    the whole result's value set, not only the matching key, catches it (a third review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    aliased = ['shared']
+    foreign_dict = {'a': aliased}
+    foreign = {id(foreign_dict): foreign_dict}
+    # The script's own dict overrides 'a' (discarding the foreign operand's value there) but independently
+    # places that SAME aliased object under a different key of its own choosing.
+    result = sandbox._guarded_binop('|=', foreign_dict, {'a': None, 'b': aliased}, foreign=foreign)
+    assert result == {'a': None, 'b': aliased}
+    assert id(aliased) in foreign
+
+
+def test_operator_dict_union_value_check_never_hashes_a_key_a_second_time():
+    """The value-survival check compares identities against the result's own value set; it never looks a key
+    up in the result (``result[key]``), so it never invokes a key's ``__hash__``/``__eq__`` beyond however many
+    times the union itself already did (a third review of #4428 replaced the key-lookup approach the previous
+    round added specifically to tolerate a second hash call — this test locks in that the lookup is gone, not
+    merely tolerated).
+    """
+    import ai.common.sandbox as sandbox
+
+    class OnceHashable:
+        def __init__(self):
+            self._used = False
+
+        def __hash__(self):
+            if self._used:
+                raise RuntimeError('hash only works once')
+            self._used = True
+            return 7
+
+        def __eq__(self, other):
+            return self is other
+
+    key = OnceHashable()
+    value = object()
+    left_dict = {key: value}  # the key's one tolerated hash call, spent here
+    foreign = {id(left_dict): left_dict}
+    result = sandbox._guarded_binop('|=', left_dict, {}, foreign=foreign)
+    # Not `result == {key: value}`: building that literal would hash key again. list(...)'s tuple equality
+    # compares key to itself by identity (OnceHashable.__eq__), never by hashing it.
+    assert list(result.items()) == [(key, value)]
+    assert id(value) in foreign
+
+
+def test_remember_refuses_once_the_per_run_registry_is_full():
+    """``_remember`` must fail closed at its budget: a value it never records as foreign is later treated as
+    the script's own, so silently dropping it past some limit (as the diagnostic warning buffer does) would
+    quietly open a mutation hole instead of merely losing a diagnostic (a second review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 2
+    try:
+        foreign = {}
+        sandbox._remember(object(), foreign)
+        sandbox._remember(object(), foreign)
+        assert len(foreign) == 2
+        with pytest.raises(sandbox.SandboxRefusal):
+            sandbox._remember(object(), foreign)
+        assert len(foreign) == 2
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+
+
+def test_remember_does_not_refuse_re_remembering_an_already_known_value():
+    """Re-remembering a value already in the registry must not be refused merely because the registry is at
+    its budget: only a genuinely new entry should ever be refused.
+    """
+    import ai.common.sandbox as sandbox
+
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 1
+    try:
+        foreign = {}
+        value = object()
+        sandbox._remember(value, foreign)
+        sandbox._remember(value, foreign)
+        assert foreign == {id(value): value}
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+
+
+def test_operator_loop_is_refused_once_it_exhausts_the_foreign_registry(stand_in):
+    """End to end: a script whose own working set is fixed but that keeps colliding a foreign operand with
+    itself in a loop (every ``+`` on a value of a type this does not recognise makes a brand-new result,
+    remembered whole) is refused once the per-run registry's budget is spent, not left to grow it without
+    limit for as long as the run's own timeout allows (a second review of #4428).
+    """
+    import ai.common.sandbox as sandbox
+
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'x = h.ADDABLE_CONST\n'
+        'for _ in range(10000):\n'
+        '    x = x + h.ADDABLE_CONST\n'
+        'result = x.n'
+    )
+    original_cap = sandbox._MAX_FOREIGN_PER_RUN
+    sandbox._MAX_FOREIGN_PER_RUN = 100
+    try:
+        out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    finally:
+        sandbox._MAX_FOREIGN_PER_RUN = original_cap
+    assert out['exit_code'] == 1
+    assert 'reached from outside the script' in out['stderr']
+
+
+def test_operator_item_check_tells_survival_by_identity_not_by_the_items_own_eq():
+    """The list/tuple/set/frozenset branch must tell whether an operand's item survived into the result by
+    identity, never by the item's own, possibly overridden, ``==``: the operator either carries an operand's
+    exact object into the result or it does not, so the check must not call an item's own equality to decide
+    that (a review of #4428 found the old membership test, ``item in result``, doing exactly that, an O(n)
+    scan per item too).
+
+    ``loud`` sits after a distinct, unrelated item in the result (not alone), so the old, equality-based check
+    would have had to compare against that other item first, calling ``loud``'s own ``__eq__``, before ever
+    reaching ``loud`` itself by identity — a version with only one item in the result would pass under either
+    the old or the new code, since the identity shortcut inside Python's own ``==`` already finds a lone item
+    before any ``__eq__`` call (a review of #4428 found an earlier version of this test doing exactly that).
+    """
+    import ai.common.sandbox as sandbox
+
+    class Loud:
+        def __eq__(self, other):
+            raise AssertionError('the item check must not compare items by value')
+
+        def __hash__(self):
+            return id(self)
+
+    other = object()
+    loud = Loud()
+    foreign_list = [loud]
+    foreign = {id(foreign_list): foreign_list}
+    result = sandbox._guarded_binop('+=', [other], foreign_list, foreign=foreign)
+    assert result[1] is loud
+
+
+def test_operator_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
+    """`[row] + h.ITEMS` pulls h.ITEMS's items in; row, the script's own, is untouched by that (#4304)."""
+    code = f'import {_STAND_IN} as h\nrow = [1]\nt = [row] + h.ITEMS\nrow[0] = 2\nresult = row'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [2]
+
+
+def test_sum_marks_only_the_foreign_operands_own_items_not_the_scripts(stand_in):
+    """Sum's own reduction must not mark a script-owned item that sits beside a foreign one (#4304).
+
+    *row* is wrapped in its own list (``[row]``) so it survives, by the same object, as ``t``'s own first item:
+    a broken implementation that marked every item of the accumulated total, not just a foreign operand's own
+    (CodeRabbit review of #4428), would still pass if *row* itself were summed directly, since ``+`` on plain
+    lists copies ``row``'s contents, not ``row``, into the total. ``t[0] is row`` is asserted inside the
+    sandboxed script itself, not only inferred from the later mutation: a test that only mutates and reads
+    *row* back out would still pass even if ``t[0]`` were a copy, since *row* is read from the script's own
+    name, not from ``t`` (CodeRabbit follow-up, 2026-12-16).
+    """
+    code = (
+        f'import {_STAND_IN} as h\n'
+        'row = [1]\n'
+        't = sum([[row], h.LISTS], [])\n'
+        'same_object = t[0] is row\n'
+        'row[0] = 2\n'
+        'result = [same_object, row]'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [True, [2]]
 
 
 def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
@@ -1782,7 +2130,21 @@ def test_builtins_take_a_value_from_outside_as_python_does_where_they_do_not_ite
     assert out['result'] == expected
 
 
-@pytest.mark.parametrize('body', ['list(b)', 'dict(b)', 'sorted(b)', 'reversed(b)'])
+@pytest.mark.parametrize(
+    'body',
+    [
+        'list(b)',
+        'dict(b)',
+        'sorted(b)',
+        'reversed(b)',
+        'b | {}',
+        '{} | b',
+        '{**b}',
+        '[*b]',
+        '(lambda **k: k)(**b)',
+        '(lambda *a: a)(*b)',
+    ],
+)
 def test_builtins_dict_a_call_hands_out_is_refused_by_the_builtins_that_walk_it(stand_in, body):
     """As a for loop over it is: Python's builtins dict stays out of the script's reach."""
     out = execute_sandboxed(

@@ -13,9 +13,6 @@ from ai.modules.mcp.tooling import ToolRegistry
 from ai.modules.mcp.tools import introspection
 
 
-#: The account variables the Qdrant definition below still names.
-_VARIABLES = ['ROCKETRIDE_QDRANT_URL', 'ROCKETRIDE_QDRANT_APIKEY']
-
 # A credentialed node declares its secret on the properties themselves, so the
 # readiness catalog comes straight out of these definitions. Each setting still
 # names an account variable ("env"), as definitions did before the variable
@@ -94,15 +91,12 @@ async def test_list_components_slims_services(fake_engine):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'env_keys', [_VARIABLES, [], RuntimeError('scope denied')], ids=['variables_set', 'none_set', 'read_fails']
-)
-async def test_list_components_lists_a_secret_only_node_without_a_wiring(env_keys):
+async def test_list_components_lists_a_secret_only_node_without_a_wiring():
     """A node that takes its secret in its own setting is listed like any other:
-    its secret is written in its config. Whatever the caller's variables hold,
-    they are not read, and no entry wires one as a ${NAME} placeholder.
+    its secret is written in its config, and no entry wires one as a ${NAME}
+    placeholder.
     """
-    engine = _engine(_catalog_definitions(), env_keys=env_keys)
+    engine = _engine(_catalog_definitions())
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -110,7 +104,6 @@ async def test_list_components_lists_a_secret_only_node_without_a_wiring(env_key
 
     assert result['ok'] is True
     assert 'note' not in result
-    assert engine.get_environment_keys_calls == 0
     by_name = {c['name']: c for c in result['components']}
     assert by_name['store_qdrant'] == {'name': 'store_qdrant', 'category': ['store'], 'summary': 'Vector store'}
     assert '${' not in json.dumps(result)
@@ -161,9 +154,9 @@ async def test_describe_component_unknown_name_returns_bad(fake_engine):
 
 @pytest.mark.asyncio
 async def test_describe_component_of_a_secret_only_node_is_set_on_the_node_with_no_wiring():
-    # The caller has every variable the definition names: a catalog that still
-    # wired variables would answer ${ROCKETRIDE_...} here
-    engine = _engine(_catalog_definitions(), env_keys=_VARIABLES)
+    # A catalog that still wired the definition's variables would answer
+    # ${ROCKETRIDE_...} here
+    engine = _engine(_catalog_definitions())
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -179,7 +172,6 @@ async def test_describe_component_of_a_secret_only_node_is_set_on_the_node_with_
         },
     }
     assert '${' not in json.dumps(result)
-    assert engine.get_environment_keys_calls == 0
 
 
 # --- nodes that run on a keyring connection (R276) ------------------------
@@ -261,7 +253,6 @@ async def test_describe_component_of_a_connection_node_has_the_connection_readin
     assert credentials['setup']['connections'] == [{'id': 'c1', 'name': 'Mine', 'level': 'user'}]
     assert 'wiring' not in credentials
     assert 'auth' not in credentials
-    assert engine.get_environment_keys_calls == 0
 
 
 # --- validate_pipeline -----------------------------------------------------
