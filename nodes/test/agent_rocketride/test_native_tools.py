@@ -319,6 +319,24 @@ def test_a_turn_whose_only_call_was_malformed_is_not_read_as_an_answer(wave):
     assert problems == ['the call to db.query was dropped: its arguments were not valid JSON']
 
 
+@pytest.mark.parametrize('args', ['', '   ', '\n'], ids=['empty', 'spaces', 'newline'])
+def test_a_call_without_arguments_is_dropped_not_run_on_an_empty_object(wave, args):
+    """A valid call carries an object; an absent one is a decoding failure, so no tool runs on a guess."""
+    turn = _turn(_call('web.get', args, 'c1'), _call('web.get', {}, 'c2'))
+
+    plan, problems = wave.planner.normalize_turn(turn)
+
+    assert plan['tool_calls'] == [{'tool': 'web.get', 'args': {}}]
+    assert problems == ['the call to web.get was dropped: it came without arguments']
+
+
+def test_a_turn_whose_only_call_has_no_arguments_is_not_read_as_an_answer(wave):
+    plan, problems = wave.planner.normalize_turn(_turn(_call('web.get', ''), TextBlock(text='Fetching it.')))
+
+    assert not plan['done'] and not plan['tool_calls']
+    assert problems == ['the call to web.get was dropped: it came without arguments']
+
+
 @pytest.mark.parametrize(
     'text, answer',
     [
@@ -347,8 +365,12 @@ def test_a_turn_without_a_call_is_the_final_answer(wave, text, answer):
             _turn(TextBlock(text='The orders are'), stop='max_tokens'),
             'it was cut off at the output limit before it finished',
         ),
+        (
+            _turn(TextBlock(text="I can't help with that."), stop='refusal'),
+            'the provider ended it with a refusal, so its text is not taken as the final answer',
+        ),
     ],
-    ids=['blank', 'notes-only', 'cut-off'],
+    ids=['blank', 'notes-only', 'cut-off', 'refusal'],
 )
 def test_a_turn_with_no_call_and_no_usable_answer_is_reported(wave, turn, problem):
     plan, problems = wave.planner.normalize_turn(turn)

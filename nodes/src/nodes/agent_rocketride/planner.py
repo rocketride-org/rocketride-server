@@ -733,6 +733,9 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
       parallel, as the calls of a JSON reply do.
     - A call whose arguments are not a JSON object is dropped and reported by name.
       The provider passes such arguments as the raw text, which is never guessed at.
+      A call that came without arguments at all is dropped too: a valid call always
+      carries an object, so an absent one means the provider could not decode it, and
+      running the tool on an empty object would be a guess.
     - Text beside the calls is the reply's notes when it is one JSON object of
       ``thought``, ``scratch`` and ``remove``, and its thought otherwise.
     - A turn with no tool call is the final answer: its text, or the ``answer`` of
@@ -741,6 +744,9 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
     - A turn cut off at the output limit runs none of its calls, complete or not: the
       model did not finish what it meant to do, so the calls that arrived are not run
       and the planner asks again, saying how many were not run.
+    - A turn the provider ended with a refusal or a content filter, and that made no
+      call, is not an answer: its text is not taken as a finished run, and the planner
+      asks again.
     - A turn that made calls never finishes the run, even if its notes say done: the
       model has not seen what the calls returned.
 
@@ -756,13 +762,17 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
     asked = [block for block in blocks if isinstance(block, ToolCallBlock)]
 
     cut_off = answer.stopReason == 'max_tokens'
+    refused = answer.stopReason == 'refusal' and not asked
     problems: List[str] = []
     calls: List[Dict[str, Any]] = []
     for block in [] if cut_off else asked:
         args = block.args
         if isinstance(args, str):
+            if not args.strip():
+                problems.append(f'the call to {block.name} was dropped: it came without arguments')
+                continue
             try:
-                args = json.loads(args) if args.strip() else {}
+                args = json.loads(args)
             except ValueError:
                 problems.append(f'the call to {block.name} was dropped: its arguments were not valid JSON')
                 continue
@@ -778,6 +788,8 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
             'it was cut off at the output limit before it finished'
             + (f', so its {len(asked)} tool call{"s were" if len(asked) != 1 else " was"} not run' if asked else '')
         )
+    elif refused:
+        problems.append('the provider ended it with a refusal, so its text is not taken as the final answer')
     elif asked:
         reply['tool_calls'] = calls
         if notes is None and text:
