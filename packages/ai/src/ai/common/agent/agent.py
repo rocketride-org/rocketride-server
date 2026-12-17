@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Union
 from rocketlib import debug, error, warning
 from ai.common.schema import Answer, Question
 from ai.common.llm_adapter import turn_usage
+from ai.common.util import parseJson
 
 from ai.common.utils import parse_bool, safe_str
 
@@ -43,6 +44,30 @@ class ToolCallRequiredError(RuntimeError):
     catches it and returns a ``RocketRide.agent.guard.v1`` error answer instead
     of delivering the ungrounded content.
     """
+
+
+def _parse_json_answer(content: str) -> Any:
+    """Return the JSON object or array an agent answered with, for a question that asked for JSON.
+
+    Raises:
+        ValueError: The answer is not a JSON object or array. The message names the
+            cause and the fix; it does not quote the answer.
+    """
+    fix = 'Describe the JSON shape in the question, or send it without expectJson to get the text.'
+    try:
+        value = parseJson(content)
+    except ValueError as e:
+        raise ValueError(
+            f'The final answer of the agent is not JSON ({e}), but the question set expectJson. {fix}'
+        ) from e
+    if not isinstance(value, (dict, list)):
+        # Named as JSON names it: the caller wrote JSON, not Python.
+        kind = {type(None): 'null', bool: 'boolean', str: 'string'}.get(type(value), 'number')
+        raise ValueError(
+            f'The final answer of the agent is a JSON {kind}, not an object or array, '
+            f'but the question set expectJson. {fix}'
+        )
+    return value
 
 
 class AgentBase(ABC):
@@ -175,6 +200,9 @@ class AgentBase(ABC):
         # tool-free are unaffected.  parse_bool (not bool()) so a stringified
         # "false"/"0"/"no" disables it instead of tripping the guard on every run.
         require_tool_call = parse_bool(iInstance.settings.get('require_tool_call'), False)
+        # Set once a run's answer has been parsed as the JSON its question asked for.
+        # A failed or refused run answers with its error text, so it stays False there.
+        json_answer = False
 
         with turn_usage() as read_usage:
             try:
@@ -227,6 +255,13 @@ class AgentBase(ABC):
 
                 if not isinstance(content, str):
                     content = safe_str(content)
+
+                # A question that asks for JSON gets the parsed value, as from an LLM node
+                # (ChatBase.chat): the same parser strips a code fence or a <think> block.
+                # A reply that is not a JSON object or array fails the run.
+                if question.expectJson:
+                    content = _parse_json_answer(content)
+                    json_answer = True
 
                 ended_at = now_iso()
 
@@ -331,7 +366,7 @@ class AgentBase(ABC):
                 debug(
                     f'agent base emitting answer run_id={answer_payload.get("meta", {}).get("run_id")} framework={answer_payload.get("meta", {}).get("framework")}'
                 )
-                answer = Answer(expectJson=False)
+                answer = Answer(expectJson=json_answer)
                 answer.setAnswer(answer_payload.get('content', ''))
                 # The whole turn's total (every model call the run made, across threads
                 # and sub-agents), read back from the turn collector.

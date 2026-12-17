@@ -581,7 +581,12 @@ class RocketRideDriver(AgentBase):
     def _final_answer(self, result: Dict[str, Any], context: AgentContext) -> str:
         """Return the answer of a done=true plan, with its memory refs filled in."""
         self.sendSSE(context, 'thinking', message='Generating final answer...', stop_reason='done')
-        answer = safe_str(result.get('answer', ''))
+        answer = result.get('answer', '')
+        # An answer the model wrote as an object or array (the caller asked for JSON) goes to
+        # resolve_answer_refs as is, which writes it as JSON text; str() would make it a
+        # Python repr that no JSON reader takes.
+        if not isinstance(answer, (dict, list)):
+            answer = safe_str(answer)
 
         # Resolve {{memory.ref:key:format:path}} references in the answer.
         # The LLM may reference bulk data (large tables, arrays) via these

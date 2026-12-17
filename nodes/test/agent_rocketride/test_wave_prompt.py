@@ -19,6 +19,7 @@ The modules come from the ``wave`` fixture in conftest.py. The model and the
 tool list are small fakes, so no pipeline, model or key is involved.
 """
 
+import json
 from types import SimpleNamespace
 
 RULE = 'Use the colors defined in src/theme.css.'
@@ -81,3 +82,30 @@ def test_nested_text_is_whole_but_row_text_is_cut(wave):
 
     assert f'"{text}"' in nested
     assert f'"{"x" * 80}..." (500 chars)' in in_row
+
+
+def _json_question(wave):
+    q = wave.planner.Question(expectJson=True)
+    q.addQuestion('Give the weather in NYC as JSON with keys city and temp.')
+    return q
+
+
+def test_planning_prompt_asks_for_a_json_answer_only_when_the_caller_does(wave):
+    """The plan is always JSON; only a caller's expectJson asks for the answer itself as JSON."""
+    rule = 'set "answer" to the JSON object or array itself'
+    asked = wave.planner._build_wave_question(context=_context(wave), question=_json_question(wave), waves=[])
+    plain = wave.planner._build_wave_question(context=_context(wave), question=_question(wave), waves=[])
+
+    assert rule in asked.getPrompt()
+    assert rule not in plain.getPrompt()
+
+
+def test_an_object_answer_stays_json(wave):
+    """An answer the model wrote as an object reaches run_agent as JSON text, not a Python repr."""
+    driver = object.__new__(wave.rocketride_agent.RocketRideDriver)
+    driver.sendSSE = lambda *args, **kwargs: None
+    driver.call_llm_json = lambda context, question: {'done': True, 'answer': {'city': 'NYC', 'temp': 72}}
+
+    answer, _ = driver._run(context=_context(wave, max_waves=1), question=_json_question(wave))
+
+    assert json.loads(answer) == {'city': 'NYC', 'temp': 72}

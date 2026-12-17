@@ -11,6 +11,7 @@ a visible marker. A key that exists but holds null is not missing, and renders a
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -84,3 +85,21 @@ def test_a_mixed_list_beside_a_table_is_not_dropped(resolve):
     )
 
     assert 'results' in out and 'items' in out
+
+
+def test_an_object_answer_gets_stored_rows_as_json(resolve):
+    """A field that is one tag gets the stored rows themselves, so the answer stays JSON."""
+    rows = [{'name': 'a "quoted" name', 'n': 1}, {'name': 'b', 'n': 2}]
+    out = resolve(
+        {'items': '{{memory.ref:wave-0.r0}}', 'note': 'Count: {{memory.ref:wave-0.r1}}'},
+        {'wave-0.r0': rows, 'wave-0.r1': 2},
+    )
+
+    assert json.loads(out) == {'items': rows, 'note': 'Count: 2'}
+
+
+def test_a_missing_key_in_an_object_answer_is_marked(resolve):
+    """A field that names no stored key shows the marker; the answer is not refused like a tool call."""
+    out = resolve([{'items': '{{memory.ref:wave-0.r0}}'}])
+
+    assert json.loads(out) == [{'items': '[missing data: wave-0.r0]'}]

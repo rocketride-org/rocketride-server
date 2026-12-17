@@ -92,6 +92,8 @@ class _FakeIInstance:
 
 
 class _FakeQuestion:
+    expectJson = False  # as on every Question: a text answer unless the caller asks for JSON
+
     def addInstruction(self, *args: Any, **kwargs: Any) -> None:
         pass
 
@@ -647,3 +649,62 @@ def test_no_stop_reason_when_the_trace_has_none(raw):
     payload = driver.run_agent(_FakeIInstance(), _FakeQuestion())
 
     assert 'stop_reason' not in payload['meta']
+
+
+# ---------------------------------------------------------------------------
+# A question that asks for JSON (expectJson)
+# ---------------------------------------------------------------------------
+
+
+def _answer_with(text: str) -> RunImpl:
+    """Driver body that answers with ``text``, as a framework hands its final output back."""
+    return lambda _driver, _context, _question: (text, {'raw': text})
+
+
+def _json_question() -> Question:
+    q = Question(expectJson=True)
+    q.addQuestion('What is the weather in NYC?')
+    return q
+
+
+def test_a_json_question_gets_the_parsed_answer():
+    """The fenced reply a framework passes through arrives parsed, as from an LLM node."""
+    ii = _FakeIInstance()
+    payload = _make_driver(_answer_with('```json\n{"city": "NYC", "temp": 72}\n```')).run_agent(
+        ii, _json_question(), emit_answers_lane=True
+    )
+
+    answer = ii.instance.written[0]
+    assert answer.isJson()
+    assert answer.getJson() == {'city': 'NYC', 'temp': 72}
+    assert payload['content'] == {'city': 'NYC', 'temp': 72}
+
+
+def test_a_text_question_keeps_the_answer_as_text():
+    """Without expectJson the answer is the text the agent wrote, fence and all."""
+    ii = _FakeIInstance()
+    question = Question()
+    question.addQuestion('What is the weather in NYC?')
+    text = '```json\n{"city": "NYC"}\n```'
+    _make_driver(_answer_with(text)).run_agent(ii, question, emit_answers_lane=True)
+
+    answer = ii.instance.written[0]
+    assert not answer.isJson()
+    assert answer.getText() == text
+
+
+@pytest.mark.parametrize(
+    'text, says',
+    [('It is sunny in NYC.', 'not JSON'), ('72', 'a JSON number'), ('null', 'a JSON null'), ('"NYC"', 'a JSON string')],
+    ids=['prose', 'number', 'null', 'string'],
+)
+def test_a_json_question_answered_without_json_fails_the_run(text, says):
+    """A caller that asked for JSON never gets prose or a bare value typed as JSON."""
+    ii = _FakeIInstance()
+    payload = _make_driver(_answer_with(text)).run_agent(ii, _json_question(), emit_answers_lane=True)
+
+    assert payload['meta']['stop_reason'] == 'error'
+    assert 'expectJson' in payload['content']
+    assert says in payload['content']
+    assert len(ii.instance.written) == 1
+    assert not ii.instance.written[0].isJson()

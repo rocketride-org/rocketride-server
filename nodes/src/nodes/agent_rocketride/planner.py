@@ -173,6 +173,9 @@ def _build_wave_question(
     # the original question that the outer loop holds across iterations.
     q = question.model_copy(deep=True)
     q.role = SYSTEM_ROLE
+    # Whether the caller asked for JSON; the plan itself is always JSON, so the flag
+    # below no longer tells the two apart.
+    answer_is_json = bool(q.expectJson)
     # Instructs the schema layer to expect and parse a JSON response from the LLM
     q.expectJson = True
     # Everything up to the context (role, tools, memory, format, rules) is the same
@@ -375,6 +378,13 @@ def _build_wave_question(
           referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
           the system will fetch, extract, and format it before delivering the answer.""",
     )
+    if answer_is_json:
+        # run_agent parses the answer as the caller's JSON; a sentence would fail the run.
+        q.addInstruction(
+            'Answer Format',
+            'The user asked for JSON: set "answer" to the JSON object or array itself, '
+            'shaped as their request asks, not to text describing it.',
+        )
 
     # ------------------------------------------------------------------
     # Behavioral rules
