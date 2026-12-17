@@ -144,8 +144,9 @@ class Store(DocumentStoreBase):
 `removeTrashed` deletes, in one store operation, the rows of those objects
 whose `isDeleted` is still true, and returns the given IDs that still have
 rows afterwards. The tool answers `{"success": true, "object_ids": [...],
-"kept": [...]}`, `kept` in request order; an ID that was never stored is in
-neither list. The tool is offered only when both flags are the literal
+"kept": [...]}`, `kept` in request order. `object_ids` echoes every distinct
+ID named, so an ID that was never stored is in `object_ids` and not in `kept`,
+like a purged one. The tool is offered only when both flags are the literal
 `True`: a driver that cannot match one object exactly could remove another
 object's rows. `store_postgres` runs `DELETE ... WHERE objectId = ANY(%s) AND
 isDeleted` and reads the survivors in the same transaction;

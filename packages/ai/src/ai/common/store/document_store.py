@@ -226,7 +226,7 @@ class DocumentStoreBase(ABC):
         Delete, in one store operation, the rows of the given objects that are still in the trash.
 
         Returns the given object IDs that still have rows afterwards: restored
-        in the meantime, or never trashed. An ID never stored is in neither.
+        in the meantime, or never trashed. An ID never stored is not returned.
         """
         raise NotImplementedError(f'{type(self).__name__} does not purge the trash')
 
