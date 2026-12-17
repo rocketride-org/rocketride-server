@@ -230,15 +230,30 @@ mkdir rocketride-engine-new && tar -xzf "$ARCHIVE" -C rocketride-engine-new
 # Carry over the server variables (.env may not exist)
 cp -p rocketride-engine/.env rocketride-engine-new/ 2>/dev/null || true
 
+# Only when RR_STORE_URL names a folder INSIDE the runtime directory (see below):
+# carry that folder over too, at the same path
+# cp -a rocketride-engine/<store folder> rocketride-engine-new/<store folder>
+
 # Swap the folders, then start the engine again
 mv rocketride-engine rocketride-engine-old && mv rocketride-engine-new rocketride-engine
 ```
 
 The saved connections (`~/.rocketlib/credentials.json` and `credentials.key`),
-the account file store (`~/.rocketlib/store`, or what `RR_STORE_URL` names)
-and the task data folder are outside the runtime directory and stay where they
-are. Remove `rocketride-engine-old` once the new release runs and your
-connections are listed in Settings > Agent Connections.
+the account file store at its default place (`~/.rocketlib/store`) and the
+task data folder are outside the runtime directory and stay where they are.
+
+A store you placed yourself is where `RR_STORE_URL` says. When that is a
+folder inside the runtime directory (a `filesystem://` URL under
+`rocketride-engine/`, or a relative path, which is read against the folder
+the engine starts in), the swap above leaves it behind in the old folder:
+copy it into the new one at the same path before the swap, as the commented
+line shows, or move it outside the runtime directory and point
+`RR_STORE_URL` at its new place. Either way, check after the start that your
+pipelines, apps and files are listed before you remove anything.
+
+Remove `rocketride-engine-old` once the new release runs, your connections
+are listed in Settings > Agent Connections, and a store that lived inside it
+has been checked in its new place.
 
 **Upgrading from an engine that kept the saved connections in the runtime
 directory.** An older engine kept `credentials.json` and `credentials.key` in

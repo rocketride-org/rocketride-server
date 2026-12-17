@@ -192,14 +192,17 @@ async def test_login_writes_no_key_into_an_env_tracked_by_git(workspace, monkeyp
     assert 'tracked by git' in capsys.readouterr().err
 
 
-def _stub_git(monkeypatch, inside, listed):
+def _stub_git(monkeypatch, inside, listed, ignored=(0, '')):
     """
-    Answer the two git questions of the tracked-.env check from the case, never from a real git.
+    Answer the git questions of the save path's .env checks from the case, never from a real git.
 
     Args:
         monkeypatch: The case's monkeypatch fixture.
-        inside: ``git rev-parse --is-inside-work-tree``: ``(exit code, stdout)``, or the exception it raises.
+        inside: ``git rev-parse --is-inside-work-tree``: ``(exit code, stdout)`` or
+            ``(exit code, stdout, stderr)``, or the exception it raises.
         listed: ``git ls-files --error-unmatch -- .env``: ``(exit code, stdout)``, or the exception it raises.
+        ignored: ``git check-ignore -q -- .env``: ``(exit code, stdout)``, or the exception it raises
+            (default: exit 0, the file is ignored).
     """
     real_run = subprocess.run
 
@@ -207,15 +210,18 @@ def _stub_git(monkeypatch, inside, listed):
         # Anything but git runs for real; each git question gets the case's answer
         if not argv or argv[0] != 'git':
             return real_run(argv, *args, **kwargs)
-        answer = inside if argv[1] == 'rev-parse' else listed
+        answer = {'rev-parse': inside, 'ls-files': listed, 'check-ignore': ignored}[argv[1]]
         if isinstance(answer, BaseException):
             raise answer
-        return subprocess.CompletedProcess(argv, answer[0], stdout=answer[1], stderr='')
+        return subprocess.CompletedProcess(argv, answer[0], stdout=answer[1], stderr=''.join(answer[2:3]))
 
     monkeypatch.setattr(env_module.subprocess, 'run', run)
 
 
 _TIMEOUT = subprocess.TimeoutExpired(['git'], 10)
+
+# What git prints (exit 128) when it walked up from the folder and found no repository
+_NOT_A_REPOSITORY = 'fatal: not a git repository (or any of the parent directories): .git\n'
 
 
 @pytest.mark.parametrize(
@@ -223,7 +229,7 @@ _TIMEOUT = subprocess.TimeoutExpired(['git'], 10)
     [
         ((0, 'true\n'), (1, '')),
         (FileNotFoundError('git'), FileNotFoundError('git')),
-        ((128, ''), (128, '')),
+        ((128, '', _NOT_A_REPOSITORY), (128, '')),
         ((0, 'false\n'), (128, '')),
     ],
     ids=['not-tracked', 'git-missing', 'not-a-repository', 'inside-the-git-folder'],
@@ -254,6 +260,162 @@ async def test_init_writes_no_key_when_git_says_tracked_or_cannot_answer(workspa
 
     assert (workspace / '.env').read_text(encoding='utf-8') == original
     assert said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    'stderr',
+    [
+        "fatal: detected dubious ownership in repository at '/work'\n",
+        'fatal: bad config line 1 in file .git/config\n',
+        '',
+    ],
+    ids=['dubious-ownership', 'bad-config', 'no-message'],
+)
+async def test_init_writes_no_key_when_the_repository_check_itself_fails(workspace, monkeypatch, capsys, stderr):
+    """
+    A ``rev-parse`` that exits 128 without git's "not a git repository" message found a repository it could not read.
+
+    Failed first: any nonzero exit of ``rev-parse`` was read as "no repository", so the key was written
+    into a ``.env`` that repository may track.
+    """
+    original = 'OTHER=1\n'
+    (workspace / '.env').write_text(original, encoding='utf-8')
+    _stub_git(monkeypatch, (128, '', stderr), (0, '.env\n'))
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert (workspace / '.env').read_text(encoding='utf-8') == original
+    assert 'could not ask git' in capsys.readouterr().err
+
+
+async def test_init_writes_no_key_into_a_tracked_env_of_a_repository_git_cannot_read(workspace, capsys):
+    """
+    A real repository whose config git cannot parse: ``rev-parse`` exits 128, and that is not "no repository".
+
+    Failed first: the exit code alone answered "not a repository", and the key went into the tracked ``.env``.
+    """
+    original = 'OTHER=1\n'
+    (workspace / '.env').write_text(original, encoding='utf-8')
+    _git(workspace, 'init', '-q')
+    _git(workspace, 'add', '.env')
+    (workspace / '.git' / 'config').write_text('not a config [[[\n', encoding='utf-8')
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert (workspace / '.env').read_text(encoding='utf-8') == original
+    assert 'could not ask git' in capsys.readouterr().err
+
+
+async def test_init_writes_the_key_in_a_real_folder_outside_any_repository(workspace):
+    """A real git, asked in a folder under no repository, says so in words: the key is written as before."""
+    if shutil.which('git') is None:
+        pytest.skip('git is not on PATH')
+    if subprocess.run(['git', 'rev-parse', '--git-dir'], cwd=workspace, capture_output=True).returncode == 0:
+        pytest.skip('the temporary folder is inside a git repository')
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert f'ROCKETRIDE_APIKEY={KEY}' in _env_lines(workspace)
+
+
+@pytest.mark.parametrize('name', ['GIT_INDEX_FILE', 'GIT_DIR'])
+async def test_init_asks_git_about_this_folder_whatever_git_variables_the_env_sets(
+    workspace, monkeypatch, capsys, name
+):
+    """
+    A tracked ``.env`` that points git at another index or repository is still found tracked.
+
+    Failed first: the loader copies every key of ``.env`` into the process, the probes inherited it, git
+    read the empty index (or the missing repository) the variable named, and the key was written.
+    """
+    original = f'{name}=.git/unused\n'
+    (workspace / '.env').write_text(original, encoding='utf-8')
+    _git(workspace, 'init', '-q')
+    _git(workspace, 'add', '.env')
+    # setenv first so teardown removes what the loader sets; then the .env loaded as main() does
+    monkeypatch.setenv(name, 'placeholder')
+    monkeypatch.delenv(name)
+    load_dot_env(str(workspace))
+    assert os.environ[name] == '.git/unused'
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert (workspace / '.env').read_text(encoding='utf-8') == original
+    assert 'tracked by git' in capsys.readouterr().err
+
+
+def _reinclude_env(folder):
+    """Give ``folder`` a .gitignore holding every standard line, then a ``!.env`` that re-includes the file."""
+    from rocketride_common.provision import GITIGNORE_ENTRIES
+
+    content = '\n'.join(GITIGNORE_ENTRIES) + '\n!.env\n'
+    (folder / '.gitignore').write_text(content, encoding='utf-8')
+    return content
+
+
+async def test_init_writes_no_key_into_an_env_a_gitignore_rule_re_includes(workspace, capsys):
+    """
+    Every standard line is in ``.gitignore``, but a later ``!.env`` wins: ``git add`` would stage the key.
+
+    Failed first: the reuse path wrote the key, and the only ignore step saw its lines present and did nothing.
+    """
+    _git(workspace, 'init', '-q')
+    ignore = _reinclude_env(workspace)
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert not (workspace / '.env').exists()
+    assert (workspace / '.gitignore').read_text(encoding='utf-8') == ignore
+    assert 'not ignored by git' in capsys.readouterr().err
+
+
+async def test_login_writes_no_key_into_an_env_a_gitignore_rule_re_includes(workspace, monkeypatch, capsys):
+    """
+    ``login`` saves through the same path: a re-included ``.env`` is refused, and the command fails.
+
+    Failed first: login wrote the key and exited 0.
+    """
+    _git(workspace, 'init', '-q')
+    _reinclude_env(workspace)
+
+    async def server_info(uri, timeout=None):
+        return {'capabilities': [], 'version': 'test'}
+
+    monkeypatch.setattr(RocketRideClient, 'get_server_info', staticmethod(server_info))
+    args = cli_main.setup_parser().parse_args(['login', '--uri', URI, '--apikey', KEY])
+
+    code = await auth.run_login(args)
+
+    assert code != 0
+    assert not (workspace / '.env').exists()
+    assert 'not ignored by git' in capsys.readouterr().err
+
+
+async def test_init_writes_the_key_in_a_repository_once_the_env_is_ignored(workspace):
+    """A fresh repository with no ``.gitignore``: the standard lines go in first, git then ignores the file, the key is written."""
+    _git(workspace, 'init', '-q')
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert f'ROCKETRIDE_APIKEY={KEY}' in _env_lines(workspace)
+    assert env_module.dot_env_stageable_by_git(str(workspace)) is False
+
+
+@pytest.mark.parametrize('ignored', [(128, ''), _TIMEOUT], ids=['other-exit-code', 'timeout'])
+async def test_init_writes_no_key_when_git_cannot_say_whether_the_env_is_ignored(
+    workspace, monkeypatch, capsys, ignored
+):
+    """
+    Inside a work tree, only exit 0 from ``check-ignore`` (ignored) lets the key be written.
+
+    Failed first: nothing asked git whether the file is ignored, so the key was written.
+    """
+    _stub_git(monkeypatch, (0, 'true\n'), (1, ''), ignored)
+
+    await auth.run_init(_args('--uri', URI, '--apikey', KEY))
+
+    assert not (workspace / '.env').exists()
+    assert 'could not ask git whether .env is ignored' in capsys.readouterr().err
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX permission bits; Windows ACLs are left as they are')

@@ -42,6 +42,8 @@ import { Command } from 'commander';
 import * as common from '../src/cli/common';
 import { registerAuthCommands } from '../src/cli/commands/auth';
 import { loadDotEnv } from '../src/cli/env';
+import { dotEnvStageableByGit } from '../../client-common/typescript/src/env';
+import { GITIGNORE_ENTRIES } from '../../client-common/typescript/src/provision';
 import { RocketRideClient } from '../src/client/client';
 
 /** Whether git is on PATH: the tracked-.env cases need it. */
@@ -122,28 +124,40 @@ function git(...args: string[]): void {
 }
 
 /** One stubbed git answer: an exit code with its output, or the spawn error code git fails with. */
-type GitAnswer = { status: number; stdout: string } | 'ENOENT' | 'ETIMEDOUT';
+type GitAnswer = { status: number; stdout: string; stderr?: string } | 'ENOENT' | 'ETIMEDOUT';
+
+/** What git prints (exit 128) when it walked up from the folder and found no repository. */
+const NOT_A_REPOSITORY = 'fatal: not a git repository (or any of the parent directories): .git\n';
 
 /**
- * Answer the two git questions of the tracked-.env check from the case, never from a real git.
+ * Answer the git questions of the save path's .env checks from the case, never from a real git.
  *
  * @param inside - What `git rev-parse --is-inside-work-tree` answers.
  * @param listed - What `git ls-files --error-unmatch -- .env` answers.
+ * @param ignored - What `git check-ignore -q -- .env` answers (default: exit 0, the file is ignored).
  */
-function stubGit(inside: GitAnswer, listed: GitAnswer): void {
+function stubGit(inside: GitAnswer, listed: GitAnswer, ignored: GitAnswer = { status: 0, stdout: '' }): void {
 	// The module object the CLI's own import reads spawnSync from (a namespace import is a frozen copy)
 	const childProcess = jest.requireActual<typeof import('child_process')>('child_process');
 	const realSpawnSync = childProcess.spawnSync;
 	jest.spyOn(childProcess, 'spawnSync').mockImplementation(((command: string, args: string[], options: object) => {
 		// Anything but git runs for real; each git question gets the case's answer
 		if (command !== 'git') return realSpawnSync(command, args, options);
-		const answer = args[0] === 'rev-parse' ? inside : listed;
+		const answer = args[0] === 'rev-parse' ? inside : args[0] === 'check-ignore' ? ignored : listed;
 		if (typeof answer === 'string') {
 			const error = Object.assign(new Error(`spawnSync git ${answer}`), { code: answer });
 			return { pid: 0, output: [], stdout: '', stderr: '', status: null, signal: answer === 'ETIMEDOUT' ? 'SIGTERM' : null, error };
 		}
-		return { pid: 1, output: [null, answer.stdout, ''], stdout: answer.stdout, stderr: '', status: answer.status, signal: null };
+		const stderr = answer.stderr ?? '';
+		return { pid: 1, output: [null, answer.stdout, stderr], stdout: answer.stdout, stderr, status: answer.status, signal: null };
 	}) as unknown as typeof childProcess.spawnSync);
+}
+
+/** Give the work dir a .gitignore holding every standard line, then a `!.env` that re-includes the file. */
+function reincludeEnv(): string {
+	const content = GITIGNORE_ENTRIES.join('\n') + '\n!.env\n';
+	fs.writeFileSync(path.join(workDir, '.gitignore'), content);
+	return content;
 }
 
 describe('rocketride init .env', () => {
@@ -221,7 +235,7 @@ describe('rocketride init .env', () => {
 	it.each([
 		['not tracked', { status: 0, stdout: 'true\n' }, { status: 1, stdout: '' }],
 		['git missing', 'ENOENT', 'ENOENT'],
-		['not a repository', { status: 128, stdout: '' }, { status: 128, stdout: '' }],
+		['not a repository', { status: 128, stdout: '', stderr: NOT_A_REPOSITORY }, { status: 128, stdout: '' }],
 		['inside the git folder', { status: 0, stdout: 'false\n' }, { status: 128, stdout: '' }],
 	] as [string, GitAnswer, GitAnswer][])('writes the key when git says %s', async (_name, inside, listed) => {
 		stubGit(inside, listed);
@@ -244,6 +258,118 @@ describe('rocketride init .env', () => {
 
 		expect(fs.readFileSync(path.join(workDir, '.env'), 'utf8')).toBe(original);
 		expect(errors.join('\n')).toContain(said);
+	});
+
+	// Failed first: any nonzero exit of rev-parse was read as "no repository", so the key was written
+	// into a .env that repository may track
+	it.each([
+		['dubious ownership', "fatal: detected dubious ownership in repository at '/work'\n"],
+		['a bad config', 'fatal: bad config line 1 in file .git/config\n'],
+		['no message', ''],
+	])('writes no key when the repository check itself fails with %s', async (_name, stderr) => {
+		const original = 'OTHER=1\n';
+		fs.writeFileSync(path.join(workDir, '.env'), original);
+		stubGit({ status: 128, stdout: '', stderr }, { status: 0, stdout: '.env\n' });
+
+		await init('--uri', URI, '--apikey', KEY);
+
+		expect(fs.readFileSync(path.join(workDir, '.env'), 'utf8')).toBe(original);
+		expect(errors.join('\n')).toContain('could not ask git');
+	});
+
+	// Failed first: the exit code alone answered "not a repository", and the key went into the tracked .env
+	(HAVE_GIT ? it : it.skip)('writes no key into a tracked .env of a repository git cannot read', async () => {
+		const original = 'OTHER=1\n';
+		fs.writeFileSync(path.join(workDir, '.env'), original);
+		git('init', '-q');
+		git('add', '.env');
+		fs.writeFileSync(path.join(workDir, '.git', 'config'), 'not a config [[[\n');
+
+		await init('--uri', URI, '--apikey', KEY);
+
+		expect(fs.readFileSync(path.join(workDir, '.env'), 'utf8')).toBe(original);
+		expect(errors.join('\n')).toContain('could not ask git');
+	});
+
+	// A real git, asked in a folder under no repository, says so in words: the key is written as before
+	(HAVE_GIT && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: os.tmpdir(), stdio: 'ignore' }).status !== 0 ? it : it.skip)('writes the key in a real folder outside any repository', async () => {
+		await init('--uri', URI, '--apikey', KEY);
+
+		expect(envLines()).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
+	});
+
+	// Failed first: the loader copies every key of .env into the process, the probes inherited it, git read
+	// the empty index (or the missing repository) the variable named, and the key was written
+	(HAVE_GIT ? it.each : it.skip.each)(['GIT_INDEX_FILE', 'GIT_DIR'])('asks git about this folder whatever %s the .env sets', async (name) => {
+		const original = `${name}=.git/unused\n`;
+		fs.writeFileSync(path.join(workDir, '.env'), original);
+		git('init', '-q');
+		git('add', '.env');
+		const before = process.env[name];
+		delete process.env[name];
+		try {
+			// The .env loaded as the CLI does before parsing
+			loadDotEnv(workDir);
+			expect(process.env[name]).toBe('.git/unused');
+
+			await init('--uri', URI, '--apikey', KEY);
+		} finally {
+			if (before === undefined) delete process.env[name];
+			else process.env[name] = before;
+		}
+
+		expect(fs.readFileSync(path.join(workDir, '.env'), 'utf8')).toBe(original);
+		expect(errors.join('\n')).toContain('tracked by git');
+	});
+
+	// Failed first: the reuse path wrote the key, and the only ignore step saw its lines present and did nothing
+	(HAVE_GIT ? it : it.skip)('writes no key into a .env a .gitignore rule re-includes', async () => {
+		git('init', '-q');
+		const ignore = reincludeEnv();
+
+		await init('--uri', URI, '--apikey', KEY);
+
+		expect(fs.existsSync(path.join(workDir, '.env'))).toBe(false);
+		expect(fs.readFileSync(path.join(workDir, '.gitignore'), 'utf8')).toBe(ignore);
+		expect(errors.join('\n')).toContain('not ignored by git');
+	});
+
+	// Failed first: login wrote the key and exited 0
+	(HAVE_GIT ? it : it.skip)('login writes no key into a .env a .gitignore rule re-includes', async () => {
+		git('init', '-q');
+		reincludeEnv();
+		jest.spyOn(RocketRideClient, 'getServerInfo').mockImplementation(async () => ({ capabilities: [], version: 'test' }) as unknown as Awaited<ReturnType<typeof RocketRideClient.getServerInfo>>);
+
+		const program = new Command();
+		registerAuthCommands(program);
+		await program.parseAsync(['login', '--uri', URI, '--apikey', KEY], { from: 'user' });
+
+		expect(process.exitCode).not.toBe(0);
+		expect(fs.existsSync(path.join(workDir, '.env'))).toBe(false);
+		expect(errors.join('\n')).toContain('not ignored by git');
+	});
+
+	// A fresh repository with no .gitignore: the standard lines go in first, git then ignores the file, the key is written
+	(HAVE_GIT ? it : it.skip)('writes the key in a repository once the .env is ignored', async () => {
+		git('init', '-q');
+
+		await init('--uri', URI, '--apikey', KEY);
+
+		expect(envLines()).toContain(`ROCKETRIDE_APIKEY=${KEY}`);
+		expect(dotEnvStageableByGit(workDir)).toBe(false);
+	});
+
+	// Failed first: nothing asked git whether the file is ignored, so the key was written
+	it.each([
+		['another exit code', { status: 128, stdout: '' }],
+		['a timeout', 'ETIMEDOUT'],
+	] as [string, GitAnswer][])('writes no key when check-ignore answers %s', async (_name, ignored) => {
+		stubGit({ status: 0, stdout: 'true\n' }, { status: 1, stdout: '' }, ignored);
+
+		await init('--uri', URI, '--apikey', KEY);
+
+		expect(fs.existsSync(path.join(workDir, '.env'))).toBe(false);
+		expect(errors.join('\n')).toContain('could not ask git whether .env is ignored');
 	});
 
 	(process.platform === 'win32' ? it.skip : it)('creates a new .env readable by its owner only', async () => {

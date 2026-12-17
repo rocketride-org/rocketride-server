@@ -36,7 +36,7 @@ deploy fallback. Kept in exact parity with the TypeScript CLI's
 import json
 import os
 import sys
-from typing import Any, Awaitable, Callable, Dict, List, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from ..utils.common import connect_client, prompt_line, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
@@ -132,6 +132,94 @@ def _print_failure(out: Output, entry: Dict[str, Any]) -> None:
         out.line(f'  {data["text"]}')
     elif data.get('startedBy'):
         out.line(f'  Started by {data["startedBy"]}')
+
+
+def _pipe_bundle_inputs(pipe_path: str) -> List[str]:
+    """
+    Name every local file ``deploy add <pipe>`` reads: the pipe and its bundle.
+
+    Deploying a pipe packs more than the ``.pipe``: the readme and icon its
+    ``store`` block declares and every file the README references. The list
+    is the packer's own (``pack_pipe``, which ``client.deploy.add_pipe``
+    runs), so it is never a second copy of the bundle rule. Nothing is sent:
+    packing reads local files only.
+
+    A pipe that cannot be packed (its README references a missing file) has
+    no list, yet the packer may have read some of its files before it
+    stopped, and the command's error result must not replace one of them.
+    Every file the packer reads resolves inside the pipe's own directory (its
+    contained read refuses anything else), so the inputs are then the pipe
+    and every file under that directory (``_files_under``).
+
+    Args:
+        pipe_path: The ``.pipe`` file as the command line named it.
+
+    Returns:
+        The pipe as typed, then each packed file under the pipe's directory;
+        for a pipe that cannot be packed, the pipe and the files under its
+        directory (the deploy then fails with the packer's own message,
+        which names the reason).
+    """
+    from ..._pipe_bundle import pack_pipe
+
+    pipe_dir = os.path.dirname(pipe_path) or '.'
+    try:
+        packed = pack_pipe(pipe_path)
+    except Exception:  # noqa: BLE001
+        # Not valid, or a bundle file is missing: the command body reports it. A path that is no
+        # file was never read, so it has no bundle to protect.
+        return [pipe_path, *((_files_under(pipe_dir) or []) if os.path.isfile(pipe_path) else [])]
+    # The packer lists its files relative to the pipe's directory, with forward slashes
+    return [pipe_path, *(os.path.join(pipe_dir, *rel.split('/')) for rel in packed.files)]
+
+
+#: The most files ``_files_under`` lists: past it the walk gives up, so a pipe in a huge tree costs no long wait
+_BUNDLE_WALK_LIMIT = 5000
+
+#: Folders ``_files_under`` never enters: large, and no place a README's files live
+_BUNDLE_WALK_SKIPPED = ('.git', 'node_modules')
+
+
+def _files_under(folder: str) -> Optional[List[str]]:
+    """
+    List the regular files under a folder, for the inputs of a pipe that cannot be packed.
+
+    Links are not followed (a linked file's target inside the tree is listed
+    as itself), ``.git`` and ``node_modules`` folders are not entered, and an
+    entry or folder that cannot be read is left out.
+
+    Args:
+        folder: The folder to walk.
+
+    Returns:
+        The files, or None when there are more than ``_BUNDLE_WALK_LIMIT``:
+        the caller then names the pipe alone.
+    """
+    files: List[str] = []
+    pending = [folder]
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as listing:
+                entries = list(listing)
+        except OSError:
+            # A folder that cannot be listed is left out
+            continue
+        for entry in entries:
+            try:
+                is_folder = entry.is_dir(follow_symlinks=False)
+                is_file = not is_folder and entry.is_file(follow_symlinks=False)
+            except OSError:
+                # An entry the system cannot say anything about is left out
+                continue
+            if is_folder:
+                if entry.name not in _BUNDLE_WALK_SKIPPED:
+                    pending.append(entry.path)
+            elif is_file:
+                files.append(entry.path)
+                if len(files) > _BUNDLE_WALK_LIMIT:
+                    return None
+    return files
 
 
 async def _connect_deploy(args, out: Output):
@@ -392,9 +480,13 @@ async def run_deploy(args) -> int:
 
         return out.fail(f'Unknown deploy subcommand: {subcommand}')
 
-    # The artifact `deploy add` reads is the local input a --json=FILE must not name
+    # The files `deploy add` reads are the local inputs a --json=FILE must not name: the artifact, and
+    # for a pipe every file packed beside it (its readme, icon and the files the README references)
+    inputs: List[str] = []
     artifact = getattr(args, 'file', None) if getattr(args, 'deploy_subcommand', None) == 'add' else None
-    return await run_cli_command(args, action, inputs=[artifact])
+    if artifact:
+        inputs = _pipe_bundle_inputs(artifact) if getattr(args, 'kind', None) == 'pipe' else [artifact]
+    return await run_cli_command(args, action, inputs=inputs)
 
 
 async def _run_delete(args, out: Output) -> int:

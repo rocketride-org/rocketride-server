@@ -4722,14 +4722,27 @@ export class RocketRideClient extends DAPClient {
 	 * connection ends is discarded by the server, and the file keeps its
 	 * previous content.
 	 *
+	 * The text goes out in writes of at most `STREAM_CHUNK` bytes on the one
+	 * handle. A single write of the whole text could be over the transport's
+	 * message limit, which refuses it before anything is sent; the handle,
+	 * already open, was then closed with nothing written, and that close
+	 * replaced the file with an empty one.
+	 *
 	 * @param path - Relative path within the account store
 	 * @param text - The file's new content
 	 * @throws Error when a store call fails
 	 */
 	async fsWriteString(path: string, text: string): Promise<void> {
+		// Encoded before the handle is opened: a failure here leaves no handle to commit
+		const data = new TextEncoder().encode(text);
 		const { handle } = await this.fsOpen(path, 'w');
 		try {
-			await this.fsWrite(handle, new TextEncoder().encode(text));
+			// At least one write, so an empty text is sent as it always was
+			let offset = 0;
+			do {
+				await this.fsWrite(handle, data.subarray(offset, offset + STREAM_CHUNK));
+				offset += STREAM_CHUNK;
+			} while (offset < data.length);
 			await this.fsClose(handle, 'w');
 		} catch (err) {
 			// A failed write is still closed, which commits what reached the server.

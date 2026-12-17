@@ -34,6 +34,7 @@ from dataclasses import replace
 from rocketride._app_scaffold import (
     TEMPLATE_NAMES,
     TemplateVars,
+    _missing_platform_tarballs,
     check_display_name,
     create_app_workspace,
     render_template,
@@ -206,6 +207,101 @@ class TestCreateAppWorkspaceInstall(unittest.TestCase):
 
         run.assert_called_once()
         self.assertTrue(created['installed'])
+
+    def test_an_override_after_a_blank_line_or_a_comment_is_still_read(self) -> None:
+        """The overrides block runs to the next top-level key, through blank lines and comments.
+
+        Failed first: the block was read up to its first blank line, so ``rocketride`` below it
+        was not seen, its tarball was reported missing and no install ran.
+        """
+        yaml = (
+            "packages:\n  - 'apps/*'\noverrides:\n  shell: 'workspace:*'\n\n# the client\n"
+            "  # links from the monorepo\n  rocketride: 'workspace:*'\ncatalog:\n  left: 1.0.0\n"
+        )
+        with tempfile.TemporaryDirectory() as ws, mock.patch('rocketride._app_scaffold.subprocess.run') as run:
+            run.return_value = mock.Mock(returncode=0)
+            with open(os.path.join(ws, 'pnpm-workspace.yaml'), 'w', encoding='utf-8') as f:
+                f.write(yaml)
+            created = create_app_workspace(ws, 'clock', server_base_url=None)
+
+        run.assert_called_once()
+        self.assertTrue(created['installed'])
+
+    def test_an_entry_under_the_next_top_level_key_is_no_override(self) -> None:
+        """Reading through blank lines stops at the next top-level key: its entries are not overrides."""
+        yaml = "overrides:\n  shell: 'workspace:*'\n\ncatalog:\n  rocketride: 1.0.0\n"
+        with tempfile.TemporaryDirectory() as ws:
+            with open(os.path.join(ws, 'pnpm-workspace.yaml'), 'w', encoding='utf-8') as f:
+                f.write(yaml)
+
+            self.assertEqual(_missing_platform_tarballs(ws), ['.rocketride/client/rocketride.tgz'])
+
+    def test_an_override_naming_the_vendored_tarball_still_needs_it(self) -> None:
+        """An override whose value is the vendored tarball links nothing from elsewhere.
+
+        Failed first: any override exempted its package, so the ``file:`` override the wiring
+        writes hid the absent shell tarball and the list came back empty.
+        """
+        yaml = "overrides:\n  shell: 'file:.rocketride/shell/shell.tgz' # wired\n  rocketride: 'workspace:*'\n"
+        with tempfile.TemporaryDirectory() as ws:
+            with open(os.path.join(ws, 'pnpm-workspace.yaml'), 'w', encoding='utf-8') as f:
+                f.write(yaml)
+
+            self.assertEqual(_missing_platform_tarballs(ws), ['.rocketride/shell/shell.tgz'])
+
+            # Once the tarball is on disk nothing is missing
+            _write_tarball(ws, 'shell', 'shell.tgz')
+            self.assertEqual(_missing_platform_tarballs(ws), [])
+
+    def test_an_override_naming_another_file_needs_no_vendored_tarball(self) -> None:
+        """A ``file:`` override pointing somewhere else is an independent target, like ``workspace:*``."""
+        yaml = 'overrides: { shell: "file:../builds/shell.tgz", rocketride: \'workspace:*\' }\n'
+        with tempfile.TemporaryDirectory() as ws:
+            with open(os.path.join(ws, 'pnpm-workspace.yaml'), 'w', encoding='utf-8') as f:
+                f.write(yaml)
+
+            self.assertEqual(_missing_platform_tarballs(ws), [])
+
+    def test_an_unreadable_workspace_yaml_is_a_warning_not_a_failed_create(self) -> None:
+        """A pnpm-workspace.yaml that cannot be read leaves the created app, not installed.
+
+        Failed first: the read raised out of the scaffold after the app's files were written
+        (OSError), and a retry then refused the folder as already existing.
+        """
+        lines: list[str] = []
+        with tempfile.TemporaryDirectory() as ws, mock.patch('rocketride._app_scaffold.subprocess.run') as run:
+            # A folder by the yaml's name exists and cannot be opened as a file, on every platform
+            os.makedirs(os.path.join(ws, 'pnpm-workspace.yaml'))
+            created = create_app_workspace(ws, 'clock', server_base_url=None, on_progress=lines.append)
+
+            self.assertTrue(os.path.isfile(os.path.join(ws, 'apps', 'clock-ui', 'package.json')))
+        self.assertEqual(run.call_count, 0)
+        self.assertEqual(created['appId'], 'clock')
+        self.assertFalse(created['installed'])
+        self.assertIn('warning: pnpm-workspace.yaml not read', '\n'.join(lines))
+
+    def test_a_failed_install_preflight_is_a_warning_not_a_failed_create(self) -> None:
+        """The missing-tarball check failing on the yaml leaves the created app, not installed.
+
+        Failed first: the check ran outside every handler, so its OSError failed the whole
+        create after the files were written. The check itself is replaced here: the yaml has
+        to turn unreadable between the scaffold's own read and this one to reach it.
+        """
+        lines: list[str] = []
+        refusal = PermissionError(13, 'Permission denied', 'pnpm-workspace.yaml')
+        with (
+            tempfile.TemporaryDirectory() as ws,
+            mock.patch('rocketride._app_scaffold.subprocess.run') as run,
+            mock.patch('rocketride._app_scaffold._missing_platform_tarballs', side_effect=refusal),
+        ):
+            created = create_app_workspace(ws, 'clock', server_base_url=None, on_progress=lines.append)
+
+        self.assertEqual(run.call_count, 0)
+        self.assertFalse(created['installed'])
+        self.assertEqual(created['folder'], 'apps/clock-ui')
+        told = '\n'.join(lines)
+        self.assertIn('warning: pnpm install skipped', told)
+        self.assertIn('Permission denied', told)
 
 
 def _spec(ws: str):

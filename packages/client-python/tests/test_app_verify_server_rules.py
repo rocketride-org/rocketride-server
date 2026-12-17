@@ -145,7 +145,7 @@ def test_a_marked_pipe_and_a_file_that_is_no_pipe_pass(tmp_path):
 
 
 def test_a_true_marker_is_no_number(tmp_path):
-    """``schema: true`` is not the marker: the door checks for the number 2."""
+    """``schema: true`` is not the marker: the door checks for a number, and a bool is none."""
     _write_app(str(tmp_path), _GOOD, {'a.pipe': json.dumps({'project_id': 'p1', 'schema': True})})
 
     report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
@@ -153,19 +153,112 @@ def test_a_true_marker_is_no_number(tmp_path):
     assert 'pipes' in _failed(report)
 
 
-def test_a_marker_written_2_0_is_the_marker(tmp_path):
-    """``schema: 2.0`` is the JSON number 2, which the door takes; 2.5 is not."""
-    # The text is written as a person would, since json.loads keeps 2.0 a float
-    whole = str(tmp_path / 'whole')
-    _write_app(whole, _GOOD, {'a.pipe': '{"project_id": "p1", "schema": 2.0, "components": []}'})
-    report = _app_pack.verify_app_source(whole, 'apps/clock')
+@pytest.mark.parametrize('marker', ['2', '3', '10', '2.0', '2e0', '2.0e0', '2.00', '20e-1', '0.2e1', '3.0'])
+def test_a_number_with_an_integer_value_of_at_least_2_is_the_marker(tmp_path, marker):
+    """The door takes a number with an integer value of at least 2: ``2.0`` is the JSON number 2.
+
+    The text is written as a person would, since ``json.dumps`` writes the float 2.0 one way only.
+    """
+    _write_app(str(tmp_path), _GOOD, {'a.pipe': '{"project_id":"p","schema":' + marker + ',"components":[]}'})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
     assert report.ok, _failed(report)
 
-    # A real with a fraction is still no marker; its own workspace, as each app folder is made once
-    fraction = str(tmp_path / 'fraction')
-    _write_app(fraction, _GOOD, {'a.pipe': '{"project_id": "p1", "schema": 2.5, "components": []}'})
-    report = _app_pack.verify_app_source(fraction, 'apps/clock')
-    assert 'pipes' in _failed(report)
+
+@pytest.mark.parametrize(
+    'marker',
+    [
+        '2.5',
+        '1.9',
+        '1.0',
+        '1',
+        '0',
+        '-2',
+        'false',
+        'NaN',
+        'Infinity',
+        '-Infinity',
+        '1e400',
+        '2' + '0' * 400,
+        '"2"',
+        'null',
+    ],
+)
+def test_a_marker_that_is_no_integer_value_of_at_least_2_is_no_marker(tmp_path, marker):
+    """A fraction, a number below 2, a non-finite number, a bool, a string or null is refused at the door.
+
+    ``1e400`` reads as an infinity, and an integer too large for a double is one to the engine and
+    ``JSON.parse``. This is the server's own reader and rule; the case pins the verdict the TypeScript
+    verify is held to.
+    """
+    _write_app(str(tmp_path), _GOOD, {'a.pipe': '{"project_id":"p","schema":' + marker + '}'})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert 'apps/clock/a.pipe' in _failed(report).get('pipes', '')
+
+
+def test_a_marked_pipe_holding_floats_elsewhere_passes(tmp_path):
+    """Floats, NaN and infinities outside the marker do not touch the verdict."""
+    pipe = '{"pipeline":{"project_id":"p","schema":2,"rate":0.5,"cap":1e3,"gap":NaN,"top":-Infinity,"note":"NaN 2.0"}}'
+    _write_app(str(tmp_path), _GOOD, {'a.pipe': pipe, 'notes.pipe': 'NaN is no number, and 2.5 is no marker'})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert report.ok, _failed(report)
+
+
+def test_a_pipe_nested_too_deeply_to_decode_is_passed_over(tmp_path):
+    """A .pipe the JSON decoder gives up on is no runnable pipe, as at the door, and verify still reports.
+
+    The decoder raises RecursionError, which is neither OSError nor ValueError, so it must be caught
+    by name for ``verify_app_source`` to return a report instead of raising.
+    """
+    depth = 100000
+    _write_app(str(tmp_path), _GOOD, {'deep.pipe': '[' * depth + ']' * depth})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert report.ok, _failed(report)
+
+
+def test_a_selection_over_the_size_cap_is_refused_without_reading_its_pipes(tmp_path, monkeypatch):
+    """Over a cap the size alone refuses: no .pipe is opened, however large it is.
+
+    The pipe scan loads each file whole, so reading them first would load the oversized
+    ``big.pipe`` here for a verify that refuses it on its size anyway.
+    """
+    folder = _write_app(str(tmp_path), _GOOD, {'small.pipe': json.dumps({'project_id': 'p1'})})
+    with open(os.path.join(folder, 'big.pipe'), 'wb') as f:
+        # Only the size is read: truncate sets it without writing the bytes
+        f.truncate(100 * 1024 * 1024 + 1)
+    opened = []
+    real_open = open
+
+    def recording_open(file, *args, **kwargs):
+        opened.append(str(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr('builtins.open', recording_open)
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    monkeypatch.undo()
+    assert [name for name in opened if name.endswith('.pipe')] == []
+    assert '100 MB' in _failed(report).get('pack', '')
+    # The pack check says why the app is refused; the pipes were not judged
+    assert 'pipes' not in _failed(report)
+
+
+def test_an_unmarked_pipe_within_the_caps_is_still_refused_beside_the_pack_check(tmp_path):
+    """Within the caps the pipes are judged as before, and the pack check still passes after it."""
+    _write_app(str(tmp_path), _GOOD, {'small.pipe': json.dumps({'project_id': 'p1'})})
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+
+    assert [check.id for check in report.checks][-2:] == ['pipes', 'pack']
+    assert list(_failed(report)) == ['pipes']
 
 
 def test_more_files_than_the_door_takes_is_not_ready(tmp_path):

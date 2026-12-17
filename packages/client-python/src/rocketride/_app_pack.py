@@ -1148,11 +1148,12 @@ def _unmarked_pipe(files: list[tuple[str, str]]) -> Optional[str]:
         # step: the pipeline files, by name
         if not zip_path.lower().endswith('.pipe'):
             continue
-        # step: a runnable pipe is a JSON pipeline naming its project id
+        # step: a runnable pipe is a JSON pipeline naming its project id. A file nested too
+        # deeply to decode (RecursionError, no ValueError) is no pipe to the door either
         try:
             with open(abs_path, 'rb') as f:
                 parsed = json.loads(f.read())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
         project_id = pipeline.get('project_id') if isinstance(pipeline, dict) else None
@@ -1361,8 +1362,11 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
             add('env-files', False, env_file_refusal(env_file))
         elif token_file is not None:
             add('env-files', False, npmrc_token_refusal(token_file))
-        # step: a runnable pipe without its format marker refuses the whole version at the door
-        unmarked = _unmarked_pipe(files)
+        # step: a runnable pipe without its format marker refuses the whole version at the door.
+        # A selection already over a cap is refused below on its size alone, so its pipes are
+        # not read: the scan loads each one whole, and one of them may be the oversized file.
+        over_caps = file_count > MAX_PACK_FILES or uncompressed > MAX_PACK_BYTES
+        unmarked = None if over_caps else _unmarked_pipe(files)
         if unmarked is not None:
             add('pipes', False, unmarked)
         # The deploy door refuses an entry name holding ':' before anything is stored

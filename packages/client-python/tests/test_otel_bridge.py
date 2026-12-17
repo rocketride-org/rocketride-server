@@ -544,6 +544,59 @@ class TestValidateTransportSecurity:
         with pytest.raises(InsecureTransportError):
             validate_transport_security(self._config(headers={'x-api-key': 'k'}), env=env)
 
+    def test_a_header_set_for_one_signal_is_not_held_against_the_other(self):
+        """
+        Each signal is judged by the headers its own exporter sends.
+
+        Failed first: the traces header was held against the metrics endpoint (and the metrics header against
+        traces, even with metrics off), so both of the first two calls raised InsecureTransportError.
+        """
+        endpoints = {
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://secure.example:4318/v1/traces',
+            'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT': 'http://remote.example:4318/v1/metrics',
+        }
+        # A traces-only credential over HTTPS; the remote HTTP metrics endpoint is sent none
+        traces_only = {**endpoints, 'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'X-Honeycomb-Team=placeholder'}
+        validate_transport_security(self._config(), env=traces_only)
+
+        # A metrics-only credential with metrics off: no exporter sends it
+        metrics_off = {
+            'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://remote.example:4318',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'X-Honeycomb-Team=placeholder',
+        }
+        validate_transport_security(self._config(no_metrics=True), env=metrics_off)
+
+        # Still refused when the signal that sends the credential goes over remote HTTP, naming that signal alone
+        metrics_only = {**endpoints, 'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'X-Honeycomb-Team=placeholder'}
+        with pytest.raises(InsecureTransportError) as excinfo:
+            validate_transport_security(self._config(), env=metrics_only)
+        message = str(excinfo.value)
+        assert 'metrics -> ' in message and 'traces -> ' not in message
+        assert 'X-Honeycomb-Team' in message and 'placeholder' not in message
+
+    def test_headers_resolve_in_the_exporters_order(self):
+        """
+        Explicit headers replace the signal's variable, which replaces the generic one, as in the OTLP exporters.
+
+        Failed first: every source was added together, so the generic credential that the metrics exporter
+        never sends (its own variable replaces it) refused the first call.
+        """
+        remote = {'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT': 'http://remote.example:4318/v1/metrics'}
+        shadowed = {
+            **remote,
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://secure.example:4318/v1/traces',
+            'OTEL_EXPORTER_OTLP_HEADERS': 'x-api-key=k',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-scope-orgid=tenant',
+        }
+        validate_transport_security(self._config(), env=shadowed)
+
+        # The generic variable is what a signal sends when it has none of its own
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(), env={**remote, 'OTEL_EXPORTER_OTLP_HEADERS': 'x-api-key=k'})
+        # Explicit headers go to every signal, whatever the variables say
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(headers={'x-api-key': 'k'}), env=shadowed)
+
     def test_default_endpoint_is_loopback_and_allowed(self):
         config = self._config(headers={'x-api-key': 'k'})
         validate_transport_security(config, env={})

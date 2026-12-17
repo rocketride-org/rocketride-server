@@ -49,7 +49,7 @@ import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/c
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
-import { dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
+import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
@@ -460,7 +460,9 @@ function dotEnvDevPair(cwd: string): { uri: string; apikey: string } {
 /**
  * Write a validated pair to the workspace `.env` and git-ignore the file.
  * This is the one save path of `login` and `init`. A `.env` that git tracks
- * is never written: the key would go out with the next commit.
+ * is never written: the key would go out with the next commit. Nor is one git
+ * does not ignore once the standard `.gitignore` lines are in place: `git add`
+ * would stage it.
  *
  * @param options - Parsed command options (`deploy` decides the mirror).
  * @param out - Output channel.
@@ -468,7 +470,7 @@ function dotEnvDevPair(cwd: string): { uri: string; apikey: string } {
  * @param apikey - The validated API key.
  * @param forDeploy - Write the ROCKETRIDE_DEPLOY_* pair instead of dev.
  * @param mirror - Whether a development pair may be mirrored into the deploy pair (`login`'s rule); false writes the development pair alone.
- * @returns True when the pair was written, false when a tracked `.env`, or a git that could not say whether it is tracked, refused it.
+ * @returns True when the pair was written, false when a tracked `.env`, one git does not ignore, or a git that could not say either, refused it.
  */
 function saveCredentials(options: ConnectionOptions, out: Output, uri: string, apikey: string, forDeploy: boolean, mirror = true): boolean {
 	// step: refuse a .env git tracks before anything is written; .gitignore cannot untrack it
@@ -480,6 +482,23 @@ function saveCredentials(options: ConnectionOptions, out: Output, uri: string, a
 	// step: a git that gave no answer may still track the file, so the key is not risked
 	if (tracked === null) {
 		out.warn('The CLI could not ask git whether .env is tracked, so the API key was not written to it. Check `git ls-files --error-unmatch .env` in this folder, then run `rocketride login`.');
+		return false;
+	}
+
+	// step: a .env that will hold a live credential is made un-committable before the key goes in, never
+	// as a later step: the standard lines first, then git's own word that they take effect
+	if (ensureGitignore(process.cwd())) {
+		out.line('.gitignore: added .rocketride/ and the .env files.');
+	}
+	// step: the lines being in .gitignore is not the file being ignored (a later `!.env` re-includes it),
+	// so a .env that `git add` would still stage is not written either
+	const stageable = dotEnvStageableByGit(process.cwd());
+	if (stageable === true) {
+		out.warn('.env is not ignored by git (a rule such as `!.env` re-includes it), so the API key was not written to it: `git add` would stage it. Remove that rule (`git check-ignore -v .env` names it), then run `rocketride login`.');
+		return false;
+	}
+	if (stageable === null) {
+		out.warn('The CLI could not ask git whether .env is ignored, so the API key was not written to it. Check `git check-ignore -v .env` in this folder, then run `rocketride login`.');
 		return false;
 	}
 
@@ -507,12 +526,6 @@ function saveCredentials(options: ConnectionOptions, out: Output, uri: string, a
 		process.env[key] = value;
 	}
 	out.line(`Saved ${Object.keys(updates).join(', ')} to ${envPath}.`);
-
-	// step: the .env now holds a live credential — make it un-committable
-	// in the same breath, never as a later provisioning step
-	if (ensureGitignore(process.cwd())) {
-		out.line('.gitignore: added .rocketride/ and the .env files.');
-	}
 	return true;
 }
 

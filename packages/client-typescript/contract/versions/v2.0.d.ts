@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 06000691680544d31528be7b1bde0953b73fdbc5
+// Source commit: 97a6ec771b515b7e352dc15e0f865ae6400f89c9
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -8626,6 +8626,12 @@ export declare class RocketRideClient extends DAPClient {
      * The write is saved by its close: a write handle still open when the
      * connection ends is discarded by the server, and the file keeps its
      * previous content.
+     *
+     * The text goes out in writes of at most `STREAM_CHUNK` bytes on the one
+     * handle. A single write of the whole text could be over the transport's
+     * message limit, which refuses it before anything is sent; the handle,
+     * already open, was then closed with nothing written, and that close
+     * replaced the file with an empty one.
      *
      * @param path - Relative path within the account store
      * @param text - The file's new content
