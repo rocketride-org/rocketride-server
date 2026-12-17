@@ -750,7 +750,7 @@ async def test_run_dropper_pipe_refuses_a_source_that_drives_itself_and_ends_the
 @pytest.mark.asyncio
 async def test_run_dropper_pipe_refuses_a_source_entered_by_tool_calls(fake_engine):
     """A Tools endpoint transfers no data: its requests are tool calls."""
-    fake_engine._service_defs['tools'] = {
+    fake_engine._service_defs['rocketride.tools'] = {
         'classType': ['source', 'tools'],
         'sourceKind': 'request',
         'invoke': {'tool': {}},

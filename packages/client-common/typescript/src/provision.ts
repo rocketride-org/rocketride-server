@@ -240,6 +240,11 @@ export type ServiceFetcher = (name: string) => Promise<Record<string, unknown> |
 export interface SyncServiceCatalogOptions {
 	/** The list's `version` (the engine's services version). */
 	engineVersion?: number;
+	/**
+	 * Cancels the sync, as cancelling its task does in Python: once aborted, no further node is fetched, and a
+	 * sync whose fetches end after the abort throws the signal's reason and writes and removes nothing.
+	 */
+	signal?: AbortSignal;
 }
 
 /**
@@ -666,11 +671,12 @@ function writeCacheFile(target: string, content: Buffer): boolean {
  * @param services - The services map from the client's getServices().
  * @param fetchService - Asks the server for one node's full definition (`client.getService`).
  * @param onProgress - Progress line sink.
- * @param options - The list's `version`.
+ * @param options - The list's `version`, and the signal that cancels the sync.
  * @returns What the sync did (also told to `onProgress` in one summary line).
  * @throws ServiceCatalogSyncRefused when `.rocketride` or its schema folder is a link, not a folder, or resolves
  *   elsewhere, at the start (nothing was touched) or when it is checked again before the writes (nothing was
- *   written); the reason is also sent to `onProgress`.
+ *   written); the reason is also sent to `onProgress`. The signal's reason when the sync was cancelled (nothing
+ *   was written or removed).
  */
 export async function syncServiceCatalog(workspaceRoot: string, services: Record<string, unknown>, fetchService: ServiceFetcher, onProgress: ProgressSink = () => {}, options: SyncServiceCatalogOptions = {}): Promise<ServiceCatalogSyncResult> {
 	// step: the boundary, before anything is read, created, written or removed
@@ -721,8 +727,9 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 	const failed = new Set<string>();
 	let next = 0;
 	let stopped = false;
+	const signal = options.signal;
 	const worker = async (): Promise<void> => {
-		while (!stopped && next < toFetch.length) {
+		while (!stopped && !signal?.aborted && next < toFetch.length) {
 			const name = toFetch[next++];
 			let reason = 'the server returned no definition';
 			try {
@@ -743,6 +750,8 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 			} catch (err) {
 				reason = reasonOf(err);
 			}
+			// A cancelled sync names no node: it ends cancelled, as a cancelled task does in Python
+			if (signal?.aborted) return;
 			failed.add(name);
 			const kept = isOwnFile(schemaPaths.get(name) as string) ? 'kept its previous schema file' : 'it has no schema file';
 			onProgress(`Could not fetch the definition of ${name} (${reason}); ${kept}.`);
@@ -761,6 +770,9 @@ export async function syncServiceCatalog(workspaceRoot: string, services: Record
 	);
 	const escaped = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
 	if (escaped) throw escaped.reason;
+	// A sync cancelled while it fetched ends here, before any write or removal; nothing awaits from here on, so
+	// a cancel can land only during the fetches
+	signal?.throwIfAborted();
 
 	// step: the folders again, by identity, right before the writes and
 	// removals. The check is not atomic with them: it stops a workspace that

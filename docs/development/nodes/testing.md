@@ -585,6 +585,9 @@ the selection names node tests. To run the doors' tests, or some of them, by the
 ./builder ai:run-pytest-doors --pytest=-k --pytest=test_values
 ```
 
+That step builds nothing: on a fresh checkout run `./builder ai:build nodes:build` first, the builds
+`ai:test` runs before its tests.
+
 A TypeScript test of this kind is not marked: it is moved, unchanged, to a sibling
 `<name>.full.test.ts`, which the module's `test` task leaves out.
 

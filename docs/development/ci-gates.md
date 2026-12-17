@@ -168,6 +168,8 @@ exception to the area rule: they live in the ai package
 `nodes:test-full` runs them, because the door nodes are what use the doors. To
 run only them, use `./builder ai:run-pytest-doors` (see
 [What `test` and `test-full` run](nodes/testing.md#what-test-and-test-full-run)).
+That step builds nothing: build the engine and the nodes first with
+`./builder ai:build nodes:build`, the builds `ai:test` runs before its tests.
 
 For scale, measured on 2026-12-16 while a step ran them in every build: the ai
 cases marked `full` are 359 cases in 49 files and took 12 minutes on the

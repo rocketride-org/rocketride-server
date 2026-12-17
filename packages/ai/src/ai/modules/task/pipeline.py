@@ -85,7 +85,8 @@ def node_name_problem(pipeline: Any) -> Optional[str]:  # noqa: ANN401
 
     A node has one name, its id on the rail: ``<developerId>.<name>`` (``rocketride.webhook``,
     ``acme.my_node``). A component's ``provider`` is that name. A source's ``config.type``, when it holds
-    one, is the name the engine loads the source by, so it is the same name. A name with no namespace
+    one, is the name the engine loads the source by, so it is the same name; a source is the component the
+    pipeline's ``source`` names, mode or none, and any whose mode is ``Source`` in any case. A name with no namespace
     (``webhook``) was written for an older server, which this one no longer reads.
 
     A component that is not an object, or whose provider is not a string, is not named here: the
@@ -114,8 +115,13 @@ def node_name_problem(pipeline: Any) -> Optional[str]:  # noqa: ANN401
                 f'Pipeline component {name} names its node "{provider}" without its namespace: write the '
                 f'node\'s full name, "{PLATFORM_NAMESPACE}.{provider}" for a node the platform ships'
             )
+        # A source as the engine takes one, which it loads by its type: the component the pipeline names its source,
+        # whatever its mode, and any whose mode is "source" in any case
         config = component.get('config')
-        source_type = config.get('type') if isinstance(config, dict) and config.get('mode') == 'Source' else None
+        config = config if isinstance(config, dict) else {}
+        named = isinstance(component_id, str) and component_id == pipeline.get('source')
+        is_source = named or str(config.get('mode', '')).lower() == 'source'
+        source_type = config.get('type') if is_source else None
         if isinstance(source_type, str) and source_type.lower() != provider.lower():
             return (
                 f'Pipeline component {name} is a source whose "type" is "{source_type}": write the node\'s '

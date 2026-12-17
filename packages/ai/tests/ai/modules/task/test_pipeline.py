@@ -281,8 +281,34 @@ def test_a_sources_type_is_the_nodes_full_name_too():
     assert node_name_problem(full) is None and node_name_problem(absent) is None
 
 
+@pytest.mark.parametrize('stated', ['webhook', 'rocketride.tools'])
+def test_the_source_the_pipeline_names_is_checked_without_a_mode(stated):
+    # The engine makes the named source a source and loads it by its type, mode or none (pipeline_config.cpp)
+    pipeline = {**_named('rocketride.webhook', config={'type': stated}), 'source': 'hook_1'}
+
+    assert node_name_problem(pipeline) == (
+        f'Pipeline component "hook_1" is a source whose "type" is "{stated}": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+
+def test_a_source_mode_in_any_case_is_a_source():
+    # The engine reads the mode without its case (validate_pipeline.cpp), so "source" marks one too
+    pipeline = _named('rocketride.webhook', config={'mode': 'source', 'type': 'webhook'})
+
+    assert node_name_problem(pipeline) == (
+        'Pipeline component "hook_1" is a source whose "type" is "webhook": write the node\'s full name there '
+        'too, "rocketride.webhook"'
+    )
+
+
 def test_a_type_of_a_node_that_is_no_source_is_the_nodes_own_setting():
     assert node_name_problem(_named('rocketride.search_exa', config={'type': 'keyword'})) is None
+    # Nor when the pipeline names another component its source
+    hook = {'id': 'hook_1', 'provider': 'rocketride.webhook'}
+    search = {'id': 'search_1', 'provider': 'rocketride.search_exa', 'config': {'type': 'keyword'}}
+    pipeline = {'schema': 2, 'source': 'hook_1', 'components': [hook, search]}
+    assert node_name_problem(pipeline) is None
 
 
 @pytest.mark.parametrize(

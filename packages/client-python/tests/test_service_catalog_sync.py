@@ -1110,6 +1110,8 @@ async def test_a_fetch_cancelled_under_the_sync_fails_that_node_and_is_never_cou
 @pytest.mark.asyncio
 async def test_a_cancelled_sync_still_ends_cancelled_and_writes_nothing(tmp_path):
     root = str(tmp_path)
+    # A stray the cleanup would remove: a cancelled sync removes nothing either
+    _seed(root, '.rocketride/schema/old.json')
     started = asyncio.Event()
 
     async def fetch(name):
@@ -1123,8 +1125,9 @@ async def test_a_cancelled_sync_still_ends_cancelled_and_writes_nothing(tmp_path
 
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert _schema_listing(root) == []
+    assert _schema_listing(root) == ['old.json']
     assert not os.path.exists(_path(root, 'services-sync.json'))
+    assert not os.path.exists(_path(root, 'services-catalog.json'))
 
 
 def _ignores_case(folder):

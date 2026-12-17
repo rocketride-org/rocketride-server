@@ -63,10 +63,9 @@ let running: Promise<unknown> = Promise.resolve();
  * {@link SERVICE_FETCH_TIMEOUT_MS}, so a request the server never answers is
  * dropped by the client and fails that node alone. The sync belongs to the
  * connection that returned the list: a queued sync whose connection is no
- * longer the current one does not start, and once the connection changes no
- * further definition is taken from the client (the node fails, keeps its
- * previous file and is fetched again by the sync the new connection's list
- * starts).
+ * longer the current one does not start, and a sync whose connection changes
+ * while it fetches is cancelled: it writes and removes nothing, and the new
+ * connection's list starts its own sync.
  *
  * @param workspaceRoot - The workspace folder that owns .rocketride/.
  * @param services - The services map from the connected server.
@@ -78,13 +77,23 @@ let running: Promise<unknown> = Promise.resolve();
 export function syncServiceCatalog(workspaceRoot: vscode.Uri, services: Record<string, unknown>, client: ServiceClient, engineVersion: number | undefined, isCurrent: () => boolean): Promise<ServiceCatalogSyncResult | undefined> {
 	const logger = getLogger();
 	const changed = (): Error => new Error('the connection changed during the sync');
+	// A connection that changes while a definition is fetched cancels the sync, so nothing the old connection's
+	// list names is written or removed. The sync awaits nothing but these fetches, so a change can land only while
+	// one is in flight, and that fetch sees it when it ends
+	const controller = new AbortController();
 	const fetchService: ServiceFetcher = async (name) => {
-		if (!isCurrent()) throw changed();
-		const answer = await client.call<Record<string, unknown>>('rrext_services', { service: name }, { timeout: SERVICE_FETCH_TIMEOUT_MS });
-		if (!isCurrent()) throw changed();
-		return answer;
+		if (isCurrent()) {
+			try {
+				const answer = await client.call<Record<string, unknown>>('rrext_services', { service: name }, { timeout: SERVICE_FETCH_TIMEOUT_MS });
+				if (isCurrent()) return answer;
+			} catch (err) {
+				if (isCurrent()) throw err;
+			}
+		}
+		controller.abort(changed());
+		throw changed();
 	};
-	const sync = running.then(() => (isCurrent() ? syncServiceCatalogCommon(workspaceRoot.fsPath, services, fetchService, (line) => logger.output(`${icons.info} ${line}`), { engineVersion }) : undefined));
+	const sync = running.then(() => (isCurrent() ? syncServiceCatalogCommon(workspaceRoot.fsPath, services, fetchService, (line) => logger.output(`${icons.info} ${line}`), { engineVersion, signal: controller.signal }) : undefined));
 	// The next sync waits for this one whether it succeeds or fails
 	running = sync.catch(() => undefined);
 	return sync;

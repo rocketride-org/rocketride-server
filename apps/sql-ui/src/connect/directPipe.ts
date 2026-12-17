@@ -109,10 +109,12 @@ export function directProjectId(pair: DirectPair): string {
  * The database node id inside a direct connection's temp pipeline.
  *
  * @param provider - The record's provider.
- * @returns `<the provider's name without its namespace>_1`: a component id holds no dot.
+ * @returns `<the provider's name without its namespace>_1`: a component id holds no dot. A node named `tools` gets `tools_2`.
  */
 export function directNodeId(provider: string): string {
-	return `${provider.slice(provider.lastIndexOf('.') + 1)}_1`;
+	const id = `${provider.slice(provider.lastIndexOf('.') + 1)}_1`;
+	// A developer's database node may be named tools (acme.tools), and the engine refuses two components with one id
+	return id === TOOLS_SOURCE_ID ? 'tools_2' : id;
 }
 
 /**

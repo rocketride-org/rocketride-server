@@ -788,6 +788,30 @@ describe('syncServiceCatalog: nothing outlives the sync', () => {
 		expect(endedWhenTheSyncReturned).toBe(true);
 		expect(fs.existsSync(cachePath(ws, 'schema', 'slow.json'))).toBe(false);
 	});
+
+	it('a cancelled sync still ends cancelled and writes nothing', async () => {
+		// A stray the cleanup would remove: a cancelled sync removes nothing either
+		seed(ws, '.rocketride/schema/old.json');
+		const controller = new AbortController();
+		const lines: string[] = [];
+		// The sync is cancelled while the definition is fetched (an editor whose connection changed)
+		const fetch: Fetch = async (name) => {
+			controller.abort(new Error('cancelled'));
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			return definition(name);
+		};
+
+		const error = await new Promise((resolve) => resolve(syncServiceCatalog(ws, listing({ a: 'ha' }), fetch, (line) => lines.push(line), { engineVersion: 7, signal: controller.signal }))).then(
+			() => null,
+			(err: unknown) => err
+		);
+
+		expect((error as Error | null)?.message).toBe('cancelled');
+		expect(schemaListing(ws)).toEqual(['old.json']);
+		expect(fs.existsSync(cachePath(ws, 'services-sync.json'))).toBe(false);
+		expect(fs.existsSync(cachePath(ws, 'services-catalog.json'))).toBe(false);
+		expect(lines).toEqual([]);
+	});
 });
 
 describe('syncServiceCatalog: an entry that vanished, a pipe in place of a file', () => {

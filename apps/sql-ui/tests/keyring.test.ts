@@ -835,6 +835,20 @@ describe('the temp pipeline\'s connection choice', () => {
 		assert.deepEqual(spec.pipeline.components[1]!.config, { database: 'shop' });
 	});
 
+	it('gives a database node named tools an id of its own, never the tools source\'s', async () => {
+		// The catalog offers a developer's database node too, and acme.tools is a name a developer may publish
+		const { client, calls } = recordingClient();
+		const conn: DirectConnection = { id: 'c18', name: 'Tools', mode: 'direct', provider: 'acme.tools', config: { database: 't' }, connectionId: 'conn-k1' };
+		const endpoint = await resolveEndpoint(client, conn);
+
+		const choose = calls[0]![1] as { nodeId: string };
+		const spec = calls[1]![1] as { pipeline: { components: Array<{ id: string; provider: string }> } };
+		const ids = spec.pipeline.components.map((c) => c.id);
+		assert.deepEqual(ids, ['tools_1', 'tools_2']);
+		assert.equal(choose.nodeId, spec.pipeline.components.find((c) => c.provider === 'acme.tools')!.id);
+		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
 	it('refuses a record naming no connection before any control starts, choosing nothing', async () => {
 		const { client, calls } = recordingClient();
 		await assert.rejects(
