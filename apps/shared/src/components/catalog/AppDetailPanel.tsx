@@ -23,6 +23,7 @@ import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions
 import { mintEndpointKey } from '../../tools/pipelines/components/pipeline-actions/endpointKey';
 import { openToolLabel } from '../../tools/pipelines/components/pipeline-actions/openTool';
 import { publishedSourceEndpoint } from '../../tools/pipelines/components/pipeline-actions/sourceEndpoint';
+import { classDisplayNames } from '../../tools/pipelines/panels/design/canvas/util/helpers';
 
 // Shell runtime access flows through the single curated contract accessor.
 const { ConnectionManager } = getShellApi();
@@ -142,7 +143,12 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
 						<span style={s.name} title={row.name}>{row.name}</span>
 						{row.interfaces.length > 0 && (
 							<span style={s.interfaces}>
-								{row.interfaces.map((name) => <span key={name} style={s.chip}>{name}</span>)}
+								{/* As a person is shown them: the delivery slot classes read "Delivery" */}
+								{classDisplayNames(row.interfaces).map((name) => (
+									<span key={name} style={s.chip}>
+										{name}
+									</span>
+								))}
 							</span>
 						)}
 					</div>

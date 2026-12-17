@@ -46,6 +46,7 @@ import { Settings } from 'lucide-react';
 import { Option } from 'shared/types/ui';
 import ConditionalRender from '../../../ConditionalRender';
 import { Icon } from '../../../../util/Icon';
+import { nodeSubtitle } from '../../../../util/helpers';
 import MoreMenu from './more-menu';
 import { useNodeActionLabels, useCopy, usePaste } from '../../../../hooks';
 import { useFlowGraph } from '../../../../context/FlowGraphContext';
@@ -190,8 +191,9 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 	// Hide the edit gear when hideEdit is set or nodeType is missing
 	const showEdit = !(hideEdit || !nodeType);
 
-	// Build the subtitle from class type tags (e.g. "AGENT · TOOL")
-	const subtitleText = classType?.length ? classType.join(' · ') : undefined;
+	// Build the subtitle from class type tags (e.g. "AGENT · TOOL"), as a
+	// person is shown them (the delivery slot classes read "Delivery")
+	const subtitleText = nodeSubtitle(classType);
 
 	// Plain text of the (HTML) catalog description for the native tooltip
 	const descriptionText = description ? String(description).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() : undefined;

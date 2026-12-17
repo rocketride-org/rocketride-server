@@ -30,6 +30,7 @@
 
 import { ILaneObject, IService, IServiceCapabilities, IServiceLane } from '../types';
 import { hasConfigurableSchema as hasConfigurableProperties } from 'shell';
+import { CATEGORY_TITLES } from '../components/panels/create-node/categoryTitles';
 
 // =============================================================================
 // Lane Utilities
@@ -166,6 +167,49 @@ const CATEGORY_DISPLAY_ALIASES: Record<string, string> = {
 	deepagent: 'agent',
 };
 
+/** What a person is shown for a node that can be wired to a delivery slot. */
+export const DELIVERY_CLASS_DISPLAY = 'Delivery';
+
+/**
+ * The names a person is shown for classTypes that say how a node may be
+ * WIRED rather than what it is. `onComplete` and `onError` mark a node an
+ * Agent source's delivery slots can call; to a person that is one role, so
+ * both read as one name. The node keeps its real classTypes, which drive
+ * wiring and validation.
+ */
+const CLASS_DISPLAY_NAMES: Record<string, string> = {
+	onComplete: DELIVERY_CLASS_DISPLAY,
+	onError: DELIVERY_CLASS_DISPLAY,
+};
+
+/**
+ * A node's classTypes as a person is shown them: the subtitle on the canvas,
+ * the Add Node picker's groups, an agent's interfaces in the catalog.
+ *
+ * Each class keeps its own position; classes that display alike appear once,
+ * where the first of them stood (`tool, onComplete, onError` reads
+ * `tool, Delivery`).
+ *
+ * @param classTypes - The node's classTypes, in its own order.
+ * @returns The names to show, in that order, each once.
+ */
+export const classDisplayNames = (classTypes: readonly string[] | undefined): string[] => {
+	const shown: string[] = [];
+	for (const classType of classTypes ?? []) {
+		const name = Object.hasOwn(CLASS_DISPLAY_NAMES, classType) ? CLASS_DISPLAY_NAMES[classType] : classType;
+		if (!shown.includes(name)) shown.push(name);
+	}
+	return shown;
+};
+
+/**
+ * A node's subtitle on the canvas: its classTypes as a person is shown them.
+ *
+ * @param classTypes - The node's classTypes.
+ * @returns The names joined with ` · ` (`tool · Delivery`), or undefined when it has none.
+ */
+export const nodeSubtitle = (classTypes: readonly string[] | undefined): string | undefined => classDisplayNames(classTypes).join(' · ') || undefined;
+
 /**
  * Builds the node inventory from the service catalog. Groups services
  * by their `classType` (e.g., source, llm, database) into categorized buckets,
@@ -208,8 +252,9 @@ export const buildInventory = (forms: Record<string, IService> = {}) => {
 		const isFocus = value.capabilities && (IServiceCapabilities.Focus & value.capabilities) === IServiceCapabilities.Focus;
 
 		// A service can belong to multiple class types (e.g., both "llm" and "embedding"),
-		// so normalize to an array and register under each category.
-		const classTypes = Array.isArray(value.classType) ? value.classType : [value.classType];
+		// so normalize to an array and register under each category: the names a
+		// person is shown, so the delivery slot classes are one "Delivery" group
+		const classTypes = classDisplayNames(Array.isArray(value.classType) ? value.classType : [value.classType]);
 
 		for (const classType of classTypes) {
 			// Group under the display alias when one exists (e.g. deepagent -> agent),
@@ -232,4 +277,67 @@ export const buildInventory = (forms: Record<string, IService> = {}) => {
 	}
 
 	return _inventory;
+};
+
+/** One entry of a picker group: the provider key and its service. */
+export interface IPickerItem {
+	key: string;
+	service: IService;
+}
+
+/**
+ * The Add Node picker's groups from the inventory, filtered by a search.
+ *
+ * A node listed under another category is not repeated under Tool, so Tool
+ * holds the nodes that are nothing else. Delivery does not count as another
+ * category: it says how a node may be wired, not what it is, so a delivery
+ * node that is a tool stays listed under Tool too. Deprecated services are
+ * left out. Source comes first, the rest by display title.
+ *
+ * @param inventory - From {@link buildInventory}.
+ * @param search - The search text; empty lists everything.
+ * @returns The non-empty groups by category key, in display order.
+ */
+export const pickerGroups = (inventory: Record<string, Record<string, IService>> | undefined, search: string): Record<string, IPickerItem[]> => {
+	const catalog = inventory ?? {};
+	const groups: Record<string, IPickerItem[]> = {};
+
+	// Collect provider keys that appear in categories that say what a node is
+	const nonToolKeys = new Set<string>();
+	for (const [groupKey, groupServices] of Object.entries(catalog)) {
+		if (groupKey === 'tool' || groupKey === DELIVERY_CLASS_DISPLAY) continue;
+		for (const providerKey of Object.keys(groupServices)) {
+			nonToolKeys.add(providerKey);
+		}
+	}
+
+	for (const [groupKey, groupServices] of Object.entries(catalog)) {
+		const items: IPickerItem[] = [];
+		for (const [providerKey, service] of Object.entries(groupServices)) {
+			// For the tool category, only include items that don't appear in any other category
+			if (groupKey === 'tool' && nonToolKeys.has(providerKey)) continue;
+
+			const title = (service.title ?? '').toLowerCase();
+			if (search && !title.includes(search.toLowerCase())) continue;
+
+			const isDeprecated = service.capabilities && (IServiceCapabilities.Deprecated & service.capabilities) === IServiceCapabilities.Deprecated;
+			if (isDeprecated) continue;
+
+			items.push({ key: providerKey, service });
+		}
+		if (items.length > 0) groups[groupKey] = items;
+	}
+
+	// Sort keys: "source" first, then alphabetical by display title
+	const sortedKeys = Object.keys(groups).sort((a, b) => {
+		if (a === 'source') return -1;
+		if (b === 'source') return 1;
+		const titleA = (CATEGORY_TITLES[a] ?? a).toLowerCase();
+		const titleB = (CATEGORY_TITLES[b] ?? b).toLowerCase();
+		return titleA.localeCompare(titleB);
+	});
+
+	const sorted: Record<string, IPickerItem[]> = {};
+	for (const key of sortedKeys) sorted[key] = groups[key];
+	return sorted;
 };
