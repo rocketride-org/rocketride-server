@@ -290,3 +290,14 @@ def test_a_type_of_a_node_that_is_no_source_is_the_nodes_own_setting():
 )
 def test_what_the_component_checks_refuse_is_left_to_them(component):
     assert node_name_problem({'schema': 2, 'components': [component]}) is None
+
+
+def test_a_canvas_note_names_no_node_and_gets_no_namespace_sentence():
+    # The builder saves a note as a component whose provider is the note marker: it is no node's name
+    note = {'id': 'annotation_1', 'provider': 'annotation', 'config': {'content': 'why this is wired so'}}
+    pipeline = {'schema': 2, 'components': [{'id': 'hook_1', 'provider': 'rocketride.webhook'}, note]}
+
+    assert node_name_problem(pipeline) is None
+    # A node named bare beside it is still the one refused
+    pipeline['components'].append({'id': 'llm_1', 'provider': 'llm_openai'})
+    assert node_name_problem(pipeline).startswith('Pipeline component "llm_1" names its node "llm_openai"')

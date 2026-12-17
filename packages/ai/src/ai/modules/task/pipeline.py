@@ -75,6 +75,10 @@ def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]
 #: What a registry version's refusal adds: the version cannot be edited, so it is published again.
 NODE_NAME_VERSION_SUFFIX = ', and publish the pipeline again'
 
+#: The provider the pipeline builder's canvas gives a note (apps/shared canvas ``INodeType.Annotation``): a
+#: note is drawn beside the nodes and names no node, so it has no namespace to be missing.
+CANVAS_NOTE_PROVIDER = 'annotation'
+
 
 def node_name_problem(pipeline: Any) -> Optional[str]:  # noqa: ANN401
     """
@@ -86,7 +90,8 @@ def node_name_problem(pipeline: Any) -> Optional[str]:  # noqa: ANN401
     (``webhook``) was written for an older server, which this one no longer reads.
 
     A component that is not an object, or whose provider is not a string, is not named here: the
-    component checks refuse it in their own words.
+    component checks refuse it in their own words. Neither is a canvas note
+    (:data:`CANVAS_NOTE_PROVIDER`), which names no node.
 
     Args:
         pipeline: The pipeline document (flat: the root holds ``components``).
@@ -101,7 +106,7 @@ def node_name_problem(pipeline: Any) -> Optional[str]:  # noqa: ANN401
         if not isinstance(component, dict):
             continue
         provider = component.get('provider')
-        if not isinstance(provider, str) or not provider:
+        if not isinstance(provider, str) or not provider or provider == CANVAS_NOTE_PROVIDER:
             continue
         component_id = component.get('id')
         name = f'"{component_id}"' if isinstance(component_id, str) and component_id else str(position)
