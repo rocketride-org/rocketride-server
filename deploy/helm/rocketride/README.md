@@ -40,8 +40,9 @@ neither do the saved connections (Settings > Agent Connections): they are in
 `/home/rocketride/.rocketlib/credentials.json` and `credentials.key`, on the
 `home` `emptyDir`, and are lost with the pod unless you mount a persistent
 volume of your own at `/home/rocketride/.rocketlib` (`engine.volumes` and
-`engine.volumeMounts`). See "What survives an upgrade" in the Kubernetes
-self-hosting docs.
+`engine.volumeMounts`): a folder inside the claim that uid 1000 made with mode
+700, never the claim's root, which the engine refuses. See "What survives an
+upgrade" in the Kubernetes self-hosting docs for the setup.
 
 ## Uninstall
 
@@ -155,7 +156,7 @@ A single-replica deployment may keep the default filesystem store: with no `RR_S
 - Set `engine.secrets.RR_SIGNING_KEY` explicitly. Without it the engine generates an ephemeral key at startup (there is no built-in default key) and logs one line saying so; every download URL it has handed out stops verifying as soon as the pod restarts.
 - By default the store volume is an `emptyDir`: its files survive a container restart but are lost with the pod (deleted, evicted or rescheduled, and on every upgrade that replaces it). Set `engine.store.persistence.enabled: true` to keep them on a PersistentVolumeClaim the chart creates (`size`, `storageClass`, `accessModes`), or name your own with `existingClaim`. The created claim is kept on `helm uninstall`. With persistence on, the Deployment uses the `Recreate` strategy, so a `ReadWriteOnce` claim is released before the new pod starts.
 
-The root filesystem stays read-only. Besides the store, the engine writes to `/tmp` (run-log spool, task homes), `/opt/data` (task data), `/opt/rocketride/cache` (install lock and verdicts, seeded from the image), `/opt/rocketride/nodes` and `/opt/rocketride/envs` (the nodes and packages of each run) and `/home/rocketride` (the saved connections in `.rocketlib`, and the uv, pip and model caches): each is an `emptyDir`. The saved connections are lost with the pod unless a persistent volume is mounted at `/home/rocketride/.rocketlib`; with more than one replica each pod holds its own.
+The root filesystem stays read-only. Besides the store, the engine writes to `/tmp` (run-log spool, task homes), `/opt/data` (task data), `/opt/rocketride/cache` (install lock and verdicts, seeded from the image), `/opt/rocketride/nodes` and `/opt/rocketride/envs` (the nodes and packages of each run) and `/home/rocketride` (the saved connections in `.rocketlib`, and the uv, pip and model caches): each is an `emptyDir`. The saved connections are lost with the pod unless a persistent volume is mounted at `/home/rocketride/.rocketlib`, set up as "Upgrade" above says; with more than one replica each pod holds its own.
 
 `engine.service.sessionAffinity: ClientIP` pins a client to one pod, which is a stopgap for a filesystem-backed deployment — it does not make state shared, and it does not survive rescheduling.
 

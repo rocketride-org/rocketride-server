@@ -998,6 +998,81 @@ async def test_a_call_naming_the_published_version_also_means_its_default_source
     assert await _attach(ts, 'acme.docBrain.prompt_1:2', reader, 'task.data') is live['prompt_1']
 
 
+def _promoted_after_the_version_is_read(monkeypatch, deployments, change='promote'):
+    """
+    Each call re-arms: version 2 is published, and the rung moves on once a read has seen version 2.
+
+    Args:
+        change: ``promote`` moves the rung to version 3; ``withdraw`` removes the publication.
+
+    Returns:
+        ``arm()``: publish version 2 again and change the rung on the next read of it.
+    """
+    from ai.modules.task import task_server as task_server_module
+
+    read = task_server_module.resolve_pins
+    armed = []
+
+    async def promoting(*args, **kwargs):
+        # The call reads version 2 as published; the publisher acts before the call reads the rung again
+        pins = await read(*args, **kwargs)
+        if armed and pins.first is not None and pins.first.version == 2:
+            armed.clear()
+            if change == 'promote':
+                deployments.deploy('=team/team-1', version=3, pipeline=_pipeline(instructions=['v3']))
+            else:
+                del deployments.deployments[('org-1', '=team/team-1', 'acme.docBrain')]
+        return pins
+
+    def arm():
+        deployments.deploy('=team/team-1', version=2)
+        armed.append(True)
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', promoting)
+    return arm
+
+
+@pytest.mark.parametrize('change', ['promote', 'withdraw'])
+async def test_a_call_naming_the_published_version_keeps_its_default_across_a_promotion(
+    monkeypatch, catalog, engines, deployments, change
+):
+    """``:2`` read version 2 as published, then the rung moved on: version 2's default still answers every verb."""
+    ts = _server()
+    live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reader = _team_reader(['task.data'])
+    arm = _promoted_after_the_version_is_read(monkeypatch, deployments, change)
+
+    for target in ('acme.docBrain:2', '@Team-1/acme.docBrain:2'):
+        for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+            arm()
+            assert await _answer(ts, target, reader, mode) is live['webhook_1'], (target, mode)
+
+
+async def test_a_call_naming_the_published_version_never_reaches_another_source_across_a_promotion(
+    monkeypatch, catalog, engines, deployments
+):
+    """Only prompt_1 runs version 2 and the rung moves to 3 mid-call: ``:2`` still means webhook_1, never prompt_1."""
+    ts = _server()
+    live = _live_team_sources(ts, 'prompt_1')
+    controller = _team_reader(['task.data', 'task.control'])
+    arm = _promoted_after_the_version_is_read(monkeypatch, deployments)
+
+    # A read describes version 2's default, and runs nothing
+    arm()
+    resolution = await ts.resolve_target(controller, 'acme.docBrain:2', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.pin.version == 2
+    assert resolution.artifact.get('source') == 'webhook_1'
+
+    # A start runs version 2's default; prompt_1's run is untouched
+    arm()
+    started = await _resolve(ts, 'acme.docBrain:2', controller, 'task.data')
+    assert (started.source, started.version) == ('webhook_1', 2) and started is not live['prompt_1']
+
+    # A named source still bypasses the default
+    arm()
+    assert await _attach(ts, 'acme.docBrain.prompt_1:2', controller, 'task.data') is live['prompt_1']
+
+
 async def test_a_pipe_with_no_default_still_needs_a_source_among_several_live_ones(catalog, engines, deployments):
     """No ``source`` and no single marked source: two live sources of the published version are refused by name."""
     deployments.deploy('=team/team-1', version=2, pipeline=_no_default())

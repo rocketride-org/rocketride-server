@@ -2054,12 +2054,13 @@ class TaskServer(DAPBase):
         # Step 3: the rung's published version is an ordinary call on that
         # rung. The walk reads the pin again, so it is held to this version:
         # a promotion in between never lets it act on (or start) another one,
+        # a bare name still means this version's default (read from this pin),
         # and when nothing at this version answers there any more, the
         # version is served pinned below
         if target.version == pin.version:
             try:
                 return await self._resolve_on(
-                    account_info, target._replace(version=None), rung_plan, require, mode, expect_version=pin.version
+                    account_info, target._replace(version=None), rung_plan, require, mode, expect_pin=pin
                 )
             except TaskError as e:
                 if e.code != TaskError.NOT_REGISTERED:
@@ -2174,7 +2175,7 @@ class TaskServer(DAPBase):
         require: Optional[str],
         mode: str,
         *,
-        expect_version: Optional[int] = None,
+        expect_pin: Optional[Pin] = None,
     ) -> Resolution:
         """
         Resolve an unpinned ``target`` on exactly the rungs of ``plan``.
@@ -2198,13 +2199,17 @@ class TaskServer(DAPBase):
                 one rung a version picked.
             require: The permission the request needs.
             mode: ``start``, ``read`` or ``attach``.
-            expect_version: Hold the walk to this version (a ``:N`` call on
-                the rung's published version): a control or publication of
-                another version is passed over, never attached to or started.
+            expect_pin: The publication a ``:N`` call on the rung's published
+                version read: the walk is held to its version (a control or
+                publication of another version is passed over, never attached
+                to or started), and a bare name means its version's default
+                source, whatever the rung publishes by the time it is walked.
 
         Returns:
             The ``Resolution``.
         """
+        # The version the call is held to, when it names one
+        expect_version = expect_pin.version if expect_pin is not None else None
 
         def _held(candidate: Any) -> bool:
             # A held refusal stands; otherwise the candidate's version must
@@ -2234,7 +2239,7 @@ class TaskServer(DAPBase):
                             rungs,
                             walk,
                             unattended=True,
-                            expect_version=expect_version,
+                            expect_pin=expect_pin,
                             reads=reads,
                         )
                     except TaskError as e:
@@ -2277,9 +2282,7 @@ class TaskServer(DAPBase):
         state_epoch = time.monotonic()
         candidates = [
             c
-            for c in await self._candidates(
-                target.address, account_info, require, rungs, plan, expect_version=expect_version
-            )
+            for c in await self._candidates(target.address, account_info, require, rungs, plan, expect_pin=expect_pin)
             if _held(c)
         ]
         if mode == RESOLVE_READ:
@@ -2379,7 +2382,7 @@ class TaskServer(DAPBase):
         rungs: List[str],
         plan: RungPlan,
         *,
-        expect_version: Optional[int] = None,
+        expect_pin: Optional[Pin] = None,
     ) -> List[Union[TaskControl, Pin, TaskError]]:
         """
         What answers ``parsed`` for this caller on the plan's rungs, in the ladder's order. A pure read.
@@ -2419,9 +2422,10 @@ class TaskServer(DAPBase):
             require: The permission the request needs.
             rungs: Filled with the rungs the control walk tried.
             plan: The rungs the target walks.
-            expect_version: A ``:N`` call's version: the control walk passes
-                over controls of every other version before it chooses a
-                source (``_walk_rungs``).
+            expect_pin: The publication a ``:N`` call read: the control walk
+                passes over controls of every other version before it
+                chooses a source (``_walk_rungs``), and a bare name means
+                that version's default (``_walk_by_default``).
 
         Returns:
             The candidates in answer order, each a ``TaskControl``, a ``Pin``
@@ -2442,7 +2446,7 @@ class TaskServer(DAPBase):
         reads = _BareNameReads()
         try:
             live, _pins = await self._walk_by_default(
-                parsed, account_info, require, True, rungs, plan, expect_version=expect_version, reads=reads
+                parsed, account_info, require, True, rungs, plan, expect_pin=expect_pin, reads=reads
             )
         except TaskError as e:
             if e.code != TaskError.SOURCE_REQUIRED or getattr(e, 'rung', '') == 'spec':
@@ -2488,9 +2492,9 @@ class TaskServer(DAPBase):
         # Step 3: an ambiguous rung (one whose publication names no default, or that publishes nothing) is read
         # again among the runs of the version it publishes. A run of a version no longer published stays live for
         # the requests open on it and until it idles out, and is no source of the published version: it never
-        # makes the bare name ambiguous. A call that names its version (``expect_version``) is not read again,
+        # makes the bare name ambiguous. A call that names its version (``expect_pin``) is not read again,
         # because its control walk was already held to that version and a second walk would find the same runs
-        if held is not None and expect_version is None:
+        if held is not None and expect_pin is None:
             live, held = self._published_among(
                 parsed, account_info, require, plan, tuple(pins) + reads.later_teams, held
             )
@@ -2596,7 +2600,7 @@ class TaskServer(DAPBase):
         plan: RungPlan,
         *,
         unattended: bool = False,
-        expect_version: Optional[int] = None,
+        expect_pin: Optional[Pin] = None,
         reads: Optional[_BareNameReads] = None,
     ) -> Tuple[Optional[TaskControl], Optional[Tuple[Pin, ...]]]:
         """
@@ -2613,8 +2617,9 @@ class TaskServer(DAPBase):
         for a publication with several sources and no default, and, on an attach, for a publication
         whose artifact cannot be read. On ``@team`` the default is the one of the team the walk stopped
         at, a later team's included (``resolve_pins`` gives the first publishing team's alone). A ``:N``
-        call on the rung's published version (``expect_version``) means that version's default, among
-        that version's runs. An address that names its source walks as given.
+        call on the rung's published version (``expect_pin``) means that version's default, among
+        that version's runs, read from the publication the call read for it even when the rung has been
+        promoted or withdrawn since. An address that names its source walks as given.
 
         Args:
             parsed: The parsed address.
@@ -2625,8 +2630,8 @@ class TaskServer(DAPBase):
             plan: The rungs (and, on ``@team``, the teams) to walk.
             unattended: An attach: fall back to the run with no caller (``_walk_rungs``), and read a
                 publication whose artifact cannot be read as one with no default.
-            expect_version: A ``:N`` call's version (``_walk_rungs``); a publication of another version
-                gives no default.
+            expect_pin: The publication a ``:N`` call read: the walk is held to its version
+                (``_walk_rungs``), and on its rung its version's default is the bare name's meaning.
             reads: What the request has read so far, shared by its walks and filled by this one; None
                 reads afresh.
 
@@ -2639,6 +2644,9 @@ class TaskServer(DAPBase):
             PermissionError: No permission, or outside the key's endpoints scope.
             StorageError: A start or a read on a publication whose artifact cannot be read.
         """
+        # The version the call is held to, when it names one
+        expect_version = expect_pin.version if expect_pin is not None else None
+
         # An address that names its source has no default to read
         if parsed.source is not None:
             control = self._walk_rungs(
@@ -2700,10 +2708,11 @@ class TaskServer(DAPBase):
                 reads.later_teams += tuple(later)
                 pin = next(iter(later), None)
 
-            # A call held to a version reads that version's default only: a promotion since its pin was read
-            # leaves the default unknown, and the version's live sources decide
-            if pin is not None and expect_version is not None and pin.version != expect_version:
-                pin = None
+            # A call held to a version means that version's default on the rung it read: the publication the call
+            # read decides, whatever the rung publishes by now (a promotion or a withdrawal since leaves that
+            # version's artifact, and so its default, as it was)
+            if expect_pin is not None and slot == (expect_pin.rung, expect_pin.deployment.team):
+                pin = expect_pin
             reads.defaults[slot] = (
                 await self._published_default(pin, parsed, attach=unattended) if pin is not None else None
             )

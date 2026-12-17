@@ -564,6 +564,56 @@ class TestWindowsAliasesOfSystemTrees:
         with pytest.raises(ValueError, match='short name'):
             fs._full_path('LOGS~1/a.txt')
 
+    @pytest.mark.parametrize('drops', [True, False])
+    @pytest.mark.parametrize('name', ['QA~1', 'Research.', 'Plan '])
+    def test_a_team_name_is_a_lookup_name_not_a_folder(self, store, monkeypatch, drops, name):
+        # A name check_team_name accepts reaches its team: the team id, not the name, is the folder
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', drops, raising=False)
+        account = _account(extra_teams=[{'id': 'team-9', 'name': name, 'permissions': ['task.store']}])
+        fs = _fs(store, account)
+        assert fs._full_path(f'@{name}/notes.txt') == 'teams/team-9/files/notes.txt'
+
+    def test_a_team_name_shaped_as_a_system_tree_alias_reaches_no_system_tree(self, store):
+        # With no team of that name the lookup fails as any unknown name does; no folder is named by it
+        fs = _fs(store, _account())
+        with pytest.raises(PermissionError, match='Access denied'):
+            fs._full_path('@LOGS~1/a.txt')
+
+    @pytest.mark.parametrize(
+        'path',
+        [
+            'LOGS~1/a.txt',
+            '@me/LOGS~1/a.txt',
+            '@Development/LOGS~1/a.txt',
+            '@org/LOGS~1/a.txt',
+            '=team/team-1/LOGS~1/a.txt',
+            '=team/TEAM-1~1/a.txt',
+            '=org/ORG-1~1/a.txt',
+            '=user/USER-1~1/a.txt',
+        ],
+    )
+    @pytest.mark.parametrize('identity', ['sys.admin', 'internal'])
+    def test_a_short_name_in_a_folder_or_an_id_is_refused_under_every_root(self, store, path, identity):
+        # The rest and an id are folders on the volume, whoever resolves them, so the alias rules hold for both
+        if identity == 'internal':
+            fs = store._file_store(RequestContext.internal('run-log'), client_id='user-1')
+        else:
+            fs = _fs(store, _account(org_perms=('org.admin',), sys_perms=(identity,)))
+        with pytest.raises(ValueError, match='short name'):
+            fs._full_path(path)
+
+    @pytest.mark.parametrize(
+        'path', ['@me/dir./a.txt', '@Development/dir /a.txt', '=team/team-1./a.txt', '=user/user-1 /a.txt']
+    )
+    def test_a_trailing_dot_in_a_folder_or_an_id_is_refused_on_a_windows_filesystem_store(
+        self, store, monkeypatch, path
+    ):
+        # The rest and an id are opened by Windows' path rules, which drop the dot or the space
+        monkeypatch.setattr(store._store, 'drops_trailing_dots', True, raising=False)
+        fs = _fs(store, _account(sys_perms=('sys.admin',)))
+        with pytest.raises(ValueError, match='ends in'):
+            fs._full_path(path)
+
     def test_the_filesystem_store_drops_trailing_dots_only_on_windows(self):
         # Only Windows' path rules drop them (the store resolves every path through them there)
         assert getattr(FilesystemStore, 'drops_trailing_dots', True) is (os.name == 'nt')
