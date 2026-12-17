@@ -394,6 +394,19 @@ def test_the_listings_title_and_description_past_their_bound_are_refused_by_name
         validate_store_block({**PIPE, **root, 'store': {}})
 
 
+@pytest.mark.parametrize('key', ['name', 'description'])
+@pytest.mark.parametrize('value', [['x' * 10_000], ['a', 'b'], {'en': 'title'}, 7, True])
+def test_a_title_or_description_that_is_no_string_is_refused_by_name(key, value):
+    """Failing first: the length check read strings only, so a list passed and was published as its repr."""
+    with pytest.raises(ValueError, match=f'pipeline.{key} must be a string'):
+        validate_store_block({**PIPE, key: value, 'store': {}})
+
+
+@pytest.mark.parametrize('key', ['name', 'description'])
+def test_a_null_title_or_description_means_none_as_before(key):
+    validate_store_block({**PIPE, key: None, 'store': {}})
+
+
 def test_a_listing_at_every_bound_is_accepted():
     from ai.account.pipe_bundle import (
         MAX_LISTING_DESCRIPTION,

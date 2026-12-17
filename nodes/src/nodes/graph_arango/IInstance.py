@@ -343,7 +343,7 @@ class IInstance(IInstanceBase):
             elif query_json.get('error'):
                 # Exhausted validation -> the EXPLAIN error, reported as the failure
                 # it is (never the rejected query as an answer)
-                self._emitFailure(str(query_json['error']), lanes)
+                self._emitFailure(str(query_json['error']), lanes, written)
                 return
             else:
                 # Off-topic question -> the LLM's text answer
@@ -378,13 +378,15 @@ class IInstance(IInstanceBase):
             error(f'Error handling question: {e}')
             self._emitFailure(_QUESTION_FAILED, [lane for lane in lanes if lane not in written])
 
-    def _emitFailure(self, message: str, lanes) -> None:
+    def _emitFailure(self, message: str, lanes, written=None) -> None:
         """
         Report a failed question on the wired text and answers lanes.
 
         Args:
             message: The sentence the caller reads.
             lanes: The wired output lanes.
+            written: When given, each lane is added to it once its write returned, so a
+                failure of a later write is not reported again on a lane this message reached.
 
         Raises:
             _QuestionFailed: Neither the text nor the answers lane is wired, so no
@@ -395,13 +397,17 @@ class IInstance(IInstanceBase):
         if 'text' not in lanes and 'answers' not in lanes:
             raise _QuestionFailed(message)
 
-        # The message goes out the way this node writes any text answer
+        # The message goes out the way this node writes any text answer; each lane is recorded once its
+        # write has gone out, as an answer's lanes are
+        written = written if written is not None else set()
         if 'text' in lanes:
             self.instance.writeText(message)
+            written.add('text')
         if 'answers' in lanes:
             answer = Answer()
             answer.setAnswer(message)
             self.instance.writeAnswers(answer)
+            written.add('answers')
 
     # ------------------------------------------------------------------
     # AQL query building

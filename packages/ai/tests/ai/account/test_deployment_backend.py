@@ -760,6 +760,29 @@ class TestState:
         assert 'disable' in actions and 'enable' in actions
 
     @pytest.mark.asyncio
+    async def test_a_state_write_that_names_a_version_leaves_another_version_alone(self, backend):
+        """Failing first: the scheduler marked errored whatever version the deployment pointed at by then."""
+        from ai.account.deployment_backend import DeploymentMoved
+
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+
+        # The version it points at: written
+        dep = await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'disabled', ACTOR, only_version=1)
+        assert dep['state'] == 'disabled'
+        await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'enabled', ACTOR)
+
+        # A publish moved it to version 2 meanwhile: the write that judged version 1 changes nothing
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 2, ACTOR)
+        with pytest.raises(DeploymentMoved, match='version 2'):
+            await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'errored', ACTOR, only_version=1)
+        dep = await backend.get('org-1', '=team/team-1', 'acme.proj-1')
+        assert (dep['version'], dep['state']) == (2, 'enabled')
+        actions = [h['action'] for h in (await backend.history('org-1', 'acme.proj-1'))['rows']]
+        assert 'errored' not in actions
+
+    @pytest.mark.asyncio
     async def test_old_state_names_are_rejected(self, backend):
         # The pre-0007 vocabulary must not silently round-trip.
         await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)

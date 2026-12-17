@@ -267,10 +267,12 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
         # Step 4: a list names the type of its items, so a caller that can
         # only send text (the HTTP doors' query string) converts each one.
-        # The params descriptor does not carry the item; the leaf the active
-        # branch resolved does. An item that is a group of fields, or a leaf
-        # of a branch the config does not select, names none
-        item = _item_type(leaf) if descriptor.get('type') == 'array' else None
+        # The engine writes the item into the parameter's own descriptor
+        # (services.cpp), so a leaf of a branch the saved config does not
+        # select, which a call may select with its own parameters, has it
+        # too; the leaf the active branch resolved is read first. An item
+        # that is a group of fields names none
+        item = (_item_type(leaf) or _item_type(descriptor)) if descriptor.get('type') == 'array' else None
         if item is not None:
             entry['items'] = {'type': item}
         out.append(entry)
@@ -282,8 +284,8 @@ def _item_type(leaf: Optional[Mapping[str, Any]]) -> Optional[str]:
     The single-value type of an array leaf's items.
 
     Args:
-        leaf: The array leaf's resolved descriptor, or None when it is not
-            in the active branch set.
+        leaf: The array leaf's resolved descriptor or its parameter
+            descriptor, or None when there is none.
 
     Returns:
         The item's ``type`` (``string``, ``integer``, ``number``,

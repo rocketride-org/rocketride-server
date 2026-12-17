@@ -174,18 +174,12 @@ class DoorQueryError(DoorError):
     - ``no_transaction_work``: a commit or rollback with no transaction open,
       where work of the last one may already be in the database;
     - ``generated_in_transaction``: a generated query while a transaction is open;
-    - ``overflow``: a result over ``max_rows`` or 64 MiB, its unit rolled back;
+    - ``overflow``: a result over ``max_rows`` or 1 MiB, its unit rolled back;
     - ``timeout``: a statement over its timeout, its unit rolled back;
-    - ``cursor_gone``: a database cursor that is no more (closed, read to its
-      end, past its time bound, its handle gone, or failed while reading); the
-      words say which;
-    - ``busy``: the request waited its whole timeout for one of the doors'
-      workers and never ran: nothing it asked for happened, and nothing about
-      the handle or its transaction changed (a commit answered ``busy`` did
-      not commit, and the transaction is still open).
 
-    A refusal the server's memory for door results caused is its subclass
-    ``DoorMemoryError``, with one of these same kinds.
+    ``cursor_gone`` and ``busy`` were kinds of the doors before they moved
+    onto the task's connection; the server sends neither now, and a node
+    that branches on them simply never takes that branch.
 
     Attributes:
         kind: One of the kinds above.
@@ -209,27 +203,14 @@ class DoorQueryError(DoorError):
 
 class DoorMemoryError(DoorQueryError):
     """
-    The server's memory for door results held the statement back: temporary, so the same request may be asked again.
+    Kept for nodes that catch it by name; the server no longer sends it.
 
-    A ``DoorQueryError``, so every ``except DoorQueryError`` and every branch
-    on ``kind`` reads it as before; catch this class to tell "the server is
-    busy with memory, ask again" from a statement the database refused. Its
-    ``kind`` is exactly what it says of where the node stands:
-
-    - ``busy``: nothing the node can see changed; ask again;
-    - ``timeout``: the statement's rows had begun to arrive, and its unit was
-      rolled back (nothing committed); or, for a commit already sent, whether
-      the commit was applied is not known (the words say so);
-    - ``aborted``: inside the node's transaction, which is now aborted: roll
-      it back, then begin again;
-    - ``cursor_gone``: a database cursor's next rows could not be taken, so
-      the cursor was closed: open it again (it reads from the first row);
-    - ``not_committed``: inside the node's transaction, which ended with it
-      and committed nothing: the door's record of it ends; begin again.
-
-    Its words name what held it: the server's memory, this pipeline's share
-    of it, the organization's share, or the person's share; never a number,
-    another organization or another person.
+    The doors kept a memory budget for results before they moved onto the task's
+    connection, and a statement that budget held back was answered with
+    this class. There is no budget now: a reply is 1 MiB at most, and a
+    result that does not fit is a ``DoorQueryError`` of kind ``overflow``.
+    It stays a ``DoorQueryError``, so every ``except`` that names either
+    class reads as before.
 
     Attributes:
         kind: One of the kinds above.
@@ -1790,7 +1771,7 @@ class NodeDatabase(_TransactionDoor):
         *,
         row_mode: str = 'object',
         max_rows: int = 25000,
-        timeout: float = 300,
+        timeout: float = 30,
     ) -> Dict[str, Any]:
         """
         Run one statement: in the open transaction, or as a unit of its own.
@@ -1807,7 +1788,7 @@ class NodeDatabase(_TransactionDoor):
             row_mode: ``'object'`` for rows as ``{column: value}``, ``'array'``
                 for rows as lists.
             max_rows: The most rows the result may hold (25,000 at most).
-            timeout: The statement's timeout in seconds (300 at most).
+            timeout: The statement's timeout in seconds (30 at most; a longer one runs as 30).
 
         Returns:
             ``{columns: [str], rows: [...], affected_rows: int}``.
@@ -1815,7 +1796,7 @@ class NodeDatabase(_TransactionDoor):
         Raises:
             DoorRefused: The scope or its target was refused.
             DoorQueryError: The database refused the statement, or the result
-                was over ``max_rows`` or 64 MiB (``overflow``) or the statement
+                was over ``max_rows`` or 1 MiB (``overflow``) or the statement
                 over its timeout (``timeout``); a unit of its own is rolled back.
         """
         body = self._call(
@@ -1850,7 +1831,7 @@ class NodeDatabase(_TransactionDoor):
             sql: The statement, with ``$1..$n`` placeholders.
             params: Its values, in placeholder order.
             max_rows: The most rows the result may hold.
-            timeout: The statement's timeout in seconds (300 at most).
+            timeout: The statement's timeout in seconds (30 at most; a longer one runs as 30).
             generated: The statement was generated (by a model): refused while
                 a transaction is open.
             row_mode: ``'object'`` for rows as ``{column: value}``, ``'array'``
@@ -1963,7 +1944,7 @@ class NodeVector(_TransactionDoor):
 
     The calls that return chunks (``search``, ``keyword``, ``get``) leave each
     chunk's embedding out unless ``with_embeddings=True`` asks for it:
-    the reply's 64 MiB cap is spent on what the node reads.
+    the reply's 1 MiB cap is spent on what the node reads.
 
     Every operation is a transaction of its own, unless ``begin`` opened one
     (an upsert sliced into several calls): then the operations run in it
