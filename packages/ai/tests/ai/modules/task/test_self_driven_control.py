@@ -366,3 +366,30 @@ async def test_a_restart_that_moves_a_dormant_team_run_onto_a_listener_while_the
     with pytest.raises(PermissionError, match="Permission 'task.control' denied for team 'team-1'"):
         await _open(data_only, control)
     assert control.task is stopped and ts._engines == {}
+
+
+@pytest.mark.asyncio
+async def test_data_for_a_run_a_restart_moved_onto_a_listener_is_refused_to_a_caller_who_may_control_it(
+    catalog, engines, sources, serving, monkeypatch
+):
+    """The data refusal is made on the engine that will actually start, after the permission, and starts nothing.
+
+    The permission comes first (the test above): a caller without task.control is told only that. A caller who
+    holds it and sends data is told the source takes none, where the listener would otherwise start and leave
+    the data waiting for a target it never binds.
+    """
+    ts = _server()
+    control, stopped = await _dormant_team_run(ts, _pipeline())
+    moved_onto = SimpleNamespace(self_driven=True, key='moved-onto-a-listener')
+
+    async def restart_meanwhile(waiting):
+        waiting.moved_to = moved_onto
+
+    monkeypatch.setattr(ts, 'settle_drains', restart_meanwhile)
+    controller = _data_conn(ts, control)
+    controller.verify_team_permission = _verifier(['task.data', 'task.control'])
+
+    with pytest.raises(TaskError, match='drives itself') as refused:
+        await _open(controller, control)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
+    assert control.task is stopped and ts._engines == {}
