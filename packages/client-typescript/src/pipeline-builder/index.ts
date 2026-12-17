@@ -32,4 +32,4 @@
  */
 
 export { BuilderError, Catalog, Component, PipelineBuilder } from './builder.js';
-export type { IPipelineBuilderOptions } from './builder.js';
+export type { IBranchBlock, IPipelineBuilderOptions } from './builder.js';

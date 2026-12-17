@@ -587,20 +587,30 @@ await client.use({ pipeline: build.build() });   // or: fs.writeFileSync('brief.
 ```
 
 - `add(provider, settings?, id?)` — a component the catalog lists, with settings
-  it declares. The id is numbered after the provider unless given.
+  it declares. The id is numbered after the provider unless given. A refused
+  `add` leaves the builder unchanged, so the same id can be retried.
 - `Component.reads(lane, producer)` — an `input` link; refused unless the
-  producer declares that output lane.
+  producer declares that output lane or `*` (a forward node).
 - `Component.serves(slot, controller)` — a `control` link, declared by the
   SERVED component as a `.pipe` declares it; refused unless the controller
   offers that `invoke` slot.
-- `Component.set(settings)` — more settings later.
+- `Component.set(settings)` — more settings later. A selector's branch block is
+  an object, stored nested as a `.pipe` stores it:
+  `add('llm_openai', { model: 'custom', custom: { customModel: 'my-model' } })`.
 - `expose(name, component, key, required?)` — a per-call parameter under a
-  public name; refused unless the leaf is `param`-flagged. `required` writes
-  the map's object form.
+  public name (ASCII `[A-Za-z0-9_]+`, the server's rule); refused unless the
+  leaf is `param`-flagged. `key` is the leaf's schema path, or its final name
+  when only one parameter ends that way; a final name several share is refused
+  as `<key> is ambiguous: name one of <paths>`. `required` writes the map's
+  object form.
 - `startAt(component)` — the source a run starts at (found by itself when the
   pipeline has exactly one).
 - `build()` / `toJSON()` — the pipeline as an object, or as the text of a `.pipe`.
 - `choices(classType?)` — what this workspace offers, for choosing.
+
+A component handed to `reads`, `serves`, `expose` or `startAt` must come from
+the same builder's `add()`; another builder's is refused. Names an ordinary
+object inherits (`toString`, `constructor`) are ordinary names to the builder.
 
 Every refusal (`BuilderError`) names what the catalog does declare: an unknown
 component names the nearest listed ones, an unknown setting names what the
@@ -1125,7 +1135,7 @@ await client.deploy.resumeSchedule('proj-123', 'files_1', '@Production');
 
 Without the `ttl` the run would start at 08:00 and simply run until the pipeline finishes — the cron alone cannot express the 15:00 boundary.
 
-Only a source that drives itself takes a schedule or a run-now. A request source (`webhook`, `chat`, `dropper`, `tools`) is started by its callers, so `setSchedule`, `resumeSchedule` and `deploy.run` refuse it with `"<name>" is a request source: its callers start it, so it takes no schedule or run-now` (clearing or pausing a stored schedule is still allowed). A listener (`telegram`, `discord`) never ends by itself, so its schedule needs a `ttl` (without one it is refused with `"<name>" is a listener source: it runs until its run window closes, so its schedule needs a run window`); its run-now runs until terminated. A scan source (`filesys`, object stores, …) and a provider that declares no kind take both. A scheduled fire or run-now of a scan that completes cleanly before it is seen running counts as a run that started, not a failure. A `dispatched` source (the Agent source) takes both, and its start CARRIES the work: the deployment stores the payload and parameter values each fire writes to the run (`setSourceConfig`), and a run-now may replace them for one fire. Its run is stopped when that round trip ends, so the next firing is never skipped.
+Only a source that drives itself takes a schedule or a run-now. A request source (`webhook`, `chat`, `dropper`, `tools`) is started by its callers, so `setSchedule`, `resumeSchedule` and `deploy.run` refuse it with `"<name>" is a request source: its callers start it, so it takes no schedule or run-now` (clearing or pausing a stored schedule is still allowed). A listener (`telegram`, `discord`) never ends by itself, so its schedule needs a `ttl` (without one it is refused with `"<name>" is a listener source: it runs until its run window closes, so its schedule needs a run window`); its run-now runs until terminated. A scan source (`filesys`, object stores, …) and a provider that declares no kind take both. A scheduled fire or run-now of a scan that completes cleanly before it is seen running counts as a run that started, not a failure. A `dispatched` source (the Agent source) takes both, and its start CARRIES the work: the deployment stores the payload and parameter values each fire writes to the run (`setSourceConfig`), and a run-now may replace them for one fire. Its run is stopped when that round trip ends, so a later tick can fire again; a tick that falls while a run of the source is still active is skipped, not queued.
 
 ---
 
@@ -1409,8 +1419,8 @@ Methods: `getState()`, `getDocument(uri)`, `useStore()`, `openDocument(uri, grou
 The package installs a `rocketride` command (use `pnpm exec rocketride` /
 `npx rocketride` for local installs). The Python client installs the
 same command with fewer verbs: of the `app` commands it has only `create`,
-`verify`, and `deploy`, and it has no `deploy source-config`. It adds
-`diff` and `otel`, which this package lacks. ROCKETRIDE_CLI.md has the
+`verify`, and `deploy`. It adds `diff` and `otel`, which this package
+lacks. ROCKETRIDE_CLI.md has the
 table of which package ships which command. The full reference
 (workspace, validate, task, store, app, and deploy verbs, the `--json`
 contract, and when to prefer it over SDK code) is ROCKETRIDE_CLI.md; every

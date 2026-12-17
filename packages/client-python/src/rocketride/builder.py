@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 # ==== Constants ===============================================================
@@ -79,6 +80,11 @@ SOURCE_LANES = '_source'
 #: What a re-provision fixes, said wherever this file's catalog is too old.
 REPROVISION = "run 'rocketride login' (or 'rocketride init') to vendor this server's catalog again"
 
+#: A parameter's public name: the server's own rule (``PUBLIC_NAME`` in
+#: ``ai/common/parameters.py``), ASCII only, so a name this accepts the server
+#: accepts too. ``str.isalnum`` would also pass ``café``, which it refuses.
+PUBLIC_NAME = re.compile(r'[A-Za-z0-9_]+')
+
 
 class BuilderError(ValueError):
     """A pipeline the workspace's catalog does not allow.
@@ -86,6 +92,114 @@ class BuilderError(ValueError):
     Raised with a sentence that names what the catalog does declare, so the
     caller can correct the name without reading the catalog themselves.
     """
+
+
+def _not_added(component: 'Component') -> BuilderError:
+    """
+    The refusal for a component another builder made.
+
+    Its id would name a component this pipeline does not contain, so a
+    reference to it is refused rather than written.
+
+    Args:
+        component: The foreign component.
+
+    Returns:
+        The error to raise.
+    """
+    return BuilderError(f"component '{component.id}' was not added to this pipeline: add it with this builder's add()")
+
+
+def _leaves(properties: Any) -> Dict[str, str]:
+    """
+    The leaves of one level of a schema: each one's final name -> its path.
+
+    Args:
+        properties: The level's ``properties`` list.
+
+    Returns:
+        The leaves; a later leaf of the same final name replaces an earlier one.
+    """
+    out: Dict[str, str] = {}
+    for leaf in properties if isinstance(properties, list) else []:
+        if not isinstance(leaf, Mapping):
+            continue
+        path = str(leaf.get('path') or leaf.get('name') or '')
+        if path:
+            out[path.rsplit('.', 1)[-1]] = path
+    return out
+
+
+def _blocks(properties: Any) -> Dict[str, Dict[str, Any]]:
+    """
+    The branch blocks the selectors of one level of a schema declare.
+
+    A selector is a leaf whose ``enum`` gives each value its own
+    ``properties``. A ``.pipe`` stores the leaves of each branch in a block
+    named by the branch, beside the selector (llm_openai's
+    ``model: 'custom'`` reads its model id from ``custom: {customModel}``).
+    A block takes what a level takes: its leaves, and the blocks of any
+    selector inside it.
+
+    Args:
+        properties: The level's ``properties`` list.
+
+    Returns:
+        Branch name -> ``{'selector': its selector's path, 'settings': the
+        branch's leaves, 'blocks': the branch's own blocks}``.
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    for leaf in properties if isinstance(properties, list) else []:
+        enum = leaf.get('enum') if isinstance(leaf, Mapping) else None
+        if not isinstance(enum, Mapping):
+            continue
+        selector = str(leaf.get('path') or leaf.get('name') or '')
+        for branch, body in enum.items():
+            if isinstance(body, Mapping) and isinstance(body.get('properties'), list):
+                out[str(branch)] = {
+                    'selector': selector,
+                    'settings': _leaves(body['properties']),
+                    'blocks': _blocks(body['properties']),
+                }
+    return out
+
+
+def _checked(provider: str, prefix: str, name: str, value: Any, leaves: Dict[str, str], blocks: Dict[str, Any]) -> Any:
+    """
+    One setting as it is stored, once the level it is set at declares it.
+
+    Args:
+        provider: The component name, for the refusal.
+        prefix: The blocks the setting sits in (``custom.``), for the refusal.
+        name: The setting's name at its level.
+        value: Its value; for a branch block, a mapping of the block's settings.
+        leaves: The level's leaves.
+        blocks: The level's branch blocks.
+
+    Returns:
+        The value, a block's as a plain dict of its checked settings.
+
+    Raises:
+        BuilderError: A name the level does not declare, or a block given
+            something other than a mapping.
+    """
+    if name in leaves:
+        return value
+    block = blocks.get(name)
+    if block is None:
+        offers = ', '.join(sorted(leaves)[:12]) or 'none'
+        if blocks:
+            offers += f'; or the blocks: {", ".join(sorted(blocks)[:12])}'
+        raise BuilderError(f"'{provider}' declares no setting '{prefix}{name}'; it takes: {offers}")
+    if not isinstance(value, Mapping):
+        raise BuilderError(
+            f"'{provider}' setting '{prefix}{name}' is a block of settings (the '{name}' branch of "
+            f"'{block['selector']}'), not a single value"
+        )
+    return {
+        key: _checked(provider, f'{prefix}{name}.', key, inner, block['settings'], block['blocks'])
+        for key, inner in value.items()
+    }
 
 
 # ==== The catalog =============================================================
@@ -172,7 +286,14 @@ class Catalog:
             The definition; ``{}`` when the workspace carries no file for it.
         """
         if provider not in self._schemas:
-            path = os.path.join(self.root, SCHEMA_DIR, f'{provider}.json')
+            # The catalog sync writes each schema under a percent-encoded
+            # name (custom%node -> custom%25node.json), so it is read under
+            # the same one, from the sync's own encoder. Imported here, as
+            # deploy.py imports from it, to keep rocketride_common out of the
+            # SDK's import-time graph
+            from rocketride_common.provision import _sanitize_service_name
+
+            path = os.path.join(self.root, SCHEMA_DIR, f'{_sanitize_service_name(provider)}.json')
             try:
                 with open(path, encoding='utf-8') as handle:
                     self._schemas[provider] = json.load(handle)
@@ -201,15 +322,26 @@ class Catalog:
         properties = self.schema(provider).get('properties')
         if not isinstance(properties, list):
             return None
-        out: Dict[str, str] = {}
-        for leaf in properties:
-            if not isinstance(leaf, Mapping):
-                continue
-            path = str(leaf.get('path') or leaf.get('name') or '')
-            if not path:
-                continue
-            out[path.rsplit('.', 1)[-1]] = path
-        return out
+        return _leaves(properties)
+
+    def blocks(self, provider: str) -> Dict[str, Dict[str, Any]]:
+        """
+        The branch blocks a component's selectors declare, beside its settings.
+
+        A selector such as llm_openai's ``model`` stores each branch's leaves
+        in a block named by the branch (``custom: {customModel: ...}``), which
+        a ``.pipe`` keeps nested and so does this builder.
+
+        Args:
+            provider: The component name.
+
+        Returns:
+            Branch name -> ``{'selector', 'settings', 'blocks'}``: the
+            selector's path, the branch's leaves by final name, and the
+            blocks of any selector inside the branch. Empty when the schema
+            declares no selector.
+        """
+        return _blocks(self.schema(provider).get('properties'))
 
     def params(self, provider: str) -> Optional[List[str]]:
         """
@@ -300,7 +432,10 @@ class Component:
 
         Args:
             **settings: Setting name -> value, by the name a ``.pipe``
-                stores (the last component of the schema path).
+                stores (the last component of the schema path). A selector's
+                branch block is a mapping of that branch's settings, stored
+                nested as a ``.pipe`` stores it
+                (``model='custom', custom={'customModel': 'my-model'}``).
 
         Returns:
             This component.
@@ -308,18 +443,18 @@ class Component:
         Raises:
             BuilderError: A setting this component does not declare, or a
                 workspace whose vendored schema carries no settings at all.
+                Nothing is set when any one setting is refused.
         """
-        declared = self._builder.catalog.settings(self.provider)
+        catalog = self._builder.catalog
+        declared = catalog.settings(self.provider)
         if declared is None:
             raise BuilderError(
                 f"this workspace's schema for '{self.provider}' carries no settings, so none can be "
                 f'checked: {REPROVISION}'
             )
-        for name, value in settings.items():
-            if name not in declared:
-                near = ', '.join(sorted(declared)[:12]) or 'none'
-                raise BuilderError(f"'{self.provider}' declares no setting '{name}'; it takes: {near}")
-            self.config[name] = value
+        blocks = catalog.blocks(self.provider)
+        checked = {name: _checked(self.provider, '', name, value, declared, blocks) for name, value in settings.items()}
+        self.config.update(checked)
         return self
 
     def reads(self, lane: str, producer: 'Component') -> 'Component':
@@ -334,10 +469,15 @@ class Component:
             This component.
 
         Raises:
-            BuilderError: The producer declares no such output lane.
+            BuilderError: The producer declares no such output lane, or
+                another builder made it.
         """
+        if producer._builder is not self._builder:
+            raise _not_added(producer)
         produced = self._builder.catalog.produces(producer.provider)
-        if lane not in produced:
+        # A producer declaring `*` (a forward node) produces any lane, as the
+        # engine's own lane check takes it
+        if lane not in produced and '*' not in produced:
             offers = ', '.join(produced) or 'no output lanes'
             raise BuilderError(f"'{producer.provider}' does not produce '{lane}'; it produces: {offers}")
         self.input.append({'lane': lane, 'from': producer.id})
@@ -348,8 +488,8 @@ class Component:
         Serve one of another component's control slots (a ``control`` link).
 
         The CONTROLLED component declares the link, as a ``.pipe`` does: an
-        LLM serves an agent's ``llm`` slot, a delivery tool serves an Agent
-        source's ``onComplete`` slot.
+        LLM serves an agent's ``llm`` slot, the node that delivers a run's
+        result serves an Agent source's ``onComplete`` slot.
 
         Args:
             slot: The slot's classType (``llm``, ``memory``, ``tool``,
@@ -360,8 +500,11 @@ class Component:
             This component.
 
         Raises:
-            BuilderError: The controller offers no such slot.
+            BuilderError: The controller offers no such slot, or another
+                builder made it.
         """
+        if controller._builder is not self._builder:
+            raise _not_added(controller)
         offered = self._builder.catalog.slots(controller.provider)
         if slot not in offered:
             names = ', '.join(offered) or 'no control slots'
@@ -450,19 +593,39 @@ class PipelineBuilder:
 
         Raises:
             BuilderError: An unlisted component, a duplicate id, or a
-                setting the component does not declare.
+                setting the component does not declare. A refused add
+                leaves the builder as it was: the same id can be added
+                again.
         """
         self.catalog.entry(provider)
+        numbered = id is None
+        count = self._counts.get(provider, 0) + 1
         if id is None:
-            self._counts[provider] = self._counts.get(provider, 0) + 1
-            id = f'{provider}_{self._counts[provider]}'
+            id = f'{provider}_{count}'
         if any(component.id == id for component in self.components):
             raise BuilderError(f"this pipeline already has a component '{id}'")
         component = Component(self, id, provider)
-        self.components.append(component)
+        # Settings are checked before the component joins the pipeline or
+        # spends a number, so a refused setting can be corrected and retried
         if settings:
             component.set(**settings)
+        self.components.append(component)
+        if numbered:
+            self._counts[provider] = count
         return component
+
+    def _own(self, component: Component) -> None:
+        """
+        Refuse a component this builder did not add.
+
+        Args:
+            component: The component a method was handed.
+
+        Raises:
+            BuilderError: Another builder made it.
+        """
+        if not any(added is component for added in self.components):
+            raise _not_added(component)
 
     def start_at(self, component: Component) -> 'PipelineBuilder':
         """
@@ -475,8 +638,10 @@ class PipelineBuilder:
             This builder.
 
         Raises:
-            BuilderError: The component is not a source.
+            BuilderError: The component is not a source, or another builder
+                made it.
         """
+        self._own(component)
         class_types = self.catalog.entry(component.provider).get('classType') or []
         if 'source' not in class_types:
             raise BuilderError(f"'{component.provider}' is not a source: it is {', '.join(class_types) or 'untyped'}")
@@ -495,17 +660,20 @@ class PipelineBuilder:
         Args:
             name: The public name a caller passes (``[A-Za-z0-9_]+``).
             component: The component whose setting is exposed.
-            key: The setting, by its schema path or its final name.
+            key: The setting, by its schema path, or by its final name when
+                that names one parameter only.
             required: Whether a run must be given a value.
 
         Returns:
             This builder.
 
         Raises:
-            BuilderError: A malformed public name, a name already exposed,
-                or a leaf that is not a per-call parameter.
+            BuilderError: A malformed public name, a name already exposed, a
+                component another builder made, a leaf that is not a
+                per-call parameter, or a final name several parameters share.
         """
-        if not name or not all(ch.isalnum() or ch == '_' for ch in name):
+        self._own(component)
+        if not PUBLIC_NAME.fullmatch(name):
             raise BuilderError(f"parameter name '{name}' must match [A-Za-z0-9_]+")
         if name in self.parameters:
             raise BuilderError(f"'{name}' is already exposed by this pipeline")
@@ -516,8 +684,16 @@ class PipelineBuilder:
                 f'none can be checked: {REPROVISION}'
             )
         # The caller may name the leaf by its path or by the short key a
-        # .pipe stores; the map's target is what resolve_call_params reads
-        match = next((path for path in allowed if path == key or path.rsplit('.', 1)[-1] == key), None)
+        # .pipe stores; the map's target is what resolve_call_params reads.
+        # A path is exact and wins; a short key shared by several leaves is
+        # refused, naming them, since picking one would expose a leaf the
+        # caller may not have meant
+        match: Optional[str] = key if key in allowed else None
+        if match is None:
+            short = sorted({path for path in allowed if path.rsplit('.', 1)[-1] == key})
+            if len(short) > 1:
+                raise BuilderError(f'{key} is ambiguous: name one of {", ".join(short)}')
+            match = short[0] if short else None
         if match is None:
             offers = ', '.join(allowed) or 'none'
             raise BuilderError(f"'{component.provider}.{key}' is not a per-call parameter; it exposes: {offers}")

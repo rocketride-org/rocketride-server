@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { IFormParameter, MAX_PICKED_OPTIONS, parameterLabel, parameterOptions, parameterProblemOf, parameterText, parameterTexts, parameterValues } from './parameterRules';
+import { IFormParameter, MAX_PICKED_OPTIONS, parameterLabel, parameterOptions, parameterProblemOf, parameterRefusal, parameterText, parameterTextOf, parameterTexts, parameterValues } from './parameterRules';
 
 /** A pipeline that exposes a topic, a recipient it requires, and a bounded number. */
 const PARAMETERS: IFormParameter[] = [
@@ -83,6 +83,61 @@ describe('parameterValues', () => {
 
 	it('is ready when the pipeline exposes nothing', () => {
 		assert.deepEqual(parameterValues([], {}), { values: {}, problem: null });
+	});
+});
+
+describe('public names that an object already carries', () => {
+	// The server accepts any identifier as a public name, these included
+	const NAMES = ['__proto__', 'constructor', 'toString'];
+	const OWN: IFormParameter[] = NAMES.map((name) => ({ name, type: 'string' }));
+
+	it('seeds and reads each as the form’s own entry, never the object’s inherited one', () => {
+		const texts = parameterTexts(OWN, undefined);
+
+		for (const name of NAMES) {
+			assert.ok(Object.prototype.hasOwnProperty.call(texts, name), `${name} is an entry of the texts`);
+			assert.equal(texts[name], '', `${name} seeds as an empty row`);
+		}
+		assert.equal(Object.getPrototypeOf(texts), Object.prototype, 'the texts keep their prototype');
+		// A form with no row typed reads as "nothing given", not as Object's own members
+		assert.doesNotThrow(() => parameterValues(OWN, {}));
+		assert.deepEqual(parameterValues(OWN, {}), { values: {}, problem: null });
+		assert.equal(parameterTextOf({}, 'constructor'), '');
+	});
+
+	it('seeds from stored values and sends each value under its own name', () => {
+		const stored = JSON.parse('{"__proto__": "a", "constructor": "b", "toString": "c"}') as Record<string, unknown>;
+		const texts = parameterTexts(OWN, stored);
+		assert.deepEqual(
+			NAMES.map((name) => texts[name]),
+			['a', 'b', 'c']
+		);
+		// A stored map without them seeds empty rows, not Object's members as text
+		assert.deepEqual(parameterTexts(OWN, {}), JSON.parse('{"__proto__": "", "constructor": "", "toString": ""}'));
+
+		const { values, problem } = parameterValues(OWN, texts);
+		assert.equal(problem, null);
+		assert.deepEqual(Object.keys(values), NAMES);
+		assert.equal(JSON.stringify(values), '{"__proto__":"a","constructor":"b","toString":"c"}');
+	});
+});
+
+describe('parameterRefusal', () => {
+	it('stops a send while the form has a problem, and says where to fix it when the form is hidden', () => {
+		const missing = parameterValues(PARAMETERS, { topic: 'IBM Q4', notifyEmail: '', maxWaves: '' });
+
+		assert.equal(parameterRefusal(missing.problem), 'Not sent. Deliver to is required.');
+		assert.equal(parameterRefusal(missing.problem, 'Switch to Advanced to set it.'), 'Not sent. Deliver to is required. Switch to Advanced to set it.');
+		// A value its field refuses stops it the same way: the send would go without it
+		const refused = parameterValues(PARAMETERS, { notifyEmail: 'me@example.com', maxWaves: 'many' });
+		assert.equal(parameterRefusal(refused.problem), 'Not sent. maxWaves: a number.');
+	});
+
+	it('lets a ready form send', () => {
+		const ready = parameterValues(PARAMETERS, { notifyEmail: 'me@example.com' });
+
+		assert.equal(parameterRefusal(ready.problem), null);
+		assert.equal(parameterRefusal(ready.problem, 'Switch to Advanced to set it.'), null);
 	});
 });
 

@@ -47,6 +47,7 @@ def _build_import_stubs():
     rocketlib.IInstanceBase = object
     rocketlib.IGlobalBase = object
     rocketlib.tool_function = lambda **kwargs: lambda f: f
+    rocketlib.invoke_function = lambda f: f
     rocketlib.OPEN_MODE = MagicMock()
     rocketlib.warning = lambda *a, **kw: None
 

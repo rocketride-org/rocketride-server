@@ -126,8 +126,49 @@ export function parameterText(value: unknown): string {
  */
 export function parameterTexts(parameters: readonly IFormParameter[], values: Record<string, unknown> | undefined): Record<string, string> {
 	const texts: Record<string, string> = {};
-	for (const parameter of parameters) texts[parameter.name] = parameterText(values?.[parameter.name]);
+	for (const parameter of parameters) setOwn(texts, parameter.name, parameterText(ownValue(values, parameter.name)));
 	return texts;
+}
+
+/**
+ * One row's text, read as the form's own entry and never an inherited one.
+ *
+ * A public name is any identifier, so `constructor` or `toString` is a valid
+ * one, and a plain lookup would hand back the object's method for a row that
+ * was never typed in.
+ *
+ * @param texts - The form's text by public name.
+ * @param name - The public name.
+ * @returns The row's text, `''` when the form holds none.
+ */
+export function parameterTextOf(texts: Record<string, string> | undefined, name: string): string {
+	const text = ownValue(texts, name);
+	return typeof text === 'string' ? text : '';
+}
+
+/**
+ * A dictionary's own value for a key, ignoring anything its prototype carries.
+ *
+ * @param dictionary - The dictionary, or undefined.
+ * @param key - The key.
+ * @returns The own value, or undefined when the dictionary has no such entry.
+ */
+function ownValue<T>(dictionary: Record<string, T> | undefined, key: string): T | undefined {
+	return dictionary && Object.prototype.hasOwnProperty.call(dictionary, key) ? dictionary[key] : undefined;
+}
+
+/**
+ * Stores a dictionary entry as an own property, whatever its key.
+ *
+ * Assigning to `__proto__` would replace the object's prototype instead of
+ * storing an entry, and the server accepts `__proto__` as a public name.
+ *
+ * @param dictionary - The dictionary to write.
+ * @param key - The key.
+ * @param value - The value.
+ */
+function setOwn<T>(dictionary: Record<string, T>, key: string, value: T): void {
+	Object.defineProperty(dictionary, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 /**
@@ -157,7 +198,7 @@ export function parameterValues(parameters: readonly IFormParameter[], texts: Re
 	let problem: string | null = null;
 
 	for (const parameter of parameters) {
-		const text = texts[parameter.name] ?? '';
+		const text = parameterTextOf(texts, parameter.name);
 		// An empty text is "not given": the run falls back to the default,
 		// unless the pipeline says a run must be given one
 		if (!text.trim()) {
@@ -169,10 +210,27 @@ export function parameterValues(parameters: readonly IFormParameter[], texts: Re
 			if (!problem) problem = `${parameterLabel(parameter)}: ${parsed.problem.toLowerCase()}.`;
 			continue;
 		}
-		values[parameter.name] = parsed.value;
+		setOwn(values, parameter.name, parsed.value);
 	}
 
 	return { values, problem };
+}
+
+/**
+ * Why a send must not go with the form as it stands, or null when it may.
+ *
+ * A form with a problem has left out the value it refused (or the required
+ * one it was not given), so a send that went anyway would run without it:
+ * every screen that sends from this form asks this first and refuses.
+ *
+ * @param problem - The form's problem, from {@link parameterValues}.
+ * @param fixHint - Where the person sets the value, for a screen that does
+ *                  not show the form right now; omitted when it does.
+ * @returns The sentence to show in place of the send, or null.
+ */
+export function parameterRefusal(problem: string | null, fixHint?: string): string | null {
+	if (!problem) return null;
+	return fixHint ? `Not sent. ${problem} ${fixHint}` : `Not sent. ${problem}`;
 }
 
 /**

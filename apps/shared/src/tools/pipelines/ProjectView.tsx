@@ -61,7 +61,7 @@ import { sourceKindOf } from './panels/deploy/sourceKind';
 import type { SourceKind } from './panels/deploy/sourceKind';
 import { sourceInputLanes } from './panels/params/callBody';
 import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
-import { pipelineParameters } from 'shared/components/parameter-form';
+import { catalogDescriptors, pipelineParameters } from 'shared/components/parameter-form';
 import type { ServiceParamDescriptor } from 'rocketride';
 
 
@@ -462,13 +462,13 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 		};
 	}, []);
 	const targetedProviders = useMemo(() => paramTargetProviders(project?.parameters, components), [project?.parameters, components]);
+	// The descriptors both readers below use: the summary catalog carries no
+	// `params`, so a provider's come from its full definition once fetched
+	const descriptorsOf = useMemo(() => catalogDescriptors(servicesJson, fetchedParams), [servicesJson, fetchedParams]);
 	// What a CALLER is told about this pipeline's parameters (the same rule the
 	// server's interfaces() applies): the schedule editor's form renders from
 	// it, and it never carries the node or field behind a public name
-	const publicParameters = useMemo(
-		() => pipelineParameters(project ?? undefined, (provider) => servicesJson?.[provider]?.params),
-		[project, servicesJson]
-	);
+	const publicParameters = useMemo(() => pipelineParameters(project ?? undefined, descriptorsOf), [project, descriptorsOf]);
 	useEffect(() => {
 		// Step 1: the targeted providers the summary does not describe and nobody asked for yet
 		if (!getNodeSchema) return;
@@ -487,7 +487,7 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			);
 		}
 	}, [targetedProviders, servicesJson, getNodeSchema, handleGetNodeSchema]);
-	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, (provider) => servicesJson?.[provider]?.params ?? fetchedParams[provider]), [project?.parameters, components, servicesJson, fetchedParams]);
+	const exampleParams = useMemo(() => pipelineExampleParams(project?.parameters, components, descriptorsOf), [project?.parameters, components, descriptorsOf]);
 
 	// --- Mode switch ---------------------------------------------------------
 

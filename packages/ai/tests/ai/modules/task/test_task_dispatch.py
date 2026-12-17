@@ -73,6 +73,7 @@ def _control(pipeline, *, admitted=None, resolved=None, raises=None):
     control = SimpleNamespace(
         pipeline=pipeline,
         source=pipeline.get('source'),
+        stopping=0,
         check_params=MagicMock(return_value=dict(admitted or {})),
         resolve_params=MagicMock(return_value=dict(resolved or {})),
     )
@@ -137,8 +138,8 @@ def test_the_text_body_is_the_text_itself():
 # ==== What a start carries =======================================================
 
 
-def test_a_dispatch_carries_the_values_twice_over_by_node_and_by_public_name():
-    """The open applies the per-node form; the delivery envelope carries the public names (a tool knows no node ids)."""
+def test_a_dispatch_is_admitted_whole_now_and_carries_only_the_public_names():
+    """Both halves of admission refuse now; the per-node form is the open's stamp's, made when the delivery goes out."""
     control = _control(
         QUESTIONS_WIRED,
         admitted={'notifyEmail': 'me@example.com'},
@@ -148,10 +149,12 @@ def test_a_dispatch_carries_the_values_twice_over_by_node_and_by_public_name():
     dispatch = build_dispatch(control, 'Summarize the week.', {'notifyEmail': 'me@example.com'})
 
     assert dispatch.param_names == {'notifyEmail': 'me@example.com'}
-    assert dispatch.params == {'mail_1': {'defaultTo': 'me@example.com'}}
+    # No per-node form rides the dispatch: one resolved now would be stale
+    # by the open if a restart moved a name to another node in between
+    assert not hasattr(dispatch, 'params')
     assert dispatch.mime_type == QUESTION_MIME
     assert json.loads(dispatch.payload.decode('utf-8')) == {'questions': [{'text': 'Summarize the week.'}]}
-    # Admitted by name FIRST, then resolved: the second step reads the first's answer
+    # Admitted by name FIRST, then by value: the second step reads the first's answer
     control.check_params.assert_called_once_with({'notifyEmail': 'me@example.com'})
     control.resolve_params.assert_called_once_with({'notifyEmail': 'me@example.com'})
 
@@ -180,7 +183,7 @@ def test_a_value_the_pipeline_does_not_expose_refuses_the_dispatch():
 
 def _server_and_conn():
     """A server whose control is found by key, and the trusted dispatch connection that started it."""
-    control = SimpleNamespace(key='ctl-1')
+    control = SimpleNamespace(key='ctl-1', stopping=0)
     server = SimpleNamespace(control_by_key=MagicMock(return_value=control), stop_task=AsyncMock(return_value=True))
     conn = SimpleNamespace(_deliver=AsyncMock(return_value={'objectsCompleted': 1}))
     return server, conn, control
@@ -193,7 +196,6 @@ async def test_the_round_trip_writes_the_dispatch_through_the_submit_door():
     dispatch = Dispatch(
         payload=b'{"questions": [{"text": "hi"}]}',
         mime_type=QUESTION_MIME,
-        params={'mail_1': {'defaultTo': 'me@example.com'}},
         param_names={'notifyEmail': 'me@example.com'},
     )
 
@@ -204,8 +206,8 @@ async def test_the_round_trip_writes_the_dispatch_through_the_submit_door():
     assert args[0] is control
     assert args[1] == {'objinfo': {'name': 'Dispatch'}, 'mimetype': QUESTION_MIME}
     assert args[2] == dispatch.payload
-    assert args[3] == dispatch.params
-    assert args[4] == dispatch.param_names
+    # The public names only: the open's stamp resolves them per node
+    assert args[3:] == (dispatch.param_names,)
 
 
 @pytest.mark.asyncio
@@ -215,6 +217,7 @@ async def test_the_run_is_stopped_when_the_round_trip_ends():
 
     await deliver_dispatch(server, conn, 'key-1', Dispatch(payload=b'hi', mime_type=TEXT_MIME))
 
+    # Its work done: the engine records the run as ok, not as cancelled
     server.stop_task.assert_awaited_once_with('key-1', reason='dispatch')
 
 
@@ -227,7 +230,38 @@ async def test_a_round_trip_that_raises_still_stops_the_run():
     with pytest.raises(RuntimeError):
         await deliver_dispatch(server, conn, 'key-1', Dispatch(payload=b'hi', mime_type=TEXT_MIME))
 
-    server.stop_task.assert_awaited_once_with('key-1', reason='dispatch')
+    # Stopped as a dispatch that failed: the engine records an error
+    server.stop_task.assert_awaited_once_with('key-1', reason='dispatch_failed')
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_answers_with_an_error_stops_the_run_as_failed():
+    """The close answers normally for an object the pipeline failed: its error is the dispatch's verdict."""
+    server, conn, _ = _server_and_conn()
+    conn._deliver = AsyncMock(return_value={'error': 'node raised'})
+
+    body = await deliver_dispatch(server, conn, 'key-1', Dispatch(payload=b'hi', mime_type=TEXT_MIME))
+
+    assert body == {'error': 'node raised'}
+    server.stop_task.assert_awaited_once_with('key-1', reason='dispatch_failed')
+
+
+@pytest.mark.asyncio
+async def test_a_run_a_person_is_already_stopping_keeps_that_stop_as_its_end():
+    """A terminate ended the round trip: stopping again would restate the reason, and the cancel would read as a failure."""
+    server, conn, control = _server_and_conn()
+
+    async def terminated(*args):
+        """The person's stop is under way when the round trip ends."""
+        control.stopping = 1
+        raise RuntimeError('the pipe was closed under the request')
+
+    conn._deliver = AsyncMock(side_effect=terminated)
+
+    with pytest.raises(RuntimeError):
+        await deliver_dispatch(server, conn, 'key-1', Dispatch(payload=b'hi', mime_type=TEXT_MIME))
+
+    server.stop_task.assert_not_awaited()
 
 
 # ==== The facade's half: admit now, deliver later ================================
@@ -281,6 +315,7 @@ async def test_a_refused_parameter_stops_the_run_it_would_have_left_behind():
     with pytest.raises(TaskError):
         await _dispatch_the_work(server, conn, 'key-1', 'Summarize the week.', {'topic': 'AI'})
 
-    server.stop_task.assert_awaited_once()
+    # A run that did none of its work: recorded as a failed dispatch, not as ok
+    server.stop_task.assert_awaited_once_with('key-1', reason='dispatch_failed')
     assert started == [], 'nothing was dispatched for a run that was refused'
     conn._deliver.assert_not_awaited()

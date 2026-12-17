@@ -56,6 +56,8 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
 
+from . import caller_stamp
+
 if TYPE_CHECKING:
     from .task_control import TaskControl
     from .task_server import TaskServer
@@ -77,6 +79,15 @@ LANE_PREFERENCE = ('questions', 'text')
 #: What the dispatched object is called in the run log and the history.
 DISPATCH_OBJECT_NAME = 'Dispatch'
 
+#: The stop reason of a run whose dispatch completed: its work is done, and
+#: the engine records the run as ok (``TaskEngine``'s outcome), as a ttl end.
+STOP_DISPATCH_DONE = 'dispatch'
+
+#: The stop reason of a run whose dispatch failed: refused, raised, or
+#: answered with an ``error``. The engine records the run as an error, never
+#: as cancelled, which only a real stop is.
+STOP_DISPATCH_FAILED = 'dispatch_failed'
+
 
 # ==== The dispatch ==============================================================
 
@@ -89,16 +100,18 @@ class Dispatch:
     Attributes:
         payload: The bytes written to the run's pipe.
         mime_type: Their MIME type, which chooses the lane they leave on.
-        params: The resolved per-node parameter values the open applies
-            (``{nodeId: {path: value}}``, from ``TaskControl.resolve_params``).
-        param_names: The same values by the PUBLIC name the pipeline exposes,
-            which a delivery slot's envelope carries (``data_conn``).
+        param_names: The admitted values by the PUBLIC name the pipeline
+            exposes. The open's per-node form is resolved from them when the
+            open is stamped (``caller_stamp.mint``), against the control as
+            it is then, not when the dispatch was built: the delivery runs
+            later, in the background, and a restart in between may have
+            moved a name to another node. A delivery slot's envelope carries
+            them as they are (``data_conn``).
         name: The object's name, for the run log.
     """
 
     payload: bytes
     mime_type: str
-    params: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     param_names: Dict[str, Any] = field(default_factory=dict)
     name: str = DISPATCH_OBJECT_NAME
 
@@ -169,16 +182,15 @@ def build_dispatch(control: 'TaskControl', payload: str, values: Optional[Mappin
         TaskError: PARAM_REJECTED when a name is not a parameter of this
             pipeline, or a value is one its leaf refuses.
     """
-    # Step 1: the values, by public name and then per node. Both are needed:
-    # the open applies the per-node form, the delivery envelope carries the
-    # public names (a tool on a slot knows no node ids)
-    admitted = control.check_params(values)
-    resolved = control.resolve_params(admitted)
+    # Step 1: the values, admitted by public name and by value now, so a
+    # refusal refuses the run; their per-node form is the open's stamp's to
+    # resolve, when the delivery goes out
+    admitted = caller_stamp.admit_params(control, values)
 
     # Step 2: the payload, addressed to the lane the pipeline reads
     lane = dispatch_lane(control.pipeline or {}, str(control.source or ''))
     data, mime_type = dispatch_body(payload, lane)
-    return Dispatch(payload=data, mime_type=mime_type, params=resolved, param_names=admitted)
+    return Dispatch(payload=data, mime_type=mime_type, param_names=admitted)
 
 
 # ==== The round trip =============================================================
@@ -193,10 +205,15 @@ async def deliver_dispatch(server: 'TaskServer', conn: Any, key: str, dispatch: 
     on the trusted dispatch connection that started the run. It returns when
     the pipeline has answered or failed.
 
-    The stop is unconditional, in a ``finally``: the dispatch was the whole
-    work, and the source's node never ends by itself (it blocks on the shared
-    web server), so a run left running would hold the schedule's overlap
-    guard shut forever.
+    The stop is in a ``finally``: the dispatch was the whole work, and the
+    source's node never ends by itself (it blocks on the shared web server),
+    so a run left running would hold the schedule's overlap guard shut
+    forever. Its reason says how the work went, which is what the run log
+    records: :data:`STOP_DISPATCH_DONE` for a close that answered with no
+    ``error`` (outcome ok), :data:`STOP_DISPATCH_FAILED` for every other end
+    (outcome error). A stop already under way when the round trip ends (a
+    person terminated the run, which is what ended it) is left to record its
+    own reason: stopping again would restate it.
 
     Args:
         server: The task server the control lives on.
@@ -212,7 +229,16 @@ async def deliver_dispatch(server: 'TaskServer', conn: Any, key: str, dispatch: 
     """
     control = server.control_by_key(key)
     arguments = {'objinfo': {'name': dispatch.name}, 'mimetype': dispatch.mime_type}
+    # Failed until the close answers without an error: a refusal at the
+    # stamp, a raise or a cancellation is a dispatch that did not do its work
+    reason = STOP_DISPATCH_FAILED
     try:
-        return await conn._deliver(control, arguments, dispatch.payload, dispatch.params, dispatch.param_names)
+        body = await conn._deliver(control, arguments, dispatch.payload, dispatch.param_names)
+        # The close answers normally for an object the pipeline failed: its
+        # error rides the body (cmd_submit's own verdict on a binding)
+        if not (isinstance(body, Mapping) and 'error' in body):
+            reason = STOP_DISPATCH_DONE
+        return body
     finally:
-        await server.stop_task(key, reason='dispatch')
+        if not control.stopping:
+            await server.stop_task(key, reason=reason)

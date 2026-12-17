@@ -113,6 +113,10 @@ _CRON_PRESETS = frozenset(
 _PREVIEW_DEFAULT = 5
 _PREVIEW_MAX = 50
 
+# A run-now of a dispatched source with nothing to ask, the stored question
+# and the call's own both blank (the scheduler's NO_QUESTION, for a run-now)
+_NO_QUESTION_RUN = 'The run carries no question to ask: store a prompt for this source, or pass one with the run.'
+
 
 def _validate_schedule(schedule: str) -> None:
     """Raise ValueError unless schedule is 'manual', a preset, or valid 5-field cron."""
@@ -625,7 +629,11 @@ class DeployPipeCommands(_DeployBase):
         # shape or size is wrong rather than at fire time
         dispatch = self._dispatch_args(args)
 
-        team_id = self._require_team(args, 'task.control')
+        # A stored dispatch is the work an unattended fire or run-now carries,
+        # so a save that sets or clears it is held to the check those verbs
+        # meet (on @public: org admins only). A settings-only save keeps the
+        # plain check: trace level and debug output start nothing
+        team_id = self._require_team(args, 'task.control', unattended=bool(dispatch))
         org_id = self._org_id()
 
         # One session's org and actor, before the artifact check awaits
@@ -695,7 +703,11 @@ class DeployPipeCommands(_DeployBase):
             otherwise.
 
         Raises:
-            ValueError: The call's payload or params are the wrong shape.
+            ValueError: The call's payload or params are the wrong shape, or
+                the payload, after the call's own over the stored one, is
+                blank: a scheduled fire refuses the same state
+                (``task_scheduler.NO_QUESTION``), and a run-now starts no run
+                that would answer an empty object.
         """
         from .. import services_catalog
         from ..interfaces import CONST_DISPATCHED_SOURCE_KIND, source_kind_of
@@ -710,9 +722,15 @@ class DeployPipeCommands(_DeployBase):
         # Step 2: the stored dispatch, and this call's values over it
         stored = (dep.get('schedules') or {}).get(source_id) or {}
         asked = self._dispatch_args(args)
-        payload = asked.get('payload', stored.get('payload') or '')
+        payload = str(asked.get('payload', stored.get('payload') or ''))
         params = {**(stored.get('params') or {}), **asked.get('params', {})}
-        return str(payload), params
+
+        # Step 3: nothing to ask is refused, as the scheduler refuses a fire
+        # with no stored question: the pipeline would answer an empty object
+        # and the history would show a run that worked
+        if not payload.strip():
+            raise ValueError(_NO_QUESTION_RUN)
+        return payload, params
 
     async def _deploy_run(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Start one deployed source NOW.
@@ -823,6 +841,15 @@ class DeployPipeCommands(_DeployBase):
             self._scheduler.release_run(team_id, project_id, source_id)
             raise
 
+        # What the answer names, read before the first await below: a
+        # dispatch's delivery runs in the background from here, and when it
+        # ends it stops the run, which removes the control. Nothing has
+        # yielded to the loop since the start returned, so the control is
+        # still registered; after the awaits it may not be, though the run
+        # did start and execute
+        control = self._server.control_by_key(key)
+        token, address = control.control_id, control.address
+
         # Register the control key with the scheduler so the next cron tick
         # sees this run and skips instead of dispatching a second one (this
         # overwrites the reservation marker with the real run key).
@@ -840,10 +867,7 @@ class DeployPipeCommands(_DeployBase):
         # The client gets the CONTROL ID in the token slot, the address beside
         # it, like every other starter (plan section 1): terminate, status and
         # the data verbs name the run by that id
-        control = self._server.control_by_key(key)
-        return self.build_response(
-            request, body={'token': control.control_id, 'address': control.address, 'version': dep['version']}
-        )
+        return self.build_response(request, body={'token': token, 'address': address, 'version': dep['version']})
 
     # =========================================================================
     # PREVIEW — the single cron evaluator

@@ -40,7 +40,7 @@ import { resolveTeamArg } from '../../client/deploy-helpers';
 import { Deployment, DeployFailure, DeployFailureData, DeployHistoryEntry } from '../../client/types';
 import { Output } from '../output';
 import { addDeployConnectionOptions, connectDeploy, promptLine, runCliCommand, formatWhen, parsePositiveCount } from '../common';
-import { askParams } from './agent';
+import { askParams, collectOption } from './agent';
 
 /**
  * A typed `--team` as the wire takes it: passed through, for the server to
@@ -124,6 +124,27 @@ function printFailure(out: Output, entry: DeployFailure): void {
 const TRACE_LEVELS = ['none', 'metadata', 'summary', 'full'] as const;
 
 /**
+ * The parameter values `deploy source-config` stores, from its options.
+ *
+ * `--param` and `--param-json` replace the stored map with the one they
+ * give; `--clear-params` replaces it with an empty one and takes neither of
+ * the others; none of the three leaves the stored map as it is.
+ *
+ * @param given - The raw `--param` values, or undefined when not given.
+ * @param givenJson - The raw `--param-json` values, or undefined.
+ * @param clear - Whether `--clear-params` was given.
+ * @returns `{ params }` (undefined = keep what is stored), or `{ problem }`.
+ */
+export function storedParams(given: readonly string[] | undefined, givenJson: readonly string[] | undefined, clear: boolean | undefined): { params: Record<string, unknown> | undefined } | { problem: string } {
+	if (clear) {
+		if (given !== undefined || givenJson !== undefined) return { problem: '--clear-params cannot be combined with --param or --param-json' };
+		return { params: {} };
+	}
+	if (given === undefined && givenJson === undefined) return { params: undefined };
+	return askParams(given, givenJson);
+}
+
+/**
  * `deploy source-config`: persist one source's trace level and debug output.
  * The server stores both settings on every call, so a setting not passed
  * keeps the source's current value rather than resetting to its default.
@@ -131,11 +152,12 @@ const TRACE_LEVELS = ['none', 'metadata', 'summary', 'full'] as const;
  * @param project - The project id.
  * @param source - The source id.
  * @param options - Parsed options (`--team`, `--trace-level`, `--debug-out`,
- *                  and the stored dispatch: `--payload`, `--param`).
+ *                  and the stored dispatch: `--payload`, `--param`,
+ *                  `--param-json`, `--clear-params`).
  * @param out - Command output.
  * @returns The exit code.
  */
-export async function executeDeploySourceConfig(project: string, source: string, options: { uri?: string; apikey?: string; team?: string; traceLevel?: string; debugOut?: boolean; payload?: string; param?: string[] }, out: Output): Promise<number> {
+export async function executeDeploySourceConfig(project: string, source: string, options: { uri?: string; apikey?: string; team?: string; traceLevel?: string; debugOut?: boolean; payload?: string; param?: string[]; paramJson?: string[]; clearParams?: boolean }, out: Output): Promise<number> {
 	const traceLevel = options.traceLevel as (typeof TRACE_LEVELS)[number] | undefined;
 	if (traceLevel !== undefined && !TRACE_LEVELS.includes(traceLevel)) {
 		return out.fail(`Unknown trace level '${options.traceLevel}'`, `use one of: ${TRACE_LEVELS.join(', ')}`);
@@ -143,9 +165,9 @@ export async function executeDeploySourceConfig(project: string, source: string,
 	// step: the DISPATCH a dispatched source's every firing carries (the
 	// question, and the parameter values to ask it with). Given means
 	// written; absent leaves what is stored, as every other setting here does
-	const dispatch = askParams(options.param);
+	const dispatch = storedParams(options.param, options.paramJson, options.clearParams);
 	if ('problem' in dispatch) return out.fail(dispatch.problem);
-	const params = options.param === undefined ? undefined : dispatch.params;
+	const params = dispatch.params;
 
 	const client = await connectDeploy(options, out);
 	if (!client) return 1;
@@ -567,7 +589,11 @@ Examples:
 		.option('--debug-out', 'Turn full task debug output on')
 		.option('--no-debug-out', 'Turn full task debug output off')
 		.option('--payload <text>', "The question every firing of a dispatched source asks ('' clears it)")
-		.option('--param <name=value...>', 'A parameter value every firing runs with; repeatable (none clears them)')
+		// One value per flag, as agent ask takes them. Omitting all three
+		// parameter options keeps the stored values; --clear-params empties them
+		.option('--param <name=value>', 'A parameter value every firing runs with, stored as text; repeatable (replaces the stored values)', collectOption)
+		.option('--param-json <name=json>', 'A parameter value given as JSON (a number, true, null, [..], "text"); repeatable (replaces the stored values)', collectOption)
+		.option('--clear-params', 'Clear the stored parameter values (not with --param or --param-json)')
 		.action(async (project, source, options) => {
 			await runCliCommand(options, (out) => executeDeploySourceConfig(project, source, options, out));
 		});

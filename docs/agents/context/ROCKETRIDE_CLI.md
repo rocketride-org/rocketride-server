@@ -9,7 +9,6 @@ only one package has:
 | Command or flag | TypeScript (`npm`) | Python (`pip`) |
 |---|---|---|
 | `app dev`, `app publish`, `app unpublish`, `app disable`, `app versions`, `app where`, `app log`, `app submit`, `app withdraw`, `app reply`, `app developer status`, `app developer register` | Yes | No |
-| `deploy source-config` | Yes | No |
 | `app verify --store`, `app deploy --publish`, `init --deploy` | Yes | No |
 | `diff`, `otel` | No | Yes |
 
@@ -43,7 +42,7 @@ Flags are never abbreviated: write `--uri`, not `--ur`.
 | Step | Do this |
 |---|---|
 | Set up or refresh the workspace | `rocketride init` (first time and whenever the server changes); `rocketride login --apikey ""` when development credentials are rejected, `rocketride login --deploy --uri <uri> --apikey ""` for deployment ones (see `login` below) |
-| Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init`; there is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
+| Find components and their config fields | Read `.rocketride/services-catalog.json` and `.rocketride/schema/` — synced by `init` (and by the editor on connect); each schema file is the node's full definition as the server serves it to the workspace's connection, and `getService(name)` is the live source; there is no lookup command (ROCKETRIDE_COMPONENT_REFERENCE.md explains the shapes) |
 | Validate a pipeline | `rocketride validate path/to/pipeline.pipe` (globs allowed) |
 | Run a pipeline | `rocketride start --pipeline file.pipe` prints the task token; `rocketride upload files/* --pipeline file.pipe` starts, uploads, and terminates in one go |
 | See what is running, stop it | `rocketride list`, `rocketride stop --token TOKEN` |
@@ -180,38 +179,63 @@ the pipe's directory, fails the deploy by name (ROCKETRIDE_PIPELINES.md,
 
 One prompt in, the answer out. Both packages ship the command.
 
-- `rocketride agent ask <address> "<prompt>" [--source <id>] [--param name=value]... [--quiet] [--json]`
+- `rocketride agent ask <address> "<prompt>" [--source <id>] [--param name=value]... [--param-json name=<json>]... [--quiet] [--json]`
   — ask a published pipeline one question and print its answer.
 - `rocketride agent ask --pipeline <file> "<prompt>" [...]` — ask a local
-  `.pipe` the same question, under your own `@spec` control.
+  `.pipe` the same question, under your own `@spec` control. With
+  `--pipeline` the prompt is the only operand.
 
 Both forms go through `submit`, the server's one-request door: nothing is
 started and torn down, the control that answers expires on its own idle ttl,
 and a second `ask` reuses it. The call runs until the pipeline answers or
 fails — the server adds no deadline and neither does the command.
 
+The source asked is `--source` when given, else the source segment of the
+address (`acme.brief.agent_1`), else the pipeline's default. `interfaces()`
+does not say which source is a published pipeline's default, so a
+published pipeline with several sources needs the source named (by
+`--source` or in the address); one with a single source is asked at it. A
+local `.pipe` follows the server's rule: `--source`, then its `source`
+field, then its one component whose `config.mode` is `Source` (several are
+refused, naming them).
+
 What the prompt is sent **as** comes from the source itself, from the lanes
 its service declares: a source that reads `questions` is sent a question
 (`application/rocketride-question`), one that reads `text` is sent the text,
 and one that reads neither is refused by name rather than sent something it
-cannot read. A source that is not caller-driven is refused too, saying what
-it is: `"<name>" is a listener source: it waits on its own channel, so a
-caller does not send to it`, and the same sentence for a scan. An **Agent**
-source (`sourceKind: dispatched`) and a request source are both asked
-normally.
+cannot read. A source that is not caller-driven is refused too, published or
+local, saying what it is: `"<name>" is a listener source: it waits on its
+own channel, so a caller does not send to it`, and the same sentence for a
+scan. An **Agent** source (`sourceKind: dispatched`) and a request source
+are both asked normally.
 
 `--param name=value` sets one of the parameters the pipeline exposes
-(`interfaces()` lists them, and a required one must be given); repeat the
-flag per parameter. Values are sent as text — a pipeline whose parameter is
-a number or a boolean reads it through its own descriptor.
+(`interfaces()` lists them, and a required one must be given) to the
+literal text `value`, always a string. For any other type use
+`--param-json name=<json>`: the value is parsed as JSON and sent as that
+type, so `--param-json timeout=30` sends the number 30, and `true`,
+`null`, `[...]` and a quoted `"string"` send those types (the server
+takes a scalar or a whole list as a parameter value and refuses an
+object). A
+`--param-json` value that is not JSON is refused, naming the option and
+the entry, and so is a name given by both options. The command does not
+read the parameter's declared type and does not convert: a string sent to
+a number parameter is refused by the server. Repeat either flag once per
+parameter.
 
 Progress lines come from the run itself (its SSE narration) unless `--quiet`
-or `--json` is given; `--json` prints the whole close body, which is the CLI
-envelope and not `Question.expectJson`.
+or `--json` is given. In human mode the command prints the close body's
+`answers`; a body with no `answers` prints the other results its response
+nodes wrote (`text`, tables, JSON; an image, audio or video result by name
+only), and only a body with no result data prints `The pipeline produced no
+answer.` `--json` prints the whole close body, which is the CLI envelope and
+not `Question.expectJson`. A close body that carries `error` is a failed
+run: the command exits 1 in every mode, prints `The run failed: <error>` on
+stderr, and under `--json` still prints the whole body.
 
 ```bash
 rocketride agent ask acme.researchBrief "Research IBM Q4 and cite sources"
-rocketride agent ask acme.researchBrief "Research IBM Q4" --param notifyEmail=me@example.com
+rocketride agent ask acme.researchBrief "Research IBM Q4" --param notifyEmail=me@example.com --param-json maxResults=5
 rocketride agent ask --pipeline pipelines/brief/brief.pipe "What changed this week?" --json
 ```
 
@@ -353,7 +377,8 @@ rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <team
 rocketride deploy schedule pause <projectId> <sourceId> --team <team>
 rocketride deploy schedule resume <projectId> <sourceId> --team <team>
 rocketride deploy schedule preview "0 9 * * 1-5"                    # validate a cron + next firings
-rocketride deploy source-config <projectId> <sourceId> --team <team> --trace-level summary --debug-out   # per-source run settings (none|metadata|summary|full); a flag left out keeps its current value; TypeScript package only
+rocketride deploy source-config <projectId> <sourceId> --team <team> --trace-level summary --debug-out   # per-source run settings (none|metadata|summary|full); a flag left out keeps its current value
+rocketride deploy source-config <projectId> <sourceId> --team <team> --payload "Brief me" --param notifyEmail=me@example.com --param-json maxResults=5   # what every firing of a dispatched (Agent) source asks: --param stores text, --param-json stores the JSON value's type, and together they replace the stored values; --clear-params stores none (not with --param or --param-json); none of the three keeps the stored values
 rocketride deploy log <appId> <version>                             # read an app version's build log (or: rocketride app log)
 rocketride deploy enable|disable|remove <projectId> --team <team>
 rocketride deploy delete <projectId> <version> [--yes]                # delete one deployed version from the server (apps and pipes); refused while a rung pins it, it is in review, or its build runs; confirmed on a terminal, --yes elsewhere; the number is never reused

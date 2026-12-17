@@ -1561,6 +1561,34 @@ class TestPublicDeploy:
             conn._test_scheduler.sync.assert_called_with('org-1', account_stub.deployments_schedule_set.return_value)
 
     @pytest.mark.asyncio
+    async def test_a_stored_dispatch_on_the_store_is_an_org_admins_like_its_schedule(self, account_stub):
+        # The stored payload and params are the work an unattended @public
+        # fire or run-now carries, so setting or clearing them is held to the
+        # check those verbs meet; a settings-only save starts nothing and
+        # keeps the plain check
+        config = {'projectId': 'proj-1', 'teamId': '@public', 'sourceId': 's1'}
+        member = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
+        for dispatch in (
+            {'payload': 'Summarize the week.'},
+            {'params': {'notifyEmail': 'me@example.com'}},
+            {'payload': ''},
+            {'params': {}},
+        ):
+            with pytest.raises(PermissionError, match='org admins'):
+                await member._deploy_source_config({}, {**config, **dispatch})
+        account_stub.deployments_source_config_set.assert_not_awaited()
+
+        await member._deploy_source_config({}, {**config, 'traceLevel': 'none'})
+        args = account_stub.deployments_source_config_set.await_args
+        assert (args.args[1], args.args[3], args.args[4]) == ('@public', 's1', 'none')
+        assert args.kwargs == {}
+
+        admin = _account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}])
+        admin.organization['permissions'] = ['org.admin']
+        await _make_conn(admin)._deploy_source_config({}, {**config, 'payload': 'Summarize the week.'})
+        assert account_stub.deployments_source_config_set.await_args.kwargs == {'payload': 'Summarize the week.'}
+
+    @pytest.mark.asyncio
     async def test_an_unattended_run_refuses_roots_declared_by_team_name(self, account_stub):
         # A schedule or run-now has no session to resolve a team NAME in the
         # pipeline's declared roots (plan 2.5): refused when it is set, naming
@@ -1841,7 +1869,11 @@ class TestWhatTakesASchedule:
         await conn._deploy_schedule_set({}, _schedule('agent_1'))
         assert account_stub.deployments_schedule_set.await_args.args[3] == 'agent_1'
 
-        await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'agent_1', 'teamId': '=team/team-1'})
+        # A run-now asks a question: here the call's own (with none, stored or
+        # given, it is refused as a fire is)
+        await conn._deploy_run(
+            {}, {'projectId': 'proj-1', 'sourceId': 'agent_1', 'teamId': '=team/team-1', 'payload': 'Go.'}
+        )
         dispatched.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -1881,6 +1913,81 @@ class TestWhatTakesASchedule:
         assert kwargs['dispatch_payload'] == "Research IBM's Q4."
         # The stored recipient survives; only the named value is replaced
         assert kwargs['dispatch_params'] == {'notifyEmail': 'me@example.com', 'topic': 'IBM'}
+
+    @pytest.mark.asyncio
+    async def test_a_run_now_with_nothing_to_ask_is_refused_as_a_fire_is(self, account_stub, kinds, monkeypatch):
+        """A blank question, stored or this call's own over a stored one, refuses the run-now and frees its slot."""
+        conn = _make_conn(_account_info())
+        dispatched = AsyncMock(return_value='=control/' + 'c' * 32)
+        monkeypatch.setattr('ai.modules.task.task_server_facade.start_server_task_as_team', dispatched)
+        conn._server.control_by_key = MagicMock(
+            return_value=SimpleNamespace(address='acme.proj-1.agent_1', control_id='=control/' + 'c' * 32)
+        )
+        target = {'projectId': 'proj-1', 'sourceId': 'agent_1', 'teamId': '=team/team-1'}
+        stored = {'cron': '', 'payload': '', 'params': {'notifyEmail': 'me@example.com'}}
+        account_stub.deployments_get.return_value = {
+            **account_stub.deployments_get.return_value,
+            'schedules': {'agent_1': stored},
+        }
+
+        # The stored prompt was cleared, and the call names none
+        with pytest.raises(ValueError, match='no question to ask'):
+            await conn._deploy_run({}, target)
+        # A stored prompt, blanked by this call's own
+        stored['payload'] = 'Summarize the week.'
+        with pytest.raises(ValueError, match='no question to ask'):
+            await conn._deploy_run({}, {**target, 'payload': '   '})
+        dispatched.assert_not_awaited()
+        assert conn._test_scheduler.release_run.call_count == 2
+
+        # A nonblank prompt in the call still runs over a cleared stored one
+        stored['payload'] = ''
+        await conn._deploy_run({}, {**target, 'payload': "Research IBM's Q4."})
+        assert dispatched.await_args.kwargs['dispatch_payload'] == "Research IBM's Q4."
+
+    @pytest.mark.asyncio
+    async def test_a_run_now_answers_after_its_dispatch_already_removed_the_control(
+        self, account_stub, kinds, monkeypatch
+    ):
+        """The delivery runs in the background and stops the run when it ends: the answer cannot need the control."""
+        controls = {
+            '=control/' + 'c' * 32: SimpleNamespace(address='acme.proj-1.agent_1', control_id='=control/' + 'c' * 32)
+        }
+
+        def control_by_key(key):
+            """The registry: a key no longer in it is the TASK_NOT_REGISTERED the server raises."""
+            from ai.modules.task.types import TaskError
+
+            if key not in controls:
+                raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
+            return controls[key]
+
+        conn = _make_conn(_account_info())
+        conn._server.control_by_key = MagicMock(side_effect=control_by_key)
+        monkeypatch.setattr(
+            'ai.modules.task.task_server_facade.start_server_task_as_team',
+            AsyncMock(return_value='=control/' + 'c' * 32),
+        )
+        account_stub.deployments_get.return_value = {
+            **account_stub.deployments_get.return_value,
+            'schedules': {'agent_1': {'cron': '', 'payload': 'Summarize the week.'}},
+        }
+
+        # A fast delivery ends (and removes the control) while the handler
+        # awaits its own bookkeeping
+        async def mark_run(*args):
+            """The first await after the start: the background delivery finishes meanwhile."""
+            controls.clear()
+
+        account_stub.deployments_mark_run.side_effect = mark_run
+
+        result = await conn._deploy_run({}, {'projectId': 'proj-1', 'sourceId': 'agent_1', 'teamId': '=team/team-1'})
+
+        assert result['body'] == {
+            'token': '=control/' + 'c' * 32,
+            'address': 'acme.proj-1.agent_1',
+            'version': 1,
+        }
 
     @pytest.mark.asyncio
     async def test_a_run_now_of_another_kind_of_source_dispatches_nothing(self, account_stub, kinds, monkeypatch):

@@ -34,7 +34,7 @@ import { DetailPanel } from 'shell';
 import { InputField } from 'shell';
 import { formatTime } from 'shell';
 import { ParameterForm, parameterTexts, parameterValues } from 'shared/components/parameter-form';
-import type { IFormParameter } from 'shared/components/parameter-form';
+import type { IFormParameter, IParameterValues } from 'shared/components/parameter-form';
 
 import type { SchedulePreviewResult } from './DeploymentView';
 import { scheduleEditorRulesOf, scheduleSaveProblem, takesRunNow } from './sourceKind';
@@ -368,6 +368,36 @@ function sortedJson(values: Record<string, unknown>): string {
 	return JSON.stringify(Object.fromEntries(Object.entries(values).sort(([a], [b]) => a.localeCompare(b))));
 }
 
+/** What a save does with a dispatched source's question and values. */
+export interface IDispatchSave {
+	/** Why the dispatch stops the save, or null. */
+	problem: string | null;
+	/** The dispatch to store, or undefined to leave the stored one as it is. */
+	dispatch?: { payload: string; params: Record<string, unknown> };
+}
+
+/**
+ * What a save does with the dispatch fields, given what the save does to the schedule.
+ *
+ * A save that keeps or sets a schedule, or stores the dispatch an on-demand
+ * run asks with, stores these fields, so a value the form refuses (or a
+ * required one left empty) stops it. CLEARING a stored schedule fires
+ * nothing, so the fields' problems do not stop it; but the values a form
+ * with a problem amounts to leave out what it refused, so they are not
+ * stored over the stored dispatch either.
+ *
+ * @param asks - The source is dispatched (its schedule stores a dispatch).
+ * @param clearing - The save clears a stored schedule.
+ * @param payload - The staged question.
+ * @param staged - What the parameter form amounts to.
+ * @returns The problem that stops the save, and the dispatch to store.
+ */
+export function dispatchSaveOf(asks: boolean, clearing: boolean, payload: string, staged: IParameterValues): IDispatchSave {
+	if (!asks) return { problem: null };
+	if (clearing && staged.problem) return { problem: null };
+	return { problem: staged.problem, dispatch: { payload, params: staged.values } };
+}
+
 // =============================================================================
 // COMPONENT
 // =============================================================================
@@ -457,14 +487,17 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	const dirty = cron !== initialCron.trim() || stagedTtl !== (initialTtl ?? null) || dispatchDirty;
 	// The server's rule for this source, checked before the round trip; a
 	// dispatched source's question and its required values are part of it
-	const saveProblem = scheduleSaveProblem(sourceKind, cron, stagedTtl, payload) || (asks ? staged.problem : null);
+	// unless the save clears a stored schedule
+	const clearing = picker.kind === 'demand' && Boolean(initialCron.trim());
+	const dispatchSave = dispatchSaveOf(asks, clearing, payload, staged);
+	const saveProblem = scheduleSaveProblem(sourceKind, cron, stagedTtl, payload) || dispatchSave.problem;
 
 	/** Persist (confirming a clear — it stops future runs). */
 	const save = async (): Promise<void> => {
 		setBusy(true);
 		setError('');
 		try {
-			await onSave(cron || null, stagedTtl, asks ? { payload, params: staged.values } : undefined);
+			await onSave(cron || null, stagedTtl, dispatchSave.dispatch);
 			onClose();
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
@@ -488,7 +521,6 @@ export const SchedulePanel: React.FC<ISchedulePanelProps> = ({ open, sourceId, s
 	};
 
 	const invalidCron = Boolean(cron) && preview !== null && preview.valid === false;
-	const clearing = picker.kind === 'demand' && Boolean(initialCron.trim());
 
 	/** One selectable option row (mockup .opt/.radio grammar). Carries real
 	    radio semantics — role/aria-checked/tab stop and Enter/Space — so the

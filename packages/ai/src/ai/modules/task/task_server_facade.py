@@ -29,7 +29,7 @@ from ai.common.dap import TransportBase
 
 from .task_conn import TaskConn
 from .task_control import Attribution, DeploymentRef, Listing
-from .task_dispatch import build_dispatch, deliver_dispatch
+from .task_dispatch import STOP_DISPATCH_FAILED, build_dispatch, deliver_dispatch
 
 if TYPE_CHECKING:
     from .task_server import TaskServer
@@ -255,11 +255,12 @@ async def _dispatch_the_work(
         TaskError: PARAM_REJECTED, after the started run is stopped.
     """
     # Step 1: the parameters, admitted and resolved against the started
-    # control; a refusal stops the run it would otherwise have left behind
+    # control; a refusal stops the run it would otherwise have left behind,
+    # recorded as a dispatch that failed (the run did none of its work)
     try:
         dispatch = build_dispatch(server.control_by_key(key), payload, params)
     except BaseException:
-        await server.stop_task(key, reason='dispatch')
+        await server.stop_task(key, reason=STOP_DISPATCH_FAILED)
         raise
 
     # Step 2: the round trip, in the background, stopping the run when it

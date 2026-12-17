@@ -1,0 +1,64 @@
+[
+	{
+		"name": "agent-ask-close-error-json-exit-1",
+		"why": "agent ask --json for a close body that carries an error prints the whole body and exits 1.",
+		"argv": ["agent", "ask", "acme.brief", "q", "--uri", "{URI}", "--apikey", "k", "--json"],
+		"server": {
+			"rrext_deploy_pipe:interfaces": { "address": "acme.brief", "sources": { "acme.brief.agent_1": { "nodeId": "agent_1", "name": "agent_1", "kind": "dispatched", "entry": "data", "lanes": ["questions"] } } },
+			"rrext_submit": { "answers": ["partial"], "error": { "message": "boom" } }
+		},
+		"expect": { "exit": 1, "json": { "answers": ["partial"], "error": { "message": "boom" } } }
+	},
+	{
+		"name": "agent-ask-text-result-human",
+		"why": "agent ask prints a close body's text results when it has no answers.",
+		"argv": ["agent", "ask", "acme.brief", "q", "--uri", "{URI}", "--apikey", "k", "--quiet"],
+		"server": {
+			"rrext_deploy_pipe:interfaces": { "address": "acme.brief", "sources": { "acme.brief.agent_1": { "nodeId": "agent_1", "name": "agent_1", "kind": "dispatched", "entry": "data", "lanes": ["questions"] } } },
+			"rrext_submit": { "text": ["hello\n\n"], "result_types": { "text": "text" }, "name": "Prompt" }
+		},
+		"expect": { "exit": 0, "stdout": "hello\n" }
+	},
+	{
+		"name": "agent-ask-address-source-not-first-listed",
+		"why": "agent ask checks the source the address names, not the first source interfaces() lists.",
+		"argv": ["agent", "ask", "acme.brief.agent_1", "q", "--uri", "{URI}", "--apikey", "k", "--quiet"],
+		"server": {
+			"rrext_deploy_pipe:interfaces": {
+				"address": "acme.brief",
+				"sources": {
+					"acme.brief.telegram_1": { "nodeId": "telegram_1", "name": "telegram_1", "kind": "listener", "entry": "data", "lanes": ["text"] },
+					"acme.brief.agent_1": { "nodeId": "agent_1", "name": "agent_1", "kind": "dispatched", "entry": "data", "lanes": ["questions"] }
+				}
+			},
+			"rrext_submit": { "answers": ["42"] }
+		},
+		"expect": { "exit": 0, "stdout": "42\n" }
+	},
+	{
+		"name": "agent-ask-pipeline-prompt-only",
+		"why": "agent ask --pipeline <file> \"<prompt>\" parses with the prompt as its only operand, and asks the one Source-mode component.",
+		"argv": ["agent", "ask", "--pipeline", "b.pipe", "What changed?", "--uri", "{URI}", "--apikey", "k", "--quiet"],
+		"files": { "b.pipe": "{\"project_id\": \"b\", \"components\": [{\"id\": \"llm_1\", \"provider\": \"llm_openai\", \"config\": {}}, {\"id\": \"agent_1\", \"provider\": \"agent_source\", \"config\": {\"mode\": \"Source\"}}]}" },
+		"server": {
+			"rrext_services": { "sourceKind": "dispatched", "lanes": { "_source": ["questions"] } },
+			"rrext_submit": { "answers": ["42"] }
+		},
+		"expect": { "exit": 0, "stdout": "42\n" }
+	},
+	{
+		"name": "agent-ask-local-listener-refused",
+		"why": "agent ask --pipeline refuses a listener source by its service's sourceKind before submitting.",
+		"argv": ["agent", "ask", "--pipeline", "b.pipe", "q", "--uri", "{URI}", "--apikey", "k"],
+		"files": { "b.pipe": "{\"project_id\": \"b\", \"components\": [{\"id\": \"telegram_1\", \"provider\": \"telegram\", \"config\": {\"mode\": \"Source\"}}]}" },
+		"server": { "rrext_services": { "sourceKind": "listener", "lanes": { "_source": ["text"] } } },
+		"expect": { "exit": 1, "stdout": "", "sent": [{ "command": "rrext_services", "arguments": { "service": "telegram" } }] }
+	},
+	{
+		"name": "agent-ask-param-json-not-json",
+		"why": "A --param-json value that is not JSON is refused before anything is sent, naming the option and the entry.",
+		"argv": ["agent", "ask", "acme.brief", "q", "--param-json", "n=x", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 1, "stdout": "", "stderr": "Error: --param-json n: 'x' is not JSON (a string goes in quotes, or through --param)\n" }
+	}
+]

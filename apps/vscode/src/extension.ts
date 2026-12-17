@@ -810,7 +810,7 @@ function setupConnectionEventHandlers(): void {
 	// update exactly once, however many editors are open. See
 	// catalogueDiagnostic for what is said and what is deliberately not.
 	const reportCatalogue = createCatalogueReporter();
-	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; servicesError?: string }) => {
+	connectionManager?.on('shell:servicesUpdated', (payload: { services: Record<string, unknown>; version?: number; servicesError?: string }) => {
 		const diagnostic = reportCatalogue(payload);
 		if (diagnostic?.level === 'error') {
 			getLogger().error(diagnostic.message);
@@ -825,8 +825,12 @@ function setupConnectionEventHandlers(): void {
 		}
 		const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 		if (!workspaceFolder) return;
+		// The client that served this list answers for each node: a reconnect
+		// during the sync must not mix another connection's definitions in
+		const client = connectionManager?.getClient();
+		if (!client) return;
 
-		syncServiceCatalog(workspaceFolder.uri, payload.services).catch((err) => {
+		syncServiceCatalog(workspaceFolder.uri, payload.services, (name) => client.getService(name), payload.version).catch((err) => {
 			const logger = getLogger();
 			logger.output(`${icons.warning} Failed to sync service catalog: ${err}`);
 		});

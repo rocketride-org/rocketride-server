@@ -175,6 +175,50 @@ async def test_an_engines_own_node_wins_over_the_rails_of_the_same_name(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_rail_nodes_entry_carries_its_rows_digest(monkeypatch, tmp_path, fresh):
+    _engine(monkeypatch, tmp_path)
+    fresh['nodes'] = {'acme.echo': {'sha256': 'abc123', 'summary': {'title': 'Echo', 'protocol': 'acme.echo://'}}}
+
+    services = (await services_catalog.get_summary(object()))['services']
+
+    assert services['acme.echo'].get('sha256') == 'abc123'
+
+
+@pytest.mark.asyncio
+async def test_an_engines_own_nodes_entry_has_no_digest(monkeypatch, tmp_path, fresh):
+    _engine(monkeypatch, tmp_path)
+    # The engine's ocr wins over the rail's: the rail row's digest must not ride on the engine's entry
+    fresh['nodes'] = {
+        'ocr': {'sha256': 'rail-digest', 'summary': {'title': 'Rail OCR', 'protocol': 'ocr://'}},
+        'acme.echo': {'sha256': 'echo-digest', 'summary': {'title': 'Echo', 'protocol': 'acme.echo://'}},
+    }
+
+    services = (await services_catalog.get_summary(None))['services']
+
+    assert {name: entry.get('sha256') for name, entry in services.items() if 'sha256' in entry} == {
+        'acme.echo': 'echo-digest'
+    }
+
+
+@pytest.mark.asyncio
+async def test_two_callers_served_different_versions_of_one_node_get_different_digests(monkeypatch, tmp_path):
+    _engine(monkeypatch, tmp_path)
+    alice, bob = object(), object()
+    versions = {id(alice): 'digest-v1', id(bob): 'digest-v2'}
+
+    async def list_nodes(account_info):
+        summary = {'title': 'Echo', 'protocol': 'acme.echo://'}
+        return {'acme.echo': {'sha256': versions[id(account_info)], 'summary': summary}}
+
+    monkeypatch.setattr(node_deploy, 'list_nodes', list_nodes)
+
+    first = (await services_catalog.get_summary(alice))['services']['acme.echo']
+    second = (await services_catalog.get_summary(bob))['services']['acme.echo']
+
+    assert (first.get('sha256'), second.get('sha256')) == ('digest-v1', 'digest-v2')
+
+
+@pytest.mark.asyncio
 async def test_the_engines_own_nodes_are_read_once_per_process(monkeypatch, tmp_path):
     calls = []
     _engine(monkeypatch, tmp_path, calls)

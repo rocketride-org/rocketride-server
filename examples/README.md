@@ -223,13 +223,17 @@ agent (source) -> agent_rocketride -> response (answers)
 ```
 
 - The **Agent** source (`sourceKind: dispatched`) takes the question with the
-  start: `client.submit(name='<address>', data='Research IBM Q4')` asks it now,
-  and a schedule's fire asks the one the deployment stores. Nothing on the
-  canvas differs between the two.
+  start: a question sent with `client.submit(name='<address>', ...)` (below) or
+  `rocketride agent ask <address> "..."` asks it now, and a schedule's fire asks
+  the one the deployment stores. Nothing on the canvas differs between the two.
+  The agent reads the `questions` lane, so the call sends a `Question` as
+  `application/rocketride-question`: a plain string goes as `text/plain`, which
+  no node here reads.
 - **Gmail is on the delivery slots, not in the toolbox.** It is wired to
-  `onComplete` and `onError`, so the source calls its `notify(envelope)` itself
-  after the run, over the same pipe. The model never sees it as a callable
-  tool and cannot decide to send mail mid-run.
+  `onComplete` and `onError`, so the source invokes its `notify(envelope)`
+  delivery operation itself after the run, over the same pipe. `notify` is not
+  a tool: it is reached only through the slot's connection, so the model never
+  sees it and cannot decide to send mail mid-run.
 - **`notifyEmail` is a required parameter** targeting `tool_gmail_1.defaultTo`:
   one published pipeline, one stored address per subscriber. The model, the
   tool list and the wave limit stay the publisher's.
@@ -240,10 +244,21 @@ agent (source) -> agent_rocketride -> response (answers)
 `tool_gmail_1`, an Anthropic connection for `llm_anthropic_1` and an Exa
 connection for `tool_exa_search_1`, chosen in Settings > Agent Connections.
 
-**Ask it now** (Python):
+**Ask it now** (Python). The call carries its own `notifyEmail`: the values the
+deployment stores are written by a schedule's fire and `deploy.run`, not by a
+`submit`.
 
 ```python
-answer = await client.submit(name='acme.researchBrief', data='Research IBM Q4 and cite sources.')
+from rocketride.schema import Question
+
+question = Question()
+question.addQuestion('Research IBM Q4 and cite sources.')
+answer = await client.submit(
+    name='acme.researchBrief',
+    data=question.model_dump_json(),
+    mimetype='application/rocketride-question',
+    params={'notifyEmail': 'briefs@example.com'},
+)
 ```
 
 **Ask it every weekday at 07:00**, with the question and the address stored on

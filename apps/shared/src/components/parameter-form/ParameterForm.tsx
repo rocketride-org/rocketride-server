@@ -46,7 +46,7 @@ import { CSSProperties, ReactElement } from 'react';
 
 import { commonStyles, InputField, ToggleGroup } from 'shell';
 
-import { IFormParameter, parameterLabel, parameterOptions, parameterProblemOf, parameterText } from './parameterRules';
+import { IFormParameter, parameterLabel, parameterOptions, parameterProblemOf, parameterText, parameterTextOf } from './parameterRules';
 
 // =============================================================================
 // Styles
@@ -97,14 +97,21 @@ export function ParameterForm({ parameters, texts, onChange, disabled, idPrefix 
 		<div style={styles.form}>
 			{parameters.map((parameter) => {
 				const id = `${idPrefix}-${parameter.name.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-				const text = texts[parameter.name] ?? '';
+				const text = parameterTextOf(texts, parameter.name);
 				const problem = parameterProblemOf(parameter, text);
 				const options = parameterOptions(parameter);
 				const fallback = parameterText(parameter.default);
+				// The row's note: a required row still empty says so first, so the
+				// missing value is told at the field and not only in the form's
+				// problem below it
+				const missing = parameter.required && !text.trim();
+				const hint = [missing ? 'Required: a run must be given this value' : '', parameter.description ?? '', fallback ? `Default: ${fallback}` : ''].filter(Boolean).join(' · ');
 
 				return (
 					<div key={parameter.name} style={styles.row}>
-						<label style={styles.label} htmlFor={id}>
+						{/* A typed row's label is for its field; a picked row has no
+						    field, so its label names the group of options instead */}
+						<label style={styles.label} id={options ? `${id}-label` : undefined} htmlFor={options ? undefined : id}>
 							{parameterLabel(parameter)}
 							{parameter.required && (
 								<span style={styles.required} title="A run must be given this value">
@@ -122,6 +129,7 @@ export function ParameterForm({ parameters, texts, onChange, disabled, idPrefix 
 								value={options.some((option) => option.id === text) ? text : ''}
 								disabled={disabled}
 								wrap
+								aria-labelledby={`${id}-label`}
 								onChange={(picked) => onChange(parameter.name, picked === text ? '' : picked)}
 							/>
 						) : (
@@ -131,8 +139,9 @@ export function ParameterForm({ parameters, texts, onChange, disabled, idPrefix 
 								value={text}
 								disabled={disabled}
 								placeholder={fallback || 'the pipeline’s own value'}
+								aria-required={parameter.required ? true : undefined}
 								aria-invalid={problem ? true : undefined}
-								aria-describedby={problem ? `${id}-problem` : `${id}-hint`}
+								aria-describedby={problem ? `${id}-problem` : hint ? `${id}-hint` : undefined}
 								style={problem ? styles.invalid : undefined}
 								onChange={(event) => onChange(parameter.name, event.target.value)}
 							/>
@@ -143,11 +152,9 @@ export function ParameterForm({ parameters, texts, onChange, disabled, idPrefix 
 								{problem}
 							</div>
 						) : (
-							(parameter.description || fallback) && (
+							hint && (
 								<div id={`${id}-hint`} style={styles.hint}>
-									{parameter.description}
-									{parameter.description && fallback ? ' · ' : ''}
-									{fallback ? `Default: ${fallback}` : ''}
+									{hint}
 								</div>
 							)
 						)}

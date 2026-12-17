@@ -44,9 +44,11 @@
  * ```ts
  * const build = new PipelineBuilder('brief', { name: 'Research brief' });
  * const source = build.add('agent_source');
- * const agent = build.add('agent_rocketride', { maxWaves: 8 }).reads('questions', source);
+ * const agent = build.add('agent_rocketride', { max_waves: 8 }).reads('questions', source);
  * build.add('llm_anthropic', { model: 'claude-opus-5-5' }).serves('llm', agent);
+ * build.add('memory_internal').serves('memory', agent);
  * build.add('response_answers').reads('answers', agent);
+ * build.startAt(source);
  * const pipeline = build.build();
  * ```
  *
@@ -91,6 +93,139 @@ export class BuilderError extends Error {
 /** One parameter target as the map carries it: the string, or its object form. */
 type ParameterTarget = string | { target: string; required: true };
 
+/** What a selector branch's block takes, as {@link Catalog.blocks} gives it. */
+export interface IBranchBlock {
+	/** The path of the selector whose branch this is. */
+	selector: string;
+	/** The branch's leaves: final name → schema path. */
+	settings: Record<string, string>;
+	/** The blocks of any selector inside the branch. */
+	blocks: Record<string, IBranchBlock>;
+}
+
+/**
+ * An empty map with no prototype.
+ *
+ * Every map here is keyed by names a catalog, a schema or a caller chose, and
+ * an ordinary object would answer `in` and `[]` for the names it inherits
+ * (`toString`, `constructor`, `__proto__`) as if the catalog declared them.
+ *
+ * @returns The map.
+ */
+function dict<T>(): Record<string, T> {
+	return Object.create(null) as Record<string, T>;
+}
+
+/**
+ * The file name the catalog sync gives a provider's schema.
+ *
+ * A mirror of `sanitizeServiceName` in client-common's `provision.ts`, which
+ * writes the files: only `[a-zA-Z0-9._-]` survive literally, every other
+ * character becomes the percent-escape of its UTF-8 bytes, and each leading
+ * dot becomes `%2E`. This SDK entry is self-contained and cannot import that
+ * library (the same reason `client/deploy.ts` mirrors its `toHttpBase`). The
+ * two are kept in step by one table of encoded names that both builder suites
+ * read and the Python suite checks against the sync's own encoder.
+ *
+ * @param provider - The provider name as the catalog lists it.
+ * @returns The schema file's name without `.json`.
+ */
+function schemaFileName(provider: string): string {
+	// The /u flag makes each match a whole code point, so an astral character
+	// is encoded as one UTF-8 sequence rather than two lone surrogates
+	const encoded = provider.replace(/[^a-zA-Z0-9._-]/gu, (char) => Array.from(new TextEncoder().encode(char), (byte) => `%${byte.toString(16).toUpperCase().padStart(2, '0')}`).join(''));
+	return encoded.replace(/^\.+/, (match) => '%2E'.repeat(match.length));
+}
+
+/**
+ * The refusal for a component another builder made.
+ *
+ * Its id would name a component this pipeline does not contain, so a
+ * reference to it is refused rather than written.
+ *
+ * @param component - The foreign component.
+ * @returns The error to throw.
+ */
+function notAdded(component: Component): BuilderError {
+	return new BuilderError(`component '${component.id}' was not added to this pipeline: add it with this builder's add()`);
+}
+
+/**
+ * The leaves of one level of a schema: each one's final name → its path.
+ *
+ * @param properties - The level's `properties` list.
+ * @returns The leaves; a later leaf of the same final name replaces an earlier one.
+ */
+function leavesOf(properties: unknown): Record<string, string> {
+	const out = dict<string>();
+	for (const leaf of Array.isArray(properties) ? properties : []) {
+		if (!leaf || typeof leaf !== 'object') continue;
+		const as = leaf as { path?: unknown; name?: unknown };
+		const leafPath = String(as.path || as.name || '');
+		if (leafPath) out[leafPath.split('.').pop() as string] = leafPath;
+	}
+	return out;
+}
+
+/**
+ * The branch blocks the selectors of one level of a schema declare.
+ *
+ * A selector is a leaf whose `enum` gives each value its own `properties`. A
+ * `.pipe` stores the leaves of each branch in a block named by the branch,
+ * beside the selector (llm_openai's `model: 'custom'` reads its model id from
+ * `custom: { customModel }`). A block takes what a level takes: its leaves,
+ * and the blocks of any selector inside it.
+ *
+ * @param properties - The level's `properties` list.
+ * @returns Branch name → {@link IBranchBlock}.
+ */
+function blocksOf(properties: unknown): Record<string, IBranchBlock> {
+	const out = dict<IBranchBlock>();
+	for (const leaf of Array.isArray(properties) ? properties : []) {
+		const as = (leaf && typeof leaf === 'object' ? leaf : {}) as { path?: unknown; name?: unknown; enum?: unknown };
+		if (!as.enum || typeof as.enum !== 'object' || Array.isArray(as.enum)) continue;
+		const selector = String(as.path || as.name || '');
+		for (const [branch, body] of Object.entries(as.enum as Record<string, unknown>)) {
+			const branchProperties = body && typeof body === 'object' ? (body as { properties?: unknown }).properties : undefined;
+			if (Array.isArray(branchProperties)) {
+				out[branch] = { selector, settings: leavesOf(branchProperties), blocks: blocksOf(branchProperties) };
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * One setting as it is stored, once the level it is set at declares it.
+ *
+ * @param provider - The component name, for the refusal.
+ * @param prefix - The blocks the setting sits in (`custom.`), for the refusal.
+ * @param name - The setting's name at its level.
+ * @param value - Its value; for a branch block, an object of the block's settings.
+ * @param leaves - The level's leaves.
+ * @param blocks - The level's branch blocks.
+ * @returns The value, a block's as a new object of its checked settings.
+ * @throws BuilderError for a name the level does not declare, or a block
+ *         given something other than an object.
+ */
+function checked(provider: string, prefix: string, name: string, value: unknown, leaves: Record<string, string>, blocks: Record<string, IBranchBlock>): unknown {
+	if (name in leaves) return value;
+	const block = blocks[name];
+	if (block === undefined) {
+		let offers = Object.keys(leaves).sort().slice(0, 12).join(', ') || 'none';
+		if (Object.keys(blocks).length) offers += `; or the blocks: ${Object.keys(blocks).sort().slice(0, 12).join(', ')}`;
+		throw new BuilderError(`'${provider}' declares no setting '${prefix}${name}'; it takes: ${offers}`);
+	}
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		throw new BuilderError(`'${provider}' setting '${prefix}${name}' is a block of settings (the '${name}' branch of '${block.selector}'), not a single value`);
+	}
+	const out = dict<unknown>();
+	for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+		out[key] = checked(provider, `${prefix}${name}.`, key, inner, block.settings, block.blocks);
+	}
+	return out;
+}
+
 // =============================================================================
 // THE CATALOG
 // =============================================================================
@@ -103,12 +238,12 @@ type ParameterTarget = string | { target: string; required: true };
  * server's own definition verbatim.
  */
 export class Catalog {
-	/** The index by component name. */
-	readonly entries: Record<string, Record<string, unknown>> = {};
+	/** The index by component name (a map with no prototype: see {@link dict}). */
+	readonly entries: Record<string, Record<string, unknown>> = dict();
 
 	private readonly root: string;
 
-	private readonly schemas: Record<string, Record<string, unknown> | null> = {};
+	private readonly schemas: Record<string, Record<string, unknown> | null> = dict();
 
 	/**
 	 * Read the catalog of `workspace`.
@@ -170,7 +305,9 @@ export class Catalog {
 	 */
 	schema(provider: string): Record<string, unknown> {
 		if (!(provider in this.schemas)) {
-			const file = path.join(this.root, SCHEMA_DIR, `${provider}.json`);
+			// The catalog sync writes each schema under a percent-encoded name
+			// (custom%node -> custom%25node.json), so it is read under the same one
+			const file = path.join(this.root, SCHEMA_DIR, `${schemaFileName(provider)}.json`);
 			try {
 				this.schemas[provider] = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, unknown>;
 			} catch {
@@ -194,14 +331,22 @@ export class Catalog {
 	settings(provider: string): Record<string, string> | null {
 		const properties = this.schema(provider).properties;
 		if (!Array.isArray(properties)) return null;
-		const out: Record<string, string> = {};
-		for (const leaf of properties) {
-			const as = leaf as { path?: unknown; name?: unknown };
-			const leafPath = String(as.path ?? as.name ?? '');
-			if (!leafPath) continue;
-			out[leafPath.split('.').pop() as string] = leafPath;
-		}
-		return out;
+		return leavesOf(properties);
+	}
+
+	/**
+	 * The branch blocks a component's selectors declare, beside its settings.
+	 *
+	 * A selector such as llm_openai's `model` stores each branch's leaves in a
+	 * block named by the branch (`custom: { customModel }`), which a `.pipe`
+	 * keeps nested and so does this builder.
+	 *
+	 * @param provider - The component name.
+	 * @returns Branch name → {@link IBranchBlock}; empty when the schema
+	 *          declares no selector.
+	 */
+	blocks(provider: string): Record<string, IBranchBlock> {
+		return blocksOf(this.schema(provider).properties);
 	}
 
 	/**
@@ -278,7 +423,7 @@ export class Component {
 
 	private readonly builder: PipelineBuilder;
 
-	private readonly config: Record<string, unknown> = {};
+	private readonly config: Record<string, unknown> = dict();
 
 	private readonly inputs: { lane: string; from: string }[] = [];
 
@@ -301,25 +446,26 @@ export class Component {
 	 * Set configuration the catalog declares for this component.
 	 *
 	 * @param settings - Setting name → value, by the name a `.pipe` stores
-	 *                   (the last component of the schema path).
+	 *                   (the last component of the schema path). A selector's
+	 *                   branch block is an object of that branch's settings,
+	 *                   stored nested as a `.pipe` stores it
+	 *                   (`{ model: 'custom', custom: { customModel: 'my-model' } }`).
 	 * @returns This component.
 	 * @throws BuilderError for a setting this component does not declare, or a
 	 *         workspace whose vendored schema carries no settings at all.
+	 *         Nothing is set when any one setting is refused.
 	 */
 	set(settings: Record<string, unknown>): Component {
-		const declared = this.builder.catalog.settings(this.provider);
+		const catalog = this.builder.catalog;
+		const declared = catalog.settings(this.provider);
 		if (declared === null) {
 			throw new BuilderError(
 				`this workspace's schema for '${this.provider}' carries no settings, so none can be checked: ${REPROVISION}`
 			);
 		}
-		for (const [name, value] of Object.entries(settings)) {
-			if (!(name in declared)) {
-				const near = Object.keys(declared).sort().slice(0, 12).join(', ') || 'none';
-				throw new BuilderError(`'${this.provider}' declares no setting '${name}'; it takes: ${near}`);
-			}
-			this.config[name] = value;
-		}
+		const blocks = catalog.blocks(this.provider);
+		const accepted: [string, unknown][] = Object.entries(settings).map(([name, value]) => [name, checked(this.provider, '', name, value, declared, blocks)]);
+		for (const [name, value] of accepted) this.config[name] = value;
 		return this;
 	}
 
@@ -329,11 +475,15 @@ export class Component {
 	 * @param lane - The lane to read.
 	 * @param producer - The component that produces it.
 	 * @returns This component.
-	 * @throws BuilderError when the producer declares no such output lane.
+	 * @throws BuilderError when the producer declares no such output lane, or
+	 *         another builder made it.
 	 */
 	reads(lane: string, producer: Component): Component {
+		if (producer.builder !== this.builder) throw notAdded(producer);
 		const produced = this.builder.catalog.produces(producer.provider);
-		if (!produced.includes(lane)) {
+		// A producer declaring `*` (a forward node) produces any lane, as the
+		// engine's own lane check takes it
+		if (!produced.includes(lane) && !produced.includes('*')) {
 			const offers = produced.join(', ') || 'no output lanes';
 			throw new BuilderError(`'${producer.provider}' does not produce '${lane}'; it produces: ${offers}`);
 		}
@@ -345,15 +495,17 @@ export class Component {
 	 * Serve one of another component's control slots (a `control` link).
 	 *
 	 * The CONTROLLED component declares the link, as a `.pipe` does: an LLM
-	 * serves an agent's `llm` slot, a delivery tool serves an Agent source's
-	 * `onComplete` slot.
+	 * serves an agent's `llm` slot, the node that delivers a run's result serves
+	 * an Agent source's `onComplete` slot.
 	 *
 	 * @param slot - The slot's classType (`llm`, `memory`, `tool`, `onComplete`...).
 	 * @param controller - The component whose slot this fills.
 	 * @returns This component.
-	 * @throws BuilderError when the controller offers no such slot.
+	 * @throws BuilderError when the controller offers no such slot, or another
+	 *         builder made it.
 	 */
 	serves(slot: string, controller: Component): Component {
+		if (controller.builder !== this.builder) throw notAdded(controller);
 		const offered = this.builder.catalog.slots(controller.provider);
 		if (!offered.includes(slot)) {
 			const names = offered.join(', ') || 'no control slots';
@@ -407,9 +559,9 @@ export class PipelineBuilder {
 
 	private readonly components: Component[] = [];
 
-	private readonly parameters: Record<string, ParameterTarget> = {};
+	private readonly parameters: Record<string, ParameterTarget> = dict();
 
-	private readonly counts: Record<string, number> = {};
+	private readonly counts: Record<string, number> = dict();
 
 	private readonly name?: string;
 
@@ -445,22 +597,33 @@ export class PipelineBuilder {
 	 *             (`agent_rocketride_1`) when absent, as the canvas numbers them.
 	 * @returns The component.
 	 * @throws BuilderError for an unlisted component, a duplicate id, or a
-	 *         setting the component does not declare.
+	 *         setting the component does not declare. A refused add leaves
+	 *         the builder as it was: the same id can be added again.
 	 */
 	add(provider: string, settings: Record<string, unknown> = {}, id?: string): Component {
 		this.catalog.entry(provider);
-		let componentId = id;
-		if (componentId === undefined) {
-			this.counts[provider] = (this.counts[provider] ?? 0) + 1;
-			componentId = `${provider}_${this.counts[provider]}`;
-		}
+		const count = (this.counts[provider] ?? 0) + 1;
+		const componentId = id ?? `${provider}_${count}`;
 		if (this.components.some((component) => component.id === componentId)) {
 			throw new BuilderError(`this pipeline already has a component '${componentId}'`);
 		}
 		const component = new Component(this, componentId, provider);
-		this.components.push(component);
+		// Settings are checked before the component joins the pipeline or
+		// spends a number, so a refused setting can be corrected and retried
 		if (Object.keys(settings).length) component.set(settings);
+		this.components.push(component);
+		if (id === undefined) this.counts[provider] = count;
 		return component;
+	}
+
+	/**
+	 * Refuse a component this builder did not add.
+	 *
+	 * @param component - The component a method was handed.
+	 * @throws BuilderError when another builder made it.
+	 */
+	private own(component: Component): void {
+		if (!this.components.includes(component)) throw notAdded(component);
 	}
 
 	/**
@@ -468,9 +631,11 @@ export class PipelineBuilder {
 	 *
 	 * @param component - The source component.
 	 * @returns This builder.
-	 * @throws BuilderError when the component is not a source.
+	 * @throws BuilderError when the component is not a source, or another
+	 *         builder made it.
 	 */
 	startAt(component: Component): PipelineBuilder {
+		this.own(component);
 		const classTypes = (this.catalog.entry(component.provider).classType ?? []) as string[];
 		if (!classTypes.includes('source')) {
 			throw new BuilderError(`'${component.provider}' is not a source: it is ${classTypes.join(', ') || 'untyped'}`);
@@ -488,13 +653,17 @@ export class PipelineBuilder {
 	 *
 	 * @param name - The public name a caller passes (`[A-Za-z0-9_]+`).
 	 * @param component - The component whose setting is exposed.
-	 * @param key - The setting, by its schema path or its final name.
+	 * @param key - The setting, by its schema path, or by its final name when
+	 *              that names one parameter only.
 	 * @param required - Whether a run must be given a value.
 	 * @returns This builder.
 	 * @throws BuilderError for a malformed public name, a name already exposed,
-	 *         or a leaf that is not a per-call parameter.
+	 *         a component another builder made, a leaf that is not a per-call
+	 *         parameter, or a final name several parameters share.
 	 */
 	expose(name: string, component: Component, key: string, required = false): PipelineBuilder {
+		this.own(component);
+		// The server's own public-name rule (PUBLIC_NAME in ai/common/parameters.py)
 		if (!name || !/^[A-Za-z0-9_]+$/.test(name)) throw new BuilderError(`parameter name '${name}' must match [A-Za-z0-9_]+`);
 		if (name in this.parameters) throw new BuilderError(`'${name}' is already exposed by this pipeline`);
 		const allowed = this.catalog.params(component.provider);
@@ -504,8 +673,16 @@ export class PipelineBuilder {
 			);
 		}
 		// The caller may name the leaf by its path or by the short key a .pipe
-		// stores; the map's target is what resolveCallParams reads
-		const match = allowed.find((leafPath) => leafPath === key || leafPath.split('.').pop() === key);
+		// stores; the map's target is what resolveCallParams reads. A path is
+		// exact and wins; a short key shared by several leaves is refused,
+		// naming them, since picking one would expose a leaf the caller may
+		// not have meant
+		let match: string | undefined = allowed.includes(key) ? key : undefined;
+		if (match === undefined) {
+			const short = [...new Set(allowed.filter((leafPath) => leafPath.split('.').pop() === key))].sort();
+			if (short.length > 1) throw new BuilderError(`${key} is ambiguous: name one of ${short.join(', ')}`);
+			match = short[0];
+		}
 		if (match === undefined) {
 			const offers = allowed.join(', ') || 'none';
 			throw new BuilderError(`'${component.provider}.${key}' is not a per-call parameter; it exposes: ${offers}`);

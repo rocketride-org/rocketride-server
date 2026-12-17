@@ -13,7 +13,7 @@ enabled—permanently delete.
 | `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
 | `gmail.access` | `readonly` → `modify` → `send` → `full`. Resolved by the shared `GMAIL` spec in `core/google_access.py`; scopes are never hand-entered. |
 | `gmail.allowHardDelete` | Off by default. Gate for permanent delete; only effective with `access: full`. |
-| `gmail.defaultTo` | Where `notify` delivers (an Agent source's `onComplete` / `onError` slot). A per-call parameter: expose it as `{"target": "<node>.defaultTo", "required": true}` so every deployment delivers to its own address. Not offered to the model. |
+| `gmail.defaultTo` | Where the `notify` delivery operation sends (an Agent source's `onComplete` / `onError` slot). A per-call parameter: expose it as `{"target": "<node>.defaultTo", "required": true}` so every deployment delivers to its own address. Not offered to the model. |
 
 ## Access tiers → scopes
 
@@ -36,15 +36,6 @@ enabled—permanently delete.
 - **Write:** `message_send` (reply in-thread via `threadId`), `message_trash`,
   `message_untrash`, `draft_create`, `draft_update`, `draft_send`,
   `draft_delete`. Sending requires the `send` or `full` tier.
-- **Delivery slot:** `notify` — the contract of an Agent source's
-  `onComplete` / `onError` slot: one function, one argument, the envelope
-  (`{params, results}` or `{params, error}`). It mails the run's answer, or its
-  failure, to `gmail.defaultTo`, with a subject taken from the run's own
-  parameters (`subject`, `title`, `topic`, `prompt` or `question`) and
-  `FAILED:` in front of a failure. The source calls it after the run, over the
-  pipe the run is on, so no model can decide to send mail mid-run; an agent
-  that should send mail itself calls `message_send`, which takes its own
-  recipient. Needs the `send` or `full` tier like any send.
 - **Permanent delete (gated):** `message_delete`, `messages_batchDelete` —
   require `allowHardDelete` **and** the `full` tier; batch ops take an explicit
   id list (never a query), capped at 1000 per call.
@@ -55,3 +46,16 @@ enabled—permanently delete.
 Operational targets (`messageId`, `threadId`, `labelId`, `query`) are always
 tool-call parameters, never node config. Outputs are cleaned shapes (ids,
 labelIds, snippet, headers, threadId, historyId), not raw API JSON.
+
+## Delivery operation
+
+`notify` is the delivery operation a node on an Agent source's `onComplete` /
+`onError` slot implements. It is not a tool: it is reached only through the
+slot's connection, so it is in no tool listing and a model cannot call it. It
+takes one argument, the envelope (`{params, results}` or `{params, error}`).
+It mails the run's answer, or its failure, to `gmail.defaultTo`, with a
+subject taken from the run's own parameters (`subject`, `title`, `topic`,
+`prompt` or `question`) and `FAILED:` in front of a failure. The source invokes
+it after the run, over the pipe the run is on. A model that should send mail
+uses `message_send`, which takes its own recipient. Needs the `send` or `full`
+tier like any send.

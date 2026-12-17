@@ -73,7 +73,7 @@ import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallback
 import { formProblemsText } from './formProblemsText';
 import { Banner, Button, ConfirmDialog, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, hasConfigurableSchema, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
 import type { IConfigProblem, IConfigTree, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
-import { entryFor, requiredOf, targetMap, targetOf } from 'shared/tools/pipelines/panels/params/parameterTarget';
+import { exposeTarget, targetMap, targetOf } from 'shared/tools/pipelines/panels/params/parameterTarget';
 
 // =============================================================================
 // Constants
@@ -354,14 +354,10 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 			// given the targets alone and the flag is preserved below
 			parameters: targetMap(parameters),
 			onExpose: (path, publicName) => {
-				const target = `${node.id}.${path}`;
-				// One name per target: drop the previous name of this target, then
-				// bind — keeping whatever that name asked of a caller, so renaming
+				// One name per target: every previous name of this target is
+				// replaced, keeping what any of them asked of a caller, so renaming
 				// an exposure does not quietly make a required parameter optional
-				const previous = Object.entries(parameters).find(([, candidate]) => targetOf(candidate) === target);
-				const next = Object.fromEntries(Object.entries(parameters).filter(([, candidate]) => targetOf(candidate) !== target));
-				next[publicName] = entryFor(target, requiredOf(previous?.[1]));
-				setParameters(next);
+				setParameters(exposeTarget(parameters, `${node.id}.${path}`, publicName));
 				onContentUpdated();
 			},
 			onUnexpose: (path) => {

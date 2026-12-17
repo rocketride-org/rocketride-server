@@ -1,0 +1,55 @@
+[
+	{
+		"name": "source-config-clear-with-param",
+		"why": "deploy source-config refuses --clear-params with --param before connecting: exit 1, nothing on stdout.",
+		"argv": ["deploy", "source-config", "p", "s", "--clear-params", "--param", "a=1", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 1, "stdout": "", "stderr": "Error: --clear-params cannot be combined with --param or --param-json\n" }
+	},
+	{
+		"name": "source-config-clear-with-param-json-envelope",
+		"why": "Under --json the --clear-params refusal is the error envelope on stdout.",
+		"argv": ["deploy", "source-config", "p", "s", "--clear-params", "--param-json", "a=1", "--uri", "{URI}", "--apikey", "k", "--json"],
+		"no_connect": true,
+		"expect": { "exit": 1, "json": { "error": { "message": "--clear-params cannot be combined with --param or --param-json" } } }
+	},
+	{
+		"name": "source-config-param-json-not-json",
+		"why": "deploy source-config refuses a --param-json value that is not JSON, naming the option and the entry.",
+		"argv": ["deploy", "source-config", "p", "s", "--param-json", "n=x", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 1, "stdout": "", "stderr": "Error: --param-json n: 'x' is not JSON (a string goes in quotes, or through --param)\n" }
+	},
+	{
+		"name": "source-config-name-in-both-options",
+		"why": "deploy source-config refuses a parameter name given by both --param and --param-json.",
+		"argv": ["deploy", "source-config", "p", "s", "--param", "n=1", "--param-json", "n=1", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 1, "stdout": "", "stderr": "Error: 'n' is given by both --param and --param-json\n" }
+	},
+	{
+		"name": "source-config-unknown-trace-level",
+		"why": "deploy source-config refuses an unknown trace level before connecting, with the levels as the next step.",
+		"argv": ["deploy", "source-config", "p", "s", "--trace-level", "loud", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 1, "stdout": "", "stderr": "Error: Unknown trace level 'loud' — use one of: none, metadata, summary, full\n" }
+	},
+	{
+		"name": "source-config-missing-source-exit-2",
+		"why": "deploy source-config without its <source> operand is a wrong command line: exit 2, nothing on stdout.",
+		"argv": ["deploy", "source-config", "p", "--uri", "{URI}", "--apikey", "k"],
+		"no_connect": true,
+		"expect": { "exit": 2, "stdout": "" }
+	},
+	{
+		"name": "source-config-clear-params-sent",
+		"why": "deploy source-config --clear-params stores an empty map, and prints the source's settings and its stored dispatch.",
+		"argv": ["deploy", "source-config", "p", "s", "--trace-level", "full", "--no-debug-out", "--clear-params", "--uri", "{URI}", "--apikey", "k"],
+		"server": { "rrext_deploy_pipe:source_config": { "projectId": "p", "schedules": { "s": { "traceLevel": "full", "debugOut": false, "params": {} } } } },
+		"expect": {
+			"exit": 0,
+			"stdout": "Source p/s: trace full, debug output off.\nEach firing asks: (nothing stored).\n",
+			"sent": [{ "command": "rrext_deploy_pipe", "arguments": { "subcommand": "source_config", "projectId": "p", "sourceId": "s", "teamId": "", "traceLevel": "full", "debugOut": false, "params": {} } }]
+		}
+	}
+]

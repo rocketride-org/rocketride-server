@@ -590,15 +590,25 @@ def setup_parser() -> argparse.ArgumentParser:
         help='Ask an agent one question and print its answer (--pipeline asks a local .pipe under your own control)',
     )
     _add_connection_args(agent_ask)
+    # Both operands are optional to the parser: one operand is the prompt
+    # (--pipeline), two are the address and the prompt (run_agent decides),
+    # and options may sit between them
     agent_ask.add_argument('address', nargs='?', help='The pipe address to ask (omit with --pipeline)')
-    agent_ask.add_argument('prompt', help='The question to ask')
+    agent_ask.add_argument('prompt', nargs='?', help='The question to ask')
     agent_ask.add_argument('--pipeline', help='Ask a local .pipe instead of a published address')
     agent_ask.add_argument('--source', help="The source component to ask (default: the pipeline's own)")
     agent_ask.add_argument(
         '--param',
         action='append',
         metavar='NAME=VALUE',
-        help='A per-call parameter the pipeline exposes; repeatable',
+        help='A per-call parameter the pipeline exposes, sent as text; repeatable',
+    )
+    agent_ask.add_argument(
+        '--param-json',
+        dest='param_json',
+        action='append',
+        metavar='NAME=JSON',
+        help='A per-call parameter whose value is JSON (a number, true, null, [..], "text"); repeatable',
     )
     agent_ask.add_argument('--quiet', action='store_true', help='Print the answer only (no progress lines)')
 
@@ -694,6 +704,49 @@ def setup_parser() -> argparse.ArgumentParser:
     d_delete.add_argument('project', help='Project id (a pipe id or an app id)')
     d_delete.add_argument('version', type=_registry_version, help='Registry version to delete (3 or v3)')
     d_delete.add_argument('--yes', action='store_true', help='Skip the confirmation (required when not on a terminal)')
+
+    # One source's run settings and the dispatch its firings carry: a setting
+    # not passed keeps its current value (the TypeScript CLI's verb)
+    d_source_config = deploy_subparsers.add_parser(
+        'source-config', help="Set one source's run settings: trace level and full debug output"
+    )
+    _add_deploy_connection_args(d_source_config)
+    d_source_config.add_argument('project', help='Project id')
+    d_source_config.add_argument('source', help='Source component id')
+    d_source_config.add_argument(
+        '--team', default='', help='Team the deployment belongs to (@me, @<team>, =team/<tid>, or @public)'
+    )
+    d_source_config.add_argument(
+        '--trace-level', dest='trace_level', help='none, metadata, summary, or full (default: full)'
+    )
+    d_source_config.add_argument(
+        '--debug-out', dest='debug_out', action='store_true', default=None, help='Turn full task debug output on'
+    )
+    d_source_config.add_argument(
+        '--no-debug-out', dest='debug_out', action='store_false', default=None, help='Turn full task debug output off'
+    )
+    d_source_config.add_argument(
+        '--payload', help="The question every firing of a dispatched source asks ('' clears it)"
+    )
+    d_source_config.add_argument(
+        '--param',
+        action='append',
+        metavar='NAME=VALUE',
+        help='A parameter value every firing runs with, stored as text; repeatable (replaces the stored values)',
+    )
+    d_source_config.add_argument(
+        '--param-json',
+        dest='param_json',
+        action='append',
+        metavar='NAME=JSON',
+        help='A parameter value given as JSON (a number, true, null, [..], "text"); repeatable (replaces the stored values)',
+    )
+    d_source_config.add_argument(
+        '--clear-params',
+        dest='clear_params',
+        action='store_true',
+        help='Clear the stored parameter values (not with --param or --param-json)',
+    )
 
     d_log = deploy_subparsers.add_parser('log', help="Read an app version's build log")
     _add_deploy_connection_args(d_log)
@@ -807,7 +860,7 @@ async def _dispatch(args) -> int:
     if args.command == 'deploy':
         if not getattr(args, 'deploy_subcommand', None):
             print(
-                'Error: Deploy subcommand is required (add, list, get, versions, history, failures, publish, run, artifact, enable, disable, remove, delete, log, schedule)',
+                'Error: Deploy subcommand is required (add, list, get, versions, history, failures, publish, run, artifact, enable, disable, remove, delete, source-config, log, schedule)',
                 file=sys.stderr,
             )
             return 2

@@ -648,14 +648,18 @@ async def run_init(args) -> int:
             uri = login['uri']
             apikey = login['apikey']
 
-        # step: services catalog + schemas over one connection. The FULL
-        # definitions (definitions=True): the schema files are what a
-        # generator, a builder or an agent reads to know what a component
-        # takes, and a summary carries no configuration schema at all
+        # step: services catalog + schemas over one connection: the list,
+        # then the full definition of each node whose digest changed
         client = await connect_client(uri, apikey)
-        services_response = await client.get_services(definitions=True)
+        services_response = await client.get_services()
         services = services_response.get('services', {}) or {}
-        sync_service_catalog(workspace_root, services, out.line)
+        await sync_service_catalog(
+            workspace_root,
+            services,
+            client.get_service,
+            out.line,
+            engine_version=services_response.get('version'),
+        )
         await disconnect_all()
 
         # step: vendor the platform packages from the same server — every

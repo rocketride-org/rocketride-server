@@ -41,7 +41,7 @@ from __future__ import annotations
 import base64
 import json
 
-from rocketlib import tool_function
+from rocketlib import invoke_function, tool_function
 
 from ai.common.utils import int_arg, normalize_tool_input, require_str
 from nodes.core.google_access import GoogleAccessError
@@ -769,34 +769,19 @@ class IInstance(GoogleToolInstanceBase):
             body['threadId'] = thread_id
         return clean_message(execute(self._svc().users().messages().send(userId=USER_ID, body=body)))
 
-    @tool_function(
-        input_schema={
-            'type': 'object',
-            'properties': {
-                'params': {
-                    'type': 'object',
-                    'description': "The run's parameters, by the public name the pipeline exposes",
-                },
-                'results': {'type': 'object', 'description': 'What the run produced (onComplete)'},
-                'error': {'type': 'object', 'description': 'Why the run failed (onError)'},
-            },
-            'required': [],
-        },
-        description=(
-            'Deliver a finished run by email: the delivery-slot contract of an Agent source '
-            "(onComplete / onError). Sent to this node's Deliver to address, which a pipeline "
-            'exposes as a per-call parameter so every deployment delivers to its own. Not for an '
-            'agent to call: use message_send, which takes its own recipient.'
-        ),
-    )
-    def notify(self, args):
-        """Deliver one run's outcome to the configured recipient (the slot contract: ``notify(envelope)``).
+    @invoke_function
+    def notify(self, param):
+        """Deliver one run's outcome to the configured recipient (the slot's delivery operation).
 
-        THE delivery contract every tool on a delivery slot implements: one
-        function, one argument, the envelope the source sends
-        (``{params, results}`` or ``{params, error}``). The source invokes it
-        between the pipe's flush pass and its close pass, so what the run
-        produced is complete and nothing has been released yet.
+        THE delivery operation every node on a delivery slot implements: one
+        operation, ``notify``, with one argument, the envelope the source
+        sends as the operation's ``input`` (``{params, results}`` or
+        ``{params, error}``). It is reached only through the slot's
+        connection: an ``@invoke_function``, not a tool, so it is in no tool
+        listing and a ``tool.invoke`` cannot reach it. A model sends mail with
+        ``message_send``. The source invokes it between the pipe's flush pass
+        and its close pass, so what the run produced is complete and nothing
+        has been released yet.
 
         The recipient is this node's own configuration, not the envelope's:
         a caller's per-call parameter writes it (``"notifyEmail":
@@ -805,8 +790,8 @@ class IInstance(GoogleToolInstanceBase):
         without the Agent source knowing anything about mail.
 
         Args:
-            args: The envelope: ``params`` (by public name), and ``results``
-                or ``error``.
+            param: The operation; its ``input`` is the envelope: ``params``
+                (by public name), and ``results`` or ``error``.
 
         Returns:
             The sent message, as ``message_send`` answers it.
@@ -815,7 +800,7 @@ class IInstance(GoogleToolInstanceBase):
             ValueError: No recipient is configured (nothing names where the
                 run should go), which is why a pipeline declares it required.
         """
-        envelope = normalize_tool_input(args, tool_name='tool_gmail')
+        envelope = normalize_tool_input(self._get_param_field(param, 'input'), tool_name='tool_gmail')
         to = str(self.settings.get('defaultTo') or '').strip()
         if not to:
             raise ValueError(

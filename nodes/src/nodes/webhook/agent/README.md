@@ -1,6 +1,6 @@
 ---
 title: Agent
-description: "Agent source node: a caller or a schedule sends it a prompt, the pipeline answers, and a tool on onComplete or onError delivers the result."
+description: "Agent source node: a caller or a schedule sends it a prompt, the pipeline answers, and a node on onComplete or onError delivers the result."
 date: 2026-12-10
 sidebar_position: 5
 ---
@@ -12,8 +12,8 @@ sidebar_position: 5
 ## What it does
 
 The entry point of an agent. Whoever starts a run sends the prompt with it, the
-pipeline answers, and the answer goes back to the caller — or to wherever a
-delivery tool on `onComplete` sends it.
+pipeline answers, and the answer goes back to the caller — or to wherever the
+node on `onComplete` delivers it.
 
 The prompt **rides the start, never this node's configuration**. That is the
 whole point: a published agent is one shared artifact, and every team that runs
@@ -47,10 +47,10 @@ every control of one shape shares one engine and a repeated firing pays no
 process start. Configuration stays per control: it rides the control's first
 open.
 
-**Delivery is wired on the canvas, not held by the agent.** Connect a tool to
-`onComplete` or `onError` and this source calls it itself, after the run, over
-the same pipe. The agent's own toolbox never contains it, so no model can
-decide to send mail in the middle of a run.
+**Delivery is wired on the canvas, not held by the agent.** Connect a node to
+`onComplete` or `onError` and this source invokes its delivery operation
+itself, after the run, over the same pipe. The operation is not a tool, so no
+model sees it or can decide to send mail in the middle of a run.
 
 **Lanes:**
 
@@ -63,24 +63,30 @@ decide to send mail in the middle of a run.
 
 | Connection   | Required | Description                                                                              |
 | ------------ | -------- | ---------------------------------------------------------------------------------------- |
-| `onComplete` | no       | One tool called with `{params, results}` once the run has produced its output            |
-| `onError`    | no       | One tool called with `{params, error}` instead, when the object failed or a node threw    |
+| `onComplete` | no       | One node's delivery operation, invoked with `{params, results}` once the run has produced its output |
+| `onError`    | no       | One node's delivery operation, invoked with `{params, error}` instead, when the object failed or a node threw |
 
-A delivery tool implements one function, `notify(envelope)`, and that is the
-whole contract. The envelope carries the run's resolved parameters **by public
-name**, so the tool reads the address it needs out of one argument and this
-source needs to know nothing about any tool's argument shape:
+A node on a slot implements one delivery operation, `notify(envelope)`, and that
+is the whole contract. It is an operation reached only through the slot's
+connection, not a tool: no model sees it in a tool listing or can call it. The
+envelope carries the run's resolved parameters **by public name**, so the node
+reads the address it needs out of one argument and this source needs to know
+nothing about any node's argument shape:
 
 ```jsonc
 // onComplete
-{ "params": { "prompt": "...", "notifyEmail": "me@example.com" }, "results": { ... } }
+{ "params": { "notifyEmail": "me@example.com" }, "results": { ... } }
 // onError
-{ "params": { "prompt": "...", "notifyEmail": "me@example.com" }, "error": { "code": 1, "message": "..." } }
+{ "params": { "notifyEmail": "me@example.com" }, "error": { "code": 1, "message": "..." } }
 ```
 
-`notify` is the whole contract, and it is not configurable: a tool becomes
+`params` holds only the values the run was given for the pipeline's public
+parameters. The prompt is the start's payload, not a parameter, so it is not in
+the envelope.
+
+`notify` is the whole contract, and it is not configurable: a node becomes
 connectable by implementing it. Whatever else a delivery needs — a subject
-line, a channel, the recipient — is that tool's own configuration, or a
+line, a channel, the recipient — is that node's own configuration, or a
 parameter of the pipeline, which the envelope's `params` carries.
 
 The slot is invoked between the pipe's flush pass and its close pass: every
@@ -147,13 +153,14 @@ payload and the recipient is a parameter, so one deployment serves every caller.
 ```
 
 A control link is declared by the node being CONTROLLED, naming its
-controller: `mail_1` declares that `source_1` calls it on `onComplete` and on
+controller: `mail_1` declares that `source_1` invokes it on `onComplete` and on
 `onError`, and `llm_1` declares that `agent_1` drives it. The same pipeline
 ships as `examples/research-brief.pipe`.
 
-Run it now with your own question (`rocketride submit <address> --data "..."`),
-or give the deployment a weekday-morning schedule with its own stored question;
-`mail_1` is called once the answer exists, either way.
+Run it now with your own question and recipient
+(`rocketride agent ask <address> "..." --param notifyEmail=me@example.com`), or
+give the deployment a weekday-morning schedule with its own stored question and
+parameter values; `mail_1` delivers once the answer exists, either way.
 
 ## Related
 

@@ -53,6 +53,22 @@ export interface IParameterPipeline {
 export type DescriptorsOf = (provider: string) => ReadonlyArray<ServiceParamDescriptor> | undefined;
 
 /**
+ * A provider's parameter descriptors from what the editor holds.
+ *
+ * The bulk catalog is a summary and carries no `params`, so a provider's
+ * descriptors usually come from its full definition, read on demand. Both
+ * the schedule form and the API Params examples read through this one
+ * lookup, so neither renders from the summary alone and finds nothing.
+ *
+ * @param catalog - The bulk catalog by provider (its entries may carry `params`).
+ * @param fetched - Descriptors read from full definitions, by provider.
+ * @returns The lookup: the catalog's own descriptors, else the fetched ones.
+ */
+export function catalogDescriptors(catalog: Readonly<Record<string, { params?: ReadonlyArray<ServiceParamDescriptor> } | undefined>> | undefined, fetched: Readonly<Record<string, ReadonlyArray<ServiceParamDescriptor>>>): DescriptorsOf {
+	return (provider) => catalog?.[provider]?.params ?? fetched[provider];
+}
+
+/**
  * The pipeline's parameters as a form should render them.
  *
  * @param pipeline - The document (its `parameters` map and components).

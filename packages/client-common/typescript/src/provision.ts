@@ -25,7 +25,8 @@
 /**
  * Workspace provisioning operations shared by every RocketRide client
  * front-end (the CLI executable and the VS Code extension): agent docs
- * bundle install, services catalog sync, stub marker merge, gitignore
+ * bundle install, services catalog sync (a cache of the server's node
+ * definitions keyed by each node's digest), stub marker merge, gitignore
  * entries, and `/client/*` artifact vendoring.
  *
  * Everything here is plain node fs + fetch — no IDE APIs — so any
@@ -229,29 +230,105 @@ function sanitizeServiceName(name: string): string {
 }
 
 /**
+ * Asks the server for one node's full definition (`getService(name)`).
+ * Resolves to undefined when the server has no definition for it.
+ */
+export type ServiceFetcher = (name: string) => Promise<Record<string, unknown> | undefined>;
+
+/** Options of {@link syncServiceCatalog}. */
+export interface SyncServiceCatalogOptions {
+	/** The list's `version` (the engine's services version). */
+	engineVersion?: number;
+}
+
+/** Workspace file recording which node versions the schema files hold. */
+export const SERVICES_SYNC_FILE = 'services-sync.json';
+
+/** How many node definitions the sync asks the server for at once. */
+export const SERVICE_FETCH_CONCURRENCY = 4;
+
+/** The sidecar's record of one node: the digest its schema file was fetched at. */
+interface SyncRecord {
+	sha256: string;
+}
+
+/**
+ * The digest the list gives a node, or undefined for a node with none
+ * (one the engine serves from its own folder).
+ *
+ * @param entry - The node's list entry.
+ * @returns The digest, or undefined.
+ */
+function digestOf(entry: unknown): string | undefined {
+	const digest = entry && typeof entry === 'object' ? (entry as Record<string, unknown>).sha256 : undefined;
+	return typeof digest === 'string' && digest ? digest : undefined;
+}
+
+/**
+ * Read the sidecar. A missing or unreadable one is an empty record, so
+ * every node is fetched again.
+ *
+ * @param sidecarPath - Path of `.rocketride/services-sync.json`.
+ * @returns The recorded list version and the per-node records.
+ */
+function readSyncRecord(sidecarPath: string): { version: unknown; nodes: Record<string, SyncRecord> } {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(sidecarPath, 'utf-8'));
+		const nodes: Record<string, SyncRecord> = {};
+		if (parsed && typeof parsed === 'object' && parsed.nodes && typeof parsed.nodes === 'object' && !Array.isArray(parsed.nodes)) {
+			for (const [name, record] of Object.entries(parsed.nodes as Record<string, unknown>)) {
+				const digest = digestOf(record);
+				if (digest) nodes[name] = { sha256: digest };
+			}
+		}
+		return { version: parsed && typeof parsed === 'object' ? (parsed.version ?? null) : null, nodes };
+	} catch {
+		return { version: null, nodes: {} };
+	}
+}
+
+/**
  * Sync the services catalog + per-component schemas into .rocketride/.
  *
- * Writes one schema file per component, removes schemas for components
- * the server no longer has, and writes the master catalog (name,
- * classType, first-sentence description, lanes, and the optional invoke,
- * sourceKind and capabilities).
+ * The workspace is a cache of what the server serves, keyed by each
+ * node's digest (`sha256` on the list entry). A node's full definition is
+ * fetched, one node per request and at most
+ * {@link SERVICE_FETCH_CONCURRENCY} at a time, only when it has no schema
+ * file, the sidecar (`.rocketride/services-sync.json`) has no record of
+ * it, its digest differs from the recorded one, the list gives it no
+ * digest, or the list's `version` differs from the recorded one (an
+ * engine upgrade can change an expansion without changing a digest).
+ * Every other schema file is left untouched. A node whose fetch fails
+ * keeps its schema file and its old record, so the next sync retries it.
+ * Schema files of nodes the list no longer has are removed, and the
+ * master catalog (name, classType, first-sentence description, lanes,
+ * and the optional invoke, sourceKind, capabilities and sha256) is
+ * written from the list.
  *
- * The schema file is the definition VERBATIM: pass the full definitions
- * (`getServices({ definitions: true })`) and every component's own
- * configuration schema is vendored with it, which is what anything writing
- * a `.pipe` — a generator, a builder, an agent — reads to know what a
- * component takes. Pass summaries and the files carry display fields alone.
+ * The schema file is the fetched definition VERBATIM: the node's
+ * configuration schema as `getService(name)` answers it for this
+ * connection, which is what anything writing a `.pipe` — a generator, a
+ * builder, an agent — reads to know what a component takes.
  *
  * @param workspaceRoot - Workspace directory.
  * @param services - The services map from the client's getServices().
+ * @param fetchService - Asks the server for one node's full definition.
  * @param onProgress - Progress line sink.
+ * @param options - The list's `version`.
  */
-export function syncServiceCatalog(workspaceRoot: string, services: Record<string, unknown>, onProgress: ProgressSink = () => {}): void {
+export async function syncServiceCatalog(workspaceRoot: string, services: Record<string, unknown>, fetchService: ServiceFetcher, onProgress: ProgressSink = () => {}, options: SyncServiceCatalogOptions = {}): Promise<void> {
 	const schemaDir = path.join(workspaceRoot, '.rocketride', 'schema');
+	const sidecarPath = path.join(workspaceRoot, '.rocketride', SERVICES_SYNC_FILE);
 	fs.mkdirSync(schemaDir, { recursive: true });
 
-	// step: one schema file per component; track for obsolete cleanup
+	const recorded = readSyncRecord(sidecarPath);
+	const listVersion = options.engineVersion ?? null;
+	const versionChanged = recorded.version !== listVersion;
+
+	// step: decide per component whether its schema file is current; track for obsolete cleanup
 	const expected = new Set<string>();
+	const schemaPaths = new Map<string, string>();
+	const toFetch: string[] = [];
 	for (const name of Object.keys(services)) {
 		const safeName = sanitizeServiceName(name);
 		const schemaPath = path.join(schemaDir, `${safeName}.json`);
@@ -262,13 +339,48 @@ export function syncServiceCatalog(workspaceRoot: string, services: Record<strin
 			continue;
 		}
 		expected.add(`${safeName}.json`);
-		writeIfChanged(schemaPath, JSON.stringify(services[name], null, 2));
+		schemaPaths.set(name, schemaPath);
+		const digest = digestOf(services[name]);
+		const record = recorded.nodes[name];
+		if (versionChanged || !digest || !record || record.sha256 !== digest || !fs.existsSync(schemaPath)) {
+			toFetch.push(name);
+		}
 	}
 
+	// step: fetch the stale components, a few at a time
+	const fetched = new Set<string>();
+	const failed = new Set<string>();
+	let next = 0;
+	const worker = async (): Promise<void> => {
+		while (next < toFetch.length) {
+			const name = toFetch[next++];
+			const schemaPath = schemaPaths.get(name) as string;
+			let definition: unknown;
+			let reason = 'the server returned no definition';
+			try {
+				definition = await fetchService(name);
+			} catch (err) {
+				definition = undefined;
+				reason = err instanceof Error ? err.message : String(err);
+			}
+			if (definition && typeof definition === 'object' && !Array.isArray(definition)) {
+				writeIfChanged(schemaPath, JSON.stringify(definition, null, 2));
+				fetched.add(name);
+			} else {
+				failed.add(name);
+				const kept = fs.existsSync(schemaPath) ? 'kept its previous schema file' : 'it has no schema file';
+				onProgress(`Could not fetch the definition of ${name} (${reason}); ${kept}.`);
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(SERVICE_FETCH_CONCURRENCY, toFetch.length) }, worker));
+
 	// step: remove schemas for components the server no longer has
+	let removed = 0;
 	for (const fileName of fs.readdirSync(schemaDir)) {
 		if (!expected.has(fileName)) {
 			fs.rmSync(path.join(schemaDir, fileName));
+			removed++;
 		}
 	}
 
@@ -292,10 +404,34 @@ export function syncServiceCatalog(workspaceRoot: string, services: Record<strin
 		if (svc.capabilities !== undefined) {
 			entry.capabilities = svc.capabilities;
 		}
+		const digest = digestOf(svc);
+		if (digest) {
+			entry.sha256 = digest;
+		}
 		return entry;
 	});
 	writeIfChanged(path.join(workspaceRoot, '.rocketride', 'services-catalog.json'), JSON.stringify(catalog, null, 2));
-	onProgress(`Service catalog synced (${catalog.length} components).`);
+
+	// step: the sidecar, last: a record only for a node whose file now
+	// matches its digest; a failed node keeps its old record so its digest
+	// still differs next time and it is fetched again
+	const nodes: Record<string, SyncRecord> = {};
+	for (const name of schemaPaths.keys()) {
+		const digest = digestOf(services[name]);
+		if (failed.has(name)) {
+			if (recorded.nodes[name]) nodes[name] = recorded.nodes[name];
+		} else if (digest) {
+			nodes[name] = { sha256: digest };
+		}
+	}
+	// A refetch of everything for a new list version that did not complete
+	// keeps the old version, so the next sync refetches everything again: the
+	// old record of a node that failed would otherwise match its digest
+	const version = versionChanged && failed.size > 0 ? recorded.version : listVersion;
+	writeIfChanged(sidecarPath, JSON.stringify({ version, nodes }, null, 2));
+
+	const kept = schemaPaths.size - fetched.size - failed.size;
+	onProgress(`Service catalog synced (${catalog.length} components): ${fetched.size} fetched, ${kept} kept, ${removed} removed, ${failed.size} failed.`);
 }
 
 /**

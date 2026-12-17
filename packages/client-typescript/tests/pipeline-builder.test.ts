@@ -64,6 +64,12 @@ const INDEX = [
 	{ name: 'llm_anthropic', classType: ['llm'], description: 'Claude.', lanes: {} },
 	{ name: 'response_answers', classType: ['target'], description: 'Return answers.', lanes: { answers: [] } },
 	{ name: 'tool_gmail', classType: ['tool'], description: 'Gmail.', lanes: {} },
+	{ name: 'llm_openai', classType: ['llm'], description: 'GPT.', lanes: { questions: ['answers'] } },
+	// A forward node: it reads any lane and produces what it read
+	{ name: 'custom_forward', classType: ['transform'], description: 'Forward.', lanes: { '*': ['*'] } },
+	{ name: 'fetch_http', classType: ['transform'], description: 'HTTP.', lanes: {} },
+	// A provider whose name an ordinary object inherits
+	{ name: 'constructor', classType: ['transform'], description: 'Named like a prototype member.', lanes: {} },
 ];
 
 /** The per-component schemas, as the full definitions carry them (package 6a). */
@@ -89,6 +95,41 @@ const SCHEMAS: Record<string, unknown> = {
 	// Vendored by an OLDER provision: display fields only, no settings at all
 	agent_source: { title: 'Agent', classType: ['source'] },
 	response_answers: { properties: [], params: [] },
+	// A selector, as the engine resolves llm_openai's `model`: each branch's
+	// leaves are stored in a block named by the branch, beside the selector
+	llm_openai: {
+		properties: [
+			{
+				name: 'model',
+				path: 'model',
+				type: 'string',
+				default: 'gpt-5.2',
+				enum: {
+					custom: {
+						title: 'Custom model',
+						properties: [
+							{ name: 'customModel', path: 'custom.customModel', type: 'string' },
+							{ name: 'modelTotalTokens', path: 'custom.modelTotalTokens', type: 'number' },
+						],
+					},
+					'gpt-5.2': {
+						title: 'GPT-5.2',
+						properties: [{ name: 'modelTotalTokens', path: 'gpt-5.2.modelTotalTokens', type: 'constant' }],
+					},
+				},
+			},
+			{ name: 'temperature', path: 'temperature', type: 'number', default: 0 },
+		],
+		params: [{ field: 'model' }, { field: 'custom.customModel' }, { field: 'custom.modelTotalTokens' }, { field: 'temperature' }],
+	},
+	custom_forward: { properties: [], params: [] },
+	// A root leaf and a grouped leaf share a short name, and two grouped
+	// leaves share another
+	fetch_http: {
+		properties: [],
+		params: [{ field: 'local.timeout' }, { field: 'timeout' }, { field: 'local.retries' }, { field: 'remote.retries' }],
+	},
+	constructor: { properties: [{ name: 'note', path: 'note', type: 'string' }], params: [] },
 };
 
 let workspace: string;
@@ -271,5 +312,158 @@ describe('what the builder refuses', () => {
 		} finally {
 			fs.rmSync(bare, { recursive: true, force: true });
 		}
+	});
+});
+
+// =============================================================================
+// REVIEW FIXES
+// =============================================================================
+
+describe('the builder after review', () => {
+	it('reads a schema under the name the catalog sync writes', () => {
+		// A provider name the sync percent-encodes must be found under that
+		// encoding, not as written. The table is the Python suite's
+		// ENCODED_SCHEMA_NAMES, which that suite checks against the sync's own
+		// encoder, so the two builders read the same files
+		const encoded: Record<string, string> = { 'custom%node': 'custom%25node', café: 'caf%C3%A9', '..dots': '%2E%2Edots', plain_node: 'plain_node' };
+		const synced = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-synced-'));
+		try {
+			const root = path.join(synced, '.rocketride');
+			fs.mkdirSync(path.join(root, 'schema'), { recursive: true });
+			fs.writeFileSync(path.join(root, 'services-catalog.json'), JSON.stringify(Object.keys(encoded).map((name) => ({ name, classType: ['tool'], lanes: {} }))));
+			const definitions: Record<string, unknown> = {};
+			for (const [name, fileName] of Object.entries(encoded)) {
+				definitions[name] = { properties: [{ name: 'note', path: 'note' }], params: [], title: name };
+				fs.writeFileSync(path.join(root, 'schema', `${fileName}.json`), JSON.stringify(definitions[name]));
+			}
+			const catalog = new Catalog(synced);
+
+			for (const [name, definition] of Object.entries(definitions)) expect(catalog.schema(name)).toEqual(definition);
+			const node = new PipelineBuilder('brief', { catalog }).add('custom%node', { note: 'hi' });
+			expect(node.toObject().config).toEqual({ note: 'hi' });
+		} finally {
+			fs.rmSync(synced, { recursive: true, force: true });
+		}
+	});
+
+	it('takes a selector branch block as configuration, stored nested', () => {
+		// `custom` is llm_openai's custom-model block: declared by the
+		// selector, stored as a .pipe stores it
+		const llm = builderFor().add('llm_openai', { model: 'custom', custom: { customModel: 'my-model' }, temperature: 0.5 });
+
+		expect(llm.toObject().config).toEqual({ model: 'custom', custom: { customModel: 'my-model' }, temperature: 0.5 });
+	});
+
+	it('takes only what a branch declares in its block', () => {
+		const llm = builderFor().add('llm_openai');
+
+		expect(() => llm.set({ custom: { customModell: 'my-model' } })).toThrow(/declares no setting 'custom\.customModell'/);
+		expect(() => llm.set({ custom: { customModell: 'my-model' } })).toThrow(/customModel, modelTotalTokens/);
+		expect(() => llm.set({ custom: 'my-model' })).toThrow(/'custom' is a block of settings/);
+		// A name no leaf and no branch declares is still refused, naming both
+		expect(() => llm.set({ customs: {} })).toThrow(/declares no setting 'customs'; it takes: model, temperature; or the blocks: custom/);
+		expect(llm.toObject().config).toEqual({});
+	});
+
+	it('takes any lane from a producer that declares *', () => {
+		const build = builderFor();
+		const forward = build.add('custom_forward');
+
+		const reader = build.add('response_answers').reads('text', forward);
+
+		expect(reader.toObject().input).toEqual([{ lane: 'text', from: 'custom_forward_1' }]);
+	});
+
+	it('leaves the builder as it was after a refused add', () => {
+		// A refused setting must not leave the component behind, nor spend its id
+		const build = builderFor();
+
+		expect(() => build.add('agent_rocketride', { maxWaves: 8 }, 'agent')).toThrow(/declares no setting 'maxWaves'/);
+		expect(() => build.add('agent_rocketride', { maxWaves: 8 })).toThrow(/declares no setting 'maxWaves'/);
+
+		expect(build.add('agent_rocketride', { max_waves: 8 }, 'agent').id).toBe('agent');
+		expect(build.add('agent_rocketride').id).toBe('agent_rocketride_1');
+		const components = (build.build() as unknown as { components: { id: string }[] }).components;
+		expect(components.map((c) => c.id)).toEqual(['agent', 'agent_rocketride_1']);
+	});
+
+	it('refuses a component another builder made', () => {
+		// A handle from another pipeline would name a component this pipeline
+		// does not contain
+		const other = builderFor();
+		const foreignSource = other.add('agent_source', {}, 'foreign');
+		const foreignAgent = other.add('agent_rocketride');
+		const build = builderFor();
+		const agent = build.add('agent_rocketride');
+		const llm = build.add('llm_anthropic');
+
+		expect(() => build.startAt(foreignSource)).toThrow(/'foreign' was not added to this pipeline/);
+		expect(() => agent.reads('questions', foreignSource)).toThrow(/'foreign' was not added to this pipeline/);
+		expect(() => llm.serves('llm', foreignAgent)).toThrow(/'agent_rocketride_1' was not added to this pipeline/);
+		expect(() => build.expose('maxWaves', foreignAgent, 'max_waves')).toThrow(/'agent_rocketride_1' was not added to this pipeline/);
+		expect(agent.toObject().input).toBeUndefined();
+		expect(llm.toObject().control).toBeUndefined();
+		// The builder's own handles still work
+		build.expose('maxWaves', agent, 'max_waves');
+		llm.serves('llm', agent);
+	});
+
+	it('takes an ASCII public name only, as the server does', () => {
+		const build = builderFor();
+		const agent = build.add('agent_rocketride');
+
+		expect(() => build.expose('café', agent, 'max_waves')).toThrow(/\[A-Za-z0-9_\]\+/);
+		build.expose('cafe', agent, 'max_waves');
+	});
+
+	it('prefers an exact parameter path to a short name', () => {
+		const build = builderFor();
+		const http = build.add('fetch_http');
+
+		build.expose('limit', http, 'timeout');
+		build.expose('localLimit', http, 'local.timeout');
+
+		expect((build.build() as unknown as Record<string, unknown>).parameters).toEqual({
+			limit: 'fetch_http_1.timeout',
+			localLimit: 'fetch_http_1.local.timeout',
+		});
+	});
+
+	it('refuses an ambiguous short name, naming the paths', () => {
+		// The builder never picks one of two leaves: the caller names it
+		const build = builderFor();
+		const http = build.add('fetch_http');
+
+		expect(() => build.expose('retries', http, 'retries')).toThrow(new BuilderError('retries is ambiguous: name one of local.retries, remote.retries'));
+		build.expose('retries', http, 'remote.retries');
+		expect((build.build() as unknown as Record<string, unknown>).parameters).toEqual({ retries: 'fetch_http_1.remote.retries' });
+	});
+
+	// The names an ordinary object inherits (toString, constructor,
+	// hasOwnProperty) are ordinary names: listed is listed, inherited is not
+
+	it('finds a catalog entry and a schema only when the catalog has them', () => {
+		const build = builderFor();
+
+		expect(() => build.add('toString')).toThrow(/has no component 'toString'/);
+		expect(build.catalog.schema('toString')).toEqual({});
+		expect(build.add('constructor', { note: 'x' }).toObject().config).toEqual({ note: 'x' });
+	});
+
+	it('takes a setting only when the schema declares it', () => {
+		const agent = builderFor().add('agent_rocketride');
+
+		expect(() => agent.set({ toString: 'x' })).toThrow(/declares no setting 'toString'/);
+		expect(() => agent.set({ hasOwnProperty: 'x' })).toThrow(/declares no setting 'hasOwnProperty'/);
+		expect(agent.toObject().config).toEqual({});
+	});
+
+	it('exposes a public name an object inherits once, then refuses it', () => {
+		const build = builderFor();
+		const agent = build.add('agent_rocketride');
+
+		build.expose('constructor', agent, 'max_waves');
+		expect(() => build.expose('constructor', agent, 'max_waves')).toThrow(/already exposed/);
+		expect((build.build() as unknown as Record<string, unknown>).parameters).toEqual({ constructor: 'agent_rocketride_1.max_waves' });
 	});
 });

@@ -23,7 +23,7 @@ package runs with `npx rocketride`.
 > not the same set of commands. [`diff`](#diff) and `otel`, the
 > [OpenTelemetry bridge](/clients/python/otel-bridge), ship with the Python
 > package only. The Python package has only three [`app`](#app) sub-commands
-> (`create`, `verify`, and `deploy`) and no `deploy source-config`. The
+> (`create`, `verify`, and `deploy`). The
 > [Commands](#commands) table notes each difference. Output is plain,
 > line-oriented text; continuous live monitoring is deliberately not part of
 > the CLI (the platform's monitor apps own that job): `otel` forwards the
@@ -97,7 +97,8 @@ is set: set `ROCKETRIDE_DEPLOY_APIKEY` or pass `--apikey`.
 | `profile` | Find where the server or a running pipeline spends its time.             |
 | `app`    | Create, preview, check, deploy, and publish apps. The Python CLI has only `create`, `verify`, and `deploy`. |
 | `pipe`   | Scaffold a new pipeline with its store listing (`pipe new`). Needs no connection. |
-| `deploy` | Version pipelines in the server's registry, point teams at a version, and schedule runs. `source-config` is TypeScript CLI only. |
+| `agent`  | Ask an agent one question and print its answer (`agent ask`): a published pipeline by address, or a local `.pipe` with `--pipeline`. |
+| `deploy` | Version pipelines in the server's registry, point teams at a version, and schedule runs. |
 
 ### init and login
 
@@ -722,7 +723,7 @@ Sub-commands:
 | `schedule set <project> <source> <cron>` | Set a source's schedule (five-field cron), or `none` to clear it. `--ttl <seconds>` sets a fixed run window. A request source takes no schedule; a listener (Telegram, Discord) needs `--ttl`. |
 | `schedule pause <project> <source>`, `schedule resume <project> <source>` | Pause or resume a schedule. |
 | `schedule preview <cron>` | Check a cron expression and list its next firings. |
-| `source-config <project> <source>` | Set a source's run settings, such as `--trace-level`. TypeScript CLI only. |
+| `source-config <project> <source>` | Set a source's run settings (`--trace-level`, `--debug-out` / `--no-debug-out`); a setting left out keeps its current value. For a dispatched (Agent) source, also what every firing asks: `--payload <text>`, and parameter values with `--param name=value` (stored as text) and `--param-json name=<json>` (stored as the JSON value's type), which together replace the stored values. `--clear-params` stores none and cannot be combined with either; giving none of the three keeps the stored values. |
 | `log <appId> <version>` | Print an app version's server build log. |
 
 ## Related

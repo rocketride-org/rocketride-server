@@ -158,6 +158,11 @@ export interface ServiceSummary {
 	 * on a node with no `credentials` block that has such settings.
 	 */
 	secrets?: ServiceSecretField[];
+	/**
+	 * The digest of the node version the server serves this caller; absent
+	 * for a node the engine serves from its own folder.
+	 */
+	sha256?: string;
 }
 
 /**

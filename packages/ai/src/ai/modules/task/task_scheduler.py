@@ -407,8 +407,12 @@ class TaskScheduler:
             if dep is None or dep.get('state') != 'enabled':
                 self.sync(org_id, dep or {'teamId': team_id, 'projectId': project_id, 'state': 'removed'})
                 return
+            # A cleared schedule keeps its row while the row still carries
+            # settings or a stored dispatch (cron '', the manual runs' record),
+            # so the row alone is not a schedule: a fire queued before the
+            # clear must find a cron here too, or it runs the retained work
             sched = (dep.get('schedules') or {}).get(source_id)
-            if not sched or sched.get('paused', False):
+            if not sched or not sched.get('cron') or sched.get('paused', False):
                 self.sync(org_id, dep)
                 return
 

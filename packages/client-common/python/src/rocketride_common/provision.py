@@ -22,7 +22,8 @@
 
 """
 Workspace provisioning operations shared by RocketRide client front-ends:
-agent docs bundle install, services catalog sync, stub marker merge,
+agent docs bundle install, services catalog sync (a cache of the server's
+node definitions keyed by each node's digest), stub marker merge,
 gitignore entries, and ``/client/*`` artifact vendoring.
 
 Everything here is plain stdlib (fs + urllib + zipfile) — no IDE or
@@ -32,6 +33,7 @@ Behavioral twin of ``client-common/typescript``'s ``provision.ts`` —
 changes here must be mirrored there.
 """
 
+import asyncio
 import io
 import json
 import os
@@ -39,7 +41,7 @@ import re
 import urllib.error
 import urllib.request
 import zipfile
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 # Marker protocol delimiting the managed section of agent stub files
 MARKER_BEGIN = '<!-- ROCKETRIDE:BEGIN -->'
@@ -275,36 +277,107 @@ def _sanitize_service_name(name: str) -> str:
     return re.sub(r'^\.+', lambda match: '%2E' * len(match.group(0)), safe)
 
 
-def sync_service_catalog(
-    workspace_root: str, services: Dict[str, Any], on_progress: Optional[ProgressSink] = None
+# Asks the server for one node's full definition (``get_service(name)``); None when the server has none
+ServiceFetcher = Callable[[str], Awaitable[Optional[Dict[str, Any]]]]
+
+# Workspace file recording which node versions the schema files hold
+SERVICES_SYNC_FILE = 'services-sync.json'
+
+# How many node definitions the sync asks the server for at once
+SERVICE_FETCH_CONCURRENCY = 4
+
+
+def _digest_of(entry: Any) -> Optional[str]:
+    """
+    The digest the list gives a node, or None for a node with none (one the engine serves from its own folder).
+
+    Args:
+        entry: The node's list entry.
+
+    Returns:
+        The digest, or None.
+    """
+    digest = entry.get('sha256') if isinstance(entry, dict) else None
+    return digest if isinstance(digest, str) and digest else None
+
+
+def _read_sync_record(sidecar_path: str) -> Tuple[Any, Dict[str, Dict[str, str]]]:
+    """
+    Read the sidecar. A missing or unreadable one is an empty record, so every node is fetched again.
+
+    Args:
+        sidecar_path: Path of ``.rocketride/services-sync.json``.
+
+    Returns:
+        The recorded list version and the per-node records.
+    """
+    try:
+        with open(sidecar_path, 'r', encoding='utf-8') as f:
+            parsed = json.load(f)
+    except (OSError, ValueError):
+        return None, {}
+    if not isinstance(parsed, dict):
+        return None, {}
+    nodes: Dict[str, Dict[str, str]] = {}
+    if isinstance(parsed.get('nodes'), dict):
+        for name, record in parsed['nodes'].items():
+            digest = _digest_of(record)
+            if digest:
+                nodes[name] = {'sha256': digest}
+    return parsed.get('version'), nodes
+
+
+async def sync_service_catalog(
+    workspace_root: str,
+    services: Dict[str, Any],
+    fetch_service: ServiceFetcher,
+    on_progress: Optional[ProgressSink] = None,
+    *,
+    engine_version: Optional[int] = None,
 ) -> None:
     """
     Sync the services catalog + per-component schemas into .rocketride/.
 
-    Writes one schema file per component, removes schemas for components
-    the server no longer has, and writes the master catalog (name,
-    classType, first-sentence description, lanes, and the optional
-    ``invoke``, ``sourceKind`` and ``capabilities``).
+    The workspace is a cache of what the server serves, keyed by each
+    node's digest (``sha256`` on the list entry). A node's full definition
+    is fetched, one node per request and at most
+    ``SERVICE_FETCH_CONCURRENCY`` at a time, only when it has no schema
+    file, the sidecar (``.rocketride/services-sync.json``) has no record
+    of it, its digest differs from the recorded one, the list gives it no
+    digest, or the list's ``version`` differs from the recorded one (an
+    engine upgrade can change an expansion without changing a digest).
+    Every other schema file is left untouched. A node whose fetch fails
+    keeps its schema file and its old record, so the next sync retries it.
+    Schema files of nodes the list no longer has are removed, and the
+    master catalog (name, classType, first-sentence description, lanes,
+    and the optional ``invoke``, ``sourceKind``, ``capabilities`` and
+    ``sha256``) is written from the list.
 
-    The schema file is the definition VERBATIM: pass the full definitions
-    (``get_services(definitions=True)``) and every component's own
-    configuration schema is vendored with it, which is what anything
-    writing a ``.pipe`` — a generator, a builder, an agent — reads to know
-    what a component takes. Pass summaries and the files carry display
-    fields alone.
+    The schema file is the fetched definition VERBATIM: the node's
+    configuration schema as ``get_service(name)`` answers it for this
+    connection, which is what anything writing a ``.pipe`` — a generator,
+    a builder, an agent — reads to know what a component takes.
 
     Args:
         workspace_root: Workspace directory.
         services: The services map from the client's ``get_services()``.
+        fetch_service: Asks the server for one node's full definition.
         on_progress: Progress line sink.
+        engine_version: The list's ``version``.
     """
     progress = on_progress or (lambda line: None)
     schema_dir = os.path.join(workspace_root, '.rocketride', 'schema')
+    sidecar_path = os.path.join(workspace_root, '.rocketride', SERVICES_SYNC_FILE)
     os.makedirs(schema_dir, exist_ok=True)
 
-    # step: one schema file per component; track for obsolete cleanup
+    recorded_version, recorded_nodes = _read_sync_record(sidecar_path)
+    version_changed = recorded_version != engine_version
+
+    # step: decide per component whether its schema file is current; track for obsolete cleanup
     expected = set()
-    for name, definition in services.items():
+    schema_paths: Dict[str, str] = {}
+    to_fetch: List[str] = []
+    for name in services:
         safe_name = _sanitize_service_name(name)
         schema_path = os.path.join(schema_dir, f'{safe_name}.json')
         # Defense-in-depth after sanitization: the resolved path must stay
@@ -313,12 +386,44 @@ def sync_service_catalog(
             progress(f'Skipped schema write for unsafe service name: {name}')
             continue
         expected.add(f'{safe_name}.json')
-        write_if_changed(schema_path, json.dumps(definition, indent=2).encode('utf-8'))
+        schema_paths[name] = schema_path
+        digest = _digest_of(services[name])
+        record = recorded_nodes.get(name)
+        if version_changed or not digest or not record or record['sha256'] != digest or not os.path.exists(schema_path):
+            to_fetch.append(name)
+
+    # step: fetch the stale components, a few at a time
+    fetched: Set[str] = set()
+    failed: Set[str] = set()
+    pending = iter(to_fetch)
+
+    async def worker() -> None:
+        # Each worker takes the next name until none is left; the iterator is shared, and the event loop
+        # runs one worker at a time between awaits, so no name is taken twice
+        for name in pending:
+            schema_path = schema_paths[name]
+            reason = 'the server returned no definition'
+            try:
+                definition = await fetch_service(name)
+            except Exception as err:  # noqa: BLE001 - one node that cannot be fetched is named, not fatal
+                definition = None
+                reason = str(err)
+            if isinstance(definition, dict):
+                write_if_changed(schema_path, json.dumps(definition, indent=2).encode('utf-8'))
+                fetched.add(name)
+            else:
+                failed.add(name)
+                kept = 'kept its previous schema file' if os.path.exists(schema_path) else 'it has no schema file'
+                progress(f'Could not fetch the definition of {name} ({reason}); {kept}.')
+
+    await asyncio.gather(*(worker() for _ in range(min(SERVICE_FETCH_CONCURRENCY, len(to_fetch)))))
 
     # step: remove schemas for components the server no longer has
+    removed = 0
     for file_name in os.listdir(schema_dir):
         if file_name not in expected:
             os.remove(os.path.join(schema_dir, file_name))
+            removed += 1
 
     # step: the master catalog
     catalog = []
@@ -337,12 +442,37 @@ def sync_service_catalog(
             entry['sourceKind'] = definition['sourceKind']
         if definition.get('capabilities') is not None:
             entry['capabilities'] = definition['capabilities']
+        digest = _digest_of(definition)
+        if digest:
+            entry['sha256'] = digest
         catalog.append(entry)
     write_if_changed(
         os.path.join(workspace_root, '.rocketride', 'services-catalog.json'),
         json.dumps(catalog, indent=2).encode('utf-8'),
     )
-    progress(f'Service catalog synced ({len(catalog)} components).')
+
+    # step: the sidecar, last: a record only for a node whose file now
+    # matches its digest; a failed node keeps its old record so its digest
+    # still differs next time and it is fetched again
+    nodes: Dict[str, Dict[str, str]] = {}
+    for name in schema_paths:
+        digest = _digest_of(services[name])
+        if name in failed:
+            if name in recorded_nodes:
+                nodes[name] = recorded_nodes[name]
+        elif digest:
+            nodes[name] = {'sha256': digest}
+    # A refetch of everything for a new list version that did not complete
+    # keeps the old version, so the next sync refetches everything again: the
+    # old record of a node that failed would otherwise match its digest
+    version = recorded_version if version_changed and failed else engine_version
+    write_if_changed(sidecar_path, json.dumps({'version': version, 'nodes': nodes}, indent=2).encode('utf-8'))
+
+    kept_count = len(schema_paths) - len(fetched) - len(failed)
+    progress(
+        f'Service catalog synced ({len(catalog)} components): {len(fetched)} fetched, {kept_count} kept, '
+        f'{removed} removed, {len(failed)} failed.'
+    )
 
 
 def merge_stub_content(existing: str, stub_content: str) -> str:

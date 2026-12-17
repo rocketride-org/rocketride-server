@@ -129,6 +129,9 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     # The settings of the node's own config that hold a secret (only a node with no credentials
     # block that has such settings)
     secrets: List[SERVICE_SECRET_FIELD]
+    # The digest of the node version the server serves this caller; absent for a node the engine
+    # serves from its own folder
+    sha256: str
 
 
 class SERVICE_DEFINITION(SERVICE_SUMMARY, total=False):

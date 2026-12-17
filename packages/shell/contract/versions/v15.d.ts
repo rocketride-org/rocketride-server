@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-16T16:06:51.812Z
-// Source commit: f2a73d7221863cb84cebf6fbef621ef110be8cd3
+// Generated:     2026-12-17T01:20:08.019Z
+// Source commit: b75d1a2a3d24aaf84e4f21ffcce88bd02b67e931
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -4216,6 +4216,11 @@ export interface ServiceSummary {
      * on a node with no `credentials` block that has such settings.
      */
     secrets?: ServiceSecretField[];
+    /**
+     * The digest of the node version the server serves this caller; absent
+     * for a node the engine serves from its own folder.
+     */
+    sha256?: string;
 }
 /**
  * One resolved configuration property of a service, as the engine emits
@@ -16289,6 +16294,14 @@ interface IToggleGroupBaseProps<T extends string> {
      * @deprecated The stock small Button is the only toggle size.
      */
     small?: boolean;
+    /**
+     * Id of the element that names the group (its visible label), set on the
+     * `role="group"` element so assistive technology can tell one group of
+     * options from another. Added 2026-12-16 for the parameter form's rows.
+     */
+    "aria-labelledby"?: string;
+    /** The group's accessible name, for a group no visible element names. */
+    "aria-label"?: string;
 }
 interface IToggleGroupSingleProps<T extends string> extends IToggleGroupBaseProps<T> {
     /** Single-select is the default; omit or set false. */

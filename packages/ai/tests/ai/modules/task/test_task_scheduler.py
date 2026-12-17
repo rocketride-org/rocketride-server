@@ -804,6 +804,24 @@ async def test_a_dispatched_source_with_no_stored_question_is_refused_instead_of
 
 
 @pytest.mark.asyncio
+async def test_a_fire_queued_before_its_schedule_was_cleared_starts_nothing(
+    scheduler, account_stub, dispatch, agent_kinds
+):
+    """A cleared schedule keeps its row for the stored dispatch (cron ''): that row is manual runs' work, not a fire's."""
+    entry = _entry(scheduler)
+    # The clear landed after the tick popped the entry: the row keeps the
+    # question and its params for a run-now, with no cron
+    account_stub.deployments_get.return_value = _dep(schedules={'src-1': {**_STORED, 'cron': '', 'ttl': None}})
+
+    await scheduler._start_run(entry)
+
+    dispatch.assert_not_awaited()
+    account_stub.deployments_mark_run.assert_not_awaited()
+    # The resync takes the cleared schedule off the heap
+    assert entry.key not in scheduler._entries
+
+
+@pytest.mark.asyncio
 async def test_a_scan_sources_fire_dispatches_nothing(scheduler, account_stub, dispatch, agent_kinds):
     """A scan source goes and reads its own work: a payload written to it would be a second, invented object."""
     account_stub.deployments_artifact.return_value = _artifact('filesys')

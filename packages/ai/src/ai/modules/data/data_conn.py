@@ -78,6 +78,7 @@ from rocketlib import (
     Ec,
     Entry,
     IInvoke,
+    IInvokeOp,
     IInvokeTool,
     IJson,
     IServiceEndpoint,
@@ -103,9 +104,11 @@ _NOT_TRACE_COMPONENT = re.compile(r'[^A-Za-z0-9_.:\-/@()]')
 #
 # A source may declare DELIVERY SLOTS in its service's "invoke" block and a
 # pipeline wire one node to each (the Agent source declares both). They are
-# not the agent's toolbox: the tool on a slot is called by the request's own
-# close, after the run, so no model can decide to send mail in the middle of
-# one. The slot name IS the control link's classType, which is the lane the
+# not the agent's toolbox: the delivery operation a node on a slot implements
+# is invoked by the request's own close, after the run, through the slot's
+# connection only. It is an invoke operation (@invoke_function), not a tool,
+# so no model sees it in a tool listing or can call it in the middle of a
+# run. The slot name IS the control link's classType, which is the lane the
 # control goes on: a control sent on 'tool' instead is refused with "No
 # control listeners registered for tool", because a node is registered under
 # the classType its link names.
@@ -127,13 +130,34 @@ SLOT_ERROR = 'onError'
 #: The slots looked for on every close, in the order the outcome chooses from.
 DELIVERY_SLOTS = (SLOT_COMPLETE, SLOT_ERROR)
 
-#: The one function a delivery tool implements: notify(envelope), where the
-#: envelope is {params, results} or {params, error}. One function, one
-#: argument -- that is the whole contract, so the tool needs to know nothing
-#: about the source and the source nothing about the tool. The run's resolved
-#: parameters ride it by PUBLIC NAME (_caller.paramNames), so a mail tool
-#: reads the address it was given without knowing any node id.
+#: The one delivery operation a node on a slot implements, as an
+#: ``@invoke_function`` named ``notify``: it receives the operation, whose
+#: ``input`` is the envelope {params, results} or {params, error}. One
+#: operation, one argument -- that is the whole contract, so the node needs
+#: to know nothing about the source and the source nothing about the node.
+#: The run's resolved parameters ride it by PUBLIC NAME (_caller.paramNames),
+#: so a mail node reads the address it was given without knowing any node id.
 SLOT_FUNCTION = 'notify'
+
+
+def delivery_control(slot: str, envelope: Dict[str, Any]) -> IInvoke:
+    """
+    The control a delivery slot is invoked with: the ``notify`` operation carrying the envelope.
+
+    The engine hands it to the node wired to the slot (``pipe.control(slot,
+    ..., nodeId=)``), whose ``control`` passes ``param`` to ``invoke``, which
+    dispatches an op that is not ``tool.*`` to the ``@invoke_function`` of
+    that name. A ``tool.invoke`` never reaches it, so it is no tool.
+
+    Args:
+        slot: The slot, which is also the operation's lane.
+        envelope: ``{params, results}`` or ``{params, error}``.
+
+    Returns:
+        The invoke control.
+    """
+    return IInvoke(param=IInvokeOp(lane=slot, op=SLOT_FUNCTION, input=envelope), result=None)
+
 
 # The binding of each request tree open here (R396): the server-minted
 # correlationId the binding's caller carries, by the tree's bare traceId. Set
@@ -499,6 +523,9 @@ class DataConnPipe:
     last_activity_time: float = field(default_factory=time.time)  # Track last write/close activity
     in_use: bool = False  # True while a sync operation (write) is actively running in a thread
     cancelled: bool = False  # Set when the engine accepted a cancel frame; read by the close and the tool dispatch
+    # Orders a cancel against the start of a delivery: _cancel accepts and a delivery starts under it, never both
+    cancel_lock: Any = field(default_factory=threading.Lock)
+    delivering: bool = False  # A delivery slot was invoked: a cancel from here on is too late (_deliver_to_slot)
     trace_id: int = None  # The request tree this binding started (plan 7.4)
     correlation_id: str = None  # The server-minted request id this pipe was opened for (ALB seam 7)
     caller: Optional[Dict[str, Any]] = None  # The server-set caller context stamped on the pipe (plan 5.3)
@@ -1254,34 +1281,42 @@ class DataConn(DAPConn):
 
         A CANCELLED request delivers nothing at all: the cancel fails the
         object, so the outcome would otherwise choose ``onError`` and
-        report a run the caller stopped on purpose.
+        report a run the caller stopped on purpose. Once a delivery has
+        started, a cancel is refused as too late (``_cancel``): the slot's
+        side effect (a mail sent) cannot be undone, so the close answers
+        with the object's real result rather than ``TASK_CANCELLED``.
 
         Args:
             conn_pipe: The request's binding, its pipe between the two passes.
             targets: The wired slots (``_slot_targets``).
         """
-        # A request its caller CANCELLED delivers nothing. The cancel fails
-        # the object, so the outcome below would choose onError and mail
-        # someone about a run they stopped themselves. A cancel accepted
-        # during the flush pass lands before this line (the engine sets the
-        # flag in the step it accepts the cancel), and nothing is awaited
-        # between the flush and here, so the flag is set by now
-        if conn_pipe.cancelled:
-            self.debug_message('The request was cancelled: no delivery slot is invoked')
-            return
-
         entry = conn_pipe.entry
-        failed = bool(getattr(entry, 'objectFailed', False))
-        slot = SLOT_ERROR if failed else SLOT_COMPLETE
-        node_ids = targets.get(slot) or []
-        if not node_ids:
-            # Nothing is wired to the outcome's own slot: a pipeline may
-            # deliver its answer and leave its failures to the caller
-            return
+        with conn_pipe.cancel_lock:
+            # A request its caller CANCELLED delivers nothing. The cancel
+            # fails the object, so the outcome below would choose onError
+            # and mail someone about a run they stopped themselves. _cancel
+            # asks the engine and sets the flag under this lock, so the flag
+            # is the whole answer here
+            if conn_pipe.cancelled:
+                self.debug_message('The request was cancelled: no delivery slot is invoked')
+                return
 
-        # The envelope: one shape for every tool. The run's parameters by
-        # the PUBLIC name the pipeline exposes, so the tool parses the
-        # address it was given and this code knows no tool's arguments
+            failed = bool(getattr(entry, 'objectFailed', False))
+            slot = SLOT_ERROR if failed else SLOT_COMPLETE
+            node_ids = targets.get(slot) or []
+            if not node_ids:
+                # Nothing is wired to the outcome's own slot: a pipeline may
+                # deliver its answer and leave its failures to the caller
+                return
+
+            # The delivery starts: from here a cancel is too late, so the
+            # caller is never told a run was cancelled whose answer went out
+            conn_pipe.delivering = True
+
+        # The envelope: one shape for every delivering node. The run's
+        # parameters by the PUBLIC name the pipeline exposes, so the node
+        # parses the address it was given and this code knows no node's
+        # arguments
         envelope: Dict[str, Any] = {'params': dict((conn_pipe.caller or {}).get('paramNames') or {})}
         if failed:
             envelope['error'] = entry.completionError
@@ -1289,19 +1324,52 @@ class DataConn(DAPConn):
             envelope['results'] = entry.response.toDict()
 
         for node_id in node_ids:
-            param = IInvokeTool.Invoke(tool_name=SLOT_FUNCTION, input=envelope)
             try:
                 # The LANE is the slot: the node is registered under the
-                # classType its control link names
-                conn_pipe.pipe.control(slot, IInvoke(param=param, result=None), nodeId=node_id)
+                # classType its control link names. The operation is the
+                # node's @invoke_function notify, never a tool.invoke
+                conn_pipe.pipe.control(slot, delivery_control(slot, envelope), nodeId=node_id)
                 self.debug_message(f'Delivered {slot} to {node_id}.{SLOT_FUNCTION}')
             except Exception as e:
                 self.debug_message(f'The {slot} delivery to {node_id}.{SLOT_FUNCTION} failed: {e}')
                 conn_pipe.has_failed = True
                 try:
-                    entry.completionCode(f'The {slot} delivery to {node_id}.{SLOT_FUNCTION} failed: {e}')
+                    # The first error stands: the engine's setter overwrites,
+                    # so an object that already failed (the node failure an
+                    # onError delivery reports, or an earlier delivery) keeps
+                    # its error, and only a clean object takes this one
+                    if not entry.objectFailed:
+                        entry.completionCode(f'The {slot} delivery to {node_id}.{SLOT_FUNCTION} failed: {e}')
                 except Exception as mark:
                     self.debug_message(f'Could not record the failed {slot} delivery: {mark}')
+
+    def _deliver_unfinished(self, conn_pipe: DataConnPipe) -> None:
+        """
+        Invoke ``onError`` for an object that failed before the engine's close (runs in a worker thread).
+
+        A write or the text body's flush that fails ends the request before
+        ``_close_sync``, where the one delivery otherwise happens, so a
+        dispatched run that failed there would tell nobody. Called once the
+        object is failed (``_fail_unfinished``) and before the pipe goes back,
+        while the slot's node still holds its binding. The caller has made the
+        binding unreachable for cancel first, so the request's cancel state
+        cannot change while the slot runs. A cancelled request, or a pipeline
+        whose ``onError`` is unwired, invokes nothing; a pipeline that wires
+        no slot is not touched beyond the lookup. Never raises: the request's
+        own error is what its caller is answered with.
+
+        Args:
+            conn_pipe: The binding whose object failed before its close.
+        """
+        try:
+            entry = conn_pipe.entry
+            if conn_pipe.cancelled or conn_pipe.pipe is None or entry is None or not entry.objectFailed:
+                return
+            targets = self._slot_targets(conn_pipe.pipe)
+            if targets.get(SLOT_ERROR):
+                self._deliver_to_slot(conn_pipe, {SLOT_ERROR: targets[SLOT_ERROR]})
+        except Exception as e:
+            self.debug_message(f'Could not deliver the failure of pipe {conn_pipe.pipe_id}: {e}')
 
     def _end(self, pipe_conn: DataConnPipe):
         """
@@ -2160,6 +2228,16 @@ class DataConn(DAPConn):
         except Exception as e:
             # Mark pipe as failed
             conn_pipe.has_failed = True
+            # The OBJECT fails too, not only the binding: a write this server
+            # refused (data that does not parse for its lane, bytes that are
+            # not UTF-8) leaves an object that is not what the caller sent,
+            # so the close answers with this error and a delivery reports it
+            # on onError. A node's own error has already failed the object
+            # through the engine and keeps it (the first error stands), and a
+            # cancelled request is left to the cancel, which marks it itself
+            entry = conn_pipe.entry
+            if entry is not None and not conn_pipe.cancelled and not entry.objectFailed:
+                entry.completionCode(Ec.Failed, f'The write was refused: {e}')
             self.debug_message(f'Error handling write request: {e}')
             raise
 
@@ -2425,6 +2503,10 @@ class DataConn(DAPConn):
                 conn_pipe.has_failed = True
                 if not handed_off and conn_pipe.is_open:
                     self._fail_unfinished(conn_pipe, e)
+                    # The object never reached _close_sync, where onError is
+                    # otherwise invoked. This pipe is in no map, so no cancel
+                    # reaches it, and the slot runs once, here
+                    self._exec_request(trace_id, lambda: self._deliver_unfinished(conn_pipe))
                 self.debug_message(f'Error handling process request: {e}')
                 raise
         finally:
@@ -2611,19 +2693,30 @@ class DataConn(DAPConn):
         if not conn_pipe.is_open:
             raise ValueError(f'Cancel pipe with id {pipe_id} is not open')
 
-        # The engine's answer: refused once its close pass has begun, as
-        # ordered against that moment by the engine itself, so the answer is
-        # the truth about the object
-        if not conn_pipe.pipe.cancel():
-            raise ValueError(
-                f'Cancel pipe with id {pipe_id} is too late: its close has begun, and the close answers with its result'
-            )
+        too_late = (
+            f'Cancel pipe with id {pipe_id} is too late: its close has begun, and the close answers with its result'
+        )
+        with conn_pipe.cancel_lock:
+            # A delivery slot already invoked (_deliver_to_slot) has sent the
+            # answer, which no cancel can take back: too late, as the close
+            # pass would be. Asked under the lock the delivery starts under,
+            # so a cancel and a delivery never both go ahead. Never set for a
+            # pipeline that wires no slot
+            if conn_pipe.delivering:
+                raise ValueError(too_late)
 
-        # Accepted: the record carries it for the close's answer and for the
-        # tool dispatch (which calls tool functions directly). Set with nothing
-        # awaited since the engine's answer, so the close, which reads it on
-        # this loop once the engine's close returns, always sees it
-        conn_pipe.cancelled = True
+            # The engine's answer: refused once its close pass has begun, as
+            # ordered against that moment by the engine itself, so the answer
+            # is the truth about the object
+            if not conn_pipe.pipe.cancel():
+                raise ValueError(too_late)
+
+            # Accepted: the record carries it for the close's answer, for the
+            # tool dispatch (which calls tool functions directly) and for the
+            # delivery, which reads it under this lock. Set with nothing
+            # awaited since the engine's answer, so the close, which reads it
+            # on this loop once the engine's close returns, always sees it
+            conn_pipe.cancelled = True
         # A stream ends with the request: its waiting writes are answered now, not left for a close
         self._stream_fail(conn_pipe, RequestCancelled(f'Pipe {pipe_id}: the request was cancelled'))
         self._reset_pipe_activity(conn_pipe)
@@ -2721,6 +2814,8 @@ class DataConn(DAPConn):
         text body ending inside a character), answers with its error and fails
         the object before putPipe closes it (``_fail_unfinished``): no node's
         close hook commits an object whose close the caller was told failed.
+        A pipeline that wires ``onError`` has it invoked with that failure
+        before the pipe goes back (``_deliver_unfinished``).
 
         Raises:
             ValueError: No ``pipe_id``, or the slot is not open for this request.
@@ -2829,6 +2924,19 @@ class DataConn(DAPConn):
             # to here, so no cancel lands in between
             if not handed_off and conn_pipe.is_open:
                 self._fail_unfinished(conn_pipe, e)
+
+                # The object never reached _close_sync, where onError is
+                # otherwise invoked, so it is invoked here, before the pipe
+                # goes back. First the binding leaves the cancel map, with
+                # nothing awaited since the cancel check: the answer is
+                # already this error, and a cancel arriving while the slot
+                # runs is refused as one arriving during the put-back is. A
+                # request already cancelled delivers nothing (_deliver_unfinished)
+                if self._closing.get(pipe_id) is conn_pipe:
+                    del self._closing[pipe_id]
+                await asyncio.to_thread(
+                    self._exec_request, conn_pipe.trace_id, lambda: self._deliver_unfinished(conn_pipe)
+                )
             self.debug_message(f'Error handling close request: {e}')
             raise
 

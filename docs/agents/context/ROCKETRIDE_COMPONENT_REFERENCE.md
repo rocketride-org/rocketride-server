@@ -6,12 +6,13 @@
 
 ## How Component Information Is Organized
 
-The connected server's catalog describes every component. The client's `getServices()` lists each one's name, class, lanes, and `invoke` requirements, and `getService(name)` returns one component's full definition, config schema included (Python: `get_services()` / `get_service(name)`). In a local checkout, the RocketRide VS Code extension also copies both into a `.rocketride/` directory in your workspace:
+The connected server's catalog describes every component. The client's `getServices()` lists each one's name, class, lanes, and `invoke` requirements, and `getService(name)` returns one component's full definition, config schema included (Python: `get_services()` / `get_service(name)`). In a local checkout, `rocketride init` and the RocketRide VS Code extension (on connect) also copy both into a `.rocketride/` directory in your workspace. Each schema file is the node's full definition as the server serves it to the workspace's connection, fetched again only when the node's digest (`sha256` on its catalog entry) changes; `getService(name)` is the live source:
 
 ```text
 .rocketride/
 ├── services-catalog.json    # Summary of ALL components (name, class, lanes, descriptions)
-├── schema/                  # Detailed config schema for each component
+├── services-sync.json       # The digest each schema file was fetched at
+├── schema/                  # Full definition of each component, config schema included
 │   ├── webhook.json
 │   ├── llm_openai.json
 │   ├── qdrant.json
@@ -44,7 +45,8 @@ Each entry in `services-catalog.json` has this structure:
 		"llm": { "description": "LLM used by the component", "min": 1 },
 		"tool": { "description": "Tools available to the component", "min": 0 },
 		"memory": { "description": "Memory store", "min": 0, "max": 1 }
-	}
+	},
+	"sha256": "digest of the node version the server serves"
 }
 ```
 
@@ -54,6 +56,7 @@ Each entry in `services-catalog.json` has this structure:
 - `classType`: component category: source, data, text, image, audio, video, embedding, llm, store, database, tool, agent, memory, infrastructure, target, preprocessor
 - `lanes`: the definitive reference for data flow. Each key is an input lane; its value array lists the output lanes produced. An empty array `[]` means the component consumes data with no lane output (e.g., storage, response). Source components use `_source` as the input lane key
 - `invoke`: (optional) defines what control-plane connections the component requires or accepts. Each key is a `classType` (e.g., `llm`, `tool`, `memory`) with `min`/`max` constraints and a description. Components with `invoke` need corresponding entries in the `control` array of the pipeline definition
+- `sha256`: (optional) the digest of the node version the server serves your connection; absent for a node the engine serves from its own folder
 
 ### Reading Component Schemas
 

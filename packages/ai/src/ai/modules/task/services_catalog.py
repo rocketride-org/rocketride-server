@@ -38,9 +38,14 @@ Two questions, and no other:
 
             Each summary holds the node's display fields, and ``credentials``
             (its credential type, label and scopes) or ``secrets`` (each
-            setting flagged secret, by path). Many nodes share an icon, so
-            each distinct SVG is stored once in ``icons`` and referenced by
-            an opaque id keyed by CONTENT; ids hold within one answer only.
+            setting flagged secret, by path). A rail node's summary also
+            carries ``sha256``, the digest of the node version the caller is
+            served (the row's ``content_digest``, computed at publish), so a
+            client that keeps definitions asks again only for nodes whose
+            digest changed; an engine's own node has no row and no digest.
+            Many nodes share an icon, so each distinct SVG is stored once in
+            ``icons`` and referenced by an opaque id keyed by CONTENT; ids
+            hold within one answer only.
   one node — the node's full entry (configuration schema included), for the
             caller, as the rail serves it (``node_store.resolve``): read and
             expanded once per version (``node_store.expanded``). Returned by
@@ -148,7 +153,8 @@ async def get_summary(account_info: Any) -> Dict[str, Any]:
     Built from the rail's rows alone (``node_deploy.list_nodes``), with the engine's own nodes added; an
     engine's node wins over a rail node of the same name. Every summary carries an ``icon`` id into the
     deduplicated ``icons`` table in place of its SVG; the configuration schema is served by
-    :func:`get_service`. The internal nodes are left out.
+    :func:`get_service`. A rail node's summary carries its row's ``sha256``; an engine's own node carries
+    none. The internal nodes are left out.
 
     Args:
         account_info: The caller, or None for no caller (the platform's public nodes).
@@ -160,12 +166,19 @@ async def get_summary(account_info: Any) -> Dict[str, Any]:
 
     _, engine_summaries, version = await _engine_own()
     summaries: Dict[str, Dict[str, Any]] = {}
+    # provider -> the digest of the version its row serves the caller. Added here, not to the stored summary:
+    # the row already holds it, and an engine's own node has no row to take one from
+    digests: Dict[str, str] = {}
     for provider, node in (await list_nodes(account_info)).items():
         summary = node.get('summary')
         if isinstance(summary, dict) and not _internal(summary):
             summaries[provider] = summary
+            digest = node.get('sha256')
+            if isinstance(digest, str) and digest:
+                digests[provider] = digest
     for name, summary in engine_summaries.items():
         summaries.pop(name.lower(), None)
+        digests.pop(name.lower(), None)
         if not _internal(summary):
             summaries[name] = summary
 
@@ -182,6 +195,8 @@ async def get_summary(account_info: Any) -> Dict[str, Any]:
                 id_by_content[svg] = icon_id
                 icons[icon_id] = svg
             brief['icon'] = icon_id
+        if name in digests:
+            brief['sha256'] = digests[name]
         services[name] = brief
     debug(f'Service list: {len(services)} services, {len(icons)} distinct icons')
     return {'services': services, 'icons': icons, 'version': version}

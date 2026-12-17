@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { entryFor, requiredOf, targetMap, targetOf } from './parameterTarget';
+import { entryFor, exposeTarget, requiredOf, targetMap, targetOf } from './parameterTarget';
 
 describe('targetOf', () => {
 	it('reads the target out of either form', () => {
@@ -67,5 +67,31 @@ describe('entryFor', () => {
 		assert.deepEqual(entryFor('mail_1.defaultTo', true), { target: 'mail_1.defaultTo', required: true });
 		// On and off again is byte-identical to how it was authored
 		assert.equal(entryFor(targetOf(entryFor('agent_1.goal', true)), false), 'agent_1.goal');
+	});
+});
+
+describe('exposeTarget', () => {
+	it('renaming the optional one of two names for one target keeps the other’s required flag', () => {
+		// A valid map written by hand: two names for the same leaf, one required
+		const map = { optional: 'n.max_waves', mandatory: { target: 'n.max_waves', required: true }, topic: 'agent_1.goal' };
+
+		assert.deepEqual(exposeTarget(map, 'n.max_waves', 'waves'), { topic: 'agent_1.goal', waves: { target: 'n.max_waves', required: true } });
+		// Whichever order the two are written in
+		assert.deepEqual(exposeTarget({ mandatory: { target: 'n.max_waves', required: true }, optional: 'n.max_waves' }, 'n.max_waves', 'waves'), { waves: { target: 'n.max_waves', required: true } });
+	});
+
+	it('binds a new target as a plain string, and keeps a lone name’s flag through a rename', () => {
+		assert.deepEqual(exposeTarget(undefined, 'agent_1.goal', 'topic'), { topic: 'agent_1.goal' });
+		assert.deepEqual(exposeTarget({ notifyEmail: { target: 'mail_1.defaultTo', required: true } }, 'mail_1.defaultTo', 'deliverTo'), { deliverTo: { target: 'mail_1.defaultTo', required: true } });
+		assert.deepEqual(exposeTarget({ topic: 'agent_1.goal' }, 'agent_1.goal', 'subject'), { subject: 'agent_1.goal' });
+	});
+
+	it('leaves the map it was given unchanged, and stores a name such as __proto__ as an entry', () => {
+		const map = { topic: 'agent_1.goal' };
+		const next = exposeTarget(map, 'n.max_waves', '__proto__');
+
+		assert.deepEqual(map, { topic: 'agent_1.goal' });
+		assert.ok(Object.prototype.hasOwnProperty.call(next, '__proto__'));
+		assert.equal(JSON.stringify(next), '{"topic":"agent_1.goal","__proto__":"n.max_waves"}');
 	});
 });

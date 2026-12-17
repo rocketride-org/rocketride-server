@@ -94,15 +94,17 @@ A node keeps what must survive a call behind two doors the server answers,
 the pipeline: whose data a door reaches is decided by the server for every
 request, never across an organization.
 
-- **A request with a caller** (a webhook, a chat, a tool call), on every rung
+- **A request with a caller** (a webhook, a chat, a tool call, a `dispatched`
+  source a caller asks through `submit` or `rocketride agent ask`), on every rung
   (`@spec`, `@me`, a team, `@org`, `@public`): the default door is the
   **caller's own**; `@team` is the caller's default team; `@org` the caller's
   organization; `@<team name>` that team of the caller's organization, for a
   member only. Two people calling one team deployment never see each other's
   state or files, and a caller from another organization reaches that
   organization's data, never the publisher's.
-- **A run with no caller** (a listener, a scan; never a `dispatched` source,
-  whose dispatch names its caller even when a schedule sent it): the rung it was started from
+- **A run with no caller** (a listener, a scan, and a `dispatched` source fired
+  by its schedule or by `deploy.run`, which carry the deployment's stored
+  question but no person): the rung it was started from
   (a person's run that person, a team deployment the team, an org deployment
   the organization); `@team` and `@org` where the rung has them, `@me` only on
   a person's, never a team name.

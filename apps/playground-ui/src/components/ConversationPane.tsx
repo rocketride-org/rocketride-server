@@ -12,7 +12,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, EmptyState, MessageList, useShellConnection } from 'shell';
+import { Banner, Button, EmptyState, MessageList, useShellConnection } from 'shell';
 import { AgentHeader } from './AgentHeader';
 import { AgentTile } from './AgentTile';
 import { BottomBar } from './BottomBar';
@@ -22,7 +22,7 @@ import { loadAgent } from '../core/agentInfo';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
 import { failureOf } from '../core/send';
-import { ParameterForm, parameterTexts, parameterValues } from 'shared/components/parameter-form';
+import { ParameterForm, parameterRefusal, parameterTexts, parameterValues } from 'shared/components/parameter-form';
 
 import { useConversation } from '../core/useConversation';
 import { isWayIn } from '../core/sources';
@@ -60,6 +60,17 @@ const styles = {
 	settingsProblem: {
 		fontSize: 12,
 		color: 'var(--rr-text-error, #d04437)',
+	} as CSSProperties,
+	// The simple view's settings problem, above the composer
+	notice: {
+		padding: '8px 16px 0',
+	} as CSSProperties,
+	noticeRow: {
+		display: 'flex',
+		alignItems: 'center',
+		justifyContent: 'space-between',
+		gap: 12,
+		flexWrap: 'wrap',
 	} as CSSProperties,
 	center: {
 		flex: 1,
@@ -173,7 +184,11 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- re-seeded per agent, not per keystroke
 	}, [agent?.pipe]);
 	const staged = useMemo(() => parameterValues(exposed, paramText), [exposed, paramText]);
-	const conversation = useConversation({ client, agent, connectionId, sessionId, params: Object.keys(staged.values).length ? staged.values : undefined, onSaved });
+	// A send with a settings problem would go without the value the settings
+	// refused, so it is refused instead; the simple view hides the settings,
+	// so its sentence says where they are
+	const refusal = parameterRefusal(staged.problem, simple ? 'Switch to Advanced to set it.' : undefined);
+	const conversation = useConversation({ client, agent, connectionId, sessionId, params: Object.keys(staged.values).length ? staged.values : undefined, refusal, onSaved });
 	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent'), [simple, agent]);
 
 	// ── Not yet read ──────────────────────────────────────────────────────
@@ -253,6 +268,20 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 					<div style={styles.settingsLabel}>Settings for the next message</div>
 					<ParameterForm parameters={exposed} texts={paramText} idPrefix={`rr-playground-param-${agent.pipe}`} onChange={(name, text) => setParamText((prev) => ({ ...prev, [name]: text }))} />
 					{staged.problem && <div style={styles.settingsProblem}>{staged.problem}</div>}
+				</div>
+			)}
+			{/* The simple view shows no settings, so a problem with them (which
+			    stops every send) is told above the composer, with the way to them. */}
+			{simple && staged.problem && !conversation.loading && !conversation.loadError && (
+				<div style={styles.notice}>
+					<Banner variant="warning">
+						<span style={styles.noticeRow}>
+							<span>{staged.problem} Nothing is sent until it is set.</span>
+							<Button variant="secondary" small onClick={onToggleView}>
+								Switch to Advanced
+							</Button>
+						</span>
+					</Banner>
 				</div>
 			)}
 			{/* The bar shows once the conversation is open: nothing typed or dropped while it loads, or after it failed to load, has a conversation to land in. */}

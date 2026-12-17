@@ -91,3 +91,25 @@ export function targetMap(parameters: Record<string, ParameterEntry> | undefined
 export function entryFor(target: string, required: boolean): ParameterEntry {
 	return required ? { target, required: true } : target;
 }
+
+/**
+ * The map with one target bound to one public name.
+ *
+ * One name per target: every name that targets it now is replaced by the
+ * new one. A map written by hand may hold two names for the same target,
+ * one of them required; the new entry keeps `required` when ANY name it
+ * replaces had it, so renaming the optional alias does not quietly drop
+ * what the pipeline asks of a caller.
+ *
+ * @param parameters - The pipeline's map.
+ * @param target - The `nodeId.configKey` target.
+ * @param publicName - The name it is exposed as.
+ * @returns The new map; the input is not changed.
+ */
+export function exposeTarget(parameters: Record<string, ParameterEntry> | undefined, target: string, publicName: string): Record<string, ParameterEntry> {
+	const entries = Object.entries(parameters ?? {});
+	const required = entries.some(([, entry]) => targetOf(entry) === target && requiredOf(entry));
+	const kept = entries.filter(([, entry]) => targetOf(entry) !== target);
+	// Built from entries, so a name such as `__proto__` is stored as an entry
+	return Object.fromEntries([...kept, [publicName, entryFor(target, required)]]);
+}

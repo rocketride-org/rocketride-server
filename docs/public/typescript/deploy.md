@@ -87,15 +87,43 @@ and so does a provider that declares no kind. A scan that finishes cleanly
 before it is seen running (a small folder) counts as a run that started,
 scheduled or run-now, not as a failure; a run that fails is reported as one.
 
+A **dispatched** source (the Agent source) takes both, and its start carries
+the work: a question (`payload`) and parameter values by the public name the
+pipeline exposes (`params`). `setSourceConfig` stores them on the deployment,
+never in the artifact, so each team's deployment of one published agent asks
+its own question and delivers to its own address. Every scheduled fire sends
+the stored pair, and a fire with no stored question is refused and recorded as
+a failure. `run`'s `options` replace them for that one run: the payload as a
+whole, `params` name by name, and nothing of it is stored. A value the current
+version refuses refuses the run: a scheduled fire records it as a failure, a
+run-now throws it. The run stops when its dispatch ends; a tick that falls while
+it is still running is skipped, not queued.
+
+```typescript
+await client.deploy.setSourceConfig('researchBrief', 'agent_1', '@Production', {
+	payload: 'Research current trends in the AI industry and write a one-page brief.',
+	params: { notifyEmail: 'briefs@example.com' },
+});
+await client.deploy.setSchedule('researchBrief', 'agent_1', '0 7 * * 1,2,3,4,5', '@Production');
+
+// Once, on another topic, keeping the stored recipient.
+await client.deploy.run('researchBrief', 'agent_1', '@Production', { payload: "Research IBM's Q4." });
+```
+
 Scheduled runs execute **as the team** (no stored user credential); their logs
 land in the team's [run-log continuum](/clients/typescript/logs), readable by
-teammates via `client.log` with `teamId`. `deploy.run(projectId, sourceId, teamId)`
-triggers one deployed source **now** (the same trusted, actor-free team dispatch
-the scheduler uses) returning `{ token, version }`, and
-`deploy.setSourceConfig` sets per-source execution settings for deploy runs
-(`traceLevel`, `debugOut`). A manual run has no run window (the schedule's
-`ttl` applies to scheduled fires only): it runs until the pipeline finishes or
-its token is terminated.
+teammates via `client.log` with `teamId`.
+`deploy.run(projectId, sourceId, teamId, options?)` triggers one deployed source
+**now** (the same trusted, actor-free team dispatch the scheduler uses) and
+answers when the run has started with `{ token, address, version }`; a
+dispatched run's outcome arrives on the run's events. `options` takes `payload`
+and `params`; any other kind of source ignores them.
+`deploy.setSourceConfig(projectId, sourceId, teamId, options?)` sets per-source
+execution settings for deploy runs (`traceLevel`, `debugOut`) and, for a
+dispatched source, the stored `payload` and `params`; each of those two is
+written only when given, and `''` / `{}` clear it. A manual run has no run
+window (the schedule's `ttl` applies to scheduled fires only): it runs until the
+pipeline finishes or its token is terminated.
 
 ## States
 

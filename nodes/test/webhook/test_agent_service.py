@@ -130,8 +130,8 @@ async def test_the_agent_sources_delivery_slots_ride_the_catalog(client):
         assert slots[slot].get('min') == 0, slot
         assert slots[slot].get('description'), f'{slot} must say what it is for'
 
-    # NOT a tool channel: the delivery tool is called by this source alone,
-    # never offered to the agent, and the Playground enters it by data
+    # NOT a tool channel: the delivery operation is invoked by this source
+    # alone, never offered to the agent, and the Playground enters it by data
     assert 'tool' not in slots
 
 
@@ -152,7 +152,7 @@ async def test_the_agent_source_declares_no_configuration_of_its_own(client):
     The prompt rides the START: a caller's payload, or the one its schedule
     stores (package 2). That is the proven path - a source's written object
     flows down its lanes, as the webhook's does - so the node needs no field
-    for it, and the delivery contract is one function, ``notify(envelope)``,
+    for it, and the delivery contract is one operation, ``notify(envelope)``,
     so it needs no field for that either.
 
     A ``param``-flagged leaf on a SOURCE is what this test pins shut: no

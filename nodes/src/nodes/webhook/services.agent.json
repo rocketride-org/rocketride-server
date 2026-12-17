@@ -71,8 +71,9 @@
 		"asked every day. The prompt rides the start - a caller's payload, a ",
 		"schedule's stored one - and never this node's configuration, so one ",
 		"shared agent runs with every team's own question. ",
-		"Connect a delivery tool to onComplete or onError and the answer, or the ",
-		"failure, is sent where it belongs without the agent ever holding that tool."
+		"Connect a node to onComplete or onError and its delivery operation sends ",
+		"the answer, or the failure, where it belongs; the operation is not a tool, ",
+		"so the agent never sees or calls it."
 	],
 	//
 	//	Optional:
@@ -82,20 +83,21 @@
 	"documentation": "https://docs.rocketride.ai/nodes/webhook/agent",
 	//
 	// Optional:
-	//		Control-plane slots. These are NOT the agent's toolbox: a tool on a
-	//		delivery slot is called by this source alone, after the run, so no
-	//		model can decide to send mail in the middle of one. Each is invoked
+	//		Control-plane slots. These are NOT the agent's toolbox: the delivery
+	//		operation (notify) a node on a slot implements is not a tool and is
+	//		invoked by this source alone, after the run, so no model can see it
+	//		or decide to send mail in the middle of one. Each is invoked
 	//		between the pipe's flush pass and its close pass, where every node
 	//		has finished producing output and none has released what it holds
 	//
 	"invoke": {
 		"onComplete": {
-			"description": "Where a finished run's answer is delivered (an email, a Slack post): called with {params, results} once the run has produced its output",
+			"description": "Where a finished run's answer is delivered (an email, a Slack post): its delivery operation is invoked with {params, results} once the run has produced its output",
 			"min": 0,
 			"max": 1
 		},
 		"onError": {
-			"description": "Where a failed run is reported: called with {params, error} instead of onComplete when the object failed or a node threw",
+			"description": "Where a failed run is reported: its delivery operation is invoked with {params, error} instead of onComplete when the object failed or a node threw",
 			"min": 0,
 			"max": 1
 		}

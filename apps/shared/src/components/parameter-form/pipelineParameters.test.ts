@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { pipelineParameters } from './pipelineParameters';
+import { catalogDescriptors, pipelineParameters } from './pipelineParameters';
 
 /** Two components, one with a grouped leaf whose config is stored flat. */
 const PROJECT = {
@@ -79,5 +79,30 @@ describe('pipelineParameters', () => {
 		assert.deepEqual(pipelineParameters(PROJECT, () => undefined), []);
 		assert.deepEqual(pipelineParameters({ components: PROJECT.components }, (p) => DESCRIPTORS[p]), []);
 		assert.deepEqual(pipelineParameters(undefined, () => undefined), []);
+	});
+});
+
+describe('catalogDescriptors', () => {
+	// The bulk catalog is a summary: its entries carry no `params`
+	const SUMMARY = { agent_rocketride: { title: 'Agent' }, tool_gmail: { title: 'Gmail' } };
+
+	it('builds the form from the fetched full definitions when the summary catalog carries no params', () => {
+		const described = pipelineParameters(PROJECT, catalogDescriptors(SUMMARY, DESCRIPTORS as never));
+
+		// Read from the summary alone this was an empty form, and a save stored `params: {}`
+		assert.deepEqual(
+			described.map((one) => one.name),
+			['topic', 'notifyEmail']
+		);
+	});
+
+	it('prefers the catalog’s own descriptors, and has none for a provider neither holds', () => {
+		const own = [{ field: 'goal', type: 'string', title: 'Own goal' }];
+		const lookup = catalogDescriptors({ agent_rocketride: { params: own as never } }, DESCRIPTORS as never);
+
+		assert.equal(lookup('agent_rocketride'), own);
+		assert.equal(lookup('tool_gmail'), DESCRIPTORS.tool_gmail);
+		assert.equal(lookup('nobody'), undefined);
+		assert.equal(catalogDescriptors(undefined, {})('agent_rocketride'), undefined);
 	});
 });

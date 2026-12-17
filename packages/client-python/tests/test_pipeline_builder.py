@@ -64,6 +64,12 @@ INDEX = [
     {'name': 'llm_anthropic', 'classType': ['llm'], 'description': 'Claude.', 'lanes': {}},
     {'name': 'response_answers', 'classType': ['target'], 'description': 'Return answers.', 'lanes': {'answers': []}},
     {'name': 'tool_gmail', 'classType': ['tool'], 'description': 'Gmail.', 'lanes': {}},
+    {'name': 'llm_openai', 'classType': ['llm'], 'description': 'GPT.', 'lanes': {'questions': ['answers']}},
+    # A forward node: it reads any lane and produces what it read
+    {'name': 'custom_forward', 'classType': ['transform'], 'description': 'Forward.', 'lanes': {'*': ['*']}},
+    {'name': 'fetch_http', 'classType': ['transform'], 'description': 'HTTP.', 'lanes': {}},
+    # A provider whose name a JavaScript object inherits (the TypeScript twin's hazard)
+    {'name': 'constructor', 'classType': ['transform'], 'description': 'Named like a prototype member.', 'lanes': {}},
 ]
 
 #: The per-component schemas, as the full definitions carry them (package 6a).
@@ -89,6 +95,53 @@ SCHEMAS = {
     # Vendored by an OLDER provision: display fields only, no settings at all
     'agent_source': {'title': 'Agent', 'classType': ['source']},
     'response_answers': {'properties': [], 'params': []},
+    # A selector, as the engine resolves llm_openai's `model`: each branch's
+    # leaves are stored in a block named by the branch, beside the selector
+    'llm_openai': {
+        'properties': [
+            {
+                'name': 'model',
+                'path': 'model',
+                'type': 'string',
+                'default': 'gpt-5.2',
+                'enum': {
+                    'custom': {
+                        'title': 'Custom model',
+                        'properties': [
+                            {'name': 'customModel', 'path': 'custom.customModel', 'type': 'string'},
+                            {'name': 'modelTotalTokens', 'path': 'custom.modelTotalTokens', 'type': 'number'},
+                        ],
+                    },
+                    'gpt-5.2': {
+                        'title': 'GPT-5.2',
+                        'properties': [
+                            {'name': 'modelTotalTokens', 'path': 'gpt-5.2.modelTotalTokens', 'type': 'constant'},
+                        ],
+                    },
+                },
+            },
+            {'name': 'temperature', 'path': 'temperature', 'type': 'number', 'default': 0},
+        ],
+        'params': [
+            {'field': 'model'},
+            {'field': 'custom.customModel'},
+            {'field': 'custom.modelTotalTokens'},
+            {'field': 'temperature'},
+        ],
+    },
+    'custom_forward': {'properties': [], 'params': []},
+    # A root leaf and a grouped leaf share a short name, and two grouped
+    # leaves share another
+    'fetch_http': {
+        'properties': [],
+        'params': [
+            {'field': 'local.timeout'},
+            {'field': 'timeout'},
+            {'field': 'local.retries'},
+            {'field': 'remote.retries'},
+        ],
+    },
+    'constructor': {'properties': [{'name': 'note', 'path': 'note', 'type': 'string'}], 'params': []},
 }
 
 
@@ -291,3 +344,158 @@ def test_a_workspace_with_no_vendored_catalog_says_how_to_get_one(tmp_path):
         Catalog(str(tmp_path))
     assert 'services-catalog.json' in str(refusal.value)
     assert 'rocketride login' in str(refusal.value)
+
+
+# ==== Review fixes ============================================================
+
+
+#: Provider name -> the schema file name the catalog sync writes for it. The
+#: TypeScript suite holds the same table, so the two builders read the same files.
+ENCODED_SCHEMA_NAMES = {
+    'custom%node': 'custom%25node',
+    'café': 'caf%C3%A9',
+    '..dots': '%2E%2Edots',
+    'plain_node': 'plain_node',
+}
+
+
+def test_a_schema_is_read_under_the_name_the_catalog_sync_writes(tmp_path):
+    """A provider name the sync percent-encodes must be found under that encoding, not as written."""
+    from rocketride_common.provision import _sanitize_service_name
+
+    root = tmp_path / '.rocketride'
+    (root / 'schema').mkdir(parents=True)
+    index = [{'name': name, 'classType': ['tool'], 'lanes': {}} for name in ENCODED_SCHEMA_NAMES]
+    (root / 'services-catalog.json').write_text(json.dumps(index), encoding='utf-8')
+    definitions = {}
+    for name, file_name in ENCODED_SCHEMA_NAMES.items():
+        # The table is the sync's own encoding
+        assert _sanitize_service_name(name) == file_name
+        definitions[name] = {'properties': [{'name': 'note', 'path': 'note'}], 'params': [], 'title': name}
+        (root / 'schema' / f'{file_name}.json').write_text(json.dumps(definitions[name]), encoding='utf-8')
+    catalog = Catalog(str(tmp_path))
+
+    for name, definition in definitions.items():
+        assert catalog.schema(name) == definition, name
+    assert PipelineBuilder('brief', catalog=catalog).add('custom%node', note='hi').config == {'note': 'hi'}
+
+
+def test_a_selector_branch_block_is_configuration_stored_nested(workspace):
+    """`custom` is llm_openai's custom-model block: declared by the selector, stored as a .pipe stores it."""
+    build = _builder(workspace)
+
+    llm = build.add('llm_openai', model='custom', custom={'customModel': 'my-model'}, temperature=0.5)
+
+    assert llm.as_dict()['config'] == {'model': 'custom', 'custom': {'customModel': 'my-model'}, 'temperature': 0.5}
+
+
+def test_a_branch_block_takes_only_what_its_branch_declares(workspace):
+    llm = _builder(workspace).add('llm_openai')
+
+    with pytest.raises(BuilderError) as refusal:
+        llm.set(custom={'customModell': 'my-model'})
+    assert "declares no setting 'custom.customModell'" in str(refusal.value)
+    assert 'customModel, modelTotalTokens' in str(refusal.value)
+    with pytest.raises(BuilderError, match="'custom' is a block of settings"):
+        llm.set(custom='my-model')
+    # A name no leaf and no branch declares is still refused, naming both
+    with pytest.raises(BuilderError) as refusal:
+        llm.set(customs={})
+    assert "declares no setting 'customs'" in str(refusal.value)
+    assert 'model, temperature' in str(refusal.value) and 'custom' in str(refusal.value)
+    assert llm.config == {}
+
+
+def test_a_producer_declaring_any_lane_produces_every_lane(workspace):
+    """`*` is the engine's wildcard: a forward node produces whatever it is asked to."""
+    build = _builder(workspace)
+    forward = build.add('custom_forward')
+
+    reader = build.add('response_answers').reads('text', forward)
+
+    assert reader.input == [{'lane': 'text', 'from': 'custom_forward_1'}]
+
+
+def test_a_failed_add_leaves_the_builder_as_it_was(workspace):
+    """A refused setting must not leave the component behind, nor spend its id."""
+    build = _builder(workspace)
+
+    with pytest.raises(BuilderError, match="declares no setting 'maxWaves'"):
+        build.add('agent_rocketride', id='agent', maxWaves=8)
+    with pytest.raises(BuilderError, match="declares no setting 'maxWaves'"):
+        build.add('agent_rocketride', maxWaves=8)
+
+    assert build.add('agent_rocketride', id='agent', max_waves=8).id == 'agent'
+    assert build.add('agent_rocketride').id == 'agent_rocketride_1'
+    assert [c['id'] for c in build.build()['components']] == ['agent', 'agent_rocketride_1']
+
+
+def test_a_component_of_another_builder_is_refused(workspace):
+    """A handle from another pipeline would name a component this pipeline does not contain."""
+    other = _builder(workspace)
+    foreign_source = other.add('agent_source', id='foreign')
+    foreign_agent = other.add('agent_rocketride')
+    build = _builder(workspace)
+    agent = build.add('agent_rocketride')
+    llm = build.add('llm_anthropic')
+
+    with pytest.raises(BuilderError, match="'foreign' was not added to this pipeline"):
+        build.start_at(foreign_source)
+    with pytest.raises(BuilderError, match="'foreign' was not added to this pipeline"):
+        agent.reads('questions', foreign_source)
+    with pytest.raises(BuilderError, match="'agent_rocketride_1' was not added to this pipeline"):
+        llm.serves('llm', foreign_agent)
+    with pytest.raises(BuilderError, match="'agent_rocketride_1' was not added to this pipeline"):
+        build.expose('maxWaves', foreign_agent, 'max_waves')
+    assert agent.input == [] and llm.control == [] and 'maxWaves' not in build.parameters
+    # The builder's own handles still work
+    build.expose('maxWaves', agent, 'max_waves')
+    llm.serves('llm', agent)
+
+
+def test_a_public_name_is_ascii_as_the_server_requires(workspace):
+    build = _builder(workspace)
+    agent = build.add('agent_rocketride')
+
+    with pytest.raises(BuilderError, match=r'\[A-Za-z0-9_\]\+'):
+        build.expose('café', agent, 'max_waves')
+    build.expose('cafe', agent, 'max_waves')
+
+
+def test_an_exact_parameter_path_wins_over_a_short_name(workspace):
+    build = _builder(workspace)
+    http = build.add('fetch_http')
+
+    build.expose('limit', http, 'timeout')
+    build.expose('localLimit', http, 'local.timeout')
+
+    assert build.parameters == {'limit': 'fetch_http_1.timeout', 'localLimit': 'fetch_http_1.local.timeout'}
+
+
+def test_an_ambiguous_short_name_is_refused_naming_the_paths(workspace):
+    """The builder never picks one of two leaves: the caller names it."""
+    build = _builder(workspace)
+    http = build.add('fetch_http')
+
+    with pytest.raises(BuilderError) as refusal:
+        build.expose('retries', http, 'retries')
+    assert str(refusal.value) == 'retries is ambiguous: name one of local.retries, remote.retries'
+    assert build.parameters == {}
+    build.expose('retries', http, 'remote.retries')
+
+
+def test_the_names_a_javascript_object_inherits_are_ordinary_names(workspace):
+    """Parity with the TypeScript builder's prototype-free maps; a dict answers only for its own keys."""
+    build = _builder(workspace)
+
+    with pytest.raises(BuilderError, match="has no component 'toString'"):
+        build.add('toString')
+    assert build.catalog.schema('toString') == {}
+    assert build.add('constructor', note='x').config == {'note': 'x'}
+    agent = build.add('agent_rocketride')
+    with pytest.raises(BuilderError, match="declares no setting 'toString'"):
+        agent.set(toString='x')
+    build.expose('constructor', agent, 'max_waves')
+    with pytest.raises(BuilderError, match='already exposed'):
+        build.expose('constructor', agent, 'max_waves')
+    assert build.parameters == {'constructor': 'agent_rocketride_1.max_waves'}

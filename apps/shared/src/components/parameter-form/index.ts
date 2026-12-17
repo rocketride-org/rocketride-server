@@ -29,10 +29,12 @@ export {
 	parameterLabel,
 	parameterOptions,
 	parameterProblemOf,
+	parameterRefusal,
 	parameterText,
+	parameterTextOf,
 	parameterTexts,
 	parameterValues,
 } from './parameterRules';
 export type { IFormParameter, IParameterValues } from './parameterRules';
-export { pipelineParameters } from './pipelineParameters';
+export { catalogDescriptors, pipelineParameters } from './pipelineParameters';
 export type { DescriptorsOf, IParameterPipeline } from './pipelineParameters';

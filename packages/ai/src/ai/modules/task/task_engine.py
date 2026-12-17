@@ -168,7 +168,16 @@ from . import credential_scrub, node_credentials, run_log, run_log_seal  # noqa:
 from . import node_fetch  # noqa: F401 (registers node.manifests and node.fetch)
 from ai.doors import channel as door_channel  # noqa: E402 (registers state.* and fs_*: a node's state and files doors)
 from . import deployment_failures
+from .task_dispatch import STOP_DISPATCH_DONE, STOP_DISPATCH_FAILED
 from .task_metrics import TaskMetrics, TraceUsage
+
+# The stop reasons that end a run as having done its work, not as cancelled:
+# its run window elapsed ('ttl'), or the dispatch that was its whole work
+# completed. Every other requested stop is a cancel, but for these below
+STOP_REASONS_OK = frozenset({'ttl', STOP_DISPATCH_DONE})
+# The stop reasons that end a run as failed: the dispatch that was its whole
+# work failed (refused, raised, or answered with an error)
+STOP_REASONS_ERROR = frozenset({STOP_DISPATCH_FAILED})
 
 # Serialized-size cap for one trace payload. Trace (and its derived flow)
 # is the only unbounded event payload — a component can attach whole
@@ -2492,9 +2501,11 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
-        # WHY the stop was requested ('user' | 'ttl'); None until requested.
-        # A ttl-window expiry is SUCCESS (the run stayed up exactly as
-        # configured), so the run-log outcome derives from this.
+        # WHY the stop was requested ('user' | 'ttl' | 'dispatch' |
+        # 'dispatch_failed' | ...); None until requested. A ttl-window expiry
+        # and a completed dispatch are SUCCESS, a failed dispatch an error
+        # (STOP_REASONS_OK, STOP_REASONS_ERROR), so the run-log outcome
+        # derives from this.
         self._stop_reason: 'str | None' = None
 
         # Client connections
@@ -4248,12 +4259,19 @@ class TaskEngine(DAPBase):
         # is recorded; a real termination completes the chapter with its
         # outcome. Best-effort — never blocks or breaks teardown.
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
-        # configured, then shut down. Only a real stop (or abnormal exit)
-        # reads as cancelled; a crash, or a start that failed, is an error.
+        # configured, then shut down; so is a dispatch that completed, whose
+        # stop ends a run that did its whole work. A dispatch that failed is
+        # an error. Only a real stop (or abnormal exit) reads as cancelled; a
+        # crash, or a start that failed, is an error.
         if (self._crash or start_failed) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
-            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+            if stop_reason in STOP_REASONS_OK:
+                outcome = 'ok'
+            elif stop_reason in STOP_REASONS_ERROR:
+                outcome = 'error'
+            else:
+                outcome = 'cancelled'
         elif self._status.exitCode == 0:
             outcome = 'ok'
         else:
@@ -6578,9 +6596,12 @@ class TaskEngine(DAPBase):
         it again.
 
         Args:
-            reason: WHY the stop happens — 'user' (explicit request) or
-                'ttl' (the run window elapsed). Drives the recorded run
-                outcome: a ttl expiry is a successful run, not a cancel.
+            reason: WHY the stop happens — 'user' (explicit request),
+                'ttl' (the run window elapsed), 'dispatch' or
+                'dispatch_failed' (the dispatch that was the run's work
+                completed or failed), among others. Drives the recorded run
+                outcome: a ttl expiry and a completed dispatch are a
+                successful run, a failed dispatch an error, not a cancel.
         """
         try:
             # Prevent race conditions

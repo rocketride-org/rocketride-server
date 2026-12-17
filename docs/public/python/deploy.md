@@ -84,14 +84,45 @@ so does a provider that declares no kind. A scan that finishes cleanly before
 it is seen running (a small folder) counts as a run that started, scheduled or
 run-now, not as a failure; a run that fails is reported as one.
 
+A **dispatched** source (the Agent source) takes both, and its start carries
+the work: a question (`payload`) and parameter values by the public name the
+pipeline exposes (`params`). `set_source_config` stores them on the deployment,
+never in the artifact, so each team's deployment of one published agent asks
+its own question and delivers to its own address. Every scheduled fire sends
+the stored pair, and a fire with no stored question is refused and recorded as
+a failure. `run`'s `payload` and `params` replace them for that one run: the
+payload as a whole, `params` name by name, and nothing of it is stored. A value
+the current version refuses refuses the run: a scheduled fire records it as a
+failure, a run-now raises it. The run stops when its dispatch ends; a tick that
+falls while it is still running is skipped, not queued.
+
+```python
+await client.deploy.set_source_config(
+    'researchBrief',
+    'agent_1',
+    '@Production',
+    payload='Research current trends in the AI industry and write a one-page brief.',
+    params={'notifyEmail': 'briefs@example.com'},
+)
+await client.deploy.set_schedule('researchBrief', 'agent_1', '0 7 * * 1,2,3,4,5', '@Production')
+
+# Once, on another topic, keeping the stored recipient.
+await client.deploy.run('researchBrief', 'agent_1', '@Production', payload="Research IBM's Q4.")
+```
+
 Scheduled runs execute **as the team** (no stored user credential); their logs land
 in the team's [run-log continuum](/clients/python/logs), readable by teammates via
-`client.log` with `team_id`. `deploy.run(project_id, source_id, team_id)` triggers
-one deployed source **now** (the same trusted, actor-free team dispatch the
-scheduler uses) returning `{token, version}`, and `deploy.set_source_config` sets
-per-source execution settings for deploy runs (trace level, debug output). A manual
-run has no run window (the schedule's `ttl` applies to scheduled fires only): it
-runs until the pipeline finishes or its token is terminated.
+`client.log` with `team_id`. `deploy.run(project_id, source_id, team_id, *, payload=None, params=None)`
+triggers one deployed source **now** (the same trusted, actor-free team dispatch
+the scheduler uses) and answers when the run has started with
+`{token, address, version}`; a dispatched run's outcome arrives on the run's
+events. Any other kind of source ignores `payload` and `params`.
+`deploy.set_source_config(project_id, source_id, team_id, *, trace_level=None, debug_out=False, payload=None, params=None)`
+sets per-source execution settings for deploy runs (trace level, debug output)
+and, for a dispatched source, the stored `payload` and `params`; each of those
+two is written only when given, and `''` / `{}` clear it. A manual run has no
+run window (the schedule's `ttl` applies to scheduled fires only): it runs until
+the pipeline finishes or its token is terminated.
 
 ## States
 

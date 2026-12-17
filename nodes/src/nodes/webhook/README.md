@@ -22,10 +22,10 @@ The Tools service has no data outputs. It keeps the endpoint alive so a client c
 
 | Connection | Required | Description |
 | --- | --- | --- |
-| `onComplete` | no | One delivery tool called with `{params, results}` once the run has produced its output. |
-| `onError` | no | One delivery tool called with `{params, error}` instead, when the object failed or a node threw. |
+| `onComplete` | no | One node's delivery operation, invoked with `{params, results}` once the run has produced its output. |
+| `onError` | no | One node's delivery operation, invoked with `{params, error}` instead, when the object failed or a node threw. |
 
-These are delivery slots, not the agent's toolbox: the source calls them itself after the run, over the same pipe, between its flush pass and its close pass. A connected tool implements one function, `notify(envelope)`. Because the tool is wired here rather than given to the agent, no model can decide to send mail in the middle of a run.
+These are delivery slots, not the agent's toolbox: the source invokes them itself after the run, over the same pipe, between its flush pass and its close pass. A connected node implements one delivery operation, `notify(envelope)`, reached only through the slot's connection. It is not a tool, so no model sees it or can decide to send mail in the middle of a run.
 
 ## Lanes
 
@@ -48,7 +48,7 @@ These are delivery slots, not the agent's toolbox: the source calls them itself 
 
 None of the five exposes node-specific settings beyond the standard source properties. Select the service whose interaction model fits the caller, then wire its declared output lane to the downstream node that handles that data type.
 
-**Agent** holds no prompt field on purpose: the prompt rides the start — a caller's payload, or the one its schedule stores — so one published agent runs with every caller's own question and nothing of theirs is stored in the shared artifact. Its delivery contract is one function, `notify(envelope)`, so there is no method or argument field either. See [Agent](agent/README.md).
+**Agent** holds no prompt field on purpose: the prompt rides the start — a caller's payload, or the one its schedule stores — so one published agent runs with every caller's own question and nothing of theirs is stored in the shared artifact. Its delivery contract is one operation, `notify(envelope)`, so there is no method or argument field either. See [Agent](agent/README.md).
 
 ### Endpoint service
 

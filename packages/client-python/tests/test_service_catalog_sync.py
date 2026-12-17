@@ -23,27 +23,38 @@
 # =============================================================================
 
 """
-What a workspace's vendored catalog carries (plan package 6a).
+What a workspace's vendored catalog carries (plan package 6a), and how it is kept.
 
 Everything that writes a ``.pipe`` without a server — a generator, a builder,
 an agent in a workspace — reads `.rocketride/`: the catalog index to choose a
 component, and `.rocketride/schema/<provider>.json` to know what it takes.
-The index is built here, and the schema file is the definition VERBATIM, so
-what provisioning asks the server for decides whether a workspace can answer
-"what does this component take" at all.
+The index is built from the list, and the schema file is the definition
+``get_service(name)`` answers, VERBATIM, so a workspace can answer "what does
+this component take" at all.
+
+The workspace is a cache of what the server serves: a node's definition is
+fetched one node at a time and only where the node is missing or its digest
+(``sha256`` on the list entry) differs from what ``.rocketride/services-sync.json``
+records. The TypeScript twin's tests
+(``packages/client-typescript/tests/service-catalog-sync.test.ts``) hold the
+same cases.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from rocketride_common.provision import sync_service_catalog
 
 # ==== Fixtures =================================================================
 
-#: Two components as ``get_services(definitions=True)`` serves them: the
-#: display fields, and the configuration schema the summary form leaves out.
+#: Two components as ``get_service(name)`` serves each: the display fields,
+#: and the configuration schema the list's summary form leaves out.
 DEFINITIONS = {
     'agent_source': {
         'title': 'Agent',
@@ -67,9 +78,21 @@ DEFINITIONS = {
 }
 
 
-def _synced(tmp_path: Path, services=None) -> tuple[list, dict]:
-    """Sync ``services`` into a workspace and read back the index and the schema files."""
-    sync_service_catalog(str(tmp_path), services if services is not None else DEFINITIONS)
+def _summary(name: str) -> dict:
+    """The list's entry for one of DEFINITIONS: its display fields and digest, without its settings."""
+    summary = {key: value for key, value in DEFINITIONS[name].items() if key not in ('properties', 'params')}
+    summary['sha256'] = f'digest-{name}'
+    return summary
+
+
+async def _synced(tmp_path: Path, names=None) -> tuple[list, dict]:
+    """Sync the list of ``names`` into a workspace, each definition served one at a time; read back the files."""
+    listing = {name: _summary(name) for name in (names if names is not None else DEFINITIONS)}
+
+    async def get_service(name):
+        return DEFINITIONS[name]
+
+    await sync_service_catalog(str(tmp_path), listing, get_service, engine_version=1)
     catalog = json.loads((tmp_path / '.rocketride' / 'services-catalog.json').read_text(encoding='utf-8'))
     schemas = {
         path.stem: json.loads(path.read_text(encoding='utf-8'))
@@ -78,12 +101,74 @@ def _synced(tmp_path: Path, services=None) -> tuple[list, dict]:
     return catalog, schemas
 
 
+class FakeServer:
+    """Serves full definitions one node at a time, and records what it was asked."""
+
+    def __init__(self, definitions):
+        """Serve ``definitions`` (name -> full definition, or an Exception to raise)."""
+        self.definitions = definitions
+        self.asked = []
+        self.in_flight = 0
+        self.most_in_flight = 0
+
+    async def get_service(self, name):
+        """One node's full definition, after a short wait so concurrent fetches overlap."""
+        self.asked.append(name)
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(0.01)
+            answer = self.definitions.get(name)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        finally:
+            self.in_flight -= 1
+
+
+def _listing(**digests):
+    """A service list: name -> summary carrying the given digest (None for an engine-own node)."""
+    services = {}
+    for name, digest in digests.items():
+        entry = {'title': name, 'classType': ['filter'], 'description': f'The {name} node. More.', 'lanes': {}}
+        if digest is not None:
+            entry['sha256'] = digest
+        services[name] = entry
+    return services
+
+
+def _definition(name, marker='v1'):
+    """A full definition, settings included."""
+    return {'title': name, 'properties': [{'name': 'setting', 'path': 'setting', 'marker': marker}]}
+
+
+def _schema(root, name):
+    with open(os.path.join(root, '.rocketride', 'schema', f'{name}.json'), 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _sidecar(root):
+    with open(os.path.join(root, '.rocketride', 'services-sync.json'), 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _overwrite_schema(root, name, text):
+    with open(os.path.join(root, '.rocketride', 'schema', f'{name}.json'), 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
+def _read_schema_text(root, name):
+    with open(os.path.join(root, '.rocketride', 'schema', f'{name}.json'), 'r', encoding='utf-8') as f:
+        return f.read()
+
+
 # ==== The index ================================================================
 
 
-def test_the_index_names_each_component_with_what_a_chooser_reads(tmp_path):
+@pytest.mark.asyncio
+async def test_the_index_names_each_component_with_what_a_chooser_reads(tmp_path):
     """The index is how a component is CHOSEN: its name, what it is, what it takes and produces."""
-    catalog, _ = _synced(tmp_path)
+    catalog, _ = await _synced(tmp_path)
 
     agent = next(entry for entry in catalog if entry['name'] == 'agent_source')
     assert agent['classType'] == ['source']
@@ -93,9 +178,10 @@ def test_the_index_names_each_component_with_what_a_chooser_reads(tmp_path):
     assert agent['invoke'] == {'onComplete': {'min': 0, 'max': 1}}
 
 
-def test_the_index_says_how_work_reaches_a_source_and_what_flags_it_declares(tmp_path):
+@pytest.mark.asyncio
+async def test_the_index_says_how_work_reaches_a_source_and_what_flags_it_declares(tmp_path):
     """Neither can be derived from the fields beside them, and a builder choosing a source needs both."""
-    catalog, _ = _synced(tmp_path)
+    catalog, _ = await _synced(tmp_path)
     by_name = {entry['name']: entry for entry in catalog}
 
     assert by_name['agent_source']['sourceKind'] == 'dispatched'
@@ -106,26 +192,190 @@ def test_the_index_says_how_work_reaches_a_source_and_what_flags_it_declares(tmp
     assert 'capabilities' not in by_name['depth_estimate']
 
 
+@pytest.mark.asyncio
+async def test_the_index_carries_the_digest_of_each_node_that_has_one(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'own': _definition('own')})
+
+    await sync_service_catalog(root, _listing(a='ha', own=None), server.get_service, engine_version=7)
+
+    with open(os.path.join(root, '.rocketride', 'services-catalog.json'), 'r', encoding='utf-8') as f:
+        catalog = {entry['name']: entry for entry in json.load(f)}
+    assert catalog['a'].get('sha256') == 'ha'
+    assert 'sha256' not in catalog['own']
+
+
 # ==== The schema files =========================================================
 
 
-def test_the_schema_file_is_the_definition_verbatim_so_the_settings_ride_along(tmp_path):
-    """Provisioning asks for the FULL definitions: without them a workspace knows no component's settings."""
-    _, schemas = _synced(tmp_path)
+@pytest.mark.asyncio
+async def test_the_schema_file_is_the_definition_verbatim_so_the_settings_ride_along(tmp_path):
+    """The sync fetches the FULL definitions: without them a workspace knows no component's settings."""
+    _, schemas = await _synced(tmp_path)
 
     depth = schemas['depth_estimate']
     # Every leaf with its path, and the per-call parameters with their bounds:
-    # what a builder sets, and what it refuses
+    # what a builder sets, and what it refuses. The list carries neither
     assert depth['properties'] == DEFINITIONS['depth_estimate']['properties']
     assert depth['params'] == DEFINITIONS['depth_estimate']['params']
     assert depth == DEFINITIONS['depth_estimate'], 'the file is the definition as served, not a projection of it'
 
 
-def test_a_component_the_server_no_longer_has_leaves_the_workspace(tmp_path):
-    """A stale schema file would offer a component no server can run."""
-    _synced(tmp_path)
+@pytest.mark.asyncio
+async def test_a_component_the_server_no_longer_has_leaves_the_workspace(tmp_path):
+    """A stale schema file would offer a component no server can run, and its record would outlive it."""
+    await _synced(tmp_path)
     assert (tmp_path / '.rocketride' / 'schema' / 'depth_estimate.json').exists()
+    lines = []
 
-    _, schemas = _synced(tmp_path, {'agent_source': DEFINITIONS['agent_source']})
+    listing = {'agent_source': _summary('agent_source')}
 
-    assert sorted(schemas) == ['agent_source']
+    async def get_service(name):
+        return DEFINITIONS[name]
+
+    await sync_service_catalog(str(tmp_path), listing, get_service, lines.append, engine_version=1)
+
+    assert sorted(path.stem for path in (tmp_path / '.rocketride' / 'schema').glob('*.json')) == ['agent_source']
+    assert _sidecar(str(tmp_path))['nodes'] == {'agent_source': {'sha256': 'digest-agent_source'}}
+    assert lines[-1] == 'Service catalog synced (1 components): 0 fetched, 1 kept, 1 removed, 0 failed.'
+
+
+# ==== The cache ================================================================
+
+
+@pytest.mark.asyncio
+async def test_the_first_sync_fetches_every_node_and_records_each_digest(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'b': _definition('b')})
+    lines = []
+
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, lines.append, engine_version=7)
+
+    assert sorted(server.asked) == ['a', 'b']
+    assert _schema(root, 'a') == _definition('a')
+    assert _sidecar(root) == {'version': 7, 'nodes': {'a': {'sha256': 'ha'}, 'b': {'sha256': 'hb'}}}
+    assert lines[-1] == 'Service catalog synced (2 components): 2 fetched, 0 kept, 0 removed, 0 failed.'
+
+
+@pytest.mark.asyncio
+async def test_a_second_sync_with_unchanged_digests_fetches_nothing_and_rewrites_no_schema_file(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'b': _definition('b')})
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=7)
+    # A file the sync rewrote would lose this content
+    _overwrite_schema(root, 'a', 'untouched')
+    server.asked.clear()
+    lines = []
+
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, lines.append, engine_version=7)
+
+    assert server.asked == []
+    assert _read_schema_text(root, 'a') == 'untouched'
+    assert lines[-1] == 'Service catalog synced (2 components): 0 fetched, 2 kept, 0 removed, 0 failed.'
+
+
+@pytest.mark.asyncio
+async def test_one_changed_digest_fetches_exactly_that_node(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'b': _definition('b')})
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=7)
+    server.asked.clear()
+    server.definitions['b'] = _definition('b', 'v2')
+
+    await sync_service_catalog(root, _listing(a='ha', b='hb2'), server.get_service, engine_version=7)
+
+    assert server.asked == ['b']
+    assert _schema(root, 'b') == _definition('b', 'v2')
+    assert _sidecar(root)['nodes']['b'] == {'sha256': 'hb2'}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fetch_keeps_the_old_file_is_named_and_is_retried_next_time(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'b': _definition('b')})
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=7)
+    server.definitions['b'] = RuntimeError('connection lost')
+    server.definitions['c'] = None
+    server.asked.clear()
+    lines = []
+
+    await sync_service_catalog(
+        root, _listing(a='ha', b='hb2', c='hc'), server.get_service, lines.append, engine_version=7
+    )
+
+    assert sorted(server.asked) == ['b', 'c']
+    assert _schema(root, 'b') == _definition('b')
+    assert not os.path.exists(os.path.join(root, '.rocketride', 'schema', 'c.json'))
+    assert _sidecar(root)['nodes'] == {'a': {'sha256': 'ha'}, 'b': {'sha256': 'hb'}}
+    assert 'Could not fetch the definition of b (connection lost); kept its previous schema file.' in lines
+    assert 'Could not fetch the definition of c (the server returned no definition); it has no schema file.' in lines
+    assert lines[-1] == 'Service catalog synced (3 components): 0 fetched, 1 kept, 0 removed, 2 failed.'
+
+    server.definitions['b'] = _definition('b', 'v2')
+    server.definitions['c'] = _definition('c')
+    server.asked.clear()
+
+    await sync_service_catalog(root, _listing(a='ha', b='hb2', c='hc'), server.get_service, engine_version=7)
+
+    assert sorted(server.asked) == ['b', 'c']
+    assert _schema(root, 'b') == _definition('b', 'v2')
+    assert _sidecar(root)['nodes'] == {'a': {'sha256': 'ha'}, 'b': {'sha256': 'hb2'}, 'c': {'sha256': 'hc'}}
+
+
+@pytest.mark.asyncio
+async def test_a_node_with_no_digest_is_fetched_every_time(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'own': _definition('own')})
+    await sync_service_catalog(root, _listing(a='ha', own=None), server.get_service, engine_version=7)
+    server.asked.clear()
+
+    await sync_service_catalog(root, _listing(a='ha', own=None), server.get_service, engine_version=7)
+
+    assert server.asked == ['own']
+    assert 'own' not in _sidecar(root)['nodes']
+
+
+@pytest.mark.asyncio
+async def test_a_changed_list_version_refetches_every_node(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'b': _definition('b')})
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=7)
+    server.asked.clear()
+
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=8)
+
+    assert sorted(server.asked) == ['a', 'b']
+    assert _sidecar(root)['version'] == 8
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fetch_after_a_version_change_is_retried_next_time(tmp_path):
+    root = str(tmp_path)
+    server = FakeServer({'a': _definition('a'), 'b': _definition('b')})
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=7)
+    server.definitions['b'] = RuntimeError('connection lost')
+
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=8)
+
+    # The digest did not change, so only the recorded version can bring b back
+    assert _sidecar(root)['version'] == 7
+    server.definitions['b'] = _definition('b', 'v2')
+    server.asked.clear()
+
+    await sync_service_catalog(root, _listing(a='ha', b='hb'), server.get_service, engine_version=8)
+
+    assert 'b' in server.asked
+    assert _schema(root, 'b') == _definition('b', 'v2')
+    assert _sidecar(root)['version'] == 8
+
+
+@pytest.mark.asyncio
+async def test_no_more_than_four_fetches_are_in_flight(tmp_path):
+    root = str(tmp_path)
+    names = {f'n{i}': f'h{i}' for i in range(10)}
+    server = FakeServer({name: _definition(name) for name in names})
+
+    await sync_service_catalog(root, _listing(**names), server.get_service, engine_version=7)
+
+    assert len(server.asked) == 10
+    assert server.most_in_flight == 4
