@@ -1828,6 +1828,41 @@ async def test_a_database_connections_client_certificate_is_loaded_with_its_key_
     assert keyring.created[0]['fields']['sslcert'] == cert
 
 
+@pytest.mark.asyncio
+async def test_a_private_key_pasted_into_a_plain_field_is_refused_never_stored_in_the_clear(keyring, monkeypatch):
+    """A certificate field is plain; a PEM bundle there that also holds a private key is refused, naming the field only."""
+    from ....credentials.test_login_lane import _client_pair
+
+    _postgres_with_client_cert(monkeypatch)
+    cert, key = _client_pair()
+    base = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslcert': cert, 'scopes': ['write']}
+    secrets = {'password': APIKEY, 'sslkey': key}
+
+    # The key beside the root certificate, and beside the client certificate: both load as certificates, so only
+    # the key's own marker tells them apart; each is refused as the field that holds it, and nothing is stored
+    for name, fields in (
+        ('sslrootcert', {**base, 'sslrootcert': _pem_root() + key}),
+        ('sslcert', {**base, 'sslcert': cert + key}),
+    ):
+        with pytest.raises(TaskError) as refused:
+            await _call(_conn(), 'create', **_create_args(type='postgres', fields=fields, secretFields=secrets))
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'fields')
+        assert name in str(refused.value) and 'PRIVATE KEY' not in str(refused.value)
+        assert key.splitlines()[1] not in str(refused.value)
+    assert keyring.created == []
+
+    # An update writing the same into a held connection's fields is refused too, before anything is written
+    _held(keyring, 'own-pg', 'postgres', base)
+    with pytest.raises(TaskError) as refused:
+        await _call(_conn(), 'update', credentialId='own-pg', fields={**base, 'sslcert': cert + key})
+    assert (refused.value.field, keyring.updated) == ('fields', [])
+    assert 'sslcert' in str(refused.value)
+
+    # The certificates alone are kept as plain fields, the key in the seal
+    await _call(_conn(), 'create', **_create_args(type='postgres', fields=base, secretFields=secrets))
+    assert keyring.created[0]['fields']['sslcert'] == cert
+
+
 def _postgres_with_client_cert(monkeypatch) -> None:
     """Serve a postgres login type that takes a client certificate (``sslcert``) and its key (``sslkey``, ``sslpassword``)."""
     from ....credentials.types_fixture import field, login

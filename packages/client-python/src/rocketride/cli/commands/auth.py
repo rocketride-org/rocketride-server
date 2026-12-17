@@ -53,6 +53,9 @@ from rocketride_common.env import (
     ENV_DEPLOY_URI,
     ENV_DEV_APIKEY,
     ENV_DEV_URI,
+    dot_env_stageable_by_git,
+    dot_env_tracked_by_git,
+    read_dot_env,
     write_dot_env,
 )
 from rocketride_common.auth_defaults import DEFAULT_CLI_CLIENT_ID, DEFAULT_ZITADEL_URL
@@ -563,8 +566,91 @@ async def _run_login(args, out: Output, for_deploy: bool) -> Optional[Dict[str, 
     await connect_client(uri, apikey)
     await disconnect_all()
 
-    # step: persist. The deploy pair mirrors the dev pair by default (one
-    # server = one target) unless --no-deploy keeps deploys unarmed; a
+    # step: persist the validated pair (and make .env un-committable)
+    saved = _save_credentials(args, out, uri, apikey, for_deploy)
+    return {'uri': uri, 'apikey': apikey, 'saved': saved}
+
+
+def _dot_env_dev_pair(cwd: str) -> Tuple[str, str]:
+    """
+    The development pair the workspace ``.env`` file itself assigns, read as the loader reads it.
+
+    Only the file counts: a pair exported in the shell or given as flags is
+    not saved anywhere, so a workspace relying on it has no ``.env`` to run on.
+    The loader's own reader resolves a repeated key, so this answer and what
+    every command loads never disagree.
+
+    Args:
+        cwd: The workspace directory holding ``.env``.
+
+    Returns:
+        The file's (URI, API key), each '' when the file leaves it unassigned or blank.
+    """
+    values = read_dot_env(cwd)
+    return values.get(ENV_DEV_URI, '').strip(), values.get(ENV_DEV_APIKEY, '').strip()
+
+
+def _save_credentials(args, out: Output, uri: str, apikey: str, for_deploy: bool, mirror: bool = True) -> bool:
+    """
+    Write a validated pair to the workspace ``.env`` and git-ignore the file.
+
+    This is the one save path of ``login`` and ``init``. A ``.env`` that git
+    tracks is never written: the key would go out with the next commit. Nor
+    is one git does not ignore once the standard ``.gitignore`` lines are in
+    place: ``git add`` would stage it.
+
+    Args:
+        args: Parsed argparse namespace (its ``deploy`` flag decides the mirror).
+        out: Output channel.
+        uri: The validated server URI.
+        apikey: The validated API key.
+        for_deploy: Write the ROCKETRIDE_DEPLOY_* pair instead of dev.
+        mirror: Whether a development pair may be mirrored into the deploy pair
+            (``login``'s rule); False writes the development pair alone.
+
+    Returns:
+        True when the pair was written, False when a tracked ``.env``, one git
+        does not ignore, or a git that could not say either, refused it.
+    """
+    # step: refuse a .env git tracks before anything is written; .gitignore cannot untrack it
+    tracked = dot_env_tracked_by_git(os.getcwd())
+    if tracked:
+        out.warn(
+            '.env is tracked by git, so the API key was not written to it: the next commit would publish it. '
+            'Untrack it with `git rm --cached .env`, then run `rocketride login`.'
+        )
+        return False
+    # step: a git that gave no answer may still track the file, so the key is not risked
+    if tracked is None:
+        out.warn(
+            'The CLI could not ask git whether .env is tracked, so the API key was not written to it. '
+            'Check `git ls-files --error-unmatch .env` in this folder, then run `rocketride login`.'
+        )
+        return False
+
+    # step: a .env that will hold a live credential is made un-committable before the key goes in, never
+    # as a later step: the standard lines first, then git's own word that they take effect
+    if ensure_gitignore(os.getcwd()):
+        out.line('.gitignore: added .rocketride/ and the .env files.')
+    # step: the lines being in .gitignore is not the file being ignored (a later `!.env` re-includes it),
+    # so a .env that `git add` would still stage is not written either
+    stageable = dot_env_stageable_by_git(os.getcwd())
+    if stageable:
+        out.warn(
+            '.env is not ignored by git (a rule such as `!.env` re-includes it), so the API key was not written '
+            'to it: `git add` would stage it. Remove that rule (`git check-ignore -v .env` names it), '
+            'then run `rocketride login`.'
+        )
+        return False
+    if stageable is None:
+        out.warn(
+            'The CLI could not ask git whether .env is ignored, so the API key was not written to it. '
+            'Check `git check-ignore -v .env` in this folder, then run `rocketride login`.'
+        )
+        return False
+
+    # step: the keys to write. The deploy pair mirrors the dev pair by default
+    # (one server = one target) unless --no-deploy keeps deploys unarmed; a
     # deploy pair already pointing elsewhere is never overwritten.
     updates: Dict[str, str] = {}
     if for_deploy:
@@ -574,20 +660,17 @@ async def _run_login(args, out: Output, for_deploy: bool) -> Optional[Dict[str, 
         updates[ENV_DEV_URI] = uri
         updates[ENV_DEV_APIKEY] = apikey
         existing_deploy_uri = os.environ.get(ENV_DEPLOY_URI, '')
-        mirror_deploy = getattr(args, 'deploy', True) and existing_deploy_uri in ('', uri)
+        mirror_deploy = mirror and getattr(args, 'deploy', True) and existing_deploy_uri in ('', uri)
         if mirror_deploy:
             updates[ENV_DEPLOY_URI] = uri
             updates[ENV_DEPLOY_APIKEY] = apikey
+
+    # step: write the keys line-preservingly and keep this process in step with the file
     env_path = write_dot_env(updates)
     for key, value in updates.items():
         os.environ[key] = value
     out.line(f'Saved {", ".join(updates.keys())} to {env_path}.')
-
-    # step: the .env now holds a live credential — make it un-committable
-    # in the same breath, never as a later provisioning step
-    if ensure_gitignore(os.getcwd()):
-        out.line('.gitignore: added .rocketride/ and the .env files.')
-    return {'uri': uri, 'apikey': apikey}
+    return True
 
 
 # =============================================================================
@@ -610,8 +693,9 @@ async def run_login(args) -> int:
         result = await _run_login(args, out, getattr(args, 'deploy_pair', False))
         if result is None:
             return 1
-        out.result({'uri': result['uri'], 'saved': True})
-        return 0
+        # A pair the tracked .env refused is valid but not saved: saving is this command's job, so it fails
+        out.result({'uri': result['uri'], 'saved': result['saved']})
+        return 0 if result['saved'] else 1
 
     return await run_cli_command(args, action)
 
@@ -638,7 +722,7 @@ async def run_init(args) -> int:
             out.result({'workspaceRoot': workspace_root, 'initialized': False, 'catalog': {'refused': str(err)}})
             return 1
 
-        # step: credentials — reuse a valid .env silently, else login
+        # step: credentials — reuse a valid pair (flags, shell, or .env), else login
         uri = getattr(args, 'uri', None) or os.environ.get(ENV_DEV_URI, '')
         apikey = getattr(args, 'apikey', None) or os.environ.get(ENV_DEV_APIKEY, '')
         have_credentials = False
@@ -651,6 +735,19 @@ async def run_init(args) -> int:
             except Exception:  # noqa: BLE001
                 await disconnect_all()
                 out.line(f'Stored credentials for {uri} were rejected — signing in again.')
+        # step: a reused pair given as flags or exported in the shell is saved only into a
+        # .env with no development pair, so the workspace runs without them. A pair the
+        # file already holds is never replaced here (that is login's job), and the deploy
+        # pair is not touched: init only fills what is missing
+        if have_credentials:
+            file_uri, file_apikey = _dot_env_dev_pair(workspace_root)
+            if not file_uri and not file_apikey:
+                _save_credentials(args, out, uri, apikey, False, mirror=False)
+            elif (file_uri, file_apikey) != (uri, apikey):
+                out.line(
+                    f'Using the pair from the command line or shell; {ENV_DEV_URI}/{ENV_DEV_APIKEY} in .env '
+                    'hold another and were left as they are (`rocketride login` replaces them).'
+                )
         if not have_credentials:
             login = await _run_login(args, out, False)
             if login is None:

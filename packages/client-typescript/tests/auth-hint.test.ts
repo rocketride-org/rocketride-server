@@ -132,6 +132,32 @@ test('a key given later with setEnv() goes ahead of the constructor auth, as in 
 	}
 });
 
+test.each([
+	// [constructor auth, ROCKETRIDE_APIKEY, key sent]: a line break from a .env or a secret file is never sent
+	[undefined, ' ENV\r\n', 'ENV'],
+	['\tCTOR \n', 'ENV', 'CTOR'],
+	[undefined, ' E N V ', 'E N V'],
+])('auth %p with ROCKETRIDE_APIKEY %p sends %p, without the whitespace around it', async (auth, envKey, expected) => {
+	const { client, sent } = keyClient(auth, envKey);
+	try {
+		await client.connect();
+		assert.deepEqual(sent, [expected]);
+	} finally {
+		await client.detach();
+	}
+});
+
+test('a key given with setEnv() is sent without the whitespace around it', async () => {
+	const { client, sent } = keyClient('CTOR', 'ENV');
+	try {
+		client.setEnv({ ROCKETRIDE_APIKEY: 'LATER\n' });
+		await client.connect();
+		assert.deepEqual(sent, ['LATER']);
+	} finally {
+		await client.detach();
+	}
+});
+
 test('after logout(), login() with no key sends the session from the earlier login, as in Python', async () => {
 	const { client, sent } = keyClient(undefined, 'ENV');
 	try {

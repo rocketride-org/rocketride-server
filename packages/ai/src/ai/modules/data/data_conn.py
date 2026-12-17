@@ -43,7 +43,7 @@ from ai.constants import (
 )
 from ai.common.dap import DAPConn
 from ai.common.cprofile_manager import profiler
-from ai.common.schema import Question, Doc, Answer, mark_caller_attachments
+from ai.common.schema import Question, Doc, Answer
 
 # The lanes a stream's frames are written to one by one: the ones whose data is a run of bytes, and the
 # text lane, which puts its own writes together into one text (_write_text). Every other lane takes one
@@ -1934,6 +1934,12 @@ class DataConn(DAPConn):
             # Create an entry object from the provided object metadata
             entry = getObject(obj=obj)
 
+            # The type the data was declared with, its charset included, rides on the object: a parser that reads
+            # the raw bytes (parse, on the tags lane) takes it as its hint for the type and the charset, which a
+            # text of plain ASCII bytes cannot show
+            if mime_type:
+                entry.mimeType = mime_type
+
             # Get a pipe from the target endpoint: the hold starts here,
             # after admission (plan 8.1), with the caller stamped on it.
             # The credit gate inside getPipe asks about THIS caller's
@@ -2077,6 +2083,21 @@ class DataConn(DAPConn):
                 # its code (the binder's Cancelled is recognised by the frame)
                 try:
                     json_data = json.loads(data.decode('utf-8'))
+
+                    # The lane carries one JSON container: IJson wraps an object
+                    # or an array, and a bare number, string, boolean or null has
+                    # nothing to wrap, so it is a bad body exactly as unparsable
+                    # text is, refused before anything reaches the pipeline
+                    if not isinstance(json_data, (dict, list)):
+                        if json_data is None:
+                            kind = 'null'
+                        elif isinstance(json_data, bool):
+                            kind = 'a boolean'
+                        elif isinstance(json_data, str):
+                            kind = 'a string'
+                        else:
+                            kind = 'a number'
+                        raise ValueError(f'The json lane takes a JSON object or an array, not {kind}')
                 except Exception as e:
                     raise ValueError(str(e))
                 pipe.writeJson(IJson(json_data))
@@ -2102,8 +2123,6 @@ class DataConn(DAPConn):
                     question = Question.model_validate_json(question_str)
                 except Exception as e:
                     raise ValueError(str(e))
-                # What the caller attached is the caller's: a prompt node carries forward only what nodes attach
-                mark_caller_attachments(question)
                 pipe.writeQuestions(question)
 
             elif lane == 'documents':

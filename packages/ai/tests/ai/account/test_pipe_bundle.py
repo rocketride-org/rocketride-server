@@ -330,3 +330,100 @@ def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
 def test_any_other_store_version_is_refused(version):
     with pytest.raises(ValueError, match='store.version must be a version'):
         validate_store_block({'store': {'version': version}})
+
+
+# ==== The caps by role ===========================================================
+
+
+@pytest.mark.parametrize('second', ['docs/readme.md', 'DOCS/README.MD', './docs/README.md', 'docs//README.md'])
+def test_the_readme_cap_holds_for_every_entry_the_store_writes_as_the_readme(second):
+    """An entry another spelling of the declared readme is the readme on a store that folds case or the path."""
+    files = {
+        'docBrain.pipe': json.dumps(LISTED_PIPE),
+        'docs/README.md': '# x',
+        second: 'x' * (MAX_PIPE_README_BYTES + 1),
+    }
+    with pytest.raises(ValueError, match=f'exceeds {MAX_PIPE_README_BYTES} bytes'):
+        read_pipe_bundle(_zip(files))
+
+
+@pytest.mark.parametrize('second', ['ICON.SVG', 'Icon.svg', './icon.svg'])
+def test_the_icon_cap_holds_for_every_entry_the_store_writes_as_the_icon(second):
+    files = {'docBrain.pipe': json.dumps(LISTED_PIPE), 'icon.svg': '<svg/>', second: 'x' * (MAX_PIPE_ICON_BYTES + 1)}
+    with pytest.raises(ValueError, match=f'exceeds {MAX_PIPE_ICON_BYTES} bytes'):
+        read_pipe_bundle(_zip(files))
+
+
+def test_a_file_that_is_neither_the_readme_nor_the_icon_keeps_the_file_cap():
+    files = {
+        'docBrain.pipe': json.dumps(LISTED_PIPE),
+        'docs/README.md': '# x',
+        'docs/README.md.png': 'x' * (MAX_PIPE_README_BYTES + 1),
+        'icons.svg': 'x' * (MAX_PIPE_ICON_BYTES + 1),
+    }
+    assert read_pipe_bundle(_zip(files)).entries == ['docs/README.md', 'docs/README.md.png', 'icons.svg']
+
+
+# ==== The listing text's bounds ===================================================
+
+
+@pytest.mark.parametrize(
+    'store, message',
+    [
+        ({'tagline': 'x' * 10_000}, 'store.tagline'),
+        ({'categories': ['c'] * 1_000}, 'store.categories'),
+        ({'categories': ['x' * 10_000]}, 'store.categories'),
+        ({'tags': [f't{i}' for i in range(1_000)]}, 'store.tags'),
+        ({'tags': ['x' * 10_000]}, 'store.tags'),
+        ({'links': {f'l{i}': 'https://example.com' for i in range(1_000)}}, 'store.links'),
+        ({'links': {'x' * 10_000: 'https://example.com'}}, 'store.links'),
+        ({'links': {'docs': 'https://example.com/' + 'x' * 100_000}}, 'store.links'),
+    ],
+)
+def test_a_store_field_past_its_bound_is_refused_by_name(store, message):
+    with pytest.raises(ValueError, match=message):
+        validate_store_block({**PIPE, 'store': store})
+
+
+@pytest.mark.parametrize(
+    'root, message',
+    [({'name': 'x' * 10_000}, 'pipeline.name'), ({'description': 'x' * 100_000}, 'pipeline.description')],
+)
+def test_the_listings_title_and_description_past_their_bound_are_refused_by_name(root, message):
+    with pytest.raises(ValueError, match=message):
+        validate_store_block({**PIPE, **root, 'store': {}})
+
+
+@pytest.mark.parametrize('key', ['name', 'description'])
+@pytest.mark.parametrize('value', [['x' * 10_000], ['a', 'b'], {'en': 'title'}, 7, True])
+def test_a_title_or_description_that_is_no_string_is_refused_by_name(key, value):
+    """Failing first: the length check read strings only, so a list passed and was published as its repr."""
+    with pytest.raises(ValueError, match=f'pipeline.{key} must be a string'):
+        validate_store_block({**PIPE, key: value, 'store': {}})
+
+
+@pytest.mark.parametrize('key', ['name', 'description'])
+def test_a_null_title_or_description_means_none_as_before(key):
+    validate_store_block({**PIPE, key: None, 'store': {}})
+
+
+def test_a_listing_at_every_bound_is_accepted():
+    from ai.account.pipe_bundle import (
+        MAX_LISTING_DESCRIPTION,
+        MAX_LISTING_ENTRIES,
+        MAX_LISTING_TERM,
+        MAX_LISTING_TITLE,
+        MAX_LISTING_URL,
+    )
+
+    # Every text at its bound, every list at its count, each entry at its own bound
+    store = {
+        'tagline': 't' * MAX_LISTING_TITLE,
+        'categories': [f'{i:02d}' + 'c' * (MAX_LISTING_TERM - 2) for i in range(MAX_LISTING_ENTRIES)],
+        'tags': ['t' * MAX_LISTING_TERM] * MAX_LISTING_ENTRIES,
+        'links': {
+            f'{i:02d}' + 'l' * (MAX_LISTING_TITLE - 2): 'u' * MAX_LISTING_URL for i in range(MAX_LISTING_ENTRIES)
+        },
+    }
+    root = {'name': 'n' * MAX_LISTING_TITLE, 'description': 'd' * MAX_LISTING_DESCRIPTION}
+    assert validate_store_block({**PIPE, **root, 'store': store})['tagline'] == store['tagline']

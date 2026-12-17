@@ -105,7 +105,7 @@ rocketride otel [--endpoint URL] [--protocol http|grpc] [--service-name NAME]
 | `--headers <pairs>` | `OTEL_EXPORTER_OTLP_HEADERS`                  | Comma-separated `key=value` pairs sent with every OTLP request. Values are split on the *first* `=` only, so base64 padding survives. **Prefer the env var for secrets**: command-line arguments are visible in shell history and `ps` output; keep `--headers` for non-secret headers. Without the flag, the OTel SDK resolves `OTEL_EXPORTER_OTLP_HEADERS` and the signal-specific `OTEL_EXPORTER_OTLP_TRACES_HEADERS` / `OTEL_EXPORTER_OTLP_METRICS_HEADERS` itself. |
 | `--include-content` | off                                           | Include pipeline payload content in spans, truncated to 8 KB per attribute. **By default no payload text reaches any span.**            |
 | `--no-metrics`      | off                                           | Export traces only; task status snapshots are not mapped to metrics.                                                                   |
-| `--insecure`        | off (`ROCKETRIDE_OTEL_ALLOW_INSECURE`)        | Allow credential-bearing OTLP headers over cleartext transport to a **non-loopback** collector. Without it the bridge exits `2` rather than putting an `Authorization` / `x-api-key` value on the wire in the clear; see [Transport security](#transport-security). |
+| `--insecure`        | off (`ROCKETRIDE_OTEL_ALLOW_INSECURE`)        | Allow credential-bearing OTLP headers (or credentials in the endpoint URL) over cleartext transport to a **non-loopback** collector. Without it the bridge exits `2` rather than putting an `Authorization` / `x-api-key` value on the wire in the clear; see [Transport security](#transport-security). |
 | `--trace-level <l>` | _(none)_ | **Informational only.** The bridge cannot change the trace level of runs it did not start; this flag just prints a reminder of how to start traced runs. |
 
 Plus the standard connection arguments shared by all subcommands: `--uri`
@@ -132,8 +132,16 @@ is built, the bridge checks the *effective* endpoint of each signal (explicit
 variables, names only; values are never read, logged or echoed):
 
 - A credential-looking header name (`Authorization`, `x-api-key`, `*-token`,
-  `*-secret`, …) plus a **non-loopback** `http://` endpoint, or a gRPC endpoint with
-  `OTEL_EXPORTER_OTLP_INSECURE` set, aborts startup with exit code `2`.
+  `*-secret`, `X-Honeycomb-Team`, a name with `key` or `sig` as a whole word part
+  such as `signoz-ingestion-key` or `X-License-Key`, …) plus a **non-loopback**
+  `http://` endpoint, or a gRPC endpoint with `OTEL_EXPORTER_OTLP_INSECURE` set,
+  aborts startup with exit code `2`. A tenant id such as `X-Scope-OrgID` is not a
+  credential.
+- A credential in the endpoint URL itself counts the same way: userinfo
+  (`http://user:pass@collector`, or a bare `http://token@collector`) or a query
+  parameter whose name looks like a credential by the same rule as header names
+  (`?api_key=…`, `?token=…`, `?key=…`, `?sig=…`). The error names where the
+  credential sits, never its value.
 - Loopback endpoints (`localhost`, `127.0.0.1`, `::1`) are exempt: that is the local
   collector / Jaeger case from the quickstart.
 - `--insecure` (or `ROCKETRIDE_OTEL_ALLOW_INSECURE=1`) overrides the check for a

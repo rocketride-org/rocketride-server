@@ -55,6 +55,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
 
+from ai.common.server_env import server_api_key
+
 from ..base import STORED_ENV_REMOVED, AccountBase, InventoryUnavailableError
 
 # The web server's bind address when none is configured (ai.constants
@@ -167,16 +169,18 @@ class Account(AccountBase):
         # import because ai.account.__init__ imports this module.
         from ai.account.models import AccountInfo
 
-        # Step 1: the server's key; empty means authentication is not
-        # configured and every credential is accepted. Never fall open on the
-        # client's spelling: a server that has only ROCKETRIDE_APIKEY was
-        # configured for a key and must not start accepting anyone
-        oss_key = os.environ.get('RR_APIKEY', '')
+        # Step 1: the server's key, without the whitespace around it (a line
+        # break from a .env or a secret file is never part of what a client
+        # sends); empty means authentication is not configured and every
+        # credential is accepted. Never fall open on the client's spelling: a
+        # server that has only ROCKETRIDE_APIKEY was configured for a key and
+        # must not start accepting anyone
+        oss_key = server_api_key()
         if not oss_key and os.environ.get('ROCKETRIDE_APIKEY'):
             return (401, _CLIENT_KEY_ONLY)
 
         # Step 2: a configured key must match, compared in constant time.
-        # Whatever is in RR_APIKEY is the key; rotation is the operator's
+        # RR_APIKEY, trimmed, is the key; rotation is the operator's
         if oss_key and not hmac.compare_digest(oss_key.encode('utf-8'), (credential or '').encode('utf-8')):
             return (401, 'Invalid API key')
 
@@ -316,14 +320,15 @@ class Account(AccountBase):
                 message, without a traceback.
         """
         # Step 1: a key configured under the client's name is the one start
-        # this server refuses; serving would accept everyone
-        if not os.environ.get('RR_APIKEY') and os.environ.get('ROCKETRIDE_APIKEY'):
+        # this server refuses; serving would accept everyone. A key of
+        # whitespace alone is no key, as authenticate reads it
+        if not server_api_key() and os.environ.get('ROCKETRIDE_APIKEY'):
             raise SystemExit(_CLIENT_KEY_ONLY)
 
         # Step 2: no key is the local developer mode, for loopback only
         # the same default as WebServer.run; an empty host binds every interface
         host = (getattr(server, 'config', None) or {}).get('host', _DEFAULT_BIND_HOST)
-        if not os.environ.get('RR_APIKEY') and not _is_loopback(host):
+        if not server_api_key() and not _is_loopback(host):
             raise SystemExit(
                 f'Refusing to listen on {host!r} without RR_APIKEY: without a key the engine '
                 'accepts any credential as an admin. Set RR_APIKEY, or bind to 127.0.0.1.'
@@ -340,6 +345,12 @@ class Account(AccountBase):
             await self._seed_nodes()
         except Exception as exc:
             debug(f'[oss] seeded node seeding failed: {exc}')
+
+        # Step 5: the platform's pipelines, checked against the nodes just seeded
+        try:
+            await self._seed_pipes()
+        except Exception as exc:
+            debug(f'[oss] platform pipeline seeding failed: {exc}')
 
     async def _seed_nodes(self) -> None:
         """
@@ -358,6 +369,25 @@ class Account(AccountBase):
             debug(f'[oss] node seed skipped: {summary["error"]}')
         elif summary.get('seeded') or summary.get('failed'):
             debug(f'[oss] seeded/updated {summary.get("seeded", 0)} seeded node(s), {summary.get("failed", 0)} failed')
+
+    async def _seed_pipes(self) -> None:
+        """
+        Seed the platform's pipelines that are absent, and version-march the changed ones.
+
+        The shared seeder decides per pipeline (``seed_pipes.seed_manifest_pipe``),
+        under the org ``local``, whose developer id ``rocketride`` names them:
+        no seed version gives one with its public binding, a version that
+        matches the build is left alone, and a changed folder gives the next
+        version with the public binding moved to it. A build with no
+        ``seed/pipes.json`` seeds nothing.
+        """
+        from ai.account.seed_apps import SYSTEM_ACTOR
+
+        summary = await self.seed_pipes_from_manifest('local', SYSTEM_ACTOR)
+        if summary.get('error'):
+            debug(f'[oss] pipeline seed skipped: {summary["error"]}')
+        elif summary.get('seeded') or summary.get('failed'):
+            debug(f'[oss] seeded/updated {summary.get("seeded", 0)} pipeline(s), {summary.get("failed", 0)} failed')
 
     async def _seed_builtin_apps(self) -> None:
         """

@@ -387,6 +387,27 @@ class TestHardErrors:
         with pytest.raises(ConfigError, match='"service.adminEmail" is required'):
             resolveConfig(GOOGLE_WORKSPACE, {})
 
+    @pytest.mark.parametrize('blank', ['   ', '\t', '\r\n', ' \t \n '], ids=['spaces', 'tab', 'crlf', 'mixed'])
+    def test_a_required_string_of_only_whitespace_is_missing(self, blank):
+        """Text with nothing but whitespace in it is no value: a required leaf holding it is missing."""
+        with pytest.raises(ConfigError, match='"service.adminEmail" is required'):
+            resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': blank}})
+
+    def test_a_required_strings_surrounding_whitespace_is_kept_as_written(self):
+        """Only a blank value is missing; a value with text in it resolves unchanged, its spaces included."""
+        assert resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': ' a@b.c '}}).adminEmail == ' a@b.c '
+
+    def test_an_optional_string_of_only_whitespace_resolves_as_written(self):
+        """A leaf that is not required may hold whitespace: the rule is about missing values only."""
+        view = resolveConfig(GOOGLE_WORKSPACE, {'service': {'adminEmail': 'a@b.c', 'customerId': '   '}})
+        assert view.customerId == '   '
+
+    def test_a_required_item_field_of_only_whitespace_is_missing(self):
+        """The rule holds inside an array item, which a call's parameters set as well as a saved config."""
+        view = resolveConfig(DETECTOR, {'iqr': {'quantiles': 4}})
+        with pytest.raises(ConfigError, match=r'"rules\[0\].field" is required'):
+            view.overlay({'rules': [{'field': '  ', 'limit': 1}]})
+
     def test_min_length(self):
         with pytest.raises(ConfigError, match='"cloud.apikey.key" must be at least 4 characters'):
             resolveConfig(QDRANT, {'cloud': {'apikey': {'key': 'ab'}}})

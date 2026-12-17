@@ -78,17 +78,20 @@ def test_a_value_is_masked_in_each_form_it_leaves_in(control, name, encode):
 #: The forms that change only a value's line breaks: the one-line test secret is its plain form in them
 LINE_BREAK_FORMS = {'line breaks flattened by the engine', 'line breaks flattened by the engine in a trace'}
 
+#: The form that changes only a value's trailing blanks: the test secret, which ends in none, is its plain form in it
+TRIMMED_FORM = 'trailing blanks trimmed at a line end'
+
 
 def test_every_form_but_the_first_changes_the_test_secret_so_each_case_tests_an_encoding():
     """
     The cases above are not the plain value again: every form but "as given" writes the test secret differently.
     The line-break forms write a one-line value as it is, so they are held to a multi-line one here (and have their
-    own cases below, in the engine's spellings).
+    own cases below, in the engine's spellings); the trimmed form is held to a value ending in a blank.
     """
     names = [name for name, _encode in credential_scrub.FORMS]
-    assert LINE_BREAK_FORMS <= set(names) and len(set(names)) == len(names)
+    assert LINE_BREAK_FORMS <= set(names) and TRIMMED_FORM in names and len(set(names)) == len(names)
     for name, encode in credential_scrub.FORMS[1:]:
-        value = 'first-pw\r\nsecond' if name in LINE_BREAK_FORMS else SECRET
+        value = 'first-pw\r\nsecond' if name in LINE_BREAK_FORMS else SECRET + ' ' if name == TRIMMED_FORM else SECRET
         assert encode(value) != value, name
 
 
@@ -420,6 +423,130 @@ def test_a_capped_preview_cut_inside_a_value_another_held_value_overlaps_is_mask
     credential_scrub.mask_event('apaevt_trace', body, [control])
 
     assert body['trace']['preview'] == '{"data": "lots of text ***'
+
+
+# ---------------------------------------------------------------------------
+# A node's output line the engine's output sink cut
+# ---------------------------------------------------------------------------
+
+#: A held value of plain characters, so each cut through it is read against its written form alone
+CUT_SECRET = 'cut-secret-0123456789-abcdefgh'  # gitleaks:allow (a fixture)
+
+
+def _pieces(control, pieces, cuts, stream='console'):
+    """
+    The output events of a node line's pieces, as the stdio reader delivers them, masked in order with one carry.
+
+    Args:
+        control: The control whose values mask them.
+        pieces: ``(text, goes_on)`` per piece: True for a piece the sink ended, False for the last one, None for a plain
+            line (no cut member at all, as an engine with no ``>CUT`` frame sends every line).
+        cuts: The engine's carry, kept across the calls.
+        stream: The output category ('console' for stdout, 'stderr').
+
+    Returns:
+        The bodies, as masking left them.
+    """
+    bodies = []
+    for text, goes_on in pieces:
+        body = {'category': stream, 'output': f'{text}\n'}
+        if goes_on is not None:
+            body['cut'] = goes_on
+        credential_scrub.mask_event('output', body, [control], cuts)
+        bodies.append(body)
+    return bodies
+
+
+@pytest.mark.parametrize('at', range(1, len(CUT_SECRET)))
+def test_a_value_the_sink_cut_at_its_longest_line_is_masked_on_both_sides_of_the_cut(control, at):
+    """
+    The sink ends a node line at its longest and the rest arrives as the next piece: the end of the first piece is
+    masked at once when it is a held value's start of MIN_TAIL characters or more, and the rest of the value is masked
+    at the head of the next piece, wherever the cut falls.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    first, last = _pieces(
+        control, [('x' * 40 + ' key ' + CUT_SECRET[:at], True), (CUT_SECRET[at:] + ' done', False)], cuts
+    )
+
+    shown = CUT_SECRET[:at] if at < credential_scrub.MIN_TAIL else '***'
+    assert first == {'category': 'console', 'output': 'x' * 40 + f' key {shown}\n'}
+    assert last == {'category': 'console', 'output': '*** done\n'}
+    # The last piece ended the line: nothing is carried to the next one
+    assert cuts == {}
+
+
+def test_a_partial_line_flushed_in_short_pieces_shows_no_more_than_the_shortest_tail(control):
+    """
+    A node that writes a value a few characters at a time, slower than the sink's partial wait, has each few ended as
+    a piece of its own: every piece after the first MIN_TAIL characters of the value is masked, its last one too.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+    chunks = [CUT_SECRET[i : i + 3] for i in range(0, len(CUT_SECRET), 3)]
+
+    bodies = _pieces(control, [(chunk, True) for chunk in chunks[:-1]] + [(chunks[-1], False)], cuts)
+
+    outputs = [body['output'] for body in bodies]
+    assert outputs == [chunks[0] + '\n'] + ['***\n'] * (len(chunks) - 1)
+    assert cuts == {}
+
+
+def test_a_cut_on_one_stream_never_joins_a_piece_of_the_other(control):
+    """The carry is kept per stream: stderr's next line is no continuation of stdout's cut, and is masked on its own."""
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    (first,) = _pieces(control, [('key ' + CUT_SECRET[:10], True)], cuts, 'console')
+    (other,) = _pieces(control, [(CUT_SECRET[10:] + ' plain', None)], cuts, 'stderr')
+    (last,) = _pieces(control, [(CUT_SECRET[10:], False)], cuts, 'console')
+
+    assert first['output'] == 'key ***\n'
+    assert other['output'] == CUT_SECRET[10:] + ' plain\n'
+    assert last['output'] == '***\n'
+
+
+def test_an_engine_that_marks_no_cut_has_each_line_masked_as_before(control):
+    """
+    Lines with no cut member (an engine that writes no ``>CUT`` frame) are masked whole-form only, line by line: an
+    ending that begins a value and a line that begins with the rest of it read as written, and nothing is carried.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    first, last = _pieces(control, [('key ' + CUT_SECRET[:12], None), (CUT_SECRET[12:] + ' done', None)], cuts)
+
+    assert first == {'category': 'console', 'output': 'key ' + CUT_SECRET[:12] + '\n'}
+    assert last == {'category': 'console', 'output': CUT_SECRET[12:] + ' done\n'}
+    assert cuts == {}
+
+
+def test_node_text_spelled_like_a_cut_frame_is_a_plain_line_and_carries_nothing(control):
+    """
+    A node line that reads like the sink's frame reaches the server escaped, as a plain line with no cut member: it is
+    masked as any line is, and the line after it is no continuation of it.
+    """
+    credential_scrub.register_values(control, [CUT_SECRET])
+    cuts = {}
+
+    first, last = _pieces(control, [('\\>CUT*1*key ' + CUT_SECRET[:12], None), (CUT_SECRET[12:] + ' done', None)], cuts)
+
+    assert first['output'] == '\\>CUT*1*key ' + CUT_SECRET[:12] + '\n'
+    assert last['output'] == CUT_SECRET[12:] + ' done\n'
+    assert cuts == {}
+
+
+def test_a_cut_piece_with_nothing_held_carries_nothing_and_loses_its_member(control):
+    """With no value held the pieces read as written; the cut member is the server's own and never goes on."""
+    cuts = {}
+
+    first, last = _pieces(control, [('key ' + CUT_SECRET[:12], True), (CUT_SECRET[12:], False)], cuts)
+
+    assert first == {'category': 'console', 'output': 'key ' + CUT_SECRET[:12] + '\n'}
+    assert last == {'category': 'console', 'output': CUT_SECRET[12:] + '\n'}
+    assert cuts == {}
 
 
 def test_a_user_and_secret_in_an_http_basic_header_are_masked(control):

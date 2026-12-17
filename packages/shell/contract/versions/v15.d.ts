@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T05:11:31.689Z
-// Source commit: e5b2cfc80b81db4b3047c40f61fa9ea4dc82e2f4
+// Generated:     2026-12-17T04:58:39.764Z
+// Source commit: d1cced923de3667cd5389385305dbbcf90349914
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -2358,6 +2358,10 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+    items?: {
+        type: string;
+    };
 }
 /** The `interfaces()` answer: which publication would answer, and what it offers. */
 export interface PipeInterfaces {
@@ -4193,15 +4197,6 @@ export interface ServiceSummary {
      * on a node with no `credentials` block that has such settings.
      */
     secrets?: ServiceSecretField[];
-    /**
-     * The digest of the node version the server serves this caller: for a
-     * node the rail serves, its publish row's digest; for a node the engine
-     * serves itself, a digest of its full definition, so an edited definition
-     * gives another digest. A client that keeps definitions (the workspace
-     * catalog sync) asks again only for a node whose digest changed. A server
-     * that predates it sends none.
-     */
-    sha256?: string;
 }
 /**
  * One resolved configuration property of a service, as the engine emits
@@ -4263,14 +4258,6 @@ export interface ServiceDefinition extends ServiceSummary {
     properties?: ServiceProperty[];
     /** Descriptors of the `param`-flagged properties, in schema order. */
     params?: ServiceParamDescriptor[];
-    /**
-     * On `getService(name)`'s answer: the digest of the version this answer
-     * is, which can be newer than the list's when a node was published
-     * between the two requests. It describes the answer and is not part of
-     * the definition; the workspace catalog sync records it and writes the
-     * definition without it. A server that predates it sends none.
-     */
-    sha256?: string;
     /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
     [section: string]: unknown;
 }
@@ -6480,6 +6467,8 @@ declare class DeployApi {
      * @param options.deployTo - The target to deploy the new version to (`'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@public'`)
      *   immediately (one-step add+deploy; pipes only).
      * @returns The artifact entry, plus the deployment when `deployTo` was given.
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *   (JSON would carry it as `null`)
      */
     add(options: {
         kind?: "pipe" | "app" | "node";
@@ -6499,7 +6488,7 @@ declare class DeployApi {
      * Verify → pack → send: the pack applies the canonical rules
      * (workspace-rooted zip layout, `appManifest.include` honored,
      * hierarchical gitignore filtering with the hard baseline
-     * node_modules/dist/.git, symlink containment, 50MB zipped / 512MB
+     * node_modules/dist/.git, symlink containment, 50MB zipped / 100MB
      * uncompressed caps) and every step can narrate through `onProgress`.
      * Deploying never activates anything — bind an audience with
      * `publishApp` afterwards. Run `verifyApp` first for a no-side-effect
@@ -7390,8 +7379,18 @@ export declare class DataPipe {
      * instead of returning a result; it still releases the pipe. After closing, the pipe
      * cannot be reopened or written to again.
      *
+     * The close takes its turn among the pipe's writes: called while a write of the
+     * pipe is still out (one not awaited, or one of a `Promise.all`), it is sent once
+     * that write has settled, so it never reaches the server ahead of the write's
+     * data. It waits for as long as the write does; cancel() is how a caller ends a
+     * write that does not return. When that write failed, the close is still sent,
+     * to release the pipe, and answers as the server left the object: a streamed
+     * write that did not finish has cancelled the pipe's request, so the close
+     * rejects with PipeException code `TASK_CANCELLED`; the write's own error goes
+     * to whoever awaits the write.
+     *
      * @returns The processing result from the server, or undefined if already closed
-     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed)
+     * @throws PipeException if the server reports a failure while finalizing the pipe; its `code` is `TASK_CANCELLED` after an accepted cancel (the object counts as failed), which includes the cancel a failed streamed write sends
      */
     close(): Promise<PIPELINE_RESULT | undefined>;
     /**
@@ -7620,7 +7619,9 @@ export declare class RocketRideClient extends DAPClient {
      * @returns ConnectResult with user identity on success.
      * @throws AuthenticationException when the server rejects authentication. Credential
      * resolution checks the argument, then stored client state (initialized by `config.auth` and
-     * updated after authentication), then the configured environment. The transport stays attached.
+     * updated after authentication), then the configured environment. The server ends a connection
+     * whose login it refused, so the client closes it too and the next login opens a new one. The
+     * server allows a connection five logins (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`); the sixth is refused.
      */
     login(credential?: string | PkceCredential, options?: {
         uri?: string;
@@ -7724,6 +7725,8 @@ export declare class RocketRideClient extends DAPClient {
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
      * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+     * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
+     *         (JSON would carry it as `null`)
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
      *         a pipeline that fails validation resolves, with its problems in `errors`
      *
@@ -7814,6 +7817,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+     * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
      * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
      *
      * @example
@@ -7905,7 +7909,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the server refuses, or when the server does not support `submit`
+     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
      *
      * @example
      * ```typescript
@@ -7937,6 +7941,8 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param token - The control id a `use()`/`submit()` result returned. The
      *                control is removed at once; its id is dead afterwards.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, a timeout)
      */
     terminate(token: string): Promise<void>;
     /**
@@ -7970,7 +7976,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
      * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
-     * @throws Error when `options.token` is missing or empty.
+     * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
+     *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
      */
     restart(options: {
         token?: string;
@@ -7987,6 +7994,8 @@ export declare class RocketRideClient extends DAPClient {
      * restore the previous behavior of using only the client-level request timeout (if any).
      *
      * @param token - The control id a `use()`/`submit()` result returned; the body carries `controlId` beside the status fields.
+     * @throws CommandException if the server refuses (`code` says why, such as `TASK_NOT_REGISTERED`)
+     * @throws Error for any other failure (the connection lost, the timeout)
      */
     getTaskStatus(token: string, options?: {
         timeout?: number | false;
@@ -8414,7 +8423,7 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Remove a directory.
      *
-     * @param path - Relative directory path
+     * @param path - Relative directory path (a leading `/` or `\` is refused before anything is sent)
      * @param recursive - If true, delete contents recursively (default: false)
      * @throws Error if directory is not empty (when recursive is false) or delete fails
      */
@@ -8437,8 +8446,8 @@ export declare class RocketRideClient extends DAPClient {
      * On object stores this is implemented as copy + delete. For directories,
      * all contents are moved recursively.
      *
-     * @param oldPath - Current relative path within the account store
-     * @param newPath - New relative path within the account store
+     * @param oldPath - Current relative path within the account store (a leading `/` or `\` is refused)
+     * @param newPath - New relative path within the account store (a leading `/` or `\` is refused)
      * @throws Error if oldPath does not exist or rename fails
      */
     fsRename(oldPath: string, newPath: string): Promise<void>;
@@ -8452,7 +8461,7 @@ export declare class RocketRideClient extends DAPClient {
      * The returned URL can be used directly as `src` on `<img>`, `<video>`,
      * `<audio>`, and `<iframe>` elements for native browser streaming.
      *
-     * @param path - Relative path within the account store
+     * @param path - Relative path within the account store (a leading `/` or `\` is refused before anything is sent)
      * @param expiresIn - URL validity in seconds (default 3600)
      * @param downloadName - If set, the URL forces a browser download with this
      *   filename (`Content-Disposition: attachment`). This is the only reliable
@@ -8469,7 +8478,7 @@ export declare class RocketRideClient extends DAPClient {
      * open/read/close is too chatty. Missing/unreadable files are per-entry
      * results (`ok: false`), never a call failure.
      *
-     * @param paths - Store paths to read (max 256 per call; 32 MiB total).
+     * @param paths - Store paths to read (max 256 per call; 32 MiB total), each relative (a leading `/` or `\` is refused before anything is sent).
      * @returns One entry per requested path IN ORDER: `{path, ok, data?, error?}`.
      */
     fsReadMany(paths: string[]): Promise<Array<{
@@ -8633,7 +8642,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param registryVersion - Registry version number from the rail
      * @param options.timeoutMs - Give up after this long (default 10 minutes)
      * @param options.intervalMs - Poll interval (default 3 seconds)
-     * @param options.onStatus - Called whenever the build status changes
+     * @param options.onStatus - Called whenever the build status changes, without being awaited
+     *   (an async one's rejection is reported on the debug channel)
      * @returns The version's rail entry once its build is 'ok'
      * @throws Error when the build failed, the version is unknown, or the wait timed out
      */
@@ -8677,7 +8687,23 @@ export declare class RocketRideClient extends DAPClient {
     }): Promise<Record<string, unknown>>;
     /** Read a file as a UTF-8 string. */
     fsReadString(path: string): Promise<string>;
-    /** Write a UTF-8 string to a file. */
+    /**
+     * Write a UTF-8 string to a file.
+     *
+     * The write is saved by its close: a write handle still open when the
+     * connection ends is discarded by the server, and the file keeps its
+     * previous content.
+     *
+     * The text goes out in writes of at most `STREAM_CHUNK` bytes on the one
+     * handle. A single write of the whole text could be over the transport's
+     * message limit, which refuses it before anything is sent; the handle,
+     * already open, was then closed with nothing written, and that close
+     * replaced the file with an empty one.
+     *
+     * @param path - Relative path within the account store
+     * @param text - The file's new content
+     * @throws Error when a store call fails
+     */
     fsWriteString(path: string, text: string): Promise<void>;
     /**
      * Read a JSON file.
@@ -8716,13 +8742,11 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Write an object as JSON.
      *
-     * ONE round trip (`fs_put_json`). The handle sequence this used to run —
-     * fs_open, fs_write, fs_close — leaves a write handle open between
-     * messages, and the server commits that handle when the connection
-     * drops: a client that dies after fs_open replaces the file with an
-     * empty buffer. A browser reload mid-save was enough to zero a
-     * workspace file. A single request has no such window; one that never
-     * arrives leaves the file exactly as it was.
+     * ONE round trip (`fs_put_json`). The handle sequence — fs_open,
+     * fs_write, fs_close — takes three round trips, and its write is saved
+     * only by its fs_close: one still open when the connection ends is
+     * discarded. A single request writes the whole document or nothing; one
+     * that never arrives leaves the file exactly as it was.
      *
      * The whole value travels in that one message, so this is for complete
      * documents (it always was — the object is serialised in full either
@@ -16320,14 +16344,6 @@ interface IToggleGroupBaseProps<T extends string> {
      * @deprecated The stock small Button is the only toggle size.
      */
     small?: boolean;
-    /**
-     * Id of the element that names the group (its visible label), set on the
-     * `role="group"` element so the group has an accessible name and assistive
-     * technology can tell one group of options from another.
-     */
-    "aria-labelledby"?: string;
-    /** The group's accessible name, for a group no visible element names. */
-    "aria-label"?: string;
 }
 interface IToggleGroupSingleProps<T extends string> extends IToggleGroupBaseProps<T> {
     /** Single-select is the default; omit or set false. */

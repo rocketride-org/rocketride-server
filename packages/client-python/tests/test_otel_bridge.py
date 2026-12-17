@@ -67,6 +67,7 @@ from rocketride.otelbridge.config import (
     InsecureTransportError,
     OtelConfig,
     effective_endpoint,
+    endpoint_credential_locations,
     parse_headers,
     redact_endpoint,
     validate_transport_security,
@@ -543,6 +544,59 @@ class TestValidateTransportSecurity:
         with pytest.raises(InsecureTransportError):
             validate_transport_security(self._config(headers={'x-api-key': 'k'}), env=env)
 
+    def test_a_header_set_for_one_signal_is_not_held_against_the_other(self):
+        """
+        Each signal is judged by the headers its own exporter sends.
+
+        Failed first: the traces header was held against the metrics endpoint (and the metrics header against
+        traces, even with metrics off), so both of the first two calls raised InsecureTransportError.
+        """
+        endpoints = {
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://secure.example:4318/v1/traces',
+            'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT': 'http://remote.example:4318/v1/metrics',
+        }
+        # A traces-only credential over HTTPS; the remote HTTP metrics endpoint is sent none
+        traces_only = {**endpoints, 'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'X-Honeycomb-Team=placeholder'}
+        validate_transport_security(self._config(), env=traces_only)
+
+        # A metrics-only credential with metrics off: no exporter sends it
+        metrics_off = {
+            'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://remote.example:4318',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'X-Honeycomb-Team=placeholder',
+        }
+        validate_transport_security(self._config(no_metrics=True), env=metrics_off)
+
+        # Still refused when the signal that sends the credential goes over remote HTTP, naming that signal alone
+        metrics_only = {**endpoints, 'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'X-Honeycomb-Team=placeholder'}
+        with pytest.raises(InsecureTransportError) as excinfo:
+            validate_transport_security(self._config(), env=metrics_only)
+        message = str(excinfo.value)
+        assert 'metrics -> ' in message and 'traces -> ' not in message
+        assert 'X-Honeycomb-Team' in message and 'placeholder' not in message
+
+    def test_headers_resolve_in_the_exporters_order(self):
+        """
+        Explicit headers replace the signal's variable, which replaces the generic one, as in the OTLP exporters.
+
+        Failed first: every source was added together, so the generic credential that the metrics exporter
+        never sends (its own variable replaces it) refused the first call.
+        """
+        remote = {'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT': 'http://remote.example:4318/v1/metrics'}
+        shadowed = {
+            **remote,
+            'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': 'https://secure.example:4318/v1/traces',
+            'OTEL_EXPORTER_OTLP_HEADERS': 'x-api-key=k',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-scope-orgid=tenant',
+        }
+        validate_transport_security(self._config(), env=shadowed)
+
+        # The generic variable is what a signal sends when it has none of its own
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(), env={**remote, 'OTEL_EXPORTER_OTLP_HEADERS': 'x-api-key=k'})
+        # Explicit headers go to every signal, whatever the variables say
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(headers={'x-api-key': 'k'}), env=shadowed)
+
     def test_default_endpoint_is_loopback_and_allowed(self):
         config = self._config(headers={'x-api-key': 'k'})
         validate_transport_security(config, env={})
@@ -556,6 +610,99 @@ class TestValidateTransportSecurity:
     def test_allow_insecure_opt_out(self):
         config = self._config(endpoint='http://collector.example:4318', headers={'x-api-key': 'k'}, allow_insecure=True)
         validate_transport_security(config, env={})
+
+    # Endpoint URLs that carry a credential themselves, with no credential header.
+    _URL_CREDENTIAL_CASES = (
+        ('http://user:s3cr3t@collector.example:4318', 'userinfo'),
+        ('http://tok3n@collector.example:4318', 'userinfo'),
+        ('http://collector.example:4318/?api_key=s3cr3t', 'api_key'),
+    )
+
+    def test_url_credentials_over_remote_http_are_refused(self):
+        """A credential in the endpoint URL over plain HTTP to a remote host is refused, naming where it sits, never its value."""
+        for endpoint, where in self._URL_CREDENTIAL_CASES:
+            with pytest.raises(InsecureTransportError) as excinfo:
+                validate_transport_security(self._config(endpoint=endpoint), env={})
+            message = str(excinfo.value)
+            assert where in message  # names where the credential sits...
+            assert 's3cr3t' not in message and 'tok3n' not in message  # ...never the value
+
+    def test_url_credentials_in_env_endpoint_are_refused(self):
+        """A credential in the OTEL_EXPORTER_OTLP_ENDPOINT URL over remote HTTP is refused like one in the config."""
+        env = {'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://collector.example:4318/?token=s3cr3t'}
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(self._config(), env=env)
+
+    def test_url_credentials_over_https_are_allowed(self):
+        """The same credential-bearing URLs over HTTPS are allowed."""
+        for endpoint, _where in self._URL_CREDENTIAL_CASES:
+            validate_transport_security(self._config(endpoint=endpoint.replace('http://', 'https://')), env={})
+
+    def test_url_credentials_to_loopback_are_allowed(self):
+        """The same credential-bearing URLs over plain HTTP to loopback are allowed."""
+        for endpoint, _where in self._URL_CREDENTIAL_CASES:
+            loopback = endpoint.replace('collector.example', '127.0.0.1')
+            validate_transport_security(self._config(endpoint=loopback), env={})
+
+    def test_url_credentials_with_allow_insecure_are_allowed(self):
+        """The allow-insecure opt-out lets credential-bearing URLs go over remote HTTP."""
+        for endpoint, _where in self._URL_CREDENTIAL_CASES:
+            validate_transport_security(self._config(endpoint=endpoint, allow_insecure=True), env={})
+
+    def test_non_credential_query_over_http_is_allowed(self):
+        """A query parameter that names no credential does not refuse a remote HTTP endpoint."""
+        config = self._config(endpoint='http://collector.example:4318/?project=p')
+        validate_transport_security(config, env={})
+
+    # The headers OTLP backends authenticate with, as each documents them
+    _AUTH_HEADERS = (
+        'Authorization',
+        'Proxy-Authorization',
+        'x-api-key',
+        'api-key',
+        'dd-api-key',
+        'x-otlp-api-key',
+        'x-goog-api-key',
+        'X-Honeycomb-Team',
+        'lightstep-access-token',
+        'x-sf-token',
+        'signoz-access-token',
+        'signoz-ingestion-key',
+        'X-License-Key',
+        'X-Insert-Key',
+        'x-amz-security-token',
+        'Cookie',
+        'x-client-secret',
+        'x-password',
+        'x-credential',
+        'x-signature',
+        'x-request-sig',
+    )
+
+    # Routing and tenancy headers that carry no secret
+    _NON_CREDENTIAL_HEADERS = ('x-scope-orgid', 'x-signal', 'Langsmith-Project', 'x-honeycomb-dataset', 'Content-Type')
+
+    def test_every_backend_auth_header_over_remote_http_is_refused(self):
+        """Each backend's authentication header over remote HTTP is refused, naming the header, never its value."""
+        for name in self._AUTH_HEADERS:
+            config = self._config(endpoint='http://collector.example:4318', headers={name: 's3cr3t'})
+            with pytest.raises(InsecureTransportError) as excinfo:
+                validate_transport_security(config, env={})
+            message = str(excinfo.value)
+            assert name in message and 's3cr3t' not in message
+
+    def test_routing_and_tenant_headers_over_remote_http_are_allowed(self):
+        """Routing, tenancy and content headers carry no secret and are allowed over remote HTTP."""
+        for name in self._NON_CREDENTIAL_HEADERS:
+            config = self._config(endpoint='http://collector.example:4318', headers={name: 'v'})
+            validate_transport_security(config, env={})
+
+    def test_key_and_sig_query_parameters_are_credentials_and_signal_is_not(self):
+        """``key`` and ``sig`` query parameters are credentials; names that only contain them as text are not."""
+        # Google's ?key= API key and an Azure SAS URL's ?sig= signature, as whole word parts only
+        assert endpoint_credential_locations('http://collector.example/?key=s3cr3t') == ['query parameter key']
+        assert endpoint_credential_locations('http://collector.example/?sv=1&sig=s3cr3t') == ['query parameter sig']
+        assert endpoint_credential_locations('http://collector.example/?signal=traces&monkey=1') == []
 
     def test_allow_insecure_resolved_from_flag_and_env(self):
         args = SimpleNamespace(insecure=True)

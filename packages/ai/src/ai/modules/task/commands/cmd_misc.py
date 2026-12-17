@@ -54,7 +54,14 @@ from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import RUN_VIEW_OWN, home_team, run_view
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
-from ..component_checks import NO_SOURCE_NODE_RULES, component_problems, node_rule_problems, reached_ids
+from ..component_checks import (
+    NO_SOURCE_NODE_RULES,
+    chain_depth_problems,
+    component_problems,
+    node_rule_problems,
+    reached_ids,
+    start_sources,
+)
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
     CredentialCheck,
@@ -68,6 +75,7 @@ from ..types import SessionChanged, TaskError, session_standing, standing_holds
 from ..pipeline import (
     format_marker_problem,
     engine_env_macro_errors,
+    non_finite_number_errors,
     resolve_implied_source,
 )
 from .. import node_store, services_catalog
@@ -451,6 +459,11 @@ class MiscCommands(DAPConn):
                 # would call. No source, no node rules (the warning above says so)
                 if not no_source:
                     config_errors = config_errors + node_rule_problems(components, reached_ids(pipeline, [source]))
+                # A component the source's lanes reach deeper than the engine calls: every object reaching it fails,
+                # and publish refuses it from any of its sources. With no source resolved, an address naming a
+                # source node still starts it, so it is measured from those nodes, as publish measures it
+                measured = [source] if source else start_sources(pipeline)
+                config_errors = config_errors + chain_depth_problems(pipeline, measured)
             if config_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + config_errors
@@ -466,11 +479,13 @@ class MiscCommands(DAPConn):
                 }
             )
             # Every engine refuses the engine's $ENV[...] macro at every start (task_engine.hosted_refusal), so
-            # validate says so too, each named as written
-            macro_errors = engine_env_macro_errors(as_pipeline)
-            if macro_errors:
+            # validate says so too, each named as written. A NaN or an infinity is no JSON (the CLI's reader, the
+            # TypeScript client and the engine's reader refuse it), so validate names each where it sits too, as
+            # publish refuses it
+            field_errors = engine_env_macro_errors(as_pipeline) + non_finite_number_errors(as_pipeline)
+            if field_errors:
                 data = dict(data)
-                data['errors'] = list(data.get('errors') or []) + macro_errors
+                data['errors'] = list(data.get('errors') or []) + field_errors
 
             # Credentials (spec §6), from the .pipe as written: V1 to V3, then
             # the person's connection for each node (V4) and what it allows.

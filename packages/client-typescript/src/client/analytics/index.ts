@@ -54,7 +54,8 @@ export type Reporter = (event: string, props?: Record<string, unknown>, options?
  *
  * The returned function stamps `app` last (caller props can never overwrite
  * the emitting-app id), ignores non-string or empty event names, and never
- * throws — telemetry must never break the app.
+ * throws — telemetry must never break the app. A sink that throws, or an
+ * async sink whose promise rejects, is ignored the same way.
  *
  * @param app - The emitting app's id, fixed for the reporter's lifetime.
  * @param sink - The transport events go to.
@@ -70,7 +71,10 @@ export function createReporter(app: string, sink: ReportSink): Reporter {
 		if (typeof event !== 'string' || !event) return; // string-ish enforcement, nothing stricter
 		try {
 			// Stamp last so caller props can never overwrite the emitting-app id.
-			sink(event, { ...props, app }, options);
+			const outcome: unknown = sink(event, { ...props, app }, options);
+			// An async sink fails by rejecting: observed here, so its failure is
+			// not an unhandled rejection (which ends a Node process)
+			if (typeof (outcome as PromiseLike<unknown> | undefined)?.then === 'function') Promise.resolve(outcome).catch(() => undefined);
 		} catch {
 			// Telemetry must never break the app.
 		}

@@ -67,7 +67,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
-from .engine_access import engine_for, wait_running
+from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
@@ -304,13 +304,22 @@ class SubmitCommands(DAPConn):
         reads the connection's account.
         """
         caller, epoch = session if session is not None else (self._account_info, 0)
+        # Step 0: data for a source that takes none (a listener, a scan) is
+        # refused before a dormant engine is started for it
+        refuse_data_to_self_driven(control)
+
         # Step 1: the engine (started again if it stopped, after the team
         # re-check), ready; the request is in flight through this control
         # until it returns, so its ttl cannot expire it mid-flight, the wait
         # for running included. A wait that fails ends the request here: the
         # round trip below, whose cleanup ends it otherwise, never starts
         task = await engine_for(
-            self, control, 'task.data', epoch=epoch if session is not None else None, refusal=_SESSION_CHANGED
+            self,
+            control,
+            'task.data',
+            epoch=epoch if session is not None else None,
+            refusal=_SESSION_CHANGED,
+            data=True,
         )
         control.begin_request()
         try:
@@ -348,6 +357,14 @@ class SubmitCommands(DAPConn):
                 'correlationId': correlation_id,
                 'data': data,
             }
+            # The call's trace level binds this request's pipe, as a pipe
+            # open's does (caller_stamp moves it into _caller.traceLevel and
+            # refuses a level the engine has not); none named keeps the
+            # control's own. A name call's control is the publication's, so
+            # the request is the only place the caller's level can ride
+            level = args.get(caller_stamp.TRACE_LEVEL_ARGUMENT)
+            if level is not None:
+                process_arguments[caller_stamp.TRACE_LEVEL_ARGUMENT] = level
             # The request tree is this control's from BEFORE the frame goes
             # out (plan 7.5), as a streamed open's is: its flow and SSE route
             # to this control, this connection first, and its lines land in

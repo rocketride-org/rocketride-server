@@ -29,7 +29,7 @@ class ModuleRegistry {
 
 		const taskFiles = await glob(
 			[
-				'{packages,apps,nodes,examples,extension,tools,shared,docs}/**/scripts/tasks.{js,cjs}',
+				'{packages,apps,nodes,pipelines,examples,extension,tools,shared,docs}/**/scripts/tasks.{js,cjs}',
 				'scripts/tasks.{js,cjs}',
 			],
 			{

@@ -337,6 +337,13 @@ async function agentTurn(ws: MemoryWorkspace, model: ScriptedModel, opts: { clie
 	return chunks;
 }
 
+test("the workspace map shows a .pipe document with its format marker, which the server refuses a pipeline without", () => {
+	const map = BUILDER_PROMPTS.workspaceMap;
+	// The marker is the first member of the document the map describes, and the map says to keep it
+	assert.match(map, /\.pipe is one JSON\s+document: \{ "schema": 2, "components"/);
+	assert.match(map, /"schema": 2 is the format marker/);
+});
+
 // =============================================================================
 // THE USER'S WORK — read before edit, unsaved changes, the save race, Stop, long reads
 // =============================================================================

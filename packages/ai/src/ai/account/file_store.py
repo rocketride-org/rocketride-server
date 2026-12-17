@@ -1633,8 +1633,21 @@ class FileStore:
         """
         Write raw bytes to a file.
 
-        A write that fails partway saves none of it: the file keeps the
-        content it had (a new file is not created).
+        A write that fails before its commit saves none of it: the file keeps
+        the content it had (a new file is not created). A commit that fails
+        does not tell which content the file holds (its error reads "file
+        state indeterminate"): the content it had (no file, for a new one) or
+        the whole new content. An S3 or Azure commit can be carried out with
+        its answer lost on the way back, and the filesystem store reports a
+        failure when it cannot remove its temporary file after a completed
+        in-place copy (below). Nothing reads the file back after a failed
+        commit: read it to know which content it holds.
+
+        On Windows the file can also be left short: when another handle holds
+        the file open past the retry window, the filesystem store commits by
+        copying the new content into the file in place, and a failure partway
+        through that copy leaves the file short. The whole new content is then
+        kept in a temporary file beside it, whose path the error names.
 
         Args:
             path: Relative path within the account store.

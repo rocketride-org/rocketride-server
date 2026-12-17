@@ -11,8 +11,8 @@ import stat
 import sys
 import tempfile
 import threading
-import unicodedata
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 import fnmatch
@@ -24,6 +24,7 @@ from ...store import (
     StoreUnavailable,
     VersionMismatchError,
     call_within,
+    fold_path,
     run_to_end,
     store_display_name,
 )
@@ -849,33 +850,41 @@ class FilesystemStore(IStore):
 
     async def probe(self) -> None:
         """
-        Check the store's root at a server's start, refusing only a root no store could ever work in.
+        Check the store's root at a server's start: it is a folder this server can write, read and delete in.
 
-        A root that does not exist yet passes: the first write makes it, as it
-        always has, so a self-hosted server's first start is not refused.
-        Whether the root is writable is not checked: a read-only root still
-        serves reads. What is refused is a root no write could ever make or
-        use: one that exists and is not a folder (a file in its place), or one
+        A root that exists and is not a folder (a file in its place), or one
         below a file (``/srv/blocker/store`` with ``/srv/blocker`` a file),
-        which the first write could not create. The nearest path that exists,
-        the root or the closest folder above it, is what decides; a missing
-        path is told apart by ``stat`` alone (``Path.exists`` reads a path
-        below a file as merely missing). The probe creates and writes nothing.
+        which no write could create, is refused first, by what it is. The
+        nearest path that exists, the root or the closest folder above it,
+        decides; a missing path is told apart by ``stat`` alone
+        (``Path.exists`` reads a path below a file as merely missing).
 
-        The metadata reads run on a thread of their own, held to
+        Then the probe does what the store does at run time: it makes a
+        missing root with its parents, as the first write would, writes a
+        small file named ``.store-probe-<random>`` in it, reads it back (the
+        bytes must be the ones written) and deletes it. A read-only root (a
+        read-only mount, a folder this user may not write) is refused here,
+        naming the step that failed, not at the first write. A test file whose
+        read or delete failed is removed once more, as far as the system lets.
+
+        The filesystem calls run on a thread of their own, held to
         ``PROBE_TIMEOUT_SECONDS`` (``call_within``): on a network filesystem
         that does not answer they would otherwise block the event loop with
         no limit. A root that has not answered by then is unreachable.
 
-        A metadata read the system refuses (no permission to look at the
-        path, an I/O error on the mount) is an unreachable store, with the
-        system's own reason, not a crash of the start.
+        A call the system refuses (no permission to look at the path, an I/O
+        error on the mount) is an unreachable store, with the system's own
+        reason, not a crash of the start.
 
         Raises:
-            StoreUnavailable: The root exists and is not a folder, could not be read, or did not answer in time.
+            StoreUnavailable: The root is not a folder, could not be made, written, read or deleted in, or did not
+                answer in time.
         """
         root = self._root_path
         what = f'The store folder {store_display_name(str(root))}'
+        body = b'rocketride store probe'
+        # The step in progress once the root's kind is known, so a failure names it ('' while looking at the path)
+        step = {'name': ''}
 
         def nearest() -> str:
             """What the root is: 'folder', 'file', 'missing' (a folder above it can hold it) or 'under-a-file'."""
@@ -893,15 +902,63 @@ class FilesystemStore(IStore):
                     return 'folder' if stat.S_ISDIR(mode) else 'file'
                 return 'missing' if stat.S_ISDIR(mode) else 'under-a-file'
 
+        def check() -> str:
+            """What the root is (``nearest``); a folder, or a missing one, is then made and written, read and deleted in.
+
+            Returns:
+                str: ``nearest``'s answer as it was before the check: 'file' or
+                'under-a-file' (nothing made or written), else 'folder' or
+                'missing' once the root exists and took the test file.
+
+            Raises:
+                OSError: The system refused a step (``step['name']`` names it).
+                StorageError: The test file read back other bytes than were written.
+            """
+            found = nearest()
+            if found in ('file', 'under-a-file'):
+                return found
+
+            # Make a missing root with its parents, as the store's first write would
+            step['name'] = 'create the folder'
+            root.mkdir(parents=True, exist_ok=True)
+
+            probe_file = root / f'.store-probe-{uuid.uuid4().hex}'
+            try:
+                # Write a test file: the step a read-only root fails
+                step['name'] = 'write a test file in it'
+                probe_file.write_bytes(body)
+
+                # Read it back: the bytes must be the ones written
+                step['name'] = 'read the test file back'
+                read = probe_file.read_bytes()
+                if read != body:
+                    raise StorageError(f'it held {len(read)} bytes, not the {len(body)} written')
+
+                # Delete it: the store deletes files at run time, and the probe leaves nothing behind
+                step['name'] = 'delete the test file'
+                probe_file.unlink()
+            except (OSError, StorageError):
+                # The file may still be there: one more removal, whose own failure the first failure outranks
+                try:
+                    probe_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            return found
+
         try:
-            found = await call_within(nearest, PROBE_TIMEOUT_SECONDS)
+            found = await call_within(check, PROBE_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             raise StoreUnavailable(
                 what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
             ) from None
-        except OSError as e:
-            detail = e.strerror or str(e) or type(e).__name__
-            raise StoreUnavailable(what, missing=False, reason=f'{type(e).__name__}: {detail}') from None
+        except (OSError, StorageError) as e:
+            # The system's own reason, after the step it refused when there was one
+            detail = getattr(e, 'strerror', None) or str(e) or type(e).__name__
+            reason = f'{type(e).__name__}: {detail}'
+            if step['name']:
+                reason = f'could not {step["name"]}: {reason}'
+            raise StoreUnavailable(what, missing=False, reason=reason) from None
         if found == 'file':
             raise StoreUnavailable(what, missing=False, reason='that path is a file, not a folder')
         if found == 'under-a-file':
@@ -1784,12 +1841,12 @@ class FilesystemStore(IStore):
         Returns:
             The path of its lock file (the lock folder is created when missing).
         """
-        # The key is the path folded to one spelling (Unicode NFC, then case-folded): on a case-insensitive volume
-        # (Windows, macOS by default) 'a.json' and 'A.JSON' are one file, and the resolved path keeps the caller's
-        # spelling for a file that does not exist yet (and on macOS for one that does), so unfolded keys would give
-        # one file two locks. Folding on a case-sensitive volume only makes two files share a lock: they wait for
-        # each other, and nothing is lost
-        relative = unicodedata.normalize('NFC', full_path.relative_to(self._root_path).as_posix()).casefold()
+        # The key is the path folded to one spelling (fold_path: Unicode NFC, then case-folded): on a case-insensitive
+        # volume (Windows, macOS by default) 'a.json' and 'A.JSON' are one file, and the resolved path keeps the
+        # caller's spelling for a file that does not exist yet (and on macOS for one that does), so unfolded keys
+        # would give one file two locks. Folding on a case-sensitive volume only makes two files share a lock: they
+        # wait for each other, and nothing is lost
+        relative = fold_path(full_path.relative_to(self._root_path).as_posix())
         folder = self._root_path / _LOCK_DIR
         folder.mkdir(exist_ok=True)
         return folder / f'{hashlib.sha256(relative.encode("utf-8")).hexdigest()}.lock'

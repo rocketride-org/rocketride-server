@@ -8,7 +8,11 @@ sidebar_position: 6
 Read, write, and manage files in your account's server-side store. All paths are
 **relative** to the store root (e.g. `"docs/readme.md"`); `..` traversal is
 rejected client-side, and `fs_rmdir`, `fs_rename`, `fs_get_url`, and
-`fs_read_many` additionally reject absolute-like paths (leading `/` or `\`). Method tables in the
+`fs_read_many` additionally reject absolute-like paths (leading `/` or `\`). On a
+filesystem store the server refuses a file or folder name that ends in `.` or a space,
+and a Windows short name such as `LOGS~1` or `PROGRA~1.TXT`, because Windows opens
+them as another name; name the file by its long name. An S3 or Azure store keeps such
+a name as a name of its own. Method tables in the
 [API reference](/clients/python/reference#store-file-access).
 
 ## Strings and JSON (start here)

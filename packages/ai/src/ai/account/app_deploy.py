@@ -92,6 +92,7 @@ from ai.account.models import (
     resolve_task_permissions,
     team_id_of_name,
 )
+from ai.account.pipe_bundle import listing_text_problems
 from ai.account.pipe_deploy import pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
@@ -134,7 +135,9 @@ def manifest_errors(manifest: Dict[str, Any]) -> List[str]:
     of strings is a JSON list of strings, a flag is ``true`` or ``false``. The
     account validates every app entry against that type, so a value it
     cannot carry would otherwise surface at the sign-in of everyone the app
-    reaches. ``mode`` is one of ``APP_MODES``. A field set to ``null`` counts
+    reaches. ``mode`` is one of ``APP_MODES``. The listing's text (``name``,
+    ``description``, ``categories``) keeps the bounds a pipe's listing keeps
+    (``pipe_bundle.listing_text_problems``). A field set to ``null`` counts
     as left out, as the snapshot reads it.
 
     Args:
@@ -175,6 +178,9 @@ def manifest_errors(manifest: Dict[str, Any]) -> List[str]:
     mode = entry.get('mode')
     if isinstance(mode, str) and mode not in APP_MODES:
         errors.append(f'appManifest.mode: must be one of {", ".join(APP_MODES)} (or left out), not {mode!r}')
+
+    # Step 5: the listing's text within the bounds a pipe's listing keeps (title, description, categories)
+    errors.extend(listing_text_problems(entry, 'appManifest.'))
     return errors
 
 
@@ -1482,15 +1488,6 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
             home, 'app', app_id, audience, version, manifest_snapshot(entry, artifact), _actor_of(conn)
         )
         conn.made = True
-
-        # Refresh the acting user's manifest (data + signal); other audience
-        # members pick the row up on their next account rebuild/login.
-        try:
-            from ai.account.manifest_push import push_refresh
-
-            await push_refresh(conn._server, conn._account_info.userId, source='app-publish')
-        except Exception as exc:
-            debug(f'[app_deploy] refresh push failed: {exc}')
         await _binding_changed(conn, home, app_id, 'publish')
 
         return conn.build_response(request, body={'publish': row})
@@ -1737,14 +1734,34 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
 
 
 async def _binding_changed(conn: Any, home: str, app_id: str, action: str) -> None:
-    """Announce a publish-binding change on the org's deploy rail.
+    """Announce a publish-binding change (a publish, a disable, a remove) to the same audiences every time.
 
-    The org-scoped ``apaevt_deploy`` invalidation every other deployment
-    mutation already pushes — so every open App Builder of the owning org
-    re-fetches (not only the actor's), and the same signal drops the
-    server's cached serving verdicts for the app (#2461). Best-effort: a
-    failed push never fails the binding change it announces.
+    First the acting user's manifest is rebuilt and pushed to every open
+    connection of theirs (``push_refresh``, source ``app-<action>``), so an
+    app a binding change adds to or takes off their app list moves in their
+    other sessions too; other audience members pick the row up on their next
+    account rebuild or login. Then the org-scoped ``apaevt_deploy``
+    invalidation every other deployment mutation already pushes, so every
+    open App Builder of the owning org re-fetches (not only the actor's),
+    and the same signal drops the server's cached serving verdicts for the
+    app and rebuilds the public-page aggregate (``broadcast_app_changed``).
+    Best-effort: a failed push never fails the binding change it announces.
+
+    Args:
+        conn: The acting connection (its server and account).
+        home: The org owning the app.
+        app_id: The app whose binding changed.
+        action: ``'publish'``, ``'disable'`` or ``'remove'``.
     """
+    # Step 1: the actor's manifest, data then signal, on every connection of theirs
+    try:
+        from ai.account.manifest_push import push_refresh
+
+        await push_refresh(conn._server, conn._account_info.userId, source=f'app-{action}')
+    except Exception as exc:
+        debug(f'[app_deploy] refresh push failed: {exc}')
+
+    # Step 2: the owning org's rail invalidation, the serving-cache drop and the public-page rebuild
     try:
         from ai.modules.task.deploy_events import broadcast_app_changed
 
