@@ -340,6 +340,11 @@ class TestNestedSchema:
             ('examples', [{'anyOf': ['sale', 'clearance']}]),
             ('examples', [{'oneOf': 1}]),
             ('examples', [{'$ref': '#/$defs/Discount'}]),
+            ('examples', [{'type': 'object'}]),
+            ('examples', [{'format': 'blue'}]),
+            ('default', {'type': ['number', 'null']}),
+            ('enum', [{'type': 'object'}]),
+            ('const', {'meta': {'type': 'object'}}),
             ('default', {'tags': {'oneOf': ['sale']}}),
             ('const', {'anyOf': ['sale']}),
             ('enum', [{'anyOf': ['sale']}]),
@@ -353,11 +358,26 @@ class TestNestedSchema:
 
         shown = _shown(schema, 'filters')['properties']
         assert key not in shown['tags']
+        if key in ('const', 'enum'):
+            assert json.dumps(value) in shown['tags']['description']
         assert shown['kind']['enum'] == ['sale', 'clearance']
         assert 'loyalty_id' in _shown(schema, 'guest')['properties']
         assert tags[key] == value
 
-    @pytest.mark.parametrize('value', [{'anyOf': ['sale']}, {'oneOf': 1}, {'$ref': '#/$defs/Discount'}])
+    def test_object_choices_remain_visible_without_becoming_schemas(self):
+        """Preserve the original description and literal choices without changing validation."""
+        values = [{'type': 'object'}, {'type': 'text'}]
+        prop = {'type': 'object', 'enum': values, 'description': 'Choose a mode.'}
+        schema = {'type': 'object', 'properties': {'mode': prop}, 'required': ['mode']}
+        shown = _shown(schema, 'mode')
+
+        assert 'enum' not in shown
+        assert shown['description'] == f'Choose a mode. Allowed values are {json.dumps(values)}.'
+        assert _schema_of(schema).model_validate({'mode': values[0]}).mode == values[0]
+
+    @pytest.mark.parametrize(
+        'value', [{'anyOf': ['sale']}, {'oneOf': 1}, {'$ref': '#/$defs/Discount'}, {'type': 'object'}]
+    )
     def test_unsafe_optional_default_is_hidden_but_still_used(self, value):
         filters = {'type': 'object', 'properties': {'category': {'type': 'string'}}, 'default': value}
         model = _schema_of({'type': 'object', 'properties': {'filters': filters, 'guest': _GUEST}})
