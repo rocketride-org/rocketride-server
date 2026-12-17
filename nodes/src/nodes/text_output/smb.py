@@ -48,11 +48,13 @@ INVALID_COMPONENT_CHARACTERS = '<>:"|?*'
 
 def relative_target_path(source_path: Any) -> str:
     """
-    The path under the store path an object's text is written to: the object's own path, as a ``.txt`` file.
+    The path under the store path an object's text is written to: the object's own path with ``.txt`` added.
 
     The directory structure of the source is kept. A scheme (``webhook://``),
     a drive (``C:``) and leading separators are dropped, as are empty and
-    ``.`` components; a character the share refuses becomes ``_``.
+    ``.`` components; a character the share refuses becomes ``_``. The name
+    keeps its extension (``report.pdf`` is written as ``report.pdf.txt``), so
+    two sources that differ only by extension never share one file.
 
     Args:
         source_path: The object's path (``Entry.path``).
@@ -76,8 +78,8 @@ def relative_target_path(source_path: Any) -> str:
     components = [
         ''.join('_' if char in INVALID_COMPONENT_CHARACTERS else char for char in part) for part in components
     ]
-    name, _ = os.path.splitext(components[-1])
-    components[-1] = f'{name or components[-1]}.txt'
+    # The whole name, its extension included: report.pdf and report.docx in one folder are two files
+    components[-1] = f'{components[-1]}.txt'
     return '/'.join(components)
 
 

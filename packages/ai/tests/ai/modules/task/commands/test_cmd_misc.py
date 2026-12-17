@@ -3119,3 +3119,14 @@ async def test_on_rrext_validate_keeps_the_plain_warning_for_a_pipeline_publish_
 
     assert publish_problem(pipeline) is None
     assert [w['message'] for w in body['warnings']] == [cmd_misc._NO_SOURCE_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(monkeypatch):
+    """A note is no node, but it is part of the document that is saved and published: its numbers are checked."""
+    hook = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'mode': 'Source'}}
+    note = {'id': 'annotation_1', 'provider': 'annotation', 'config': {'width': float('nan')}}
+
+    body = await _validate_body(monkeypatch, {'pipeline': {'schema': 2, 'components': [hook, note]}})
+
+    assert [e for e in body.get('errors') or [] if 'annotation_1: config.width' in str(e.get('message'))], body

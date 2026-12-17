@@ -515,7 +515,9 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
         The refusal, each problem of the first failing check joined by ``'; '``, or None when the pipe may be
         published.
     """
-    # A note is no node: every check below reads the pipe without its notes (the artifact keeps them)
+    # A note is no node: every check of the pipe's NODES below reads it without its notes. The artifact keeps
+    # them, so what must hold for the whole stored document (its numbers) is checked on the document as written
+    written = pipeline
     pipeline = without_notes(pipeline)
     # A pipe without its format marker is no artifact: nothing reads its format
     problem = format_marker_problem(pipeline)
@@ -526,7 +528,7 @@ def publish_problem(pipeline: Dict[str, Any]) -> Optional[str]:
     if macros:
         return '; '.join(entry['message'] for entry in macros)
     # A NaN or an infinity is no JSON: the artifact would be text no reader takes, the engine's included
-    numbers = non_finite_number_errors(pipeline)
+    numbers = non_finite_number_errors(written)
     if numbers:
         return '; '.join(entry['message'] for entry in numbers)
 

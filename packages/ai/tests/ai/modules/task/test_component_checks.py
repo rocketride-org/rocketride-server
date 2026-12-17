@@ -674,3 +674,20 @@ def test_only_the_provider_makes_a_note():
     problem = publish_problem({'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), odd]})
 
     assert problem is not None and 'names provider anotation' in problem, problem
+
+
+def test_a_number_json_cannot_hold_inside_a_note_still_refuses_the_pipe():
+    """
+    The artifact is the whole document, notes included, so every number in it is checked, a note's too.
+
+    The pipe was judged without its notes from its first check on, so an infinity inside a note (an uploaded file's
+    ``1e400``) passed publish and was written into the stored version as text no JSON reader takes.
+    """
+    from ai.modules.task.component_checks import publish_problem
+
+    note = {**_NOTE, 'config': {'content': 'a note', 'width': float('inf')}}
+    pipeline = {'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), note]}
+
+    problem = publish_problem(pipeline)
+
+    assert problem is not None and 'annotation_1: config.width' in problem, problem

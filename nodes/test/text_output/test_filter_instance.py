@@ -201,7 +201,7 @@ def test_filter_writes_the_object_under_the_store_path(smb_calls):
     drive(instance, entry, 'hello share')
 
     assert entry.failures == []
-    assert smb_calls.written == [(f'//{SERVER}/{STORE_PATH}/docs/2026/report.txt', 'hello share')]
+    assert smb_calls.written == [(f'//{SERVER}/{STORE_PATH}/docs/2026/report.md.txt', 'hello share')]
     assert ('makedirs', (f'//{SERVER}/{STORE_PATH}/docs/2026', True)) in [(n, a) for n, a, _k in smb_calls]
     username, password = USER
     for name, _args, kwargs in smb_calls:
@@ -245,7 +245,7 @@ def test_object_without_instance_tags_is_written_without_a_compare(smb_calls):
     names = [name for name, _a, _k in smb_calls]
     assert 'stat' not in names, 'an object without tags is not compared against the share'
     assert entry.codes == [], 'the object is neither skipped nor failed'
-    assert smb_calls.written == [(f'//{SERVER}/{STORE_PATH}/inbox/message.txt', 'message text')]
+    assert smb_calls.written == [(f'//{SERVER}/{STORE_PATH}/inbox/message.eml.txt', 'message text')]
 
 
 def test_object_with_instance_tags_records_its_write(smb_calls):
@@ -281,23 +281,35 @@ def test_unsafe_object_path_fails_the_object_and_writes_nothing(smb_calls):
     ('source', 'expected'),
     [
         pytest.param('webhook://WebHook', 'WebHook.txt', id='scheme-dropped'),
-        pytest.param('C:\\data\\reports\\q1.docx', 'data/reports/q1.txt', id='drive-dropped'),
-        pytest.param('C:/data/q1.pdf', 'data/q1.txt', id='drive-forward-slashes'),
-        pytest.param('/data/folder/doc.md', 'data/folder/doc.txt', id='leading-separator-dropped'),
-        pytest.param('data/./folder//doc.md', 'data/folder/doc.txt', id='dot-and-empty-dropped'),
-        pytest.param('data/re:port?.md', 'data/re_port_.txt', id='invalid-characters-replaced'),
-        pytest.param('a<b>|"c*/d.md', 'a_b___c_/d.txt', id='every-invalid-character'),
-        pytest.param('data/archive.tar.gz', 'data/archive.tar.txt', id='last-extension-replaced'),
+        pytest.param('C:\\data\\reports\\q1.docx', 'data/reports/q1.docx.txt', id='drive-dropped'),
+        pytest.param('C:/data/q1.pdf', 'data/q1.pdf.txt', id='drive-forward-slashes'),
+        pytest.param('/data/folder/doc.md', 'data/folder/doc.md.txt', id='leading-separator-dropped'),
+        pytest.param('data/./folder//doc.md', 'data/folder/doc.md.txt', id='dot-and-empty-dropped'),
+        pytest.param('data/re:port?.md', 'data/re_port_.md.txt', id='invalid-characters-replaced'),
+        pytest.param('a<b>|"c*/d.md', 'a_b___c_/d.md.txt', id='every-invalid-character'),
+        pytest.param('data/archive.tar.gz', 'data/archive.tar.gz.txt', id='whole-name-kept'),
         pytest.param('data/README', 'data/README.txt', id='no-extension'),
         pytest.param('data/.profile', 'data/.profile.txt', id='dot-file-kept'),
         # A colon that is no scheme and no drive is part of the name: two such names never share one file
-        pytest.param('report:final.md', 'report_final.txt', id='colon-in-a-name-kept'),
-        pytest.param('notes:v2/doc.md', 'notes_v2/doc.txt', id='colon-in-a-folder-kept'),
-        pytest.param('file:///C:/x/y.md', 'x/y.txt', id='drive-after-a-scheme-dropped'),
+        pytest.param('report:final.md', 'report_final.md.txt', id='colon-in-a-name-kept'),
+        pytest.param('notes:v2/doc.md', 'notes_v2/doc.md.txt', id='colon-in-a-folder-kept'),
+        pytest.param('file:///C:/x/y.md', 'x/y.md.txt', id='drive-after-a-scheme-dropped'),
     ],
 )
 def test_relative_target_path(source, expected):
     assert relative_target_path(source) == expected
+
+
+def test_two_sources_that_differ_only_by_extension_are_written_to_two_files():
+    """
+    The whole source name is kept and ``.txt`` is added to it.
+
+    With the extension replaced, ``report.pdf`` and ``report.docx`` in one folder both became ``report.txt`` and
+    the second object's text replaced the first's on the share.
+    """
+    written = {relative_target_path(source) for source in ('scan/report.pdf', 'scan/report.docx', 'scan/report')}
+
+    assert written == {'scan/report.pdf.txt', 'scan/report.docx.txt', 'scan/report.txt'}
 
 
 @pytest.mark.parametrize(

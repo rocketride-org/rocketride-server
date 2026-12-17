@@ -513,8 +513,10 @@ class MiscCommands(DAPConn):
             # Every engine refuses the engine's $ENV[...] macro at every start (task_engine.hosted_refusal), so
             # validate says so too, each named as written. A NaN or an infinity is no JSON (the CLI's reader, the
             # TypeScript client and the engine's reader refuse it), so validate names each where it sits too, as
-            # publish refuses it
-            field_errors = engine_env_macro_errors(as_pipeline) + non_finite_number_errors(as_pipeline)
+            # publish refuses it. The numbers are those of the document as written, its notes included: the
+            # notes are saved and published with it
+            numbered = written if 'components' in pipeline else as_pipeline
+            field_errors = engine_env_macro_errors(as_pipeline) + non_finite_number_errors(numbered)
             if field_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + field_errors
