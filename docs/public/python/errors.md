@@ -27,6 +27,8 @@ What the SDK raises, when, and how to catch it.
 
 With a `request_timeout` on the client or a timeout on the call, a request the server does not take and answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. The timeout covers sending the request as well as waiting for its answer, so a server that has stopped reading cannot hold a send past it; a streamed write's frames are held to the client's `request_timeout` the same way. With neither (the default), it waits for an answer.
 
+If the connection is not open within `connect(timeout=<ms>)` (in milliseconds; 180 seconds by default), `connect()` raises `ConnectionError` with the message `Connection timeout after <n>ms: no answer from <address> while opening the connection (TCP connect, TLS or the WebSocket handshake)`, where `<address>` is the WebSocket address the client dialled (for example `wss://api.rocketride.ai/task/service`). Any other failure to open the connection says `Failed to connect to <address>: <reason>`; a refused handshake's reason includes the server's HTTP status. A `user:password@` in the URI is left out of these messages, the reason included.
+
 `disconnect()` waits at most 5 seconds for the server to take and answer `deauth`, then closes the connection anyway; that timeout does not raise, though a failure while closing the connection still can.
 
 A refused login raises `AuthenticationException`, and the server ends that connection; the client closes it too, and the next `login()` or `connect()` opens a new one. The server takes at most five logins on one connection (`CONST_AUTH_MAX_ATTEMPTS_PER_CONN`): the sixth is refused, and that connection ends with it.

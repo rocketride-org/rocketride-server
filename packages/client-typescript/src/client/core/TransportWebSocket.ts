@@ -166,7 +166,7 @@ export class TransportWebSocket extends TransportBase {
 	private async _openEpoch(epoch: ConnectionEpoch, timeout?: number): Promise<void> {
 		const effectiveTimeout = timeout ?? CONST_SOCKET_TIMEOUT * 1000;
 		epoch.timeout = setTimeout(() => {
-			void this._handlePreOpenFailure(epoch, new Error(`Connection timeout after ${effectiveTimeout}ms`));
+			void this._handlePreOpenFailure(epoch, new Error(`Connection timeout after ${effectiveTimeout}ms: no answer from ${epoch.uri} while opening the connection (TCP connect, TLS or the WebSocket handshake)`));
 		}, effectiveTimeout);
 		this._connectionTimeout = epoch.timeout;
 
