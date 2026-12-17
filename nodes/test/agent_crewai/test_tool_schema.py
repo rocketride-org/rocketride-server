@@ -333,6 +333,41 @@ class TestNestedSchema:
         assert shown['default'] == tag['default']
         assert shown['anyOf'][0]['examples'] == tag['examples']
 
+    def test_budget_limits_repeated_reference_text_across_arguments(self, monkeypatch):
+        # Even a handful of references can repeat a long description or enum across the prompt.
+        monkeypatch.setattr(crewai_base, '_MAX_TOOL_DETAIL_CHARS', 1000)
+        ref = {'type': 'string', '$ref': '#/$defs/Code'}
+        schema = {
+            'type': 'object',
+            'properties': {'first': ref, 'second': ref, 'room': {'type': 'string', 'enum': ['STD', 'DLX']}},
+            '$defs': {'Code': {'type': 'string', 'enum': ['x' * 600]}},
+        }
+
+        assert 'enum' in _shown(schema, 'first')
+        assert 'enum' not in _shown(schema, 'second')
+        assert _shown(schema, 'second')['type'] == 'string'
+        assert _shown(schema, 'room')['enum'] == ['STD', 'DLX']
+
+    def test_small_reference_graph_cannot_repeat_a_long_enum_throughout_the_prompt(self):
+        defs = {
+            f'D{i}': {'type': 'object', 'properties': {k: {'$ref': f'#/$defs/D{i + 1}'} for k in ('left', 'right')}}
+            for i in range(6)
+        }
+        defs['D6'] = {'type': 'string', 'enum': [f'product-classification-{i:03}' for i in range(100)]}
+        schema = {
+            'type': 'object',
+            'properties': {'filters': {'$ref': '#/$defs/D0'}, 'guest': _GUEST},
+            'required': ['filters', 'guest'],
+            '$defs': defs,
+        }
+
+        model = _schema_of(schema)
+        props = model.model_json_schema()['properties']
+        assert 'properties' not in props['filters']
+        assert 'loyalty_id' in props['guest']['properties']
+        args = {'filters': {'left': {'right': 'x'}}, 'guest': {'name': 'Maria'}}
+        assert model.model_validate(args).model_dump() == args
+
     def test_references_are_replaced(self):
         schema = {
             'type': 'object',
