@@ -545,6 +545,12 @@ class ExecutionMixin(DAPClient):
             }
             result = await client.use(pipeline=config)
 
+            # This pipeline takes questions, so ask through chat(); a string
+            # given to send() is plain text, which nothing here listens for
+            question = Question()
+            question.addQuestion('Summarize the quarterly report')
+            response = await client.chat(token=result['token'], question=question)
+
         Pipeline Configuration Format (PipelineConfig):
             {
                 "schema": 2,

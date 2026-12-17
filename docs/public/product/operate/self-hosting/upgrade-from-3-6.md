@@ -120,6 +120,11 @@ original files and send each one again. Do not empty a collection whose files
 you no longer have; it stays searchable as it is, and only a file sent again
 after the upgrade appears in it twice.
 
+To keep a way back to 3.6, fill a new collection and leave the old one
+untouched until you no longer need it. 3.6 makes the old IDs again, so it
+cannot replace rows written after the upgrade, and a collection emptied in
+place is not restored by going back.
+
 ## Rewrite each component's configuration
 
 A 3.6 pipeline stored a `profile` key, a block named after the profile, and a
