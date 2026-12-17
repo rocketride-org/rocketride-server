@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: b3d49845ed8e3dc8ccfc764d8c8f3dfb5cf44a69
+// Source commit: 04318972e128d388d2e7c561300bdbf59ec44183
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1933,7 +1933,7 @@ export interface AgentNode {
     scopes: string[];
     /** The choices made for it. */
     choices: NodeChoices;
-    /** The node's component (`store_postgres`), when the server records it: what a Test for the node checks it needs. */
+    /** The node's component (`rocketride.postgres`), when the server records it: what a Test for the node checks it needs. */
     provider?: string;
 }
 /** An agent (a pipeline) with the nodes that need a connection (`agents`). */
@@ -2122,7 +2122,7 @@ export interface PipelineControlConnection {
 export interface PipelineComponent {
     /** Unique identifier for this component within the pipeline */
     id: string;
-    /** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+    /** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
     provider: string;
     /** Human-readable component name */
     name?: string;
@@ -4109,14 +4109,14 @@ export interface ServiceSecretField {
  * @example
  * ```typescript
  * const { services } = await client.getServices();
- * const ocr = services['ocr'];
+ * const ocr = services['rocketride.ocr'];
  * console.log(ocr.title, ocr.classType);
  * ```
  */
 export interface ServiceSummary {
     /** Human-readable display name. */
     title: string;
-    /** Protocol URI scheme (e.g. "filesys://", "agent_rocketride://"). */
+    /** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
     protocol: string;
     /** URL prefix used for default URL mapping. */
     prefix: string;
@@ -4229,7 +4229,7 @@ export interface ServiceDefinition extends ServiceSummary {
  * service summaries, the deduplicated icon table, and a version field.
  */
 export interface ServicesResponse {
-    /** Map of logical type name (e.g. "ocr", "filesys") to its summary. */
+    /** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
     services: Record<string, ServiceSummary>;
     /**
      * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
@@ -8875,7 +8875,7 @@ export declare class RocketRideClient extends DAPClient {
      * }
      *
      * // Render a node's icon
-     * const iconId = services['ocr']?.icon;
+     * const iconId = services['rocketride.ocr']?.icon;
      * if (iconId && icons?.[iconId]) {
      *   renderSvg(icons[iconId]);
      * }
@@ -8889,7 +8889,7 @@ export declare class RocketRideClient extends DAPClient {
      * the summary fields plus the dynamic configuration sections (schema +
      * UI schema per section) the configure panel needs.
      *
-     * @param service - Name of the service to retrieve (e.g., 'ocr', 'embed', 'chat')
+     * @param service - Full name of the service to retrieve (e.g., 'rocketride.ocr', 'rocketride.embedding_openai', 'rocketride.chat')
      * @returns Promise resolving to the service definition
      * @throws Error if the request fails or server returns an error — an
      *         unknown service name is an error, not an undefined result
@@ -8897,7 +8897,7 @@ export declare class RocketRideClient extends DAPClient {
      * @example
      * ```typescript
      * // Get OCR service definition (config sections included)
-     * const ocr = await client.getService('ocr');
+     * const ocr = await client.getService('rocketride.ocr');
      * console.log('OCR sections:', Object.keys(ocr));
      * ```
      */
