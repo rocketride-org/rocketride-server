@@ -426,7 +426,7 @@ Every value goes in one of three places:
    service through the connection chosen for it (Settings > Agent Connections; over MCP,
    `list_integrations` gives the setup steps). The node's own secret setting (`telegram`'s
    `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such
-   as `store_pinecone` (`apikey`) or `llm_bedrock` (`accessKey`, `secretKey`), has no connection:
+   as `llm_bedrock` (`accessKey`, `secretKey`), has no connection:
    its secret is written in its own setting. Google nodes sign in as a person with the
    node's own "Login with Google", which writes the token into the node's config (no variable
    carries it); Google Sheets can instead run as a service account on a Google Sheets connection

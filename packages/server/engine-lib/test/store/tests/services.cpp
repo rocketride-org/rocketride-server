@@ -2588,7 +2588,7 @@ Text registeredType() {
 // validate and written to the task file in plain text.
 //
 // WHAT THIS CASE ACTUALLY ASSERTS, since the list is not empty: that the
-// registered paths are EXACTLY the ones listed, 48 of them today. It is an
+// registered paths are EXACTLY the ones listed, 46 of them today. It is an
 // inventory, not a guarantee that no shipped node declares a secret - a new
 // path appearing fails it, which is the point, but a passing run means the
 // inventory matches and not that the inventory is empty. Emptying it is a
@@ -2598,8 +2598,8 @@ Text registeredType() {
 // It walks the REGISTERED map (def->flaggedPaths, SECURE entries) rather
 // than the service FILES, which matters: a walk of the files misses a secret
 // declared in a differently-named file (services.sharepoint.json) and one
-// inherited through a base definition (llm_bedrock's aws.*, pinecone's and
-// weaviate's vector.apikey), and both are registered here all the same.
+// inherited through a base definition (llm_bedrock's aws.*), and both are
+// registered here all the same.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::secretFieldsRemaining") {
     auto schemas = IServices::getServiceSchemas(true);
@@ -2643,7 +2643,8 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
     REQUIRE(unreadable.empty());
 
     // The 48 paths measured on the v3 tip a94fc79ed5, after #3765 moved
-    // eight onto connections. Each row is `<logical type> <registered path>`,
+    // eight onto connections, less the two that left with Pinecone's and
+    // Weaviate's keys (now their connections'). Each row is `<logical type> <registered path>`,
     // the spelling the engine registers, which is what a conversion deletes
     // here in the same change. Emptying this list is the gate on removing the
     // sealing: with it empty, the assertions below read "no shipped node
@@ -2666,7 +2667,6 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
         "mongodb host",
         "ms_sharepointcpp parameters.clientSecret",
         "opensearch basic.password",
-        "pinecone apikey",
         "telegram parameters.botToken",
         "text_output parameters.password",
         "tool_butterbase bearer",
@@ -2696,7 +2696,6 @@ TEST_CASE("store::Services::secretFieldsRemaining") {
         "tool_redis password",
         "tool_slack webhookUrl",
         "tool_tenki apikey",
-        "weaviate cloud.apikey",
     };
 
     // The list is EXACT, not a ceiling: it fails in both directions, so it

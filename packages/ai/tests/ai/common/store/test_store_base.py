@@ -8,9 +8,10 @@ lifecycle with a stubbed ``IEndpoint``/``glb``; a call's settings are the resolv
 params overlaid, as ``IInstance.settings`` builds them. The config is the real
 resolver's view of a converted definition registered with the engine: the
 chroma node (its server and key a connection's, its tenant and database
-configuration, no tool switches), the weaviate node (a selector that
-defaults to its local branch, with the key on its cloud branch) and
-the RocketRide vector node (both tool switches declared, off by default).
+configuration, no tool switches), the atlas node (its connection string,
+a secret, still a setting of its own, optional since a connection can
+stand in for it) and the RocketRide vector node (both tool switches
+declared, off by default).
 
 The behaviors pinned here are the ones a regression in this shared file could
 silently break across all nine store nodes at once, including the lane
@@ -87,7 +88,7 @@ def _make(conn_config=None, logical_type='chroma', cls=_TestableGlobal, store=No
     Chroma is the reference: a store whose collection is a per-call
     parameter and whose tenant and database are configuration (its server
     and key are its keyring connection's, as qdrant's and milvus's are). The
-    tests of a key still in a node's config use weaviate (``_keyed``).
+    tests of a secret still in a node's config use atlas (``_keyed``).
     """
     g = cls(store=store if store is not None else _FakeStore())
     g.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={'bag': 1}))
@@ -402,28 +403,29 @@ def test_a_switch_the_definition_does_not_declare_is_a_config_error():
 # ---------------------------------------------------------------------------
 
 
-def _cloud(apikey):
-    return {'profile': 'cloud', 'cloud': {'host': 'search.example.com', 'apikey': apikey}}
+def _written(secret):
+    """An atlas config whose connection string, a secret, is written in the node."""
+    return {'host': secret}
 
 
 def _keyed(conn_config):
-    """A global on the weaviate node, whose key is still its own config (on its cloud branch)."""
-    return _make(conn_config, logical_type='weaviate', cls=_TestableGlobal)
+    """A global on the atlas node (``mongodb``), whose connection string (a secret) is still its own config."""
+    return _make(conn_config, logical_type='mongodb', cls=_TestableGlobal)
 
 
-@pytest.mark.parametrize('apikey', ['a-real-key', '${ROCKETRIDE_WEAVIATE_KEY}'])
-def test_a_written_key_opens_the_store_as_written(apikey):
-    g = _keyed(_cloud(apikey))
+@pytest.mark.parametrize('secret', ['mongodb+srv://cluster0.example.mongodb.net/', '${ROCKETRIDE_ATLAS_URI}'])
+def test_a_written_key_opens_the_store_as_written(secret):
+    g = _keyed(_written(secret))
 
     g.beginGlobal()
     g.store_for(_call(g))
 
-    assert g.opened and g.opened_with[1]['apikey'] == apikey
+    assert g.opened and g.opened_with[1]['host'] == secret
 
 
-def test_a_branch_without_a_key_opens_the_store():
-    """The local branch has no key, and the store opens without one."""
-    g = _keyed({'profile': 'local'})
+def test_a_node_without_its_own_key_opens_the_store():
+    """Atlas's string is optional (a connection stands in for it), and the store opens without one."""
+    g = _keyed({})
 
     g.beginGlobal()
     g.store_for(_call(g))

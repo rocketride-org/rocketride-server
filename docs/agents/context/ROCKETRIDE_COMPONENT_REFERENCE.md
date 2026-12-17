@@ -409,9 +409,10 @@ holds the collection only, written in (a credential scope is never `${...}`):
 "config": { "collection": "my_collection" }
 ```
 
-`milvus` and `postgres` reach their servers through a connection too. The other vector stores
-keep their server settings in config, several of them profile-based (`chroma`, `pinecone`,
-`weaviate`); their schemas (`.rocketride/schema/<provider>.json`) give each one's fields.
+`milvus`, `postgres`, `chroma`, `astra_db`, `pinecone` and `weaviate` reach their servers through
+a connection too: the address and the key are the connection's, never the node's. `pinecone` and
+`weaviate` keep a `profile` in config (the index type; your own server or Weaviate Cloud); their
+schemas (`.rocketride/schema/<provider>.json`) give each one's fields.
 
 ### RocketRide Cloud Database Nodes
 
@@ -500,7 +501,7 @@ Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is 
 }
 ```
 
-- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `store_pinecone` or `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
+- **A secret (API key, token, password) is the node's connection.** A node that takes its credentials from a connection (one with a `credentials` block: most LLM, embedding and store nodes, and `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) gets its API key or password from the connection chosen for it in Settings > Agent Connections; the node's own secret setting (`telegram`'s `botToken`, `tool_masky`'s `apikey`) is left empty. A node with no `credentials` block, such as `llm_bedrock`, has no connection: its secret is written in its own setting. Google nodes sign in with the node's own "Login with Google", which writes the token into its `userAuth` field.
 - **Any other value is written in the node's setting:** model name, URL, collection, ids, paths, prompts.
 - **A value that should vary per request is a pipeline parameter:** a field the node marks `"param": true`, mapped in the pipeline's `parameters` and passed per call with `submit`/`pipe`/`send` params. Only a param field can be one, never a secret.
 

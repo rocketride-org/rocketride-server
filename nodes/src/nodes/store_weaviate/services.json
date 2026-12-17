@@ -61,7 +61,7 @@
 	//      Rendering hints to the UI which indicate which fields of
 	//      the configuration should be used to display information
 	//
-	"tile": ["Host: ${parameters.weaviate.${profile}.host}", "Collection: ${parameters.weaviate.collection}"],
+	"tile": ["Mode: ${parameters.weaviate.profile}", "Collection: ${parameters.weaviate.collection}"],
 	//
 	//	Optional:
 	//		As a pipe component, define what this pipe component takes
@@ -76,6 +76,15 @@
 	//
 	"test": {
 		"profiles": ["local"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node: the fields of the node's connection form, as
+		// rrext_credentials create takes them
+		//
+		"connection": {
+			// No key: the local test Weaviate takes none, and the node sends none
+			"fields": { "url": "http://localhost:8080", "scopes": ["ROCKETRIDE"] }
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -127,34 +136,38 @@
 	},
 	//
 	// Optional:
-	//     Local property definitions. The host type is the selector: host,
-	//     ports and the cloud-only key are branch-specific; the score,
-	//     collection and tool name are referenced by both branches, so they
-	//     are shared and stored flat.
+	//     Local property definitions. The node keeps only its host type (the
+	//     selector below), which says how the client connects; where Weaviate
+	//     answers, the gRPC port of an own server and the key are the fields
+	//     of the node's Weaviate connection (see "credentials" below). The
+	//     score, collection and tool name are referenced by both branches, so
+	//     they are shared and stored flat.
 	//
 	"propertyDefinitions": {
-		"weaviate.cloud.host": {
-			"base": "vector.host",
-			"description": "Enter the cluster address e.g. <your-instance-name>.weaviate.cloud",
+		"weaviate.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the Weaviate answers: the cluster URL for Weaviate Cloud (https://<your-instance>.weaviate.cloud), or your own server's address with its HTTP port (http://localhost:8080; a URL with no port is reached on 8080).",
+			"format": "url",
 			"required": true
 		},
-		"weaviate.local.host": {
-			"base": "vector.host",
-			"default": "localhost"
-		},
-		"weaviate.local.port": {
-			"base": "vector.port",
-			"type": "integer",
-			"default": 8080
-		},
-		"weaviate.local.grpc_port": {
+		"weaviate.grpcPort": {
 			"base": "vector.local.grpc_port",
 			"type": "integer",
+			"title": "gRPC Port",
+			"description": "Your own server's gRPC port; not used for Weaviate Cloud.",
 			"default": 50051
 		},
 		"weaviate.apikey": {
 			"base": "vector.apikey",
-			"required": true
+			"description": "The cluster's API key (Weaviate Cloud), or your own server's if it takes one. Weaviate Cloud needs one; leave it empty for your own server that takes none: the node then sends none."
+		},
+		"weaviate.scopes": {
+			"type": "array",
+			"title": "Collections",
+			"description": "The collections this connection may reach. With none listed it reaches none.",
+			"item": { "name": "collection", "type": "string", "title": "Collection" },
+			"default": []
 		},
 		"weaviate.serverName": {
 			"type": "string",
@@ -168,7 +181,9 @@
 	},
 	//
 	// Required:
-	//     Defines the properties shown in the node's config panel, in order
+	//     Defines the properties shown in the node's config panel, in order.
+	//     The host type stays the node's: it says how the client connects
+	//     (Weaviate Cloud, or an own server's REST and gRPC ports)
 	//
 	"properties": [
 		{
@@ -180,13 +195,25 @@
 			"enum": {
 				"local": {
 					"title": "Your own Weaviate server",
-					"properties": ["weaviate.local.host", "weaviate.local.port", "weaviate.local.grpc_port", { "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName"]
 				},
 				"cloud": {
 					"title": "Weaviate cloud server",
-					"properties": ["weaviate.cloud.host", "weaviate.apikey", { "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "weaviate.serverName"]
 				}
 			}
 		}
-	]
+	],
+	//
+	// Optional:
+	//     The fields of this node's own Weaviate connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('weaviate')
+	//
+	"credentials": {
+		"type": "weaviate",
+		"label": "Weaviate",
+		"description": "A Weaviate Cloud cluster or your own Weaviate server: its URL (your own server's with its HTTP port; a URL with no port is reached on 8080), the gRPC port of your own server, its API key if it takes one, and the collections the connection may reach.",
+		"properties": ["weaviate.url", "weaviate.grpcPort", "weaviate.apikey", "weaviate.scopes"],
+		"scopes": [{ "field": "collection", "perCall": true }]
+	}
 }
