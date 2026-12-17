@@ -29,7 +29,21 @@ from ai.modules.mcp.handlers import build_mcp_server
 from ai.modules.mcp.ratelimit import SlidingWindow
 from ai.modules.mcp.tooling import Outcome, ToolHints, ToolRegistry
 
-from .test_tool_layer import MODERN, FakeEngine, FakeSDK, PipeSDK, _Answer, _function, _payload, _pipe, _server
+from .test_tool_layer import (
+    MODERN,
+    FakeEngine,
+    FakeSDK,
+    PipeSDK,
+    _Answer,
+    _CancelTask,
+    _function,
+    _get,
+    _payload,
+    _pipe,
+    _server,
+    _Tasks,
+)
+from .test_upload_route import FILES, _call, _mcp_app, _put
 
 REQUIRED = ('$mcp_source', '$mcp_tool_name', '$mcp_is_error', '$mcp_duration_ms', '$session_id', '$mcp_server_name')
 USER = 'user-7f3a9-secret'
@@ -223,6 +237,7 @@ async def test_no_argument_value_result_query_private_pipe_user_or_credential_re
         'merger-plan.pdf',  # a file name
         'secret_function_zz',
         'secret-extra-value',
+        'secret-extra-key',  # an argument name the model made up, which InvalidArguments names
         'quarterly payroll forecast',  # query text
         'payroll',
         'hunter2xyz',  # a credential in an error
@@ -273,7 +288,9 @@ async def test_no_argument_value_result_query_private_pipe_user_or_credential_re
     errors = [e['properties'] for e in _named(events, '$mcp_tool_call') if e['properties']['$mcp_is_error']]
     assert len(errors) == 8
     assert [bool(p.get('$mcp_error_message')) for p in errors] == [p['rr_outcome'] in OWN_ERRORS for p in errors]
-    assert sum('$mcp_error_message' in p for p in errors) == 6
+    assert sum('$mcp_error_message' in p for p in errors) == 4
+    invalid = [p for p in errors if p['rr_outcome'] == 'InvalidArguments']
+    assert len(invalid) == 2 and all('$mcp_error_message' not in p for p in invalid)
     assert all(len(p.get('$mcp_error_message', '')) <= 200 for p in errors)
 
 
@@ -365,6 +382,65 @@ async def test_an_approval_prompt_is_rr_mcp_asked_and_only_the_completed_call_is
     [call] = _named(events, '$mcp_tool_call')
     assert asked['properties']['rr_permission'] == 'destructive' and '$mcp_is_error' not in asked['properties']
     assert call['properties']['rr_outcome'] == 'ok'
+
+
+@pytest.mark.asyncio
+async def test_a_task_is_rr_mcp_task_then_rr_mcp_task_done_with_how_the_run_ended(posthog):
+    sdk = _Who()
+    info = types.Implementation(name='agent-tasks', version='2')
+    async with Client(
+        build_mcp_server(lambda: _engine(sdk), local_engine=True), mode=MODERN, extensions=[_Tasks()], client_info=info
+    ) as client:
+        await client.call_tool('execute_read', _pipe({'text': 'confidential board memo'}))
+        sdk.gate.clear()
+        stopped = await client.session.call_tool('execute_read', _pipe({'text': 'stop me'}), allow_claimed=True)
+        while len(sdk.pipes) < 2:
+            await asyncio.sleep(0.001)
+        await _get(client.session, stopped.task_id, _CancelTask)
+        while (await _get(client.session, stopped.task_id))['status'] == 'working':
+            await asyncio.sleep(0.01)
+    events = posthog.events(5)
+    tasks = [event['properties'] for event in _named(events, 'rr_mcp_task')]
+    done = [event['properties'] for event in _named(events, 'rr_mcp_task_done')]
+
+    assert not _named(events, '$mcp_tool_call') and len(tasks) == 2
+    for props in tasks + done:
+        assert (props['$mcp_tool_name'], props['rr_kind'], props['rr_function'], props['rr_permission']) == (
+            'execute_read',
+            'pipe',
+            'private pipe',
+            'read',
+        )
+        assert props['$mcp_client_name'] == 'agent-tasks' and props['$groups'] == {'organization': 'org-42'}
+        assert isinstance(props['$mcp_duration_ms'], int) and props['rr_environment'] == 'develop'
+    assert [p['rr_outcome'] for p in tasks] == ['task', 'task']
+    assert [(p['rr_status'], p['rr_outcome']) for p in done] == [('completed', 'ok'), ('cancelled', 'cancelled')]
+    assert done[0]['$mcp_duration_ms'] >= tasks[0]['$mcp_duration_ms']
+    assert done[0]['$session_id'] == tasks[0]['$session_id']
+    assert 'confidential board memo' not in json.dumps(posthog.bodies).lower()
+
+
+@pytest.mark.asyncio
+async def test_an_upload_request_is_rr_mcp_upload_requested_and_its_confirming_call_says_so(posthog, monkeypatch):
+    file = {'id': 'file-secret-id', 'name': 'merger-plan.pdf', 'mimeType': 'application/pdf', 'size': 7}
+    async with _mcp_app(monkeypatch) as (app, files):
+        asked = await _call(app, {'path': 'up/merger-plan.pdf', 'file': file}, FILES)
+        early = await _call(
+            app, {'path': 'up/merger-plan.pdf', 'file': file}, FILES, requestState=asked['requestState']
+        )
+        target = asked['uploads'][0]
+        await _put(app, target['url'], b'pdfdata', headers=target['headers'])
+        done = await _call(app, {'path': 'up/merger-plan.pdf', 'file': file}, FILES, requestState=asked['requestState'])
+        events = posthog.events(3)
+    [requested] = [event['properties'] for event in _named(events, 'rr_mcp_upload_requested')]
+    calls = [event['properties'] for event in _named(events, '$mcp_tool_call')]
+
+    assert asked['resultType'] == 'upload_required' and early['isError'] and not done['isError']
+    assert requested['$mcp_tool_name'] == 'upload_file' and isinstance(requested['$mcp_duration_ms'], int)
+    assert requested['rr_environment'] and requested['$session_id'] and '$mcp_is_error' not in requested
+    assert [(p['rr_upload'], p['rr_outcome']) for p in calls] == [('failed', 'NotFound'), ('completed', 'ok')]
+    sent = json.dumps(posthog.bodies)
+    assert all(secret not in sent for secret in ('merger-plan', 'file-secret-id', 'pdfdata', target['url']))
 
 
 @pytest.mark.asyncio

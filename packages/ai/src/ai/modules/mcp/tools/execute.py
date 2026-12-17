@@ -358,6 +358,7 @@ async def _run_pipe(call: ToolCall, tool: str, args: ExecuteArgs) -> Any:
 async def _handed(call: ToolCall, run: Any) -> Any:
     """The answer for a run handed to the runner: a task for an app that takes one, else the 45-second answer."""
     if wants_task(call.request):
+        call.facts['run'] = run
         return call.runs.created(run)
     return await call.runs.answer(run)
 

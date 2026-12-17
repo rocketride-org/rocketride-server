@@ -5,8 +5,10 @@
 on the call (:func:`found`). Events use the names and fields PostHog's MCP Analytics view reads
 (``$mcp_tool_call`` with ``$mcp_source``), plus our own ``rr_*`` fields. A call that ends in an
 approval prompt goes out as ``rr_mcp_asked``, an unknown tool as ``rr_mcp_unknown_tool`` without
-its name, and a task handle or an upload request is not sent: PostHog counts the call that
-completes it.
+its name. A pipe run handed back as an MCP task goes out as ``rr_mcp_task`` (PostHog says not to
+count a task handle as a tool call), then ``rr_mcp_task_done`` with its final status when the run
+ends; ``upload_file``'s request for the file goes out as ``rr_mcp_upload_requested``, and the call
+that confirms it carries ``rr_upload``.
 
 Names, not content: an event holds the tool, the function, an ``@public`` pipe's address (any
 other pipe is ``private pipe``), kind, permission, outcome and duration, the client's name, and the
@@ -59,11 +61,11 @@ PRIVATE_PIPE = 'private pipe'
 # The failures whose message is the server's own wording around names, ids and paths, which
 # ``_scrubbed`` cuts out. Any other failure (an engine, node or provider error, or a message built
 # from what the engine holds) is sent with its type only: its text can carry content.
+# ``InvalidArguments`` is not one: its message names the argument keys a model chose.
 OWN_ERRORS = frozenset(
     {
         'UnknownFunction',
         'WrongTool',
-        'InvalidArguments',
         'RateLimited',
         'Declined',
         'Timeout',
@@ -137,7 +139,7 @@ def record(
         ended: ``time.monotonic()`` when it finished.
     """
     try:
-        if outcome in ('task', 'upload_required') or not enabled():
+        if not enabled():
             return
         seconds = max(0.0, ended - started)
         common = {
@@ -157,13 +159,22 @@ def record(
             _enqueue({**common, 'event': 'rr_mcp_unknown_tool'})
             return
         facts = getattr(call, 'facts', None) or {}
+        if outcome == 'upload_required':
+            more = {'$mcp_tool_name': listed.name[:NAME_CHARS], '$mcp_duration_ms': round(seconds * 1000)}
+            _enqueue({**common, 'event': 'rr_mcp_upload_requested', 'more': more})
+            return
         properties = {
             '$mcp_tool_name': listed.name[:NAME_CHARS],
             '$mcp_duration_ms': round(seconds * 1000),
             'rr_outcome': outcome,
             'rr_permission': _permission(listed),
             **_called(call, facts),
+            **({'rr_upload': facts['upload']} if 'upload' in facts else {}),
         }
+        if outcome == 'task':
+            _enqueue({**common, 'event': 'rr_mcp_task', 'more': properties})
+            _when_done(facts.get('run'), common, properties, started)
+            return
         if outcome == 'asked':
             _enqueue({**common, 'event': 'rr_mcp_asked', 'more': properties})
             return
@@ -182,6 +193,27 @@ def record(
             )
     except Exception:  # noqa: BLE001 - analytics never fails a call
         logger.debug('MCP analytics event not recorded', exc_info=True)
+
+
+def _when_done(run: Any, common: Dict[str, Any], properties: Dict[str, Any], started: float) -> None:
+    """Queue ``rr_mcp_task_done`` when ``run``'s runner ends: its final status and the time since the call."""
+    worker = getattr(run, 'worker', None)
+    if worker is None:
+        return
+
+    def done(task: Any) -> None:
+        try:
+            status = 'cancelled' if task.cancelled() else run.status
+            payload = run.outcome.payload if run.outcome is not None else {}
+            outcome = ('ok' if payload.get('ok') else payload.get('error_type')) if status == 'completed' else status
+            seconds = max(0.0, time.monotonic() - started)
+            more = {**properties, 'rr_status': status, 'rr_outcome': outcome, '$mcp_duration_ms': round(seconds * 1000)}
+            now = datetime.now(timezone.utc).isoformat()
+            _enqueue({**common, 'timestamp': now, 'event': 'rr_mcp_task_done', 'more': more})
+        except Exception:  # noqa: BLE001 - analytics never fails a run
+            logger.debug('MCP task end not recorded', exc_info=True)
+
+    worker.add_done_callback(done)
 
 
 async def remember_client(ctx: Any, call_next: Any) -> Any:

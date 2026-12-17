@@ -69,7 +69,8 @@ class ToolCall:
         runs: The pipe runner (``runs.Runs``).
         function: The function or pipe an execute tool ran, set by the handler for the call log.
         facts: What usage analytics may name beyond the log (``analytics.py``): ``public`` when a
-            pipe ran from ``@public``, and search's result counts.
+            pipe ran from ``@public``, search's result counts, the ``run`` a task reports, and
+            ``upload`` on the call that confirms an upload.
     """
 
     args: Any
