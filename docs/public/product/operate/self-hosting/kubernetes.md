@@ -171,13 +171,71 @@ after the first upgrade.
 The saved connections are written to the engine's home folder, which is an
 `emptyDir`: they are lost with the pod (deleted, evicted, rescheduled, or
 replaced by an upgrade), and with more than one replica each pod holds its
-own. To keep them, mount a PersistentVolumeClaim you create at
-`/home/rocketride/.rocketlib`, through `engine.volumes` and
-`engine.volumeMounts`. The pod's `fsGroup` (1000) makes it writable by the
-engine:
+own. To keep them, put `/home/rocketride/.rocketlib` on a
+PersistentVolumeClaim you create (`rocketride-connections` below).
+
+The engine reads saved connections only from a `.rocketlib` folder that its
+own user (uid 1000) owns and that no other user can write in. The root of a
+claim is not such a folder: on most storage it belongs to root, and the pod's
+`fsGroup` (1000) gives its group write permission. So mount a folder inside
+the claim, made by uid 1000 with mode 700, never the claim itself. Make that
+folder once, before the install, with a pod of your own (use the engine image
+tag you deploy):
+
+```yaml
+# rocketride-connections-init.yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rocketride-connections-init
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+    - name: init
+      image: ghcr.io/rocketride-org/rocketride-engine:<tag>
+      command: ['sh', '-c', "mkdir -m 700 /claim/rocketlib && stat -c '%a %u:%g %n' /claim/rocketlib"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: connections
+          mountPath: /claim
+  volumes:
+    - name: connections
+      persistentVolumeClaim:
+        claimName: rocketride-connections
+```
+
+```bash
+kubectl apply -n <namespace> -f rocketride-connections-init.yaml
+kubectl wait -n <namespace> --for=jsonpath='{.status.phase}'=Succeeded pod/rocketride-connections-init --timeout=300s
+kubectl logs -n <namespace> rocketride-connections-init
+kubectl delete pod -n <namespace> rocketride-connections-init
+```
+
+The log line is `700 1000:1000 /claim/rocketlib` (or `2700`: the set-group-ID
+bit the claim's root passes on does no harm). When the pod fails instead,
+`mkdir` says why: `Permission denied` means your storage does not apply
+`fsGroup`, so make the folder from the storage side (owned by `1000:1000`,
+mode 700); `File exists` means it is already there, which is fine when its
+mode and owner are those above.
+
+Then mount that folder, and set `fsGroupChangePolicy: OnRootMismatch`. With
+Kubernetes' default (`Always`), every pod start gives the group write
+permission on every folder in the claim, and the engine then refuses the
+folder; `OnRootMismatch` does so only while the claim's root lacks it, which
+the pod above already settled:
 
 ```yaml
 engine:
+  podSecurityContext:
+    fsGroupChangePolicy: OnRootMismatch
   volumes:
     - name: connections
       persistentVolumeClaim:
@@ -185,7 +243,23 @@ engine:
   volumeMounts:
     - name: connections
       mountPath: /home/rocketride/.rocketlib
+      subPath: rocketlib
 ```
+
+An engine that refuses the folder still starts, with no saved connections:
+every node that needs one fails until the folder is fixed. It logs one warning
+at start, which names the folder and the reason:
+
+```text
+The server has no keyring, so no node can use a credential: CredentialsFileError("The keyring folder /home/rocketride/.rocketlib can be written by other users (mode 2770), so saved connections in it are not read: make it a folder of the server's user that only that user can write in (chmod 700)")
+```
+
+The other reasons are `is owned by uid 0, not by the server's user (uid 1000)`
+(the claim's root, or a folder root made: make it again as above) and
+`is a symbolic link`. For the mode, run
+`kubectl exec -n <namespace> deploy/<release fullname>-engine -- chmod 700 /home/rocketride/.rocketlib`,
+then delete the pod (`kubectl delete pod -n <namespace> <pod>`): the engine
+reads the folder only at start, and the Deployment starts a new pod.
 
 A `ReadWriteOnce` claim attaches to one node, so the old pod must let go of it
 before the new one starts. On the chart's own store (no `RR_STORE_URL` in
