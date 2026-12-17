@@ -817,11 +817,15 @@ check_dependencies() {
     is_el_family && el_family=1
 
     # Package set = shared LINUX_DEPS column + any clang packages select_system_clang
-    # chose. For a versioned apt clang install, drop the distro's unversioned
-    # libc++1/libc++abi1 — the versioned libc++1-N in CLANG_PKGS supersedes them.
+    # chose. Drop the distro's unversioned libc++1/libc++abi1 when the versioned
+    # libc++1-N/libc++abi1-N of the clang in use, or of the in-range system clang
+    # left for the tarball, is chosen or installed: where N is not the distro's
+    # default, installing the unversioned one removes it, and libc++-N-dev with it.
     local pkgs=() p
     while IFS= read -r p; do
-        if [ -n "$CLANG_ALT_VERSION" ] && { [ "$p" = "libc++1" ] || [ "$p" = "libc++abi1" ]; }; then continue; fi
+        if { [ "$p" = "libc++1" ] || [ "$p" = "libc++abi1" ]; } && \
+           { [ -n "$CLANG_ALT_VERSION" ] || dep_installed "$mgr" "$p-$CLANG_VERSION" || \
+             { [ -n "$INSTALLED_CLANG" ] && dep_installed "$mgr" "$p-$INSTALLED_CLANG"; }; }; then continue; fi
         # libcxx/libcxxabi/llvm-libunwind are Fedora-only and bundled inside the
         # LLVM tarball the EL leg downloads — RHEL/EL packages none of them.
         if [ "$el_family" = 1 ] && { [ "$p" = "libcxx" ] || [ "$p" = "libcxxabi" ] || [ "$p" = "llvm-libunwind" ]; }; then continue; fi
