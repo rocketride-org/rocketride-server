@@ -36,6 +36,7 @@ schema text, and the exact empty-dict regression.
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 import types
 from collections.abc import Iterator
@@ -215,6 +216,117 @@ def _is_typed(prop: dict) -> bool:
     if 'type' in prop:
         return True
     return any('type' in variant for variant in prop.get('anyOf', []))
+
+
+# ---------------------------------------------------------------------------
+# Nested fields and allowed values reach the prompt
+# ---------------------------------------------------------------------------
+
+_GUEST = {
+    'type': 'object',
+    'required': ['name'],
+    'properties': {
+        'name': {'type': 'string'},
+        'loyalty_id': {'type': 'string', 'description': 'Loyalty number.'},
+    },
+}
+_BOOKING = {
+    'type': 'object',
+    'required': ['guest', 'room'],
+    'properties': {
+        'guest': _GUEST,
+        'room': {'type': 'string', 'enum': ['DLX', 'STD'], 'description': 'Room code.'},
+        'extras': {
+            'type': 'array',
+            'items': {'type': 'object', 'required': ['code'], 'properties': {'code': {'enum': ['PARKING', 'SPA']}}},
+        },
+    },
+}
+
+
+def _shown(input_schema, name):
+    """What the generated model shows for one argument, with the null branch of an optional one removed."""
+    prop = _schema_of(input_schema).model_json_schema()['properties'][name]
+    return next((v for v in prop.get('anyOf', []) if v.get('type') != 'null'), prop)
+
+
+class TestNestedSchema:
+    """CrewAI showed a nested object as ``{"type": "object"}``, so the model left its fields out."""
+
+    def test_nested_fields_are_shown(self):
+        guest = _shown(_BOOKING, 'guest')
+        assert guest['properties']['name'] == {'type': 'string'}
+        assert guest['properties']['loyalty_id']['type'] == 'string'
+
+    def test_an_optional_nested_field_says_so(self):
+        """CrewAI's renderer lists every nested field as required."""
+        guest = _shown(_BOOKING, 'guest')
+        assert guest['properties']['loyalty_id']['description'] == 'Optional. Loyalty number.'
+        assert 'description' not in guest['properties']['name']
+
+    def test_allowed_values_are_shown(self):
+        assert _shown(_BOOKING, 'room')['enum'] == ['DLX', 'STD']
+
+    def test_array_items_are_shown(self):
+        items = _shown(_BOOKING, 'extras')['items']
+        assert items['properties']['code']['enum'] == ['PARKING', 'SPA']
+
+    def test_references_are_replaced(self):
+        schema = {
+            'type': 'object',
+            'required': ['guest'],
+            'properties': {'guest': {'$ref': '#/$defs/Guest'}},
+            '$defs': {'Guest': {**_GUEST, 'description': 'Who stays.'}},
+        }
+        guest = _shown(schema, 'guest')
+        assert guest['properties']['name'] == {'type': 'string'}
+        assert guest['description'] == 'Who stays.'
+        assert '$ref' not in str(guest)
+
+    def test_a_type_that_holds_itself_ends(self):
+        schema = {
+            'type': 'object',
+            'properties': {'tree': {'$ref': '#/$defs/Node'}},
+            '$defs': {
+                'Node': {
+                    'type': 'object',
+                    'properties': {'children': {'type': 'array', 'items': {'$ref': '#/$defs/Node'}}},
+                }
+            },
+        }
+        assert _shown(schema, 'tree')['properties']['children']['items'] == {'type': 'object'}
+
+    @pytest.mark.parametrize('ref', ['#/$defs/Missing', 'https://example.com/guest.json'])
+    def test_a_reference_that_cannot_be_followed_leaves_the_plain_type(self, ref):
+        schema = {'type': 'object', 'required': ['guest'], 'properties': {'guest': {'type': 'object', '$ref': ref}}}
+        assert _shown(schema, 'guest')['type'] == 'object'
+        assert '$ref' not in str(_shown(schema, 'guest'))
+
+    def test_a_reference_that_also_declares_fields_leaves_the_plain_type(self):
+        """Both sets of fields apply: showing only one would hide the other from the model."""
+        guest = {'$ref': '#/$defs/Guest', 'properties': {'tag': {'type': 'string'}}, 'required': ['tag']}
+        schema = {'type': 'object', 'required': ['guest'], 'properties': {'guest': guest}, '$defs': {'Guest': _GUEST}}
+        assert 'properties' not in _shown(schema, 'guest')
+
+    def test_references_that_double_at_each_step_are_not_expanded(self):
+        defs = {
+            f'D{i}': {'type': 'object', 'properties': {k: {'$ref': f'#/$defs/D{i + 1}'} for k in ('a', 'b')}}
+            for i in range(40)
+        }
+        defs['D40'] = {'type': 'string'}
+        schema = {'type': 'object', 'required': ['x'], 'properties': {'x': {'$ref': '#/$defs/D0'}}, '$defs': defs}
+        assert 'properties' not in _shown(schema, 'x')
+        assert _schema_of(schema).model_validate({'x': {'a': 1}}).x == {'a': 1}
+
+    def test_validation_stays_as_loose_as_before(self):
+        """The host tool judges nested values: refusing them here would hide its own message."""
+        given = {'guest': {'loyalty_id': 7, 'extra': True}, 'room': 'PENTHOUSE', 'extras': [{'code': 'x'}]}
+        assert _schema_of(_BOOKING).model_validate(given).model_dump() == given
+
+    def test_the_tools_own_schema_is_not_changed(self):
+        before = json.dumps(_BOOKING)
+        _schema_of(_BOOKING).model_json_schema()
+        assert json.dumps(_BOOKING) == before
 
 
 # ---------------------------------------------------------------------------
