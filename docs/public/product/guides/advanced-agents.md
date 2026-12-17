@@ -103,7 +103,9 @@ The guardrails node can check for:
   always run both; under **Custom** each has its own switch, on by default,
   and a check that is switched off does not run.
 - Harmful content, ungrounded answers and oversized input (the **Strict**
-  profile, or each one switched on under **Custom**).
+  profile, or each one switched on under **Custom**). Oversized input has no
+  switch under Custom: it is checked once **Max input length (chars)** or
+  **Max tokens (estimate)** is set above 0, and both are 0 there by default.
 - Outputs that fail a format constraint (`json`, `markdown`, `bullet_list` or
   `numbered_list`), set under **Strict** or **Custom**.
 
@@ -118,7 +120,8 @@ Block acts only on what a check finds. The ungrounded-answer check compares an
 answer with the documents that have reached the node's `documents` lane by the
 time the answer is checked. With nothing wired to that lane, or when the
 answer arrives before any non-blank document has, the check is skipped and
-the answer passes, under any policy mode. Wire the retrieved documents to the
+the answer passes that check, under any policy mode; the node's other checks
+still run on it and can still withhold it. Wire the retrieved documents to the
 guardrails node as well as the answers, upstream of the answer, so they
 arrive first.
 
