@@ -272,12 +272,14 @@ def test_startup_raises_when_webhook_setup_fails(monkeypatch):
 
     `_startup` does `import aiohttp` then `aiohttp.ClientSession()` BEFORE
     reaching the webhook check we want to exercise. In production the import
-    resolves because `IGlobal.beginGlobal()` ran `depends(requirements.txt)`
-    first and pip-installed `aiohttp`. Unit tests bypass that lifecycle. The
-    test doesn't actually need real aiohttp: `_setup_webhook` is stubbed to
-    return False, so the session is never used. Stubbing
-    `sys.modules['aiohttp']` for the test's duration lets the function reach
-    the webhook-failure branch under test.
+    resolves because `IEndpoint.py` ran `depends(requirements.txt)` as it
+    loaded and installed `aiohttp`. The tests in this directory make
+    `depends()` a no-op (conftest.py), so nothing is installed for them.
+    The test doesn't actually need real aiohttp:
+    `_setup_webhook` is stubbed to return False, so the session is never used.
+    Stubbing `sys.modules['aiohttp']` for the test's duration lets the
+    function reach the webhook-failure branch under test. Same pattern
+    `test_contracts.py:579-580` uses for other engine dependencies.
     """
     monkeypatch.setitem(sys.modules, 'aiohttp', MagicMock(name='aiohttp-stub'))
 

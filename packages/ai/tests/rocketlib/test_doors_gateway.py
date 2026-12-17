@@ -1297,7 +1297,8 @@ def test_loopback_database_refuses_a_chain_and_transaction_control(loopback):
 
 def test_loopback_a_timeout_in_the_transaction_ends_it_and_nothing_of_it_is_committed(loopback):
     # End to end on SQLite: a statement stopped for time inside the transaction rolls the whole transaction back,
-    # the node is told so (not_committed), and what it sends next is no part of it
+    # the node is told so (not_committed), and what it sends next is refused until it acknowledges that: a
+    # statement run then would be outside the transaction and saved by itself
     db = NodeDatabase('cid')
     db.execute('CREATE TABLE t (n INTEGER)')
     db.begin()
@@ -1306,10 +1307,44 @@ def test_loopback_a_timeout_in_the_transaction_ends_it_and_nothing_of_it_is_comm
     with pytest.raises(DoorQueryError) as caught:
         db.execute(endless, timeout=0.3)
     assert caught.value.kind == 'not_committed' and db.in_transaction is False
-    assert db.read('SELECT count(*) AS n FROM t')['rows'] == [{'n': 0}]
+    with pytest.raises(DoorQueryError) as later:
+        db.execute('INSERT INTO t VALUES (2)')
+    assert later.value.kind == 'aborted' and db.in_transaction is False
+    # The commit is the acknowledgment, and says nothing was committed; the door works again after it
     with pytest.raises(DoorQueryError) as commit:
         db.commit()
-    assert commit.value.kind == 'no_transaction' and db.in_transaction is False
+    assert commit.value.kind == 'aborted_commit' and db.in_transaction is False
+    assert db.read('SELECT count(*) AS n FROM t')['rows'] == [{'n': 0}]
+    with pytest.raises(DoorQueryError) as again:
+        db.commit()
+    assert again.value.kind == 'no_transaction' and db.in_transaction is False
+
+
+def test_loopback_a_statement_sqlite_rolled_the_transaction_back_with_ends_the_nodes_record_too(loopback):
+    # SQLite's INSERT OR ROLLBACK ends the whole transaction with the failed statement. The node's record of the
+    # transaction follows the server's: none is open, so begin opens a new one there (and acknowledges the end),
+    # and a generated read reaches the server, which refuses it until the end is acknowledged
+    from ai.common.database.door_session import DoorSqlSession
+    from ai.common.database.db_connection import TransactionAbortedError, TransactionNotCommittedError
+
+    db = NodeDatabase('cid')
+    session = DoorSqlSession(db, name='user')
+    db.execute('CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)')
+    session.begin()
+    session.execute("INSERT INTO t VALUES (1, 'a')", None, 'object', 10)
+    with pytest.raises(TransactionNotCommittedError) as caught:
+        session.execute("INSERT OR ROLLBACK INTO t VALUES (1, 'dup')", None, 'object', 10)
+    # The database's own words travel with the end of the transaction
+    assert 'UNIQUE' in str(caught.value) and 'rolled back the whole transaction' in str(caught.value)
+    assert db.in_transaction is False and session.in_transaction is False
+    with pytest.raises(TransactionAbortedError, match='ended in a failure'):
+        session.read('SELECT count(*) AS n FROM t')
+    # begin acknowledges the end and opens a new transaction, which commits as any other
+    session.begin()
+    assert db.in_transaction is True
+    session.execute("INSERT INTO t VALUES (2, 'b')", None, 'object', 10)
+    session.finish(commit=True)
+    assert session.read('SELECT id FROM t') == [{'id': 2}]
 
 
 def _chunk(object_id, chunk_id, content, embedding, parent):

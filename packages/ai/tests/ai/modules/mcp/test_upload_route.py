@@ -136,12 +136,16 @@ def test_registry_remove_by_either_handle_drops_the_tasks_nonces_and_keeps_the_o
 
 
 def test_registry_eviction_drops_the_evicted_tasks_nonces(monkeypatch):
+    """A link left unused past a run's default idle ttl no longer holds its run: evicted, its nonce dies with it."""
     monkeypatch.setattr(registry_mod, 'MAX_TASKS', 2)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
     tasks = TaskRegistry()
     tasks.add(ADDRESS, instance='c1')
     nonce = tasks.issue_upload_nonce(ADDRESS, None)
     tasks.add('b.proj.src', instance='c2')
-    tasks.add('c.proj.src', instance='c3')  # evicts ADDRESS
+    clock[0] += registry_mod.UPLOAD_LINK_IDLE_SECONDS + 1
+    tasks.add('c.proj.src', instance='c3')  # the lapsed link's run is the oldest: it goes
     assert tasks.get(ADDRESS) is None
     assert tasks.consume_upload_nonce(nonce) is None
 
@@ -170,6 +174,159 @@ def test_registry_caps_live_nonces_per_task_oldest_first(monkeypatch):
     assert tasks.consume_upload_nonce(first) is None
     assert tasks.consume_upload_nonce(second) is not None
     assert tasks.consume_upload_nonce(third) is not None
+
+
+def test_registry_eviction_spares_a_run_whose_upload_link_is_live(monkeypatch):
+    """A full tracker makes room from runs holding no live link: one more run never kills a caller's link."""
+    monkeypatch.setattr(registry_mod, 'MAX_TASKS', 2)
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+    nonce = tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+    tasks.add('b.proj.src', instance='c2')
+    tasks.add('c.proj.src', instance='c3')  # the oldest run WITHOUT a link goes
+    assert tasks.get('b.proj.src') is None
+    assert tasks.consume_upload_nonce(nonce) == {'token': ADDRESS, 'instance': 'c1', 'caller_auth': 'rr_a'}
+
+
+def test_registry_eviction_spares_a_run_whose_link_is_being_redeemed(monkeypatch):
+    """An upload under way holds no unspent nonce, yet its run must still be tracked to get the next link."""
+    monkeypatch.setattr(registry_mod, 'MAX_TASKS', 2)
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+    bound = tasks.consume_upload_nonce(tasks.issue_upload_nonce(ADDRESS, 'rr_a'))
+    tasks.add('b.proj.src', instance='c2')
+    tasks.add('c.proj.src', instance='c3')
+    assert tasks.get(ADDRESS) is not None
+    assert tasks.issue_upload_nonce(ADDRESS, 'rr_a', instance=bound['instance'])
+
+
+def test_registry_refuses_a_new_link_when_every_link_slot_is_live(monkeypatch):
+    """Past the cap on runs holding live links the NEW link is refused; the live ones keep working."""
+    monkeypatch.setattr(registry_mod, 'MAX_TASKS', 4)
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 2)
+    tasks = TaskRegistry()
+    for address, instance in ((ADDRESS, 'c1'), ('b.proj.src', 'c2'), ('c.proj.src', 'c3')):
+        tasks.add(address, instance=instance)
+    first = tasks.issue_upload_nonce(ADDRESS, None)
+    second = tasks.issue_upload_nonce('b.proj.src', None)
+    with pytest.raises(registry_mod.UploadLinksFull, match='upload links'):
+        tasks.issue_upload_nonce('c.proj.src', None)
+    # the upload route answers such a refusal with no next link, never an error of its own
+    assert apps._replacement_nonce(tasks, 'c.proj.src', None, 'c3') is None
+    # a run already holding a link still gets its next one, and both live links still redeem
+    assert tasks.issue_upload_nonce(ADDRESS, None)
+    assert tasks.consume_upload_nonce(first) is not None
+    assert tasks.consume_upload_nonce(second) is not None
+
+
+def test_registry_refuses_one_caller_past_its_own_share_of_the_link_slots(monkeypatch):
+    """One caller holds at most its share of the slots: its next run is refused, another caller's is not."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS_PER_CALLER', 2, raising=False)
+    tasks = TaskRegistry()
+    for address, instance in ((ADDRESS, 'c1'), ('b.proj.src', 'c2'), ('c.proj.src', 'c3'), ('d.proj.src', 'c4')):
+        tasks.add(address, instance=instance)
+
+    # The caller fills its own share; a third run of its is refused with the limit named
+    first = tasks.issue_upload_nonce(ADDRESS, 'rr_greedy')
+    assert tasks.issue_upload_nonce('b.proj.src', 'rr_greedy')
+    with pytest.raises(registry_mod.UploadLinksFull, match='2 runs'):
+        tasks.issue_upload_nonce('c.proj.src', 'rr_greedy')
+
+    # Another caller is unaffected, and the greedy caller's held runs still renew
+    assert tasks.issue_upload_nonce('d.proj.src', 'rr_other')
+    assert tasks.issue_upload_nonce(ADDRESS, 'rr_greedy')
+    assert tasks.consume_upload_nonce(first) is not None
+
+
+def test_registry_an_upload_accepted_while_its_link_holds_a_slot_keeps_the_slot_for_its_next_link(monkeypatch):
+    """An upload redeemed just before its link window closes still gets the next link, the slot kept meanwhile."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS_PER_CALLER', 1, raising=False)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+    tasks.add('b.proj.src', instance='c2')
+    nonce = tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+
+    # The upload is redeemed one second before the window closes and is still forwarding when it does
+    clock[0] += registry_mod.UPLOAD_LINK_IDLE_SECONDS - 1
+    bound = tasks.consume_upload_nonce(nonce)
+    clock[0] += 2
+
+    # The caller's other run cannot take the slot meanwhile, and the upload's next link is issued
+    with pytest.raises(registry_mod.UploadLinksFull):
+        tasks.issue_upload_nonce('b.proj.src', 'rr_a')
+    assert tasks.issue_upload_nonce(ADDRESS, 'rr_a', instance=bound['instance'])
+
+
+def test_registry_a_link_redeemed_after_its_window_takes_no_slot_past_the_cap(monkeypatch):
+    """A lapsed link still redeems, but its upload takes no slot: a full server refuses its next link."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+    tasks.add('b.proj.src', instance='c2')
+    nonce = tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+
+    # The link lapses and another run takes the one slot; the lapsed link then redeems
+    clock[0] += registry_mod.UPLOAD_LINK_IDLE_SECONDS + 1
+    assert tasks.issue_upload_nonce('b.proj.src', 'rr_b')
+    assert tasks.consume_upload_nonce(nonce) is not None
+
+    # The redeemed upload holds no slot, so its next link is refused rather than taken past the cap
+    assert apps._replacement_nonce(tasks, ADDRESS, 'rr_a', 'c1') is None
+
+
+def test_registry_a_link_stops_holding_its_slot_once_its_runs_own_ttl_has_passed(monkeypatch):
+    """A run started with an idle ttl shorter than the link window has ended by then: its slot frees at that ttl."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1', ttl=5)
+    tasks.add('b.proj.src', instance='c2')
+    tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+
+    # Within the run's ttl its link holds the one slot
+    clock[0] += 4
+    with pytest.raises(registry_mod.UploadLinksFull):
+        tasks.issue_upload_nonce('b.proj.src', 'rr_b')
+
+    # Past it the run has ended on its own, and the slot is free for another run
+    clock[0] += 2
+    assert tasks.issue_upload_nonce('b.proj.src', 'rr_b')
+
+
+def test_registry_an_attach_to_the_same_run_keeps_the_ttl_it_was_started_with(monkeypatch):
+    """A use_existing attach does not restart the run: the ttl it was started with still bounds its link."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1', ttl=5)
+    tasks.add(ADDRESS, instance='c1', pipeline_ref='<inline>')  # the attach passes no ttl of its own
+    tasks.add('b.proj.src', instance='c2')
+    tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+
+    clock[0] += 6
+    assert tasks.issue_upload_nonce('b.proj.src', 'rr_b')
+
+
+@pytest.mark.parametrize('ttl', [0, None, registry_mod.UPLOAD_LINK_IDLE_SECONDS * 2])
+def test_registry_a_run_with_no_shorter_ttl_holds_its_slot_for_the_whole_link_window(monkeypatch, ttl):
+    """No ttl, ttl 0 (no timeout) or a ttl past the window: the link holds its slot for the full window."""
+    monkeypatch.setattr(registry_mod, 'MAX_UPLOAD_LINK_RUNS', 1)
+    clock = [1000.0]
+    monkeypatch.setattr(registry_mod, '_now', lambda: clock[0])
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1', ttl=ttl)
+    tasks.add('b.proj.src', instance='c2')
+    tasks.issue_upload_nonce(ADDRESS, 'rr_a')
+
+    clock[0] += registry_mod.UPLOAD_LINK_IDLE_SECONDS - 1
+    with pytest.raises(registry_mod.UploadLinksFull):
+        tasks.issue_upload_nonce('b.proj.src', 'rr_b')
 
 
 # --- the route, end to end on the real /mcp mount -------------------------
@@ -455,6 +612,49 @@ async def test_links_point_at_the_mcp_server_not_the_engine(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_port_0_server_hands_out_links_and_engine_clients_on_the_bound_port(monkeypatch):
+    """--port=0: the module is initialized before the bind; links and engine clients name the bound port."""
+    import ai.modules.mcp as mcp_module
+
+    from .conftest import FakeEngineClient, FakeWebServer
+
+    # Every engine client built, with the URI it was built for
+    built, uris = [], []
+
+    def _make(config, on_event=None):
+        uris.append(config['rocketride_uri'])
+        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        built.append(client)
+        return client
+
+    monkeypatch.setattr(mcp_module, 'make_engine_client', _make)
+
+    # A server configured with port 0 answers get_port() with 0 until uvicorn has bound
+    srv = FakeWebServer()
+    srv.config = {'host': '127.0.0.1', 'port': 0}
+    bound = {'port': 0}
+    srv.get_port = lambda: bound['port']
+    mcp_module.initModule(srv, {'mcp_dev_no_auth': True})
+    for handler in srv.app.router.on_startup:
+        await handler()
+    bound['port'] = 54321
+    try:
+        transport = httpx.ASGITransport(app=srv.app)
+        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as app:
+            started = await _start_dropper(app)
+            first = await _upload(app, started['upload_url'])
+    finally:
+        for handler in srv.app.router.on_shutdown:
+            await handler()
+
+    # The first link, the rotated one and every engine client name the bound port
+    assert started['upload_url'].startswith('http://127.0.0.1:54321/mcp/upload/')
+    assert first.status_code == 200, first.text
+    assert first.json()['upload_url'].startswith('http://127.0.0.1:54321/mcp/upload/')
+    assert uris and set(uris) == {'ws://127.0.0.1:54321'}
+
+
+@pytest.mark.asyncio
 async def test_declared_oversize_is_refused_before_the_nonce_is_spent(monkeypatch):
     monkeypatch.setattr(apps, 'MAX_UPLOAD_BYTES', 16)
     built = []
@@ -726,8 +926,16 @@ async def test_a_body_read_failure_after_a_fresh_launch_or_removal_carries_no_li
 
 # --- the run's liveness at upload time: one status lookup on the control id ---
 
-# The SDK's form of permission_denied: ``call`` raises the server's message as a RuntimeError
-_GONE = RuntimeError('Access denied: not your control, or it no longer exists')
+
+def _refused(message, code=None):
+    """The exception the SDK raises for an engine refusal: its message, and the server's code when it sent one."""
+    from rocketride.core.exceptions import CommandException
+
+    return CommandException({'success': False, 'message': message, **({'code': code} if code else {})})
+
+
+# The SDK's form of permission_denied: the server's message, with the code TASK_PERMISSION_DENIED
+_GONE = _refused('Access denied: not your control, or it no longer exists', 'TASK_PERMISSION_DENIED')
 
 
 async def _drive_liveness(status, *, tasks=None, nonce=None, between=None, lookup=None):
@@ -845,6 +1053,35 @@ async def test_a_status_call_that_gets_no_answer_is_503_and_keeps_the_nonce(fail
     # the retry, with the engine answering, lands
     code, body, client, tasks, _ = await _drive_liveness({'state': 3}, tasks=tasks, nonce=nonce)
     assert code == 200 and [s['token'] for s in client.sent] == ['c1']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'failure',
+    [
+        RuntimeError('engine error: the status could not be read'),
+        _refused('Internal error reading the task', 'TASK_INTERNAL'),
+        _refused('Access denied: not your control, or it no longer exists'),
+    ],
+    ids=['uncoded-runtime-error', 'other-code', 'refusal-without-code'],
+)
+async def test_an_engine_error_other_than_the_coded_permission_refusal_keeps_the_runs_links(failure):
+    """
+    Only TASK_PERMISSION_DENIED says the run is gone; any other engine error leaves its liveness unknown.
+
+    The answer is 503 with the same link, and the run's other links stay.
+    """
+    tasks = TaskRegistry()
+    tasks.add(ADDRESS, instance='c1')
+    sibling = tasks.issue_upload_nonce(ADDRESS, 'rr_x')  # an unused link for the same run
+
+    code, body, client, tasks, nonce = await _drive_liveness(failure, tasks=tasks)
+
+    assert code == 503 and body['status'] == 'Error', body
+    assert 'retry the same upload_url' in body['error']['error']
+    assert body['upload_url'] == f'http://mcp.test/mcp/upload/{nonce}'  # the SAME link: nothing spent
+    assert client.sent == []
+    assert tasks.has_upload_nonce(nonce) and tasks.has_upload_nonce(sibling)
 
 
 @pytest.mark.asyncio

@@ -70,7 +70,7 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
+from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, fold_path, run_to_end
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -92,6 +92,40 @@ MAX_HANDLES_PER_CONNECTION = 64
 # at every upgrade — BUMP THIS whenever a claim's meaning changes, and the
 # handler will refuse the older generation instead of misreading it.
 FETCH_CLAIM_VERSION = 2
+
+
+def fetch_signing_key() -> str:
+    """
+    Return the key that signs and verifies ``/task/fetch`` claims.
+
+    The one reader of ``RR_SIGNING_KEY``: the minting side (``mint_directory_url``,
+    ``FileStore.get_url``) and the verifying side (``ai.modules.task.fetch``)
+    both call it, so they cannot resolve different keys. The value is the
+    operator's, or the one the engine's web server drew for this process as it
+    was constructed (``ai.web.server._ensure_signing_key``). There is no
+    default: a key anyone could know would let them sign a claim for any
+    stored path.
+
+    Returns:
+        The non-empty signing key.
+
+    Raises:
+        RuntimeError: If no key is set, which means no engine web server has
+            been constructed in this process.
+    """
+    import os
+
+    # Read at every call, not cached: the web server publishes the key in the
+    # environment as it is constructed, which may be after this module loads.
+    # An empty value is no key, since an empty HMAC secret signs for anyone.
+    signing_key = os.environ.get('RR_SIGNING_KEY', '')
+    if not signing_key:
+        raise RuntimeError(
+            'RR_SIGNING_KEY is not set — configure it in .env or ensure'
+            ' the web server has started before generating or serving fetch URLs'
+        )
+    return signing_key
+
 
 # Characters forbidden inside any single path segment. ':' blocks Windows
 # drive-letter syntax (C:\...) from leaking through after the '\\' -> '/'
@@ -144,21 +178,19 @@ def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, 
 
     Raises:
         ValueError:   If ``expires_in`` is not positive.
-        RuntimeError: If ``RR_BASE_URL`` is not configured.
+        RuntimeError: If ``RR_BASE_URL`` is not configured, or no signing
+                      key is set (see ``fetch_signing_key``).
     """
     import os
     import time
 
     import jwt
 
-    from ai.constants import CONST_DEFAULT_SIGNING_KEY
-
     if expires_in <= 0:
         raise ValueError('expires_in must be positive')
 
-    # Unset falls back to the self-describing development default so a fresh
-    # install works out of the box; production replaces it via .env/.config.
-    signing_key = os.environ.get('RR_SIGNING_KEY', '') or CONST_DEFAULT_SIGNING_KEY
+    # The operator's key or this process's own; with neither, nothing is minted
+    signing_key = fetch_signing_key()
 
     # Directory claim: `dir` (not `path`) so the fetch handler knows the
     # capability covers a subtree, gated by the same claim generation.
@@ -251,10 +283,93 @@ def _audit_crossing(ctx: 'RequestContext', client_id: str, target: str) -> None:
     debug(f'AUDIT storage crossing (sys.admin): client={client_id} conn={getattr(ctx, "conn_id", None)} -> {target}')
 
 
-def _system_tree(rest: str) -> 'Optional[str]':
-    """Return the system-tree name when ``rest`` enters one, else None."""
+def _system_tree(rest: str, fold_names: bool = False) -> 'Optional[str]':
+    """
+    Return the system-tree name when ``rest`` enters one, else None.
+
+    Args:
+        rest: The path under its scope root.
+        fold_names: The store may answer names that differ only in letter
+            case or Unicode form as one folder (``IStore.folds_names``): the
+            first segment is compared folded (``store.fold_path``), so
+            ``.Deployments`` enters ``.deployments`` there. An object store
+            keeps the spellings apart, and compares them exactly.
+
+    Returns:
+        The system tree's own name (``.logs``, ``.deployments``), or None.
+    """
     first = rest.split('/', 1)[0] if rest else ''
+    # Where the store folds names, every spelling it answers as a system tree is that tree
+    if fold_names:
+        folded = fold_path(first)
+        return next((tree for tree in sorted(SYSTEM_TREES) if fold_path(tree) == folded), None)
     return first if first in SYSTEM_TREES else None
+
+
+# An 8.3 short name as Windows generates one: a base of at most 8 characters that ends in `~` and a number
+# (`LOGS~1`, `DEPLOY~1`, `PROGRA~10`), then at most one dot and an extension of at most 3 characters
+# (`PROGRA~1.EXE`). Digits and the separators carry no case, so the match is the same in any letter case
+_WINDOWS_SHORT_NAME = re.compile(r'(?=[^.]{1,8}(?:\.|$))[^.]+~[0-9]+(?:\.[^.]{1,3})?')
+
+
+def _ends_in_dropped_character(segment: str) -> bool:
+    """
+    Return True when ``segment`` is a name that ends in a dot or a space.
+
+    Windows drops those characters when it opens a name (``.logs.`` opens
+    ``.logs``). The ``.`` segment is no name (``normalize_path`` collapses it).
+
+    Args:
+        segment: One segment of a normalized path.
+
+    Returns:
+        True for a name ending in ``.`` or a space, False otherwise.
+    """
+    return segment not in ('', '.') and segment != segment.rstrip('. ')
+
+
+def _refuse_windows_aliases(normalized: str, root: Root, fold_names: bool, drops_trailing_dots: bool = False) -> None:
+    """
+    Refuse a path whose folder or file the store opens as another name, past every check made on the spelling.
+
+    Two spellings do that, each where its own rule holds. A name ending in a
+    dot or a space opens the name without them where Windows' path rules
+    open it (``.logs./a.txt`` opens ``.logs/a.txt``): the filesystem store on
+    Windows, where no such name can be created either. On Linux and macOS
+    ``report.`` is a name of its own and stays reachable. An 8.3 short name
+    (``LOGS~1`` is ``.logs``) is answered by an NTFS volume itself, whichever
+    system mounts it, so the filesystem store, which may sit on one, refuses
+    it everywhere: every file there is named by its long name. An object
+    store keeps ``notes.``, ``Q1 `` and ``LOGS~1`` as names of their own.
+
+    Only what the store opens is read: the path under the root, and the id of
+    an ``=`` root (``teams/<tid>/files``). A root word (``@me``, ``@org``,
+    ``=team``) and a team name (``@QA~1``, which resolves to its team's id)
+    name no folder.
+
+    Args:
+        normalized: The path, through ``normalize_path``, for the message.
+        root: The path's root, through ``parse_scope``.
+        fold_names: The store answers names that differ only in letter case
+            or Unicode form as one (``IStore.folds_names``): it may sit on a
+            volume that answers short names.
+        drops_trailing_dots: The store opens a name ending in a dot or a
+            space as the name without them (``IStore.drops_trailing_dots``).
+
+    Raises:
+        ValueError: A folder or file name, or an id, ends in a dot or a space
+            on a store that drops them, or is an 8.3 short name on a store
+            that folds names.
+    """
+    # The names the store opens: an id root's id, then every segment of the path under the root
+    opened = ([root.ref] if root.by_id else []) + root.rest.split('/')
+    for segment in opened:
+        # A trailing dot or space is dropped when Windows opens the name, so the spelling reaches another name
+        if drops_trailing_dots and _ends_in_dropped_character(segment):
+            raise ValueError(f'Path contains a name that ends in "." or a space: {normalized}')
+        # A short name opens the long name it stands for, on a volume that may answer short names
+        if fold_names and _WINDOWS_SHORT_NAME.fullmatch(segment):
+            raise ValueError(f'Path contains a Windows short name ({segment}); use the long name: {normalized}')
 
 
 def normalize_path(path: str) -> str:
@@ -269,6 +384,12 @@ def normalize_path(path: str) -> str:
 
     Rules: backslashes become '/', leading slashes drop, '..' and control /
     reserved characters raise, empty and '.' segments collapse away.
+
+    A name ending in '.' or a space is a name of its own on an object store
+    (an existing ``notes.`` object stays readable there), and on a
+    filesystem store on Linux or macOS; the filesystem store on Windows,
+    which drops those characters, refuses it in ``resolve_scope``
+    (``_refuse_windows_aliases``), which knows the store.
 
     Raises:
         ValueError: On path traversal or invalid characters.
@@ -924,8 +1045,18 @@ def declared_roots(
             raise ValueError(
                 f'roots: {text!r} names no team or org tree (declare @<team>/..., =team/<tid>/... or @org/...)'
             )
-        if _system_tree(rest):
+        # A declaration names no store, so every spelling any store opens as a system tree is refused: each
+        # letter case and Unicode form, a name ending in a dot or a space, and a Windows short name
+        if _system_tree(rest, fold_names=True):
             raise PermissionError(f'roots: {text!r} enters a system tree')
+        if any(_ends_in_dropped_character(segment) for segment in rest.split('/')):
+            raise PermissionError(
+                f'roots: {text!r} names a folder ending in "." or a space, which may be a system tree'
+            )
+        if _WINDOWS_SHORT_NAME.fullmatch(rest.split('/', 1)[0]):
+            raise PermissionError(
+                f'roots: {text!r} names its folder by a Windows short name, which may be a system tree'
+            )
         refused = PermissionError(f"roots: {text!r} is outside what this run's owner may reach")
 
         # The org tree: the run's own org, for an org owner or an org admin
@@ -960,6 +1091,8 @@ def resolve_scope(
     client_id: str,
     normalized: str,
     engine_root: 'Optional[str]' = None,
+    fold_names: bool = False,
+    drops_trailing_dots: bool = False,
 ) -> 'tuple[str, str, str]':
     """Authorize and resolve a normalized path to its physical scope root.
 
@@ -989,14 +1122,35 @@ def resolve_scope(
         logs/deployments are reachable only through their domain APIs
         (rrext_log / rrext_deploy), never the file API.
 
+    Args:
+        ctx: The request's identity.
+        client_id: The account id plain paths anchor to.
+        normalized: The path, through ``normalize_path``.
+        engine_root: An engine context's ``.node-storage`` folder.
+        fold_names: The store answers names that differ only in letter case
+            or Unicode form as one (``IStore.folds_names``): a system tree
+            is then refused by every such spelling, and a Windows short name
+            is refused.
+        drops_trailing_dots: The store opens a name ending in a dot or a
+            space as the name without them (``IStore.drops_trailing_dots``):
+            such a name is then refused.
+
     Raises:
         PermissionError: Identity may not touch the addressed location (or
             the reference is unknown/foreign/ambiguous — uniform message).
-        ValueError: The path is not in the root grammar, or its root is no
-            storage place.
+        ValueError: The path is not in the root grammar, its root is no
+            storage place, or a folder or file name or an id in it ends in
+            a dot or a space on a store that drops them, or is a Windows
+            short name on a store that folds names (a team name is a lookup
+            name and is not read so).
     """
+    # The root first: a team name is looked up, never opened, so only what follows it names folders
     root = parse_scope(normalized)
     rest = root.rest
+
+    # A trailing dot or space, or a short name, opens another name on such a store, past every check below
+    _refuse_windows_aliases(normalized, root, fold_names, drops_trailing_dots)
+
     own = root.kind in (KIND_NONE, KIND_ME)
 
     # -- Engine (a node's self.files): most restricted — plain paths under .node-storage
@@ -1036,8 +1190,11 @@ def resolve_scope(
 
     # -- System trees: sys.admin may do anything, everyone else nothing ------
     # (Checked before scope resolution so the denial is uniform and early.)
-    if _system_tree(rest) and not is_sys_admin:
-        raise PermissionError(f'{_system_tree(rest)}/ is system-owned (use its API)')
+    # Compared as the store answers names: on a store that folds them, any
+    # spelling of a system tree's name is that tree
+    tree = _system_tree(rest, fold_names)
+    if tree and not is_sys_admin:
+        raise PermissionError(f'{tree}/ is system-owned (use its API)')
 
     # -- Own namespace: plain paths and @me/<rest> ---------------------------
     # Ownership IS the authorization: this branch resolves to the caller's
@@ -1417,10 +1574,11 @@ class FileStore:
 
     async def close_all_handles(self) -> None:
         """
-        Force-close all handles owned by this instance's connection.
+        Force-close all handles owned by this instance's connection, committing each open write.
 
         Store.close_all_handles(conn_id) is the disconnect-time cleanup that
-        covers every instance; this is the per-view convenience.
+        covers every instance (and discards a client's open writes); this is
+        the per-view convenience.
         """
         conn_id = self._ctx.conn_id
         handles_to_close = [h for h in self._handles.values() if h.connection_id == conn_id]
@@ -1475,6 +1633,9 @@ class FileStore:
         """
         Write raw bytes to a file.
 
+        A write that fails partway saves none of it: the file keeps the
+        content it had (a new file is not created).
+
         Args:
             path: Relative path within the account store.
             data: Raw bytes to write.
@@ -1487,7 +1648,8 @@ class FileStore:
             await self.write_chunk(handle_id, data)
             await self.close_write(handle_id)
         except Exception:
-            await self._force_close_handle(handle_id)
+            # Drop the handle unsaved: committing it would replace the file with the part written before the failure
+            await self._force_close_handle(handle_id, discard=True)
             raise
 
     async def put_bytes(self, path: str, data: bytes) -> int:
@@ -1495,11 +1657,11 @@ class FileStore:
         Write bytes to a file in ONE operation.
 
         The bytes twin of :meth:`put_json`, for the same reason: the handle
-        API that :meth:`write` uses leaves a committable handle while the
-        write is in flight, and a write CANCELLED there (a bounded stop) is
-        still committed later with whatever it had written. One request, one
-        backend write (``IStore.write_object``): it lands whole or not at
-        all. A cancel does not stop a request already sent: it may land after
+        API that :meth:`write` uses spreads the write over several backend
+        calls, and a write CANCELLED there (a bounded stop) leaves its handle
+        open, holding the path's write lock, until its connection's cleanup
+        discards it. One request, one backend write (``IStore.write_object``):
+        it lands whole or not at all. A cancel does not stop a request already sent: it may land after
         the caller gave up (the filesystem store's write runs to its end in
         a worker thread). Its callers write one path one at a time under the
         caller's own lock (the run log's writer), so an older write landing
@@ -1547,15 +1709,13 @@ class FileStore:
         Write a JSON value to a file in ONE operation, and say the version it now has.
 
         The handle API (open_write / write_chunk / close_write) spreads a
-        write across several round trips, and a handle that never reaches
-        close_write is still COMMITTED by disconnect cleanup — so a client
-        that dies between open and write replaces the file with whatever it
-        had buffered, which is nothing. That is how a workspace file became
-        zero bytes on a browser reload.
+        write across several round trips, and only its close_write saves it:
+        a handle that never reaches close_write is discarded by disconnect
+        cleanup, and the file keeps its old content.
 
-        This has no such window: one request, one backend write, no
-        intermediate state anything could commit on its behalf. A request
-        that never arrives leaves the file exactly as it was.
+        This takes one request, one backend write, with no open handle in
+        between. A request that never arrives leaves the file exactly as it
+        was.
 
         Deliberately NOT a temp-file-then-rename: object stores have no
         rename (a move is copy + delete — more round trips, no atomicity,
@@ -1611,9 +1771,9 @@ class FileStore:
         #    caller may not write is refused here, the same whatever is stored there
         #
         # Go through the raw store operation, not self.write(): the handle
-        # API registers a committable handle that disconnect cleanup would
-        # commit mid-write — the exact window this method exists to close.
-        # The shared write lock is held for the whole backend write.
+        # API spreads the write over several backend calls with a handle
+        # open between them, and the conditional writes need one backend
+        # call. The shared write lock is held for the whole backend write.
         full_path = self._full_path(path)
         if full_path in self._write_locks:
             raise StorageError(f'File already open for writing: {path}')
@@ -2157,13 +2317,18 @@ class FileStore:
             if handle.path == prefix.rstrip('/') or handle.path.startswith(prefix):
                 raise StorageError(f'Cannot modify: handle open under {prefix}')
 
-    async def _force_close_handle(self, handle_id: str) -> None:
-        """Force-close a handle, committing any written data. Best-effort.
+    async def _force_close_handle(self, handle_id: str, *, discard: bool = False) -> None:
+        """Force-close a handle. Best-effort.
 
         Delegates to the owning Store's single per-handle teardown sequence
         (shared with disconnect-time Store.close_all_handles).
+
+        Args:
+            handle_id: The handle to close (unknown or already closed: nothing happens).
+            discard: True drops a write handle's data uncommitted (the file keeps
+                its old content); False commits it. A read handle closes the same either way.
         """
-        await self._owner._teardown_handle(self._handles.get(handle_id))
+        await self._owner._teardown_handle(self._handles.get(handle_id), discard=discard)
 
     @staticmethod
     def _validate_path(path: str) -> str:
@@ -2193,8 +2358,9 @@ class FileStore:
 
         Raises:
             ValueError: If ``expires_in`` is not positive.
-            RuntimeError: If ``RR_BASE_URL`` is not configured and the
-                backend requires a locally-signed URL.
+            RuntimeError: If the backend requires a locally-signed URL and
+                ``RR_BASE_URL`` is not configured or no signing key is set
+                (see ``fetch_signing_key``).
         """
         import os
 
@@ -2218,12 +2384,8 @@ class FileStore:
         import time
         import jwt
 
-        from ai.constants import CONST_DEFAULT_SIGNING_KEY
-
-        # Unset falls back to the self-describing development default so a
-        # fresh install works out of the box; production replaces it via
-        # .env/.config.
-        signing_key = os.environ.get('RR_SIGNING_KEY', '') or CONST_DEFAULT_SIGNING_KEY
+        # The operator's key or this process's own; with neither, nothing is minted
+        signing_key = fetch_signing_key()
 
         # The claim carries the RESOLVED physical store path, not the wire
         # spelling: authorization already ran above (_full_path under THIS
@@ -2269,8 +2431,16 @@ class FileStore:
         """
         validated = self._validate_path(path)
         # resolve_scope hands back the kind it parsed — no second parse; the
-        # scope-root guards key off (kind, rest).
-        kind, scope_root, rest = resolve_scope(self._ctx, self._client_id, validated, engine_root=self._root)
+        # scope-root guards key off (kind, rest). The system trees are judged
+        # as this store answers names: folded where it may fold them, a trailing dot dropped where it drops one
+        kind, scope_root, rest = resolve_scope(
+            self._ctx,
+            self._client_id,
+            validated,
+            engine_root=self._root,
+            fold_names=self._store.folds_names,
+            drops_trailing_dots=self._store.drops_trailing_dots,
+        )
         full = f'{scope_root}/{rest}' if rest else scope_root
         return full, kind, rest
 

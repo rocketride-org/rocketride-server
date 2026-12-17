@@ -349,6 +349,68 @@ async def test_the_store_serves_only_ready_versions(catalog, engines, deployment
     assert (pinned.owner_id, pinned.orgId, pinned.teamId) == ('user-z', 'org-2', '')
 
 
+async def test_a_failed_version_is_never_started_or_read_by_name(catalog, engines, deployments):
+    """A version whose deploy failed is served by no rung, so a call naming it is refused on every mode."""
+    deployments.deploy('=team/team-1', version=2)
+    _rail(deployments, 1, 'failed')
+    controller = _team_reader(['task.data', 'task.control'])
+    ts = _server()
+    for mode in (RESOLVE_START, RESOLVE_READ):
+        with pytest.raises(TaskError) as excinfo:
+            await ts.resolve_target(controller, f'{ADDRESS}:1', 'task.data', mode=mode)
+        assert excinfo.value.code == TaskError.NOT_REGISTERED, mode
+        assert 'failed' in str(excinfo.value) and excinfo.value.rungsTried == ['@team'], mode
+    assert list(ts._task_control) == []
+
+
+async def test_a_caller_who_may_not_use_a_version_learns_nothing_of_its_deploy_failing(catalog, engines, deployments):
+    """A member without task.control, naming a failed version, gets the refusal a healthy version gets them."""
+    deployments.deploy('=team/team-1', version=2)
+    _rail(deployments, 1, 'failed')
+    _rail(deployments, 3, 'private')
+    reader = _team_reader(['task.data'])
+    ts = _server()
+    refusals = []
+    for version in (1, 3):
+        with pytest.raises(Exception) as excinfo:
+            await _resolve(ts, f'{ADDRESS}:{version}', reader, 'task.data')
+        refusals.append(excinfo.value)
+    failed, healthy = refusals
+    assert type(failed) is type(healthy) and isinstance(failed, PermissionError)
+    assert getattr(failed, 'code', None) == getattr(healthy, 'code', None)
+    assert str(failed) == str(healthy).replace('Version 3', 'Version 1')
+    assert 'fail' not in str(failed)
+    assert list(ts._task_control) == []
+
+
+async def test_a_public_caller_naming_a_failed_version_gets_the_not_ready_refusal(catalog, engines, deployments):
+    """On @public a failed version is refused as any version that is not ready, never named as failed."""
+    deployments.publish(version=2)
+    _rail(deployments, 1, 'failed')
+    stranger = _caller('user-z', dev_team='team-z', teams=('team-z',), org='org-2', developer_id='globex')
+    with pytest.raises(PermissionError, match='only ready versions') as excinfo:
+        await _resolve(_server(), f'@public/{ADDRESS}:1', stranger, 'task.data')
+    assert 'fail' not in str(excinfo.value)
+
+
+async def test_a_deleted_versions_live_pinned_run_is_not_reached_by_name(catalog, engines, deployments):
+    """A version leaves the rail on delete: a call naming it is refused, though a pinned run of it still runs."""
+    deployments.deploy('=team/team-1', version=2)
+    _rail(deployments, 1, 'ready')
+    controller = _team_reader(['task.data', 'task.control'])
+    ts = _server()
+    pinned = await _resolve(ts, f'{ADDRESS}:1', controller, 'task.data')
+    assert pinned.live and pinned.version == 1
+
+    # The delete forgets the version on the rail; the run it started is not stopped by it
+    del deployments.states[('org-1', 'acme.docBrain', 1)]
+    del deployments.artifacts[('org-1', 'acme.docBrain', 1)]
+    with pytest.raises(TaskError) as excinfo:
+        await _resolve(ts, f'{ADDRESS}:1', controller, 'task.data')
+    assert excinfo.value.code == TaskError.NOT_REGISTERED and 'no version 1' in str(excinfo.value)
+    assert (await _resolve(ts, ADDRESS, controller, 'task.data')).version == 2
+
+
 async def test_the_store_never_runs_a_version_that_declares_roots(catalog, engines, deployments):
     """Plan 2.5: a version selector reaches the store's ready versions, never one that declares roots."""
     deployments.publish(version=2)
@@ -525,17 +587,22 @@ async def test_a_version_call_passes_over_another_versions_live_sources(catalog,
         _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1', source=s)
         for s in ('webhook_1', 'prompt_1')
     ]
+    from ai.account.pipe_deploy import resolve_pins
+
+    reader = _team_reader(['task.data'])
+    # Runs of the team's publication, as its start stamps them
+    [published] = (await resolve_pins('pipe', reader, 'acme.docBrain', rungs=('team',), teams=('team-1',))).pins
     for control in old:
         control.version = 1
-    reader = _team_reader(['task.data'])
+        control.deployment = published.deployment
 
     resolution = await ts.resolve_target(reader, 'acme.docBrain:2', 'task.data', mode=RESOLVE_READ)
     assert resolution.control is None and resolution.pin.version == 2
 
-    # Without a version the rung's two live sources stand
-    with pytest.raises(TaskError) as excinfo:
-        await ts.resolve_target(reader, '=team/team-1/acme.docBrain', 'task.data', mode=RESOLVE_READ)
-    assert excinfo.value.code == TaskError.SOURCE_REQUIRED
+    # Without a version the address is the published version's default, webhook_1: its version 1 run is the
+    # one a start moves to version 2, so a read describes version 2; prompt_1's run is no source of it
+    resolution = await ts.resolve_target(reader, '=team/team-1/acme.docBrain', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.pin.version == 2
 
     for control in old:
         ts._unregister_control(control)
@@ -778,6 +845,384 @@ async def test_a_read_describes_the_version_a_start_would_move_the_run_to(catalo
     assert control.version == 1 and _instructions(control) == ['v1']
 
 
+# =============================================================================
+# A PROMOTION TO ANOTHER SOURCE: THE BARE NAME FOLLOWS THE PUBLISHED VERSION
+# =============================================================================
+
+
+def _renamed_source(instructions):
+    """The webhook -> prompt pipeline whose source is ``webhook_2``: it has no ``webhook_1``."""
+    pipeline = _pipeline(instructions=[instructions])
+    pipeline['components'][0]['id'] = 'webhook_2'
+    pipeline['components'][1]['input'][0]['from'] = 'webhook_2'
+    pipeline['source'] = 'webhook_2'
+    return pipeline
+
+
+async def _moved_to_another_source(ts, deployments, reader):
+    """Version 1's run on ``webhook_1`` (still live), then version 2's on ``webhook_2``, each started by the bare name."""
+    _promote(deployments, 1, 'v1')
+    old = await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+    deployments.deploy('=team/team-1', version=2, pipeline=_renamed_source('v2'))
+    new = await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+    return old, new
+
+
+async def test_a_promotion_to_another_source_moves_the_bare_name_to_it(catalog, engines, deployments):
+    """The run of the version no longer published stays live and never makes the bare name ambiguous."""
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    old, new = await _moved_to_another_source(ts, deployments, reader)
+    assert (old.address, old.version) == (ADDRESS, 1)
+    assert (new.address, new.version) == ('acme.docBrain.webhook_2', 2)
+
+    # Every later bare call, a read as a start, is answered by the published version's run
+    for _ in range(2):
+        assert await _resolve(ts, 'acme.docBrain', reader, 'task.data') is new
+    resolution = await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is new
+
+    # The run of version 1 is untouched: registered, live, on its version, for the requests open on it
+    assert ts._task_control.get(old.key) is old and old.live
+    assert old.version == 1 and _instructions(old) == ['v1']
+    assert sorted(ts._task_control) == sorted([old.key, new.key])
+
+
+async def test_a_source_the_published_version_dropped_is_refused_as_any_absent_source(catalog, engines, deployments):
+    """A call naming the source version 2 no longer has is not registered, its live version 1 run notwithstanding."""
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    await _moved_to_another_source(ts, deployments, reader)
+
+    for address in (ADDRESS, 'acme.docBrain.never_there'):
+        with pytest.raises(TaskError) as excinfo:
+            await _resolve(ts, address, reader, 'task.data')
+        assert (excinfo.value.code, excinfo.value.address) == (TaskError.NOT_REGISTERED, address)
+
+
+async def test_a_rollback_moves_the_bare_name_back_to_the_earlier_versions_source(catalog, engines, deployments):
+    """Version 1 published again: its run, still live, answers the bare name; version 2's no longer counts."""
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    old, new = await _moved_to_another_source(ts, deployments, reader)
+
+    _promote(deployments, 1, 'v1')
+    for _ in range(2):
+        assert await _resolve(ts, 'acme.docBrain', reader, 'task.data') is old
+    assert old.version == 1 and new.version == 2 and new.live
+
+    # With version 1's run gone, the bare name starts version 1's source again
+    await ts.stop_task(old.key)
+    again = await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+    assert again is not new and (again.address, again.version) == (ADDRESS, 1)
+
+
+# =============================================================================
+# A BARE NAME MEANS THE DEFAULT SOURCE OF THE VERSION THE RUNG PUBLISHES
+# =============================================================================
+
+
+def _no_default():
+    """The webhook -> prompt artifact with no ``source`` and both components marked as sources: it has no default."""
+    pipeline = _pipeline()
+    del pipeline['source']
+    for component in pipeline['components']:
+        component['config']['mode'] = 'Source'
+    return pipeline
+
+
+def _live_team_sources(ts, *sources, version=2):
+    """The caller's live team-1 controls of acme.docBrain, one per source, each running ``version``."""
+    controls = {}
+    for source in sources:
+        control = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1', source=source)
+        control.version = version
+        controls[source] = control
+    return controls
+
+
+async def _answer(ts, target, account, mode):
+    """The control ``target`` resolves to in ``mode`` for ``account``, or the code of the refusal it meets."""
+    try:
+        return (await ts.resolve_target(account, target, 'task.data', mode=mode)).control
+    except TaskError as e:
+        return e.code
+
+
+def _two_webhooks(default, instructions):
+    """webhook_1 and webhook_2 both feed the prompt; ``default`` is the artifact's ``source``."""
+    pipeline = _pipeline(instructions=[instructions], extra={'id': 'webhook_2', 'provider': 'webhook', 'config': {}})
+    pipeline['components'][1]['input'].append({'lane': 'questions', 'from': 'webhook_2'})
+    pipeline['source'] = default
+    return pipeline
+
+
+async def test_the_default_sources_run_answers_a_bare_name_among_several_live_sources(catalog, engines, deployments):
+    """The published version's default is webhook_1: its run answers every verb, prompt_1's live run notwithstanding."""
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reader = _team_reader(['task.data'])
+
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        resolution = await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)
+        assert resolution.control is live['webhook_1'], mode
+
+    # The other live source is reached by naming it
+    assert await _attach(ts, 'acme.docBrain.prompt_1', reader, 'task.data') is live['prompt_1']
+
+
+async def test_a_call_naming_the_published_version_also_means_its_default_source(catalog, engines, deployments):
+    """``:2`` on the published version is an ordinary call held to it: its default's run answers every verb."""
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reader = _team_reader(['task.data'])
+
+    for target in ('acme.docBrain:2', '@Team-1/acme.docBrain:2'):
+        for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+            assert await _answer(ts, target, reader, mode) is live['webhook_1'], (target, mode)
+
+    # A source named beside the version is still that source
+    assert await _attach(ts, 'acme.docBrain.prompt_1:2', reader, 'task.data') is live['prompt_1']
+
+
+def _promoted_after_the_version_is_read(monkeypatch, deployments, change='promote'):
+    """
+    Each call re-arms: version 2 is published, and the rung moves on once a read has seen version 2.
+
+    Args:
+        change: ``promote`` moves the rung to version 3; ``withdraw`` removes the publication.
+
+    Returns:
+        ``arm()``: publish version 2 again and change the rung on the next read of it.
+    """
+    from ai.modules.task import task_server as task_server_module
+
+    read = task_server_module.resolve_pins
+    armed = []
+
+    async def promoting(*args, **kwargs):
+        # The call reads version 2 as published; the publisher acts before the call reads the rung again
+        pins = await read(*args, **kwargs)
+        if armed and pins.first is not None and pins.first.version == 2:
+            armed.clear()
+            if change == 'promote':
+                deployments.deploy('=team/team-1', version=3, pipeline=_pipeline(instructions=['v3']))
+            else:
+                del deployments.deployments[('org-1', '=team/team-1', 'acme.docBrain')]
+        return pins
+
+    def arm():
+        deployments.deploy('=team/team-1', version=2)
+        armed.append(True)
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', promoting)
+    return arm
+
+
+@pytest.mark.parametrize('change', ['promote', 'withdraw'])
+async def test_a_call_naming_the_published_version_keeps_its_default_across_a_promotion(
+    monkeypatch, catalog, engines, deployments, change
+):
+    """``:2`` read version 2 as published, then the rung moved on: version 2's default still answers every verb."""
+    ts = _server()
+    live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reader = _team_reader(['task.data'])
+    arm = _promoted_after_the_version_is_read(monkeypatch, deployments, change)
+
+    for target in ('acme.docBrain:2', '@Team-1/acme.docBrain:2'):
+        for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+            arm()
+            assert await _answer(ts, target, reader, mode) is live['webhook_1'], (target, mode)
+
+
+async def test_a_call_naming_the_published_version_never_reaches_another_source_across_a_promotion(
+    monkeypatch, catalog, engines, deployments
+):
+    """Only prompt_1 runs version 2 and the rung moves to 3 mid-call: ``:2`` still means webhook_1, never prompt_1."""
+    ts = _server()
+    live = _live_team_sources(ts, 'prompt_1')
+    controller = _team_reader(['task.data', 'task.control'])
+    arm = _promoted_after_the_version_is_read(monkeypatch, deployments)
+
+    # A read describes version 2's default, and runs nothing
+    arm()
+    resolution = await ts.resolve_target(controller, 'acme.docBrain:2', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.pin.version == 2
+    assert resolution.artifact.get('source') == 'webhook_1'
+
+    # A start runs version 2's default; prompt_1's run is untouched
+    arm()
+    started = await _resolve(ts, 'acme.docBrain:2', controller, 'task.data')
+    assert (started.source, started.version) == ('webhook_1', 2) and started is not live['prompt_1']
+
+    # A named source still bypasses the default
+    arm()
+    assert await _attach(ts, 'acme.docBrain.prompt_1:2', controller, 'task.data') is live['prompt_1']
+
+
+async def test_a_pipe_with_no_default_still_needs_a_source_among_several_live_ones(catalog, engines, deployments):
+    """No ``source`` and no single marked source: two live sources of the published version are refused by name."""
+    deployments.deploy('=team/team-1', version=2, pipeline=_no_default())
+    ts = _server()
+    _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reader = _team_reader(['task.data'])
+
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        with pytest.raises(TaskError) as excinfo:
+            await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)
+        assert excinfo.value.code == TaskError.SOURCE_REQUIRED, mode
+        assert excinfo.value.sources == ['prompt_1', 'webhook_1'], mode
+
+
+async def test_a_pipe_with_no_default_answers_its_published_versions_one_live_source_on_every_verb(
+    catalog, engines, deployments
+):
+    """No default, webhook_1 still on version 1 and prompt_1 on version 2: the published version's run answers an
+    attach as it answers a read and a start; the version 1 run makes nothing ambiguous.
+    """
+    deployments.deploy('=team/team-1', version=2, pipeline=_no_default())
+    ts = _server()
+    live = _live_team_sources(ts, 'prompt_1')
+    live.update(_live_team_sources(ts, 'webhook_1', version=1))
+    reader = _team_reader(['task.data'])
+
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        resolution = await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)
+        assert resolution.control is live['prompt_1'], mode
+
+    # Two live sources of the published version itself still need a name, on an attach as on a start
+    live['webhook_1'].version = 2
+    for mode in (RESOLVE_START, RESOLVE_ATTACH):
+        with pytest.raises(TaskError) as excinfo:
+            await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)
+        assert excinfo.value.code == TaskError.SOURCE_REQUIRED, mode
+
+
+async def test_an_attach_walks_on_past_a_rung_whose_live_runs_are_all_of_an_earlier_version(
+    catalog, engines, deployments
+):
+    """No default, both team runs still on version 1 and none on version 2: the team rung has no run of the name,
+    so an attach goes on to the caller's org run, as it would past a team rung with no run at all.
+    """
+    deployments.deploy('=team/team-1', version=2, pipeline=_no_default())
+    ts = _server()
+    _live_team_sources(ts, 'webhook_1', 'prompt_1', version=1)
+    org = _control(ts, run_kind='deploy', owner_kind='org', team_id='', source='webhook_1')
+    reader = _team_reader(['task.data'])
+
+    assert await _answer(ts, 'acme.docBrain', reader, RESOLVE_ATTACH) is org
+
+
+async def test_a_bare_name_starts_the_default_beside_a_live_run_of_another_source(catalog, engines, deployments):
+    """Only prompt_1 runs: the bare name still means webhook_1 and starts it; prompt_1's run is untouched."""
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    prompt = _live_team_sources(ts, 'prompt_1')['prompt_1']
+    reader = _team_reader(['task.data'])
+
+    # Nothing runs the default: an attach finds nothing, a read describes the publication
+    with pytest.raises(TaskError) as excinfo:
+        await _attach(ts, 'acme.docBrain', reader, 'task.data')
+    assert excinfo.value.code == TaskError.NOT_REGISTERED
+    resolution = await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.pin.version == 2
+
+    # A start runs the default, and every later bare call answers with that run
+    started = await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+    assert started is not prompt and (started.address, started.version) == (ADDRESS, 2)
+    assert await _attach(ts, 'acme.docBrain', reader, 'task.data') is started
+
+    # The other source's run is still registered and live, and its full address reaches it
+    assert ts._task_control.get(prompt.key) is prompt and prompt.live
+    assert await _attach(ts, 'acme.docBrain.prompt_1', reader, 'task.data') is prompt
+
+
+async def test_a_key_scoped_to_the_default_reaches_it_by_the_bare_name(catalog, engines, deployments):
+    """Another source's live run is passed over before the key's endpoints are checked, so it never refuses the call."""
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    prompt = _live_team_sources(ts, 'prompt_1')['prompt_1']
+    scoped = _team_reader(['task.data'])
+    scoped.endpoints = [ADDRESS]
+
+    started = await _resolve(ts, 'acme.docBrain', scoped, 'task.data')
+    assert started is not prompt and started.address == ADDRESS
+    # The other source stays outside the key's scope by its own name
+    with pytest.raises(PermissionError):
+        await _resolve(ts, 'acme.docBrain.prompt_1', scoped, 'task.data')
+
+
+async def test_a_later_teams_bare_name_means_its_own_publications_default(catalog, engines, deployments):
+    """Both teams publish; the caller runs only team-2's prompt_1. Team-2's own default (webhook_1) decides there,
+    as it does for a team-2 root, though team-1's publication is the one the ladder offers: the attach finds nothing.
+    """
+    deployments.deploy('=team/team-1', version=1)
+    deployments.deploy('=team/team-2', version=3)
+    ts = _server()
+    prompt = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-2', source='prompt_1')
+    prompt.version = 3
+    reader = _caller(teams=('team-1', 'team-2'))
+
+    for target in ('acme.docBrain', '=team/team-2/acme.docBrain'):
+        with pytest.raises(TaskError) as excinfo:
+            await _attach(ts, target, reader, 'task.data')
+        assert excinfo.value.code == TaskError.NOT_REGISTERED, target
+
+    # The run is reached by its source's name
+    assert await _attach(ts, 'acme.docBrain.prompt_1', reader, 'task.data') is prompt
+
+
+async def test_a_later_teams_ambiguous_runs_are_read_among_its_own_published_version(catalog, engines, deployments):
+    """Both teams publish; team-2's version 3 has no default, and the caller runs prompt_1 on it and webhook_1 still on
+    version 2 there: team-2's own published version decides, so its one run of version 3 answers the bare attach.
+    """
+    deployments.deploy('=team/team-1', version=1)
+    deployments.deploy('=team/team-2', version=3, pipeline=_no_default())
+    ts = _server()
+    current = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-2', source='prompt_1')
+    current.version = 3
+    stale = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-2', source='webhook_1')
+    stale.version = 2
+    reader = _caller(teams=('team-1', 'team-2'))
+
+    for target in ('acme.docBrain', '=team/team-2/acme.docBrain'):
+        assert await _answer(ts, target, reader, RESOLVE_ATTACH) is current, target
+
+
+async def test_on_the_me_rung_a_bare_name_also_means_the_default(catalog, engines, deployments):
+    """The personal publication's default is webhook_1: a live personal run of prompt_1 does not answer the bare name."""
+    deployments.deploy('=user/user-a', version=1)
+    ts = _server()
+    prompt = _control(ts, run_kind='deploy', owner_kind='user', source='prompt_1')
+
+    started = await _resolve(ts, 'acme.docBrain', _caller(), 'task.data')
+    assert started is not prompt and (started.rung, started.address) == ('me', ADDRESS)
+    assert await _resolve(ts, 'acme.docBrain.prompt_1', _caller(), 'task.data') is prompt
+
+
+async def test_a_promotion_that_changes_the_default_moves_the_bare_name_to_it(catalog, engines, deployments):
+    """Both versions have both webhooks and version 2's default is webhook_2: the bare name starts it there."""
+    ts = _server()
+    reader = _team_reader(['task.data'])
+    deployments.deploy('=team/team-1', version=1, pipeline=_two_webhooks('webhook_1', 'v1'))
+    first = await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+    assert (first.address, first.version) == (ADDRESS, 1)
+
+    deployments.deploy('=team/team-1', version=2, pipeline=_two_webhooks('webhook_2', 'v2'))
+    second = await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+    assert second is not first and (second.address, second.version) == ('acme.docBrain.webhook_2', 2)
+    assert await _resolve(ts, 'acme.docBrain', reader, 'task.data') is second
+
+    # webhook_1's run is reached by its name, and that call moves it to the published version
+    assert await _resolve(ts, ADDRESS, reader, 'task.data') is first and first.version == 2
+
+    # Both sources of the published version now run: the bare name is still its default's
+    for mode in (RESOLVE_READ, RESOLVE_START, RESOLVE_ATTACH):
+        assert (await ts.resolve_target(reader, 'acme.docBrain', 'task.data', mode=mode)).control is second, mode
+
+
 @pytest.mark.parametrize(
     ('deployment', 'pinned', 'version', 'reads'),
     [
@@ -820,3 +1265,246 @@ async def test_only_a_published_me_run_reads_its_rung_once_per_call(monkeypatch,
     assert len(calls) == reads
     assert calls == ([('acme.docBrain', ('me',))] if reads else [])
     assert (promoted.version if promoted else None) == (2 if reads else None)
+
+
+def _artifact_reads(monkeypatch, deployments, *, broken=False):
+    """Count the deployment surface's artifact reads; ``broken`` fails each one as a missing or altered file does."""
+    from ai.account.store import StorageError
+
+    reads = []
+    real = deployments.deployments_artifact
+
+    async def deployments_artifact(org_id, project_id, version):
+        # Every read is counted, a failed one too
+        reads.append((org_id, project_id, version))
+        if broken:
+            raise StorageError(f'{project_id} v{version}: artifact sha256 mismatch - refusing to load')
+        return await real(org_id, project_id, version)
+
+    monkeypatch.setattr(deployments, 'deployments_artifact', deployments_artifact)
+    return reads
+
+
+async def test_an_unreadable_artifact_leaves_an_attach_to_the_callers_one_live_run(
+    monkeypatch, catalog, engines, deployments
+):
+    """No default can be read: an attach answers the one live source; a start still meets the artifact's error."""
+    from ai.account.store import StorageError
+    from ai.modules.task import task_server as task_server_module
+
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    prompt = _live_team_sources(ts, 'prompt_1')['prompt_1']
+    reads = _artifact_reads(monkeypatch, deployments, broken=True)
+    warned = []
+    monkeypatch.setattr(task_server_module, 'warning', lambda message: warned.append(message))
+    reader = _team_reader(['task.data', 'task.monitor'])
+
+    # A stop, a monitor or a status by the bare name reaches the caller's run, with one warning per request
+    assert await _attach(ts, 'acme.docBrain', reader, 'task.data') is prompt
+    assert len(warned) == 1 and 'acme.docBrain' in warned[0]
+
+    # A failed read is not remembered: the next request reads the artifact again
+    assert await _attach(ts, 'acme.docBrain', reader, 'task.data') is prompt
+    assert len(reads) == 2
+
+    # A start by the same name reads the publication and surfaces its artifact's error
+    with pytest.raises(StorageError, match='sha256 mismatch'):
+        await _resolve(ts, 'acme.docBrain', reader, 'task.data')
+
+
+async def test_an_unreadable_later_publication_never_blocks_an_earlier_one(monkeypatch, catalog, engines, deployments):
+    """The team's version 2 cannot be read and the caller runs it there: their personal version 1 ranks first and
+    answers a read and a start; the team's error stands where the team rung does, so a team root still meets it.
+    """
+    from ai.account.store import StorageError
+
+    deployments.deploy('=user/user-a', version=1)
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    _live_team_sources(ts, 'prompt_1')
+    real = deployments.deployments_artifact
+
+    async def deployments_artifact(org_id, project_id, version):
+        # Only the team's version is broken
+        if version == 2:
+            raise StorageError(f'{project_id} v{version}: artifact sha256 mismatch - refusing to load')
+        return await real(org_id, project_id, version)
+
+    monkeypatch.setattr(deployments, 'deployments_artifact', deployments_artifact)
+
+    resolution = await ts.resolve_target(_caller(), 'acme.docBrain', 'task.data', mode=RESOLVE_READ)
+    assert resolution.control is None and resolution.pin.rung == 'me'
+    control = await _resolve(ts, 'acme.docBrain', _caller(), 'task.data')
+    assert control.rung == 'me' and control.version == 1
+
+    for mode in (RESOLVE_READ, RESOLVE_START):
+        with pytest.raises(StorageError, match='sha256 mismatch'):
+            await ts.resolve_target(_caller(), '=team/team-1/acme.docBrain', 'task.data', mode=mode)
+
+
+async def test_a_callers_own_run_of_another_source_keeps_an_attach_off_the_teams_unattended_run(
+    catalog, engines, deployments
+):
+    """The caller runs only prompt_1 on the team; the team's scheduled webhook_1 run never answers their bare name."""
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    prompt = _live_team_sources(ts, 'prompt_1')['prompt_1']
+    scheduled = _control(
+        ts, run_kind='deploy', owner_kind='team', team_id='team-1', source='webhook_1', user_id='', caller_id=''
+    )
+    scheduled.version = 2
+    controller = _team_reader(['task.data', 'task.control', 'task.monitor'])
+
+    # No live run of the default under the caller's name: the refusal a missing run gets
+    with pytest.raises(TaskError) as excinfo:
+        await _attach(ts, 'acme.docBrain', controller)
+    assert excinfo.value.code == TaskError.NOT_REGISTERED
+
+    # The caller's own run is reached by its source's name
+    assert await _attach(ts, 'acme.docBrain.prompt_1', controller) is prompt
+
+    # A member with no run of their own on the rung still watches the team's unattended run
+    watcher = _caller('user-b', teams=('team-1',))
+    assert await _attach(ts, 'acme.docBrain', watcher) is scheduled
+
+
+async def test_a_publications_default_is_read_from_its_artifact_once(monkeypatch, catalog, engines, deployments):
+    """A version's artifact never changes: two bare-name calls read it once."""
+    deployments.deploy('=team/team-1', version=2)
+    ts = _server()
+    live = _live_team_sources(ts, 'webhook_1', 'prompt_1')
+    reads = _artifact_reads(monkeypatch, deployments)
+    reader = _team_reader(['task.data'])
+
+    for _ in range(2):
+        assert await _attach(ts, 'acme.docBrain', reader, 'task.data') is live['webhook_1']
+    assert reads == [('org-1', 'acme.docBrain', 2)]
+
+
+@pytest.mark.parametrize(
+    ('mode', 'pipeline', 'sources', 'code'),
+    [
+        (RESOLVE_START, _no_default, ('webhook_1', 'prompt_1'), TaskError.SOURCE_REQUIRED),
+        (RESOLVE_ATTACH, None, ('prompt_1',), TaskError.NOT_REGISTERED),
+    ],
+    ids=['held-rung', 'attach-both-passes'],
+)
+async def test_one_request_reads_the_publications_once(
+    monkeypatch, catalog, engines, deployments, mode, pipeline, sources, code
+):
+    """A held rung and an attach's two passes reuse the publications the default was read from."""
+    from ai.modules.task import task_server as task_server_module
+
+    deployments.deploy('=team/team-1', version=2, pipeline=pipeline() if pipeline else None)
+    ts = _server()
+    _live_team_sources(ts, *sources)
+    calls = []
+    real = task_server_module.resolve_pins
+
+    async def resolve_pins(*args, **kwargs):
+        # Every publish-row read of the request is counted
+        calls.append(args[2])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(task_server_module, 'resolve_pins', resolve_pins)
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.resolve_target(_team_reader(['task.data']), 'acme.docBrain', 'task.data', mode=mode)
+    assert excinfo.value.code == code
+    assert calls == ['acme.docBrain']
+
+
+# =============================================================================
+# EVERY ACCESS REFUSAL OF THE RESOLVER CARRIES THE PERMISSION CODE
+# =============================================================================
+
+
+def _denied(excinfo) -> bool:
+    """Whether a refusal is the coded permission refusal: still a PermissionError, with TASK_PERMISSION_DENIED."""
+    return (
+        isinstance(excinfo.value, PermissionError) and getattr(excinfo.value, 'code', None) == 'TASK_PERMISSION_DENIED'
+    )
+
+
+async def test_a_foreign_or_vanished_control_id_is_refused_with_the_permission_code():
+    """The docs name it permission_denied: an id not yours and one that no longer exists read the same."""
+    ts = _server()
+    mine = _control(ts, run_kind='dev')
+    for account, target in ((_account(user_id='user-b'), mine.control_id), (_account(), '=control/' + 'f' * 32)):
+        with pytest.raises(PermissionError) as excinfo:
+            await _attach(ts, target, account)
+        assert _denied(excinfo) and 'not your control' in str(excinfo.value), target
+
+
+async def test_a_team_root_the_caller_is_no_member_of_is_refused_with_the_permission_code():
+    ts = _server()
+    _control(ts, run_kind='deploy', owner_kind='team', team_id='team-2')
+    for root in ('=team/team-2', '@Production'):
+        with pytest.raises(PermissionError) as excinfo:
+            await _attach(ts, f'{root}/acme.docBrain.parsePDF', _account())
+        assert _denied(excinfo) and 'not a member' in str(excinfo.value), root
+
+
+async def test_a_scoped_keys_other_team_root_is_refused_with_the_permission_code():
+    ts = _server()
+    own = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1')
+    scoped = _account(endpoints=[own.address])
+    for root in ('=team/team-2', '@Production'):
+        with pytest.raises(PermissionError) as excinfo:
+            await _attach(ts, f'{root}/{own.address}', scoped, 'task.data')
+        assert _denied(excinfo) and 'frozen to its own team' in str(excinfo.value), root
+
+
+async def test_another_orgs_root_is_refused_with_the_permission_code():
+    with pytest.raises(PermissionError) as excinfo:
+        await _attach(_server(), '=org/org-9/acme.docBrain.parsePDF', _account())
+    assert _denied(excinfo) and 'active org' in str(excinfo.value)
+
+
+async def test_an_address_outside_a_scoped_keys_endpoints_is_refused_with_the_permission_code():
+    ts = _server()
+    control = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1')
+    with pytest.raises(PermissionError) as excinfo:
+        await _attach(ts, control.address, _account(endpoints=['acme.other.webhook_1']), 'task.data')
+    assert _denied(excinfo) and 'scoped to other endpoints' in str(excinfo.value)
+
+
+async def test_a_control_without_the_permission_asked_is_refused_with_the_permission_code():
+    """The run-scoped check every resolution runs: no permission on the run, or not the one the verb needs."""
+    ts = _server()
+    control = _control(ts, run_kind='deploy', owner_kind='team', team_id='team-1')
+    with pytest.raises(PermissionError) as excinfo:
+        ts._verify_control(control, _account(user_id='user-b', team_id='team-9'), 'task.data')
+    assert _denied(excinfo) and 'no permissions for this task' in str(excinfo.value)
+    reader = _team_reader(['task.data'])
+    with pytest.raises(PermissionError) as excinfo:
+        ts._verify_control(control, reader, 'task.control')
+    assert _denied(excinfo) and "'task.control' denied" in str(excinfo.value)
+
+
+async def test_a_version_pin_the_caller_may_not_reach_is_refused_with_the_permission_code(
+    catalog, engines, deployments
+):
+    """A version that is not the published one needs task.control; the store serves only ready versions."""
+    deployments.deploy('=team/team-1', version=2)
+    deployments.publish(version=2)
+    _rail(deployments, 1, 'private')
+    ts = _server()
+    with pytest.raises(PermissionError) as excinfo:
+        await _resolve(ts, f'{ADDRESS}:1', _team_reader(['task.data']), 'task.data')
+    assert _denied(excinfo) and 'task.control' in str(excinfo.value)
+    stranger = _caller('user-z', dev_team='team-z', teams=('team-z',), org='org-2', developer_id='globex')
+    with pytest.raises(PermissionError) as excinfo:
+        await _resolve(ts, f'@public/{ADDRESS}:1', stranger, 'task.data')
+    assert _denied(excinfo) and 'only ready versions' in str(excinfo.value)
+
+
+async def test_a_team_publication_the_member_may_not_use_is_refused_with_the_permission_code(
+    catalog, engines, deployments
+):
+    """A publication's start checks the team permission the request needs, as a live control's check does."""
+    deployments.deploy('=team/team-1', version=2)
+    with pytest.raises(PermissionError) as excinfo:
+        await _resolve(_server(), f'=team/team-1/{ADDRESS}', _team_reader(['task.monitor']), 'task.data')
+    assert _denied(excinfo) and "'task.data' denied for this task" in str(excinfo.value)

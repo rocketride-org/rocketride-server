@@ -264,6 +264,8 @@ async def test_a_shared_engines_status_record_says_so_and_the_live_copies_do_not
         """Both holders' runs on one writer: the stream records the status once."""
 
         last_offered_seq = 0
+        # Open: the forward appends through it without resolving it again
+        is_live = True
 
         def append(self, event):
             appended.append(event)

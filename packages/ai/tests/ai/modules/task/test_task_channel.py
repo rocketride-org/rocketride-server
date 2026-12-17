@@ -43,6 +43,10 @@ def _engine(client=None):
     # launch's traceId prefix (trace_ref) when it takes its client
     t._server = SimpleNamespace(node_id=1)
     t.engine_id = 1
+    # A request source's engine holding nothing yet, as __init__ leaves it: an
+    # untreed event is credited to no control's idle clock
+    t.self_driven = False
+    t._holds = {}
     TaskEngine._reset_channel_state(t)
     return t
 

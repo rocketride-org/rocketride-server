@@ -37,6 +37,7 @@ the dev path staying byte-identical to before.
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
@@ -46,6 +47,7 @@ from ai.modules.task.run_log import (
     RunLogWriter,
     scope_paths,
     stream_name,
+    sweep_spool_root,
     writer_key,
 )
 from ai.account.file_store import FileStore
@@ -199,6 +201,19 @@ class TestTeamScopedWriter:
         # form (uuid hyphens included) — stale team spools get cleaned too.
         assert all(run_log._SPOOL_FILE_RE.match(name) for name in spooled)
         await writer.end_run('ok')
+
+    @pytest.mark.asyncio
+    async def test_sweep_removes_stale_team_spool(self, spool_root):
+        # A leftover team-scoped spool file from a crashed supervisor, untouched
+        # for longer than a running server leaves one, is swept exactly like
+        # the user-scoped form.
+        stale = os.path.join(spool_root, f'{TEAM_SCOPE}.{DEPLOY_STREAM}.000042.jsonl')
+        with open(stale, 'w', encoding='utf-8') as f:
+            f.write('{"stale": true}\n')
+        long_ago = time.time() - run_log._FLAT_SPOOL_STALE_SECONDS - 60
+        os.utime(stale, (long_ago, long_ago))
+        sweep_spool_root(spool_root)
+        assert not os.path.exists(stale)
 
     @pytest.mark.asyncio
     async def test_live_writer_registered_under_team_scope(self, istore, spool_root):

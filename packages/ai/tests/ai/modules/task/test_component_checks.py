@@ -269,6 +269,39 @@ def test_a_response_lane_remapped_from_a_reserved_key_passes_the_reached_node_ch
     assert refused['id'] == 'r1' and "'metadata' is reserved" in refused['message']
 
 
+def test_every_source_is_walked_by_the_engine_in_one_call(monkeypatch):
+    """
+    The nodes any source reaches, data consumers and control-invoked ones alike, from one engine walk, whatever the
+    number of sources: the same set the walks from each source give.
+    """
+    from ai.modules.task import engine_key
+
+    real = engine_key.pipeline_stack
+    if real({'components': []}, '') is None:
+        pytest.skip('the engine walk is not loaded')
+    pipeline = _two_branches()
+    pipeline['components'] += [
+        {'id': 'tool', 'provider': 'result', 'config': {}, 'control': [{'classType': 'tool', 'from': 'r2'}]},
+        {'id': 'after_tool', 'provider': 'result', 'config': {}, 'input': [{'lane': 'text', 'from': 'tool'}]},
+        {'id': 'orphan', 'provider': 'result', 'config': {}},
+    ]
+    each = set()
+    for source in ('hook1', 'hook2'):
+        each.update(entry['id'] for entry in real(pipeline, source)['components'])
+    calls = []
+
+    def counted(spec, source):
+        calls.append(source)
+        return real(spec, source)
+
+    monkeypatch.setattr(engine_key, 'pipeline_stack', counted)
+
+    reached = component_checks.reached_ids(pipeline, ['hook1', 'hook2'])
+
+    assert reached == each == {'hook1', 'hook2', 'r1', 'r2', 'tool', 'after_tool'}
+    assert len(calls) == 1
+
+
 def test_a_walk_that_cannot_resolve_gives_no_node_rules_and_raises_nothing(monkeypatch):
     from ai.modules.task import component_checks, engine_key
 
@@ -299,3 +332,274 @@ def test_a_published_pipe_is_entered_by_every_source():
 
     assert entry_sources(pipeline) == ['hook1', 'hook2']
     assert entry_sources({'source': 'x', 'components': []}) == ['x']
+
+
+def _lane(component_id, upstream, provider='prompt'):
+    """A component fed on the questions lane by ``upstream``."""
+    return {'id': component_id, 'provider': provider, 'config': {}, 'input': [{'lane': 'questions', 'from': upstream}]}
+
+
+def test_the_depth_is_the_longest_run_of_lanes_and_each_component_past_the_limit_is_named_once():
+    """A short branch beside a long one does not hide the long one; the first component past the limit is named."""
+    from ai.modules.task.component_checks import MAX_BIND_DEPTH, chain_depth_problems
+
+    components = [{'id': 'hook', 'provider': 'webhook', 'config': {'mode': 'Source'}}]
+    for index in range(1, MAX_BIND_DEPTH + 3):
+        components.append(_lane(f'p{index}', components[-1]['id']))
+    # A shortcut from the source to the end of the chain: the long path is still taken
+    components[-1]['input'].append({'lane': 'questions', 'from': 'hook'})
+
+    problems = chain_depth_problems({'components': components}, ['hook'])
+
+    assert [entry['id'] for entry in problems] == [f'p{MAX_BIND_DEPTH + 1}']
+    assert f'more than {MAX_BIND_DEPTH} nested lane calls' in problems[0]['message']
+
+
+def test_a_cycle_of_lanes_is_followed_past_the_limit_and_ends():
+    """Data that goes round a cycle nests a call per turn, so the cycle is named rather than walked forever."""
+    from ai.modules.task.component_checks import chain_depth_problems
+
+    pipeline = {
+        'components': [
+            {'id': 'hook', 'provider': 'webhook', 'config': {'mode': 'Source'}},
+            {
+                **_lane('a', 'hook'),
+                'input': [{'lane': 'questions', 'from': 'hook'}, {'lane': 'questions', 'from': 'b'}],
+            },
+            _lane('b', 'a'),
+        ]
+    }
+
+    assert {entry['id'] for entry in chain_depth_problems(pipeline, ['hook'])} <= {'a', 'b'}
+    assert chain_depth_problems(pipeline, ['hook'])
+
+
+def test_a_pipe_is_entered_by_a_named_or_marked_source_or_a_source_node():
+    """Only a pipe with none of the three is one no start can enter."""
+    from ai.modules.task.component_checks import NO_SOURCE_REFUSED, no_source_problem
+
+    prompt = {'id': 'prompt_1', 'provider': 'prompt', 'config': {}}
+    # A source node with no mode marked: an address naming it starts it
+    unmarked = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+
+    assert no_source_problem({'components': [prompt]}) == NO_SOURCE_REFUSED
+    assert no_source_problem({'components': [prompt, unmarked]}) is None
+    assert no_source_problem({'components': [{**prompt, 'config': {'mode': 'Source'}}]}) is None
+    assert no_source_problem({'source': 'prompt_1', 'components': [prompt]}) is None
+
+
+def test_the_engines_validate_is_run_on_the_pipe_as_a_start_reads_it():
+    """A duplicate id is the engine's refusal; a component with no config is given the empty one a start writes."""
+    from ai.modules.task.component_checks import engine_problems
+
+    hook = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+    no_config = {'id': 'prompt_1', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': 'webhook_1'}]}
+
+    assert engine_problems({'schema': 2, 'source': 'webhook_1', 'components': [hook, no_config]}) == []
+    duplicated = engine_problems({'schema': 2, 'components': [hook, dict(hook)]})
+    assert [entry['message'] for entry in duplicated] == ['Duplicate component webhook_1']
+
+
+#: The canvas's webhook source, the entry of every shape below
+_HOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+
+
+@pytest.mark.parametrize(
+    ('pipeline', 'message'),
+    [
+        pytest.param(
+            {
+                'components': [
+                    _HOOK,
+                    {'id': 'p', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': 'ghost'}]},
+                ]
+            },
+            'Component p input references unknown component id: ghost',
+            id='an input naming no component',
+        ),
+        pytest.param(
+            {
+                'components': [
+                    _HOOK,
+                    {'id': 'p', 'provider': 'prompt', 'control': [{'classType': 'llm', 'from': 'ghost'}]},
+                ]
+            },
+            'Component p control references unknown component id: ghost',
+            id='a control naming no component',
+        ),
+        pytest.param(
+            {'source': 'ghost', 'components': [_HOOK]},
+            "'pipeline.source' references unknown component id: ghost",
+            id='a source naming no component',
+        ),
+        pytest.param(
+            {
+                'components': [
+                    _HOOK,
+                    {'id': 'p', 'provider': 'prompt', 'input': [{'lane': 'nope', 'from': 'webhook_1'}]},
+                ]
+            },
+            'Component p input has unknown lane nope',
+            id='an unknown lane',
+        ),
+        pytest.param(
+            {'components': [_HOOK, {'id': 'p', 'provider': 'prompt', 'input': {'lane': 'questions'}}]},
+            'Component p input must be an array',
+            id='malformed structure',
+        ),
+    ],
+)
+def test_every_shape_error_the_engine_names_refuses(pipeline, message):
+    """A shape no start can load is refused, in the engine's own sentence."""
+    from ai.modules.task.component_checks import engine_problems
+
+    assert [entry['message'] for entry in engine_problems({'schema': 2, **pipeline})] == [message]
+
+
+@pytest.mark.parametrize(
+    'component',
+    [
+        pytest.param(
+            {'id': 'p', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'image', 'from': 'webhook_1'}]},
+            id='a lane its node does not take',
+        ),
+        pytest.param(
+            {
+                'id': 'p',
+                'provider': 'prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+                'control': [{'classType': 'llm', 'from': 'webhook_1'}],
+            },
+            id='a control classType that is not its node class',
+        ),
+    ],
+)
+def test_a_wiring_fault_validate_names_is_no_refusal(component):
+    """The engine's wiring pass never stops a run, so what only it names does not refuse a pipe that starts."""
+    from ai.modules.task.component_checks import engine_problems
+
+    pipeline = {'schema': 2, 'source': 'webhook_1', 'components': [_HOOK, component]}
+
+    # The engine's validate does name it, on the component at fault
+    named = IJson.toDict(validatePipeline({'pipeline': pipeline}, [])).get('errors') or []
+    assert [entry.get('id') for entry in named] == ['p']
+    assert engine_problems(pipeline) == []
+
+
+def _adversarial(sources, layers, width, tail):
+    """
+    ``sources`` marked sources feeding one hub, ``layers`` fully connected layers of ``width`` after it, then a
+    chain of ``tail`` components after the last layer's first node.
+    """
+    components = [{'id': f's{index}', 'provider': 'webhook', 'config': {'mode': 'Source'}} for index in range(sources)]
+    components.append(
+        {'id': 'hub', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': f's{i}'} for i in range(sources)]}
+    )
+    previous = ['hub']
+    for layer in range(layers):
+        current = [f'l{layer}_{index}' for index in range(width)]
+        for node in current:
+            components.append(
+                {'id': node, 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': up} for up in previous]}
+            )
+        previous = current
+    upstream = previous[0]
+    for index in range(tail):
+        components.append({'id': f't{index}', 'provider': 'prompt', 'input': [{'lane': 'questions', 'from': upstream}]})
+        upstream = f't{index}'
+    return {'components': components}
+
+
+def test_every_source_is_measured_in_one_walk():
+    """
+    A thousand sources over one wide graph cost one walk, not one per source, and the first component past the limit
+    is still named with a real source.
+    """
+    import time
+
+    from ai.modules.task.component_checks import MAX_BIND_DEPTH, chain_depth_problems
+
+    pipeline = _adversarial(sources=1000, layers=9, width=30, tail=60)
+    sources = [f's{index}' for index in range(1000)]
+
+    # The cost of measuring from one source, the yardstick for this machine's speed
+    started = time.perf_counter()
+    alone = chain_depth_problems(pipeline, sources[:1])
+    one = time.perf_counter() - started
+    started = time.perf_counter()
+    problems = chain_depth_problems(pipeline, sources)
+    every = time.perf_counter() - started
+
+    # Depth: hub 1, layers 2..10, the tail from 11: the one at depth 65 is t54, whichever source is measured
+    assert [entry['id'] for entry in problems] == [entry['id'] for entry in alone] == ['t54']
+    assert 'the data of source s' in problems[0]['message']
+    assert f'more than {MAX_BIND_DEPTH} nested lane calls' in problems[0]['message']
+    # A thousand sources cost about what one does, never a walk each
+    assert every < max(10 * one, 0.05) and every < 1.0, (every, one)
+
+
+def test_a_pipeline_too_large_to_measure_is_refused_without_a_walk():
+    """Far more lane inputs than any canvas draws: one refusal saying so, not a walk of the whole graph."""
+    from ai.modules.task.component_checks import chain_depth_problems
+
+    # One source fanned out to a hundred wide layers: shallow, so only the size is wrong with it
+    pipeline = _adversarial(sources=1, layers=3, width=200, tail=0)
+
+    problems = chain_depth_problems(pipeline, ['s0'])
+
+    assert len(problems) == 1 and 'id' not in problems[0]
+    assert 'lane inputs' in problems[0]['message']
+
+
+def test_a_component_is_measured_from_a_source_node_when_nothing_marks_one():
+    """
+    A pipe entered only by naming its source node, with no ``source`` and no ``mode: Source``, is measured from that
+    node: its sources for the checks are its source nodes.
+    """
+    from ai.modules.task.component_checks import no_source_problem
+
+    unmarked = {'id': 'webhook_1', 'provider': 'webhook', 'config': {}}
+    pipeline = {'components': [unmarked, _lane('p1', 'webhook_1')]}
+
+    assert no_source_problem(pipeline) is None
+    assert component_checks.start_sources(pipeline) == ['webhook_1']
+    # A default beside it does not hide it: an address naming it still starts there
+    assert component_checks.start_sources({**pipeline, 'source': 'p1'}) == ['p1', 'webhook_1']
+
+
+def test_publish_measures_every_source_node_an_address_can_name_beside_the_default():
+    """
+    A default source does not hide another source node: an address naming that one starts there, so a chain past the
+    engine's depth from it refuses the pipe.
+    """
+    from ai.modules.task.component_checks import MAX_BIND_DEPTH, publish_problem
+
+    # hook1 is the default; hook2, unmarked, feeds a chain one past the engine's depth
+    components = [
+        {'id': 'hook1', 'provider': 'webhook', 'config': {}},
+        {'id': 'hook2', 'provider': 'webhook', 'config': {}},
+    ]
+    for index in range(1, MAX_BIND_DEPTH + 2):
+        components.append(_lane(f'p{index}', components[-1]['id']))
+
+    problem = publish_problem({'schema': 2, 'source': 'hook1', 'components': components})
+
+    assert problem is not None and 'the data of source hook2' in problem, problem
+
+
+def test_every_number_json_cannot_hold_is_named_by_its_place():
+    """NaN and the infinities, at any depth, in a component or the pipeline's own fields; a bool and a finite number pass."""
+    from ai.modules.task.pipeline import non_finite_number_errors
+
+    pipeline = {
+        'components': [
+            {'id': 'llm_1', 'config': {'temperature': float('nan'), 'top': [1.5, float('inf')], 'on': True}}
+        ],
+        'viewport': {'zoom': float('-inf'), 'x': 0},
+    }
+
+    named = [entry['message'].split(' holds ')[0] for entry in non_finite_number_errors(pipeline)]
+
+    assert named == ['llm_1: config.temperature', 'llm_1: config.top[1]', 'pipeline: viewport.zoom']
+    assert non_finite_number_errors({'components': [{'id': 'a', 'config': {'n': 1e308}}]}) == []

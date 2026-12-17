@@ -29,6 +29,7 @@ here on recording stand-ins (what it asks of SQLAlchemy) and on a real SQLite fi
 holding).
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -504,6 +505,177 @@ def test_commit_refused_on_an_aborted_transaction(engine, monkeypatch):
     pc.begin()
     pc.finish(commit=False)
     pc.close()
+
+
+def test_after_a_transaction_is_lost_with_its_connection_nothing_runs_until_it_is_acknowledged(engine):
+    """A statement sent after the loss was reported is refused; it never runs on a new connection and saves alone."""
+    pc = PipeConnection(engine)
+    pc.begin()
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['first'], 'object', 10)
+
+    # The database goes away under the transaction, and the next statement is told so
+    pc._conn.invalidate()
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pc.execute('INSERT INTO t (v) VALUES ($1)', ['second'], 'object', 10)
+
+    # The rest of the batch is refused: nothing of it is in the database
+    refusals = []
+    for value in ('third', 'fourth'):
+        try:
+            pc.execute('INSERT INTO t (v) VALUES ($1)', [value], 'object', 10)
+        except TransactionAbortedError as refused:
+            refusals.append(str(refused))
+    assert _committed(engine) == []
+    assert len(refusals) == 2 and refusals[0] == refusals[1] and 'rolled back' in refusals[0]
+    assert not pc.in_transaction
+
+    # A rollback acknowledges it, and the pipe works again
+    pc.finish(commit=False)
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['after'], 'object', 10)
+    assert _committed(engine) == ['after']
+    pc.close()
+
+
+def test_a_commit_of_a_transaction_a_failure_ended_is_refused_once_and_a_begin_opens_a_new_one(engine):
+    """The commit says the transaction was rolled back and acknowledges it; a begin acknowledges it too."""
+    pc = PipeConnection(engine)
+    pc.begin()
+    pc._conn.invalidate()
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pc.execute('SELECT 1', None, 'object', 10)
+
+    # Nothing was written in it, so the refused commit says nothing was committed, with the code
+    with pytest.raises(TransactionAbortedError, match='rolled back; no changes were committed') as refused:
+        pc.finish(commit=True)
+    assert getattr(refused.value, 'code', None) == 'TRANSACTION_NOT_COMMITTED'
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['alone'], 'object', 10)
+    assert _committed(engine) == ['alone']
+
+    # A begin in the ended state opens a new transaction
+    pc.begin()
+    pc._conn.invalidate()
+    with pytest.raises(RuntimeError, match='connection to the database was lost'):
+        pc.execute('SELECT 1', None, 'object', 10)
+    pc.begin()
+    pc.execute('INSERT INTO t (v) VALUES ($1)', ['held'], 'object', 10)
+    assert pc.in_transaction and _committed(engine) == ['alone']
+    pc.finish(commit=True)
+    assert _committed(engine) == ['alone', 'held']
+    pc.close()
+
+
+def test_a_transaction_the_database_ended_under_a_failed_statement_refuses_what_follows(faked):
+    """PostgreSQL idle after a failed statement in a transaction: the database ended it, so nothing more joins it."""
+    pc, engine = faked
+    conn = engine.connections[0]
+    # psycopg's own record of the session: 2 is in a transaction, 0 is idle
+    info = SimpleNamespace(transaction_status=2)
+    conn.dialect.name = 'postgresql'
+    conn.connection = SimpleNamespace(dbapi_connection=SimpleNamespace(info=info))
+
+    # A failed statement whose transaction is still open (3, aborted) leaves it for the caller to roll back
+    with pytest.raises(LookupError):
+        with pc.connection():
+            info.transaction_status = 3
+            raise LookupError('the statement failed')
+    assert pc.in_transaction
+
+    # A failed statement after which the session is idle: the transaction is over, and the pipe says so
+    with pytest.raises(LookupError):
+        with pc.connection():
+            info.transaction_status = 0
+            raise LookupError('the statement failed')
+    with pytest.raises(TransactionAbortedError, match='rolled back'):
+        with pc.connection():
+            pass
+    assert not pc.in_transaction and conn.trans.rolled_back
+    pc.finish(commit=False)
+    with pc.connection():
+        pass
+
+
+class _DriverError(Exception):
+    """A driver's own exception, as SQLAlchemy keeps it on ``.orig``: its arguments are the driver's."""
+
+
+# The text pyodbc gives SQL Server's deadlock victim: the SQLSTATE, then the server's sentence ending in its number
+_ODBC_DEADLOCK = (
+    '[40001] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Transaction (Process ID 52) was deadlocked on '
+    'lock resources with another process and has been chosen as the deadlock victim. Rerun the transaction. '
+    '(1205) (SQLExecDirectW)'
+)
+
+
+@pytest.mark.parametrize(
+    'dialect, args, ends',
+    [
+        pytest.param('mysql', (1213, 'Deadlock found when trying to get lock'), True, id='mysql-deadlock'),
+        pytest.param('mariadb', (1213, 'Deadlock found when trying to get lock'), True, id='mariadb-deadlock'),
+        pytest.param('mssql', (1205, b'Transaction was deadlocked'), True, id='mssql-pymssql-deadlock'),
+        pytest.param('mssql', ('40001', _ODBC_DEADLOCK), True, id='mssql-pyodbc-deadlock'),
+        # MySQL's lock wait timeout rolls back only the statement (innodb_rollback_on_timeout is off by default)
+        pytest.param('mysql', (1205, 'Lock wait timeout exceeded'), False, id='mysql-lock-wait-timeout'),
+        pytest.param('mysql', (1062, "Duplicate entry '1' for key 'PRIMARY'"), False, id='mysql-duplicate'),
+        pytest.param('mssql', (2627, b'Violation of PRIMARY KEY constraint'), False, id='mssql-duplicate'),
+        pytest.param('postgresql', (1213, 'not a MySQL error'), False, id='postgresql-same-number'),
+    ],
+)
+def test_a_deadlock_that_rolled_the_whole_transaction_back_ends_the_pipes(faked, dialect, args, ends):
+    """MySQL's and MariaDB's deadlock (1213) and SQL Server's deadlock victim (1205) roll the whole transaction back.
+
+    Their drivers keep no transaction state the pipe can read, so the error's own number says it. Left open, the
+    pipe's transaction would be a fresh implicit one by then, and the caller's commit would save only what followed.
+    """
+    from sqlalchemy.exc import OperationalError
+
+    pc, engine = faked
+    conn = engine.connections[0]
+    conn.dialect.name = dialect
+    failure = OperationalError('UPDATE t SET v = 1', None, _DriverError(*args))
+    with pytest.raises(OperationalError):
+        with pc.connection():
+            raise failure
+    assert pc.in_transaction is not ends and pc.ended_by_failure is ends
+    assert conn.trans.rolled_back is ends
+
+
+def test_the_drivers_transaction_record_is_none_when_the_driver_cannot_be_read():
+    """sqlite3 raises on a closed connection's ``in_transaction``: the probe answers None instead of raising.
+
+    The probe runs while a failed statement's error is being raised, where its own error would replace that one.
+    """
+    import sqlite3
+
+    raw = sqlite3.connect(':memory:')
+    raw.close()
+    conn = SimpleNamespace(
+        invalidated=False,
+        closed=False,
+        dialect=SimpleNamespace(name='sqlite'),
+        connection=SimpleNamespace(dbapi_connection=raw),
+    )
+    try:
+        answer = db_connection_module._database_in_transaction(conn)
+    except Exception as e:
+        answer = e
+    assert answer is None
+
+
+def test_a_statement_whose_connection_closed_under_it_keeps_its_own_error(faked):
+    """The statement's error reaches the caller, not the probe's of a driver connection that closed meanwhile."""
+    import sqlite3
+
+    pc, engine = faked
+    conn = engine.connections[0]
+    conn.dialect.name = 'sqlite'
+    # A driver connection with a transaction open as the block starts, closed by the time the block fails
+    raw = sqlite3.connect(':memory:', isolation_level=None)
+    raw.execute('BEGIN')
+    conn.connection = SimpleNamespace(dbapi_connection=raw)
+    with pytest.raises(LookupError, match='the statement failed'):
+        with pc.connection():
+            raw.close()
+            raise LookupError('the statement failed')
 
 
 def test_failed_statement_leaves_the_transaction_committable_on_non_aborting_dialects(engine):

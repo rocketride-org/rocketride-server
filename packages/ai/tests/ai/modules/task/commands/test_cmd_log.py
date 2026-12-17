@@ -108,6 +108,7 @@ def reader_stub(monkeypatch):
             calls['run_kind'] = run_kind
             calls['owner'] = owner
             calls['version'] = version
+            calls['reader'] = self
             self.chapters = AsyncMock(return_value={'chapters': [], 'completed': True})
             self.read = AsyncMock(return_value={'events': []})
             self.segment_raw = AsyncMock(return_value={'segment': 0, 'data': '', 'final': True})
@@ -266,6 +267,73 @@ class TestTeamGate:
         result = await conn._log_delete({}, _args(all=True))
         assert result['body'] == {'deletedSegments': 1}
         assert reader_stub['owner'] == f'=team/{TEAM}'
+
+
+# ============================================================================
+# Delete arguments
+# ============================================================================
+
+
+class TestDeleteArguments:
+    """Delete takes its flags and its scope only as their real types: a value of another type never deletes."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('flag', ['false', 'true', '', 0, 1, [], {'x': 1}])
+    async def test_all_that_is_not_a_boolean_is_refused(self, reader_stub, flag):
+        """An ``all`` that is not a real boolean is refused before any reader is built."""
+        # A string 'false' is truthy: taken loosely it would wipe the stream and win over the cutoff
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='all must be a boolean'):
+            await conn._log_delete({}, _args(beforeTime=100.0, all=flag))
+        assert 'reader' not in reader_stub
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('cutoff', ['100', True, [100], float('nan'), float('inf')])
+    async def test_a_cutoff_that_is_not_a_finite_number_is_refused(self, reader_stub, cutoff):
+        """A ``beforeTime`` that is a string, a bool, a list or not finite is refused before any reader is built."""
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='beforeTime must be a finite number'):
+            await conn._log_delete({}, _args(beforeTime=cutoff))
+        assert 'reader' not in reader_stub
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('scope', 'message'),
+        [
+            ({'teamId': None, 'runKind': 'Deploy'}, "runKind must be 'dev' or 'deploy'"),
+            ({'teamId': None, 'runKind': 'live'}, "runKind must be 'dev' or 'deploy'"),
+            ({'teamId': None, 'runKind': 1}, "runKind must be 'dev' or 'deploy'"),
+            ({'teamId': None, 'owner': 0}, 'owner must be a string'),
+            ({'teamId': 0}, 'teamId must be a string'),
+            ({'teamId': None, 'projectId': 7}, 'projectId must be a string'),
+            ({'teamId': None, 'source': ['chat_1']}, 'source must be a string'),
+        ],
+    )
+    async def test_a_scope_argument_of_the_wrong_kind_is_refused(self, reader_stub, scope, message):
+        """Each scope argument of the wrong type or value is refused by its own message before any reader is built."""
+        # Taken loosely each of these falls back to the caller's own dev stream and deletes it
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match=message):
+            await conn._log_delete({}, _args(all=True, **scope))
+        assert 'reader' not in reader_stub
+
+    @pytest.mark.asyncio
+    async def test_real_flags_reach_the_reader_unchanged(self, reader_stub):
+        """A real cutoff and a real ``all`` reach the reader's delete exactly as given, with the scope they name."""
+        conn = _make_conn(_account_info())
+        await conn._log_delete({}, _args(beforeTime=100, all=False))
+        reader_stub['reader'].delete.assert_awaited_once_with(before_time=100, delete_all=False)
+        await conn._log_delete({}, _args(teamId=None, runKind='deploy', all=True, beforeTime=None))
+        reader_stub['reader'].delete.assert_awaited_once_with(before_time=None, delete_all=True)
+        assert (reader_stub['owner'], reader_stub['run_kind']) == ('=user/user-1', 'deploy')
+
+    @pytest.mark.asyncio
+    async def test_neither_a_cutoff_nor_all_is_refused(self, reader_stub):
+        """A delete that names neither a cutoff nor ``all: true`` is refused before any reader is built."""
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='Either beforeTime or all is required'):
+            await conn._log_delete({}, _args(all=False, beforeTime=None))
+        assert 'reader' not in reader_stub
 
 
 # ============================================================================

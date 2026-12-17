@@ -426,6 +426,21 @@ def _unlisted(version):
     return {'version': version, 'metadata': {'manifest': {'name': 'Plain'}}}
 
 
+@pytest.mark.parametrize(
+    ('entries', 'version', 'expected'),
+    [
+        ([{'version': 3, 'state': 'failed'}], 3, True),
+        ([{'version': 3, 'state': 'ready'}, {'version': 2, 'state': 'failed'}], 3, False),
+        ([{'version': 2, 'state': 'failed'}], 3, False),
+        ([{'version': '3', 'state': 'failed'}], 3, True),
+        ([], 3, False),
+    ],
+)
+def test_a_version_deploy_failed_only_when_its_own_entry_is_failed(entries, version, expected):
+    """Only the asked version's own entry decides; an unlisted version did not fail."""
+    assert pipe_deploy_mod.version_deploy_failed(entries, version) is expected
+
+
 def test_the_kind_lookup_a_pipe_row_is_a_pipe_an_app_row_an_app_an_unknown_name_an_app():
     """The desktop's kinds are the name rows' (G2): only a 'pipe' row makes an entry a pipe."""
     kinds = {'acme.supportBot': 'pipe', 'rocketride.playground': 'app', 'acme.someNode': 'node'}

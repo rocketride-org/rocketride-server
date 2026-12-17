@@ -47,7 +47,9 @@ from ai.account.store_providers.filesystem import FilesystemStore
 RETIRED = ['team~t1', '~public']
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
-PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': []}
+#: A webhook source as the canvas writes one: a published pipe's source names a component it holds
+WEBHOOK = {'id': 'webhook_1', 'provider': 'webhook', 'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'}}
+PIPE = {'schema': 2, 'project_id': 'proj-1', 'name': 'Invoice Ingest', 'source': 'webhook_1', 'components': [WEBHOOK]}
 
 
 @pytest.fixture

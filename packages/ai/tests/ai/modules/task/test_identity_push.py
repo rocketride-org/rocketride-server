@@ -111,7 +111,8 @@ async def test_sign_out_identity_ends_the_session_and_closes_the_socket(monkeypa
     assert conn._authenticated is False
     assert conn._account_info is None
     assert conn._monitors == {}
-    store.close_all_handles.assert_awaited_once_with(1)
+    # A store write the session left open is discarded, not saved
+    store.close_all_handles.assert_awaited_once_with(1, discard=True)
     conn._transport.disconnect.assert_called_once()
     # The unauthenticated slot the login released is held again, so the
     # disconnect handler's release balances

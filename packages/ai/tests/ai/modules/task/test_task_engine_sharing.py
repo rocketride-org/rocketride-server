@@ -935,6 +935,52 @@ async def test_an_engine_whose_deadline_rounds_to_the_pass_stops(catalog, engine
 
 
 @pytest.mark.asyncio
+async def test_a_start_longer_than_the_ttl_keeps_its_run_and_ages_from_when_it_runs(
+    catalog, engines, clock, monkeypatch
+):
+    """The idle ttl never stops a control while its engine starts; once the start settles, its clock runs from then."""
+    ts = _server()
+
+    async def starting(self):
+        # The subprocess is launched but has not reported its service up yet
+        self.state = EngineState.STARTING
+
+    async def confirmed_late(self, *, start=False):
+        # Two ttls and a half go by before the engine confirms running, with a TTL pass at each ttl
+        for step in (10, 10):
+            clock.advance(step)
+            await ts._ttl_cycle()
+            assert len(ts._task_control) == 1, 'the starting control was released by its idle ttl'
+        clock.advance(5)
+        self._confirm_running()
+
+    monkeypatch.setattr(TaskEngine, 'start_task', starting)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', confirmed_late)
+    request = {'command': 'execute', 'arguments': {'pipeline': _pipeline(), 'ttl': 10}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        wait_for_running=True,
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+    control = ts._task_control[result['token']]
+    assert control.engine_state == 'running' and engines == []
+
+    # Its idle time counts from the moment the start settled, not from its registration
+    clock.advance(5)
+    await ts._ttl_cycle()
+    assert ts._task_control.get(control.key) is control
+    clock.advance(5)
+    await ts._ttl_cycle()
+    await asyncio.gather(*ts._ttl_stops)
+    assert ts._task_control.get(control.key) is None
+
+
+@pytest.mark.asyncio
 async def test_activity_through_any_holder_keeps_the_engine_running(catalog, engines, clock):
     """Any request through any hold restarts the engine's timer; the deadline moves with it."""
     ts = _server()
