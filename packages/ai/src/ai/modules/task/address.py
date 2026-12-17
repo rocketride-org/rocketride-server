@@ -67,7 +67,7 @@ from ai.account.roots import (
     parse_root,
 )
 
-from .types import TaskError
+from .types import TaskError, TaskPermissionDenied
 
 # =============================================================================
 # GRAMMAR
@@ -480,7 +480,8 @@ def check_endpoint_scope(endpoints: Optional[Iterable[str]], address: str) -> No
             while the source is still open).
 
     Raises:
-        PermissionError: The scope excludes the address.
+        TaskPermissionDenied: The scope excludes the address
+            (``TASK_PERMISSION_DENIED``, a ``PermissionError``).
     """
     if endpoints is None:
         return
@@ -491,7 +492,7 @@ def check_endpoint_scope(endpoints: Optional[Iterable[str]], address: str) -> No
             continue
         if source is None or parts[2] == ENDPOINT_ANY_SOURCE or parts[2] == source:
             return
-    raise PermissionError(f'This API key is scoped to other endpoints; {address!r} is not among them')
+    raise TaskPermissionDenied(f'This API key is scoped to other endpoints; {address!r} is not among them')
 
 
 def in_endpoint_scope(endpoints: Optional[Iterable[str]], address: str) -> bool:

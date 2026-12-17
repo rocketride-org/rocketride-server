@@ -292,11 +292,10 @@ def test_startup_raises_when_webhook_setup_fails(monkeypatch):
 
     `_startup` does `import aiohttp` then `aiohttp.ClientSession()` BEFORE
     reaching the webhook check we want to exercise. In production the import
-    resolves because `IGlobal.beginGlobal()` ran `depends(requirements.txt)`
-    first and pip-installed `aiohttp`. Unit tests bypass that lifecycle, and
-    the broader test framework intentionally mocks `depends` to a `MagicMock`
-    in `test_contracts.py::mock_engine_libs` — so even calling `beginGlobal`
-    from a fixture is a no-op. The test doesn't actually need real aiohttp:
+    resolves because `IEndpoint.py` ran `depends(requirements.txt)` as it
+    loaded and installed `aiohttp`. The tests in this directory make
+    `depends()` a no-op (conftest.py), so nothing is installed for them.
+    The test doesn't actually need real aiohttp:
     `_setup_webhook` is stubbed to return False, so the session is never used.
     Stubbing `sys.modules['aiohttp']` for the test's duration lets the
     function reach the webhook-failure branch under test. Same pattern

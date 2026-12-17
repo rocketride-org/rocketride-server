@@ -54,6 +54,29 @@ def test_make_engine_client_falls_back_to_the_servers_own_key(monkeypatch):
     assert built['auth'] == 'mcp-key'
 
 
+@pytest.mark.parametrize('configured', ['server-key\n', 'server-key\r\n', '  server-key\t'])
+def test_make_engine_client_sends_the_servers_key_as_the_server_reads_it(monkeypatch, configured):
+    """The key comes without the whitespace around it, as the server compares it (``server_api_key``)."""
+    from ai.modules.mcp import engine
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', configured)
+    built = {}
+    monkeypatch.setattr(engine, 'WsEngineClient', lambda **kwargs: built.update(kwargs) or kwargs)
+    engine.make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+    assert built['auth'] == 'server-key'
+
+
+def test_make_engine_client_treats_a_blank_server_key_as_none(monkeypatch):
+    """An ``RR_APIKEY`` of whitespace alone is no key, so the missing-auth error names where to set one."""
+    from ai.modules.mcp.engine import make_engine_client
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', ' \n')
+    with pytest.raises(ValueError, match='RR_MCP_ENGINE_AUTH/RR_APIKEY'):
+        make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+
+
 class _FakeDeployApi:
     """Stand-in for RocketRideClient.deploy (cached_property sub-API).
 
@@ -756,6 +779,26 @@ def test_base_url_normalizes_scheme_and_strips_trailing_slash():
     assert WsEngineClient(uri='http://localhost:5565', auth='k').base_url == 'http://localhost:5565'
 
 
+@pytest.mark.parametrize(
+    ('uri', 'base_url'),
+    [
+        ('WSS://host/', 'https://host'),
+        ('Ws://localhost:5565', 'http://localhost:5565'),
+        ('HTTPS://host:8443', 'https://host:8443'),
+        ('localhost:5565', 'http://localhost:5565'),  # no scheme: the client prepends http://
+        ('tcp://localhost:5565', 'http://localhost:5565'),  # unknown scheme: the client connects plain
+        ('5590', 'http://localhost:5590'),  # a bare port names this host
+        ('wss://operator:s3cret@host:8443/', 'https://host:8443'),  # userinfo never leaves in a link
+        ('operator:s3cret@localhost:5565', 'http://localhost:5565'),  # nor without a scheme
+    ],
+)
+def test_base_url_reads_the_scheme_as_the_client_does(uri, base_url):
+    """The REST base is https only for wss/https in any case; a missing scheme or a bare port reads as in the client."""
+    from ai.modules.mcp.engine import WsEngineClient
+
+    assert WsEngineClient(uri=uri, auth='k').base_url == base_url
+
+
 async def test_log_chapters_calls_sdk_with_args():
     """log_chapters forwards project_id, source, team_id and returns the SDK dict."""
     client, fake = _make_client_with_fake()
@@ -942,3 +985,55 @@ def _async_value(value):
         return value
 
     return _coro()
+
+
+class _UnauthedGuard:
+    """The engine's per-address guard on connections that have not authenticated yet.
+
+    Modelled on ``TaskServer.listen`` and ``TaskConn``'s login: a socket from
+    an address that already holds ``CONST_MAX_UNAUTHED_CONNS_PER_IP``
+    unauthenticated connections is closed (1008) before it counts; one that is
+    let in holds its slot until its login is answered.
+    """
+
+    def __init__(self) -> None:
+        self.unauthed = 0
+        self.peak = 0
+
+    async def connect(self) -> None:
+        """Open a socket and log in, holding the address's slot across a few loop turns."""
+        from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+        # The engine closes a socket past the address's allowance before it counts
+        if self.unauthed >= CONST_MAX_UNAUTHED_CONNS_PER_IP:
+            raise ConnectionError('closed by the engine: 1008 policy violation (too many unauthenticated)')
+        self.unauthed += 1
+        self.peak = max(self.peak, self.unauthed)
+        try:
+            # The login is answered a few loop turns later; the slot is held until then
+            for _ in range(5):
+                await asyncio.sleep(0)
+        finally:
+            self.unauthed -= 1
+
+
+async def test_a_burst_of_per_caller_clients_never_trips_the_engines_unauthenticated_guard():
+    """One more concurrent tool call than the engine admits unauthenticated sockets from one address.
+
+    Every per-caller client connects from this server's address and is
+    unauthenticated until its login is answered; a burst of calls must queue
+    their handshakes rather than have the engine close the surplus sockets.
+    """
+    from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+    guard = _UnauthedGuard()
+    clients = []
+    for _ in range(CONST_MAX_UNAUTHED_CONNS_PER_IP + 1):
+        client, fake = _make_client_with_fake()
+        fake.connect = guard.connect
+        clients.append(client)
+
+    results = await asyncio.gather(*(client.list_tasks() for client in clients), return_exceptions=True)
+
+    assert [r for r in results if isinstance(r, BaseException)] == []
+    assert guard.peak < CONST_MAX_UNAUTHED_CONNS_PER_IP

@@ -652,7 +652,8 @@ async def test_a_foreign_or_unknown_control_id_is_permission_denied_never_not_fo
     for token in (control.control_id, '=control/' + 'e' * 32):
         with pytest.raises(PermissionError, match='not your control') as refused:
             await _opened(ts, theirs, token=token)
-        assert not isinstance(refused.value, TaskError)
+        # Both are the same coded permission refusal, so a client stops asking and cannot tell them apart
+        assert isinstance(refused.value, TaskError) and refused.value.code == TaskError.PERMISSION_DENIED
     assert engine_log == []
 
     # The owner, and an operator, reach it
@@ -1645,7 +1646,7 @@ async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_p
     control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
     late = {}
 
-    async def an_open_lands_meanwhile(connection_id):
+    async def an_open_lands_meanwhile(connection_id, **options):
         try:
             late['slot'] = await _opened(ts, mine)
         except SessionChanged as refused:
@@ -1698,7 +1699,7 @@ async def test_an_open_in_flight_when_another_person_signs_in_answers_no_pipe_id
     in_close = asyncio.Event()
     close_release = asyncio.Event()
 
-    async def held_close(connection_id):
+    async def held_close(connection_id, **options):
         in_close.set()
         await close_release.wait()
 
@@ -1757,8 +1758,9 @@ async def test_a_refresh_keeps_the_sessions_file_handles_and_another_person_clos
     await _signs_in(mine, _caller())
     close.assert_not_awaited()
 
+    # Another person closes them as a disconnect does: a write the session left open is discarded
     await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
-    close.assert_awaited_once_with(1)
+    close.assert_awaited_once_with(1, discard=True)
 
 
 # =============================================================================

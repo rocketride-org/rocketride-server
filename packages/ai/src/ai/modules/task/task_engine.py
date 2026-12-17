@@ -92,6 +92,7 @@ from ai.constants import (
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_FAILURE_RECORD_TIMEOUT,
     CONST_STATUS_HISTORY_LIMIT,
+    CONST_STATUS_MESSAGE_CHARS,
     CONST_ANALYTICS_SLOWEST_DOCS,
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
@@ -170,16 +171,24 @@ from ai.doors import channel as door_channel  # noqa: E402 (registers state.* an
 from . import deployment_failures
 from .task_metrics import TaskMetrics, TraceUsage
 
-# Serialized-size cap for one trace payload. Trace (and its derived flow)
-# is the only unbounded event payload — a component can attach whole
-# documents or model responses — and every event fans out to EVERY
-# subscribed websocket and into the run-log continuum. Payloads over the
-# cap are replaced by an honest truncation marker.
+# Serialized-size cap for one trace payload. A trace (and its derived flow)
+# can carry whole documents or model responses, as a node's narration
+# (apaevt_sse) can carry whatever the node sends; every event fans out to
+# EVERY subscribed websocket and into the run-log continuum. Trace payloads
+# over this cap are replaced by an honest truncation marker here; the run
+# log bounds every stored event, narration included, to its own much
+# smaller cap (run_log.truncate_event, CONST_LOG_EVENT_PAYLOAD_BYTES).
 CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # How much of the oversized payload the marker keeps: the cap minus a
 # little headroom for the marker fields themselves — an over-cap payload
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
+
+# How many times one event's run-log writers are resolved while one of them,
+# another engine's, closes during the resolution (TaskEngine._forward_task_event
+# Step 3). Each pass after the first opens the stream's next writer, so a
+# second pass settles unless runs keep ending under it.
+_RUN_LOG_RESOLVE_PASSES = 4
 
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
@@ -248,6 +257,35 @@ def cap_trace_payload(trace: Any) -> Any:
         # progress even when the ratio rounds to no change.
         preview = preview[: max(0, len(preview) * CONST_TRACE_PAYLOAD_CAP // size - 1)]
     return {'truncated': True, 'originalBytes': len(raw), 'preview': ''}
+
+
+def cap_status_message(message: Any) -> Any:
+    """
+    Bound one message the task status keeps to ``CONST_STATUS_MESSAGE_CHARS`` characters.
+
+    The status (its errors, warnings and status line) rides whole on every
+    status event and into the run log, so one long message would be sent
+    again on each of them. A message within the cap is kept as it came; a
+    longer one keeps its beginning (where an engine names the failing node)
+    and its end (where a traceback names the exception) around the marker
+    ``[... N characters cut ...]``, the whole within the cap.
+
+    Args:
+        message: The message text as the event carried it.
+
+    Returns:
+        The message unchanged when it is not a string or is within the cap,
+        else the cut text.
+    """
+    if not isinstance(message, str) or len(message) <= CONST_STATUS_MESSAGE_CHARS:
+        return message
+    # The marker is sized with the message's own length as N: the count it finally names is no longer, so the
+    # text kept beside it never takes the result past the cap
+    room = CONST_STATUS_MESSAGE_CHARS - len(f'\n[... {len(message)} characters cut ...]\n')
+    head = room - room // 2
+    tail = room // 2
+    cut = len(message) - head - tail
+    return f'{message[:head]}\n[... {cut} characters cut ...]\n{message[len(message) - tail :]}'
 
 
 if TYPE_CHECKING:
@@ -2589,6 +2627,9 @@ class TaskEngine(DAPBase):
         # One open per control: two events forwarded together for a control
         # without a writer must not open two (the displaced one would never close)
         self._run_log_open_lock = asyncio.Lock()
+        # Set once the teardown starts ending this run's writers: nothing more is logged and no writer is opened
+        # until the next start, so none is left open that the teardown's clear would drop unended
+        self._run_logs_ending = False
         self._run_kind: str = run_kind
         # Owner scope: 'user' (interactive .use OR a personal @me deploy) vs
         # 'team' (a @team deploy). Decides where the run's working files and
@@ -4289,11 +4330,17 @@ class TaskEngine(DAPBase):
                     f'The failure of shared engine {self.engine_key} was not recorded in its deployment history: the '
                     f'history did not answer within {CONST_FAILURE_RECORD_TIMEOUT:g} s'
                 )
-        if self._run_logs:
+        # From here this engine logs nothing more and opens no writer (_run_log_for): an event that arrives while
+        # the runs end, or after, belongs to runs that ended. Set under the open lock, so an open in flight has
+        # registered its writer before the list below is taken, and every writer this engine opened is ended
+        async with self._run_log_open_lock:
+            self._run_logs_ending = True
+            writers = list(self._run_logs.items())
+        if writers:
             # Every holding control's continuum completes with the engine's
             # outcome, once: controls of one continuum share one writer
             ended: set = set()
-            for key, writer in list(self._run_logs.items()):
+            for key, writer in writers:
                 if id(writer) in ended:
                     continue
                 ended.add(id(writer))
@@ -4657,19 +4704,20 @@ class TaskEngine(DAPBase):
         # Step 3: the receiving controls' continua, opened BEFORE the event is
         # numbered: opening a restored continuum lifts the engine's logSeq
         # floor to its lastSeq + 1, so a seq assigned first could repeat one
-        # that continuum already recorded
-        writers = {key: await self._run_log_for(key) for key, _opener, _late in targets}
-        # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
-        # nothing below may await, or a later event could be appended first (only the first read in an org blocks)
-        for key, _opener, _late in targets:
-            writer = writers.get(key)
-            if writer is not None and credential_scrub.held_forms([key]):
-                org_id = writer.seal_scope[0]
-                if org_id and run_log_seal.KEYS.cached(org_id) is None:
-                    try:
-                        await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
-                    except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
-                        self.debug_message(f'The run-log key of org {org_id} could not be read: {e.__class__.__name__}')
+        # that continuum already recorded. Another engine's writer resolved
+        # here may close while a later step of the resolution awaits (its run
+        # ended): an append to it would be dropped, so the resolution is taken
+        # again until every writer is live or this engine's own. Nothing from
+        # this check to the appends of Step 5 awaits
+        for _pass in range(_RUN_LOG_RESOLVE_PASSES):
+            writers = await self._resolve_run_logs(targets)
+            if all(w is None or w.is_live or w in self._run_logs.values() for w in writers.values()):
+                break
+        else:
+            self.debug_message(
+                f'The run logs of an event did not settle in {_RUN_LOG_RESOLVE_PASSES} passes: a writer that closed '
+                'meanwhile drops its copy'
+            )
 
         # Step 4: the continuum stamps, numbered above everything the receiving
         # continua recorded (another engine may append to a shared one while
@@ -4731,9 +4779,10 @@ class TaskEngine(DAPBase):
                     else:
                         del copy['beginSeq']
             event = {**message, 'body': copy}
-            # A shared engine names nobody: the copy names its own control
-            if self.shared:
-                self._name_control(key, event)
+            # The copy names its own control: a shared engine names nobody, and
+            # a private one names its starter, which one owner's other run
+            # under another project id holding the engine is not
+            self._name_control(key, event)
             # The control's copy and the stored copy, from one scan: each held value of the control ``***`` in the
             # copy it receives, sealed in place in the copy its run log keeps (run_log_seal)
             event, stored = self._sealed_copies(key, writer, event)
@@ -4765,6 +4814,37 @@ class TaskEngine(DAPBase):
                 delivers=delivers,
                 engine=self if action == 'begin' else None,
             )
+
+    async def _resolve_run_logs(self, targets: List[Tuple[Any, ...]]) -> Dict[str, Optional[RunLogWriter]]:
+        """
+        The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
+
+        One pass of ``_forward_task_event`` Step 3: each control's writer is
+        resolved (opened on first use, or another engine's shared), then the
+        org key a held value would be sealed under is read, before the event
+        is numbered (only the first read in an org blocks). Both await, so a
+        writer of another engine resolved early may have closed by the end.
+
+        Args:
+            targets: The receiving controls, as ``_route`` gave them.
+
+        Returns:
+            The writer per control key (None for a control that runs unlogged).
+        """
+        # Each control's continuum, opened before the event is numbered
+        writers = {key: await self._run_log_for(key) for key, _opener, _late in targets}
+        # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
+        # nothing after Step 3 may await, or a later event could be appended first
+        for key, _opener, _late in targets:
+            writer = writers.get(key)
+            if writer is not None and credential_scrub.held_forms([key]):
+                org_id = writer.seal_scope[0]
+                if org_id and run_log_seal.KEYS.cached(org_id) is None:
+                    try:
+                        await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
+                    except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
+                        self.debug_message(f'The run-log key of org {org_id} could not be read: {e.__class__.__name__}')
+        return writers
 
     def _sealed_copies(
         self, key: str, writer: Optional['RunLogWriter'], event: Dict[str, Any]
@@ -4844,13 +4924,14 @@ class TaskEngine(DAPBase):
 
     def _name_control(self, key: str, event: Dict[str, Any]) -> None:
         """
-        Name the receiving control on its copy of a SHARED engine's event.
+        Name the receiving control on its copy of an engine's event.
 
-        A private engine's events carry its starting control's address as
-        their id and its task name in lifecycle bodies; a shared engine has
-        neither (its id is a label of its key), so each holder's copy carries
-        that holder's own address, project and pipeline name, and never a
-        value another holder supplied.
+        An engine's own events carry the engine's id and, in lifecycle
+        bodies, its project and task name: a shared engine's id is a label
+        of its key, and a private engine's are its starting control's, while
+        one owner's runs of one shape under other project ids hold the same
+        engine. So each holder's copy carries that holder's own address,
+        project and pipeline name, and never a value another holder supplied.
 
         Args:
             key: The receiving control's registry key.
@@ -5262,11 +5343,20 @@ class TaskEngine(DAPBase):
             key: The control's registry key.
 
         Returns:
-            The writer, or None when it could not be opened (not retried).
+            The writer; or None when it could not be opened (not retried),
+            when this engine's teardown has started ending its writers (the
+            event belongs to a run that ended, so nothing more is recorded or
+            opened), or when this engine's own writer of the control's stream
+            is no longer open.
         """
         # Under the lock, with the map re-read inside it: the first forward
         # for a new control opens its writer, the ones that overlapped it reuse it
         async with self._run_log_open_lock:
+            # The teardown is ending this engine's writers, or has: any writer
+            # opened now would outlive that end loop and never be ended, on any
+            # stream, and one already ended records nothing more
+            if self._run_logs_ending:
+                return None
             writer = self._run_logs.get(key)
             if writer is None and key not in self._run_log_failed:
                 # The engine a dormant control held may still have its
@@ -5275,51 +5365,65 @@ class TaskEngine(DAPBase):
                 # stream); this engine's own writer opens once that has closed
                 shared = await self._shared_run_log(key)
                 if shared is not None:
-                    # This engine's own writer is this control's too; another
-                    # engine's stays that engine's to end
+                    # This engine's own writer of the SAME stream (opened for
+                    # another control of it) is this control's too while it is
+                    # open or opening. One that is no longer open (a server
+                    # stop closed it, end_live_runs) records nothing, and no
+                    # competitor is opened on its stream beside it. Writers on
+                    # other streams are covered by the ending flag above
                     if shared in self._run_logs.values():
+                        if not (shared.is_live or shared.is_opening):
+                            return None
                         self._run_logs[key] = shared
+                    # Another engine's stays that engine's to end
                     return shared
                 writer = await self._open_run_log(key)
         return writer
 
     async def _shared_run_log(self, key: str) -> Optional[RunLogWriter]:
         """
-        Another engine's writer on the control ``key``'s continuum, if one is open or opening.
+        A writer already on the control ``key``'s continuum: this engine's own, or another engine's open or opening one.
 
-        An open in flight is waited for (the writer announces itself before
-        its first storage await, so two engines never open one continuum
-        twice); this engine's own numbering is lifted above what that
-        continuum has recorded, so the lines it appends never fall below them.
+        This engine's own writer of the stream (opened for another control:
+        two callers of one team publication name one stream) is returned in
+        any state, for ``_run_log_for`` to share while it is open. Another
+        engine's is returned once it is open: an open in flight is waited for
+        (the writer announces itself before its first storage await, so two
+        engines never open one continuum twice), and this engine's own
+        numbering is lifted above what that continuum has recorded, so the
+        lines it appends never fall below them.
 
         Args:
             key: The control's registry key.
 
         Returns:
-            The live writer, or None.
+            The writer, or None.
         """
         try:
             control = self._server.control_by_key(key)
         except Exception:
             return None
         try:
-            writer = run_log.live_writer(
+            identity = (
                 control.owner,
                 control.project_id or self.project_id,
                 control.source or self.source,
                 control.run_kind,
                 control.pinned_version,
             )
+            stream = run_log.continuum_key(*identity)
+            writer = run_log.live_writer(*identity)
         except (TypeError, ValueError):
             # A control whose identity is not string-shaped names no stream
             return None
+        # This engine's own writer of the continuum, opened for another control
+        # (two callers of one team publication name one stream): the stream
+        # has one writer, so it is the one, whatever its state
+        for own in self._run_logs.values():
+            if own.key == stream:
+                return own
         if writer is None:
             return None
-        # This engine's own writer of the continuum, opened for another control
-        # (two callers of one team publication name one stream): shared, as
-        # the stream has one writer
-        if writer in self._run_logs.values():
-            return writer
         if not writer.is_live and not await writer.wait_opened():
             return None
         self.raise_log_seq_floor(writer.last_seq + 1)
@@ -5384,8 +5488,10 @@ class TaskEngine(DAPBase):
                         (control.pipeline or {}) if self.shared else self._pipeline, sort_keys=True, default=str
                     ).encode('utf-8')
                 ).hexdigest()[:16],
-                # The control's own trace level is what its continuum records
-                trace_level=control.trace_level or self._pipelineTraceLevel,
+                # The control's own trace level is what its continuum records,
+                # none when it asked for none: the engine's default is its
+                # starter's level, and the starter may be another run
+                trace_level=control.trace_level or 'none',
             )
         except Exception as e:
             self._run_log_failed.add(key)
@@ -5427,27 +5533,28 @@ class TaskEngine(DAPBase):
             # counts and bytes only, and clients derive rates (ALB seam 3,
             # plan 7.5). The fields stay on the frozen contract at 0.
 
-        # Handle error messages with buffer management
+        # Handle error messages with buffer management. Each message is capped (cap_status_message): the
+        # whole list rides on every status event, so one long traceback would be sent again each time
         elif event_type == 'apaevt_status_error':
-            error_message = body.get('message', '')
+            error_message = cap_status_message(body.get('message', ''))
             self._status.errors.append(error_message)
 
             if len(self._status.errors) > CONST_STATUS_HISTORY_LIMIT:
                 self._status.errors = self._status.errors[-CONST_STATUS_HISTORY_LIMIT:]
 
-        # Handle warning messages with buffer management
+        # Handle warning messages with buffer management, each capped like an error
         elif event_type == 'apaevt_status_warning':
-            warning_message = body.get('message', '')
+            warning_message = cap_status_message(body.get('message', ''))
             self._status.warnings.append(warning_message)
 
             if len(self._status.warnings) > CONST_STATUS_HISTORY_LIMIT:
                 self._status.warnings = self._status.warnings[-CONST_STATUS_HISTORY_LIMIT:]
 
-        # Handle download progress
+        # Handle download progress (the status line is capped like any message it holds)
         elif event_type == 'apaevt_status_download':
             download_info = body.get('info', {})
             download_name = download_info.get('name', 'unknown')
-            self._status.status = f'Downloading "{download_name}"'
+            self._status.status = cap_status_message(f'Downloading "{download_name}"')
 
         # Handle subprocess billing metrics (from >MET* protocol)
         elif event_type == 'apaevt_status_metrics':
@@ -5455,9 +5562,9 @@ class TaskEngine(DAPBase):
             if self._task_metrics:
                 self._task_metrics.merge_subprocess_metrics(new_metrics)
 
-        # Handle general status messages
+        # Handle general status messages, capped like an error
         elif event_type == 'apaevt_status_message':
-            self._status.status = body.get('message', '')
+            self._status.status = cap_status_message(body.get('message', ''))
 
         # Handle user notes
         elif event_type == 'apaevt_status_user':
@@ -5537,10 +5644,13 @@ class TaskEngine(DAPBase):
             )
             return
 
-        # Pipeline events count as activity of a dev run's controls (read by
-        # TaskControl.idle_seconds); deploy uses ttl as a run window.
+        # Pipeline events count as activity of a dev run: the engine's own
+        # inactivity timer (idle_since), and the idle clock of the control
+        # whose work the event is (TaskControl.idle_seconds), never another
+        # holder's; deploy uses ttl as a run window.
         if self._run_kind == 'dev' and event_type.startswith('apaevt_'):
             self._last_pipeline_event = time.monotonic()
+            self._credit_pipeline_event(body, self._last_pipeline_event)
 
         # Handle service state changes
         if event_type == 'apaevt_status_state':
@@ -5830,6 +5940,46 @@ class TaskEngine(DAPBase):
     def last_pipeline_event(self) -> float:
         """Monotonic time of the last pipeline event of a dev run (0.0 = none)."""
         return self._last_pipeline_event
+
+    def _credit_pipeline_event(self, body: Any, now: float) -> None:
+        """
+        Credit one pipeline event to the idle clock of the control whose work it is, and to no other holder.
+
+        An event naming a request tree is the work of the control that owns
+        the tree (``trace_owners``). An event naming none (a status, a count)
+        is the engine's: on a self-driven engine that is the work of its one
+        control (the engine key names it), and on a request-source engine it
+        is credited to nobody, since each holder's work reaches that holder by
+        its own requests (``TaskControl.begin_request``) and its own trees'
+        events. So a busy holder never keeps an idle one alive.
+
+        Args:
+            body: The engine event's body (its bare ``traceId`` when pipe-tagged).
+            now: The event's monotonic time.
+        """
+        # Step 1: the request tree the event names, read as its wire id (on_event refused any other traceId)
+        trace_id = body.get('traceId') if isinstance(body, dict) else None
+        owner = None
+        if isinstance(trace_id, int) and not isinstance(trace_id, bool):
+            owner = self._server.trace_owners.owner(self.trace_ref(trace_id))
+
+        # Step 2: a tree's event is its owner's work alone; an untreed one, a
+        # self-driven engine's holders' (its one control) and else nobody's
+        if owner is not None and owner.control_key in self._holds:
+            keys = [owner.control_key]
+        elif self.self_driven:
+            keys = [key for key in self._holds if self._runs_here(key)]
+        else:
+            keys = []
+
+        # Step 3: each such control's own pipeline-event clock moves forward, never back
+        for key in keys:
+            try:
+                control = self._server.control_by_key(key)
+            except Exception:
+                continue
+            if now > control.last_pipeline_event:
+                control.last_pipeline_event = now
 
     def note_activity(self, now: float) -> None:
         """
@@ -6204,7 +6354,7 @@ class TaskEngine(DAPBase):
         remainder debit. Its callers' cost rides their usage rows (plan 8.3):
         each request's own GPU, and at every report each control's share of
         the engine's CPU while a request was in flight, as the server
-        measures the process tree, split by the requests' thread CPU
+        measures the process tree, split by the requests' thread and child CPU
         (``TaskMetrics._bill_cpu``). The CPU of the ``getPipe`` call itself
         (the credit gate, and on a fresh slot the node module's first import
         and the native ``beginFilterInstance``) runs before the request's
@@ -6337,6 +6487,8 @@ class TaskEngine(DAPBase):
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
             self._run_log_failed.clear()
+            # The last run's teardown ended its writers; this launch logs and opens its own
+            self._run_logs_ending = False
 
             # Set our current state
             self._status.state = TASK_STATE.STARTING.value

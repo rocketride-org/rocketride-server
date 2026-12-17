@@ -22,7 +22,7 @@ import json
 import threading
 
 import pytest
-from rocketlib import Ec
+from rocketlib import APERR, Ec
 
 from ai.modules.data import data_conn
 from ai.modules.data.data_conn import DataConn, DataConnPipe
@@ -82,6 +82,38 @@ def test_determine_lane_rocketlib_tag_uses_tag_lane():
     conn = _make_conn()
     pipe = _make_pipe_with_listeners([])
     assert conn._determine_lane('application/rocketlib-tag', pipe) == 'tag'
+
+
+@pytest.mark.parametrize(
+    'mime, lane',
+    [
+        # A parameter on the type (the charset a sender declares) never becomes part of the lane's name
+        ('lane/text; charset=utf-8', 'text'),
+        ('lane/documents;charset="ISO-8859-1"', 'documents'),
+        ('application/rocketlib-tag; charset=utf-8', 'tag'),
+        ('Application/RocketLib-Tag', 'tag'),
+    ],
+)
+def test_determine_lane_reads_the_type_without_its_parameters(mime, lane):
+    """A lane or tag type that carries a charset parameter routes as the bare type does."""
+    conn = _make_conn()
+    pipe = _make_pipe_with_listeners(['text'])
+    assert conn._determine_lane(mime, pipe) == lane
+
+
+@pytest.mark.parametrize(
+    'mime, listener, lane',
+    [
+        ('image/png; charset=utf-8', 'image', 'image'),
+        ('video/mp4; charset=utf-8', 'video', 'video'),
+        ('Audio/WAV', 'audio', 'audio'),
+    ],
+)
+def test_determine_lane_media_types_ignore_parameters_and_case(mime, listener, lane):
+    """A media type routes to its lane whatever parameters it carries and however it is cased."""
+    conn = _make_conn()
+    pipe = _make_pipe_with_listeners([listener])
+    assert conn._determine_lane(mime, pipe) == lane
 
 
 def test_determine_lane_question_with_questions_listener():
@@ -444,7 +476,9 @@ def test_end_raw_writes_tag_end_stream_and_object():
 def test_write_text_keeps_a_character_split_between_chunks():
     """A multi-byte character cut by the chunk boundary arrives whole."""
     conn = _make_conn()
-    pipe_conn = SimpleNamespace(pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False)
+    pipe_conn = SimpleNamespace(
+        pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False, mime_type='text/plain'
+    )
     body = '{"name": "Zoë"}'.encode('utf-8')
     cut = body.index('ë'.encode('utf-8')) + 1  # inside the two-byte ë
     conn._write_text(pipe_conn, body[:cut])
@@ -456,7 +490,9 @@ def test_write_text_keeps_a_character_split_between_chunks():
 def test_a_chunked_text_body_is_written_once_when_complete():
     """Two chunks make one writeText, so a `question` node asks one question, not two halves."""
     conn = _make_conn()
-    pipe_conn = SimpleNamespace(pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False)
+    pipe_conn = SimpleNamespace(
+        pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False, mime_type='text/plain'
+    )
     conn._write_text(pipe_conn, b'{"action": "opened", ')
     conn._write_text(pipe_conn, b'"number": 7}')
     pipe_conn.pipe.writeText.assert_not_called()
@@ -469,7 +505,9 @@ def test_a_text_body_over_the_hold_limit_streams_instead_of_growing(monkeypatch)
     """Past the limit the held text is written and later chunks go straight through, as before buffering."""
     monkeypatch.setattr(data_conn, 'TEXT_LANE_HOLD_BYTES', 4)
     conn = _make_conn()
-    pipe_conn = SimpleNamespace(pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False)
+    pipe_conn = SimpleNamespace(
+        pipe=MagicMock(), text_decoder=None, text_parts=None, has_failed=False, cancelled=False, mime_type='text/plain'
+    )
     conn._write_text(pipe_conn, b'ab')
     conn._write_text(pipe_conn, b'cd')
     pipe_conn.pipe.writeText.assert_not_called()  # at the limit, still one text
@@ -2763,6 +2801,81 @@ def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_th
         ('BEGIN', 'db_1.two_words_caf__()', {'name': 'db_1.two words café*()'}),
         ('ENTER', 'db_1', {'lane': 'tool'}),
     ]
+
+
+def _traced_tool_call(trace_level, invoke):
+    """
+    Run one tool call through ``_tool_exec`` on a pipe bound at ``trace_level``, recording its trace lines.
+
+    Args:
+        trace_level: The binding's trace level, as the engine's ``pipe.traceLevel`` reads it.
+        invoke: The node's ``invoke``; it may set ``param.output`` or raise.
+
+    Returns:
+        The ``(op, component, trace)`` lines the call emitted.
+    """
+    sent = []
+    pipe = MagicMock(pipeId=2, traceId=21, traceLevel=trace_level)
+    pipe.pipeType.id = 'tool_1'
+    pipe.next = None
+    pipe.pyInstance.invoke = invoke
+    pipe.emitTrace = lambda op, component, trace: sent.append((op, component, trace))
+    conn = DataConn.__new__(DataConn)
+    call = data_conn.ToolCall(name='ask', node_id='tool_1', input={'apiKey': 'sk-secret'}, label='tool_1.ask()')
+    try:
+        conn._tool_exec(pipe, call, None)
+    except APERR:
+        pass
+    return sent
+
+
+def _tool_payloads(sent):
+    """Every tool input and output the trace lines carry, in order."""
+    found = []
+    for _op, _component, trace in sent:
+        data = trace.get('data') or {}
+        found.extend(data[key] for key in ('input', 'output') if key in data)
+    return found
+
+
+@pytest.mark.parametrize('trace_level', ['metadata', 'summary'])
+def test_a_tool_calls_input_and_output_stay_out_of_a_trace_below_full(trace_level):
+    """Metadata and summary record which tool ran, on which node, how it ended and how long it took: never its data."""
+
+    def invoke(param):
+        param.output = {'rows': ['private']}
+
+    sent = _traced_tool_call(trace_level, invoke)
+
+    assert [op for op, _c, _t in sent] == ['BEGIN', 'ENTER', 'LEAVE', 'END']
+    assert _tool_payloads(sent) == []
+    enter, leave = sent[1][2], sent[2][2]
+    assert enter['data'] == {'tool': 'ask'}
+    assert leave['result'] == 'continue' and isinstance(leave['data']['durationMs'], float)
+
+
+def test_a_full_trace_carries_the_tool_calls_input_and_output():
+    """Full records the payloads, as the engine's own invoke trace does."""
+
+    def invoke(param):
+        param.output = {'rows': ['private']}
+
+    sent = _traced_tool_call('full', invoke)
+
+    assert _tool_payloads(sent) == [{'apiKey': 'sk-secret'}, {'rows': ['private']}]
+
+
+def test_a_failed_tool_call_below_full_says_it_failed_without_its_input():
+    """The error text is metadata, as on the engine's invoke trace; the input still stays out."""
+
+    def invoke(param):
+        raise APERR(Ec.InvalidParam, 'the tool failed')
+
+    sent = _traced_tool_call('metadata', invoke)
+
+    leave = sent[2][2]
+    assert leave['result'] == 'error' and 'the tool failed' in leave['data']['error']
+    assert all('input' not in (trace.get('data') or {}) for _op, _c, trace in sent)
 
 
 # =============================================================================

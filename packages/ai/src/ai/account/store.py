@@ -8,7 +8,7 @@ Unified storage abstraction supporting multiple backends:
 
 Configuration via RR_STORE_URL environment variable (the legacy STORE_URL
 name hard-fails at startup so a stale deployment cannot silently fall back).
-Defaults to filesystem://~/.rocketlib/dtc if not set (user home directory).
+Defaults to filesystem://~/.rocketlib/store if not set (user home directory).
 Falls back to temp directory if home directory cannot be determined.
 """
 
@@ -18,6 +18,7 @@ import os
 import re
 import tempfile
 import threading
+import unicodedata
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
@@ -31,6 +32,61 @@ STORE_MAX_RETRY_ATTEMPTS = 10
 
 # Pagination configuration for log listing
 LOG_PAGE_SIZE = 100
+
+
+def fold_path(path: str) -> str:
+    """
+    One spelling for every spelling a case-insensitive volume reads as the same name.
+
+    Unicode NFC, then case-folded: on Windows and on macOS by default
+    ``a.json``, ``A.JSON`` and a decomposed ``é`` name one file. The
+    filesystem store keys its path locks by it, and every check that must
+    hold for each name a store answers as one (a reserved folder, a
+    per-file cap) compares by it.
+
+    Args:
+        path: A name or a ``/``-joined path.
+
+    Returns:
+        The folded text.
+    """
+    return unicodedata.normalize('NFC', path).casefold()
+
+
+def rocketlib_folder() -> Path:
+    """
+    The folder the server keeps its own state in: ``.rocketlib`` in the home folder of the user it runs as.
+
+    The default account file store is its ``store`` folder, and the OSS keyring's
+    ``credentials.json`` and ``credentials.key`` sit in it. The home folder outlives an
+    engine upgrade, which replaces the engine's own folder whole.
+
+    Returns:
+        ``<home>/.rocketlib``, or ``<temp>/.rocketlib`` when the home folder cannot be determined.
+    """
+    # No home folder can be determined: the temp folder stands in, for the store only (home_rocketlib_folder)
+    return home_rocketlib_folder() or Path(tempfile.gettempdir()) / '.rocketlib'
+
+
+def home_rocketlib_folder() -> Optional[Path]:
+    """
+    ``.rocketlib`` in the home folder of the user the server runs as, or None when there is no home folder.
+
+    The keyring reads it, never :func:`rocketlib_folder`'s temp stand-in: a
+    shared temp folder is one another local user can make ``.rocketlib`` in
+    first, with a key and connections of their own in it.
+
+    Returns:
+        ``<home>/.rocketlib``; None when the home folder cannot be determined
+        (``HOME`` is not set on POSIX, nor ``USERPROFILE`` on Windows, and no
+        home is known for the user).
+    """
+    try:
+        # The user's home folder, on Windows, Linux and macOS alike
+        return Path.home() / '.rocketlib'
+    except Exception:
+        # Path.home() raises when it finds no home folder for the user
+        return None
 
 
 async def run_to_end(awaitable: Awaitable[Any]) -> Any:
@@ -203,6 +259,14 @@ def store_display_name(name: str) -> str:
 class IStore(ABC):
     """Abstract base class for storage implementations."""
 
+    #: Whether two names that differ only in letter case or Unicode form may be one file here (``fold_path``).
+    #: Object stores (S3, Azure) keep every spelling apart; the filesystem store sits on a volume that may not.
+    folds_names: bool = False
+
+    #: Whether a name ending in a dot or a space opens the name without them here (Windows' path rules).
+    #: Object stores, and a filesystem store on Linux or macOS, open every name as written.
+    drops_trailing_dots: bool = False
+
     def __init__(self, url: str, secret_key: Optional[str] = None):
         """
         Initialize storage backend.
@@ -216,15 +280,20 @@ class IStore(ABC):
 
     async def probe(self) -> None:
         """
-        Check, once before a server serves, that the store it names exists and answers.
+        Check, once before a server serves, that the store it names exists and this server can use it.
 
-        Read-only: a probe creates, lists and writes nothing, and takes at most
+        A probe does what the store does at run time, under the store's own
+        root or prefix and with no wider permission: it writes one small test
+        file, reads it back and deletes it, so a store this server may read
+        but not write is refused at the start, not at its first write. It
+        never creates a bucket or container, and takes at most
         ``PROBE_TIMEOUT_SECONDS``. The server calls it (``ai.eaas``); an engine
         and a command that only reads a store never do. A store with nothing
         to check (one held in memory) passes.
 
         Raises:
-            StoreUnavailable: The store does not exist (``missing``), or could not be reached.
+            StoreUnavailable: The store does not exist (``missing``), or could not be reached or used; the reason
+                names the step that failed.
         """
         return None
 
@@ -921,8 +990,8 @@ class Store:
 
         Args:
             url: Storage URL (overrides the RR_STORE_URL env var)
-                 Default: filesystem://~/.rocketlib/dtc (user home directory)
-                 Fallback: filesystem://<temp>/.rocketlib/dtc (if home unavailable)
+                 Default: filesystem://~/.rocketlib/store (user home directory)
+                 Fallback: filesystem://<temp>/.rocketlib/store (if home unavailable)
             secret_key: Authentication credentials (overrides RR_STORE_SECRET_KEY)
 
         Raises:
@@ -1048,14 +1117,15 @@ class Store:
 
         Disconnect-time cleanup over the SHARED handle registry (handles are
         recorded store-wide, so this covers every FileStore instance the
-        connection ever constructed). The two callers end write handles
-        differently: a NODE's write handle still open when its binding or its
-        engine ends (``node_doors``, ``discard=True``) was abandoned before its
-        own ``fs_close``, so it is discarded, and the file keeps its old
-        content; a CLIENT's write handle still open when the client disconnects
-        (a store ``fs_open`` over the client's own connection, ``discard=False``)
-        is committed, as it always has been. Failures are logged and swallowed
-        (best-effort, mirrors FileStore._force_close_handle).
+        connection ever constructed). Every server caller passes
+        ``discard=True``: a write handle still open when its owner ends was
+        abandoned before its own close, so it is discarded and the file keeps
+        its old content. That owner is a NODE whose binding or engine ended
+        (``ai.doors``), or a CLIENT connection that disconnected or whose
+        session ended (``TaskServer._dapbase_on_disconnected``,
+        ``TaskConn._end_session``): a client must close a write to save it.
+        ``discard=False`` commits every write handle instead. Failures are
+        logged and swallowed (best-effort, mirrors FileStore._force_close_handle).
 
         Every handle is torn down even when this is cancelled: each handle's
         teardown runs to its end (``_teardown_handle``), the rest are then torn
@@ -1064,9 +1134,9 @@ class Store:
 
         Args:
             connection_id: The ctx.conn_id string (or legacy int, coerced).
-            discard: True (a node's binding or engine ended) drops every write handle
-                uncommitted (``IStore.discard_write``). False (a client connection's
-                teardown) commits every write handle.
+            discard: True (a node's binding or engine ended, or a client connection
+                or its session ended) drops every write handle uncommitted
+                (``IStore.discard_write``). False commits every write handle.
 
         Raises:
             asyncio.CancelledError: This was cancelled meanwhile (raised once every handle is torn down).
@@ -1162,21 +1232,13 @@ class Store:
         """
         Get the default storage URL for RocketRide DTC data.
 
-        Priority:
-        1. User home directory: ~/.rocketlib/dtc
-        2. Temp directory: <temp>/.rocketlib/dtc (fallback if home unavailable)
+        The ``store`` folder of :func:`rocketlib_folder`: ``~/.rocketlib/store``,
+        or ``<temp>/.rocketlib/store`` when the home folder cannot be determined.
 
         Returns:
             str: Filesystem URL for the default storage path
         """
-        try:
-            # Try to get user's home directory (works on Windows/Linux/Mac)
-            home = Path.home()
-            storage_path = home / '.rocketlib' / 'store'
-        except Exception:
-            # Fallback to temp directory if home cannot be determined
-            storage_path = Path(tempfile.gettempdir()) / '.rocketlib' / 'store'
-
+        storage_path = rocketlib_folder() / 'store'
         return f'filesystem://{storage_path.as_posix()}'
 
     @staticmethod
