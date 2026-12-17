@@ -328,9 +328,9 @@ def _ends_in_dropped_character(segment: str) -> bool:
     return segment not in ('', '.') and segment != segment.rstrip('. ')
 
 
-def _refuse_windows_aliases(normalized: str, fold_names: bool, drops_trailing_dots: bool = False) -> None:
+def _refuse_windows_aliases(normalized: str, root: Root, fold_names: bool, drops_trailing_dots: bool = False) -> None:
     """
-    Refuse a path whose segment the store opens as another name, past every check made on the spelling.
+    Refuse a path whose folder or file the store opens as another name, past every check made on the spelling.
 
     Two spellings do that, each where its own rule holds. A name ending in a
     dot or a space opens the name without them where Windows' path rules
@@ -342,8 +342,14 @@ def _refuse_windows_aliases(normalized: str, fold_names: bool, drops_trailing_do
     it everywhere: every file there is named by its long name. An object
     store keeps ``notes.``, ``Q1 `` and ``LOGS~1`` as names of their own.
 
+    Only what the store opens is read: the path under the root, and the id of
+    an ``=`` root (``teams/<tid>/files``). A root word (``@me``, ``@org``,
+    ``=team``) and a team name (``@QA~1``, which resolves to its team's id)
+    name no folder.
+
     Args:
-        normalized: The path, through ``normalize_path``.
+        normalized: The path, through ``normalize_path``, for the message.
+        root: The path's root, through ``parse_scope``.
         fold_names: The store answers names that differ only in letter case
             or Unicode form as one (``IStore.folds_names``): it may sit on a
             volume that answers short names.
@@ -351,10 +357,13 @@ def _refuse_windows_aliases(normalized: str, fold_names: bool, drops_trailing_do
             space as the name without them (``IStore.drops_trailing_dots``).
 
     Raises:
-        ValueError: A segment ends in a dot or a space on a store that drops
-            them, or is an 8.3 short name on a store that folds names.
+        ValueError: A folder or file name, or an id, ends in a dot or a space
+            on a store that drops them, or is an 8.3 short name on a store
+            that folds names.
     """
-    for segment in normalized.split('/'):
+    # The names the store opens: an id root's id, then every segment of the path under the root
+    opened = ([root.ref] if root.by_id else []) + root.rest.split('/')
+    for segment in opened:
         # A trailing dot or space is dropped when Windows opens the name, so the spelling reaches another name
         if drops_trailing_dots and _ends_in_dropped_character(segment):
             raise ValueError(f'Path contains a name that ends in "." or a space: {normalized}')
@@ -1130,15 +1139,18 @@ def resolve_scope(
         PermissionError: Identity may not touch the addressed location (or
             the reference is unknown/foreign/ambiguous — uniform message).
         ValueError: The path is not in the root grammar, its root is no
-            storage place, or it names a segment that ends in a dot or a
-            space on a store that drops them, or a Windows short name on a
-            store that folds names.
+            storage place, or a folder or file name or an id in it ends in
+            a dot or a space on a store that drops them, or is a Windows
+            short name on a store that folds names (a team name is a lookup
+            name and is not read so).
     """
-    # A trailing dot or space, or a short name, opens another name on such a store, past every check below
-    _refuse_windows_aliases(normalized, fold_names, drops_trailing_dots)
-
+    # The root first: a team name is looked up, never opened, so only what follows it names folders
     root = parse_scope(normalized)
     rest = root.rest
+
+    # A trailing dot or space, or a short name, opens another name on such a store, past every check below
+    _refuse_windows_aliases(normalized, root, fold_names, drops_trailing_dots)
+
     own = root.kind in (KIND_NONE, KIND_ME)
 
     # -- Engine (a node's self.files): most restricted — plain paths under .node-storage

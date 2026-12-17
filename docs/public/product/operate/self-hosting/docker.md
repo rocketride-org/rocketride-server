@@ -157,31 +157,60 @@ answers 401.)
 Upgrading is pull-and-replace. The volumes keep the task data, the store and
 the saved connections; the server variables a client saved (`.env`) are in
 the old container and go with it, so copy them out first and into the new
-container after (see [Persistence](#persistence)):
+container after (see [Persistence](#persistence)). Read the notes below
+first, then run the whole block at once: it runs in a subshell with
+`set -e`, so the first step that fails stops it, and no later step runs.
 
 ```bash
-docker pull --platform linux/amd64 ghcr.io/rocketride-org/rocketride-engine:latest
+(
+  set -e
+  docker pull --platform linux/amd64 ghcr.io/rocketride-org/rocketride-engine:latest
 
-# Copy the server variables out of the old container (.env exists once a client saved one) into
-# a new, empty folder: mkdir refuses a folder left by an earlier upgrade (move or delete that one
-# first), so no stale .env is restored. The old container is removed only when the folder was
-# made and the container has no .env or the copy succeeded; otherwise it is kept, and the run
-# below fails on its name until you fix what failed
-if mkdir rocketride-backup &&
-   { docker exec rocketride-engine sh -c 'test ! -e /opt/rocketride/.env' ||
-     docker cp rocketride-engine:/opt/rocketride/.env rocketride-backup/.env; }; then
+  # A new, empty folder for the server variables: mkdir refuses a folder left by an earlier
+  # run, so a stale .env is never restored
+  mkdir rocketride-backup
+
+  # Copy them out of the old container (.env exists once a client saved one); the old
+  # container is removed only after the copy succeeded, or when it has no .env
+  docker exec rocketride-engine sh -c 'test ! -e /opt/rocketride/.env' ||
+    docker cp rocketride-engine:/opt/rocketride/.env rocketride-backup/.env
   docker rm -f rocketride-engine
-fi
 
-# re-run the docker run command you started it with, with both volumes (see the notes below first)
+  # The docker run command you started it with, with both volumes: replace this one with yours
+  docker run -d --name rocketride-engine --platform linux/amd64 \
+    -p 127.0.0.1:5565:5565 \
+    -v rocketride-data:/opt/data \
+    -v rocketride-home:/home/rocketride \
+    --restart unless-stopped \
+    -e RR_APIKEY=rr_local \
+    ghcr.io/rocketride-org/rocketride-engine:latest
 
-# Copy it into the new container, hand it to the engine's user, and restart it to read it
-if [ -f rocketride-backup/.env ]; then
-  docker cp rocketride-backup/.env rocketride-engine:/opt/rocketride/.env
-  docker exec -u 0 rocketride-engine chown 1000:1000 /opt/rocketride/.env
-  docker restart rocketride-engine
-fi
+  # Copy them into the new container, hand them to the engine's user, and restart it to read them
+  if [ -f rocketride-backup/.env ]; then
+    docker cp rocketride-backup/.env rocketride-engine:/opt/rocketride/.env
+    docker exec -u 0 rocketride-engine chown 1000:1000 /opt/rocketride/.env
+    docker restart rocketride-engine
+  fi
+
+  # Done: the folder goes, so the next upgrade can make it again
+  rm -r rocketride-backup
+)
 ```
+
+When the block stops, what to do depends on the step that failed:
+
+- **`docker pull`, or `mkdir`** (an earlier run left `rocketride-backup`):
+  nothing was changed, and the old container still runs. Fix what the error
+  names (delete or move that folder), then run the block again.
+- **The copy out, or `docker rm`**: the old container is kept. Fix what the
+  error names, delete `rocketride-backup`, and run the block again.
+- **`docker run`**: the old container is gone, and `rocketride-backup/.env`
+  holds the only copy of the server variables: keep it. Fix what the error
+  names, start the container, then run the `if` block and the `rm` line by
+  hand.
+- **The copy in, the `chown` or the restart**: the new container does not
+  have the server variables yet. Run the `if` block and the `rm` line again
+  by hand.
 
 **Upgrading from an image that kept the saved connections in
 `/opt/rocketride`.** An older engine kept `credentials.json` and
@@ -205,8 +234,9 @@ the `mkdir` fails on a folder left by an earlier backup: move or delete that one
 first, so no stale file from it is restored beside the new copy)
 and into the new one, started with the volume, the same way
 (`docker cp rocketride-backup-home/. rocketride-engine:/home/rocketride/.rocketlib`,
-then `docker exec -u 0 rocketride-engine chown -R 1000:1000 /home/rocketride/.rocketlib`,
-and restart).
+then `docker exec -u 0 rocketride-engine sh -c 'chown -R 1000:1000 /home/rocketride/.rocketlib && chmod 700 /home/rocketride/.rocketlib'`,
+and restart). The `chmod` matters: the engine does not read saved connections
+from a `.rocketlib` folder that other users can write in.
 
 Upgrading from an image before 4.0: the engine's own settings were renamed,
 and the old names no longer work on the container.
@@ -259,9 +289,12 @@ Create the `.env` beside it first, with at least `RR_APIKEY=<key>`: Compose
 refuses the file while `.env` is missing, and the engine refuses to start
 without a key. `docker compose pull && docker compose up -d` upgrades it; the
 `rocketride-home` volume keeps the store and the saved connections, and the
-server variables a client saved are in the container, so copy `.env` out
-before and in after as in [Health and upgrades](#health-and-upgrades) (the
-container is named `<project>-engine-1`; `docker compose ps` shows it).
+server variables a client saved are in the container, so upgrade with the
+block in [Health and upgrades](#health-and-upgrades), with
+`docker compose pull` and `docker compose up -d` in place of its
+`docker pull` and `docker run` lines, and the container's name,
+`<project>-engine-1` (`docker compose ps` shows it), in place of
+`rocketride-engine`.
 
 > The repository's own `docker/docker-compose.yml` is a **development stack**:
 > it builds the image from a local source build and bundles Postgres, Milvus,
