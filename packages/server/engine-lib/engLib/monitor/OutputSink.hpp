@@ -38,10 +38,11 @@
 // writes every frame, writes to the real stdout directly. The stdout reader
 // writes under the log's console lock, so no node line lands inside a frame,
 // and nothing that holds that lock writes to fd 1 or 2, so the two never
-// wait on each other. A line is written only once it ends; one that reaches
-// MaxLine bytes, or that stays unfinished for PartialMs, is ended there with
-// a newline of its own, so an unfinished node line never runs into the
-// frame written after it.
+// wait on each other. A line is written only once it ends; one that would
+// grow past MaxLine bytes, or that stays unfinished for PartialMs, is ended
+// there with a newline of its own, so an unfinished node line never runs
+// into the frame written after it. A line of MaxLine bytes that the node
+// ends there is written whole.
 //
 // A line the sink ends itself is written as a piece of the node's line, in a
 // frame of its own: ">CUT*1*" before a piece the node's line goes on after,
@@ -68,7 +69,7 @@ namespace engine::monitor {
 /// @details
 ///		Cuts a stream of bytes into lines, escaping a '>' that starts a
 ///		line (also after blanks, as the log bindings do) and ending a line
-///		that grows to maxLine bytes. A line it ends itself goes out in
+///		before it grows past maxLine bytes. A line it ends itself goes out in
 ///		pieces, each in its frame (PieceTag, LastPieceTag). Pure: the sink's
 ///		readers feed it, and the tests do
 //-----------------------------------------------------------------------------
@@ -84,8 +85,9 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		A splitter that ends a line at maxLine bytes (escapes
-    ///		included, the frame and the newline it adds not)
+    ///		A splitter that keeps a line to maxLine bytes (escapes
+    ///		included, the frame and the newline not): the line is ended
+    ///		when its next byte would not fit
     //-----------------------------------------------------------------
     explicit LineSplitter(size_t maxLine) noexcept : m_maxLine(maxLine) {}
 

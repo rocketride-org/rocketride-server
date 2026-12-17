@@ -2514,7 +2514,11 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///     values on the fly from a dict to a function requiring
     ///     a json::Value
     ///------------------------------------------------------------
+    // An iterator is iterable and is its own iterator, as Python's iterator
+    // protocol asks: list(iter(x)), a for loop over iter(x) and anything
+    // that calls iter() on what it is given take the same walk, not a copy
     py::class_<IJsonIterator>(engLib, "IJsonIterator")
+        .PYBIND(__iter__, [](py::object self) { return self; })
         .PYBIND(__next__, &IJsonIterator::next);
 
     py::class_<IJson>(engLib, "IJson")

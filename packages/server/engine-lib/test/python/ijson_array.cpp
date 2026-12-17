@@ -150,6 +150,12 @@ rows = IJson([{'a': 1}, {'a': 2}])
 assert len(rows) == 2, len(rows)
 assert rows[0]['a'] == 1 and rows[1]['a'] == 2
 assert [row['a'] for row in rows] == [1, 2]
+# Its iterator is its own iterator: iter() of it is it, and a walk over it
+# goes on from where next() left it
+walk = iter(rows)
+assert iter(walk) is walk
+assert next(walk)['a'] == 1
+assert [row['a'] for row in walk] == [2]
 assert rows.toDict() == [{'a': 1}, {'a': 2}], rows.toDict()
 assert json.loads(str(rows)) == [{'a': 1}, {'a': 2}], str(rows)
 
