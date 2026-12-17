@@ -431,16 +431,12 @@ def _is_source_node(provider: Any) -> bool:
     """
     from rocketlib import IJson, getServiceDefinition
 
-    from ai.account.node_deploy import pipeline_node_name
-
     from . import node_store
 
     if not isinstance(provider, str) or not provider:
         return False
-    # A platform node's rail id (`rocketride.<type>`) names its type
-    name = str(pipeline_node_name(provider))
-    definition = getServiceDefinition(name)
-    definition = IJson.toDict(definition) if definition is not None else node_store.served(name)
+    definition = getServiceDefinition(provider)
+    definition = IJson.toDict(definition) if definition is not None else node_store.served(provider)
     class_types = definition.get('classType') if isinstance(definition, dict) else None
     if isinstance(class_types, str):
         class_types = [class_types]
