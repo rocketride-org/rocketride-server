@@ -108,7 +108,6 @@ export interface IDeployArtifactContext {
 	servicesJson: ComponentProps<typeof DeployPanel>['servicesJson'];
 	handleValidatePipeline: ComponentProps<typeof DeployPanel>['handleValidatePipeline'];
 	isConnected: boolean;
-	isSubscribed: boolean;
 	serverHost: string;
 	onOpenLink?: ComponentProps<typeof DeployPanel>['onOpenLink'];
 }
@@ -188,7 +187,7 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 		return <div style={commonStyles.empty}>Deployment lifecycle is not available in this host yet</div>;
 	}
 
-	const { servicesJson, handleValidatePipeline, isConnected, isSubscribed, serverHost, onOpenLink } = artifactContext;
+	const { servicesJson, handleValidatePipeline, isConnected, serverHost, onOpenLink } = artifactContext;
 	return (
 		<DeployPanel
 			fetchLifecycle={deploy.fetchLifecycle}
@@ -203,7 +202,7 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 			{...(deploy.subscribeDeployChanged ? { subscribeDeployChanged: deploy.subscribeDeployChanged } : {})}
 			{...(deploy.setSchedule ? { onSetSchedule: deploy.setSchedule } : {})}
 			{...(deploy.setSchedulePaused ? { onSetSchedulePaused: deploy.setSchedulePaused } : {})}
-			{...(deploy.fetchArtifact ? { fetchArtifact: deploy.fetchArtifact, servicesJson, handleValidatePipeline, isConnected, isSubscribed, serverHost, ...(onOpenLink ? { onOpenLink } : {}) } : {})}
+			{...(deploy.fetchArtifact ? { fetchArtifact: deploy.fetchArtifact, servicesJson, handleValidatePipeline, isConnected, serverHost, ...(onOpenLink ? { onOpenLink } : {}) } : {})}
 			{...(deploy.previewSchedule ? { previewSchedule: deploy.previewSchedule } : {})}
 			canPublish={!isDirty && !isNew && !packagePending}
 			{...(isNew ? { publishDisabledReason: 'Save the pipeline first' } : packagePending ? { publishDisabledReason: 'PACKAGE has unsaved changes: Save or Cancel them first' } : {})}

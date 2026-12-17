@@ -40,6 +40,8 @@ import React, { useState, useEffect, useCallback, useMemo, useRef, CSSProperties
 import AccountView from '../modules/account/AccountView';
 import { monthPeriod } from '../modules/billing/components/publicationUsage';
 import { createLoadGenerations, settlePublicationUsage } from '../modules/billing/components/billingLoad';
+import { PLATFORM_APP_ID } from '../modules/billing/platform';
+import { purchaseTopupPack } from '../modules/billing/topupPurchase';
 import type { IBillingReads } from '../modules/account/components/billingReads';
 import type { IDataGridPageRequest } from '../components/data-grid/DataGrid';
 import type { ConnectResult, AccountSection, ApiKeyRecord, OrgDetail, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, BillingDetail, CreditBalance, PublicationUsage, TransactionsResult, UsageRollup } from 'rocketride';
@@ -273,7 +275,7 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 					(err: unknown) => ({ subs: [] as BillingDetail[], error: (err instanceof Error && err.message ? err.message : 'Failed to load subscriptions') as string | null })
 				),
 				client.billing.getCreditBalance(orgId).catch(() => null),
-				client.billing.getProductPrices('rocketride.pipeBuilder').catch(() => [] as any[]),
+				client.billing.getProductPrices(PLATFORM_APP_ID).catch(() => [] as any[]),
 				client.billing.getTransactions(orgId, { page: 1, pageSize: 20 }).catch(() => null),
 				client.billing.getUsageByUser(orgId).catch(() => [] as UsageRollup[]),
 				client.billing.getUsageByTeam(orgId).catch(() => [] as UsageRollup[]),
@@ -370,18 +372,18 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 		};
 	}, [client, orgId]);
 
-	/** Purchase a top-up pack by charging the card on file. */
+	/** Purchase a top-up pack: by the card on file, or on Stripe's Checkout page when there is none (purchaseTopupPack). */
 	const handlePurchaseTopup = useCallback(
 		async (plan: any) => {
 			if (!client || !orgId) throw new Error('Not connected');
-			const result = await client.billing.purchaseTopup(orgId, plan.stripePriceId);
+			const result = await purchaseTopupPack(client, orgId, plan.stripePriceId, subscriptions.length > 0);
 			if (result.status === 'succeeded') {
 				// Re-fetch billing data to reflect the new balance
 				loadBilling();
 			}
 			return result;
 		},
-		[client, orgId, loadBilling]
+		[client, orgId, loadBilling, subscriptions.length]
 	);
 
 	/** Upgrade or downgrade an existing subscription to a new plan. */

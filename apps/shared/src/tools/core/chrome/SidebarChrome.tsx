@@ -46,7 +46,7 @@
 
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { Button, commonStyles, ConnectionManager, EmptyState } from 'shell';
+import { Button, commonStyles, ConnectionManager, EmptyState, isPlatformAppId, isStoreToolPin, PLATFORM_APP_ID, PLATFORM_APP_NAME, useAuthUser } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import { isModuleUsableOnPlan } from 'shared/tools/core/moduleAccess';
@@ -370,6 +370,13 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 	const reorderable = Boolean(onMoveTab);
 	const tabsVisible = !hideModeStrip && (items.length > 1 || Boolean(toolTabs) || showModeStrip);
 
+	// The org's platform plan, from the sign-in reply: it decides whether a dev
+	// tool is usable (absent on a server that sells no plans, where nothing is
+	// locked). Only an org admin can check out a plan, by the shell's own test.
+	const authUser = useAuthUser();
+	const platformPlan = authUser?.platformPlan;
+	const isOrgAdmin = authUser?.organization?.permissions?.includes('org.admin') ?? false;
+
 	// The tabs: builtin items, pinned MF tools (icon-only — a tab exists once
 	// its icon is in hand) and the Modules catalog, drawn in the module list's
 	// order (a host that passes no order draws them in this sequence).
@@ -461,10 +468,29 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 								...Object.fromEntries(tools.filter((t) => mountedToolIds.has(t.id) || mode === `tool:${t.id}`).map((t) => [
 									`tool:${t.id}`,
 									{
-										// A module the org's plan does not include keeps its tab and says so; its own sidebar never loads
-										content: isModuleUsableOnPlan(t.id)
+										// A dev tool the org holds no plan for keeps its tab and says so; its own sidebar never loads.
+										// These tabs are the module list's catalog modules, installed from the Modules list, which lists
+										// only dev tools; a ToolTab carries no categories, so a catalog id (not `builtin.`) is the test.
+										// Only RocketRide's own tools need its plan: another publisher's module is never locked here.
+										content: isModuleUsableOnPlan(isStoreToolPin(t.id) && isPlatformAppId(t.id), platformPlan)
 											? (toolTabs.renderToolPanel?.(t.id) ?? <ToolPanel tool={t} onOpen={toolTabs.onOpenTool} onRemove={toolTabs.onRemoveTool} />)
-											: <EmptyState title={t.name} description="Your organization's plan does not include this module." />,
+											: (
+												<EmptyState
+													title={`${t.name} needs a plan`}
+													description={isOrgAdmin
+														? 'The developer tools are included with every RocketRide plan.'
+														: 'The developer tools are included with every RocketRide plan. Ask an admin of your organization to choose a plan.'}
+													{...(isOrgAdmin
+														? {
+															action: (
+																<Button variant="primary" onClick={() => ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } })}>
+																	Choose a plan
+																</Button>
+															),
+														}
+														: {})}
+												/>
+											),
 									},
 								])),
 							}

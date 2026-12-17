@@ -252,7 +252,7 @@ await client.detach();              // close transport
 
 ### Identity & Connection Accessors
 
-- `getAccountInfo(): ConnectResult | undefined` — the `ConnectResult` from the last successful authentication. Refreshed automatically when the server pushes an `apaext_account` event (e.g. after a plan or org change)
+- `getAccountInfo(): ConnectResult | undefined` — the `ConnectResult` from the last successful authentication. Refreshed automatically when the server pushes an `apaext_account` event (e.g. after a plan or org change). Its `platformPlan?: { appId; status; plan }` is the organization's RocketRide plan (`status` `''` and `plan` `null` when it has none); it is absent on an open-source server, which sells no plans
 - `getOrgId(): string | undefined` — the user's organization ID (shortcut for `getAccountInfo()?.organization?.id`)
 - `getConnectionInfo(): { connected: boolean; transport: string; uri: string }` — connection snapshot
 - `getApiKey(): string | undefined` — the current credential. After authentication this holds the server-issued `rr_` session token, which persist-mode reconnects replay
@@ -1146,6 +1146,8 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 
 **Subscriptions:**
 
+A call that takes an `appId` takes `'rocketride.platform'` for RocketRide's own plans (Builder, Pro, Team), and an app's registry name for that app's plans.
+
 - `getDetails(orgId): Promise<BillingDetail[]>` — per-app subscription rows
 - `getProductPrices(appId): Promise<AppPrice[]>` — active plans for an app, month-first
 - `createCheckoutSession(orgId, appId, priceId, promotionCode?): Promise<SubscribeResult>` (`{ clientSecret: string | null; subscriptionId; status; intentType?: 'payment' | 'setup' | null; trialDays?: number }`) — `clientSecret` feeds `stripe.confirmPayment()`, or `stripe.confirmSetup()` when `intentType` is `'setup'` (a plan with a free trial: the card is saved, nothing is charged yet); `null` when the first invoice is $0 or the trial started on a card already on file
@@ -1156,7 +1158,7 @@ Typed wrapper for subscriptions, Stripe checkout, credit wallets, and usage.
 - `cancelSubscription(orgId, appId): Promise<{ canceled: boolean }>` — cancel at period end (access retained until then)
 - `upgradeSubscription(orgId, appId, newPriceId)` — swap plans with automatic proration
 
-**Compute credits:** `purchaseTopup(orgId, priceId): Promise<{ status; clientSecret? }>` (charges the card on file; credits land immediately; `clientSecret` returned when 3DS is required) · `getCreditBalance(orgId): Promise<CreditBalance>` (cheap; safe to poll ~1 req/s) · `listCreditPacks(): Promise<CreditPack[]>` · `createCreditCheckout(orgId, packId, returnUrl): Promise<{ url }>` (Stripe-hosted checkout)
+**Compute credits:** `purchaseTopup(orgId, priceId): Promise<{ status; clientSecret? }>` (charges the card on file; credits land immediately; `clientSecret` returned when 3DS is required) · `getCreditBalance(orgId): Promise<CreditBalance>` (cheap; safe to poll ~1 req/s) · `listCreditPacks(): Promise<CreditPack[]>` · `createCreditCheckout(orgId, packId, returnUrl): Promise<{ url }>` (Stripe-hosted checkout) · `createTopupCheckout(orgId, priceId, returnUrl): Promise<{ url }>` (hosted Stripe Checkout for a token top-up pack, named by its Stripe price id; unlike `purchaseTopup` it needs no card on file and no subscription; the tokens are credited when Stripe confirms the payment; org admins only)
 
 **Token lots, usage by day and month, history:** `getLots(orgId, resource?): Promise<TokenLot[]>` (any member; open lots in the order they are used, `order` 1 next, then the ones used up or expired in the last 180 days; each `{ id, grantedAt, source, resource, units, remaining, paidCents, expiresAt, order }`: a lot holds ONE resource, so `units` and `remaining` are amounts of `resource`, tokens only when it is `"tokens"`; `paidCents` is `null` for a free lot) · `getUsageDay(orgId, day, groupBy): Promise<UsageDayResult>` (one UTC day `'YYYY-MM-DD'`; `groupBy` `'user' | 'team' | 'subject' | 'app' | 'detail'`; `{ day, total: { tokens, requests }, rows }`; day detail is kept 180 days, an older day answers no rows and `detailUntil`) · `getUsageDays(orgId, since, until): Promise<UsageDaysResult>` (daily totals; `since` inclusive, `until` EXCLUSIVE) · `getUsageMonth(orgId, from, to, groupBy): Promise<UsageRow[]>` (months `YYYYMM`, both inclusive; kept without limit) · `getHistory(orgId, { cursor?, limit? }): Promise<BillingHistoryPage>` (`{ items, next? }` newest first: payments, grants and days of usage for 180 days, then one `rollup` per kind (`rollupKind`) per month; items carry a stable `id`)
 

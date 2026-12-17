@@ -36,7 +36,10 @@ A named app is checked each time it is bound, the way anonymous store callers
 see it: its public binding serves (enabled, approved, built), it requires no
 permissions, and neither the binding nor the app's own manifest says
 ``public: false``. An app that fails the check binds nothing: ``plans`` is
-empty and ``app`` is None.
+empty and ``app`` is None. One part of the check does not apply to ``plans``:
+required permissions. They say who may open an app; the prices of a publicly
+listed app are on sale to everyone, so its plans bind while ``app`` stays None
+(``_sells_publicly``).
 
 Store text (names, descriptions) is text only. The one URL a source exposes,
 ``app.url``, is the app's subdomain URL; '' until subdomain routing ships
@@ -63,7 +66,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from rocketlib import warning
 
-from ai.account.app_rows import public_artifact, public_winners, resolve_account
+from ai.account.app_rows import public_artifact, public_sellers, public_winners, resolve_account
 
 from .contract import Page
 
@@ -159,6 +162,33 @@ async def app(app_id: str, acct: Any = None) -> Optional[Dict[str, str]]:
         'name': str(snapshot.get('name') or artifact.get('name') or app_id),
         'description': str(snapshot.get('description') or ''),
     }
+
+
+async def _sells_publicly(app_id: str, acct: Any) -> bool:
+    """Whether ``app_id``'s plans may be shown although the app itself is not visible.
+
+    True for an app hidden only by its required permissions: its winning
+    public binding serves (``app_rows.public_sellers``: enabled, approved,
+    built) and passes the same visibility check as a visible app's
+    (``app_rows.public_artifact``: neither the binding nor the manifest says
+    ``public: false``). Permissions say who may open an app, not whether its
+    prices are public: a publicly listed app's prices are on sale. ``app``
+    still returns None for it.
+
+    Args:
+        app_id: The app to look up.
+        acct: The account layer.
+
+    Returns:
+        True when the app's plans may be bound.
+
+    Raises:
+        Exception: the bindings or the winning artifact could not be read, or
+            the winning row is malformed.
+    """
+    org, winners = await public_sellers(acct)
+    row = winners.get(app_id)
+    return row is not None and await public_artifact(acct, org, app_id, row) is not None
 
 
 def _price(value: Any) -> Optional[str]:
@@ -269,7 +299,7 @@ async def bind(page: Page, acct: Any = None) -> Dict[str, Any]:
             context['plans'] = []
             if not app_id:
                 context['plans'] = await plans(page.app_id, acct)
-            elif await visible(app_id) is not None:
+            elif await visible(app_id) is not None or await _sells_publicly(app_id, acct):
                 context['plans'] = await plans(app_id, acct)
         elif name == 'app':
             context['app'] = None

@@ -443,7 +443,8 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 	// Async cancel lifecycle, owned locally like the exemplar record panels.
 	const [cancelling, setCancelling] = useState(false);
 	const [panelError, setPanelError] = useState<string | null>(null);
-	const isSubscribed = subscriptions.length > 0;
+	// Tokens can be bought with or without a plan: an org with none pays on Stripe's Checkout page.
+	const canBuyTokens = !!onPurchaseTopup && !!allPlans?.some((plan) => plan.metadata?.kind === 'topup' && plan.isActive !== false);
 	const handleAddCapacity = useCallback(() => setShowTopUpModal(true), []);
 
 	// The viewed record resolves LIVE from the subscriptions prop by appId.
@@ -584,7 +585,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 			{error && <p style={styles.error}>{error}</p>}
 
 			{/* Credits panel (shown when connected) */}
-			{isConnected && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={isSubscribed ? handleAddCapacity : undefined} />}
+			{isConnected && <CreditsPanel balance={creditBalance} packs={[]} onBuy={async () => {}} onAddCapacity={canBuyTokens ? handleAddCapacity : undefined} />}
 
 			{/* Out of credits: what was used past the balance, and what pays for it */}
 			{isConnected && owed > 0 && (
@@ -593,7 +594,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 						<span style={styles.owedText}>
 							You have used {formatCount(owed)} tokens more than you had. They were used by agents that were already running when your balance reached zero. Your next purchase pays for them first, and the rest is yours to use.
 						</span>
-						{isSubscribed && (
+						{canBuyTokens && (
 							<Button variant="primary" small onClick={handleAddCapacity}>
 								Add more capacity...
 							</Button>
@@ -618,7 +619,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 							action={
 								onSubscribe ? (
 									<Button variant="primary" onClick={onSubscribe}>
-										Subscribe to Pipe Builder
+										Choose a plan
 									</Button>
 								) : undefined
 							}
@@ -770,7 +771,7 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 					fetchTransactions={fetchTransactions}
 					fetchTransactionDistinct={fetchTransactionDistinct}
 					onBuyTopup={onBuyTopup}
-					onAddCapacity={isSubscribed ? handleAddCapacity : undefined}
+					onAddCapacity={canBuyTokens ? handleAddCapacity : undefined}
 					reads={reads}
 				/>
 			)}

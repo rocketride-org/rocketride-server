@@ -5,9 +5,11 @@
 
 /**
  * Rocket Builder's mode: Coder (every module in the sidebar) or Builder (the
- * Agent alone in the sidebar). The mode changes the sidebar and nothing else:
- * the document tabs, the open documents and the App Builder are the same in
- * both, so switching closes nothing.
+ * Agent alone in the sidebar). The mode changes the sidebar and, in an app
+ * document, the App Builder's chrome: Builder shows the preview panel alone
+ * (no tab strip, no Preview/Components row, no console). The document tabs
+ * and the open documents are the same in both, and the preview stays mounted,
+ * so switching closes and reloads nothing.
  *
  * The choice is one key in Rocket Builder's own part of the workspace file,
  * so it is remembered across reloads and follows the person across machines.

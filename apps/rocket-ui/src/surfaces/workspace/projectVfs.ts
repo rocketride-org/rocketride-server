@@ -15,13 +15,21 @@
  */
 
 import type { RocketRideClient, IVirtualFileSystem } from 'shell';
-import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { perView } from 'shared/modules/vfs/viewDocuments';
 import { saveDocumentEditor } from '../../agent/editorControls';
-import { getWorkspaceVfs } from './vfs/workspace';
+import { getWorkspaceVfs, isWritable } from './vfs/workspace';
 
 /** The workspace mount that holds pipelines; project-store paths are relative to it. */
 const PIPELINES_MOUNT = 'pipelines';
+
+/**
+ * How a pipeline document's URI starts when its file is outside the pipelines
+ * mount: the URI is the file's path relative to the mount, so a file at
+ * `apps/x/pipelines/y.pipe` is `../apps/x/pipelines/y.pipe`. No path inside
+ * the mount can start this way (the workspace refuses a '..' name), so the
+ * URIs pipelines already had keep their meaning.
+ */
+const OUTSIDE_MOUNT = '../';
 
 /** The project-store VFS, plus the workspace view's path versions (see IWorkspaceFileSystem). */
 export interface ProjectVfs extends IVirtualFileSystem {
@@ -31,9 +39,70 @@ export interface ProjectVfs extends IVirtualFileSystem {
 	version(path: string): number;
 }
 
-/** The workspace view path of a project-store path ('chat.pipe' is 'pipelines/chat.pipe'). */
-export function pipelineViewPath(path: string): string {
-	return `${PIPELINES_MOUNT}/${path.replace(/^\/+/, '')}`;
+/**
+ * The workspace view path of a pipeline document URI: a path under the
+ * pipelines mount ('chat.pipe' is 'pipelines/chat.pipe'), or a file outside it
+ * ('../apps/x/y.pipe' is 'apps/x/y.pipe'). Never throws: an editor computes it
+ * while it renders.
+ *
+ * @param uri - The document URI, a path relative to the pipelines mount.
+ * @returns The workspace path.
+ */
+export function pipelineViewPath(uri: string): string {
+	const rel = uri.replace(/^\/+/, '');
+	return rel.startsWith(OUTSIDE_MOUNT) ? rel.slice(OUTSIDE_MOUNT.length) : `${PIPELINES_MOUNT}/${rel}`;
+}
+
+/**
+ * The pipeline document URI of a workspace path, the inverse of
+ * {@link pipelineViewPath}: one file has one URI wherever it is opened from
+ * (the Files explorer, the Pipelines pane, the agent), so it never opens as
+ * two tabs. A file under pipelines/ keeps the URI it always had.
+ *
+ * @param path - The workspace path ('pipelines/chat.pipe', 'apps/x/y.pipe').
+ * @returns The document URI.
+ */
+export function pipelineDocUri(path: string): string {
+	const p = path.replace(/^\/+/, '');
+	return p.startsWith(`${PIPELINES_MOUNT}/`) ? p.slice(PIPELINES_MOUNT.length + 1) : `${OUTSIDE_MOUNT}${p}`;
+}
+
+/**
+ * The folder a new pipeline goes in, as a workspace path, from the
+ * `rocketride.pipeBuilder.defaultPipelinePath` setting: VS Code's reading
+ * (workspace-relative, its `${workspaceFolder}/` prefix dropped, `pipelines`
+ * when unset or when it would leave the workspace). A value that names no
+ * folder Rocket Builder can write (a bare name like `drafts`) is a folder
+ * under pipelines/, where this host always put it.
+ *
+ * @param setting - The setting's effective value.
+ * @returns The workspace folder, e.g. 'pipelines'.
+ */
+export function defaultPipelineDir(setting: unknown): string {
+	const raw = String(setting ?? '')
+		.replace(/^\$\{workspaceFolder\}[/\\]?/, '')
+		.replace(/\\/g, '/')
+		.replace(/^\/+|\/+$/g, '');
+	if (!raw || /^[a-zA-Z]:/.test(raw) || raw.split('/').some((s) => s === '' || s === '.' || s === '..')) return PIPELINES_MOUNT;
+	return isWritable(raw) ? raw : `${PIPELINES_MOUNT}/${raw}`;
+}
+
+/**
+ * The workspace path a project VFS path stands for: a path under the
+ * pipelines mount, or a file outside it (see {@link OUTSIDE_MOUNT}). A '.'
+ * or '..' name anywhere else is refused, as the mount's lens refused it.
+ *
+ * @param path - A path relative to the pipelines mount.
+ * @returns The workspace path.
+ * @throws Error on a path that would climb out any other way.
+ */
+function viewPathOf(path: string): string {
+	const p = String(path ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+	const outside = p.startsWith(OUTSIDE_MOUNT);
+	const rest = outside ? p.slice(OUTSIDE_MOUNT.length) : p;
+	if (rest.split('/').some((s) => s === '.' || s === '..')) throw new Error(`Path traversal is not allowed: '${String(path)}'`);
+	if (outside) return rest;
+	return rest ? `${PIPELINES_MOUNT}/${rest}` : PIPELINES_MOUNT;
 }
 
 /** The newest pipeline write called through a project VFS, whether it landed, and the path's version when it did. */
@@ -61,7 +130,9 @@ const pipelineWrites = perView<PipelineWrite>();
  * (uncommitted) pipeline edits are what consumers see — paths stay
  * relative to the project-store root, and read/write keep the parsed-JSON
  * contract (fsReadJson/fsWriteJson shapes). This is the ONLY pipeline
- * file adapter: every pipeline read/write in the app goes through it.
+ * file adapter: every pipeline read/write in the app goes through it. A
+ * pipeline outside the mount (an app's own) is reached by its document URI,
+ * `../<workspace path>` (pipelineDocUri).
  *
  * The client may be null (not connected yet) — operations then reject with
  * "Not connected", which consumers surface inline (e.g. the save dialog's
@@ -75,54 +146,55 @@ export function createProjectVfs(client: RocketRideClient | null): ProjectVfs {
 	const requireConnected = (): void => {
 		if (!client) throw new Error('Not connected');
 	};
-	// step: the pipelines mount of the shared staged view, project-relative
+	// step: the shared staged view; each path maps to its workspace path, under
+	// the pipelines mount or (by its document URI) outside it
 	const workspace = getWorkspaceVfs();
-	const view = scopedFileSystem(workspace, PIPELINES_MOUNT);
 
 	return {
 		// Directory listing, normalized to the VFS { name, type } shape.
 		list: async (dir: string) => {
 			requireConnected();
-			return view.list(dir);
+			return workspace.list(viewPathOf(dir));
 		},
 		// async so a requireConnected() failure REJECTS (the documented
 		// contract) instead of throwing synchronously.
 		read: async (path: string) => {
 			requireConnected();
-			return JSON.parse(String(await view.read(path)));
+			return JSON.parse(String(await workspace.read(viewPathOf(path))));
 		},
 		write: async (path: string, content: unknown, origin?: string, expect?: number) => {
 			requireConnected();
+			const target = viewPathOf(path);
 			// step: mirror fsWriteJson's serialization exactly
 			const text = JSON.stringify(content, null, 2);
 			const mine: PipelineWrite = { text, landed: false };
-			pipelineWrites(workspace).set(pipelineViewPath(path), mine);
+			pipelineWrites(workspace).set(target, mine);
 			// step: the view counts the write's version when the write is called, so read it
 			// before awaiting: mutations queued behind this one move the version meanwhile
-			const writing = view.write(path, text, origin, expect);
-			mine.version = view.version(path);
+			const writing = workspace.write(target, text, origin, expect);
+			mine.version = workspace.version(target);
 			await writing;
 			mine.landed = true;
 		},
 		readVersioned: async (path: string, opts?: { stored?: boolean }) => {
 			requireConnected();
-			const { content, version } = await view.readVersioned(path, opts);
+			const { content, version } = await workspace.readVersioned(viewPathOf(path), opts);
 			return { content: JSON.parse(String(content)), version };
 		},
-		version: (path: string) => view.version(path),
+		version: (path: string) => workspace.version(viewPathOf(path)),
 		rename: async (oldPath: string, newPath: string) => {
 			requireConnected();
-			await view.rename(oldPath, newPath);
+			await workspace.rename(viewPathOf(oldPath), viewPathOf(newPath));
 		},
 		// Files AND directories: the view routes by actual kind (folders
 		// remove recursively at the backend).
 		delete: async (path: string) => {
 			requireConnected();
-			await view.delete(path);
+			await workspace.delete(viewPathOf(path));
 		},
 		mkdir: async (path: string) => {
 			requireConnected();
-			await view.mkdir(path);
+			await workspace.mkdir(viewPathOf(path));
 		},
 	};
 }

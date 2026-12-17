@@ -61,6 +61,13 @@ export interface IDesignViewProps {
 	host: IAppBuilderHost;
 	/** The live preview surface (host-owned iframe wrapper). */
 	previewPane?: React.ReactNode;
+	/**
+	 * Show only the preview: its toolbar (less the console toggle, which would
+	 * open nothing) and frame, no Preview/Components row, no console. The
+	 * selected pane and the console's open state are kept for when it is off.
+	 * Default false.
+	 */
+	previewOnly?: boolean;
 }
 
 // =============================================================================
@@ -501,11 +508,14 @@ const styles: Record<string, React.CSSProperties> = {
  *
  * @param props - See {@link IDesignViewProps}.
  */
-export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) => {
+export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, previewOnly = false }) => {
 	const caps = host.capabilities;
 
 	// ── Pane state — the active lens ─────────────────────────────────────
 	const [pane, setPane] = useState<DesignPane>('preview');
+	// Preview-only shows the preview without selecting it, so the pill the
+	// user left on (Components, say) is on again when preview-only ends.
+	const shownPane: DesignPane = previewOnly ? 'preview' : pane;
 	const [previewTheme, setPreviewTheme] = useState<'light' | 'dark'>('light');
 	// Persisted preview preferences: read ONCE at mount from host storage
 	// (synchronous by then — VSCode delivers the bag with appdev:init) and
@@ -871,10 +881,14 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 
 	return (
 		<div style={styles.wrap}>
-			{/* Pill row — the lens switcher */}
-			<div style={styles.pillRow}>
-				<ToggleGroup options={pillOptions} value={pane} onChange={selectPane} />
-			</div>
+			{/* Pill row — the lens switcher. Preview-only renders `false` in
+			    its slot, so the preview pane after it keeps its place and is
+			    not remounted. */}
+			{!previewOnly && (
+				<div style={styles.pillRow}>
+					<ToggleGroup options={pillOptions} value={pane} onChange={selectPane} />
+				</div>
+			)}
 
 
 			{/* PANE: PREVIEW — toolbar + host slot + DEV badge. KEPT MOUNTED
@@ -882,7 +896,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 			    shell + dev session — unmounting it on every pill switch
 			    reboots the whole preview (and its HMR client) for nothing. */}
 			{previewPane && (
-				<div style={{ ...styles.paneHost, display: pane === 'preview' ? 'flex' : 'none' }}>
+				<div style={{ ...styles.paneHost, display: shownPane === 'preview' ? 'flex' : 'none' }}>
 					<div style={styles.toolbar}>
 						{/* Dev/watch status (single line). The preview URL that used
 						    to sit here was informational noise — the status is the
@@ -1034,15 +1048,18 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 							onClick={() => setHandTool((h) => !h)}
 						><Hand size={14} /></Button>
 						{/* Console toggle — opens/closes the log docked under the
-						    preview (the pane's ✕ is the other way to close it). */}
-						<Button
-							variant={consoleOpen ? 'secondary' : 'ghost'}
-							small
-							title={consoleOpen ? 'Hide the console under the preview' : 'Show the console under the preview'}
-							ariaLabel="Console"
-							pressed={consoleOpen}
-							onClick={() => setConsoleOpen((o) => !o)}
-						><span style={styles.consoleGlyph} aria-hidden="true">&gt;_</span></Button>
+						    preview (the pane's ✕ is the other way to close it).
+						    Not drawn in preview-only, which draws no console. */}
+						{!previewOnly && (
+							<Button
+								variant={consoleOpen ? 'secondary' : 'ghost'}
+								small
+								title={consoleOpen ? 'Hide the console under the preview' : 'Show the console under the preview'}
+								ariaLabel="Console"
+								pressed={consoleOpen}
+								onClick={() => setConsoleOpen((o) => !o)}
+							><span style={styles.consoleGlyph} aria-hidden="true">&gt;_</span></Button>
+						)}
 						{/* Gear — the devtools-style overflow menu for the options
 						    that are not part of the geometry cluster. The span is
 						    the popup's anchor, since Button takes no ref. */}
@@ -1136,8 +1153,10 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 					{/* The console, DOCKED under the preview (named-pipes mockup 1.1,
 					    Ryan): the ONE log — console output, errors (red), platform
 					    events (info) — in arrival order, with Clear, Copy and the ✕
-					    that closes it. The preview above stays mounted either way. */}
-					{consoleOpen && (
+					    that closes it. The preview above stays mounted either way.
+					    Preview-only hides it without closing it, so the stored
+					    open state comes back with the rest of the chrome. */}
+					{consoleOpen && !previewOnly && (
 						<div style={styles.consoleDock}>
 							<div style={styles.consoleHead}>
 								<span style={styles.consoleTitle}>Console</span>
@@ -1163,7 +1182,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane }) =>
 			    entry and knob values survive pill switches. Static reference
 			    content: no session state, works identically in both hosts. */}
 			{galleryMounted && (
-				<div style={{ ...styles.paneHost, display: pane === 'components' ? 'flex' : 'none' }}>
+				<div style={{ ...styles.paneHost, display: shownPane === 'components' ? 'flex' : 'none' }}>
 					<ComponentGallery />
 				</div>
 			)}

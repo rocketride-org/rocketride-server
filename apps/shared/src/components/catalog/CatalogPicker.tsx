@@ -21,7 +21,7 @@
 // it records of the viewer's actions (`onEvent`).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, EmptyState, awaitsSubscription, formatCategory, getShellApi } from 'shell';
+import { Button, EmptyState, awaitsSubscription, checkoutAppOf, formatCategory, getShellApi } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { AppDetailPanel } from './AppDetailPanel';
 import { AppListRowSkeleton } from './AppListRowSkeleton';
@@ -230,6 +230,8 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		if (!identity) return 'Get App';
 		if (app.onDesktop) return 'Open';
 		const status = app.appStatus ?? 'free';
+		// A withheld dev tool is sold by the platform plan, not by itself (checkoutAppOf)
+		if (awaitsSubscription(app) && checkoutAppOf(app).id !== app.id) return 'Needs a plan';
 		if (status === 'unsubscribed') return 'Subscribe';
 		return isAgentEntry(app) ? 'Get Agent' : 'Get App';
 	}, [identity]);
@@ -259,10 +261,11 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		// A subscription app whose subscription lapsed or never completed
 		// (past due, canceled, first payment not made) is not served: the
 		// click goes to checkout exactly as an unsubscribed one does, on the
-		// desktop or off it.
+		// desktop or off it. A dev tool's checkout is the platform plan's
+		// (checkoutAppOf), here and below.
 		if (status !== 'unsubscribed' && awaitsSubscription(app)) {
 			onEvent?.({ type: 'subscribe', appId: app.id });
-			cm.emit('shell:subscribe', { app });
+			cm.emit('shell:subscribe', { app: checkoutAppOf(app) });
 			return;
 		}
 		if (status === 'past_due' || status === 'canceled') return;
@@ -273,7 +276,7 @@ export const CatalogPicker: React.FC<ICatalogPickerProps> = ({ identity, shell, 
 		}
 		if (status === 'unsubscribed') {
 			onEvent?.({ type: 'subscribe', appId: app.id });
-			cm.emit('shell:subscribe', { app });
+			cm.emit('shell:subscribe', { app: checkoutAppOf(app) });
 			return;
 		}
 		// free, subscribed, trialing: onto the desktop. The flip is shown at once

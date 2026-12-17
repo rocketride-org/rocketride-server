@@ -233,7 +233,8 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
 /**
  * Pure shell modules the barrel re-exports, served real so a test exercises the
  * shell's behaviour, not a stand-in: source (relative to packages/shell/src),
- * then the members the barrel names. The Agent tab's turn controller, the
+ * then the members the barrel names. The platform plan's ids and its holds-a-plan
+ * test (the sidebar's dev-tool lock asks it), the Agent tab's turn controller, the
  * workspace's cached view, its sidebar module list, its staged file system's
  * write conflict and glob matcher, and its partition names are among them: this
  * package's modules take each through the barrel, and a value left undefined
@@ -242,6 +243,7 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
+	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',
 		'DEV_TOOL_PINS_KEY',

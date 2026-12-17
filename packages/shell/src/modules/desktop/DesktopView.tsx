@@ -40,6 +40,8 @@ import { createShellDesktopAdapter, defaultLaunch, launchAgent } from './adapter
 import { isAgent } from './launch';
 import { getGreeting } from './greeting';
 import { DESKTOP_QUOTES, currentQuoteIndex } from './quotes';
+import { PlanTokensCard } from '../billing/components/PlanTokensCard';
+import { useAuthUser } from '../../hooks/useAuthUser';
 import type { DesktopAdapter, DesktopViewProps } from './types';
 
 // =============================================================================
@@ -80,6 +82,31 @@ const S = {
 		flex: '0 0 40%',
 		minWidth: 0,
 		textAlign: 'right' as const,
+	} as CSSProperties,
+
+	/** With the plan box: the desktop on the left, the box in a column of its own on the right. */
+	withSide: {
+		display: 'flex',
+		alignItems: 'flex-start',
+		gap: 32,
+		width: '100%',
+		maxWidth: 1080 + 32 + 260,
+	} as CSSProperties,
+
+	/** The desktop's own column beside the plan box: the greeting, then the cards. */
+	main: {
+		display: 'flex',
+		flexDirection: 'column' as const,
+		alignItems: 'center',
+		gap: 32,
+		flex: '1 1 0',
+		minWidth: 0,
+	} as CSSProperties,
+
+	/** The plan box's column: its top is level with the greeting. */
+	side: {
+		flex: '0 0 260px',
+		textAlign: 'left' as const,
 	} as CSSProperties,
 
 	greetingTitle: {
@@ -158,6 +185,12 @@ const S = {
 	noticeText: {
 		flex: 1,
 		minWidth: 0,
+	} as CSSProperties,
+
+	/** The host's content above the cards — the grid's width, so a card passed in lines up with the cards below. */
+	aboveApps: {
+		width: '100%',
+		maxWidth: 1080,
 	} as CSSProperties,
 };
 
@@ -288,6 +321,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	onAddApps,
 	firstUse,
 	style,
+	aboveApps,
 }) => {
 	// The adapter is built once — all server affordances flow through it.
 	const adapter = useMemo(() => adapterProp ?? createShellDesktopAdapter(), [adapterProp]);
@@ -310,6 +344,10 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	const statusOf = adapter.getStatus ?? getStatus;
 
 	// Greeting — picked once per mount so it stays stable through re-renders.
+	// The plan box has a column of its own only where there is one to draw
+	const authUser = useAuthUser();
+	const hasPlanBox = showHeader && !!authUser?.platformPlan;
+
 	const greeting = useMemo(
 		() => greetingOverride ?? getGreeting(greetingName),
 		[greetingOverride, greetingName],
@@ -373,8 +411,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 		closeTour();
 	}, [closeTour]);
 
-	return (
-		<div style={{ ...S.root, ...style }}>
+	// The desktop itself: the greeting row, the notice, the host's slot and the cards
+	const content = (
+		<>
 			{/* Header row — greeting (40%) / spacer (20%) / quote (40%) */}
 			{showHeader && (
 			<div style={S.headerRow}>
@@ -407,6 +446,9 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 			{/* Starter apps the first-use answer could not add, and where to add them */}
 			<StarterAddsNotice failed={failedAdds} onDismiss={dismissFailedAdds} />
 
+			{/* The host's content above the cards (its plan, its balance): shown with or without the header, and on an empty desktop */}
+			{aboveApps != null && aboveApps !== false && <div style={S.aboveApps}>{aboveApps}</div>}
+
 			{/* Empty state without the header row (picker/compact surfaces). */}
 			{!showHeader && apps.length === 0 && <p style={S.greetingSub}>{emptyMessage}</p>}
 
@@ -436,6 +478,24 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 						</button>
 					)}
 				</div>
+			)}
+		</>
+	);
+
+	return (
+		<div style={{ ...S.root, ...style }}>
+			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop: a column
+			    of its own at the right, its top level with the greeting, the cards beside it. Only where the
+			    server sells plans (the sign-in reply carries one) and the greeting row is shown. */}
+			{hasPlanBox ? (
+				<div style={S.withSide}>
+					<div style={S.main}>{content}</div>
+					<div style={S.side}>
+						<PlanTokensCard />
+					</div>
+				</div>
+			) : (
+				content
 			)}
 
 			{/* First use — the question first; the tour once it is answered */}

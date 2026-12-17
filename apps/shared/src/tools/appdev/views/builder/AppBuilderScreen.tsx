@@ -84,6 +84,13 @@ export interface IAppBuilderScreenProps {
 	app: AppSummary;
 	/** Host-rendered live preview surface (iframe wrapper). */
 	previewPane?: React.ReactNode;
+	/**
+	 * Show only the preview panel: its toolbar and frame, no tab strip, no
+	 * Preview/Components row, no console. The stored tab, pane and console
+	 * choices are left as they are, so turning it off shows them again.
+	 * Default false.
+	 */
+	previewOnly?: boolean;
 }
 
 // =============================================================================
@@ -124,7 +131,7 @@ const styles: Record<string, React.CSSProperties> = {
  * @param props - See {@link IAppBuilderScreenProps}.
  */
 export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
-	host, app, previewPane,
+	host, app, previewPane, previewOnly = false,
 }) => {
 	// ── Stage — the active activity view ─────────────────────────────────
 	// Persisted HERE, not by the host: it is a pref like every other App
@@ -157,29 +164,38 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 		host.setPref?.(STAGE_PREF_KEY, next);
 	};
 
+	// Preview-only shows DESIGN without selecting it: the stored stage stays
+	// what the strip last chose, so turning preview-only off lands there again.
+	const shown: AppBuilderStage = previewOnly ? 'design' : stage;
+
+	// Every child below keeps its slot whether preview-only is on or off (a
+	// hidden piece renders `false` in its place), so DesignView, and the
+	// preview iframe inside it, is the same instance across a switch.
 	return (
 		<div style={styles.wrap}>
 			{/* Top strip — the stock TabControl with the id·version note */}
-			<TabControl
-				menu={viewMenu}
-				activeId={stage}
-				onSelect={selectStage}
-				trailing={
-					<span style={styles.trailing}>
-						{app.id}{app.version ? ` · v${app.version}` : ''}
-					</span>
-				}
-			/>
+			{!previewOnly && (
+				<TabControl
+					menu={viewMenu}
+					activeId={stage}
+					onSelect={selectStage}
+					trailing={
+						<span style={styles.trailing}>
+							{app.id}{app.version ? ` · v${app.version}` : ''}
+						</span>
+					}
+				/>
+			)}
 
 			{/* Active view body */}
 			<div style={styles.body}>
-				{stage === 'design' && (
-					<DesignView host={host} previewPane={previewPane} />
+				{shown === 'design' && (
+					<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} />
 				)}
 				{/* The files carry the app's SLUG; the organization that deploys
 				    attaches its developer id, so there is no namespace to gate. */}
-				{stage === 'package' && <PackageView host={host} app={app} onNavigate={selectStage} />}
-				{stage === 'deploy' && <DeployView host={host} app={app} />}
+				{shown === 'package' && <PackageView host={host} app={app} onNavigate={selectStage} />}
+				{shown === 'deploy' && <DeployView host={host} app={app} />}
 			</div>
 		</div>
 	);

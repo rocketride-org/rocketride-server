@@ -16,20 +16,24 @@
  * prefs hub, so the answer is driven through the view's own `startDesktop`
  * (what its `answer` calls) and the notice through `StarterAddsNotice` (what
  * it renders), called as functions and their trees walked.
+ *
+ * The content a host passes above the apps is checked on the view itself,
+ * drawn by the shallow render: it sits above the grid with or without the
+ * header and on an empty desktop, and absent it draws nothing.
  */
 
 import assert from 'node:assert/strict';
 import test, { afterEach, mock } from 'node:test';
-import type React from 'react';
+import React, { Children, createElement, Fragment, isValidElement } from 'react';
 import { Banner } from '../../components/banner/Banner';
 import { Button } from '../../components/button/Button';
 import type { FirstUseMode } from '../../components/workspace/firstUse';
 import { ConnectionManager } from '../../connection/connection';
-import { find } from '../../util/testShallow';
+import { find, shallow } from '../../util/testShallow';
 import { createShellDesktopAdapter } from './adapter';
-import { StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
+import { DesktopView, StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
 import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
-import type { DesktopAdapter } from './types';
+import type { DesktopAdapter, DesktopViewProps } from './types';
 
 // =============================================================================
 // HELPERS
@@ -202,6 +206,52 @@ test('every start app has a name for the banner', () => {
 	for (const id of [...START_APPS.builder, ...START_APPS.user]) assert.ok(START_APP_NAMES[id], `no name for ${id}`);
 	// one the list does not know is shown by its id rather than dropped
 	assert.equal(starterAddsMessage(['acme.finance']), 'acme.finance could not be added to your desktop. You can add it from the Catalog.');
+});
+
+/** What a host passes above the cards, found in the tree by its type. */
+const Plan = (): React.ReactElement => createElement('span', null, 'plan');
+
+/**
+ * The view's root column's direct children that draw something, in order.
+ * The card cascade's effect looks for its keyframes in the document, so a
+ * stub that already has them stands in for the page while the view draws.
+ *
+ * @param props - The view's props.
+ * @returns Its drawn children.
+ */
+function drawn(props: DesktopViewProps): React.ReactElement[] {
+	Reflect.set(globalThis, 'document', { getElementById: () => ({}) });
+	try {
+		// The view always returns its root column, never a bare node
+		const tree = shallow(DesktopView as (p: DesktopViewProps) => React.ReactElement, props).render();
+		// The desktop's own content is one group inside the root (it moves beside the plan box as a whole)
+		const top = Children.toArray((tree.props as AnyProps).children).filter(isValidElement);
+		return top.flatMap((child) => (child.type === Fragment ? Children.toArray((child.props as AnyProps).children).filter(isValidElement) : [child]));
+	} finally {
+		Reflect.deleteProperty(globalThis, 'document');
+	}
+}
+
+test('content passed above the apps is drawn above the grid, header or not, empty desktop or not', () => {
+	for (const showHeader of [true, false]) {
+		for (const apps of [[], [{ id: 'acme.one', moduleId: 'acme_one', name: 'One' }]]) {
+			const children = drawn({ apps, showHeader, showQuote: false, onAddApps: () => {}, aboveApps: createElement(Plan) });
+			const above = children.findIndex((child) => !!find(child, (element) => element.type === Plan));
+			// The grid is the child holding the add tile
+			const grid = children.findIndex((child) => !!find(child, (element) => element.type === 'button'));
+			assert.ok(above >= 0, `nothing above the apps (header ${showHeader}, ${apps.length} apps)`);
+			assert.ok(grid > above, `the content is not above the grid (header ${showHeader}, ${apps.length} apps)`);
+		}
+	}
+});
+
+test('without content above the apps, nothing extra is drawn', () => {
+	const props: DesktopViewProps = { apps: [], showQuote: false, onAddApps: () => {} };
+	const baseline = drawn(props);
+	assert.equal(drawn({ ...props, aboveApps: createElement(Plan) }).length, baseline.length + 1);
+	for (const aboveApps of [undefined, null, false]) {
+		assert.equal(drawn({ ...props, aboveApps }).length, baseline.length, `${aboveApps} drew something`);
+	}
 });
 
 test('a failed removal is not a failed starter add', async () => {

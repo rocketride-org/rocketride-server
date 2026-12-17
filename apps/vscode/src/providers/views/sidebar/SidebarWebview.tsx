@@ -43,7 +43,7 @@ import type { DevToolHostInfo } from './DevToolSidebarMount';
 import type { SidebarHostToWebview, SidebarWebviewToHost } from './messages';
 
 import { buildFooterMenuItems } from './footerMenu';
-import { isAppSubscribed } from 'shared/utils/subscriptionGate';
+import { holdsPlatformPlan } from '../../../shared/util/subscriptionGate';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
 import { attachBusRealm } from '../hooks/busRealm';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
@@ -218,7 +218,7 @@ const SidebarViewWebview: React.FC = () => {
 		const cm = ConnectionManager.getInstance();
 		// Seed from the CURRENT state first — on() does not replay events, and
 		// the mirror replay may have fired before these listeners attached.
-		const applyAccount = (): void => setSubscribed(isAppSubscribed(cm.getAccountInfo(), PIPE_BUILDER_APP_ID));
+		const applyAccount = (): void => setSubscribed(holdsPlatformPlan(cm.getAccountInfo()));
 		const applyDevToolHost = (): void => setDevToolHost(cm.isConnected() ? { engineHttpUrl: (cm.getHttpUrl() || 'http://localhost:5565').replace(/\/$/, '') } : null);
 		applyAccount();
 		applyDevToolHost();
@@ -364,8 +364,7 @@ const SidebarViewWebview: React.FC = () => {
 		pipelineAction: onSourceAction,
 		newPipeline: () => sendRef.current({ type: 'sidebar:command', command: 'rocketride.sidebar.files.createFile' }),
 		openUnknownTask: onOpenUnknownTask,
-		isSubscribed: subscribed,
-	}), [workspaceFs, openPage, onOpenFile, onSourceAction, onOpenUnknownTask, subscribed]);
+	}), [workspaceFs, openPage, onOpenFile, onSourceAction, onOpenUnknownTask]);
 
 
 	// Shared builtin-strip glue: items (with per-tool scoped prefs), store
