@@ -1291,7 +1291,11 @@ def _go_online(why: str) -> bool:
 
 
 def _compile_constraints(
-    constraints_path: str, combined_path: str, overrides_path: str, base_path: Optional[str] = None
+    constraints_path: str,
+    combined_path: str,
+    overrides_path: str,
+    base_path: Optional[str] = None,
+    attempt: bool = False,
 ):
     """Use uv pip compile to generate the constraints file from combined_path and overrides_path.
 
@@ -1304,6 +1308,10 @@ def _compile_constraints(
         overrides_path: The overrides to resolve them with.
         base_path: Constraints the resolve must keep (``-c``): the base set's versions, when the
             requirements are a node's. None resolves freely.
+        attempt: True when the caller resolves another way if this one fails (a run's nodes under the
+            base set's versions, before the joint resolve). Such a failure is no error of the run: it is
+            raised to the caller and logged at debug only, so a run that then resolves and installs
+            carries no error in its status.
 
     Raises:
         RuntimeError: The resolve failed; the message is ``Failed to compile constraints: <resolver tail>``.
@@ -1359,7 +1367,8 @@ def _compile_constraints(
             # Both failures: the second alone says only that there is no network
             tail = f'{tail} | {_FROM_CACHE_ALONE}{offline_tail}'
         debug(f'Compiling constraints failed, resolver output: {result.stderr}')
-        error(f'{_COMPILE_FAILED}{tail}')
+        if not attempt:
+            error(f'{_COMPILE_FAILED}{tail}')
         raise RuntimeError(f'{_COMPILE_FAILED}{tail}')
 
     debug(f'Constraints compiled: {constraints_path}')
@@ -1582,7 +1591,11 @@ def ensure_constraints(requirements: Optional[str] = None) -> str:
                     _combine_requirements(node_files, nodes_combined)
                     offline = os.environ.get('UV_OFFLINE')
                     try:
-                        _compile_constraints(scope_next, nodes_combined, overrides_next, base_path)
+                        # A run with a folder of its own resolves again, with the base files, when this
+                        # fails: the failure is then an attempt's, and no error in the run's status
+                        _compile_constraints(
+                            scope_next, nodes_combined, overrides_next, base_path, attempt=_env_dir is not None
+                        )
                         debug('  The nodes resolve under the base constraints')
                     except RuntimeError as e:
                         if _env_dir is None:
