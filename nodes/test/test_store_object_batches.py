@@ -184,8 +184,11 @@ def _milvus(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.client.upsert.side_effect = lambda collection_name, data: [
         log.add(row['meta']['objectId'], row['meta']['chunkId'], int(row['id'])) for row in data
     ]
-    store.client.get.side_effect = lambda collection_name, ids, output_fields: [
-        {'id': i, 'meta': {'objectId': log.rows[i][0], 'chunkId': log.rows[i][1]}} for i in ids if i in log.rows
+    # A read at the collection's default level (Bounded) does not see rows written a moment ago
+    store.client.get.side_effect = lambda collection_name, ids, output_fields, consistency_level='Bounded': [
+        {'id': i, 'meta': {'objectId': log.rows[i][0], 'chunkId': log.rows[i][1]}}
+        for i in ids
+        if i in log.rows and consistency_level != 'Bounded'
     ]
     return store, log
 

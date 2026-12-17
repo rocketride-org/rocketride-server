@@ -583,7 +583,12 @@ class Store(DocumentStoreBase):
             raise ValueError('two chunks of the batch hash to one Milvus id; nothing of the batch was written')
         for start in range(0, len(ids), self.bulkInsertBatchSize):
             batchIds = ids[start : start + self.bulkInsertBatchSize]
-            for row in self.client.get(collection_name=self.collection, ids=batchIds, output_fields=['meta']):
+            for row in self.client.get(
+                collection_name=self.collection,
+                ids=batchIds,
+                output_fields=['meta'],
+                consistency_level=self.readConsistency,
+            ):
                 stored = (row['meta'].get('objectId'), row['meta'].get('chunkId'))
                 if stored != wanted[row['id']]:
                     raise ValueError(
