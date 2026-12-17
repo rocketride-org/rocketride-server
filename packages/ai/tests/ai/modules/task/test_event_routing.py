@@ -1079,7 +1079,7 @@ async def test_a_value_in_a_node_line_the_engines_sink_cut_reaches_no_reader_on_
             """No reader diagnostics are asserted."""
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
