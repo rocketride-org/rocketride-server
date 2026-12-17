@@ -2026,3 +2026,45 @@ def test_a_scoped_and_pinned_streams_monitor_key_names_its_audience_and_its_vers
         personal.close_event_stream()
 
     asyncio.run(body())
+
+
+def test_flow_calls_pairs_an_agent_runs_calls_with_their_time_and_tokens():
+    # The same events and rows as flowCalls in tests/log-stream-show.test.ts
+    from rocketride import flow_calls
+
+    def flow(op, component, t, trace=None, trace_id='n.e.1'):
+        body = {'id': 3, 'traceId': trace_id, 'op': op, 'component': component, 'eventTime': t, 'trace': trace or {}}
+        return {'type': 'event', 'event': 'apaevt_flow', 'body': body}
+
+    ask = {'lane': 'invoke', 'data': {'param': {'type': 'IInvokeLLM.Ask', 'op': 'ask'}}}
+    tokens = {'input': 100, 'output': 20, 'model': 'm1'}
+    answered = {'lane': 'invoke', 'result': 'continue', 'data': {'result': {'answer': 'hi', 'tokens': tokens}}}
+    capped = {'truncated': True, 'originalBytes': 2000000, 'preview': '{"lane": "questions"'}
+    cut = {'__truncated': True, '__originalBytes': 70000}
+    events = [
+        flow('begin', 'doc', 9.0),
+        flow('enter', 'agent_1', 10.0, capped),
+        flow('enter', 'llm_1', 10.5, ask),
+        flow('enter', 'tool_1', 10.75, {'lane': 'invoke'}),
+        flow('enter', 'tool_1', 10.75, {'lane': 'invoke'}),
+        flow('leave', 'tool_1', 11.0, {'lane': 'invoke', 'result': 'continue'}),
+        flow('leave', 'llm_1', 12.0, answered),
+        {'type': 'event', 'event': 'apaevt_sse', 'body': {'id': 3, 'op': 'leave', 'component': 'tool_1'}},
+        flow('leave', 'tool_1', 12.5, {'lane': 'invoke', 'result': 'error', 'error': 'boom', 'data': cut}),
+        flow('enter', 'llm_1', 13.0, ask),
+        flow('leave', 'llm_1', 13.5, {'lane': 'invoke', 'result': 'continue'}, 'n.e.2'),
+        flow('leave', 'agent_1', 14.0, {'lane': 'questions', 'result': 'continue'}),
+    ]
+
+    def row(component, lane, start, end=None, result=None, **rest):
+        seconds = None if end is None else end - start
+        out = {'pipe': 3, 'component': component, 'lane': lane, 'type': None, 'start': start, 'end': end}
+        return {**out, 'seconds': seconds, 'result': result, 'error': None, 'tokens': None, 'truncated': False, **rest}
+
+    assert flow_calls(events) == [
+        row('agent_1', 'questions', 10.0, 14.0, 'continue', truncated=True),
+        row('llm_1', 'invoke', 10.5, 12.0, 'continue', type='IInvokeLLM.Ask', tokens=tokens),
+        row('tool_1', 'invoke', 10.75, 12.5, 'error', error='boom', truncated=True),
+        row('tool_1', 'invoke', 10.75, 11.0, 'continue'),
+        row('llm_1', 'invoke', 13.0, type='IInvokeLLM.Ask'),
+    ]

@@ -41,7 +41,7 @@
  */
 
 import { describe, it, expect, afterEach, jest } from '@jest/globals';
-import { LogEventStream } from '../src/client/log-stream';
+import { LogEventStream, flowCalls } from '../src/client/log-stream';
 import type { RocketRideClient } from '../src/client';
 import type { LogChaptersResult, LogShowItem, LogStreamRef } from '../src/client/types/log';
 
@@ -283,5 +283,38 @@ describe('LogEventStream disk first', () => {
 		await jest.advanceTimersByTimeAsync(400);
 		expect(seqsOf(items)).toEqual([8, 10, 11]);
 		session.closeEventStream();
+	});
+});
+
+describe('flowCalls', () => {
+	it("pairs an agent run's calls with their time and tokens", () => {
+		// The same events and rows as test_flow_calls_pairs_an_agent_runs_calls_with_their_time_and_tokens
+		const flow = (op: string, component: string, t: number, trace: Record<string, unknown> = {}, traceId = 'n.e.1') => ({
+			type: 'event',
+			event: 'apaevt_flow',
+			body: { id: 3, traceId, op, component, eventTime: t, trace },
+		});
+		const ask = { lane: 'invoke', data: { param: { type: 'IInvokeLLM.Ask', op: 'ask' } } };
+		const tokens = { input: 100, output: 20, model: 'm1' };
+		const answered = { lane: 'invoke', result: 'continue', data: { result: { answer: 'hi', tokens } } };
+		const capped = { truncated: true, originalBytes: 2000000, preview: '{"lane": "questions"' };
+		const cut = { __truncated: true, __originalBytes: 70000 };
+		const events = [flow('begin', 'doc', 9.0), flow('enter', 'agent_1', 10.0, capped), flow('enter', 'llm_1', 10.5, ask), flow('enter', 'tool_1', 10.75, { lane: 'invoke' }), flow('enter', 'tool_1', 10.75, { lane: 'invoke' }), flow('leave', 'tool_1', 11.0, { lane: 'invoke', result: 'continue' }), flow('leave', 'llm_1', 12.0, answered), { type: 'event', event: 'apaevt_sse', body: { id: 3, op: 'leave', component: 'tool_1' } }, flow('leave', 'tool_1', 12.5, { lane: 'invoke', result: 'error', error: 'boom', data: cut }), flow('enter', 'llm_1', 13.0, ask), flow('leave', 'llm_1', 13.5, { lane: 'invoke', result: 'continue' }, 'n.e.2'), flow('leave', 'agent_1', 14.0, { lane: 'questions', result: 'continue' })];
+		const row = (component: string, lane: string, start: number, end: number | null = null, result: string | null = null, rest: Record<string, unknown> = {}) => ({
+			pipe: 3,
+			component,
+			lane,
+			type: null,
+			start,
+			end,
+			seconds: end === null ? null : end - start,
+			result,
+			error: null,
+			tokens: null,
+			truncated: false,
+			...rest,
+		});
+
+		expect(flowCalls(events)).toEqual([row('agent_1', 'questions', 10.0, 14.0, 'continue', { truncated: true }), row('llm_1', 'invoke', 10.5, 12.0, 'continue', { type: 'IInvokeLLM.Ask', tokens }), row('tool_1', 'invoke', 10.75, 12.5, 'error', { error: 'boom', truncated: true }), row('tool_1', 'invoke', 10.75, 11.0, 'continue'), row('llm_1', 'invoke', 13.0, null, null, { type: 'IInvokeLLM.Ask' })]);
 	});
 });
