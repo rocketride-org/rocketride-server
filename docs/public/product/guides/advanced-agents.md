@@ -107,10 +107,19 @@ it logs the warning and passes the output on unchanged; under **Log** it passes
 it on. Choose Block when an answer a check fails must never reach the caller.
 
 Block acts only on what a check finds. The ungrounded-answer check compares an
-answer with the documents that reach the node's `documents` lane: with nothing
-wired to that lane the check is skipped and the answer passes, under any policy
-mode. Wire the retrieved documents to the guardrails node as well as the
-answers when ungrounded answers must be caught.
+answer with the documents that have reached the node's `documents` lane by the
+time the answer is checked. With nothing wired to that lane, or when the
+answer arrives before any non-blank document has, the check is skipped and
+the answer passes, under any policy mode. Wire the retrieved documents to the
+guardrails node as well as the answers, upstream of the answer, so they
+arrive first.
+
+The check is a heuristic, not a guarantee. It looks for the words of each
+sentence of the answer in the documents and passes over sentences of 30
+characters or fewer, so a short unsupported answer, or one that reuses the
+documents' words to say something they do not, can pass with the documents
+in hand. Use it to catch answers that drift from the sources, not as proof
+that an answer is supported.
 
 ## Limiting agent scope
 
