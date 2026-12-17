@@ -277,13 +277,37 @@ export function ensureDependencyWiring(appFolder: string, workspaceRoot: string,
 	// step: deps not superseded by an existing override must resolve to the
 	// vendored tarball; those that do not get the override added instead of
 	// a manifest rewrite
-	const overridden = readWorkspaceOverrideNames(workspaceRoot);
+	const overridden = readWorkspaceOverrides(workspaceRoot);
 	const needed = PLATFORM_DEPS.filter((dep) =>
 		!overridden.has(dep.name)
 		&& !specResolvesToVendored(String(declaredSpec(dep.name)), appFolder, workspaceRoot, dep.vendored));
 	if (needed.length === 0) return manifestChanged;
 	ensureWorkspaceOverrides(workspaceRoot, needed, log);
 	return true;
+}
+
+/**
+ * The vendored tarballs an install needs that are not on disk yet: those of
+ * the platform packages no workspace-yaml override supersedes. Every app's
+ * manifest names them by `file:` spec, so pnpm fails with ENOENT on the first
+ * one missing; an override (the platform monorepo's `workspace:*`) links its
+ * package from elsewhere and needs no tarball. An override whose VALUE is the
+ * vendored tarball itself (the `file:` entry ensureWorkspaceOverrides writes)
+ * links nothing from elsewhere, so its tarball is still needed.
+ *
+ * @param workspaceRoot - The workspace folder owning .rocketride/ and the yaml.
+ * @returns The missing tarballs as workspace-relative POSIX paths ([] when
+ *          an install can link every platform package).
+ */
+export function missingPlatformTarballs(workspaceRoot: string): string[] {
+	const overridden = readWorkspaceOverrides(workspaceRoot);
+	// An override's file: spec resolves from the workspace root; only one that names
+	// another target takes the tarball out of the install
+	const superseded = (dep: (typeof PLATFORM_DEPS)[number]): boolean => {
+		const target = overridden.get(dep.name);
+		return target !== undefined && !specResolvesToVendored(target, workspaceRoot, workspaceRoot, dep.vendored);
+	};
+	return PLATFORM_DEPS.filter((dep) => !superseded(dep) && !fs.existsSync(path.join(workspaceRoot, ...dep.vendored))).map((dep) => dep.vendored.join('/'));
 }
 
 /**
@@ -306,41 +330,46 @@ function specResolvesToVendored(spec: string, appFolder: string, workspaceRoot: 
 }
 
 /**
- * The dependency names already overridden in the workspace yaml.
+ * The dependencies already overridden in the workspace yaml, each with the
+ * target its override names.
  *
  * Line-level scan (no YAML dependency): entries are read from the top-level
- * `overrides:` block — the indented `name: value` lines under it — plus a
+ * `overrides:` block — the indented `name: value` lines under it, through
+ * blank lines and comment lines, until the next top-level key — plus a
  * best-effort pass over the inline `overrides: {...}` form, so an
  * already-covered dependency never triggers a write that
  * ensureWorkspaceOverrides would then refuse.
  *
  * @param workspaceRoot - The workspace folder owning pnpm-workspace.yaml.
- * @returns The overridden dependency names (empty when no yaml exists).
+ * @returns Dependency name -> override value, unquoted (empty when no yaml exists).
  */
-function readWorkspaceOverrideNames(workspaceRoot: string): Set<string> {
-	const names = new Set<string>();
+function readWorkspaceOverrides(workspaceRoot: string): Map<string, string> {
+	const overrides = new Map<string, string>();
 	const yamlPath = path.join(workspaceRoot, 'pnpm-workspace.yaml');
-	if (!fs.existsSync(yamlPath)) return names;
+	if (!fs.existsSync(yamlPath)) return overrides;
+	// A value as written: its trailing comment and its quotes are not part of the target
+	const unquote = (value: string): string => value.replace(/[ \t]+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
 	// step: normalize line endings for reading (the yamls are CRLF on
 	// Windows checkouts; this copy is never written back)
 	const text = fs.readFileSync(yamlPath, 'utf8').replace(/\r\n/g, '\n');
-	// step: block form — indented entries until the next top-level key
-	const block = /^overrides:[ \t]*(?:#[^\n]*)?\n((?:[ \t]+[^\n]*\n?)*)/m.exec(text);
-	if (block) {
-		for (const line of block[1].split('\n')) {
-			const entry = /^[ \t]+['"]?([@\w./-]+)['"]?[ \t]*:/.exec(line);
-			if (entry) names.add(entry[1]);
-		}
+	// step: block form — indented entries until the next top-level key. A blank
+	// line or a comment line (at any indent) does not end the block.
+	const lines = text.split('\n');
+	const head = lines.findIndex((line) => /^overrides:[ \t]*(?:#.*)?$/.test(line));
+	for (let i = head + 1; head >= 0 && i < lines.length; i++) {
+		if (/^[^ \t#]/.test(lines[i])) break;
+		const entry = /^[ \t]+['"]?([@\w./-]+)['"]?[ \t]*:(.*)$/.exec(lines[i]);
+		if (entry) overrides.set(entry[1], unquote(entry[2]));
 	}
-	// step: inline form — names only, values are irrelevant to coverage
+	// step: inline form — best effort, one `name: value` per comma
 	const inline = /^overrides:[ \t]*\{([^}]*)\}/m.exec(text);
 	if (inline) {
 		for (const part of inline[1].split(',')) {
-			const entry = /^\s*['"]?([@\w./-]+)['"]?\s*:/.exec(part);
-			if (entry) names.add(entry[1]);
+			const entry = /^\s*['"]?([@\w./-]+)['"]?\s*:([\s\S]*)$/.exec(part);
+			if (entry) overrides.set(entry[1], unquote(entry[2]));
 		}
 	}
-	return names;
+	return overrides;
 }
 
 /**

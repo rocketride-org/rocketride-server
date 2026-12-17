@@ -39,6 +39,7 @@ Usage:
 
 from typing import Dict, Any, Optional
 
+from .._json_numbers import refuse_nonfinite
 from ..core import CommandException, DAPClient
 from ..types.pipeline import AppPipeRef, PipelineConfig
 from .execution import _app_argument
@@ -182,8 +183,9 @@ class ServicesMixin(DAPClient):
             (a ``CREDENTIAL_BINDING`` each: a keyring lookup, no secret opened).
 
         Raises:
-            ValueError: Not exactly one of ``pipeline`` or ``app``, or an
-                ``app`` that lacks a member.
+            ValueError: Not exactly one of ``pipeline`` or ``app``, an
+                ``app`` that lacks a member, or a pipeline holding NaN, inf
+                or -inf (named by its path, before anything is sent).
             CommandException: If the server refuses the command (``code`` says why, when it
                 sends one); a pipeline that fails validation returns, with its problems in
                 ``errors``.
@@ -196,6 +198,11 @@ class ServicesMixin(DAPClient):
         """
         if (pipeline is None) == (app is None):
             raise ValueError('Pass exactly one of pipeline or app')
+        # json.dumps would send a non-finite setting as a NaN/Infinity literal the server accepts,
+        # so it would validate: refused, by where it is, before the call (and outside the try below,
+        # which would report it as a failed validation)
+        if pipeline is not None:
+            refuse_nonfinite(pipeline, subject='the pipeline')
         kwargs: Dict[str, Any] = {'app': _app_argument(app)} if app is not None else {'pipeline': pipeline}
         try:
             if source is not None:

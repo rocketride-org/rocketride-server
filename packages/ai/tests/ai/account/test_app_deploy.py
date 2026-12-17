@@ -1117,6 +1117,30 @@ async def test_add_refuses_a_manifest_value_no_app_entry_can_carry(registry, con
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('field', 'value', 'named'),
+    [
+        ('name', 'x' * 10_000, 'appManifest.name'),
+        ('description', 'x' * 100_000, 'appManifest.description'),
+        ('categories', ['c'] * 1_000, 'appManifest.categories'),
+        ('categories', ['x' * 10_000], 'appManifest.categories'),
+    ],
+    ids=['long-name', 'long-description', 'many-categories', 'long-category'],
+)
+async def test_add_refuses_a_listing_text_past_its_bound(registry, content_store, field, value, named):
+    """The store listing's text is bounded at deploy as a pipe's is, naming the field; nothing is written."""
+    conn = _FakeConn()
+    data = _app_zip(manifest={'id': 'acme.brandy', 'name': 'Brandy', field: value})
+
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    # Refused naming the field, before any version was allocated or any byte written
+    assert result['success'] is False
+    assert named in result['message'] and 'cannot be deployed' in result['message']
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+@pytest.mark.asyncio
 async def test_add_takes_every_entry_field_the_type_declares(registry, content_store):
     """Lists of strings, a known mode, flags, a settings object and a null (read as left out) all deploy."""
     conn = _FakeConn()
@@ -2187,6 +2211,30 @@ async def test_publish_disable_remove_push_the_rail_invalidation(registry, quiet
         ('apaevt_deploy', 'acme.brandy', 'remove', 'org1'),
     ]
     assert invalidated == ['acme.brandy'] * 3
+
+
+@pytest.mark.asyncio
+async def test_publish_disable_remove_each_refresh_the_actors_manifest(registry, quiet_push):
+    """Every binding change rebuilds the actor's manifest on all their sessions, not only a publish.
+
+    A disabled or removed app must leave the shell's app list of the actor's other open sessions as a
+    published one joins it.
+    """
+    registry.add_version(1, '1.0.0', publisher_id='u1', state='ready')
+    dev = _FakeConn(teams=_TEAMS, developer_id='acme')
+
+    for sub, args in (
+        ('publish', {'version': 1, 'target': '@Development'}),
+        ('disable', {'target': '@Development'}),
+        ('remove', {'target': '@Development'}),
+    ):
+        assert (await handle_deploy_app(dev, _request(sub, **args)))['success'] is True
+
+    assert quiet_push == [
+        {'user_id': 'u1', 'source': 'app-publish'},
+        {'user_id': 'u1', 'source': 'app-disable'},
+        {'user_id': 'u1', 'source': 'app-remove'},
+    ]
 
 
 # =============================================================================

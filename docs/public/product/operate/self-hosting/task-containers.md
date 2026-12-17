@@ -282,8 +282,18 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   default).
 - A task runs the nodes in the image and the nodes its run downloads from the
   engine: each node its pipeline names, at the version the engine serves the
-  run's owner. A custom node that only the engine's own `nodes/` directory
-  holds is not available in a task container.
+  run's owner. A node of the node sources the engine was started with
+  (`--nodes=<folder>`) is not available in a task container; publish it to
+  the engine (`rocketride deploy add <node>.rrnode --kind node --deploy-to @me`,
+  or another audience) instead. That works for a Python node packed as a
+  `.rrnode` the upload accepts (one folder named after the node, its
+  `services.json`, an `IInstance`, package requirements by name only). A C++
+  node cannot be uploaded: it runs only on the engine's host, from the node
+  sources or the engine's own build. A
+  node folder written by hand into the engine's own `nodes/` directory is
+  never loaded by a task container. A task on the engine's host does read
+  one that is named like a node it is served, in place of the served
+  version, so keep that directory to what the engine puts there.
 - A task's crash dump stays in its container. When the engine runs with
   `--dumps`, a task that crashes writes one and its console names the file,
   but the container is removed when the task ends, and the dump with it.

@@ -1997,7 +1997,11 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('collection', ['a/b', 'a%62'], ids=['a slash', 'an escape'])
+@pytest.mark.parametrize(
+    'collection',
+    ['a/b', 'a%62', 'db*prod', 'db?prod', 'db[prod', 'db]prod'],
+    ids=['a slash', 'an escape', 'a star', 'a question mark', 'an opening bracket', 'a closing bracket'],
+)
 async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_match_alike(
     catalog, engines, stores, keyring, collection
 ):
@@ -2010,6 +2014,8 @@ async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_ma
 
     assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
     assert str(refused.value) == f'Node "store_1": {target_refusal("collection")}'
+    # The refusal names the field, never the value
+    assert collection not in str(refused.value)
     assert keyring.calls == [] and len(ts._task_control) == 0
     # The validation of the same node says the same, and reads no connection either
     errors = (
@@ -2479,11 +2485,25 @@ def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
 
     ctype = parse_type('buckets', bearer(scoped=True))
     decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
-    assert node_scopes(decl, {'bucket': ['logs-*', 'logs-[a']}, 'store_1').targets == ('logs-*', 'logs-[a')
+    assert node_scopes(decl, {'bucket': ['logs-a', 'docs']}, 'store_1').targets == ('logs-a', 'docs')
     # A connection allows a target by its name, or by a pattern it lists (the same rule for every type)
-    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a', 'logs-*'))) == []
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a',))) == []
     assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == []
     assert needs_beyond(ctype, ['docs'], NodeScopes((), ('logs-a', 'docs'))) == ['logs-a']
+    # A target holding a pattern character is beyond every connection, one listing the identical text included
+    assert needs_beyond(ctype, ['logs-*', '*'], NodeScopes((), ('logs-a', 'logs-*'))) == ['logs-*']
+
+
+@pytest.mark.parametrize('bucket', ['logs-*', 'logs-?', 'logs-[a]', 'logs-]'])
+def test_a_node_that_names_a_target_holding_a_pattern_character_is_refused_naming_the_field(bucket):
+    decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
+    with pytest.raises(TaskError) as refused:
+        node_scopes(decl, {'bucket': ['docs', bucket]}, 'store_1')
+
+    # The pattern characters are a connection's to write: a node names buckets, and no bucket's name holds one
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == 'store_1'
+    assert str(refused.value) == f'Node "store_1": {target_refusal("bucket")}'
+    assert bucket not in str(refused.value)
 
 
 def _acting_user_scopes(user):

@@ -44,6 +44,7 @@ from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task import task_engine
 from ai.modules.task.task_control import DeploymentRef
 from ai.modules.task.task_server import TaskServer
+from ai.modules.task.types import TaskError
 
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import ADDRESS, _crash, _data_conn, _pipeline, _resolve, _server, _start
@@ -133,6 +134,17 @@ async def test_a_data_only_member_calling_a_team_listener_or_scan_by_name_is_ref
 
     assert list(ts._task_control) == []
     assert ts._engines == {}
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_to_start_a_team_listener_carries_the_permission_code(catalog, engines, deployments, sources):
+    """A client tells this refusal from a passing failure by its code, as every resolver permission refusal."""
+    deployments.deploy('=team/team-1', pipeline=_self_driven(LISTENER))
+
+    with pytest.raises(PermissionError) as excinfo:
+        await _resolve(_server(), SELF_DRIVEN_ADDRESS, _member(['task.data']), 'task.data')
+
+    assert getattr(excinfo.value, 'code', None) == 'TASK_PERMISSION_DENIED'
 
 
 @pytest.mark.asyncio
@@ -248,6 +260,13 @@ async def _open(conn, control) -> dict:
     return await DataCommands.on_rrext_process(conn, {'arguments': {'token': control.address, 'subcommand': 'open'}})
 
 
+async def _tool(conn, control) -> dict:
+    """One standalone tool call through ``conn`` on ``control``: a request a source that drives itself still takes."""
+    return await DataCommands.on_rrext_process(
+        conn, {'arguments': {'token': control.address, 'subcommand': 'tool', 'name': 'lookup', 'input': {}}}
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('provider', [LISTENER, SCAN])
 async def test_a_data_only_frame_does_not_wake_a_dormant_listener_or_scan_and_a_control_holder_does(
@@ -261,14 +280,32 @@ async def test_a_data_only_frame_does_not_wake_a_dormant_listener_or_scan_and_a_
     data_only = _data_conn(ts, control)
     data_only.verify_team_permission = _verifier(['task.data'])
     with pytest.raises(PermissionError, match="Permission 'task.control' denied for team 'team-1'"):
-        await _open(data_only, control)
+        await _tool(data_only, control)
     assert control.dormant and control.task is stopped and ts._engines == {}
 
     holder = _data_conn(ts, control)
     holder.verify_team_permission = _verifier(['task.control', 'task.data'])
-    assert await _open(holder, control) == {'body': {'ok': True}}
+    assert await _tool(holder, control) == {'body': {'ok': True}}
     assert not control.dormant and control.task is not stopped
     assert control.engine_state == 'running'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('provider', [LISTENER, SCAN])
+async def test_data_for_a_dormant_listener_or_scan_is_refused_without_waking_it(
+    catalog, engines, sources, serving, provider
+):
+    """A source that drives itself takes no data: the open is a bad target, and the dormant run stays as it was."""
+    ts = _server()
+    control, stopped = await _dormant_team_run(ts, _self_driven(provider))
+
+    holder = _data_conn(ts, control)
+    holder.verify_team_permission = _verifier(['task.control', 'task.data'])
+    with pytest.raises(TaskError) as refused:
+        await _open(holder, control)
+
+    assert refused.value.code == TaskError.INVALID_ARGUMENT and 'src_1' in str(refused.value)
+    assert control.dormant and control.task is stopped and ts._engines == {}
 
 
 @pytest.mark.asyncio
@@ -304,7 +341,7 @@ async def test_a_data_only_member_wakes_their_own_dormant_me_listener(catalog, e
 
     data_only = _data_conn(ts, control)
     data_only.verify_team_permission = _verifier(['task.data'])
-    assert await _open(data_only, control) == {'body': {'ok': True}}
+    assert await _tool(data_only, control) == {'body': {'ok': True}}
     assert not control.dormant and control.task is not stopped
 
 
@@ -328,4 +365,31 @@ async def test_a_restart_that_moves_a_dormant_team_run_onto_a_listener_while_the
 
     with pytest.raises(PermissionError, match="Permission 'task.control' denied for team 'team-1'"):
         await _open(data_only, control)
+    assert control.task is stopped and ts._engines == {}
+
+
+@pytest.mark.asyncio
+async def test_data_for_a_run_a_restart_moved_onto_a_listener_is_refused_to_a_caller_who_may_control_it(
+    catalog, engines, sources, serving, monkeypatch
+):
+    """The data refusal is made on the engine that will actually start, after the permission, and starts nothing.
+
+    The permission comes first (the test above): a caller without task.control is told only that. A caller who
+    holds it and sends data is told the source takes none, where the listener would otherwise start and leave
+    the data waiting for a target it never binds.
+    """
+    ts = _server()
+    control, stopped = await _dormant_team_run(ts, _pipeline())
+    moved_onto = SimpleNamespace(self_driven=True, key='moved-onto-a-listener')
+
+    async def restart_meanwhile(waiting):
+        waiting.moved_to = moved_onto
+
+    monkeypatch.setattr(ts, 'settle_drains', restart_meanwhile)
+    controller = _data_conn(ts, control)
+    controller.verify_team_permission = _verifier(['task.data', 'task.control'])
+
+    with pytest.raises(TaskError, match='drives itself') as refused:
+        await _open(controller, control)
+    assert refused.value.code == TaskError.INVALID_ARGUMENT
     assert control.task is stopped and ts._engines == {}

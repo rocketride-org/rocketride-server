@@ -137,8 +137,8 @@ def _reset_keyring_backend():
     own (an extension's keyring wins). So a test that left a backend
     registered handed it to every later test in the same process: under
     xdist, ``test_doors_wiring``'s check that the server registers its own
-    file keyring then saw the leaked one (a real ``FileKeyringBackend`` on
-    ``dirname(sys.executable)``) whenever the worker had not run a test that
+    file keyring then saw the leaked one (a real ``FileKeyringBackend`` in
+    ``~/.rocketlib``) whenever the worker had not run a test that
     clears it in between. Cleared, not saved and restored: restoring would
     hand a leaked backend back. A test registers what it needs itself.
     """

@@ -2498,6 +2498,9 @@ class TaskEngine(DAPBase):
         # Status tracking
         self._status = TASK_STATUS()
         self._status_trace: List[str] = []
+        # The end of the node line the engine's output sink last cut, per stream, so its next piece is masked across
+        # the cut (credential_scrub.mask_event): held in memory only, never logged or sent
+        self._output_cuts: Dict[str, str] = {}
         self._status.project_id = project_id
         self._status.source = source
 
@@ -5573,7 +5576,10 @@ class TaskEngine(DAPBase):
         if event_type in credential_scrub.TEXT_MEMBERS:
             if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
                 body['trace'] = cap_trace_payload(body['trace'])
-            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body))
+            # A node line the engine's sink cut arrives in pieces: its output is masked across the cut with this
+            # engine's carry
+            cuts = self._output_cuts if event_type == 'output' else None
+            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body), cuts)
 
         # A trace id from the engine is its bare counter, an integer, which
         # _forward_task_event prefixes with this engine's id, so it can name a
@@ -6425,6 +6431,8 @@ class TaskEngine(DAPBase):
             self._terminated_called = False
             self._teardown_done = asyncio.Event()
             self._exit_event_seen = False
+            # A new process: no line of the last one goes on in it
+            self._output_cuts = {}
             # A crash, a kill by the server and a stop that gave up belong to
             # the run they happened in: a relaunch that exits cleanly must read
             # Completed, and one that crashes must be classified on its own exit

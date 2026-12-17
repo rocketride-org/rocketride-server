@@ -1015,7 +1015,9 @@ async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch
     target.getPipe.assert_called_once_with('full', caller=caller)
     record = conn._pipe_map[7]
     assert record.caller == caller and record.hold_started is not None
-    # The Entry never carries the context (nodes copy metadata into stored documents)
+    # The Entry never carries the context (nodes copy metadata into stored documents): the declared type is all
+    # that is set on it
+    assert entry.mimeType == 'application/octet-stream'
     entry.fromDict.assert_not_called()
 
 
@@ -2028,6 +2030,52 @@ async def test_a_cancelled_json_write_keeps_the_cancelled_code(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('body', [b'5', b'2.5', b'"text"', b'true', b'null'])
+async def test_the_json_lane_refuses_a_top_level_value_that_is_not_an_object_or_an_array(monkeypatch, body):
+    """A bare number, string, boolean or null is the lane's ValueError, like a body that does not parse.
+
+    The engine's IJson is left real: a scalar that reached it would raise a binding TypeError that names no lane.
+    """
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.lane = 'json'
+
+    with pytest.raises(ValueError, match='json lane takes a JSON object or an array'):
+        await conn._write({}, {'pipeId': 1, 'data': body})
+
+    # Nothing reached the pipeline, and the request is failed as a bad body is
+    conn_pipe.pipe.writeJson.assert_not_called()
+    assert conn_pipe.has_failed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'body, value',
+    [
+        (b'{"k": 1}', {'k': 1}),
+        (b'[]', []),
+        (b'[["a", 1], ["a", 2]]', [['a', 1], ['a', 2]]),
+        (b'[{"a": 1}, {"a": 2}]', [{'a': 1}, {'a': 2}]),
+    ],
+)
+async def test_the_json_lane_writes_an_object_or_an_array_as_it_parsed(monkeypatch, body, value):
+    """An object and an array, empty or holding pairs or objects, are handed to the engine wrapper unchanged."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    conn_pipe.lane = 'json'
+
+    # The wrapper is recorded rather than built: what the lane hands it is the question here, and the
+    # engine's own tests cover what IJson makes of an array
+    wrapped = []
+    monkeypatch.setattr(data_conn, 'IJson', lambda parsed: wrapped.append(parsed) or ('IJson', parsed))
+
+    await conn._write({}, {'pipeId': 1, 'data': body})
+
+    assert wrapped == [value]
+    assert type(wrapped[0]) is type(value)
+    conn_pipe.pipe.writeJson.assert_called_once_with(('IJson', value))
+    assert not conn_pipe.has_failed
+
+
+@pytest.mark.asyncio
 async def test_close_still_closes_the_pipe_when_end_is_refused(monkeypatch):
     """After a cancel the END lane write is refused; pipe.close() must still run so the slot is released."""
     from rocketlib import Ec
@@ -2868,6 +2916,34 @@ async def test_a_one_frame_request_opens_writes_and_closes_on_a_pipe_no_later_fr
     assert body == {'objectId': 'obj-1', 'traceId': 31}
     assert conn._pipe_map == {} and conn._open_by_correlation == {} and conn._processing == set()
     assert conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'mime_type', ['text/plain; charset=UTF-8', 'text/plain;charset="ISO-8859-1"', 'application/octet-stream']
+)
+async def test_the_declared_type_rides_on_the_object_before_it_is_opened(monkeypatch, mime_type):
+    """
+    The type the data was declared with, its charset included, is set on the object before the pipe opens it: a
+    parser reading the raw bytes (parse, on the tags lane) takes it as its hint for the type and the charset.
+    """
+    pipe = MagicMock(pipeId=7, traceId=34)
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=False)
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+    entry.mimeType = None
+    seen_at_open = []
+    pipe.open.side_effect = lambda opened: seen_at_open.append(opened.mimeType)
+    try:
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments(mimeType=mime_type)
+        )
+    finally:
+        data_conn._TRACE_BINDINGS.pop(34, None)
+
+    # The type is on the object at the moment the pipe opens it
+    assert seen_at_open == [mime_type]
+    pipe.open.assert_called_once_with(entry)
 
 
 @pytest.mark.asyncio

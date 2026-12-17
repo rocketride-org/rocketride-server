@@ -353,6 +353,15 @@ def test_an_entry_that_names_no_parameter_leaf_is_left_out(catalog):
     assert [entry['name'] for entry in parameters.describe_parameters(pipeline)] == ['maxEdge']
 
 
+def test_a_list_parameter_names_the_type_of_its_items(catalog):
+    # A text caller (the HTTP doors' query string) converts each item by it;
+    # an item that is a group of fields names no single type
+    pipeline = _pipeline(parameters={'frames': 'detect_1.frames', 'rules': 'detect_1.rules'})
+    described = {entry['name']: entry for entry in parameters.describe_parameters(pipeline)}
+    assert described['frames']['type'] == 'array' and described['frames'].get('items') == {'type': 'integer'}
+    assert 'items' not in described['rules']
+
+
 def test_a_pipeline_without_a_map_has_no_parameters(catalog):
     assert parameters.describe_parameters(_pipeline()) == []
     assert parameters.describe_parameters(_pipeline(parameters=['maxEdge'])) == []

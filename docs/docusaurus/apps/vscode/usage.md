@@ -22,17 +22,7 @@ description: "How to use the RocketRide VS Code extension: create, run, debug an
 
 ## Debugging a Pipeline
 
-1. In the **Run and Debug** view, start the **RocketRide: Launch Pipeline** debug configuration (a `rocketride`-type launch configuration).
-2. The debugger opens with breakpoint support.
-3. Set breakpoints on components to pause execution.
-4. Step through the pipeline and inspect variable values at each breakpoint.
-
-## Attaching to a Running Pipeline
-
-If a pipeline is already running on the server:
-
-1. In the **Run and Debug** view, start the **RocketRide: Attach to Pipeline** debug configuration.
-2. The **Status** page opens and streams real-time data from the running pipeline.
+The extension contributes no debug configuration: the **Run and Debug** view has no RocketRide launch or attach entry, and there are no breakpoints on components. To see what a run does, start it as above and follow it on its **Status** page; **RocketRide: Server Monitor** shows the server's pipeline status. For more detail in the run's trace, raise the trace level or turn on debug output in the pipeline settings (see [Pipeline Execution Defaults](#pipeline-execution-defaults) below).
 
 ## Connection Modes
 
@@ -92,7 +82,7 @@ When you choose another mode on the Settings page (or on the Welcome page) and s
 - The extension disconnects from the old target and connects to the new one. A Local engine that no connection uses any more is stopped. A Docker container or system service keeps running; the extension only stops using it.
 - Your Cloud sign-in and stored API keys stay. API keys are stored per connection (Development, Deployment), not per mode.
 - The next successful connection rewrites that connection's pair in the workspace `.env`.
-- What you can do may change with the server. On a RocketRide Cloud server, the canvas Run button needs an active subscription (a trial counts) and shows a padlock without one; an open-source server does not check. App ids follow the server's developer id, so an app created against an open-source server (`rocketride.<name>`) is outside a Cloud organization's namespace, and its Store and Deploy tabs are read-only there until you rename the id. The component palette lists the new server's nodes; RocketRide Cloud loads no custom nodes.
+- What you can do may change with the server. On a RocketRide Cloud server, the canvas Run button needs an active subscription (a trial counts) and shows a padlock without one; an open-source server does not check. An app's files carry only its slug, and the developer id of the server's organization is attached when you deploy, so the same app deploys to either server. The component palette lists the new server's nodes; RocketRide Cloud loads no custom nodes.
 - Nothing moves between servers. Deployed pipelines and published apps stay on the server that received them, and the new server does not have them. The `.pipe` files and app folders in your workspace do not change.
 
 ## Deploying a Pipeline

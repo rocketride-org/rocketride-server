@@ -904,6 +904,37 @@ async def test_a_shared_engines_lifecycle_events_name_each_holder_never_another(
 
 
 @pytest.mark.asyncio
+async def test_a_private_engines_end_names_each_holders_own_run_never_its_starters(catalog, engines):
+    """Two runs of one owner under two project ids hold one private engine: each end names its own run."""
+    ts = _server()
+    a = await _start(ts, _pipeline(name='Alpha'))
+    b = await _start(ts, _copy(name='Beta'))
+    engine = a.task
+    assert engine is b.task and not engine.shared
+    ts.broadcast_task_event = AsyncMock()
+    engine._run_log_failed = set(engine.holds)
+
+    # The engine's own end, as its teardown builds it: its id and project are its starter's
+    event = engine.build_event(
+        'apaevt_task',
+        body={'action': 'end', 'name': engine._status.name, 'projectId': engine.project_id, 'source': engine.source},
+        id=engine.id,
+    )
+    await engine._forward_task_event(EVENT_TYPE.TASK, event)
+
+    sent = {c.kwargs['key']: c.kwargs['event']['body'] for c in ts.broadcast_task_event.await_args_list}
+    assert set(sent) == {a.key, b.key}
+    for control, name in ((a, 'Alpha'), (b, 'Beta')):
+        body = sent[control.key]
+        assert (body['__id'], body['projectId'], body['project_id'], body['name']) == (
+            control.id,
+            control.project_id,
+            control.project_id,
+            name,
+        )
+
+
+@pytest.mark.asyncio
 async def test_task_list_rows_of_a_shared_engine_show_each_control_its_own_status(catalog, engines):
     """The dashboard and task-list rows read the control's projection, never the shared engine's totals."""
     from ai.modules.task.commands.cmd_misc import MiscCommands
@@ -1086,6 +1117,50 @@ async def test_a_start_longer_than_the_ttl_keeps_its_run_and_ages_from_when_it_r
     await ts._ttl_cycle()
     await asyncio.gather(*ts._ttl_stops)
     assert ts._task_control.get(control.key) is None
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_joins_a_running_engine_keeps_its_run_while_it_announces_the_join(
+    catalog, engines, clock, monkeypatch
+):
+    """A short-ttl start joins the engine another holder runs: a TTL pass while its begin is sent never releases it,
+    the token it returns names a registered control, and its idle clock runs from when the join settled.
+    """
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a', ttl=24 * 3600)
+    announce = ts._announce_joined
+
+    async def announced_late(control, engine):
+        # Two ttls go by while the begin is sent, with a TTL pass at each
+        for _ in range(2):
+            clock.advance(10)
+            await ts._ttl_cycle()
+            await asyncio.gather(*ts._ttl_stops)
+        await announce(control, engine)
+
+    monkeypatch.setattr(ts, '_announce_joined', announced_late)
+    request = {'command': 'execute', 'arguments': {'pipeline': _copy(), 'ttl': 10}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+    joined = ts._task_control.get(result['token'])
+    assert joined is not None, 'the joining control was released by its idle ttl'
+    assert joined.task is first.task and engines == []
+
+    # Its idle time counts from the moment the join settled, not from its registration
+    clock.advance(5)
+    await ts._ttl_cycle()
+    assert ts._task_control.get(joined.key) is joined
+    clock.advance(5)
+    await ts._ttl_cycle()
+    await asyncio.gather(*ts._ttl_stops)
+    assert ts._task_control.get(joined.key) is None and ts._task_control.get(first.key) is first
 
 
 @pytest.mark.asyncio
@@ -1564,6 +1639,47 @@ async def test_a_data_request_is_activity_of_its_own_control_only(catalog, engin
     await ts._ttl_cycle()
     assert other.key not in ts._task_control
     assert ts._task_control[caller.key] is caller
+
+
+@pytest.mark.asyncio
+async def test_pipeline_events_are_activity_of_the_run_whose_request_made_them_only(catalog, engines, clock):
+    """A dev run's events restart its own idle clock: a busy neighbour on the engine keeps no idle run alive."""
+    ts = _server()
+    busy = await _start(ts, _pipeline(), user='user-a', ttl=60)
+    idle = await _start(ts, _copy(), user='user-a', ttl=60)
+    engine = busy.task
+    assert engine is idle.task and not engine.self_driven
+    engine._forward_task_event = AsyncMock()
+    # The busy run's request tree, claimed for it as its open claims it
+    ts.trace_owners.claim(engine.trace_ref(7), busy.key, 1)
+
+    # The busy run's request works on: its tree's events, and the engine's untagged status, every 30s
+    for _ in range(2):
+        clock.advance(30)
+        await engine.on_event({'event': 'apaevt_sse', 'body': {'traceId': 7, 'type': 'progress'}})
+        await engine.on_event({'event': 'apaevt_status_message', 'body': {'message': 'working'}})
+        await ts._ttl_cycle()
+
+    # The idle run lapsed at its own 60s; the busy one and the engine stay
+    assert busy.idle_seconds() == 0.0
+    assert idle.key not in ts._task_control
+    assert ts._task_control[busy.key] is busy
+    assert engines == []
+
+
+@pytest.mark.asyncio
+async def test_a_self_driven_runs_engine_events_are_its_activity(catalog, engines, clock):
+    """A scan's work reaches its run by no request: every event its engine sends restarts the run's idle clock."""
+    ts = _server()
+    scan = await _start(ts, _pipeline(), user='user-a', ttl=60, source='prompt_1')
+    engine = scan.task
+    assert engine.self_driven
+    engine._forward_task_event = AsyncMock()
+
+    clock.advance(45)
+    await engine.on_event({'event': 'apaevt_status_message', 'body': {'message': 'scanning'}})
+
+    assert scan.idle_seconds() == 0.0
 
 
 # =============================================================================
@@ -3503,7 +3619,11 @@ async def test_the_environment_is_the_callers_home_team_and_the_ledger_the_servi
 
 @pytest.mark.asyncio
 async def test_a_two_segment_address_with_several_live_sources_needs_a_source(catalog, engines):
-    """The source index finds both live sources; the caller must name one."""
+    """Two Play'd ``@spec`` runs: the source index finds both and the caller must name one.
+
+    ``@spec`` publishes nothing, so no default source is read there (each run's pipeline carries the source
+    it was started on); the default rule of a publishing rung is in ``test_resolve_target``.
+    """
     ts = _server()
     webhook = await _start(ts, _pipeline(), user='user-a')
     prompt = await _start(ts, _pipeline(), user='user-a', source='prompt_1')

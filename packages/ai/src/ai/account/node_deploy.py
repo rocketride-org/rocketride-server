@@ -51,6 +51,24 @@ from .roots import KIND_ORG, format_root
 
 PACKAGE_FILE = 'package.rrnode'
 
+# The largest Python source of a package the upload compiles. Compiling builds the source's whole syntax
+# tree in the server's memory, many times the source's size, so a larger file is refused unread; a node's
+# hand-written sources are far below it
+MAX_PYTHON_SOURCE_BYTES = 1024 * 1024
+
+# The node's IInstance, as a module or as a package: the engine imports nodes.<module>.IInstance for every instance
+_INSTANCE_MODULES = ('IInstance.py', 'IInstance/__init__.py')
+
+# The sources the engine imports by name for a node, by path inside it: the node's package, its global, its
+# instance, its endpoint and its validator. The engine imports each by its dotted name (nodes.<module>.IGlobal),
+# which a module file and a package folder both answer, so both forms of each are here. Only these are compiled
+# and size-limited at upload: any other .py (a helper, a fixture, a template) is imported, if ever, by the
+# node's own code
+_ENGINE_IMPORTED_MODULES = frozenset(
+    {'__init__.py', *_INSTANCE_MODULES}
+    | {form for name in ('IGlobal', 'IEndpoint', 'IValidator') for form in (f'{name}.py', f'{name}/__init__.py')}
+)
+
 # A requirement line that names an index, a direct reference (name @ ...), a URL or a local path, instead of a package
 _UNSAFE_REQUIREMENT = re.compile(r'^\s*[-.~]|[/\\@]|\bfile:', re.IGNORECASE)
 
@@ -183,6 +201,18 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
     services = {name: _object(archive, entry, name) for name, entry in files.items() if _is_services(name)}
     if not services:
         raise NodePackageInvalid('The package has no services.json')
+    # Every services file must name the node's own type (_check_definition), and the engine refuses a
+    # folder that defines one type twice: a second file would keep the node from ever loading
+    if len(services) > 1:
+        raise NodePackageInvalid(
+            f'The package holds {len(services)} services files ({", ".join(sorted(services))}), each defining '
+            f'{node_id}: a node has one services file'
+        )
+
+    # The engine imports nodes.<module>.IInstance for every instance of the node: without it at the
+    # node's top (a module or a package), no pipeline could ever use the node
+    if not any(name in files for name in _INSTANCE_MODULES):
+        raise NodePackageInvalid('The package has no IInstance.py (or IInstance/__init__.py) at the top of the node')
 
     icons = {}
     for name, definition in services.items():
@@ -203,6 +233,9 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
             for line in _text(archive, entry, name).splitlines():
                 if _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
                     raise NodePackageInvalid(f'{name}: {line.strip()!r} is not a package name')
+        # A module the engine imports by name that does not compile fails every run: compiled here, never run
+        elif name in _ENGINE_IMPORTED_MODULES:
+            _check_compiles(archive, entry, name)
 
     return {
         'nodeId': node_id,
@@ -285,6 +318,47 @@ def _object(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> Dict
     if not isinstance(value, dict):
         raise NodePackageInvalid(f'{name} is not a JSON object')
     return value
+
+
+def _check_compiles(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, name: str) -> None:
+    """
+    Refuse a Python source of the package that does not compile.
+
+    The source is compiled to a code object and dropped: nothing in it is
+    imported or run. The server compiles with the interpreter its runs use, so
+    a source refused here would fail its import in every run. A source over
+    ``MAX_PYTHON_SOURCE_BYTES`` is refused before it is read or compiled.
+
+    Args:
+        archive: The package.
+        entry: The source's entry in it.
+        name: The source's path inside the node, for the refusal.
+
+    Raises:
+        NodePackageInvalid: The source is over the size limit, has a syntax
+            error, holds bytes the compiler refuses, or nests deeper than the
+            compiler can take.
+    """
+    # The size first, by the entry's declared size and again by what is read (a header may understate it)
+    too_large = f'{name} is over the {MAX_PYTHON_SOURCE_BYTES // (1024 * 1024)} MiB limit for a Python source'
+    if entry.file_size > MAX_PYTHON_SOURCE_BYTES:
+        raise NodePackageInvalid(too_large)
+    with archive.open(entry) as stream:
+        source = stream.read(MAX_PYTHON_SOURCE_BYTES + 1)
+    if len(source) > MAX_PYTHON_SOURCE_BYTES:
+        raise NodePackageInvalid(too_large)
+
+    # Compiled and dropped; every way the compiler refuses a source is the package's fault
+    try:
+        compile(source, name, 'exec', dont_inherit=True)
+    except SyntaxError as e:
+        raise NodePackageInvalid(f'{name} does not compile: {e.msg} (line {e.lineno})') from None
+    except ValueError as e:
+        # A null byte in the source
+        raise NodePackageInvalid(f'{name} does not compile: {e}') from None
+    except (RecursionError, MemoryError):
+        # Expressions nested deeper than the parser's stack or the compiler's recursion limit
+        raise NodePackageInvalid(f'{name} does not compile: it nests deeper than the compiler can take') from None
 
 
 def _is_services(name: str) -> bool:

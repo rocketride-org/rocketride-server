@@ -207,10 +207,28 @@ class Player(AudioReader):
     def stop(self):
         """
         Stop audio stream and ensure all buffered audio is played.
-        """
-        # Stop parent processing
-        super().stop()
 
+        The sound device stream is played out, stopped and closed even when the
+        reader's stop raises (a decoder that exited with an error), and that
+        error is still raised afterwards.
+
+        Raises:
+            Exception: What the reader's stop raised.
+        """
+        try:
+            # Stop parent processing: waits for the decoder and its threads, raises for a failed decode
+            super().stop()
+        finally:
+            # The device stream is released whatever the decode came to
+            self._end_playback()
+
+    def _end_playback(self):
+        """
+        Play out what is buffered, then stop and close the sound device stream.
+
+        A no-op once the stream is gone (a duplicate END, or a stop() after one
+        that already released it).
+        """
         # Once the stream is gone nothing drains the queue, so _playback_finished
         # can never flip and waiting below could only burn STOP_TIMEOUT. Reached by
         # a duplicate END, and by any stop() following a timed-out one, which leaves
