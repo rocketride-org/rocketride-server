@@ -752,6 +752,40 @@ class TestState:
         assert 'disable' in actions and 'enable' in actions
 
     @pytest.mark.asyncio
+    async def test_a_deploy_onto_a_disabled_deployment_leaves_it_disabled(self, backend):
+        """The kill switch holds through a pointer move: nothing runs until it is enabled again.
+
+        A publish onto a disabled deployment moved its pointer and set it enabled, so the next version
+        ran on a deployment its owner had switched off. The pointer still moves; only enable lifts the switch.
+        """
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+        await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'disabled', ACTOR)
+
+        dep = await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 2, ACTOR)
+
+        assert (dep['version'], dep['state']) == (2, 'disabled')
+        # And a rollback is a pointer move like any other
+        dep = await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+        assert (dep['version'], dep['state']) == (1, 'disabled')
+        # Enable is what lifts it
+        dep = await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', 'enabled', ACTOR)
+        assert (dep['version'], dep['state']) == (1, 'enabled')
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('state', ['errored', 'removed'])
+    async def test_a_deploy_revives_an_errored_or_removed_deployment(self, backend, state):
+        """Re-deploying is how an errored or a removed deployment comes back: the pointer move enables it."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+        await backend.set_state('org-1', '=team/team-1', 'acme.proj-1', state, ACTOR)
+
+        dep = await backend.deploy('org-1', '=team/team-1', 'acme.proj-1', 1, ACTOR)
+
+        assert dep['state'] == 'enabled'
+
+    @pytest.mark.asyncio
     async def test_a_state_write_that_names_a_version_leaves_another_version_alone(self, backend):
         """Failing first: the scheduler marked errored whatever version the deployment pointed at by then."""
         from ai.account.deployment_backend import DeploymentMoved
