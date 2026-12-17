@@ -47,6 +47,13 @@ const NO_AUTH_HINT =
 	'No API key was sent. Set ROCKETRIDE_APIKEY or pass auth when you create the client. ' +
 	'A local engine accepts any non-empty value unless RR_APIKEY is set on the engine. ' +
 	'RocketRide Cloud needs a key: run `rocketride login`.';
+// Exact text the server sends once a connection has used up its logins: not a verdict on the key.
+const TOO_MANY_MESSAGE = 'Too many authentication attempts';
+// Exact text the server sends when checking the key failed on its side (an account store it could not reach).
+const BAD_REQUEST_MESSAGE = 'Bad request';
+// What a refused key leads with, whatever the server's own words (each server words it its own way); theirs follow.
+const KEY_REJECTED_MESSAGE = 'API key rejected (expired, revoked or for another host)';
+const KEY_REJECTED_HINT = 'Set ROCKETRIDE_APIKEY (ROCKETRIDE_DEPLOY_APIKEY for CLI deployment commands such as `deploy` and `app deploy`), or the key you pass in, to a current key for this server. RocketRide Cloud: run `rocketride login --apikey ""` for a new one (add `--deploy --uri <uri>` for the deployment key).';
 
 // Global counter for generating unique client IDs
 let clientId = 0;
@@ -1483,8 +1490,14 @@ export class RocketRideClient extends DAPClient {
 			const response = await this.request({ type: 'request', command: 'auth', seq: 0, arguments: authArguments }, timeout);
 			this._assertCurrentOperation(operation);
 			if (response.success !== true) {
-				if (response.message === NO_AUTH_MESSAGE && !String(authArguments.auth ?? '').trim()) {
+				const sent = String(authArguments.auth ?? '').trim();
+				if (response.message === NO_AUTH_MESSAGE && !sent) {
 					throw new AuthenticationException({ ...(response as unknown as Record<string, unknown>), hint: NO_AUTH_HINT });
+				}
+				// A refusal with no code is the key's. A coded one (a protocol the server does not speak), too many
+				// attempts, a failure on the server's side and a refused sign-in code (cd_) keep the server's text alone
+				if (sent && !sent.startsWith('cd_') && !(response as unknown as Record<string, unknown>).code && ![NO_AUTH_MESSAGE, TOO_MANY_MESSAGE, BAD_REQUEST_MESSAGE].includes(response.message ?? '')) {
+					throw new AuthenticationException({ ...(response as unknown as Record<string, unknown>), message: `${KEY_REJECTED_MESSAGE}. Server said: ${response.message ?? 'Authentication failed'}`, hint: KEY_REJECTED_HINT });
 				}
 				throw new AuthenticationException(response as unknown as Record<string, unknown>);
 			}

@@ -45,8 +45,9 @@
 import * as fs from 'fs';
 import * as glob from 'glob';
 import { Command } from 'commander';
-import { addConnectionOptions, connectClient, runCliCommand } from '../common';
+import { addConnectionOptions, connectClient, hintFor, runCliCommand } from '../common';
 import { Output } from '../output';
+import { AuthenticationException } from '../../client/exceptions';
 import { refuseUnsafeIntegers } from '../../client/json-integers';
 
 /** One file's validation outcome. `processed` = the server returned a verdict. */
@@ -215,6 +216,11 @@ export async function executeValidate(
 		try {
 			client = await connectClient(options);
 		} catch (err) {
+			// Refused credentials print as every other command prints them, with the SDK's hint
+			if (err instanceof AuthenticationException) {
+				out.fail(err.message, hintFor(err, options.uri));
+				return 2;
+			}
 			if (!Output.silenced) console.error(`Error: Failed to connect to ${options.uri ?? 'server'}: ${err instanceof Error ? err.message : err}`);
 			return 2;
 		}
