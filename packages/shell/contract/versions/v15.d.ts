@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T04:58:39.764Z
-// Source commit: d1cced923de3667cd5389385305dbbcf90349914
+// Generated:     2026-12-17T07:04:09.450Z
+// Source commit: 4bd5c4da38f40e6259f2dbe7c6487de4390e0ae4
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -4197,6 +4197,15 @@ export interface ServiceSummary {
      * on a node with no `credentials` block that has such settings.
      */
     secrets?: ServiceSecretField[];
+    /**
+     * The digest of the node version the server serves this caller: for a
+     * node the rail serves, its publish row's digest; for a node the engine
+     * serves itself, a digest of its full definition, so an edited definition
+     * gives another digest. A client that keeps definitions (the workspace
+     * catalog sync) asks again only for a node whose digest changed. A server
+     * that predates it sends none.
+     */
+    sha256?: string;
 }
 /**
  * One resolved configuration property of a service, as the engine emits
@@ -4258,6 +4267,14 @@ export interface ServiceDefinition extends ServiceSummary {
     properties?: ServiceProperty[];
     /** Descriptors of the `param`-flagged properties, in schema order. */
     params?: ServiceParamDescriptor[];
+    /**
+     * On `getService(name)`'s answer: the digest of the version this answer
+     * is, which can be newer than the list's when a node was published
+     * between the two requests. It describes the answer and is not part of
+     * the definition; the workspace catalog sync records it and writes the
+     * definition without it. A server that predates it sends none.
+     */
+    sha256?: string;
     /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
     [section: string]: unknown;
 }
@@ -16344,6 +16361,14 @@ interface IToggleGroupBaseProps<T extends string> {
      * @deprecated The stock small Button is the only toggle size.
      */
     small?: boolean;
+    /**
+     * Id of the element that names the group (its visible label), set on the
+     * `role="group"` element so the group has an accessible name and assistive
+     * technology can tell one group of options from another.
+     */
+    "aria-labelledby"?: string;
+    /** The group's accessible name, for a group no visible element names. */
+    "aria-label"?: string;
 }
 interface IToggleGroupSingleProps<T extends string> extends IToggleGroupBaseProps<T> {
     /** Single-select is the default; omit or set false. */

@@ -116,7 +116,7 @@ describe('rocketride init and the workspace node catalog', () => {
 		const resultPath = path.join(tmp, 'result.json');
 		process.exitCode = 0;
 		let settled = false;
-		const run = program.parseAsync(['node', 'rocketride', 'init', '--uri', 'http://127.0.0.1:9', '--apikey', 'k', '--no-install', '--json', resultPath]).finally(() => {
+		const run = program.parseAsync(['node', 'rocketride', 'init', '--uri', 'http://127.0.0.1:9', '--apikey', 'k', '--no-install', `--json=${resultPath}`]).finally(() => {
 			settled = true;
 		});
 		// The clock is the test's: a sync that waits for another one's lock waits on it
