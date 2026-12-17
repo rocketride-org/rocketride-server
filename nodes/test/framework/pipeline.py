@@ -91,13 +91,15 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
         return None
     suffix = env_var[len('ROCKETRIDE_') :]  # e.g. 'OPENAI_KEY'
 
-    # Accept both full provider name ('LLM_OPENAI') and short form
-    # ('OPENAI'). Full form is tried first so that an exact directory
-    # name always wins over the prefix-stripped form.
-    candidates = [provider.upper()]
+    # The env var names the node by its name within its namespace
+    # ('rocketride.llm_openai' -> 'llm_openai'). Accept both that name
+    # ('LLM_OPENAI') and its short form ('OPENAI'). The name is tried first
+    # so that an exact name always wins over the prefix-stripped form.
+    name = provider.rpartition('.')[2]
+    candidates = [name.upper()]
     for pfx in ('llm_', 'tool_'):
-        if provider.startswith(pfx):
-            candidates.append(provider[len(pfx) :].upper())
+        if name.startswith(pfx):
+            candidates.append(name[len(pfx) :].upper())
             break
 
     suffix_upper = suffix.upper()
@@ -118,12 +120,12 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
 # A node whose service declares a credential is not here: its key is its
 # connection's (``test.connection``), and its config holds none
 _LLM_MOCK_CREDENTIALS = {
-    'llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
+    'rocketride.llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
     'llm_vision_ollama': {'apikey': 'sk-mock-placeholder-for-tests'},
-    'tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
-    'tool_tenki': {'apikey': 'lx_mock-tenki-placeholder-for-tests'},
+    'rocketride.tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
+    'rocketride.tool_tenki': {'apikey': 'lx_mock-tenki-placeholder-for-tests'},
     # Pinecone has no local server: both index types require the key, which the mocked SDK never reads
-    'pinecone': {'apikey': 'mock-pinecone-placeholder-for-tests'},
+    'rocketride.pinecone': {'apikey': 'mock-pinecone-placeholder-for-tests'},
 }
 
 
@@ -363,9 +365,14 @@ class PipelineBuilder:
         self._component_counter = 0
 
     def _next_id(self, prefix: str) -> str:
-        """Generate a unique component ID."""
+        """
+        Generate a unique component ID.
+
+        A node's full name ('rocketride.chunker') gives its name within its
+        namespace ('chunker_1'): a component id holds no dot.
+        """
         self._component_counter += 1
-        return f'{prefix}_{self._component_counter}'
+        return f'{prefix.rpartition(".")[2]}_{self._component_counter}'
 
     def _get_node_config(self, provider: str, profile: Optional[str] = None) -> Dict[str, Any]:
         """

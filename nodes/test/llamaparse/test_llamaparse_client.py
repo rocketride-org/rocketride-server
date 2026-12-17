@@ -377,7 +377,7 @@ def test_the_service_declares_a_llamaparse_credential_and_no_key():
 
 
 def test_the_config_holds_no_key():
-    schema = rocketlib.getServiceSchema('llamaparse')
+    schema = rocketlib.getServiceSchema('rocketride.llamaparse')
     assert schema is not None, 'llamaparse is not registered with the engine'
     with pytest.raises(ConfigError, match='api_key'):
         resolveConfig(schema, {'api_key': 'llx-REAL-llamaparse-key'})

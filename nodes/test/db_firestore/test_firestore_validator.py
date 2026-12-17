@@ -21,8 +21,8 @@ import types
 import pytest
 from rocketlib.config import ConfigError
 
-_LOGICAL_TYPE = 'db_firestore'
-_NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', _LOGICAL_TYPE)
+_LOGICAL_TYPE = 'rocketride.db_firestore'
+_NODE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'db_firestore')
 
 #: Nothing a save may import: Google's libraries, gRPC, the egress helpers, the old auth helper.
 _OFF_LIMITS = ('google', 'grpc', 'ai.credentials', 'nodes.core.gcp_auth')
@@ -55,9 +55,7 @@ def offline(monkeypatch):
 
 def _validator(monkeypatch, conn_config):
     """The node's validator over a stored config, resolved by the engine's schema of this tree's node."""
-    spec = importlib.util.spec_from_file_location(
-        f'_{_LOGICAL_TYPE}_validator', os.path.join(_NODE_DIR, 'IValidator.py')
-    )
+    spec = importlib.util.spec_from_file_location('_db_firestore_validator', os.path.join(_NODE_DIR, 'IValidator.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     warned: list = []

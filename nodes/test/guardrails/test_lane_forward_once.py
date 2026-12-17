@@ -125,7 +125,7 @@ def _chain(hops: List[Tuple[Dict[str, Any], str]], out_lane: str) -> Dict[str, A
     components.append(
         {
             'id': 'response_1',
-            'provider': f'response_{out_lane}',
+            'provider': f'rocketride.response_{out_lane}',
             'config': {},
             'input': [{'lane': out_lane, 'from': prev}],
         }

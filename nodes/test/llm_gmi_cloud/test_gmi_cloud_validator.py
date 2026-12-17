@@ -31,7 +31,7 @@ sys.path.insert(0, str(NODES_SRC))
 
 from llm_gmi_cloud import IValidator as gmi_validator  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_gmi_cloud'
+_LOGICAL_TYPE = 'rocketride.llm_gmi_cloud'
 _SHARED_MODEL = 'deepseek-ai/DeepSeek-V3-0324'
 _ON_DEMAND_MODEL = 'meta-llama/Llama-4-Scout-17B-16E-Instruct'
 
