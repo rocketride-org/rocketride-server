@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "response_audio://",
+	"protocol": "rocketride.response_audio://",
 	"permission": "read",
 	//
 	// Required:

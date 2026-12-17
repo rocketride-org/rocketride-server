@@ -49,7 +49,7 @@ def _recording_factory(built):
     from .conftest import FakeEngineClient
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 

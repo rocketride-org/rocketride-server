@@ -57,7 +57,7 @@ export interface PipelineComponent {
 	/** Unique identifier for this component within the pipeline */
 	id: string;
 
-	/** Component type/provider (e.g., 'webhook', 'response', 'ai_chat') */
+	/** Component provider: the node's full name (e.g., 'rocketride.webhook', 'rocketride.response', 'rocketride.llm_openai') */
 	provider: string;
 
 	/** Human-readable component name */
@@ -305,6 +305,8 @@ export interface PipeParameter {
 	maximum?: number;
 	/** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
 	tool?: boolean;
+	/** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
+	items?: { type: string };
 }
 
 /** The `interfaces()` answer: which publication would answer, and what it offers. */

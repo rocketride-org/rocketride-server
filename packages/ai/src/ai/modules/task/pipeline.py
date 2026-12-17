@@ -1,10 +1,14 @@
 """Pipeline utility functions: the format marker, source resolution, and the refusals of what no pipeline holds."""
 
+import math
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Collection, Dict, Optional
 
 #: The pipeline format marker: every pipeline document carries it as its root ``schema``.
 PIPELINE_FORMAT_SCHEMA = 2
+
+#: The provider of a note: the entry the canvas keeps in a pipeline's components for a sticky note.
+NOTE_PROVIDER = 'annotation'
 
 #: The refusal of a pipeline in hand (validate, start, publish) without the marker.
 FORMAT_MARKER_MISSING = 'This pipeline was saved without its format marker: add "schema": 2 to the pipeline'
@@ -15,27 +19,138 @@ FORMAT_MARKER_MISSING_VERSION = (
 )
 
 
-def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]:  # noqa: ANN401
+def is_format_marker(marker: Any) -> bool:  # noqa: ANN401
+    """
+    Whether a ``schema`` value is the format marker: a number with an integer value of at least 2.
+
+    ``2`` and ``2.0`` are one JSON number (Python's json keeps 2.0 a float where a JavaScript reader of the
+    same file sends 2), so both are the marker, as they are to the engine; a later format raises the number.
+    A fraction, a number below 2, NaN, an infinity, a bool, a string and None are not. The value is judged
+    as a double, as the engine and a JavaScript reader hold it, so an integer too large for one (an
+    infinity to them) is refused here too.
+
+    Args:
+        marker: The root ``schema`` member as ``json.loads`` read it, or None when there is none.
+
+    Returns:
+        True when the value is the marker.
+    """
+    # The type is tested exactly, not with isinstance: a bool is an int here and True must not read as a number
+    if type(marker) not in (int, float):
+        return False
+
+    # The value as a double: an int beyond its range overflows, as it does for the engine and JSON.parse
+    try:
+        value = float(marker)
+    except OverflowError:
+        return False
+
+    # The marker rule, in one place: a number with an integer value, at least 2
+    return math.isfinite(value) and value.is_integer() and value >= PIPELINE_FORMAT_SCHEMA
+
+
+def format_marker_problem(
+    pipeline: Any,  # noqa: ANN401
+    version: bool = False,
+    source: Optional[str] = None,
+) -> Optional[str]:
     """
     Why a pipeline cannot be taken for its format, or None when it carries the marker.
 
-    The marker is the root ``schema`` member, exactly the number
-    :data:`PIPELINE_FORMAT_SCHEMA` (a bool is no number here). A pipeline
-    without it was saved in an older format, which the server no longer
-    reads.
+    The marker is the root ``schema`` member, a number with an integer value of
+    at least :data:`PIPELINE_FORMAT_SCHEMA` (:func:`is_format_marker`): ``2``
+    and ``2.0`` are the marker. A pipeline without it was saved in an older
+    format, which the server no longer reads.
 
     Args:
         pipeline: The pipeline document (flat: the root holds ``components``).
         version: The pipeline is a registry version being started, whose
             refusal says to publish again.
+        source: The source the request names, which overrides the pipeline's own (:func:`node_name_problem`).
 
     Returns:
         The refusal sentence, or None.
     """
     marker = pipeline.get('schema') if isinstance(pipeline, dict) else None
-    if type(marker) is int and marker == PIPELINE_FORMAT_SCHEMA:
-        return None
+
+    # The refusal names the marker to write; any marker the rule takes passes
+    if is_format_marker(marker):
+        problem = node_name_problem(pipeline, source)
+        return f'{problem}{NODE_NAME_VERSION_SUFFIX}' if problem and version else problem
     return FORMAT_MARKER_MISSING_VERSION if version else FORMAT_MARKER_MISSING
+
+
+#: What a registry version's refusal adds: the version cannot be edited, so it is published again.
+NODE_NAME_VERSION_SUFFIX = ', and publish the pipeline again'
+
+
+def node_name_problem(
+    pipeline: Any,  # noqa: ANN401
+    source: Optional[str] = None,
+    sources: Optional[Collection[str]] = None,
+) -> Optional[str]:
+    """
+    Why a pipeline cannot be taken for how it names a node, or None when every node is named in full.
+
+    A node has one name, its id on the rail: ``<developerId>.<name>`` (``rocketride.webhook``,
+    ``acme.my_node``). A component's ``provider`` is that name. A source's ``config.type``, when it holds
+    one, is the name the engine loads the source by, so it is the same name. The source is the component the
+    run uses: the one the request names, else the one the pipeline's ``source`` names, mode or none; only it
+    is loaded by its type. When neither names one, it is any whose mode is ``Source`` in any case, which the
+    run takes as its source or refuses. A caller that checks a pipe for every start it can be given (publish,
+    app deploy) passes ``sources``, and each of those is checked as a source in the one pass over the
+    components. A name with no namespace (``webhook``) was written
+    for an older server, which this one no longer reads.
+
+    A component that is not an object, or whose provider is not a string, is not named here: the
+    component checks refuse it in their own words. Neither is a canvas note (:func:`is_note`), which names no
+    node and so has no namespace to be missing.
+
+    Args:
+        pipeline: The pipeline document (flat: the root holds ``components``).
+        source: The source the request names, which overrides the pipeline's own.
+        sources: Every source to check instead (the ids a start can name); ``source`` is then not read.
+
+    Returns:
+        The refusal sentence of the first such component, or None.
+    """
+    from ai.account.node_deploy import PLATFORM_NAMESPACE
+
+    # The source of this run, as a start resolves it: the request's, else the pipeline's
+    if not source and isinstance(pipeline, dict):
+        source = pipeline.get('source')
+
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    for position, component in enumerate(components if isinstance(components, list) else [], start=1):
+        if not isinstance(component, dict) or is_note(component):
+            continue
+        provider = component.get('provider')
+        if not isinstance(provider, str) or not provider:
+            continue
+        component_id = component.get('id')
+        name = f'"{component_id}"' if isinstance(component_id, str) and component_id else str(position)
+        if '.' not in provider:
+            return (
+                f'Pipeline component {name} names its node "{provider}" without its namespace: write the '
+                f'node\'s full name, "{PLATFORM_NAMESPACE}.{provider}" for a node the platform ships'
+            )
+        # The source the engine loads by its type: the named one, whatever its mode (another component's type
+        # is its own setting); with none named, any whose mode is "source" in any case
+        config = component.get('config')
+        config = config if isinstance(config, dict) else {}
+        if sources:
+            is_source = isinstance(component_id, str) and component_id in sources
+        elif source:
+            is_source = component_id == source
+        else:
+            is_source = str(config.get('mode', '')).lower() == 'source'
+        source_type = config.get('type') if is_source else None
+        if isinstance(source_type, str) and source_type.lower() != provider.lower():
+            return (
+                f'Pipeline component {name} is a source whose "type" is "{source_type}": write the node\'s '
+                f'full name there too, "{provider}"'
+            )
+    return None
 
 
 class MultipleSourcesError(ValueError):
@@ -194,6 +309,62 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
     return errors
 
 
+#: Why a number JSON cannot hold is refused. It names the place, never the value.
+NON_FINITE_NUMBER_REFUSED = (
+    '{where} holds NaN or an infinity, which is not a number JSON can hold: no JSON reader takes it, the engine '
+    'included. Write a finite number.'
+)
+
+
+def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
+    """
+    Every place a pipeline holds NaN, Infinity or -Infinity (or a literal too large for a float, read as one).
+
+    Python's JSON reader takes these and its writer writes them back, but no JSON standard has them: the CLI's own
+    reader, the TypeScript client's ``JSON.parse`` and the engine's reader all refuse them. Every value is read, at
+    any depth, each named by its component and path as :func:`engine_env_macro_errors` names a field.
+
+    Args:
+        pipeline: The pipeline dict.
+
+    Returns:
+        Error entries ``{id, message}``, in the pipeline's order; empty when every number is finite.
+    """
+    errors: list = []
+
+    def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
+        """
+        Add an error to ``errors`` for each non-finite float in ``value``, at any depth.
+
+        Args:
+            value: The value to read: a scalar, or a dict, list or tuple whose items are read in turn.
+            owner: What the error is named by: the component's id, or ``pipeline`` for the rest of it.
+            path: Where ``value`` sits under ``owner`` (``config.limits[0]``); '' at the top.
+
+        Returns:
+            None: the errors are appended to ``errors``.
+        """
+        # A bool is a number to Python, never to JSON: only a float can be NaN or an infinity
+        if isinstance(value, float) and not math.isfinite(value):
+            errors.append({'id': owner, 'message': NON_FINITE_NUMBER_REFUSED.format(where=f'{owner}: {path}')})
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                walk(item, owner, f'{path}.{key}' if path else str(key))
+        elif isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
+
+    # Step 1: each component, named by its id, as the macro check names one
+    components = pipeline.get('components') or []
+    for index, component in enumerate(components if isinstance(components, list) else []):
+        named = component if isinstance(component, dict) else {}
+        walk(component, str(named.get('id') or named.get('provider') or f'component {index}'), '')
+
+    # Step 2: everything else the pipeline holds
+    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    return errors
+
+
 def _json_kind(value: Any) -> str:  # noqa: ANN401
     """What a JSON value is, as a sentence names it (``null``, an array, a string, a number, a boolean)."""
     if value is None:
@@ -239,6 +410,46 @@ def component_config(component: Any, position: int) -> Dict[str, Any]:  # noqa: 
         name = f'"{component_id}"' if isinstance(component_id, str) and component_id else str(position)
         raise ValueError(f'Pipeline component {name}: its "config" must be an object, not {_json_kind(config)}')
     return config
+
+
+def is_note(component: Any) -> bool:  # noqa: ANN401
+    """
+    Whether a component entry is a note, not a node.
+
+    The canvas keeps a sticky note in a pipeline's ``components``, so the document it saves holds its notes: an
+    entry whose provider is ``annotation``. It names no service and nothing is wired to it. The provider is what
+    tells, as in the engine (``PipelineConfig::isNote``): it is the one field every reader of a component already
+    reads, and a pipeline written without the canvas has no ``ui``.
+
+    Args:
+        component: One entry of a pipeline's ``components``.
+
+    Returns:
+        True for a note.
+    """
+    return isinstance(component, dict) and component.get('provider') == NOTE_PROVIDER
+
+
+def without_notes(pipeline: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A pipeline as it is checked and run: the same document without its notes.
+
+    A note is not a node, so nothing that checks, keys, loads or lists a pipeline's components may meet one. This
+    is applied where a pipeline is taken in to be validated, checked for publish, or put on a control to start,
+    and everything after that point reads the result. The document itself keeps its notes: what is stored, what
+    is published as a version and what validate answers back are the caller's own.
+
+    Args:
+        pipeline: The flat pipeline (``components``).
+
+    Returns:
+        ``pipeline`` itself when it holds no note (or no components list); else a shallow copy whose
+        ``components`` leave the notes out. The components kept are the same objects.
+    """
+    components = pipeline.get('components') if isinstance(pipeline, dict) else None
+    if not isinstance(components, list) or not any(is_note(component) for component in components):
+        return pipeline
+    return {**pipeline, 'components': [component for component in components if not is_note(component)]}
 
 
 def resolve_implied_source(pipeline: Dict[str, Any]) -> Optional[str]:

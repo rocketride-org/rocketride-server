@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "rocketride_sql://",
+	"protocol": "rocketride.rocketride_sql://",
 	"permission": "destructive",
 	//
 	// Required:
@@ -56,13 +56,6 @@
 	//
 	"icon": "rocketride_sql.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/rocketride_sql",
-	//
-	// Optional:
-	//		The on-demand door Test: the configuration panel offers a
-	//		Test that asks the server whether this scope's database can be
-	//		reached, as the signed-in person. Never run at save or validate
-	//
-	"probe": { "door": "database", "scope": "scope" },
 	//
 	// Optional:
 	//		Defines the invoke connections that may/must be connected

@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "pinecone://",
+	"protocol": "rocketride.pinecone://",
 	"permission": "destructive",
 	//
 	// Required:
@@ -82,6 +82,16 @@
 	//
 	"test": {
 		"profiles": ["serverless-dense"],
+		//
+		// The connection the test adds to the keyring and chooses for the
+		// node (the node's config names none): its fields and secret fields,
+		// as rrext_credentials create takes them. Its collections cover the
+		// node's default collection, which the cases write to
+		//
+		"connection": {
+			"fields": { "scopes": ["rocketride"] },
+			"secretFields": { "apikey": "mock-pinecone-placeholder-for-tests" } // gitleaks:allow (a dummy key: the mocked SDK never reads it)
+		},
 		"cases": [
 			{
 				"name": "Add document to store",
@@ -133,14 +143,23 @@
 	},
 	//
 	// Optional:
-	//     Local property definitions. The index type is the selector; every
-	//     property is referenced by both branches, so all of them are shared
-	//     and stored flat. The key is required: Pinecone has no local server.
+	//     Local property definitions. The key and the collections it may
+	//     reach are the connection's (see "credentials" below); the key is
+	//     required, as Pinecone has no local server. The index type is the
+	//     node's selector; the score, the collection and the tool name are
+	//     referenced by both branches, so they are shared and stored flat.
 	//
 	"propertyDefinitions": {
 		"pinecone.apikey": {
 			"base": "vector.apikey",
 			"required": true
+		},
+		"pinecone.scopes": {
+			"type": "array",
+			"title": "Collections",
+			"description": "The collections this connection may reach. With none listed it reaches none.",
+			"item": { "name": "collection", "type": "string", "title": "Collection" },
+			"default": []
 		},
 		"pinecone.collection": {
 			"type": "string",
@@ -174,13 +193,25 @@
 			"enum": {
 				"serverless-dense": {
 					"title": "Pinecone Serverless Dense Index",
-					"properties": ["pinecone.apikey", { "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
 				},
 				"pod-based": {
 					"title": "Pinecone Pod-Based Index",
-					"properties": ["pinecone.apikey", { "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
+					"properties": [{ "base": "vector.score", "param": true }, "pinecone.collection", "pinecone.serverName"]
 				}
 			}
 		}
-	]
+	],
+	//
+	// Optional:
+	//     The fields of this node's own pinecone connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('pinecone')
+	//
+	"credentials": {
+		"type": "pinecone",
+		"label": "Pinecone",
+		"description": "A Pinecone project: its API key, and the collections (indexes) the connection may reach.",
+		"properties": ["pinecone.apikey", "pinecone.scopes"],
+		"scopes": [{ "field": "collection", "perCall": true }]
+	}
 }

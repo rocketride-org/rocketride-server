@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "chat://",
+	"protocol": "rocketride.chat://",
 	"permission": "read",
 	//
 	// Required:

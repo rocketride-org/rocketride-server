@@ -17,7 +17,7 @@ The server lists five tools:
 | [`upload_file`](#upload_file) | Saves a file of up to 500 MB to your store. |
 
 Everything else is a function or a published pipe. The assistant calls `search` first, then the
-execute tool the result names. RocketRide has 120 functions in eight groups, listed under
+execute tool the result names. RocketRide has 119 functions in eight groups, listed under
 [Functions](#functions).
 
 ## How every call behaves
@@ -176,7 +176,7 @@ same functions with their descriptions.
 | `watching` | 14 | `get_task_status`, `monitor`, `get_tasks`, `list_tasks`, `log.streams`, `log.chapters`, `log.read`, `log_traces`, `log_trace`, `get_log`, `list_logs` | `save_log` | `log.delete`, `delete_log` |
 | `deploying` | 33 | `deploy.list`, `deploy.get`, `deploy.versions`, `deploy.artifact`, `deploy.history`, `deploy.preview`, `deploy.verify_app`, `list_deployments`, `build_log`, `where_app`, `developer_status`, `wait_for_app_build` | `deploy.add`, `deploy.deploy`, `deploy.run`, `deploy.enable`, `deploy.disable`, `deploy.remove`, `deploy.set_schedule`, `deploy.pause_schedule`, `deploy.resume_schedule`, `deploy.set_source_config`, `deploy.add_pipe`, `deploy.add_app`, `deploy.create_pipe`, `deploy.create_app`, `publish_app`, `remove_app_publish`, `disable_app_publish`, `submit_app`, `withdraw_app` | `deploy.delete`, `reply_app` |
 | `files` | 12 | `fs_list_dir`, `fs_stat`, `fs_get_url`, `fs_read`, `fs_read_many`, `fs_read_json_versioned` | `fs_write`, `fs_write_json_versioned`, `fs_mkdir`, `fs_rename` | `fs_delete`, `fs_rmdir` |
-| `database` | 4 | `database.dialect`, `doors.probe` | None | `database.query`, `database.transaction` |
+| `database` | 3 | `database.dialect` | None | `database.query`, `database.transaction` |
 | `connections` | 8 | `credentials.list`, `credentials.types`, `credentials.agents`, `credentials.context`, `account.get_environment_keys`, `account.get_env` | `credentials.choose` | `credentials.delete` |
 | `account` | 28 | `get_account_info`, `account.get_profile`, `account.get_org`, `account.list_teams`, `account.get_team_detail`, `account.list_members`, `account.list_keys`, `billing.get_credit_balance`, `billing.get_lots`, `billing.get_details`, `billing.get_product_prices`, `billing.list_credit_packs`, `billing.get_transactions`, `billing.get_history`, `billing.get_usage_by_user`, `billing.get_usage_by_team`, `billing.get_usage_by_publication`, `billing.get_usage_day`, `billing.get_usage_days`, `billing.get_usage_month`, `billing.get_earnings`, `billing.get_payouts`, `billing.get_shares`, `billing.validate_promo_code` | `account.update_profile`, `account.set_team_order`, `account.set_dev_team`, `billing.redeem_promo_code` | None |
 

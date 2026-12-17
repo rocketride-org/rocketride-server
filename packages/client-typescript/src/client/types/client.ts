@@ -461,6 +461,14 @@ export interface ConnectResult {
 	credits?: Record<string, unknown>;
 
 	/**
+	 * The org's platform plan: `appId` is the app that sells the plans, `status`
+	 * the subscription's status or `''` when the org has no plan, `plan` the
+	 * plan's name or null. Absent from a server that sells no plans (open
+	 * source): nothing is gated on a plan there.
+	 */
+	platformPlan?: { appId: string; status: string; plan: string | null };
+
+	/**
 	 * True when the user is authenticated but not yet granted full app access.
 	 * The shell should show a waitlist page instead of the main workspace.
 	 */

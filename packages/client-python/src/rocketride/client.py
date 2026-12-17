@@ -47,7 +47,6 @@ from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAUL
 from .account import AccountApi
 from .billing import BillingApi
 from .credentials import CredentialsApi
-from .doors import DoorsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
 from .log import LogApi
@@ -193,8 +192,13 @@ class RocketRideClient(
                                     value.startswith("'") and value.endswith("'")
                                 ):
                                     value = value[1:-1]
-                                # Preserve already-defined process env values.
-                                self._env.setdefault(key, value)
+                                # A process variable wins, even when empty; one of the two settings this
+                                # client connects with, set to nothing or to whitespace alone, is unset, so it
+                                # never hides the file's value (the CLIs' loader's rule for its connection names)
+                                current = self._env.get(key)
+                                connection_setting = key in ('ROCKETRIDE_URI', 'ROCKETRIDE_APIKEY')
+                                if current is None or (connection_setting and not current.strip()):
+                                    self._env[key] = value
             except Exception:
                 # File doesn't exist or can't be read - that's okay
                 pass
@@ -422,8 +426,10 @@ class RocketRideClient(
             node a user published count as ``destructive``); and
             ``parameters`` is the pipeline's per-call parameters as a caller
             sees them, ``[{'name', 'default', 'tool', 'type'?, 'title'?,
-            'description'?, 'enum'?, 'minimum'?, 'maximum'?}]`` (``tool`` says
-            whether an LLM may set it; no node or field is told).
+            'description'?, 'enum'?, 'minimum'?, 'maximum'?, 'items'?}]``
+            (``tool`` says whether an LLM may set it; ``items`` is ``{'type'}``,
+            the item type of a list parameter whose items are single values; no
+            node or field is told).
 
         Raises:
             RuntimeError: No published rung serves you (``TASK_NOT_REGISTERED``),
@@ -449,11 +455,6 @@ class RocketRideClient(
     def credentials(self) -> CredentialsApi:
         """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, get, update, delete)."""
         return CredentialsApi(self)
-
-    @cached_property
-    def doors(self) -> DoorsApi:
-        """The on-demand Test of the RocketRide cloud database nodes' doors, for the signed-in person (probe)."""
-        return DoorsApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:

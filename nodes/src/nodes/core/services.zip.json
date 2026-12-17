@@ -8,7 +8,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "zip://",
+	"protocol": "rocketride.zip://",
 	"permission": "write",
 	//
 	// Required:

@@ -28,8 +28,8 @@ For every node in the approved topology, in order:
    (`telegram`'s `botToken` with `authMode: "connection"`, `tool_masky`'s `apikey` left empty)
    runs on its connection too — never a literal key in a shared pipeline, never a
    `${ROCKETRIDE_...}` placeholder (nothing fills one). A node with no connection
-   (no `credentials` block, such as `llm_bedrock` or `store_pinecone`) takes its key in its own
-   setting (`accessKey`/`secretKey`, `apikey`). Every other value is written in the node's setting. Secret **values** never travel through tools or the model: over MCP,
+   (no `credentials` block, such as `llm_bedrock`) takes its key in its own
+   setting (`accessKey`/`secretKey`). Every other value is written in the node's setting. Secret **values** never travel through tools or the model: over MCP,
    credentials are configured out-of-band — `describe_component` reports a node's connection
    readiness and returns concrete setup steps to relay to the user. An LLM node selects its model with
    its `model` selector (other nodes name theirs in the schema, e.g. `embedding_transformer`'s `profile`):

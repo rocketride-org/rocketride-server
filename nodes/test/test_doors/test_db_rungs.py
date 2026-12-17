@@ -542,7 +542,7 @@ def _source_pipeline(project_id: str, kind: str, script: str) -> Dict[str, Any]:
     Returns:
         The pipeline; the probe leaves its report in the script's ``reportTo``.
     """
-    provider = f'test_doors_{kind}'
+    provider = f'rocketride.test_doors_{kind}'
     return {
         'schema': 2,
         'name': f'Doors probe, {kind} with no caller',
@@ -556,7 +556,7 @@ def _source_pipeline(project_id: str, kind: str, script: str) -> Dict[str, Any]:
             },
             {
                 'id': NODE_ID,
-                'provider': 'test_doors',
+                'provider': 'rocketride.test_doors',
                 'config': {'label': 'doors'},
                 'input': [{'lane': 'text', 'from': SOURCE_ID}],
             },

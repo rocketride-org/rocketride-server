@@ -26,6 +26,8 @@ import keyword
 import re
 from typing import Any, Dict, Optional
 
+from ai.account.node_deploy import PLATFORM_NAMESPACE
+
 from .errors import ToolError
 
 # Handler and argument per input lane, so the skeleton compiles for the lane it
@@ -194,12 +196,14 @@ async def scaffold_node(
 
     handler, arg = _LANE_HANDLERS[lane_in]
     title = name.replace('_', ' ').title()
+    # A node in the engine's own nodes/ folder stands beside the ones the platform ships, under their namespace
+    provider = f'{PLATFORM_NAMESPACE}.{name}'
 
     files = {
         f'nodes/{name}/__init__.py': _INIT_PY.format(name=name),
         f'nodes/{name}/services.json': _SERVICES_JSON.format(
             title=json.dumps(title),
-            protocol=json.dumps(f'{name}://'),
+            protocol=json.dumps(f'{provider}://'),
             class_type=json.dumps(class_type),
             path=json.dumps(f'nodes.{name}'),
             lane_in=json.dumps(lane_in),
@@ -214,13 +218,13 @@ async def scaffold_node(
 
     return {
         'name': name,
-        'provider': name,
+        'provider': provider,
         'files': files,
         'next_steps': [
             "Write these paths relative to the folder that holds the engine's nodes/ (nodes/src in a source tree).",
             'A node written there runs only on that engine: RocketRide Cloud loads none, '
             'and store review rejects pipelines that use one, so an app for the store stays on catalog nodes.',
-            f'Reference the node in a .pipe as "provider": "{name}", since the provider is the protocol.',
+            f'Reference the node in a .pipe as "provider": "{provider}", since the provider is the protocol.',
             'Restart the engine: node manifests are read once at startup.',
         ],
     }

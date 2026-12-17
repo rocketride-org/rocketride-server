@@ -1,7 +1,7 @@
 {
 	"title": "Redis",
 	"version": "1.0.0",
-	"protocol": "tool_redis://",
+	"protocol": "rocketride.tool_redis://",
 	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],

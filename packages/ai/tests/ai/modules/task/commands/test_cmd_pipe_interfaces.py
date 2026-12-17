@@ -40,8 +40,12 @@ from ai.modules.task.commands.cmd_pipe import DeployPipeCommands
 from ai.modules.task.task_control import AppPipeRef
 
 #: The spec the control holds when the answer begins, and the one a restart puts on it meanwhile
-OLD = {'schema': 2, 'name': 'Old name', 'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {}}]}
-NEW = {'schema': 2, 'name': 'New name', 'components': [{'id': 'webhook_1', 'provider': 'webhook', 'config': {}}]}
+OLD = {'schema': 2, 'name': 'Old name', 'components': [{'id': 'chat_1', 'provider': 'rocketride.chat', 'config': {}}]}
+NEW = {
+    'schema': 2,
+    'name': 'New name',
+    'components': [{'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}}],
+}
 
 
 class _Control:

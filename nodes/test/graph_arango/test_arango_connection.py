@@ -60,7 +60,7 @@ def _unstarted(node, monkeypatch, served, **config):  # noqa: F811 - the fixture
     """The node's global on ``served``, with ``config`` as stored, as the engine builds it before the start."""
     monkeypatch.setattr(node.IGlobal, 'server', served)
     glb = node.IGlobal.__new__(node.IGlobal)
-    glb.glb = SimpleNamespace(logicalType='db_arango', connConfig={'database': 'app', **config})
+    glb.glb = SimpleNamespace(logicalType='rocketride.db_arango', connConfig={'database': 'app', **config})
     return glb
 
 

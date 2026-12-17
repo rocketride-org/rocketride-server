@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "extract_facts://",
+	"protocol": "rocketride.extract_facts://",
 	"permission": "read",
 	//
 	// Required:

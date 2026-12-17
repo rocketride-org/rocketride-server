@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "image_orient://",
+	"protocol": "rocketride.image_orient://",
 	"permission": "read",
 	//
 	// Required:

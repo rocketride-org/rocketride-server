@@ -488,11 +488,6 @@ database.transaction:
   kind: delete
   untrusted: true
   phrasings: [atomic batch of SQL statements, commit several statements together or roll back]
-doors.probe:
-  description: Check that a cloud database, vector store or graph is reachable for you, a team or your org.
-  group: database
-  kind: read
-  phrasings: [test database connectivity, ping a cloud data store]
 
 # connections: connections and environment keys (names only)
 

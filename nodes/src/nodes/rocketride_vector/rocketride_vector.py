@@ -28,7 +28,7 @@
 # vector door (rocketlib's NodeVector, ``self.vector``), one Store per
 # instance. The pgvector SQL, the HNSW index, the filtered-scan settings and
 # the store's control row all live in the server's vector backend now
-# (ai.egress.doors.vector), with the table layout and names it had before the doors (C10): no
+# (ai.doors.vector), with the table layout and names it had before the doors (C10): no
 # driver, no DSN and no connection is in the engine.
 #
 # What stays here is what the base asks of a backend, mapped one to one:
@@ -95,12 +95,12 @@ CHUNK_FIELDS = (
 # document read back from this store carries) is left out, and the server writes the embedding's width and ''.
 OPTIONAL_CHUNK_FIELDS = ('vectorSize', 'modelName')
 
-# The most chunks the server's backend takes in one upsert (ai.egress.doors.vector
+# The most chunks the server's backend takes in one upsert (ai.doors.vector
 # MAX_UPSERT_CHUNKS); a larger batch is written in slices of at most this many.
 UPSERT_MAX_CHUNKS = 25_000
 
 # The estimated wire bytes one upsert slice may hold. A door frame holds at most
-# 65 MiB (ai.egress.doors MAX_FRAME); the estimate below is close but not exact
+# 65 MiB (ai.doors MAX_FRAME); the estimate below is close but not exact
 # (the request's envelope and any re-encoding on the way are not counted), so a
 # slice is kept to 48 MiB to stay clear of the frame limit.
 UPSERT_TARGET_BYTES = 48 * 1024 * 1024

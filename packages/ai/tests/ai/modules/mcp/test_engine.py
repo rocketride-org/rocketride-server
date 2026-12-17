@@ -191,3 +191,80 @@ def _async_value(value):
         return value
 
     return _coro()
+
+
+@pytest.mark.parametrize('configured', ['server-key\n', 'server-key\r\n', '  server-key\t'])
+def test_make_engine_client_sends_the_servers_key_as_the_server_reads_it(monkeypatch, configured):
+    from ai.modules.mcp import engine
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', configured)
+    built = {}
+    monkeypatch.setattr(engine, 'WsEngineClient', lambda **kwargs: built.update(kwargs) or kwargs)
+    engine.make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+    assert built['auth'] == 'server-key'
+
+
+def test_make_engine_client_treats_a_blank_server_key_as_none(monkeypatch):
+    from ai.modules.mcp.engine import make_engine_client
+
+    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
+    monkeypatch.setenv('RR_APIKEY', ' \n')
+    with pytest.raises(ValueError, match='RR_MCP_ENGINE_AUTH/RR_APIKEY'):
+        make_engine_client({'rocketride_uri': 'ws://localhost:5565'})
+
+
+@pytest.mark.parametrize(
+    ('uri', 'base_url'),
+    [
+        ('WSS://host/', 'https://host'),
+        ('Ws://localhost:5565', 'http://localhost:5565'),
+        ('HTTPS://host:8443', 'https://host:8443'),
+        ('localhost:5565', 'http://localhost:5565'),
+        ('tcp://localhost:5565', 'http://localhost:5565'),
+        ('5590', 'http://localhost:5590'),
+        ('wss://operator:s3cret@host:8443/', 'https://host:8443'),
+        ('operator:s3cret@localhost:5565', 'http://localhost:5565'),
+    ],
+)
+def test_base_url_reads_the_scheme_as_the_client_does(uri, base_url):
+    from ai.modules.mcp.engine import WsEngineClient
+
+    assert WsEngineClient(uri=uri, auth='k').base_url == base_url
+
+
+class _UnauthedGuard:
+    def __init__(self) -> None:
+        self.unauthed = 0
+        self.peak = 0
+
+    async def connect(self) -> None:
+        from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+        if self.unauthed >= CONST_MAX_UNAUTHED_CONNS_PER_IP:
+            raise ConnectionError('closed by the engine: 1008 policy violation (too many unauthenticated)')
+        self.unauthed += 1
+        self.peak = max(self.peak, self.unauthed)
+        try:
+            for _ in range(5):
+                await asyncio.sleep(0)
+        finally:
+            self.unauthed -= 1
+
+
+async def test_a_burst_of_per_caller_clients_never_trips_the_engines_unauthenticated_guard():
+    from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+    guard = _UnauthedGuard()
+    clients = []
+    for _ in range(CONST_MAX_UNAUTHED_CONNS_PER_IP + 1):
+        client, fake = _make_client_with_fake()
+        fake.connect = guard.connect
+        clients.append(client)
+
+    results = await asyncio.gather(
+        *(client.with_sdk(lambda sdk: sdk.get_tasks()) for client in clients), return_exceptions=True
+    )
+
+    assert [r for r in results if isinstance(r, BaseException)] == []
+    assert guard.peak < CONST_MAX_UNAUTHED_CONNS_PER_IP

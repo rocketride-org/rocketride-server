@@ -334,7 +334,7 @@ jobs:
           # The doors' tenant tests run as a tenant, as on the hosted server: a role that is no superuser, on its own
           # database, with the provisioner's hardening applied. rruser above is the container's superuser and stays
           # the node suites' DSN.
-          docker exec -i rr-pgvector psql -v ON_ERROR_STOP=1 -U rruser -d rrtenant < packages/ai/tests/ai/egress/doors/audit/tenant_provision.sql
+          docker exec -i rr-pgvector psql -v ON_ERROR_STOP=1 -U rruser -d rrtenant < packages/ai/tests/ai/doors/audit/tenant_provision.sql
           # Export test vars only once all databases are live. RR_TEST_AGE_DSN
           # (AGE 1.5.0) is the one the Test step uses; the 1.6.0 address is for
           # the graph step after it.
@@ -354,9 +354,10 @@ jobs:
       # process of the test run. Remove this step, the removal step before
       # Package and scripts/ci/*rr_ci_skip_wmi* once the engine runs Python 3.13
       # or later. On 3.13+ the step only prints that reminder as a warning and
-      # installs nothing; it never fails the job for it.
+      # installs nothing; it never fails the job for it. It runs for the test
+      # run and for an engine this job compiled, which is always tested below.
       - name: Skip WMI queries in the engine's Python / Windows
-        if: inputs.codeql == false && inputs.test && matrix.platform == 'windows'
+        if: inputs.codeql == false && (inputs.test || hashFiles('build/CMakeCache.txt') != '') && matrix.platform == 'windows'
         shell: bash
         run: |
           if [ "$(dist/server/engine.exe -c "import sys; print('new' if sys.version_info >= (3, 13) else 'old', end='')")" = new ]; then
@@ -373,8 +374,14 @@ jobs:
       # job of ci.yml, which publishes it: the next build of the same C++ sources
       # downloads it instead of compiling. Skipped when this engine was itself
       # downloaded (no CMake cache): it passed before it was published.
+      #
+      # An engine this job compiled is ALWAYS tested here, whatever the `test`
+      # and `test_targets` inputs say (a pull request without the ci:test label,
+      # a release build, a run narrowed to the TypeScript suites). Do not put
+      # either input back in this condition: an engine that was compiled and not
+      # tested is never published, so every later build compiles it again.
       - name: Test the engine and pack its bundle
-        if: inputs.codeql == false && inputs.test && (inputs.test_targets == 'test' || contains(inputs.test_targets, 'server:test')) && hashFiles('build/CMakeCache.txt') != ''
+        if: inputs.codeql == false && hashFiles('build/CMakeCache.txt') != ''
         env:
           # As the Test step below sets them
           RR_APIKEY: MYAPIKEY
@@ -384,7 +391,7 @@ jobs:
 
       # Only a bundle that passed is in dist/artifacts/engine
       - name: Upload the engine bundle
-        if: inputs.codeql == false && inputs.test && hashFiles('dist/artifacts/engine/*') != ''
+        if: inputs.codeql == false && hashFiles('dist/artifacts/engine/*') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: engine-bundle-${{ matrix.platform }}

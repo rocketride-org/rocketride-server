@@ -104,12 +104,12 @@ class SERVICE_SUMMARY(TypedDict, total=False):
 
     Usage:
         services = await client.get_services()
-        ocr = services['services']['ocr']
+        ocr = services['services']['rocketride.ocr']
         print(ocr['title'], ocr['classType'])
     """
 
     title: str  # Human-readable display name
-    protocol: str  # Protocol URI scheme (e.g. "filesys://", "agent_rocketride://")
+    protocol: str  # Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://")
     prefix: str  # URL prefix used for default URL mapping
     plans: Optional[List[str]]  # Account plans this driver is available for (None = all plans)
     capabilities: int  # Bitmask of PROTOCOL_CAPS flags
@@ -128,6 +128,11 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     # The settings of the node's own config that hold a secret (only a node with no credentials
     # block that has such settings)
     secrets: List[SERVICE_SECRET_FIELD]
+    # The digest of the node version the server serves this caller: for a node the rail serves, its publish row's
+    # digest; for a node the engine serves itself, a digest of its full definition, so an edited definition gives
+    # another digest. A client that keeps definitions (the workspace catalog sync) asks again only for a node whose
+    # digest changed. A server that predates it sends none
+    sha256: str
 
 
 class SERVICE_DEFINITION(SERVICE_SUMMARY, total=False):
@@ -139,6 +144,12 @@ class SERVICE_DEFINITION(SERVICE_SUMMARY, total=False):
     param-flagged property descriptors, in schema order). TypedDict does
     not declare these keys; read them with ``definition.get('properties')``
     and ``definition.get('params')``.
+
+    ``sha256`` on this answer is the digest of the version the answer is,
+    which can be newer than the list's when a node was published between
+    the two requests. It describes the answer and is not part of the
+    definition: the workspace catalog sync records it and writes the
+    definition without it. A server that predates it sends none.
     """
 
 

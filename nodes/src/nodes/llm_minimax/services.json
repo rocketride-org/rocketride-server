@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_minimax://",
+	"protocol": "rocketride.llm_minimax://",
 	"permission": "read",
 	//
 	// Required:

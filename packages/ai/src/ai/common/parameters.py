@@ -133,6 +133,9 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """
     Check a pipeline's ``parameters`` map (plan 5.4 items 1, 3, 4).
 
+    A target names one setting: a short name that a setting of more than one
+    selector choice carries is refused, naming each path it could mean.
+
     Args:
         pipeline: The pipeline dict (``components``, optional ``parameters``).
 
@@ -189,6 +192,21 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
             errors.append(
                 {'id': node_id, 'message': f'parameter {label!r}: {node_id}.{key} is not a per-call parameter'}
             )
+        elif path != key:
+            # Step 6: a target names ONE setting. A short name resolves through
+            # the choice the node has selected, so a name that a setting of more
+            # than one choice carries would mean a different setting once the
+            # selector changes: it is refused, naming each setting it could
+            # mean. A target written as the setting's own path is never short
+            candidates = sorted(p for p in view.param_paths if p == key or p.endswith('.' + key))
+            if len(candidates) > 1:
+                errors.append(
+                    {
+                        'id': node_id,
+                        'message': f'parameter {label!r}: {node_id}.{key} is ambiguous: name one of '
+                        + ', '.join(f'{node_id}.{p}' for p in candidates),
+                    }
+                )
     return errors
 
 
@@ -218,7 +236,8 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
     Returns:
         [{name, type, title, description, default, tool, enum?, minimum?,
-        maximum?}]; an entry whose target does not resolve to a
+        maximum?, items?}] (``items`` is ``{type}``, a list parameter's
+        single-value item type); an entry whose target does not resolve to a
         param-flagged leaf is left out (the map's own validation reports
         it at validate and publish).
     """
@@ -255,16 +274,54 @@ def describe_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
         # (a leaf of a branch the config does not select) the node's default
         default = descriptor.get('default')
         values = view.to_dict()
+        leaf = None
         for short in values:
             if short != 'node' and view.path_of(short) == path:
                 default = values[short]
+                leaf = view.descriptor_of(short)
                 break
         entry: Dict[str, Any] = {'name': name, 'default': default}
         for member in _DESCRIBED:
             if descriptor.get(member) is not None:
                 entry[member] = descriptor[member]
+
+        # Step 4: a list names the type of its items, so a caller that can
+        # only send text (the HTTP doors' query string) converts each one.
+        # The engine writes the item into the parameter's own descriptor
+        # (services.cpp), so a leaf of a branch the saved config does not
+        # select, which a call may select with its own parameters, has it
+        # too; the leaf the active branch resolved is read first. An item
+        # that is a group of fields names none
+        item = (_item_type(leaf) or _item_type(descriptor)) if descriptor.get('type') == 'array' else None
+        if item is not None:
+            entry['items'] = {'type': item}
         out.append(entry)
     return out
+
+
+def _item_type(leaf: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """
+    The single-value type of an array leaf's items.
+
+    Args:
+        leaf: The array leaf's resolved descriptor or its parameter
+            descriptor, or None when there is none.
+
+    Returns:
+        The item's ``type`` (``string``, ``integer``, ``number``,
+        ``boolean`` ...), or None when the leaf is unknown, declares no item,
+        or its item is an object or a group of fields.
+    """
+    # Step 1: the item, under either name a schema gives it
+    item = (leaf.get('item') or leaf.get('items')) if leaf is not None else None
+    if not isinstance(item, Mapping):
+        return None
+
+    # Step 2: only a single value has a type a text item converts to
+    kind = item.get('type')
+    if not isinstance(kind, str) or kind == 'object' or 'properties' in item:
+        return None
+    return kind
 
 
 # ==== The per-call values ======================================================

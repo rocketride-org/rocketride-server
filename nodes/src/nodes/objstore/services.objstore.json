@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "objstore://",
+	"protocol": "rocketride.objstore://",
 	"permission": "destructive",
 	//
 	// Required:

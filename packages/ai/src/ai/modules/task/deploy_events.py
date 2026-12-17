@@ -339,7 +339,7 @@ def _door_target_key(target: Any) -> Optional[str]:
         id the key needs.
     """
     # Deferred: the doors load with the egress service, never with this module
-    from ai.egress.doors.targets import provisioner_key
+    from ai.doors.targets import provisioner_key
 
     # Step 1: three strings, as the account sends them
     if not isinstance(target, Mapping):

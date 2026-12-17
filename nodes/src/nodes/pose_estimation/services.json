@@ -1,7 +1,7 @@
 {
 	"title": "Pose Estimation",
 	"version": "1.0.0",
-	"protocol": "pose_estimation://",
+	"protocol": "rocketride.pose_estimation://",
 	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],

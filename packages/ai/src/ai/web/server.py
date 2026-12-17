@@ -50,6 +50,7 @@ Usage::
 
 import os
 import re
+import secrets
 import signal
 import sys
 import threading
@@ -58,7 +59,7 @@ import uvicorn
 import asyncio
 import importlib
 import time
-from dotenv import load_dotenv
+from ai.common.server_env import load_server_dotenv
 from contextlib import asynccontextmanager, contextmanager
 from typing import Dict, Any, Callable, Awaitable, List, Optional, Set, Union, Tuple
 from fastapi import FastAPI, Request, Response
@@ -95,6 +96,63 @@ __all__ = ['WebServer', 'AccountInfo']
 # Shared definition: the task node prints the same art at launch so the run
 # log's console opens with it.
 from ai.logo import LOGO as logo
+
+
+def _ensure_signing_key() -> None:
+    """
+    Give this process a key for its ``/task/fetch`` links when the operator set none.
+
+    A fetch link is a signed claim for a store path, so its key must be one no
+    one outside the process can know. With ``RR_SIGNING_KEY`` unset or empty a
+    random key is drawn and published in this process's environment, where the
+    minting side (``ai.account.file_store``) and the verifying side
+    (``ai.modules.task.fetch``) both read it. No task receives it: the name is
+    one the engine never passes to a subprocess
+    (``task_engine.CONST_SUBPROCESS_ENV_NEVER``).
+
+    The key lives as long as the process: links it signed stop verifying at the
+    next start, and a second engine process cannot verify them at all. An
+    operator who needs either sets ``RR_SIGNING_KEY``.
+
+    Returns:
+        None. ``os.environ['RR_SIGNING_KEY']`` is non-empty afterwards.
+    """
+    # An operator's key is used as it is, and so is the one an earlier
+    # WebServer of this process drew: links already handed out stay valid
+    if os.environ.get('RR_SIGNING_KEY'):
+        return
+
+    # 48 random bytes, well past what HS256 needs; drawn before any route is
+    # served, so no link is ever minted or verified without it
+    os.environ['RR_SIGNING_KEY'] = secrets.token_urlsafe(48)
+
+    # Say so once, without the key: the operator learns why links die at a restart
+    warning(
+        'RR_SIGNING_KEY is not set: signing /task/fetch links with a key made for this process. '
+        'Links will not survive a restart; set RR_SIGNING_KEY to keep them valid.'
+    )
+
+
+def _url_host(host: str) -> str:
+    """
+    Write a bind host the way a URL's authority holds it: an IPv6 literal in brackets, exactly once.
+
+    ``RR_BASE_URL`` is built as ``scheme://host:port``; an unbracketed IPv6
+    literal (``::1``) makes the port indistinguishable from the address, so
+    no client can parse the URL.
+
+    Args:
+        host: The configured bind host: a name, an IPv4 or IPv6 literal, or an
+            IPv6 literal already in brackets.
+
+    Returns:
+        str: The host in URL form; a name or an IPv4 literal unchanged.
+    """
+    # A host already in brackets is in URL form: take the literal out so it is bracketed once
+    bare = host[1:-1] if host.startswith('[') and host.endswith(']') else host
+
+    # Only an IPv6 literal holds a colon; names and IPv4 literals are written as they are
+    return f'[{bare}]' if ':' in bare else bare
 
 
 def _is_restorable_signal_handler(handler: Any) -> bool:
@@ -293,7 +351,15 @@ class WebServer:
         # environment from the engine (task_engine.filter_subprocess_env) and
         # must not pull the excluded names back in from the file.
         if kwargs.get('load_env', True):
-            load_dotenv(dotenv_path=exec_dir + '/.env')
+            # A variable the environment sets wins over the .env; a server secret it sets to nothing is unset,
+            # so the .env fills it (server_env.BLANK_IS_UNSET_SECRETS)
+            load_server_dotenv(exec_dir + '/.env')
+
+            # The engine's own server signs and verifies /task/fetch links: it
+            # needs a key before any route can run, and after the .env (the
+            # operator's key, when there is one) has been read. A task
+            # subprocess does neither, so it gets none.
+            _ensure_signing_key()
 
         # Authenticators, given an authorization string, return a structure of the decode key info
         self._authenticators: List[Callable[[str], Awaitable[Optional[AccountInfo]]]] = []
@@ -568,21 +634,16 @@ class WebServer:
         # Publish the server's base URL so components (e.g. FileStore JWT
         # signing) can construct URLs without needing a reference to the
         # web server instance.  Only set if not already overridden by the
-        # operator via .env or environment.
+        # operator via .env or environment. The IPv4 wildcard is published as
+        # localhost; any other host goes in as written, in URL form.
         self._base_url_scheme = 'https' if ssl_certfile else 'http'
-        self._base_url_host = 'localhost' if host == '0.0.0.0' else host
+        self._base_url_host = 'localhost' if host == '0.0.0.0' else _url_host(host)
         if not os.environ.get('RR_BASE_URL'):
             if port != 0:
                 os.environ['RR_BASE_URL'] = f'{self._base_url_scheme}://{self._base_url_host}:{port}'
             # When port is 0 the OS assigns the real port at bind time;
             # get_port() publishes RR_BASE_URL once uvicorn has bound (the
             # startup wrapper below calls it then).
-
-        # RR_SIGNING_KEY (the FileStore URL-signing secret) is deliberately
-        # NOT provisioned here: the operator sets it in .env/.config like
-        # every other deployment secret, and when unset the readers fall
-        # back to CONST_DEFAULT_SIGNING_KEY (a self-describing development
-        # value) so a fresh install works out of the box.
 
         # Setup the Uvicorn configuration
         config = uvicorn.Config(

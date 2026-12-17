@@ -196,7 +196,7 @@ header instead.
 Every client is a public client that uses PKCE; no client secret is issued.
 
 Every request acts as the account behind the presented credential: tools see
-that caller's own file store, deployments, environment variables, and run logs.
+that caller's own file store, deployments, connections, and run logs.
 
 ## Transport details
 

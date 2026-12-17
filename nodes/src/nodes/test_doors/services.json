@@ -8,7 +8,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "test_doors://",
+	"protocol": "rocketride.test_doors://",
 	"permission": "destructive",
 	//
 	// Required:

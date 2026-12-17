@@ -21,14 +21,14 @@ class TestDotenvLoading:
     """The engine reads its .env on construction; a task subprocess must not."""
 
     def test_loads_dotenv_by_default(self, monkeypatch):
-        load = MagicMock(name='load_dotenv')
-        monkeypatch.setattr('ai.web.server.load_dotenv', load)
+        load = MagicMock(name='load_server_dotenv')
+        monkeypatch.setattr('ai.web.server.load_server_dotenv', load)
         WebServer(config={'host': '127.0.0.1', 'port': 0})
         load.assert_called_once()
 
     def test_load_env_false_skips_dotenv(self, monkeypatch):
-        load = MagicMock(name='load_dotenv')
-        monkeypatch.setattr('ai.web.server.load_dotenv', load)
+        load = MagicMock(name='load_server_dotenv')
+        monkeypatch.setattr('ai.web.server.load_server_dotenv', load)
         WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
         load.assert_not_called()
 
@@ -308,3 +308,35 @@ async def test_widget_origins_reach_the_upload_route_only_and_without_credential
         assert 'access-control-allow-credentials' not in answer.headers
     assert 'access-control-allow-origin' not in elsewhere.headers
     assert 'access-control-allow-origin' not in stranger.headers
+
+
+#: Bind hosts and the base URL each publishes: an IPv6 literal is bracketed exactly once, the
+#: IPv4 wildcard is published as localhost, and every other host is written as it is.
+_PUBLISHED_BASE_URLS = [
+    ('127.0.0.1', 'http://127.0.0.1:5565'),
+    ('localhost', 'http://localhost:5565'),
+    ('0.0.0.0', 'http://localhost:5565'),
+    ('::1', 'http://[::1]:5565'),
+    ('2001:db8::5', 'http://[2001:db8::5]:5565'),
+    ('[::1]', 'http://[::1]:5565'),
+    ('::', 'http://[::]:5565'),
+]
+
+
+class TestPublishedBaseUrlHost:
+    """RR_BASE_URL is a URL: the bind host goes into its authority in URL form."""
+
+    @pytest.mark.parametrize(('host', 'published'), _PUBLISHED_BASE_URLS)
+    def test_a_configured_port_publishes_the_host_in_url_form(self, monkeypatch, no_base_url, host, published):
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        WebServer(config={'host': host, 'port': 5565}, load_env=False)
+        assert os.environ['RR_BASE_URL'] == published
+
+    @pytest.mark.parametrize(('host', 'published'), _PUBLISHED_BASE_URLS)
+    async def test_a_port_0_server_publishes_the_host_in_url_form_once_bound(
+        self, monkeypatch, no_base_url, host, published
+    ):
+        monkeypatch.setattr('ai.web.server.uvicorn.Server', _FakeUvicornServer)
+        web = WebServer(config={'host': host, 'port': 0}, load_env=False)
+        await web.server.startup()
+        assert os.environ['RR_BASE_URL'] == published.replace(':5565', f':{BOUND_PORT}')

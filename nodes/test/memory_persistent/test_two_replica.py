@@ -90,7 +90,7 @@ def _contexts(outputs):
 
 def _run(calls):
     """Play the calls alternately on two replicas and on one."""
-    return run_alternating_and_alone(NODE_DIR, 'memory_persistent', NODE_ID, calls)
+    return run_alternating_and_alone(NODE_DIR, 'rocketride.memory_persistent', NODE_ID, calls)
 
 
 def test_a_session_written_on_one_replica_is_read_on_the_other():

@@ -1,7 +1,7 @@
 {
 	"title": "Video Composer",
 	"version": "1.0.0",
-	"protocol": "video_composer://",
+	"protocol": "rocketride.video_composer://",
 	"permission": "read",
 	"classType": ["video"],
 	"capabilities": [],

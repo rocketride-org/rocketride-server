@@ -58,8 +58,6 @@ const PIPELINE_CONFIG: ExplorerConfig = {
 export interface IPipelinesSidebarPanelProps {
 	/** Whether the engine connection is up (gates run/stop affordances). */
 	isConnected: boolean;
-	/** Subscription gate for child actions (run/stop buttons). */
-	isSubscribed?: boolean;
 	/** The discovered pipeline entries (the tool controller's state). */
 	entries: ProjectEntry[];
 	/** Live task state per `projectId.sourceId`. */
@@ -89,7 +87,7 @@ export interface IPipelinesSidebarPanelProps {
 /**
  * The Pipelines tool's sidebar body: nav, Explorer tree, ad-hoc tasks.
  */
-export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ isConnected, isSubscribed = true, entries, activeTasks, unknownTasks, activeFilePath, onNavigate, onOpenFile, onFileManage, fileActions, onSourceAction, onRefresh, onOpenUnknownTask, onShowIntro }) => {
+export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ isConnected, entries, activeTasks, unknownTasks, activeFilePath, onNavigate, onOpenFile, onFileManage, fileActions, onSourceAction, onRefresh, onOpenUnknownTask, onShowIntro }) => {
 	const [hoveredRow, setHoveredRow] = useState<string | null>(null);
 	const [unknownExpanded, setUnknownExpanded] = useState(true);
 
@@ -166,7 +164,7 @@ export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ i
 
 			{/* ── Explorer (file tree) — vfs is the typed no-op (frozen shell
 			    contract shape; unused here) ───────────────────────────────── */}
-			<Explorer vfs={NOOP_VFS} config={PIPELINE_CONFIG} entries={explorerEntries} statuses={activeTasks as Map<string, ExplorerStatus>} isConnected={isConnected} showChildActions={isSubscribed} activeFilePath={activeFilePath ? entryPathOfFile(shown, activeFilePath) : activeFilePath} onOpenFile={handleOpenFile} onFileManage={onFileManage ? handleFileManage : undefined} fileActions={mappedFileActions} onChildAction={handleChildAction} onRefresh={onRefresh} />
+			<Explorer vfs={NOOP_VFS} config={PIPELINE_CONFIG} entries={explorerEntries} statuses={activeTasks as Map<string, ExplorerStatus>} isConnected={isConnected} activeFilePath={activeFilePath ? entryPathOfFile(shown, activeFilePath) : activeFilePath} onOpenFile={handleOpenFile} onFileManage={onFileManage ? handleFileManage : undefined} fileActions={mappedFileActions} onChildAction={handleChildAction} onRefresh={onRefresh} />
 
 			{/* ── Ad-hoc — server tasks with no local .pipe file ──────────── */}
 			{hasUnknown && (

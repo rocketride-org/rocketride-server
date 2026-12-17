@@ -333,13 +333,14 @@ def usage_provider_name(node_provider: Any) -> str:
     """Return the provider a usage counter names for a call an LLM node made: the node itself.
 
     The node's provider name (its protocol, as ``ChatBase`` is built with it)
-    without its ``llm_`` or ``image_`` kind and its ``vision_`` part:
-    ``llm_deepseek`` is ``deepseek``, ``image_vision_openai`` is ``openai``,
-    ``llm_nebius`` is ``nebius``. A node on another provider's client (the
+    without its namespace, its ``llm_`` or ``image_`` kind and its ``vision_``
+    part: ``rocketride.llm_deepseek`` is ``deepseek``,
+    ``rocketride.image_vision_openai`` is ``openai``, ``rocketride.llm_nebius``
+    is ``nebius``. A node on another provider's client (the
     OpenAI-compatible ones on ``ChatOpenAI``) is named for itself, never for
     that client. Empty for no name.
     """
-    name = str(node_provider or '').strip()
+    name = str(node_provider or '').strip().rpartition('.')[2]
     for kind in ('llm_', 'image_'):
         if name.startswith(kind):
             name = name[len(kind) :]

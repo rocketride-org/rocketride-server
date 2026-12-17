@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "tts_openai://",
+	"protocol": "rocketride.tts_openai://",
 	"permission": "read",
 	//
 	// Required:

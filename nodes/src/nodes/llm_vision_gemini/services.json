@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "image_vision_gemini://",
+	"protocol": "rocketride.image_vision_gemini://",
 	"permission": "read",
 	//
 	// Required:

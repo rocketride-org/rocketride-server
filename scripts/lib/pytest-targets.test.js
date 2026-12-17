@@ -111,7 +111,7 @@ async function runAiPytest(options, name = 'ai:run-pytest-full') {
 }
 
 // The doors' tests, as the ai package's tasks name the folder
-const DOORS_DIR = path.join(__dirname, '..', '..', 'packages', 'ai', 'tests', 'ai', 'egress', 'doors');
+const DOORS_DIR = path.join(__dirname, '..', '..', 'packages', 'ai', 'tests', 'ai', 'doors');
 const AI_TESTS_DIR = path.join(__dirname, '..', '..', 'packages', 'ai', 'tests');
 
 test('ai:run-pytest runs the quick tests: no slow or full case, no doors folder, no slow phase', async () => {
@@ -125,7 +125,7 @@ test('ai:run-pytest runs the quick tests: no slow or full case, no doors folder,
 });
 
 test('ai:run-pytest collects a path the caller names, the doors folder included', async () => {
-	const { main } = await runAiPytest({ pytest: ['-x', 'tests/ai/egress/doors/test_values.py'] }, 'ai:run-pytest');
+	const { main } = await runAiPytest({ pytest: ['-x', 'tests/ai/doors/test_values.py'] }, 'ai:run-pytest');
 	assert.ok(!main.includes('--ignore'));
 });
 

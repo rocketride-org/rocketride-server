@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_perplexity://",
+	"protocol": "rocketride.llm_perplexity://",
 	"permission": "read",
 	//
 	// Required:

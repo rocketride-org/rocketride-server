@@ -25,7 +25,7 @@ sys.path.insert(0, str(NODES_SRC))
 from llm_deepseek import IGlobal as node_global  # noqa: E402
 from llm_deepseek import deepseek as node_chat  # noqa: E402
 
-_LOGICAL_TYPE = 'llm_deepseek'
+_LOGICAL_TYPE = 'rocketride.llm_deepseek'
 _TYPE = 'deepseek'
 _CONFIG = {'model': 'deepseek-chat'}
 
@@ -130,6 +130,6 @@ def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
 
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
-    for path in (NODES_SRC / _LOGICAL_TYPE).glob('*.py'):
+    for path in (NODES_SRC / 'llm_deepseek').glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name

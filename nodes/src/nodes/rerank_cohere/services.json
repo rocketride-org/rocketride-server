@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "rerank_cohere://",
+	"protocol": "rocketride.rerank_cohere://",
 	"permission": "read",
 	//
 	// Required:

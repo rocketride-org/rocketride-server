@@ -45,7 +45,7 @@ from test.framework.discovery import _parse_service_json
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_xtrace_memory'
 
-_LOGICAL_TYPE = 'tool_xtrace_memory'
+_LOGICAL_TYPE = 'rocketride.tool_xtrace_memory'
 
 #: xTrace's production API, the default region's
 _ORIGIN = 'https://api.production.xtrace.ai'
@@ -364,7 +364,7 @@ def test_a_refused_fetch_fails_begin_global(connection):
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in _NODE_DIR.glob('*.py'):
-        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
+        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
 
 
 def test_a_stored_value_off_the_schema_stops_the_node_before_its_connection_is_read():

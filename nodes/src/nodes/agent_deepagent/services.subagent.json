@@ -1,7 +1,7 @@
 {
 	"title": "Deep Agent Subagent",
 	"version": "1.0.0",
-	"protocol": "agent_deepagent_subagent://",
+	"protocol": "rocketride.agent_deepagent_subagent://",
 	"permission": "read",
 	"classType": ["deepagent"],
 	"capabilities": ["invoke"],

@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "astra_db://",
+	"protocol": "rocketride.astra_db://",
 	"permission": "destructive",
 	//
 	// Required:

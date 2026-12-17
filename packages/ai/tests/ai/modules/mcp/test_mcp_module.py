@@ -20,6 +20,16 @@ def test_base_url_from_uri_normalizes_scheme_and_strips_trailing_slash():
     assert mcp_module._base_url_from_uri('http://localhost:5565') == 'http://localhost:5565'
 
 
+def test_base_url_from_uri_reads_the_scheme_as_the_client_does():
+    """The module's engine origin reads scheme case, a missing scheme and an unknown scheme as the client does."""
+    import ai.modules.mcp as mcp_module
+
+    assert mcp_module._base_url_from_uri('WSS://host/') == 'https://host'
+    assert mcp_module._base_url_from_uri('Ws://localhost:5565') == 'http://localhost:5565'
+    assert mcp_module._base_url_from_uri('localhost:5565') == 'http://localhost:5565'
+    assert mcp_module._base_url_from_uri('tcp://localhost:5565') == 'http://localhost:5565'
+
+
 @pytest.mark.asyncio
 async def test_initmodule_threads_engine_origin_from_configured_uri(monkeypatch, fake_engine, fake_web_server):
     """`initModule` reads the configured URI directly (not via `engine_factory()
@@ -42,7 +52,7 @@ async def test_initmodule_threads_engine_origin_from_configured_uri(monkeypatch,
     srv = fake_web_server
     mcp_module.initModule(srv, {'mcp_dev_no_auth': True, 'rocketride_uri': 'wss://engine-host:5565/'})
 
-    assert captured['engine_origin'] == 'https://engine-host:5565'
+    assert captured['engine_origin']() == 'https://engine-host:5565'
 
 
 @pytest.mark.asyncio

@@ -192,6 +192,25 @@ def pipe_serving_block_of(state: str, artifact_state: str, public: bool) -> str:
     return ''
 
 
+def version_deploy_failed(entries: Sequence[Dict[str, Any]], version: int) -> bool:
+    """
+    Whether the registry lists ``version`` as one whose deploy failed.
+
+    A failed version is served by no rung (``pipe_serving_block_of``): its
+    stored content never fully landed and the state is terminal, so naming
+    it, scheduling it or running it now is refused like serving it would be.
+
+    Args:
+        entries: The project's registry entries (``deployments_versions``).
+        version: The registry version asked about.
+
+    Returns:
+        True when an entry of that version has the state ``failed``; False
+        when it has another state or the registry does not list it.
+    """
+    return any(int(entry.get('version', 0)) == int(version) and entry.get('state') == 'failed' for entry in entries)
+
+
 # ==== Caller facts =============================================================
 
 
@@ -218,20 +237,27 @@ def teams_to_probe(account_info: 'AccountInfo', team: Optional[str] = None) -> L
         Team ids in probe order.
 
     Raises:
-        PermissionError: ``team`` is not one of the caller's teams, or not
-            a scoped key's frozen team.
+        TaskPermissionDenied: ``team`` is not one of the caller's teams, or
+            not a scoped key's frozen team (``TASK_PERMISSION_DENIED``, a
+            ``PermissionError``).
     """
+    # Deferred: the task module's package init loads the task server, which imports this account layer
+    from ai.modules.task.types import TaskPermissionDenied
+
+    # Step 1: the ladder, or one team a rooted address names
     order = team_order(account_info)
     if team is None:
         return order
+
+    # Step 2: a scoped key's frozen team, else the caller's own membership
     if getattr(account_info, 'endpoints', None) is not None:
         if team not in order:
-            raise PermissionError(f'This API key is frozen to its own team; =team/{team} names another')
+            raise TaskPermissionDenied(f'This API key is frozen to its own team; =team/{team} names another')
         return [team]
     org = getattr(account_info, 'organization', None) or {}
     allowed = [str(t.get('id')) for t in org.get('teams') or [] if t.get('id')]
     if team not in allowed:
-        raise PermissionError(f'You are not a member of team {team!r}')
+        raise TaskPermissionDenied(f'You are not a member of team {team!r}')
     return [team]
 
 
@@ -255,16 +281,20 @@ def team_root(account_info: 'AccountInfo', ref: str, by_id: bool, label: str) ->
         The team id.
 
     Raises:
-        PermissionError: No team of the caller carries the name, the caller is
-            not a member, or a scoped key names a team other than its own.
+        TaskPermissionDenied: No team of the caller carries the name, the
+            caller is not a member, or a scoped key names a team other than
+            its own (``TASK_PERMISSION_DENIED``, a ``PermissionError``).
     """
+    # Deferred: the task module's package init loads the task server, which imports this account layer
+    from ai.modules.task.types import TaskPermissionDenied
+
     # Step 1: a name resolves inside the caller's own membership only, so
     # another org's team names are inexpressible
     team_id = ref if by_id else team_id_of_name(account_info, ref)
     if not team_id:
         if getattr(account_info, 'endpoints', None) is not None:
-            raise PermissionError(f'This API key is frozen to its own team; {label} names another')
-        raise PermissionError(f'You are not a member of a team named {ref!r}')
+            raise TaskPermissionDenied(f'This API key is frozen to its own team; {label} names another')
+        raise TaskPermissionDenied(f'You are not a member of a team named {ref!r}')
 
     # Step 2: membership, and a scoped key's frozen team
     teams_to_probe(account_info, team_id)

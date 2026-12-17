@@ -87,18 +87,18 @@ def _pipeline(project_id: str) -> Dict[str, Any]:
         'components': [
             {
                 'id': 'webhook_1',
-                'provider': 'webhook',
-                'config': {'hideForm': True, 'mode': 'Source', 'type': 'webhook'},
+                'provider': 'rocketride.webhook',
+                'config': {'hideForm': True, 'mode': 'Source', 'type': 'rocketride.webhook'},
             },
             {
                 'id': _NODE_ID,
-                'provider': 'test_credentials',
+                'provider': 'rocketride.test_credentials',
                 'config': {},
                 'input': [{'lane': 'text', 'from': 'webhook_1'}],
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {'lanes': []},
                 'input': [{'lane': 'text', 'from': _NODE_ID}],
             },

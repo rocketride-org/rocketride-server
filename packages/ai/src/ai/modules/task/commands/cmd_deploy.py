@@ -916,11 +916,14 @@ class DeployCommands(_DeployBase):
         if not isinstance(data, (bytes, bytearray)) or not data:
             raise ValueError('data (the .rrnode) is required as a binary frame')
         data = bytes(data)
-        node = inspect_package(data, _developer_id_of(self))
-        # The session the permission above was checked on, read before the first await. A second `auth` may
-        # replace it during either read below: the version would then be stored for the replacing session,
-        # which never passed that check, and name it as the publisher. Checked again after both reads
+        # The session the permission above was checked on, and its developer id, read before the first await.
+        # A second `auth` may replace it during any read below: the version would then be stored for the
+        # replacing session, which never passed that check, and name it as the publisher. Checked again after
+        # the reads
         standing = session_standing(getattr(self, '_account_info', None))
+        developer_id = _developer_id_of(self)
+        # The package checks compile every Python source in it: on a worker thread, so no other connection waits
+        node = await asyncio.to_thread(inspect_package, data, developer_id)
         # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
         # from its own definition as the engine expands it: one the engine refuses refuses the upload
         node.update(await asyncio.to_thread(summary_record, node))

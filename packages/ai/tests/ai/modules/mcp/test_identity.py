@@ -213,7 +213,7 @@ async def test_caller_auth_contextvar_survives_into_sdk_dispatch(monkeypatch):
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -276,7 +276,7 @@ async def test_caller_auth_contextvar_survives_into_sdk_dispatch_for_verified_jw
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -316,7 +316,7 @@ async def test_rejected_request_builds_no_engine_client_and_leaves_caller_auth_u
     built = []
 
     def _recording_make_engine_client(config):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 
@@ -422,7 +422,7 @@ def _recording_factory(built):
     from .conftest import FakeEngineClient
 
     def _make(config, on_event=None):
-        client = FakeEngineClient(env_keys=[], auth=config.get('rocketride_auth'))
+        client = FakeEngineClient(auth=config.get('rocketride_auth'))
         built.append(client)
         return client
 

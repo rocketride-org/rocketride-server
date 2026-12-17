@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "anonymize_text://",
+	"protocol": "rocketride.anonymize_text://",
 	"permission": "read",
 	//
 	// Required:

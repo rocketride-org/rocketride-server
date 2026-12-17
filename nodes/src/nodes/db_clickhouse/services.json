@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "db_clickhouse://",
+	"protocol": "rocketride.db_clickhouse://",
 	"permission": "destructive",
 	//
 	// Required:

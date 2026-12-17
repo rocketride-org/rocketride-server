@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "detect_segment://",
+	"protocol": "rocketride.detect_segment://",
 	"permission": "read",
 	//
 	// Required:

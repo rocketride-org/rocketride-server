@@ -8,7 +8,47 @@ run's status through ``send`` and ``get_task_status``.
 
 import asyncio
 import os
-from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, runtime_checkable
+import weakref
+from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, Tuple, runtime_checkable
+from urllib.parse import urlsplit
+
+from ai.common.server_env import server_api_key
+from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+_ENCRYPTED_SCHEMES = ('https', 'wss')
+
+# Queue per-caller connect+login handshakes below the engine's per-IP unauthenticated socket limit (1008).
+MAX_CONCURRENT_HANDSHAKES = CONST_MAX_UNAUTHED_CONNS_PER_IP // 2
+
+_HANDSHAKE_GATES: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _handshake_gate() -> asyncio.Semaphore:
+    """Return the running loop's gate on concurrent connect-and-login handshakes."""
+    loop = asyncio.get_running_loop()
+    gate = _HANDSHAKE_GATES.get(loop)
+    if gate is None:
+        gate = _HANDSHAKE_GATES[loop] = asyncio.Semaphore(MAX_CONCURRENT_HANDSHAKES)
+    return gate
+
+
+def client_transport(uri: str) -> Tuple[bool, str]:
+    """Read an engine URI's scheme and transport the way the RocketRide client does."""
+    if uri.isdigit():
+        uri = f'localhost:{uri}'
+    if '://' not in uri:
+        uri = f'http://{uri}'
+    return urlsplit(uri).scheme in _ENCRYPTED_SCHEMES, uri
+
+
+def http_base_url(uri: str) -> str:
+    """Return the HTTP(S) base of the engine REST surface for an engine URI, stripping userinfo."""
+    encrypted, normalized = client_transport(uri)
+    authority = urlsplit(normalized).netloc
+    rest = normalized.partition('://')[2][len(authority) :]
+    return f'{"https" if encrypted else "http"}://{authority.rpartition("@")[2]}{rest}'.rstrip('/')
 
 
 @runtime_checkable
@@ -42,16 +82,23 @@ class WsEngineClient:
         """
         from rocketride import RocketRideClient  # deferred import; SDK on the engine env
 
+        self._uri = uri
         self._client = RocketRideClient(uri=uri, auth=auth, env=env)
         self._connected = False
         self._connect_lock = asyncio.Lock()
+
+    @property
+    def base_url(self) -> str:
+        """HTTP(S) base for the engine REST surface, derived from the WS/HTTP uri."""
+        return http_base_url(self._uri)
 
     async def _ensure_connected(self) -> None:
         if self._connected:
             return
         async with self._connect_lock:
             if not self._connected:
-                await self._client.connect()
+                async with _handshake_gate():
+                    await self._client.connect()
                 self._connected = True
 
     def _note_transport_error(self, exc: BaseException) -> None:
@@ -122,7 +169,7 @@ def make_engine_client(config: Dict[str, Any]) -> EngineClient:
     """
     config = config or {}
     uri = config.get('rocketride_uri') or os.environ.get('RR_MCP_ENGINE_URI') or ''
-    auth = config.get('rocketride_auth') or os.environ.get('RR_MCP_ENGINE_AUTH') or os.environ.get('RR_APIKEY') or ''
+    auth = config.get('rocketride_auth') or os.environ.get('RR_MCP_ENGINE_AUTH') or server_api_key() or ''
     if not uri:
         raise ValueError('Missing engine URI: set config rocketride_uri or env RR_MCP_ENGINE_URI')
     if not auth:

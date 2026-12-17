@@ -1,7 +1,7 @@
 {
 	"title": "Outlook Mail",
 	"version": "1.0.0",
-	"protocol": "tool_outlook_mail://",
+	"protocol": "rocketride.tool_outlook_mail://",
 	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

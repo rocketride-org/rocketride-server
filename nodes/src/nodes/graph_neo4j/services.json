@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "graph_neo4j://",
+	"protocol": "rocketride.graph_neo4j://",
 	"permission": "destructive",
 	//
 	// Required:

@@ -1,7 +1,7 @@
 {
 	"title": "Excel",
 	"version": "1.0.0",
-	"protocol": "tool_excel://",
+	"protocol": "rocketride.tool_excel://",
 	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

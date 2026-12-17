@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "hash://",
+	"protocol": "rocketride.hash://",
 	"permission": "read",
 	//
 	// Required:

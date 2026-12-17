@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "aws://",
+	"protocol": "rocketride.aws://",
 	"permission": "destructive",
 	//
 	// Required:

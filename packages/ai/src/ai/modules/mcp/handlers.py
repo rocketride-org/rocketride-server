@@ -15,7 +15,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import mcp.types as types
 from mcp.server.lowlevel import Server
@@ -133,8 +133,8 @@ def build_mcp_server(
     *,
     registry: Optional[ToolRegistry] = None,
     apps_dir: Optional[Path] = None,
-    engine_origin: Optional[str] = None,
-    mcp_origin: Optional[str] = None,
+    engine_origin: Optional[Callable[[], Optional[str]]] = None,
+    mcp_origin: Optional[Callable[[], Optional[str]]] = None,
     local_engine: bool = False,
     ui_domain: Optional[str] = None,
     call_limiter: Optional[SlidingWindow] = None,
@@ -150,8 +150,10 @@ def build_mcp_server(
         registry: Optional pre-built `ToolRegistry`, a test seam. When omitted, the five tools
             are registered over the function table.
         apps_dir: Optional override for the directory MCP Apps widget HTML is read from.
-        engine_origin: The engine's HTTP(S) origin, for the dropper widget's CSP (`apps.ui_meta`).
-        mcp_origin: This MCP server's own public origin, where the dropper uploads.
+        engine_origin: Zero-arg callable answering the engine's HTTP(S) origin, for the dropper
+            widget's CSP (`apps.ui_meta`). Read per request so a port-0 server names its bound port.
+        mcp_origin: Zero-arg callable answering this MCP server's own public origin, where the
+            dropper uploads.
         local_engine: True when the engine is bound to loopback (decided once in
             `__init__.initModule`). Only then are self-hosted-only functions
             (``functions.LOCAL_ENGINE_ONLY``, none today) offered.
@@ -168,6 +170,14 @@ def build_mcp_server(
         tools_pkg.register_all(registry, load_functions(), local_engine=local_engine)
     task_registry = task_registry if task_registry is not None else TaskRegistry()
     runs = Runs(engine_factory, task_registry, _result)
+
+    def _origins() -> Tuple[Optional[str], Optional[str]]:
+        """Return the engine origin and this server's own origin, as they stand for this request.
+
+        Returns:
+            Tuple[Optional[str], Optional[str]]: Each origin, or None when its callable was not given.
+        """
+        return (engine_origin() if engine_origin else None, mcp_origin() if mcp_origin else None)
 
     async def _on_list_tools(ctx, params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
         return types.ListToolsResult(
@@ -236,8 +246,7 @@ def build_mcp_server(
 
     async def _on_list_resources(ctx, params: types.PaginatedRequestParams | None) -> types.ListResourcesResult:
         return types.ListResourcesResult(
-            resources=resources_mod.list_resources()
-            + apps_mod.list_ui_resources(apps_dir, engine_origin, mcp_origin, ui_domain),
+            resources=resources_mod.list_resources() + apps_mod.list_ui_resources(apps_dir, *_origins(), ui_domain),
             ttl_ms=RESOURCES_LIST_TTL_MS,
             cache_scope=CACHE_SCOPE,
         )
@@ -248,7 +257,7 @@ def build_mcp_server(
         if ui_html is not None:
             # Hosts read the widget's CSP and domain from this content item, not
             # from the list entry, so the read carries the same _meta the list does.
-            meta = apps_mod.ui_meta(apps_mod.spec_for_uri(uri_str), engine_origin, mcp_origin, ui_domain)
+            meta = apps_mod.ui_meta(apps_mod.spec_for_uri(uri_str), *_origins(), ui_domain)
             return types.ReadResourceResult(
                 contents=[
                     types.TextResourceContents(

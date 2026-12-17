@@ -9,7 +9,7 @@
 	// Required:
 	//		The endpoint protocol
 	//
-	"protocol": "agent_llamaindex://",
+	"protocol": "rocketride.agent_llamaindex://",
 	"permission": "read",
 	//
 	// Required:

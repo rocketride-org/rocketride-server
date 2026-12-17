@@ -1,7 +1,7 @@
 {
 	"title": "Slack",
 	"version": "1.0.0",
-	"protocol": "tool_slack://",
+	"protocol": "rocketride.tool_slack://",
 	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

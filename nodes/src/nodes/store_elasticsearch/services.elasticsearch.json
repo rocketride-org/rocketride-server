@@ -1,7 +1,7 @@
 {
 	"title": "Elasticsearch",
 	"version": "1.0.0",
-	"protocol": "elasticsearch://",
+	"protocol": "rocketride.elasticsearch://",
 	"permission": "destructive",
 	"classType": ["store"],
 	"capabilities": [],

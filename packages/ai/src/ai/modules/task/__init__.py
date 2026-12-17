@@ -22,10 +22,12 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         - PUT `/pipe/process`: Calls `pipe_Process` to handle pipe processing requests.
 
     """
-    # Run-log startup hygiene: delete stale spool directories from any
-    # previous process. Recovery is store-side only, so leftover spool state
+    # Run-log startup hygiene: delete the spool folders of server processes
+    # that are gone. Recovery is store-side only, so leftover spool state
     # is never salvaged — this just prevents disk leaks on hosts whose
-    # filesystem (unlike a replaced K8s container) survives restarts.
+    # filesystem (unlike a replaced K8s container) survives restarts. A
+    # server still running on this machine keeps its spool (its folder is
+    # named with its pid, and the sweep skips a running one's).
     sweep_spool_root()
 
     # The launch homes a previous server left (killed, or a removal that
@@ -39,10 +41,9 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     # Store task server in server state for access by other modules if needed
     server.app.state.task = task_server
 
-    # The egress service, before any engine can launch: each launch's task file
-    # carries the doors' address and its launch line a token
-    # (task_server.shutdown() stops it)
-    task_server.start_egress()
+    # The operator's outbound proxy and CA file, checked before any engine can
+    # launch, and the keyring registered
+    task_server.read_outbound_setting()
 
     scheduler = TaskScheduler(task_server)
     server.app.state.scheduler = scheduler
@@ -74,7 +75,7 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         # listener restarts behind either seal. A failure never stops the
         # shutdown
         from ai.constants import CONST_LOG_STOP_SEAL_SECONDS
-        from ai.modules.task.run_log import end_live_runs
+        from ai.modules.task.run_log import end_live_runs, release_process_spool_dirs
 
         deadline = asyncio.get_running_loop().time() + CONST_LOG_STOP_SEAL_SECONDS
         task_server.stop_listener_restarts()
@@ -85,6 +86,10 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         await build_worker.shutdown()
         await scheduler.shutdown()
         await task_server.shutdown(seal_deadline=deadline)
+        # Every run's tail is stored by now: this process's spool folder goes
+        # with it unless a tail the store refused is still in it (the next
+        # start's sweep decides about that one)
+        release_process_spool_dirs()
 
     server._user_shutdown = _shutdown
 

@@ -24,7 +24,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | Key                   | Required | Purpose                                                                 |
 | --------------------- | :------: | ----------------------------------------------------------------------- |
 | `title`               |    ✓     | Display name shown on the canvas tile.                                   |
-| `protocol`            |    ✓     | Endpoint protocol, e.g. `llm_openai://`. The part before `://` is the node type: one services file per type, in any letter case. A second file naming a type stops the engine's start, naming both files. |
+| `protocol`            |    ✓     | Endpoint protocol, e.g. `rocketride.llm_openai://`. The part before `://` is the node type: one services file per type, in any letter case. A second file naming a type stops the engine's start, naming both files. |
 | `classType`           |    ✓     | What the node is — free-form tags that drive catalog grouping and behavior. In use: `agent`, `audio`, `crewai`, `data`, `database`, `deepagent`, `embedding`, `graph`, `image`, `infrastructure`, `llm`, `memory`, `other`, `preprocessor`, `rerank`, `search`, `source`, `store`, `target`, `text`, `tool`, `video`. May be `[]`. |
 | `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
 | `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |
@@ -317,12 +317,12 @@ Change a type, or convert a node onto a new one, in one pass over:
 
 1. The node's own `"credentials"` block, and every other node's block that names
    the same type. A type exists only while some node declares its form.
-2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
+2. `packages/ai/tests/ai/credentials/credential_types.json`: the engine-resolved
    snapshot (sorted keys, fields expanded; a type still in the shared file that
    lists regions gets an engine-added `region` field after its own fields);
    `packages/ai/tests/rocketlib/test_credential_types.py` compares it with the
    engine.
-3. `packages/ai/tests/ai/egress/test_credential_types.py`: the forms as the
+3. `packages/ai/tests/ai/credentials/test_credential_types.py`: the forms as the
    server reads them: fields, secret and required fields, `oneOf` groups, the
    trim, and whether the type has scopes.
 4. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's

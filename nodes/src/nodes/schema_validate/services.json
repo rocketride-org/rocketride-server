@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "schema_validate://",
+	"protocol": "rocketride.schema_validate://",
 	"permission": "read",
 	//
 	// Required:

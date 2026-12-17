@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "tts_elevenlabs://",
+	"protocol": "rocketride.tts_elevenlabs://",
 	"permission": "read",
 	//
 	// Required:

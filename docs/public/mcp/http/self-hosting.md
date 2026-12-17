@@ -19,7 +19,10 @@ do, OAuth requires `MCP_EXPECTED_AUDIENCE` (below). API-key auth
 (`Authorization: Bearer rr_...`) is the simplest sign-in for a self-hosted
 engine. On an engine not bound to localhost (this includes the Docker image, even
 with a `127.0.0.1` port mapping), the key must start with `rr_`; other API
-keys are refused with 401.
+keys are refused with 401. An engine started with `RR_APIKEY` (the
+open-source account) accepts only that one key, so an OAuth bearer token is
+refused there; OAuth tokens are accepted only by an engine running the hosted
+account.
 
 > **Note:** when neither `RR_MCP_ENGINE_URI` nor `MCP_RESOURCE_IDENTIFIER` is set,
 > the engine runs MCP tool calls against itself (`ws://127.0.0.1:<port>`; `ws://[::1]:<port>`
@@ -80,8 +83,9 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
 Three related guards to know about:
 
 - The engine address must be encrypted when it points at a **remote** engine: a
-  cleartext `ws://` / `http://` value addressing a non-loopback host fails boot,
-  because the caller's own credential is sent to the engine in the first DAP
+  cleartext value addressing a non-loopback host fails boot (any scheme other
+  than `wss://` / `https://`, in any letter case, and a value with no scheme,
+  which the client connects as `http://`), because the caller's own credential is sent to the engine in the first DAP
   `auth` message. The check keys on the engine's target host, not on the bind:
   a loopback-bound MCP server pointed at a remote engine is refused just the
   same, while `ws://127.0.0.1:5565` / `http://localhost:5565` stays allowed on
@@ -149,8 +153,8 @@ things differ:
 - **No tool reads the engine host's disk.** `send_files` takes paths in the
   caller's file store, as the `fs_*` functions do, never paths on the machine
   the engine runs on.
-- **Credential names, never values**: the connection and key functions report
-  which connections and environment keys exist; the values never transit MCP.
+- **Credential names, never values**: the connection functions report which
+  connections exist; the values never transit MCP.
 - **Rate limits per account.** `/mcp` counts requests and tool calls per
   signed-in account (`RR_MCP_RATE_LIMIT_*`, above), off on a loopback bind
   unless set. Each engine process keeps its own counts, so with several

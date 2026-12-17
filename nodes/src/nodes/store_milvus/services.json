@@ -9,7 +9,7 @@
 	// Required:
 	//     The protocol is the endpoint protocol
 	//
-	"protocol": "milvus://",
+	"protocol": "rocketride.milvus://",
 	"permission": "destructive",
 	//
 	// Required:

@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "llm_bedrock://",
+	"protocol": "rocketride.llm_bedrock://",
 	"permission": "read",
 	//
 	// Required:

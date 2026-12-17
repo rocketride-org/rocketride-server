@@ -133,5 +133,5 @@ def test_a_test_config_is_found_by_provider_before_directory_name(monkeypatch):
     # The file system lists them in one order per platform: try both
     for order in (listed, listed[::-1]):
         monkeypatch.setattr(discovery, 'discover_testable_nodes', lambda *_args, order=order: order)
-        assert discovery.get_node_test_config('llm_openai_api').credentials['type'] == 'openai_compatible'
-        assert discovery.get_node_test_config('llm_nebius').provider == 'llm_nebius'
+        assert discovery.get_node_test_config('rocketride.llm_openai_api').credentials['type'] == 'openai_compatible'
+        assert discovery.get_node_test_config('rocketride.llm_nebius').provider == 'rocketride.llm_nebius'

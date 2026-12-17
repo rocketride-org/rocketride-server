@@ -396,16 +396,9 @@ class DoorSqlSession(SqlSession):
     def read(self, sql: str, max_rows: Optional[int] = None) -> List[dict]:
         """Run a generated SELECT read-only and time-limited, and return its result; refused in a transaction.
 
-        With ``max_rows`` the cursor is read no further than that many rows (its pages no larger), then closed;
-        with None the result is read whole.
-
-        Read through the door's cursor: one statement and one snapshot, in a read-only transaction, fetched in
-        pages of at most 25,000 rows and 64 MiB each with no cap on their sum, so the result is whole, as the
-        engine path's unbounded read is. The statement timeout is the read's own (``READ_QUERY_TIMEOUT``), and it
-        bounds each fetch as a whole; the cursor itself lives at most the gateway's MAX_CURSOR_SECONDS, and a closed
-        or expired one raises ``kind='cursor_gone'``. The cursor holds none of the open-transaction slots (one per
-        handle bounds it), so any number of pipes of an org read at once, as on their own connections;
-        ``with`` closes it on exhaustion or failure.
+        One request to the door and one reply: one statement in a read-only transaction, under the read's own
+        statement timeout (``READ_QUERY_TIMEOUT``). With ``max_rows`` a longer result is answered as its first
+        ``max_rows`` rows; with None the result must fit whole, within the door's row cap and one reply's size.
 
         The rows carry the values as the database typed them (bytes, Decimal, dates and times, json's objects,
         arrays as lists), as on the node's own connection; the tool layer sanitizes them for the model
@@ -414,28 +407,23 @@ class DoorSqlSession(SqlSession):
         The gateway refuses it under the handle's lock (``generated=True``), so a ``begin`` racing the query cannot
         let it in; the door's own record is asked first under this session's lock, so nothing is sent then.
 
-        A page the gateway cannot serve under its cap (a single row over 64 MiB) is a failed query
+        A result the gateway will not answer (over the row cap or one reply's size) is a failed query
         (``ResultOverflowError``), which ``get_data`` answers with ``{valid: false}`` as it answers any database
         failure, never a raise.
         """
         with self._lock:
             if self._door.in_transaction:
                 raise GeneratedQueryInTransactionError(GENERATED_QUERY_IN_TRANSACTION)
-            rows: List[dict] = []
-            page_rows = (
-                DEFAULT_MAX_EXECUTE_ROWS if max_rows is None else max(1, min(max_rows, DEFAULT_MAX_EXECUTE_ROWS))
-            )
+            # With max_rows, a longer result is answered as its first max_rows rows; without, it must fit whole
+            # (one past the cap may be asked for: get_data asks limit + 1 to say a result was cut)
+            limit = DEFAULT_MAX_EXECUTE_ROWS
+            if max_rows is not None:
+                limit = max(1, min(max_rows, DEFAULT_MAX_EXECUTE_ROWS + 1))
             with door_errors(overflow_failure=True):
-                with self._door.cursor(
-                    sql, None, generated=True, timeout=READ_QUERY_TIMEOUT, page_rows=page_rows
-                ) as pages:
-                    for page in pages:
-                        rows.extend(page)
-                        if max_rows is not None and len(rows) >= max_rows:
-                            # Enough to answer (and to tell a cut result): the cursor closes with the block
-                            del rows[max_rows:]
-                            break
-        return rows
+                result = self._door.read(
+                    sql, None, generated=True, timeout=READ_QUERY_TIMEOUT, max_rows=limit, cut=max_rows is not None
+                )
+        return list(result.get('rows') or [])
 
     def explain(self, sql: str) -> Tuple[bool, str]:
         """Ask the database to plan a generated query; refused while a transaction is open."""

@@ -10,7 +10,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "reducto://",
+	"protocol": "rocketride.reducto://",
 	"permission": "read",
 	//
 	// Required:

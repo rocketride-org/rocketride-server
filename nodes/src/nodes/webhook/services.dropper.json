@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "dropper://",
+	"protocol": "rocketride.dropper://",
 	"permission": "read",
 	//
 	// Required:

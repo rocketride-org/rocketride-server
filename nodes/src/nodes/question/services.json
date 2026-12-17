@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "question://",
+	"protocol": "rocketride.question://",
 	"permission": "read",
 	//
 	// Required:

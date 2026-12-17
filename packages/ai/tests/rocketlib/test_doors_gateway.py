@@ -23,7 +23,7 @@
 # =============================================================================
 
 """
-``self.database``, ``self.vector`` and ``self.graph`` from the node's side: one handle per door, opened on first use, over the gateway's doors listener.
+``self.database``, ``self.vector`` and ``self.graph`` from the node's side: one handle per door, opened on first use, over the gateway's doors service.
 
 Two gateways: a recording one, whose answers each test scripts, for the
 transport's behaviour (handles, retries, lost answers, the transaction
@@ -58,13 +58,12 @@ from rocketlib import (
 from rocketlib import doors
 from rocketlib.doors import setNodeChannel
 from rocketlib.filters import IInstanceBase, _close_instance_doors
-from rocketlib.gateway import _test_gateway, setNodeGateway
 
 # ==== A recording gateway ========================================================
 
 
 class _Gateway:
-    """Records every door request; answers ``gw.open`` with a new handle and the rest from a script per command."""
+    """Records every door request; answers ``door.open`` with a new handle and the rest from a script per command."""
 
     def __init__(self):
         self.requests = []
@@ -81,7 +80,7 @@ class _Gateway:
         queued = self.replies.get(command)
         if queued:
             answer = queued.pop(0)
-        elif command == 'gw.open':
+        elif command == 'door.open':
             self._opened += 1
             answer = {'handle': f'h{self._opened}', 'dialect': 'postgresql'}
         else:
@@ -99,32 +98,32 @@ class _Gateway:
 def gateway():
     """Install a recording gateway; removed after."""
     recorder = _Gateway()
-    setNodeGateway(recorder)
+    setNodeChannel(lambda command, arguments, data=None: recorder.door_request(command, arguments, data))
     yield recorder
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
 
 
 # ==== The handle =================================================================
 
 
 def test_a_door_opens_its_handle_once_and_every_operation_names_it(gateway):
-    gateway.answer('gw.db.execute', {'columns': [], 'rows': [], 'affectedRows': 2})
-    gateway.answer('gw.db.read', {'columns': ['n'], 'rows': [{'n': 1}], 'affectedRows': 0})
+    gateway.answer('db.execute', {'columns': [], 'rows': [], 'affectedRows': 2})
+    gateway.answer('db.read', {'columns': ['n'], 'rows': [{'n': 1}], 'affectedRows': 0})
     db = NodeDatabase('cid')
     assert db.execute('UPDATE t SET n = $1', [1]) == {'columns': [], 'rows': [], 'affected_rows': 2}
     assert db.read('SELECT n FROM t') == {'columns': ['n'], 'rows': [{'n': 1}], 'affected_rows': 0}
     assert db.dialect() == 'postgresql'
-    assert gateway.commands() == [('gw.open', None), ('gw.db.execute', 'h1'), ('gw.db.read', 'h1')]
+    assert gateway.commands() == [('door.open', None), ('db.execute', 'h1'), ('db.read', 'h1')]
     # The open names the binding, the door, the default scope and the door object's instance; nothing about who asks
     assert gateway.requests[0] == (
-        'gw.open',
+        'door.open',
         {'correlationId': 'cid', 'door': 'database', 'scope': '', 'instance': db._instance},
     )
 
 
 @pytest.mark.parametrize('cls', [NodeDatabase, NodeVector, NodeGraph])
 def test_each_door_object_names_its_own_instance_on_every_open(gateway, cls):
-    # Failing first: gw.open carried no instance, so the listener's one handle per (binding, door,
+    # Failing first: door.open carried no instance, so the listener's one handle per (binding, door,
     # scope) was shared by two door objects, and one object's close or transaction reached the other's work
     first, second = cls('cid'), cls('cid')
     first.close()
@@ -132,7 +131,7 @@ def test_each_door_object_names_its_own_instance_on_every_open(gateway, cls):
     second._call('graphs' if cls is NodeGraph else 'info' if cls is NodeVector else 'schema')
     first.close()
     first._call('graphs' if cls is NodeGraph else 'info' if cls is NodeVector else 'schema')
-    opened = [arguments['instance'] for command, arguments in gateway.requests if command == 'gw.open']
+    opened = [arguments['instance'] for command, arguments in gateway.requests if command == 'door.open']
     assert len(opened) == 3
     # One object always names the same instance, across a close and a reopen; the other its own
     assert opened[0] == opened[2] == first._instance and opened[1] == second._instance
@@ -147,7 +146,7 @@ def test_the_database_arguments_go_out_in_camel_case(gateway):
     db.read('SELECT', max_rows=7, timeout=3, generated=True)
     db.explain('SELECT', generated=True)
     db.schema(['t'], refresh=True)
-    sent = [arguments for command, arguments in gateway.requests if command != 'gw.open']
+    sent = [arguments for command, arguments in gateway.requests if command != 'door.open']
     assert sent == [
         {
             'correlationId': 'cid',
@@ -167,6 +166,7 @@ def test_the_database_arguments_go_out_in_camel_case(gateway):
             'maxRows': 7,
             'timeout': 3,
             'generated': True,
+            'cut': False,
         },
         {'correlationId': 'cid', 'handle': 'h1', 'sql': 'SELECT', 'generated': True},
         {'correlationId': 'cid', 'handle': 'h1', 'tables': ['t'], 'refresh': True},
@@ -181,12 +181,12 @@ def test_the_vector_and_graph_arguments_go_out_in_camel_case(gateway):
     vec.render('docs', 'a')
     graph = NodeGraph('cid')
     graph.query('MATCH (n) RETURN n', {'x': 1}, graph='g', read_only=False, max_rows=5, timeout=2)
-    sent = {command: arguments for command, arguments in gateway.requests if command != 'gw.open'}
-    assert sent['gw.vec.search']['minScore'] == 0.5 and sent['gw.vec.search']['efSearch'] == 40
-    assert sent['gw.vec.set_deleted']['objectIds'] == ['a', 'b'] and sent['gw.vec.set_deleted']['deleted'] is True
-    assert sent['gw.vec.delete']['objectIds'] == ['a']
-    assert sent['gw.vec.render']['objectId'] == 'a'
-    assert sent['gw.graph.query'] == {
+    sent = {command: arguments for command, arguments in gateway.requests if command != 'door.open'}
+    assert sent['vec.search']['minScore'] == 0.5 and sent['vec.search']['efSearch'] == 40
+    assert sent['vec.set_deleted']['objectIds'] == ['a', 'b'] and sent['vec.set_deleted']['deleted'] is True
+    assert sent['vec.delete']['objectIds'] == ['a']
+    assert sent['vec.render']['objectId'] == 'a'
+    assert sent['graph.query'] == {
         'correlationId': 'cid',
         'handle': 'h2',
         'cypher': 'MATCH (n) RETURN n',
@@ -197,7 +197,10 @@ def test_the_vector_and_graph_arguments_go_out_in_camel_case(gateway):
         'timeout': 2,
     }
     # Each door opened its own handle, naming its own door
-    assert [arguments['door'] for command, arguments in gateway.requests if command == 'gw.open'] == ['vector', 'graph']
+    assert [arguments['door'] for command, arguments in gateway.requests if command == 'door.open'] == [
+        'vector',
+        'graph',
+    ]
 
 
 def test_a_door_reads_the_binding_at_each_request(gateway):
@@ -214,9 +217,9 @@ def test_object_ids_refuse_one_string(gateway):
 
 
 def test_list_bodies_come_back_as_lists(gateway):
-    gateway.answer('gw.vec.render', {'text': 'one two', 'offset': 0, 'total': 7, 'next': None})
-    gateway.answer('gw.graph.graphs', {'graphs': ['rocketride', 'other']})
-    gateway.answer('gw.vec.get', {'rows': [{'objectId': 'a', 'content': 'x'}]})
+    gateway.answer('vec.render', {'text': 'one two', 'offset': 0, 'total': 7, 'next': None})
+    gateway.answer('graph.graphs', {'graphs': ['rocketride', 'other']})
+    gateway.answer('vec.get', {'rows': [{'objectId': 'a', 'content': 'x'}]})
     assert NodeVector('cid').render('docs', 'a') == 'one two'
     # The graph backend answers {graphs: [...]}, never rows
     assert NodeGraph('cid').graphs() == ['rocketride', 'other']
@@ -230,9 +233,9 @@ def test_a_search_names_its_metric_its_exact_retry_and_an_unbounded_limit(gatewa
     vec.keyword('docs', 'x', limit=None)
     vec.get('docs', limit=None)
     sent = {command: arguments for command, arguments in gateway.requests}
-    assert sent['gw.vec.search']['metric'] == 'l2' and sent['gw.vec.search']['exactRetryBelow'] == 0.2
-    assert sent['gw.vec.search']['limit'] is None
-    assert sent['gw.vec.keyword']['limit'] is None and sent['gw.vec.get']['limit'] is None
+    assert sent['vec.search']['metric'] == 'l2' and sent['vec.search']['exactRetryBelow'] == 0.2
+    assert sent['vec.search']['limit'] is None
+    assert sent['vec.keyword']['limit'] is None and sent['vec.get']['limit'] is None
 
 
 def test_a_hybrid_search_and_its_keyword_index_reach_the_backend_by_the_names_it_reads(gateway):
@@ -240,8 +243,8 @@ def test_a_hybrid_search_and_its_keyword_index_reach_the_backend_by_the_names_it
     vec.ensure('docs', dims=1, keywords=True)
     vec.hybrid('docs', 'invoice totals', [0.5], limit=5, filter={'parents': ['@org']}, min_score=0.6, metric='l2')
     sent = {command: arguments for command, arguments in gateway.requests}
-    assert sent['gw.vec.ensure']['keywords'] is True
-    hybrid = sent['gw.vec.hybrid']
+    assert sent['vec.ensure']['keywords'] is True
+    hybrid = sent['vec.hybrid']
     assert (hybrid['text'], hybrid['limit'], hybrid['filter'], hybrid['minScore'], hybrid['metric']) == (
         'invoice totals',
         5,
@@ -322,7 +325,7 @@ def test_a_scoped_door_opens_with_its_word(gateway, cls, op):
     args = ('docs',) if cls is NodeVector else ()
     getattr(door.team, op)(*args)
     getattr(door.scope('@Development'), op)(*args)
-    assert [arguments['scope'] for command, arguments in gateway.requests if command == 'gw.open'] == [
+    assert [arguments['scope'] for command, arguments in gateway.requests if command == 'door.open'] == [
         '@team',
         '@Development',
     ]
@@ -337,7 +340,7 @@ def test_a_team_id_word_reaches_the_open_as_written(gateway, cls, door_name, op)
     door = cls('cid')
     args = ('docs',) if cls is NodeVector else ()
     getattr(door.at('=team/t-123'), op)(*args)
-    opens = [arguments for command, arguments in gateway.requests if command == 'gw.open']
+    opens = [arguments for command, arguments in gateway.requests if command == 'door.open']
     assert len(opens) == 1
     assert opens[0]['scope'] == '=team/t-123' and opens[0]['door'] == door_name and opens[0]['correlationId'] == 'cid'
 
@@ -351,13 +354,13 @@ def test_a_person_id_word_opens_nothing(gateway, cls, op):
 
 
 def test_a_refused_scope_is_door_refused_and_leaves_no_handle(gateway):
-    gateway.answer('gw.open', DoorRefused('@Sales: you are not a member of that team'))
+    gateway.answer('door.open', DoorRefused('@Sales: you are not a member of that team'))
     db = NodeDatabase('cid').scope('@Sales')
     with pytest.raises(DoorRefused, match='not a member'):
         db.read('SELECT 1')
     # The next operation tries the open again
     db.read('SELECT 1')
-    assert gateway.commands() == [('gw.open', None), ('gw.open', None), ('gw.db.read', 'h1')]
+    assert gateway.commands() == [('door.open', None), ('door.open', None), ('db.read', 'h1')]
 
 
 # ==== Values =====================================================================
@@ -392,7 +395,7 @@ def test_values_are_tagged_going_out_and_restored_coming_back(gateway):
     assert wire[11] == [{'$bytes': 'YQ=='}, {'when': {'$date': '2026-01-02'}}]
 
     # The server answers the same tags in rows: the node gets its own values back
-    gateway.answer('gw.db.read', {'columns': ['v'], 'rows': [wire], 'affectedRows': 0})
+    gateway.answer('db.read', {'columns': ['v'], 'rows': [wire], 'affectedRows': 0})
     assert db.read('SELECT')['rows'] == [VALUES]
 
 
@@ -404,7 +407,7 @@ def test_a_trailing_z_reads_as_utc():
 
 def test_graph_params_and_rows_use_the_same_values(gateway):
     graph = NodeGraph('cid')
-    gateway.answer('gw.graph.query', {'columns': ['d'], 'rows': [[{'$decimal': '2.50'}]], 'more': True})
+    gateway.answer('graph.query', {'columns': ['d'], 'rows': [[{'$decimal': '2.50'}]], 'more': True})
     result = graph.query('RETURN $d', {'d': Decimal('2.50')})
     assert gateway.requests[-1][1]['params'] == {'d': {'$decimal': '2.50'}}
     # The reply's more flag passes through: the read was cut at max_rows
@@ -416,7 +419,7 @@ def test_data_that_looks_like_a_tag_stays_data_both_ways(gateway):
     # Decimal; a reply's {"$date": "x"} property (the MongoDB export shape) raised a bare ValueError here. Such a
     # dict now travels inside {"$object": ...} both ways, as the server's own codec writes and reads it
     graph = NodeGraph('cid')
-    gateway.answer('gw.graph.query', {'columns': ['p'], 'rows': [[{'$object': {'$date': 'x'}}]], 'more': False})
+    gateway.answer('graph.query', {'columns': ['p'], 'rows': [[{'$object': {'$date': 'x'}}]], 'more': False})
     result = graph.query('RETURN $p', {'p': {'$decimal': '1'}})
     assert gateway.requests[-1][1]['params'] == {'p': {'$object': {'$decimal': '1'}}}
     assert result['rows'] == [[{'$date': 'x'}]]
@@ -459,12 +462,12 @@ def test_embeddings_travel_as_little_endian_float32(gateway):
     vec.search('docs', _Array())
     vec.search('docs', (x for x in (0.5, -1.25, 3.0)))
     packed = base64.b64encode(struct.pack('<3f', 0.5, -1.25, 3.0)).decode('ascii')
-    sent = [arguments for command, arguments in gateway.requests if command != 'gw.open']
+    sent = [arguments for command, arguments in gateway.requests if command != 'door.open']
     assert sent[0]['chunks'] == [{'objectId': 'a', 'chunkId': 0, 'content': 'x', 'embedding': packed}]
     assert sent[1]['embedding'] == packed and sent[2]['embedding'] == packed
 
     # A returned chunk's embedding is a list of floats again
-    gateway.answer('gw.vec.search', {'rows': [{'objectId': 'a', 'embedding': packed, 'score': 0.9}]})
+    gateway.answer('vec.search', {'rows': [{'objectId': 'a', 'embedding': packed, 'score': 0.9}]})
     assert vec.search('docs', [0.5, -1.25, 3.0]) == [{'objectId': 'a', 'embedding': [0.5, -1.25, 3.0], 'score': 0.9}]
 
 
@@ -487,7 +490,7 @@ def test_an_upsert_sends_its_model_only_when_given(gateway):
     vec = NodeVector('cid')
     vec.upsert('docs', [{'objectId': 'a', 'content': 'x'}], model='test-model')
     vec.upsert('docs', [{'objectId': 'b', 'content': 'y'}])
-    sent = [arguments for command, arguments in gateway.requests if command == 'gw.vec.upsert']
+    sent = [arguments for command, arguments in gateway.requests if command == 'vec.upsert']
     assert sent[0]['model'] == 'test-model'
     assert 'model' not in sent[1]
 
@@ -503,23 +506,23 @@ def _gone(message: str) -> DoorRefused:
 
 
 def test_a_lost_handle_with_nothing_open_is_reopened_once(gateway):
-    gateway.answer('gw.db.read', _gone('the handle h1 is unknown: it closed after 600 s idle'))
+    gateway.answer('db.read', _gone('the handle h1 is unknown: it closed after 600 s idle'))
     db = NodeDatabase('cid')
     db.read('SELECT 1')
-    assert gateway.commands() == [('gw.open', None), ('gw.db.read', 'h1'), ('gw.open', None), ('gw.db.read', 'h2')]
+    assert gateway.commands() == [('door.open', None), ('db.read', 'h1'), ('door.open', None), ('db.read', 'h2')]
 
 
 def test_a_lost_handle_is_reopened_only_once(gateway):
     gone = 'the handle is closed'
-    gateway.answer('gw.vec.info', _gone(gone), _gone(gone))
+    gateway.answer('vec.info', _gone(gone), _gone(gone))
     with pytest.raises(DoorRefused, match='closed'):
         NodeVector('cid').info('docs')
-    assert [command for command, _ in gateway.commands()] == ['gw.open', 'gw.vec.info', 'gw.open', 'gw.vec.info']
+    assert [command for command, _ in gateway.commands()] == ['door.open', 'vec.info', 'door.open', 'vec.info']
 
 
 def test_a_lost_handle_with_a_transaction_open_is_raised(gateway):
-    gateway.answer('gw.db.begin', {'inTransaction': True})
-    gateway.answer('gw.db.execute', _gone('the handle h1 is closed after 600 s idle; its transaction was rolled back'))
+    gateway.answer('db.begin', {'inTransaction': True})
+    gateway.answer('db.execute', _gone('the handle h1 is closed after 600 s idle; its transaction was rolled back'))
     db = NodeDatabase('cid')
     db.begin()
     assert db.in_transaction is True
@@ -529,28 +532,28 @@ def test_a_lost_handle_with_a_transaction_open_is_raised(gateway):
     assert db.in_transaction is False
     db.read('SELECT 1')
     assert gateway.commands() == [
-        ('gw.open', None),
-        ('gw.db.begin', 'h1'),
-        ('gw.db.execute', 'h1'),
-        ('gw.open', None),
-        ('gw.db.read', 'h2'),
+        ('door.open', None),
+        ('db.begin', 'h1'),
+        ('db.execute', 'h1'),
+        ('door.open', None),
+        ('db.read', 'h2'),
     ]
 
 
 def test_another_refusal_is_not_retried(gateway):
-    gateway.answer('gw.db.begin', DoorRefused('the target holds 3 open transactions, the most it may'))
+    gateway.answer('db.begin', DoorRefused('the target holds 3 open transactions, the most it may'))
     db = NodeDatabase('cid')
     with pytest.raises(DoorRefused, match='open transactions'):
         db.begin()
-    assert gateway.commands() == [('gw.open', None), ('gw.db.begin', 'h1')]
+    assert gateway.commands() == [('door.open', None), ('db.begin', 'h1')]
 
 
 # ==== Transactions ===============================================================
 
 
 def test_in_transaction_follows_the_replies(gateway):
-    gateway.answer('gw.db.begin', {'inTransaction': True}, {'inTransaction': True})
-    gateway.answer('gw.db.commit', {'inTransaction': False}, DoorQueryError('rolled back', 'aborted_commit'))
+    gateway.answer('db.begin', {'inTransaction': True}, {'inTransaction': True})
+    gateway.answer('db.commit', {'inTransaction': False}, DoorQueryError('rolled back', 'aborted_commit'))
     db = NodeDatabase('cid')
     db.begin()
     assert db.in_transaction
@@ -580,48 +583,39 @@ def test_close_sends_gw_close_once_and_is_idempotent(gateway):
     db.read('SELECT 1')
     db.close()
     db.close()
-    assert gateway.commands() == [('gw.open', None), ('gw.db.read', 'h1'), ('gw.close', 'h1')]
+    assert gateway.commands() == [('door.open', None), ('db.read', 'h1'), ('door.close', 'h1')]
     assert gateway.requests[-1][1] == {'correlationId': 'cid', 'handle': 'h1'}
 
 
 def test_close_never_raises_and_the_door_reopens_after_it(gateway):
-    gateway.answer('gw.close', RuntimeError('connection reset'))
+    gateway.answer('door.close', RuntimeError('connection reset'))
     graph = NodeGraph('cid')
     graph.info()
     graph.close()
     graph.info()
-    assert gateway.commands()[-2:] == [('gw.open', None), ('gw.graph.info', 'h2')]
+    assert gateway.commands()[-2:] == [('door.open', None), ('graph.info', 'h2')]
 
 
 def test_close_forgets_the_transaction(gateway):
-    gateway.answer('gw.db.begin', {'inTransaction': True})
+    gateway.answer('db.begin', {'inTransaction': True})
     db = NodeDatabase('cid')
     db.begin()
     db.close()
     assert db.in_transaction is False
 
 
-# ==== No gateway =================================================================
+# ==== No channel =================================================================
 
 
-def test_no_gateway_is_a_door_error():
-    setNodeGateway(None)
-    with pytest.raises(DoorError, match='this engine has no doors'):
+def test_no_channel_is_a_door_error():
+    setNodeChannel(None)
+    with pytest.raises(DoorError, match='this process has no data channel'):
         NodeDatabase('cid').read('SELECT 1')
 
 
-def test_a_gateway_without_doors_is_a_door_error():
-    setNodeGateway(SimpleNamespace(http=lambda *a, **k: None))
-    try:
-        with pytest.raises(DoorError, match='this engine has no doors'):
-            NodeVector('cid').info('docs')
-    finally:
-        _test_gateway(None, unset=True)
-
-
 def test_a_transport_failure_is_a_door_error(gateway):
-    gateway.answer('gw.open', ConnectionError('refused'))
-    with pytest.raises(DoorError, match='gw.open: refused'):
+    gateway.answer('door.open', ConnectionError('refused'))
+    with pytest.raises(DoorError, match='refused'):
         NodeGraph('cid').info()
 
 
@@ -646,24 +640,24 @@ def test_a_handle_of_an_earlier_binding_is_never_carried_into_the_next(gateway):
     # A pipe serves one binding after another: the server ended the first binding's handle and its
     # transaction, so the next binding opens its own, even with a transaction recorded as open
     binding = ['cid-1']
-    gateway.answer('gw.db.begin', {'inTransaction': True})
+    gateway.answer('db.begin', {'inTransaction': True})
     db = NodeDatabase(lambda: binding[0])
     db.begin()
     binding[0] = 'cid-2'
     db.read('SELECT 1')
     assert db.in_transaction is False
-    opens = [arguments['correlationId'] for command, arguments in gateway.requests if command == 'gw.open']
+    opens = [arguments['correlationId'] for command, arguments in gateway.requests if command == 'door.open']
     assert opens == ['cid-1', 'cid-2']
-    read = [arguments for command, arguments in gateway.requests if command == 'gw.db.read'][0]
+    read = [arguments for command, arguments in gateway.requests if command == 'db.read'][0]
     assert read['correlationId'] == 'cid-2' and read['handle'] == 'h2'
 
 
 def test_a_refusal_in_other_words_is_not_a_lost_handle(gateway):
     # Only the kind tells a lost handle: a refusal that merely mentions a handle is raised, never retried
-    gateway.answer('gw.db.read', DoorRefused('the handle h1 is unknown'))
+    gateway.answer('db.read', DoorRefused('the handle h1 is unknown'))
     with pytest.raises(DoorRefused, match='unknown'):
         NodeDatabase('cid').read('SELECT 1')
-    assert gateway.commands() == [('gw.open', None), ('gw.db.read', 'h1')]
+    assert gateway.commands() == [('door.open', None), ('db.read', 'h1')]
 
 
 def test_end_instance_closes_every_handle_door_for_every_scope(gateway):
@@ -674,7 +668,7 @@ def test_end_instance_closes_every_handle_door_for_every_scope(gateway):
     node.graph.info()
     node.files.at('@team')  # no handle: nothing to close
     node.endInstance()
-    closed = sorted(arguments['handle'] for command, arguments in gateway.requests if command == 'gw.close')
+    closed = sorted(arguments['handle'] for command, arguments in gateway.requests if command == 'door.close')
     assert closed == ['h1', 'h2', 'h3', 'h4']
     assert node.database is node.database and node.vector is node.vector and node.graph is node.graph
 
@@ -686,7 +680,7 @@ def test_a_node_whose_end_instance_calls_super_closes_its_doors(gateway):
             super().endInstance()
 
     _Own().endInstance()
-    assert [command for command, _ in gateway.commands()] == ['gw.open', 'gw.db.execute', 'gw.close']
+    assert [command for command, _ in gateway.commands()] == ['door.open', 'db.execute', 'door.close']
 
 
 def test_a_node_whose_end_instance_skips_super_leaves_the_close_to_the_server(gateway):
@@ -695,16 +689,16 @@ def test_a_node_whose_end_instance_skips_super_leaves_the_close_to_the_server(ga
             self.database.execute('DELETE FROM scratch')
 
     _Own().endInstance()
-    # No gw.close from the node: the server closes the binding's handles when the binding ends
-    assert [command for command, _ in gateway.commands()] == ['gw.open', 'gw.db.execute']
+    # No door.close from the node: the server closes the binding's handles when the binding ends
+    assert [command for command, _ in gateway.commands()] == ['door.open', 'db.execute']
 
 
 def test_a_close_failure_never_escapes_end_instance(gateway):
     node = _Node()
     node.graph.info()
-    gateway.answer('gw.close', RuntimeError('gone'))
+    gateway.answer('door.close', RuntimeError('gone'))
     node.endInstance()
-    assert gateway.commands()[-1] == ('gw.close', 'h1')
+    assert gateway.commands()[-1] == ('door.close', 'h1')
 
 
 def test_the_close_helper_swallows_any_failure(monkeypatch):
@@ -718,17 +712,17 @@ def test_the_close_helper_swallows_any_failure(monkeypatch):
 def test_render_reads_every_page_into_one_string(gateway):
     # Pages count characters, so one never splits a multi-byte character
     gateway.answer(
-        'gw.vec.render',
+        'vec.render',
         {'text': 'abé', 'offset': 0, 'total': 5, 'next': 3},
         {'text': '😀z', 'offset': 3, 'total': 5, 'next': None},
     )
     assert NodeVector('cid').render('docs', 'a') == 'abé😀z'
-    offsets = [arguments['offset'] for command, arguments in gateway.requests if command == 'gw.vec.render']
+    offsets = [arguments['offset'] for command, arguments in gateway.requests if command == 'vec.render']
     assert offsets == [0, 3]
 
 
 def test_render_refuses_a_page_that_does_not_move_forward(gateway):
-    gateway.answer('gw.vec.render', {'text': 'a', 'offset': 0, 'total': 9, 'next': 0})
+    gateway.answer('vec.render', {'text': 'a', 'offset': 0, 'total': 9, 'next': 0})
     with pytest.raises(DoorError, match='does not move forward'):
         NodeVector('cid').render('docs', 'a')
 
@@ -745,13 +739,13 @@ def _render_requests(gateway):
     return [
         (arguments['offset'], arguments.get('version', None), 'version' in arguments)
         for command, arguments in gateway.requests
-        if command == 'gw.vec.render'
+        if command == 'vec.render'
     ]
 
 
 def test_render_sends_the_first_pages_version_with_every_later_page(gateway):
     gateway.answer(
-        'gw.vec.render',
+        'vec.render',
         {'text': 'abc', 'offset': 0, 'total': 8, 'next': 3, 'version': '17.3.42'},
         {'text': 'def', 'offset': 3, 'total': 8, 'next': 6, 'version': '17.3.42'},
         {'text': 'gh', 'offset': 6, 'total': 8, 'next': None, 'version': '17.3.42'},
@@ -763,7 +757,7 @@ def test_render_sends_the_first_pages_version_with_every_later_page(gateway):
 
 def test_render_reads_again_from_the_first_page_when_the_object_changed(gateway):
     gateway.answer(
-        'gw.vec.render',
+        'vec.render',
         {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '17.3.42'},
         _changed(),
         {'text': 'XYZ', 'offset': 0, 'total': 9, 'next': 3, 'version': '20.3.57'},
@@ -783,10 +777,10 @@ def test_render_reads_again_from_the_first_page_when_the_object_changed(gateway)
 
 def test_render_gives_up_after_three_reads_that_each_saw_the_object_change(gateway):
     for version in ('1.1.1', '2.1.2', '3.1.3'):
-        gateway.answer('gw.vec.render', {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': version})
-        gateway.answer('gw.vec.render', _changed())
+        gateway.answer('vec.render', {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': version})
+        gateway.answer('vec.render', _changed())
     # A fourth read would have succeeded: it is never asked for
-    gateway.answer('gw.vec.render', {'text': 'abcdef', 'offset': 0, 'total': 6, 'next': None, 'version': '4.1.4'})
+    gateway.answer('vec.render', {'text': 'abcdef', 'offset': 0, 'total': 6, 'next': None, 'version': '4.1.4'})
     with pytest.raises(DoorRefused) as refused:
         NodeVector('cid').render('docs', 'obj-7')
     words = str(refused.value)
@@ -798,7 +792,7 @@ def test_render_gives_up_after_three_reads_that_each_saw_the_object_change(gatew
 def test_render_raises_any_other_refusal_of_a_later_page_at_once(gateway):
     # The mutation pair: only the changed kind reads again
     gateway.answer(
-        'gw.vec.render',
+        'vec.render',
         {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '1.1.1'},
         DoorRefused('render: version must be three whole numbers joined by dots'),
     )
@@ -809,7 +803,7 @@ def test_render_raises_any_other_refusal_of_a_later_page_at_once(gateway):
 
 def test_render_from_a_server_that_answers_no_version_reads_as_before(gateway):
     gateway.answer(
-        'gw.vec.render',
+        'vec.render',
         {'text': 'abé', 'offset': 0, 'total': 5, 'next': 3},
         {'text': '😀z', 'offset': 3, 'total': 5, 'next': None},
     )
@@ -819,7 +813,7 @@ def test_render_from_a_server_that_answers_no_version_reads_as_before(gateway):
 
 def test_keyword_pages_with_an_offset(gateway):
     NodeVector('cid').keyword('docs', 'x', limit=100, offset=200)
-    sent = [arguments for command, arguments in gateway.requests if command == 'gw.vec.keyword'][0]
+    sent = [arguments for command, arguments in gateway.requests if command == 'vec.keyword'][0]
     assert sent['offset'] == 200 and sent['limit'] == 100
 
 
@@ -831,127 +825,13 @@ def _cursor_requests(gateway):
     return [
         (command, {k: v for k, v in arguments.items() if k not in ('correlationId', 'handle')})
         for command, arguments in gateway.requests
-        if command.startswith('gw.db.cursor_')
+        if command.startswith('db.cursor_')
     ]
-
-
-def test_a_cursor_reads_its_pages_lazily_one_fetch_each(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': ['a']})
-    gateway.answer(
-        'gw.db.cursor_fetch',
-        {'rows': [{'a': 1}, {'a': 2}], 'done': False},
-        {'rows': [{'a': {'$decimal': '2.5'}}], 'done': True},
-    )
-    db = NodeDatabase('cid')
-    with db.cursor('SELECT a FROM t WHERE b = $1', [5], page_rows=2, timeout=12) as pages:
-        assert pages.columns == ['a']
-        # Opened now; nothing fetched until the iteration asks
-        assert [command for command, _ in _cursor_requests(gateway)] == ['gw.db.cursor_open']
-        first = next(pages)
-        assert first == [{'a': 1}, {'a': 2}]
-        assert [page for page in pages] == [[{'a': Decimal('2.5')}]]
-    assert _cursor_requests(gateway) == [
-        (
-            'gw.db.cursor_open',
-            {
-                'sql': 'SELECT a FROM t WHERE b = $1',
-                'params': [5],
-                'generated': False,
-                'rowMode': 'object',
-                'timeout': 12,
-            },
-        ),
-        ('gw.db.cursor_fetch', {'cursorId': 'c1', 'maxRows': 2}),
-        ('gw.db.cursor_fetch', {'cursorId': 'c1', 'maxRows': 2}),
-    ]
-    # Read to its end, the server closed it: the block's end sends nothing more
-    assert all(arguments.get('handle') == 'h1' for command, arguments in gateway.requests if command != 'gw.open')
-
-
-def test_a_cursor_closes_once_on_close_or_the_blocks_end(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []}, {'cursorId': 'c2', 'columns': []})
-    gateway.answer('gw.db.cursor_fetch', {'rows': [[1]], 'done': False})
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1', row_mode='array')
-    assert next(cursor) == [[1]]
-    cursor.close()
-    cursor.close()
-    with pytest.raises(StopIteration):
-        next(cursor)
-    with db.cursor('SELECT 2'):
-        pass
-    closes = [arguments for command, arguments in _cursor_requests(gateway) if command == 'gw.db.cursor_close']
-    assert closes == [{'cursorId': 'c1'}, {'cursorId': 'c2'}]
-
-
-def test_a_cursor_left_open_is_closed_when_collected(gateway):
-    import gc
-
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1')
-    del cursor
-    gc.collect()
-    assert ('gw.db.cursor_close', {'cursorId': 'c1'}) in _cursor_requests(gateway)
-
-
-def test_an_empty_last_page_ends_the_iteration(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', {'rows': [], 'done': True})
-    assert list(NodeDatabase('cid').cursor('SELECT a FROM empty')) == []
-
-
-def test_a_lost_handle_under_a_cursor_is_cursor_gone_and_not_reopened(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    gateway.answer('gw.db.cursor_fetch', _gone('the handle h1 is unknown'))
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1')
-    with pytest.raises(DoorQueryError) as caught:
-        next(cursor)
-    assert caught.value.kind == 'cursor_gone'
-    assert ('gw.open', None) == gateway.commands()[0] and gateway.commands().count(('gw.open', None)) == 1
-    # The cursor is over; nothing more is sent for it, and a later fetch is told why, never a silent end
-    with pytest.raises(DoorQueryError) as again:
-        next(cursor)
-    assert again.value.kind == 'cursor_gone' and str(again.value) == str(caught.value)
-    cursor.close()
-    assert [command for command, _ in _cursor_requests(gateway)] == ['gw.db.cursor_open', 'gw.db.cursor_fetch']
-
-
-def test_a_cursor_whose_handle_the_door_closed_is_gone_without_a_request(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    db = NodeDatabase('cid')
-    cursor = db.cursor('SELECT 1')
-    db.close()
-    sent = len(gateway.requests)
-    with pytest.raises(DoorQueryError) as caught:
-        next(cursor)
-    assert caught.value.kind == 'cursor_gone'
-    assert len(gateway.requests) == sent
-
-
-def test_the_servers_cursor_failures_pass_as_they_come(gateway):
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'c1', 'columns': []})
-    gateway.answer('gw.db.cursor_fetch', DoorQueryError('One row is larger than 64 MiB', kind='overflow'))
-    cursor = NodeDatabase('cid').cursor('SELECT 1')
-    with pytest.raises(DoorQueryError) as caught:
-        next(cursor)
-    assert caught.value.kind == 'overflow'
-
-
-def test_a_cursor_open_needs_a_positive_page_size_and_an_id(gateway):
-    db = NodeDatabase('cid')
-    for page_rows in (0, -1, 1.5, True):
-        with pytest.raises(ValueError):
-            db.cursor('SELECT 1', page_rows=page_rows)
-    gateway.answer('gw.db.cursor_open', {'columns': []})
-    with pytest.raises(DoorError):
-        db.cursor('SELECT 1')
 
 
 def test_schema_passes_the_keys_through(gateway):
     gateway.answer(
-        'gw.db.schema',
+        'db.schema',
         {
             'tables': {'t': [{'name': 'id', 'type': 'INTEGER', 'nullable': False}]},
             'primary_key': {'t': ['id']},
@@ -969,14 +849,12 @@ def test_schema_passes_the_keys_through(gateway):
 
 #: The two doors that hold a transaction, with an operation that runs in it.
 TRANSACTION_DOORS = [
-    pytest.param(
-        NodeDatabase, 'gw.db', lambda door: door.execute('UPDATE t SET n = 1'), 'gw.db.execute', id='database'
-    ),
+    pytest.param(NodeDatabase, 'db', lambda door: door.execute('UPDATE t SET n = 1'), 'db.execute', id='database'),
     pytest.param(
         NodeVector,
-        'gw.vec',
+        'vec',
         lambda door: door.upsert('docs', [{'objectId': 'a', 'chunkId': 0, 'content': 'x'}]),
-        'gw.vec.upsert',
+        'vec.upsert',
         id='vector',
     ),
 ]
@@ -993,10 +871,10 @@ def test_a_lost_answer_to_begin_closes_the_handle_and_no_transaction_is_open(gat
     assert door.in_transaction is False
     work(door)
     assert gateway.commands() == [
-        ('gw.open', None),
+        ('door.open', None),
         (f'{prefix}.begin', 'h1'),
-        ('gw.close', 'h1'),
-        ('gw.open', None),
+        ('door.close', 'h1'),
+        ('door.open', None),
         (command, 'h2'),
     ]
 
@@ -1016,7 +894,7 @@ def test_a_lost_answer_inside_the_transaction_is_lost_and_the_next_work_is_outsi
     assert caught.value.kind == 'lost' and 'how it' in str(caught.value)
     assert door.in_transaction is False
     work(door)
-    assert gateway.commands()[2:] == [(command, 'h1'), ('gw.close', 'h1'), ('gw.open', None), (command, 'h2')]
+    assert gateway.commands()[2:] == [(command, 'h1'), ('door.close', 'h1'), ('door.open', None), (command, 'h2')]
 
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
@@ -1028,7 +906,7 @@ def test_a_lost_answer_to_commit_says_it_may_have_committed(gateway, cls, prefix
     with pytest.raises(DoorQueryError) as caught:
         door.commit()
     assert caught.value.kind == 'lost' and 'may have been applied' in str(caught.value)
-    assert door.in_transaction is False and ('gw.close', 'h1') in gateway.commands()
+    assert door.in_transaction is False and ('door.close', 'h1') in gateway.commands()
 
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
@@ -1040,24 +918,24 @@ def test_a_lost_answer_outside_a_transaction_keeps_the_handle(gateway, cls, pref
         work(door)
     assert not isinstance(caught.value, DoorQueryError)
     work(door)
-    assert gateway.commands() == [('gw.open', None), (command, 'h1'), (command, 'h1')]
+    assert gateway.commands() == [('door.open', None), (command, 'h1'), (command, 'h1')]
 
 
 @pytest.mark.parametrize('sql', ['BEGIN', 'start transaction;', 'BEGIN ISOLATION LEVEL SERIALIZABLE'])
 def test_a_lost_answer_to_a_begin_statement_closes_the_handle_as_begin_does(gateway, sql):
     # The server runs a bare BEGIN through execute as its own begin; the door closes the handle as it does for begin()
-    gateway.answer('gw.db.execute', ConnectionError('connection reset'))
+    gateway.answer('db.execute', ConnectionError('connection reset'))
     db = NodeDatabase('cid')
     with pytest.raises(DoorError, match='no transaction is open'):
         db.execute(sql)
     assert db.in_transaction is False
     db.execute('UPDATE t SET n = 1')
     assert gateway.commands() == [
-        ('gw.open', None),
-        ('gw.db.execute', 'h1'),
-        ('gw.close', 'h1'),
-        ('gw.open', None),
-        ('gw.db.execute', 'h2'),
+        ('door.open', None),
+        ('db.execute', 'h1'),
+        ('door.close', 'h1'),
+        ('door.open', None),
+        ('db.execute', 'h2'),
     ]
 
 
@@ -1065,8 +943,8 @@ def test_a_lost_answer_to_a_begin_statement_closes_the_handle_as_begin_does(gate
 def test_a_commit_or_rollback_statement_that_ran_ends_the_record_whatever_it_answered(gateway, sql):
     # The server runs a bare COMMIT or ROLLBACK through execute as its own commit or rollback, which ends the
     # transaction whatever it answers
-    gateway.answer('gw.db.begin', {'inTransaction': True})
-    gateway.answer('gw.db.execute', DoorQueryError('deferred constraint violated', 'query'))
+    gateway.answer('db.begin', {'inTransaction': True})
+    gateway.answer('db.execute', DoorQueryError('deferred constraint violated', 'query'))
     db = NodeDatabase('cid')
     db.begin()
     with pytest.raises(DoorQueryError):
@@ -1077,8 +955,8 @@ def test_a_commit_or_rollback_statement_that_ran_ends_the_record_whatever_it_ans
 @pytest.mark.parametrize('sql', ['ROLLBACK TO SAVEPOINT s', 'COMMIT AND CHAIN', 'SAVEPOINT s'])
 def test_a_statement_that_is_no_bare_end_keeps_the_record_on_a_query_error(gateway, sql):
     # The mutation pair: only a bare COMMIT or ROLLBACK ends the transaction
-    gateway.answer('gw.db.begin', {'inTransaction': True})
-    gateway.answer('gw.db.execute', DoorQueryError('no such savepoint', 'query'))
+    gateway.answer('db.begin', {'inTransaction': True})
+    gateway.answer('db.execute', DoorQueryError('no such savepoint', 'query'))
     db = NodeDatabase('cid')
     db.begin()
     with pytest.raises(DoorQueryError):
@@ -1092,7 +970,7 @@ def test_a_statement_full_of_unclosed_comment_marks_is_read_in_linear_time(gatew
     # The node reads every execute's statement before sending it, with no database timeout around the reading: a
     # literal holding thousands of /* with no */ is read at once, not once per mark (a refused statement is read)
     sql = f"{head} '{'/*a' * 12000}'"
-    gateway.answer('gw.db.execute', DoorQueryError('syntax error', 'query'))
+    gateway.answer('db.execute', DoorQueryError('syntax error', 'query'))
     db = NodeDatabase('cid')
     started = time.perf_counter()
     with pytest.raises(DoorQueryError):
@@ -1109,9 +987,9 @@ def test_a_commit_around_a_nested_comment_is_read_as_the_dialect_reads_it(gatewa
 
     sql = 'COMMIT /* a /* b */ a */'
     assert (transaction_verb(parse_statement(sql, dialect)) == 'commit') is ends
-    gateway.answer('gw.open', {'handle': 'h1', 'dialect': dialect})
-    gateway.answer('gw.db.begin', {'inTransaction': True})
-    gateway.answer('gw.db.execute', DoorQueryError('deferred constraint violated', 'query'))
+    gateway.answer('door.open', {'handle': 'h1', 'dialect': dialect})
+    gateway.answer('db.begin', {'inTransaction': True})
+    gateway.answer('db.execute', DoorQueryError('deferred constraint violated', 'query'))
     db = NodeDatabase('cid')
     db.begin()
     with pytest.raises(DoorQueryError):
@@ -1126,12 +1004,12 @@ def test_a_first_statement_is_read_in_the_dialect_its_open_answered(gateway):
 
     sql = 'BEGIN /* a /* b */'
     assert transaction_verb(parse_statement(sql, 'sqlite')) == 'begin'
-    gateway.answer('gw.open', {'handle': 'h1', 'dialect': 'sqlite'})
-    gateway.answer('gw.db.execute', ConnectionError('connection reset'))
+    gateway.answer('door.open', {'handle': 'h1', 'dialect': 'sqlite'})
+    gateway.answer('db.execute', ConnectionError('connection reset'))
     db = NodeDatabase('cid')
     with pytest.raises(DoorError, match='no transaction is open'):
         db.execute(sql)
-    assert gateway.commands() == [('gw.open', None), ('gw.db.execute', 'h1'), ('gw.close', 'h1')]
+    assert gateway.commands() == [('door.open', None), ('db.execute', 'h1'), ('door.close', 'h1')]
 
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
@@ -1142,7 +1020,7 @@ def test_a_refusal_inside_the_transaction_keeps_the_handle_and_the_record(gatewa
     door.begin()
     with pytest.raises(DoorRefused):
         work(door)
-    assert door.in_transaction is True and ('gw.close', 'h1') not in gateway.commands()
+    assert door.in_transaction is True and ('door.close', 'h1') not in gateway.commands()
 
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
@@ -1183,8 +1061,8 @@ def test_aborted_keeps_the_transaction_and_its_end_clears_it(gateway, cls, prefi
 
 @pytest.mark.parametrize('kind', ['aborted_commit', 'not_committed', 'lost', 'no_transaction', 'no_transaction_work'])
 def test_the_kinds_that_end_the_transaction_clear_the_vector_doors_record(gateway, kind):
-    gateway.answer('gw.vec.begin', {'inTransaction': True})
-    gateway.answer('gw.vec.upsert', DoorQueryError('ended', kind))
+    gateway.answer('vec.begin', {'inTransaction': True})
+    gateway.answer('vec.upsert', DoorQueryError('ended', kind))
     vec = NodeVector('cid')
     vec.begin()
     with pytest.raises(DoorQueryError):
@@ -1209,12 +1087,12 @@ def test_a_busy_commit_or_rollback_ends_nothing_and_the_next_work_names_the_same
     assert door.in_transaction is True
     work(door)
     assert gateway.commands() == [
-        ('gw.open', None),
+        ('door.open', None),
         (f'{prefix}.begin', 'h1'),
         (f'{prefix}.{ending}', 'h1'),
         (command, 'h1'),
     ]
-    assert ('gw.close', 'h1') not in gateway.commands()
+    assert ('door.close', 'h1') not in gateway.commands()
 
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
@@ -1235,127 +1113,24 @@ def test_busy_on_work_inside_the_transaction_keeps_the_record_and_the_handle(gat
 
 def test_busy_on_the_graph_door_keeps_its_handle(gateway):
     # On every door: the graph door has no transaction, and busy forgets nothing either
-    gateway.answer('gw.graph.query', DoorQueryError('every worker was busy; it never ran', 'busy'))
+    gateway.answer('graph.query', DoorQueryError('every worker was busy; it never ran', 'busy'))
     graph = NodeGraph('cid')
     with pytest.raises(DoorQueryError):
         graph.query('RETURN 1')
     graph.query('RETURN 1')
-    assert gateway.commands() == [('gw.open', None), ('gw.graph.query', 'h1'), ('gw.graph.query', 'h1')]
-
-
-def test_a_busy_cursor_fetch_keeps_the_cursor_and_any_other_failure_ends_it(gateway):
-    # Failing first: the cursor ended itself on any failure, so a fetch that never ran orphaned the server's
-    # cursor and the node lost the rest of its result
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'k1', 'columns': ['a']})
-    gateway.answer(
-        'gw.db.cursor_fetch',
-        DoorQueryError('every worker was busy; it never ran', 'busy'),
-        {'rows': [{'a': 1}], 'done': True},
-    )
-    with NodeDatabase('cid').cursor('SELECT a FROM t') as pages:
-        with pytest.raises(DoorQueryError):
-            next(pages)
-        assert next(pages) == [{'a': 1}]
-    # The mutation pair: a failure that ran (the server closed the cursor) ends it here too
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'k2', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorQueryError('it failed while reading', 'cursor_gone'))
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorQueryError):
-        next(pages)
-    sent = len(gateway.requests)
-    # Ended, and said so again: never a silent end, which would read as every row received; nothing sent
-    with pytest.raises(DoorQueryError, match='it failed while reading'):
-        next(pages)
-    assert len(gateway.requests) == sent
-
-
-def test_a_fetch_whose_rows_never_arrived_closes_the_cursor_and_every_later_fetch_says_so(gateway):
-    # The node's side: the listener answered, but the reply never reached the node (the
-    # connection dropped, or it came after DOOR_REPLY_TIMEOUT). The server may have moved the cursor past those
-    # rows, so the node closes it there and never reads on: a later fetch is told why, not a silent end
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'k3', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorError('the connection to the doors listener dropped'))
-    gateway.answer('gw.db.cursor_close', {})
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorError, match='dropped'):
-        next(pages)
-    assert ('gw.db.cursor_close', {'cursorId': 'k3'}) in _cursor_requests(gateway)
-    sent = len(gateway.requests)
-    with pytest.raises(DoorQueryError) as later:
-        next(pages)
-    assert later.value.kind == 'cursor_gone'
-    assert 'did not arrive (the connection to the doors listener dropped)' in str(later.value)
-    assert 'open the cursor again' in str(later.value)
-    assert len(gateway.requests) == sent
-
-
-def test_a_memory_refusal_that_ended_the_cursor_is_raised_again_as_a_memory_refusal(gateway):
-    # Failing first: the first fetch raised DoorMemoryError, every later one a plain DoorQueryError,
-    # so a node that reopens on DoorMemoryError met the plain class on its next next()
-    from rocketlib import DoorMemoryError
-
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'm1', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorMemoryError("The server's memory for door results is full", 'cursor_gone'))
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorMemoryError) as first:
-        next(pages)
-    sent = len(gateway.requests)
-    for _ in range(2):
-        with pytest.raises(DoorMemoryError) as later:
-            next(pages)
-        assert type(later.value) is DoorMemoryError
-        assert later.value.kind == first.value.kind == 'cursor_gone' and str(later.value) == str(first.value)
-    assert len(gateway.requests) == sent
-    # The mutation pair: a plain failure stays plain
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'm2', 'columns': ['a']})
-    gateway.answer('gw.db.cursor_fetch', DoorQueryError('it failed while reading', 'cursor_gone'))
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    for _ in range(2):
-        with pytest.raises(DoorQueryError) as plain:
-            next(pages)
-        assert type(plain.value) is DoorQueryError
-
-
-@pytest.mark.parametrize('done', [False, True])
-def test_a_page_that_cannot_be_decoded_ends_the_cursor_and_is_never_read_past(gateway, done):
-    # Failing first: done was taken before the decode, and a decode error was no DoorError, so the
-    # cursor stayed readable: the next next() read the NEXT page (the failed page's rows lost), or, when the failed
-    # page carried done, ended in a silent StopIteration
-    gateway.answer('gw.db.cursor_open', {'cursorId': 'd1', 'columns': ['a']})
-    gateway.answer(
-        'gw.db.cursor_fetch',
-        {'rows': [{'a': {'$decimal': 'not a number'}}], 'done': done},
-        {'rows': [{'a': 2}], 'done': True},
-    )
-    gateway.answer('gw.db.cursor_close', {})
-    pages = NodeDatabase('cid').cursor('SELECT a FROM t')
-    with pytest.raises(DoorQueryError) as caught:
-        next(pages)
-    assert caught.value.kind == 'cursor_gone' and 'could not be read here (InvalidOperation)' in str(caught.value)
-    assert 'open the cursor again' in str(caught.value) and 'not a number' not in str(caught.value)
-    # Closed on the server unless the page said it was the last (the server closed that one itself)
-    closes = [arguments for command, arguments in _cursor_requests(gateway) if command == 'gw.db.cursor_close']
-    assert closes == ([] if done else [{'cursorId': 'd1'}])
-    sent = len(gateway.requests)
-    # Never readable again: told why, in the same words, never the next page, never a silent end
-    for _ in range(2):
-        with pytest.raises(DoorQueryError) as later:
-            next(pages)
-        assert later.value.kind == 'cursor_gone' and str(later.value) == str(caught.value)
-    pages.close()
-    assert len(gateway.requests) == sent
+    assert gateway.commands() == [('door.open', None), ('graph.query', 'h1'), ('graph.query', 'h1')]
 
 
 def test_a_vector_handle_carried_into_another_binding_is_forgotten_with_its_transaction(gateway):
     binding = ['cid-1']
-    gateway.answer('gw.vec.begin', {'inTransaction': True})
+    gateway.answer('vec.begin', {'inTransaction': True})
     vec = NodeVector(lambda: binding[0])
     vec.begin()
     assert vec.in_transaction is True
     binding[0] = 'cid-2'
     vec.info('docs')
     assert vec.in_transaction is False
-    assert [arguments['correlationId'] for command, arguments in gateway.requests if command == 'gw.open'] == [
+    assert [arguments['correlationId'] for command, arguments in gateway.requests if command == 'door.open'] == [
         'cid-1',
         'cid-2',
     ]
@@ -1366,7 +1141,7 @@ def test_a_vector_handle_carried_into_another_binding_is_forgotten_with_its_tran
 
 def test_paths_returns_the_servers_paths_map(gateway):
     # The reply is {paths: {...}}; the node's objdir reads {parent: objectId}
-    gateway.answer('gw.vec.paths', {'paths': {'/a': 'o1', '': 'o2'}})
+    gateway.answer('vec.paths', {'paths': {'/a': 'o1', '': 'o2'}})
     assert NodeVector('cid').paths('docs') == {'/a': 'o1', '': 'o2'}
 
 
@@ -1377,7 +1152,7 @@ def test_a_null_offset_is_zero(gateway):
     vec.keyword('docs', 'x', offset=None)
     vec.list('docs', offset=None)
     vec.paths('docs', offset=None)
-    offsets = [arguments['offset'] for command, arguments in gateway.requests if command != 'gw.open']
+    offsets = [arguments['offset'] for command, arguments in gateway.requests if command != 'door.open']
     assert offsets == [0, 0, 0, 0]
 
 
@@ -1390,16 +1165,16 @@ def test_chunks_come_without_embeddings_unless_asked(gateway):
     vec.search('docs', [1.0], with_embeddings=True)
     vec.keyword('docs', 'x', with_embeddings=True)
     vec.get('docs', with_embeddings=True)
-    flags = [arguments['withEmbeddings'] for command, arguments in gateway.requests if command != 'gw.open']
+    flags = [arguments['withEmbeddings'] for command, arguments in gateway.requests if command != 'door.open']
     assert flags == [False, False, False, True, True, True]
 
 
 def test_info_counts_only_when_asked_and_answers_the_body(gateway):
-    gateway.answer('gw.vec.info', {'exists': True, 'dims': 3, 'model': 'm', 'setupRows': 1}, {'count': 7})
+    gateway.answer('vec.info', {'exists': True, 'dims': 3, 'model': 'm', 'setupRows': 1}, {'count': 7})
     vec = NodeVector('cid')
     assert vec.info('docs') == {'exists': True, 'dims': 3, 'model': 'm', 'setupRows': 1}
     assert vec.info('docs', count=True) == {'count': 7}
-    counts = [arguments['count'] for command, arguments in gateway.requests if command == 'gw.vec.info']
+    counts = [arguments['count'] for command, arguments in gateway.requests if command == 'vec.info']
     assert counts == [False, True]
 
 
@@ -1414,31 +1189,31 @@ def warned(monkeypatch):
 def test_a_graph_replys_warnings_reach_the_pipeline_once_per_door(gateway, warned):
     # rocketride_graph warned the pipeline of an AGE version without rules of its own
     text = 'no Cypher rules for Apache AGE 9.9.9; using the strict AGE 1.5.0 rules'
-    gateway.answer('gw.graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
-    gateway.answer('gw.graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
-    gateway.answer('gw.graph.query', {'columns': [], 'rows': [], 'more': False, 'warnings': [text]})
+    gateway.answer('graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
+    gateway.answer('graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
+    gateway.answer('graph.query', {'columns': [], 'rows': [], 'more': False, 'warnings': [text]})
     graph = NodeGraph('cid')
     graph.info()
     graph.info()
     graph.query('MATCH (n) RETURN n')
     assert warned == [text]
     # Another door (another scope) gives it once of its own
-    gateway.answer('gw.graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
+    gateway.answer('graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
     graph.team.info()
     assert warned == [text, text]
 
 
 def test_a_reply_without_warnings_gives_none(gateway, warned):
-    gateway.answer('gw.graph.info', {'engine': 'age', 'version': '1.5.0'})
+    gateway.answer('graph.info', {'engine': 'age', 'version': '1.5.0'})
     NodeGraph('cid').info()
     assert warned == []
 
 
 # ==== Loopback: rocketlib against the REAL backends ===============================
 #
-# door_request runs in this process: gw.open builds the real backend for the door (DatabaseBackend and
+# door_request runs in this process: door.open builds the real backend for the door (DatabaseBackend and
 # VectorBackend on SQLite files in tmp_path, GraphBackend on a stand-in psycopg2 connection), every operation is
-# its call(), and the failures map as the doors listener and the client map them. So every door method is read
+# its call(), and the failures map as the doors service and the client map them. So every door method is read
 # against the body the backend really answers, not a hand-written one.
 
 #: The AGE version the stand-in database reports: one without Cypher rules of its own, so it warns.
@@ -1503,11 +1278,7 @@ class _AgeConnection:
         self.closed = 1
 
     def answer(self, text, binds):
-        """The rows a statement returns: the AGE version, the graphs created, two names for every Cypher read.
-
-        A Cypher read is the backend's byte-guarded select (``graph._size_guarded``), so each of its rows ends
-        in the guard's flag that the result passed the cap; these two never do.
-        """
+        """The rows a statement returns: the AGE version, the graphs created, two names for every Cypher read."""
         if 'extversion' in text:
             return [(AGE_VERSION,)]
         if 'create_graph' in text:
@@ -1519,8 +1290,9 @@ class _AgeConnection:
             return [(1,)] if binds[0] in self.graphs else []
         if 'ag_catalog.ag_graph ORDER BY name' in text:
             return [(name,) for name in sorted(self.graphs)]
-        if 'cypher(' in text and not text.startswith('EXPLAIN'):
-            return [('"Ann"', False), ('"Bob"', False)]
+        # The graph backend sends each statement after its time bound (SET LOCAL statement_timeout = <ms>; ...)
+        if 'cypher(' in text and 'EXPLAIN ' not in text:
+            return [('"Ann"',), ('"Bob"',)]
         return None
 
 
@@ -1528,13 +1300,11 @@ class _Loopback:
     """A gateway whose door_request runs the real backends, mapping failures as the listener and the client do."""
 
     def __init__(self, tmp_path, monkeypatch):
-        from ai.egress.doors import encode_message
-        from ai.egress.doors import graph as graph_backend
-        from ai.egress.doors.backend import DoorQueryFailure, DoorRefusal, Target
+        from ai.doors import graph as graph_backend
+        from ai.doors.backend import DoorQueryFailure, DoorRefusal, Target
 
-        self._encode = encode_message
-        from ai.egress.doors.database import DatabaseBackend
-        from ai.egress.doors.vector import VectorBackend
+        from ai.doors.database import DatabaseBackend
+        from ai.doors.vector import VectorBackend
 
         self._refusal, self._failure = DoorRefusal, DoorQueryFailure
         self.requests = []
@@ -1573,22 +1343,20 @@ class _Loopback:
         self.requests.append((command, dict(arguments)))
         args = {key: value for key, value in arguments.items() if key not in ('correlationId', 'handle')}
         try:
-            if command == 'gw.open':
+            if command == 'door.open':
                 backend = self._build[args['door']]()
                 self._opened += 1
                 handle = f'h{self._opened}'
                 self.handles[handle] = backend
                 return {'handle': handle, 'dialect': backend.dialect}, None
-            if command == 'gw.close':
+            if command == 'door.close':
                 backend = self.handles.pop(arguments['handle'], None)
                 if backend is not None:
                     backend.close()
                 return {}, None
-            op = command.split('.', 2)[2]
+            op = command.split('.', 1)[1]
             body, payload = self.handles[arguments['handle']].call(op, args, data)
-            # As the listener frames the body and the client reads it: rows a backend keeps as their JSON (RawJSON,
-            # the graph door's) reach the node decoded, as every other value does
-            return json.loads(self._encode(body)[4:]), payload
+            return json.loads(json.dumps(body)), payload
         except self._refusal as e:
             refused = DoorRefused(str(e))
             if getattr(e, 'kind', None):
@@ -1609,9 +1377,10 @@ class _Loopback:
 def loopback(tmp_path, monkeypatch):
     """Install the loopback gateway; every backend it built is closed after."""
     gateway = _Loopback(tmp_path, monkeypatch)
-    setNodeGateway(gateway)
+    # Read at each request, so a test may stand in front of the gateway's own door_request
+    setNodeChannel(lambda command, arguments, data=None: gateway.door_request(command, arguments, data))
     yield gateway
-    _test_gateway(None, unset=True)
+    setNodeChannel(None)
     gateway.close()
 
 
@@ -1641,10 +1410,7 @@ def test_loopback_database_every_method_on_the_real_backend(loopback):
     db.execute("INSERT INTO notes VALUES (3, 'kept')")
     db.commit()
     assert db.in_transaction is False
-    # A cursor reads the whole result, page by page
-    with db.cursor('SELECT id FROM notes ORDER BY id', page_rows=1) as pages:
-        assert pages.columns == ['id']
-        assert [row for page in pages for row in page] == [{'id': 1}, {'id': 3}]
+    assert db.read('SELECT id FROM notes ORDER BY id')['rows'] == [{'id': 1}, {'id': 3}]
     db.close()
     assert loopback.handles == {}
 
@@ -1660,8 +1426,10 @@ def test_loopback_database_refuses_a_chain_and_transaction_control(loopback):
     assert db.read('SELECT count(*) AS n FROM t')['rows'] == [{'n': 0}]
 
 
-def test_loopback_a_timeout_in_the_transaction_keeps_it_open_until_its_end(loopback):
-    # End to end on SQLite: aborted keeps in_transaction, nothing runs alone after it, the commit is refused
+def test_loopback_a_timeout_in_the_transaction_ends_it_and_nothing_of_it_is_committed(loopback):
+    # End to end on SQLite: a statement stopped for time inside the transaction rolls the whole transaction back,
+    # the node is told so (not_committed), and what it sends next is refused until it acknowledges that: a
+    # statement run then would be outside the transaction and saved by itself
     db = NodeDatabase('cid')
     db.execute('CREATE TABLE t (n INTEGER)')
     db.begin()
@@ -1669,14 +1437,45 @@ def test_loopback_a_timeout_in_the_transaction_keeps_it_open_until_its_end(loopb
     endless = 'INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c'
     with pytest.raises(DoorQueryError) as caught:
         db.execute(endless, timeout=0.3)
-    assert caught.value.kind == 'aborted' and db.in_transaction is True
-    with pytest.raises(DoorQueryError) as again:
+    assert caught.value.kind == 'not_committed' and db.in_transaction is False
+    with pytest.raises(DoorQueryError) as later:
         db.execute('INSERT INTO t VALUES (2)')
-    assert again.value.kind == 'aborted' and db.in_transaction is True
+    assert later.value.kind == 'aborted' and db.in_transaction is False
+    # The commit is the acknowledgment, and says nothing was committed; the door works again after it
     with pytest.raises(DoorQueryError) as commit:
         db.commit()
     assert commit.value.kind == 'aborted_commit' and db.in_transaction is False
     assert db.read('SELECT count(*) AS n FROM t')['rows'] == [{'n': 0}]
+    with pytest.raises(DoorQueryError) as again:
+        db.commit()
+    assert again.value.kind == 'no_transaction' and db.in_transaction is False
+
+
+def test_loopback_a_statement_sqlite_rolled_the_transaction_back_with_ends_the_nodes_record_too(loopback):
+    # SQLite's INSERT OR ROLLBACK ends the whole transaction with the failed statement. The node's record of the
+    # transaction follows the server's: none is open, so begin opens a new one there (and acknowledges the end),
+    # and a generated read reaches the server, which refuses it until the end is acknowledged
+    from ai.common.database.door_session import DoorSqlSession
+    from ai.common.database.db_connection import TransactionAbortedError, TransactionNotCommittedError
+
+    db = NodeDatabase('cid')
+    session = DoorSqlSession(db, name='user')
+    db.execute('CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)')
+    session.begin()
+    session.execute("INSERT INTO t VALUES (1, 'a')", None, 'object', 10)
+    with pytest.raises(TransactionNotCommittedError) as caught:
+        session.execute("INSERT OR ROLLBACK INTO t VALUES (1, 'dup')", None, 'object', 10)
+    # The database's own words travel with the end of the transaction
+    assert 'UNIQUE' in str(caught.value) and 'rolled back the whole transaction' in str(caught.value)
+    assert db.in_transaction is False and session.in_transaction is False
+    with pytest.raises(TransactionAbortedError, match='ended in a failure'):
+        session.read('SELECT count(*) AS n FROM t')
+    # begin acknowledges the end and opens a new transaction, which commits as any other
+    session.begin()
+    assert db.in_transaction is True
+    session.execute("INSERT INTO t VALUES (2, 'b')", None, 'object', 10)
+    session.finish(commit=True)
+    assert session.read('SELECT id FROM t') == [{'id': 2}]
 
 
 def _chunk(object_id, chunk_id, content, embedding, parent):
@@ -1730,7 +1529,7 @@ def test_loopback_vector_every_method_on_the_real_backend(loopback):
 def test_loopback_render_never_joins_two_versions_of_an_object(loopback, monkeypatch):
     # The real backend, pages of three characters: another writer replaces the object after the first page is read.
     # Failing first: the second and third pages came from the new rows, joined to the old first page ('abcXYZrst')
-    from ai.egress.doors import vector
+    from ai.doors import vector
 
     monkeypatch.setattr(vector, 'RENDER_PAGE_CHARS', 3)
     vec, writer = NodeVector('cid'), NodeVector('cid')
@@ -1740,11 +1539,11 @@ def test_loopback_render_never_joins_two_versions_of_an_object(loopback, monkeyp
     pages = []
 
     def door_request(command, arguments, data=None):
-        if command == 'gw.vec.render':
+        if command == 'vec.render':
             # Recorded as asked: a refused page raises out of the real request
             pages.append((arguments['offset'], arguments.get('version')))
         answer = real(command, arguments, data)
-        if command == 'gw.vec.render' and len(pages) == 1:
+        if command == 'vec.render' and len(pages) == 1:
             writer.delete('docs', ['a'])
             writer.upsert(
                 'docs',
@@ -1781,7 +1580,7 @@ def test_loopback_vector_transaction_spans_a_sliced_upsert(loopback):
 
 
 def test_loopback_graph_every_method_on_the_real_backend(loopback, warned):
-    from ai.egress.doors import graph as graph_backend
+    from ai.doors import graph as graph_backend
 
     graph = NodeGraph('cid')
     assert graph.ensure('g1') == {'created': True}

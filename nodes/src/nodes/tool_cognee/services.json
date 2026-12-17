@@ -1,7 +1,7 @@
 {
 	"title": "Cognee",
 	"version": "1.0.0",
-	"protocol": "tool_cognee://",
+	"protocol": "rocketride.tool_cognee://",
 	"permission": "write",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

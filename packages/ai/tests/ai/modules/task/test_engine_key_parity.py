@@ -43,10 +43,10 @@ MODULE_PATH = Path(engine_key_module.__file__).resolve()
 #: A resolved fixture: two components, wiring out of file order.
 FIXTURE = {
     'resolved_config': {
-        'webhook_1': {'type': 'webhook', 'mode': 'Source'},
+        'webhook_1': {'type': 'rocketride.webhook', 'mode': 'Source'},
         'prompt_1': {'instructions': ['Be brief.'], 'depth': 2},
     },
-    'types': {'webhook_1': 'webhook', 'prompt_1': 'prompt'},
+    'types': {'webhook_1': 'rocketride.webhook', 'prompt_1': 'rocketride.prompt'},
     'components': [
         {'id': 'webhook_1'},
         {
@@ -129,7 +129,7 @@ def test_avoid_mocks_is_part_of_the_content_identity():
     """A spec that strips RR_MOCK from its engine (avoidMocks) is another engine."""
     from ai.modules.task.engine_key import content_hash, engine_content
 
-    parts = dict(types={'a': 'webhook'}, connections={'a': connections_of({})}, source='a')
+    parts = dict(types={'a': 'rocketride.webhook'}, connections={'a': connections_of({})}, source='a')
     assert content_hash(**parts) == content_hash(**parts, avoid_mocks=False)
     assert content_hash(**parts) != content_hash(**parts, avoid_mocks=True)
 
@@ -137,7 +137,7 @@ def test_avoid_mocks_is_part_of_the_content_identity():
         """A one-line catalog stand-in: every component resolves to its stored config, a request source."""
         return stored, 'request'
 
-    spec = {'schema': 2, 'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}], 'source': 'a'}
+    spec = {'schema': 2, 'components': [{'id': 'a', 'provider': 'rocketride.webhook', 'config': {}}], 'source': 'a'}
     plain = engine_content(spec, 'a', facts)
     mocked = engine_content({**spec, 'avoidMocks': True}, 'a', facts)
     assert (plain.avoid_mocks, mocked.avoid_mocks) == (False, True)
@@ -156,8 +156,13 @@ def test_configuration_is_out_of_the_engine_key_and_kept_for_the_control():
         'schema': 2,
         'source': 'a',
         'components': [
-            {'id': 'a', 'provider': 'webhook', 'config': {}},
-            {'id': 'b', 'provider': 'prompt', 'config': {'instructions': 'dry'}, 'input': [{'lane': 'x', 'from': 'a'}]},
+            {'id': 'a', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'b',
+                'provider': 'rocketride.prompt',
+                'config': {'instructions': 'dry'},
+                'input': [{'lane': 'x', 'from': 'a'}],
+            },
         ],
     }
     other = {
@@ -166,7 +171,10 @@ def test_configuration_is_out_of_the_engine_key_and_kept_for_the_control():
     }
     dry, wet = engine_content(spec, 'a', facts), engine_content(other, 'a', facts)
     assert dry.content_hash == wet.content_hash
-    assert dry.config_by_index == [{'provider': 'webhook'}, {'provider': 'prompt', 'instructions': 'dry'}]
+    assert dry.config_by_index == [
+        {'provider': 'rocketride.webhook'},
+        {'provider': 'rocketride.prompt', 'instructions': 'dry'},
+    ]
     assert dry.stored_by_index == [{}, {'instructions': 'dry'}]
     assert wet.config_by_index[1]['instructions'] == 'wet'
     assert dry.resolved_config['b'] is dry.config_by_index[1]

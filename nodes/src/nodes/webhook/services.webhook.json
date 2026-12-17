@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "webhook://",
+	"protocol": "rocketride.webhook://",
 	"permission": "read",
 	//
 	// Required:

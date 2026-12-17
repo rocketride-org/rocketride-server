@@ -55,8 +55,6 @@ SUMMARY_FIELDS = (
     'sourceKind',
     # The most the node can do with any settings: read, write or destructive
     'permission',
-    # The on-demand door Test a node declares: the canvas offers it from the summary
-    'probe',
 )
 
 #: The members of a resolved credentials block a summary keeps: the type, its name for people, the node's scopes

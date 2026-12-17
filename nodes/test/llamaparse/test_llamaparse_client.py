@@ -377,7 +377,7 @@ def test_the_service_declares_a_llamaparse_credential_and_no_key():
 
 
 def test_the_config_holds_no_key():
-    schema = rocketlib.getServiceSchema('llamaparse')
+    schema = rocketlib.getServiceSchema('rocketride.llamaparse')
     assert schema is not None, 'llamaparse is not registered with the engine'
     with pytest.raises(ConfigError, match='api_key'):
         resolveConfig(schema, {'api_key': 'llx-REAL-llamaparse-key'})
@@ -684,13 +684,16 @@ def test_a_refusal_is_named_when_the_sdk_raises_too(parser_module, sdk):
     assert refused.value.__cause__ is not None
 
 
-def test_a_failure_that_is_no_refusal_is_still_an_empty_result(parser_module):
+def test_a_failure_that_is_no_refusal_fails_the_parse_and_is_never_an_empty_result(parser_module):
+    """A 500 the SDK swallows into no documents, its retry too, fails the parse: it is no blank document."""
     with _Upstream() as upstream:
         upstream.answers['upload'] = (500, {}, {'detail': 'boom'})
         parser = _parser(parser_module, _LlamaParse, upstream)
-        result = parser.parse(b'%PDF-1.7 a', 'a.pdf')
+        with pytest.raises(parser_module.LlamaParseFailed, match='returned no document'):
+            parser.parse(b'%PDF-1.7 a', 'a.pdf')
 
-    assert result['text'] == ''
+    # The upload and the retry's upload, both answered 500
+    assert [request['path'].rsplit('/', 1)[-1] for request in upstream.requests] == ['upload', 'upload']
 
 
 #: LlamaParse's refusal of a request's key.
@@ -768,9 +771,10 @@ def test_the_sdks_print_of_a_failed_parse_goes_to_the_debug_log_sanitized_never_
         upstream.answers['upload'] = (422, {}, echo)
         parser = _parser(parser_module, sdk, upstream, settings)
         capsys.readouterr()
-        result = parser.parse(b'%PDF-1.7 a', 'a.pdf')
+        # The SDK swallowed the failure into no documents, so the parse fails
+        with pytest.raises(parser_module.LlamaParseFailed):
+            parser.parse(b'%PDF-1.7 a', 'a.pdf')
 
-    assert result['text'] == ''
     assert capsys.readouterr().out == ''
     assert "LlamaParse SDK: Error while parsing the file '<bytes/buffer>': Exception" in lines
     for name, value in _SECRETS.items():
@@ -833,7 +837,7 @@ class _TextLanes(_Lanes):
 class _Settings(dict):
     """A call's resolved settings as the IGlobal reads them: the values, and the node's provider."""
 
-    node = SimpleNamespace(provider='llamaparse')
+    node = SimpleNamespace(provider='rocketride.llamaparse')
 
 
 def _logged(monkeypatch, *modules) -> List[str]:
@@ -849,7 +853,8 @@ def test_no_log_line_or_lane_holds_a_value_of_the_blocks_secrets(parser_module, 
     A job LlamaParse refuses with a 422 echoing the submitted webhook URL and key, the SDK raising its answer.
 
     The client's arguments are logged by name, the SDK's error only sanitized,
-    and the text lane carries the empty-result note, never the error's body.
+    and the object fails with the node's sentence and the error's sanitized
+    words; no lane receives anything, the error's body least of all.
     """
     # The SDK the IGlobal imports is the stand-in, so the IGlobal's own log line of the arguments runs too
     sdk_module = ModuleType('llama_parse')
@@ -890,9 +895,11 @@ def test_no_log_line_or_lane_holds_a_value_of_the_blocks_secrets(parser_module, 
         assert all(value not in line for line in lines), name
         assert value not in written, name
     assert 'hook0123456789' not in ''.join(lines) and 'proxy0123' not in ''.join(lines)
-    # The text lane holds the empty-result note, never the error's body
-    assert 'Failed to parse' not in written and 'did not answer' not in written
-    assert codes == []
+    # The parse failed: the object fails naming it, its secrets removed, and nothing is written
+    assert instance.instance.written == []
+    assert len(codes) == 1 and codes[0].startswith('LlamaParse: the document could not be parsed (Exception)')
+    for name, value in _SECRETS.items():
+        assert value not in codes[0], name
 
 
 def test_an_error_while_handling_a_document_fails_it_with_a_fixed_sentence_and_writes_nothing(
@@ -987,7 +994,7 @@ def test_the_api_base_is_the_custom_endpoint_else_the_regions(parser_module, fie
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.glob('*.py'):
-        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
+        assert 'ai.credentials' not in source.read_text(encoding='utf-8'), source.name
 
 
 # =============================================================================
@@ -1102,7 +1109,9 @@ def test_a_parse_that_outlasts_the_wait_is_stopped_and_its_client_closed(parser_
         client = _StuckLlamaParse(**parser_module.llama_parse_args({}, _KEY, upstream.url(_BASE)))
         parser = parser_module.Parser('llamaparse', {}, client, process)
         started = time.monotonic()
-        result = parser.parse(b'%PDF-1.7 a', 'a.pdf')
+        # The parse fails naming the wait; it is never an empty result
+        with pytest.raises(parser_module.LlamaParseFailed, match='did not finish the parse within 0.5 seconds'):
+            parser.parse(b'%PDF-1.7 a', 'a.pdf')
         elapsed = time.monotonic() - started
         (worker,) = process.threads
 
@@ -1111,7 +1120,6 @@ def test_a_parse_that_outlasts_the_wait_is_stopped_and_its_client_closed(parser_
         polls = len(upstream.requests)
         assert polls >= 2
 
-    assert result['text'] == '' and 'timeout' in result['parsing_metadata']['error']
     assert elapsed < 0.5 + 5
     (http,) = client.sent_through
     assert http.is_closed

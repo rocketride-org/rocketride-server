@@ -92,14 +92,57 @@ caller:
 agent_1 → (answers lane) → guardrails_1 → target_1 (response)
 ```
 
+A guardrails node checks what passes through it, so this one checks answers
+only: the question reaches `agent_1` without passing it, and under every
+profile the checks on questions (prompt injection, oversized input) do not
+run. To check questions too, add a second `guardrails` node on the
+`questions` lane, between the caller and `agent_1`.
+
+On the `questions` lane the node checks a question's text, its context
+and, when the question carries its conversation as `messages`,
+the last message (its text and tool results). It passes the rest on
+unchecked: the question's instructions, its documents and the earlier
+conversation (`history`, or the messages before the last). A
+[`prompt`](/nodes/prompt) node carries forward the whole question it
+receives, so the instructions and documents a caller puts on a question
+reach the model through it, and a guardrails node on the `questions` lane
+does not check them. The answer they lead to still goes through the checks
+of a guardrails node on the `answers` lane before it reaches the caller.
+
 The guardrails node can check for:
 
-- Harmful or policy-violating content.
-- Outputs that fail a format constraint (e.g. must be valid JSON).
-- Answers that contain PII when they should not.
+- Prompt injection in questions, and PII in answers. **Basic** and **Strict**
+  always run both; under **Custom** each has its own switch, on by default,
+  and a check that is switched off does not run.
+- Harmful content, ungrounded answers and oversized input (the **Strict**
+  profile, or each one switched on under **Custom**). Oversized input has no
+  switch under Custom: it is checked once **Max input length (chars)** or
+  **Max tokens (estimate)** is set above 0, and both are 0 there by default.
+- Outputs that fail a format constraint (`json`, `markdown`, `bullet_list` or
+  `numbered_list`), set under **Strict** or **Custom**.
 
-If a check fails, the guardrails node blocks the output. The pipeline run
-stops cleanly rather than returning an invalid answer to the caller.
+What a failed check does is the node's **Policy mode**. Under **Block** (the
+Strict profile's default) the node does not pass the question or answer on and
+logs a warning naming the rule; the run goes on, and the caller gets no answer
+from that output. Under **Warn** (the default of the Basic and Custom profiles)
+it logs the warning and passes the output on unchanged; under **Log** it passes
+it on. Choose Block when an answer a check fails must never reach the caller.
+
+Block acts only on what a check finds. The ungrounded-answer check compares an
+answer with the documents that have reached the node's `documents` lane by the
+time the answer is checked. With nothing wired to that lane, or when the
+answer arrives before any non-blank document has, the check is skipped and
+the answer passes that check, under any policy mode; the node's other checks
+still run on it and can still withhold it. Wire the retrieved documents to the
+guardrails node as well as the answers, upstream of the answer, so they
+arrive first.
+
+The check is a heuristic, not a guarantee. It looks for the words of each
+sentence of the answer in the documents and passes over sentences of 10
+characters or fewer, so a very short unsupported answer, or one that reuses the
+documents' words to say something they do not, can pass with the documents
+in hand. Use it to catch answers that drift from the sources, not as proof
+that an answer is supported.
 
 ## Limiting agent scope
 

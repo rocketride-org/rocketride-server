@@ -504,7 +504,6 @@ async def _permission(fn: Function, engine: Any, target: str, project: str, vers
     registry is then judged by the same rule (``pipe_permission``) over the components the engine
     lists to the caller. A caller the registry won't show it gets None.
     """
-    from ai.account.node_deploy import pipeline_node_name
     from ai.modules.task.interfaces import pipe_permission
 
     try:
@@ -519,7 +518,7 @@ async def _permission(fn: Function, engine: Any, target: str, project: str, vers
     services = (await engine.with_sdk(lambda sdk: sdk.get_services())).get('services') or {}
 
     async def lookup(provider: str) -> Optional[Dict[str, Any]]:
-        return services.get(str(pipeline_node_name(provider)))
+        return services.get(provider)
 
     return await pipe_permission(pipeline or {}, lookup)
 

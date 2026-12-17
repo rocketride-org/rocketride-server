@@ -1,7 +1,7 @@
 {
 	"title": "Chart (Chart.js)",
 	"version": "1.0.0",
-	"protocol": "tool_chartjs://",
+	"protocol": "rocketride.tool_chartjs://",
 	"permission": "read",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

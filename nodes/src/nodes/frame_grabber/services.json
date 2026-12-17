@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "frame_grabber://",
+	"protocol": "rocketride.frame_grabber://",
 	"permission": "read",
 	//
 	// Required:

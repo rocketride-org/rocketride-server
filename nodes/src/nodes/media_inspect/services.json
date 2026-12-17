@@ -1,7 +1,7 @@
 {
 	"title": "Media Toolkit: Inspect",
 	"version": "1.0.0",
-	"protocol": "media_inspect://",
+	"protocol": "rocketride.media_inspect://",
 	"permission": "read",
 	"classType": ["video"],
 	"capabilities": [],

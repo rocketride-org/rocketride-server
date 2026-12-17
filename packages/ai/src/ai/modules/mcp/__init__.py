@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from starlette.routing import Mount, Route
@@ -22,7 +22,7 @@ from . import auth
 from . import identity
 from . import ratelimit
 from .apps import origin_of
-from .engine import make_engine_client
+from .engine import client_transport, http_base_url, make_engine_client
 from .handlers import build_mcp_server
 from .registry import TaskRegistry
 
@@ -55,11 +55,6 @@ _PUBLIC_PROBE_PATHS = _ENDPOINT_PATHS + (
 # test doubles keep a plain ``public`` set. ``initModule``'s dev bypass already
 # writes to whichever is present, so the guard reads both the same way.
 _PUBLIC_PATTERN_ATTRS = ('_public_paths', 'public')
-
-# Engine URI schemes that put the caller's credential on the wire in the clear:
-# ``handle_mcp`` hands that credential to ``WsEngineClient``, which sends it in
-# the first DAP ``auth`` message.
-_CLEARTEXT_SCHEMES = ('ws://', 'http://')
 
 
 class _AsgiEndpoint:
@@ -222,18 +217,14 @@ def _claimed(claimants: List[str]) -> RuntimeError:
 def _base_url_from_uri(uri: str) -> str:
     """Normalize a configured ``rocketride_uri`` to its HTTP(S) origin.
 
-    ws(s):// becomes http(s)://, with no trailing slash. It works from the raw
-    configured string, so callers that only need the origin don't build a client.
+    The same ``http_base_url`` as ``WsEngineClient.base_url`` (``https`` when
+    the client connects with TLS, ``http`` otherwise, no trailing slash), from
+    the raw configured string so callers that only need the origin don't build a client.
     """
-    uri = uri or ''
-    if uri.startswith('ws://'):
-        uri = 'http://' + uri[len('ws://') :]
-    elif uri.startswith('wss://'):
-        uri = 'https://' + uri[len('wss://') :]
-    return uri.rstrip('/')
+    return http_base_url(uri or '')
 
 
-def _make_engine_factory(config: Dict[str, Any]) -> Any:
+def _make_engine_factory(config: Dict[str, Any], engine_uri: Optional[Callable[[], str]] = None) -> Any:
     """Build the zero-arg engine-client factory closure.
 
     Two paths, chosen per call by ``identity.CALLER_AUTH``:
@@ -249,19 +240,35 @@ def _make_engine_factory(config: Dict[str, Any]) -> Any:
     The mutable singleton state is exposed as ``factory._state`` so
     `initModule`'s shutdown hook can still close the shared client without a
     second closure variable escaping this function.
+
+    Args:
+        config: The configuration every client is built from.
+        engine_uri: Zero-arg callable answering the engine URI, read each time
+            a client is built and placed in ``config['rocketride_uri']``: a
+            server started on port 0 knows its port only once it has bound.
+            None builds from ``config`` as given.
+
+    Returns:
+        The factory, with its singleton state as ``factory._state``.
     """
     _state: Dict[str, Any] = {'client': None}
 
     def factory() -> Any:
+        # The configuration as it stands now: the engine URI on the port the server listens on
+        build_config = config if engine_uri is None else {**config, 'rocketride_uri': engine_uri()}
+
+        # A bound caller credential: a fresh client of the caller's own, closed with the request
         caller_auth = identity.CALLER_AUTH.get()
         if caller_auth is not None:
-            client = make_engine_client({**config, 'rocketride_auth': caller_auth})
+            client = make_engine_client({**build_config, 'rocketride_auth': caller_auth})
             bucket = identity.REQUEST_CLIENTS.get()
             if bucket is not None:
                 bucket.append(client)
             return client
+
+        # No caller credential: the one shared client, built on first use
         if _state['client'] is None:
-            _state['client'] = make_engine_client(config)
+            _state['client'] = make_engine_client(build_config)
         return _state['client']
 
     factory._state = _state
@@ -326,6 +333,30 @@ def _bind_port(server: 'Any', config: Dict[str, Any]) -> int:
     return int(server_config.get('port', config.get('port', CONST_DEFAULT_WEB_PORT)))
 
 
+def _listening_port(server: 'Any', bind_port: int) -> int:
+    """Return the port this server listens on, or 0 while a port-0 server has not bound yet.
+
+    A configured port is the listening port. Port 0 asks the OS for one when
+    uvicorn binds, which is after this module is initialized; ``WebServer.get_port``
+    answers the assigned port once the sockets exist (the same moment it
+    publishes ``RR_BASE_URL``).
+
+    Args:
+        server: The WebServer (or test double); one without ``get_port`` never learns a bound port.
+        bind_port: The configured port (see ``_bind_port``).
+
+    Returns:
+        int: The listening port, or 0 when it is not known yet.
+    """
+    # A configured port is where the server listens from the start
+    if bind_port:
+        return bind_port
+
+    # Port 0: the port the OS assigned, once the server has bound one
+    get_port = getattr(server, 'get_port', None)
+    return int(get_port() or 0) if callable(get_port) else 0
+
+
 def _redacted_uri(uri: str) -> str:
     """Drop userinfo, query and fragment from a URI so it is safe to log."""
     parts = urlsplit(uri if '://' in uri else '//' + uri)
@@ -365,8 +396,13 @@ def _refuse_cleartext_engine_uri(uri: str, source_value: str, source_name: str) 
 
     ``handle_mcp`` binds the CALLER's credential to the per-request engine
     client, and ``WsEngineClient`` sends it in the first DAP ``auth`` frame. On
-    ``ws://`` that frame is plaintext, so every MCP caller's API key or OAuth
-    token is exposed to anything on the path.
+    a cleartext connection that frame is plaintext, so every MCP caller's API
+    key or OAuth token is exposed to anything on the path.
+
+    The URI is read the way the client will connect to it
+    (``engine.client_transport``): the scheme compared lower-cased, and only
+    ``wss``/``https`` encrypted. ``WS://``, ``tcp://`` and a URI with no
+    scheme at all (the client prepends ``http://``) are all cleartext.
 
     The rule keys on the TARGET HOST, not on the bind, and every resolved URI
     goes through it -- explicit or derived, on any bind. A loopback-bound MCP
@@ -387,9 +423,13 @@ def _refuse_cleartext_engine_uri(uri: str, source_value: str, source_name: str) 
     Raises:
         RuntimeError: naming the offending value and where it came from.
     """
-    if not uri.startswith(_CLEARTEXT_SCHEMES):
+    # An encrypted connection protects the credential wherever it goes
+    encrypted, normalized = client_transport(uri)
+    if encrypted:
         return
-    if _targets_loopback_host(uri):
+    # Cleartext is allowed only to the host the client will actually connect to
+    # when that host is this machine (a bare port is localhost, as the client reads it)
+    if _targets_loopback_host(normalized):
         return
     raise RuntimeError(
         f'MCP refuses a cleartext engine transport to a non-loopback engine host: {source_name}='
@@ -500,8 +540,9 @@ def _resolve_engine_uri(config: Dict[str, Any], bind_host: str, bind_port: int) 
 
     Whatever rule wins, the resolved URI requires ENCRYPTED transport whenever
     it addresses a REMOTE engine: the caller's own credential is handed to the
-    engine client, so a ``ws://``/``http://`` value -- explicit or derived --
-    pointed at a non-loopback host is refused rather than quietly used. The
+    engine client, so a cleartext value (any scheme but ``wss``/``https`` in
+    any letter case, or none) -- explicit or derived -- pointed at a
+    non-loopback host is refused rather than quietly used. The
     check keys on the TARGET host, never on the bind: a loopback-bound MCP
     server still puts the credential on the network when the engine lives
     somewhere else. Cleartext to a loopback target stays allowed, since that
@@ -809,8 +850,9 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     Raises:
         RuntimeError: If a route already claims ``/mcp`` or ``/mcp/*``, if a
             public pattern is rooted at (or matches) the endpoint or any of its
-            descendants, or if the resolved engine URI is cleartext
-            (``ws://``/``http://``) and addresses a non-loopback host. That last
+            descendants, or if the resolved engine URI is cleartext (any
+            scheme but ``wss``/``https``, or none) and addresses a
+            non-loopback host. That last
             check keys on the engine's TARGET host, not on the MCP bind.
     """
     # ------------------------------------------------------------------
@@ -823,9 +865,13 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
 
     # ------------------------------------------------------------------
     # 2. Engine URI + client factory
-    # The URI and local_engine are resolved ONCE, here, where the bind
-    # host/port are known, and injected into a copy of config so every client
-    # the factory builds (shared or per-caller) uses exactly these values.
+    # The URI and local_engine are resolved ONCE and injected into a copy of
+    # config so every client the factory builds (shared or per-caller) uses
+    # exactly these values. With a configured port that happens here; with
+    # port 0 the OS assigns the port when uvicorn binds, after this module is
+    # initialized, so the addresses are resolved on the first request (see
+    # resolved_addresses). The cleartext refusal keys on the target host, never
+    # the port, so it stops the boot either way.
     # Deferring make_engine_client means a missing RR_MCP_ENGINE_AUTH/RR_APIKEY
     # doesn't raise ValueError at engine boot — only on first request.
     # Per-caller requests (identity.CALLER_AUTH set by handle_mcp below) get
@@ -841,15 +887,50 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     dev_no_auth = auth.dev_bypass_active(config, bind_host)
     _log_bind_mode(bind_host, local_engine, _host_is_configured(server, config))
     bind_port = _bind_port(server, config)
-    engine_uri, engine_uri_rule = _resolve_engine_uri(config, bind_host, bind_port)
-    logger.info('MCP engine URI: %s (%s)', _redacted_uri(engine_uri), engine_uri_rule)
-    # This server's own origin: where the upload route is served and
-    # where its links point (apps.py); the engine may be another host.
-    mcp_origin, mcp_origin_rule = _resolve_mcp_origin(bind_host, bind_port)
-    logger.info('MCP own origin: %s (%s)', mcp_origin, mcp_origin_rule)
-    _warn_defaulted_addresses(engine_uri, engine_uri_rule, mcp_origin, mcp_origin_rule)
-    config = {**config, 'rocketride_uri': engine_uri, 'local_engine': local_engine}
-    engine_factory = _make_engine_factory(config)
+    addresses: Dict[str, str] = {}
+
+    def resolved_addresses() -> Dict[str, str]:
+        """Resolve the engine URI and this server's own origin on the port the server listens on.
+
+        Kept once the port is known, so every later call answers the same
+        values. Before a port-0 server has bound, the values name port 0 and
+        are not kept: the boot uses them for the cleartext refusal alone.
+
+        Returns:
+            Dict[str, str]: ``engine_uri``; ``engine_origin``, its HTTP(S)
+            origin for the widget CSP; and ``mcp_origin``, this server's own
+            origin for the upload links.
+
+        Raises:
+            RuntimeError: when the engine URI is cleartext and addresses a
+                non-loopback host (see ``_refuse_cleartext_engine_uri``).
+        """
+        if addresses:
+            return addresses
+
+        port = _listening_port(server, bind_port)
+        engine_uri, engine_uri_rule = _resolve_engine_uri(config, bind_host, port)
+        # This server's own origin: where the upload route is served and
+        # where its links point (apps.py); the engine may be another host.
+        mcp_origin, mcp_origin_rule = _resolve_mcp_origin(bind_host, port)
+        current = {'engine_uri': engine_uri, 'engine_origin': _base_url_from_uri(engine_uri), 'mcp_origin': mcp_origin}
+
+        if not port:
+            return current
+
+        logger.info('MCP engine URI: %s (%s)', _redacted_uri(engine_uri), engine_uri_rule)
+        logger.info('MCP own origin: %s (%s)', mcp_origin, mcp_origin_rule)
+        _warn_defaulted_addresses(engine_uri, engine_uri_rule, mcp_origin, mcp_origin_rule)
+        addresses.update(current)
+        return addresses
+
+    resolved_addresses()
+    if not addresses:
+        logger.info('MCP engine URI and own origin: resolved on the first request, once the port 0 bind is known')
+
+    engine_factory = _make_engine_factory(
+        {**config, 'local_engine': local_engine}, lambda: resolved_addresses()['engine_uri']
+    )
 
     # ------------------------------------------------------------------
     # 3. Build MCP server + stateless StreamableHTTP session manager
@@ -857,8 +938,8 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     # engine_factory()) so widget CSP stamping never has to construct --
     # and, on the per-caller path, bucket for later close -- a whole
     # EngineClient just to read a string. See handlers.py's docstring.
+    # Both origins are read per request, so a port-0 server names its bound port.
     # ------------------------------------------------------------------
-    engine_origin = _base_url_from_uri(engine_uri)
     ui_domain = _resolve_ui_domain()
     logger.info('MCP widget domain for ChatGPT: %s', ui_domain or 'not set')
     # Per-account rate limits, read once here. Every mount shares these two windows, so one account
@@ -873,8 +954,8 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
     mcp_server = build_mcp_server(
         engine_factory,
         task_registry,
-        engine_origin=engine_origin,
-        mcp_origin=mcp_origin,
+        engine_origin=lambda: resolved_addresses()['engine_origin'],
+        mcp_origin=lambda: resolved_addresses()['mcp_origin'],
         local_engine=local_engine,
         ui_domain=ui_domain,
         call_limiter=ratelimit.SlidingWindow(limits.calls_per_minute),
@@ -885,7 +966,7 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         event_store=None,
         json_response=False,
         stateless=True,
-        security_settings=_transport_security(local_engine, mcp_origin),
+        security_settings=_transport_security(local_engine, resolved_addresses()['mcp_origin']),
     )
 
     # ------------------------------------------------------------------
@@ -968,6 +1049,10 @@ def initModule(server: 'Any', config: Dict[str, Any]) -> None:
         if denial is not None:
             await _reject(send, denial)
             return
+
+        # This server's own origin, resolved before any context is bound so
+        # nothing is left set if it fails
+        mcp_origin = resolved_addresses()['mcp_origin']
 
         # Only past the auth gate does the stashed credential (if any) become
         # the per-request caller identity — presence of mcp_credential alone

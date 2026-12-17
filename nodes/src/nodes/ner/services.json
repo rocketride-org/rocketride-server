@@ -1,7 +1,7 @@
 {
 	"title": "Named Entity Recognition",
 	"version": "1.0.0",
-	"protocol": "ner://",
+	"protocol": "rocketride.ner://",
 	"permission": "read",
 	"classType": ["text"],
 	"capabilities": ["gpu"],

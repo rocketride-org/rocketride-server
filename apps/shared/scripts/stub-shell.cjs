@@ -23,7 +23,9 @@
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
- * region; MiniContainer, MiniCard, Section and LabelValue as their text),
+ * region; MiniContainer, MiniCard, Section and LabelValue as their text;
+ * useAuthUser as the identity a test installs, none by default; TabControl as
+ * nothing and TabPanel as its active panel; SidebarMenu as its labels),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
@@ -197,6 +199,20 @@ const stub = {
 		React.createElement('div', null, React.createElement('span', null, label), children),
 	// A glyph: an empty span.
 	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
+	BxTrash: () => React.createElement('span', { 'data-icon': 'trash' }),
+	// The shell's signed-in identity: the one a test installs on globalThis.__shellTestAuthUser,
+	// none by default (a host outside the shell's identity context, as the VS Code sidebar is).
+	useAuthUser: () => globalThis.__shellTestAuthUser ?? null,
+	// The tab strip draws nothing; the panel stack draws the active panel's content only.
+	TabControl: () => null,
+	TabPanel: ({ activeId, panels }) => React.createElement('div', null, panels?.[activeId]?.content ?? null),
+	// The side menu: one row per entry, as its label.
+	SidebarMenu: ({ menu }) =>
+		React.createElement(
+			'div',
+			null,
+			(menu?.entries ?? []).map((e) => React.createElement('div', { key: e.id }, e.label)),
+		),
 	/**
 	 * The shell's own category formatter, read from its source on first use.
 	 *
@@ -233,8 +249,10 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
 /**
  * Pure shell modules the barrel re-exports, served real so a test exercises the
  * shell's behaviour, not a stand-in: source (relative to packages/shell/src),
- * then the members the barrel names. The Agent tab's turn controller, the
- * workspace's cached view, its dev-tool pin list, its staged file system's
+ * then the members the barrel names. The platform plan's ids and its holds-a-plan
+ * test (the sidebar's dev-tool lock asks it), the app serving rule and its checkout
+ * (the lock and the catalog's action read them), the Agent tab's turn controller, the
+ * workspace's cached view, its sidebar module list, its staged file system's
  * write conflict and glob matcher, and its partition names are among them: this
  * package's modules take each through the barrel, and a value left undefined
  * (a base class above all) fails the module that uses it as it loads.
@@ -242,11 +260,16 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
+	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
+	'util/appServing.ts': ['awaitsSubscription', 'checkoutAppOf'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',
 		'DEV_TOOL_PINS_KEY',
-		'hasDevToolPins',
-		'readDevToolPins',
+		'readModuleList',
+		'writeModuleList',
+		'addModule',
+		'removeModule',
+		'moveModule',
 		'isStoreToolPin',
 		'pinIdOf',
 	],

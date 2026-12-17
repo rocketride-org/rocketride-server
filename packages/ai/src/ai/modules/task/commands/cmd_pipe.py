@@ -67,10 +67,12 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from croniter import croniter
 
 from ai.account import account
+from ai.account.app_deploy import publish_block_of
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
 from ai.account.file_store import normalize_path, parse_scope
 from ai.account.roots import KIND_TEAM
-from ai.account.pipe_deploy import listing_of, version_readme_refusal
+from ai.account.pipe_deploy import listing_of, version_deploy_failed, version_readme_refusal
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
@@ -112,14 +114,33 @@ _PREVIEW_MAX = 50
 
 
 def _validate_schedule(schedule: str) -> None:
-    """Raise ValueError unless schedule is 'manual', a preset, or valid 5-field cron."""
-    if schedule == 'manual' or schedule in _CRON_PRESETS:
+    """
+    Raise ValueError unless ``schedule`` is one the scheduler can fire: 'manual', a preset, or a 5-field cron.
+
+    The cron is read by the scheduler's own computation of its next firing
+    (``croniter(...).get_next``, as ``task_scheduler`` makes it), so a schedule
+    stored here is one that fires. Six or seven fields are croniter's seconds
+    and year forms, not the five-field cron a schedule takes; fields that name
+    no date (the 31st of February) parse but never fire.
+
+    Args:
+        schedule: The schedule as sent.
+
+    Raises:
+        ValueError: The schedule is none of these.
+    """
+    # 'manual' is no cron: it clears the schedule
+    if schedule == 'manual':
         return
-    try:
-        croniter(schedule, datetime.now())
-        return
-    except Exception:
-        pass
+    # A preset is one word croniter reads; any other cron is exactly five fields
+    fields = schedule.split() if isinstance(schedule, str) else []
+    if schedule in _CRON_PRESETS or len(fields) == 5:
+        try:
+            # The next firing, as the scheduler computes it: a cron it cannot compute one for never fires
+            croniter(schedule, datetime.now()).get_next(datetime)
+            return
+        except Exception:
+            pass
     raise ValueError(
         f'Invalid schedule {schedule!r}. Expected "manual", a cron preset (@hourly etc.), or a 5-field cron expression.'
     )
@@ -327,9 +348,25 @@ class DeployPipeCommands(_DeployBase):
 
         # The store takes the app door's gate (plan 10.1): only an approved
         # version where the server reviews; where it has no reviewer (OSS)
-        # any version that did not fail. The internal rungs keep their rule.
+        # any version that did not fail. The internal rungs ('@me', a team,
+        # '@org') take the same gate's internal rule: any version that did
+        # not fail, since a failed one's content never fully landed and no
+        # rung serves or runs it. A version missing from the rail is left
+        # to the pointer write, which refuses it by name
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
+        else:
+            entries = await account.deployments_versions(org_id, project_id)
+            entry = next((e for e in entries if int(e.get('version', 0)) == version), None) or {}
+            refusal = publish_block_of(
+                project_id,
+                version,
+                str(entry.get('state') or DEFAULT_REVIEW_STATE),
+                False,
+                bool(account.review_ladder),
+            )
+            if refusal:
+                raise ValueError(refusal)
 
         # A pipe version goes live on any audience only with a real README (plan 5)
         refusal = await version_readme_refusal(account, org_id, project_id, version)
@@ -645,6 +682,16 @@ class DeployPipeCommands(_DeployBase):
         )
         if dep.get('state') != 'enabled':
             raise ValueError(f'Deployment is {dep.get("state")} — enable it first')
+
+        # A version whose deploy failed is served and run by no rung (the
+        # serving gate, pipe_serving_block_of): its content never fully landed
+        # and the state is terminal, so a run-now of it is refused before any
+        # slot is reserved, as a pinned call and a scheduled firing refuse it
+        entries = await account.deployments_versions(org_id, project_id)
+        if version_deploy_failed(entries, dep['version']):
+            raise ValueError(
+                f'Version {dep["version"]} of {project_id} failed to deploy and is never run; deploy it again'
+            )
 
         # The manual path honors the SAME overlap guard as the cron loop:
         # two concurrent runs of one source would share the team storage

@@ -33,43 +33,43 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-from ai.modules.task.interfaces import pipe_interfaces, pipe_permission, pipe_sources
+from ai.modules.task.interfaces import pipe_interfaces, pipe_permission, pipe_sources, takes_data
 
 # ==== Fixtures =================================================================
 
 CATALOG: Dict[str, Dict[str, Any]] = {
-    'chat': {
+    'rocketride.chat': {
         'title': 'Chat',
         'classType': ['source', 'chat'],
         'sourceKind': 'request',
         'lanes': {'_source': ['questions']},
     },
-    'tools': {
+    'rocketride.tools': {
         'title': 'Tools',
         'classType': ['source', 'tools'],
         'sourceKind': 'request',
         'invoke': {'tool': {'min': 0}},
         'lanes': {'_source': []},
     },
-    'telegram': {
+    'rocketride.telegram': {
         'title': 'Telegram Bot',
         'classType': ['source'],
         'sourceKind': 'listener',
         'lanes': {'_source': ['text', 'image', 'tags']},
     },
-    'filesys': {'title': 'Local File System', 'classType': ['source'], 'lanes': {'_source': ['tags']}},
-    'odd_kind': {'title': 'Odd', 'classType': ['source'], 'sourceKind': 'remote'},
-    'tool_pipe': {
+    'rocketride.filesys': {'title': 'Local File System', 'classType': ['source'], 'lanes': {'_source': ['tags']}},
+    'rocketride.odd_kind': {'title': 'Odd', 'classType': ['source'], 'sourceKind': 'remote'},
+    'rocketride.tool_pipe': {
         'title': 'Pipeline Tool',
         'classType': ['tool'],
         'sourceKind': 'request',
         'lanes': {'_source': ['text', 'questions']},
     },
-    'llm_agent': {'classType': ['llm', 'agent']},
-    'db_postgres': {'classType': ['database', 'tool']},
-    'db_mysql': {'classType': ['database', 'tool']},
-    'extract_data': {'classType': ['tool']},
-    'legacy_source': {'classType': 'source'},
+    'rocketride.llm_agent': {'classType': ['llm', 'agent']},
+    'rocketride.db_postgres': {'classType': ['database', 'tool']},
+    'rocketride.db_mysql': {'classType': ['database', 'tool']},
+    'rocketride.extract_data': {'classType': ['tool']},
+    'rocketride.legacy_source': {'classType': 'source'},
 }
 
 
@@ -85,12 +85,12 @@ def _pipeline() -> Dict[str, Any]:
         'project_id': 'docBrain',
         'source': 'chat',
         'components': [
-            {'id': 'chat', 'provider': 'chat', 'name': 'My Chat Box', 'config': {'mode': 'Source'}},
-            {'id': 'agent', 'provider': 'llm_agent', 'input': [{'lane': 'questions', 'from': 'chat'}]},
-            {'id': 'db_main', 'provider': 'db_postgres', 'name': 'Ops DB'},
-            {'id': 'mysql_1', 'provider': 'db_mysql'},
-            {'id': 'tools', 'provider': 'tools', 'config': {'mode': 'Source'}},
-            {'id': 'parse', 'provider': 'extract_data'},
+            {'id': 'chat', 'provider': 'rocketride.chat', 'name': 'My Chat Box', 'config': {'mode': 'Source'}},
+            {'id': 'agent', 'provider': 'rocketride.llm_agent', 'input': [{'lane': 'questions', 'from': 'chat'}]},
+            {'id': 'db_main', 'provider': 'rocketride.db_postgres', 'name': 'Ops DB'},
+            {'id': 'mysql_1', 'provider': 'rocketride.db_mysql'},
+            {'id': 'tools', 'provider': 'rocketride.tools', 'config': {'mode': 'Source'}},
+            {'id': 'parse', 'provider': 'rocketride.extract_data'},
         ],
     }
 
@@ -139,7 +139,10 @@ async def test_name_is_the_display_name_else_the_node_id():
 
 @pytest.mark.asyncio
 async def test_a_spec_marked_source_the_catalog_does_not_know_is_still_a_source():
-    pipeline = {'schema': 2, 'components': [{'id': 'mine', 'provider': 'custom_src', 'config': {'mode': 'Source'}}]}
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'mine', 'provider': 'rocketride.custom_src', 'config': {'mode': 'Source'}}],
+    }
     interfaces = await pipe_interfaces(pipeline, 'acme', 'p', lookup)
 
     assert interfaces == {'acme.p.mine': {'source': [{'nodeId': 'mine', 'name': 'mine'}]}}
@@ -147,7 +150,7 @@ async def test_a_spec_marked_source_the_catalog_does_not_know_is_still_a_source(
 
 @pytest.mark.asyncio
 async def test_a_string_class_type_is_read_as_one_word():
-    pipeline = {'schema': 2, 'components': [{'id': 's', 'provider': 'legacy_source'}]}
+    pipeline = {'schema': 2, 'components': [{'id': 's', 'provider': 'rocketride.legacy_source'}]}
     interfaces = await pipe_interfaces(pipeline, 'acme', 'p', lookup)
 
     assert interfaces == {'acme.p.s': {'source': [{'nodeId': 's', 'name': 's'}]}}
@@ -158,8 +161,8 @@ async def test_unknown_nodes_and_unaddressable_components_contribute_nothing():
     pipeline = {
         'schema': 2,
         'components': [
-            {'id': 'ghost', 'provider': 'no_such_node'},
-            {'provider': 'db_postgres'},
+            {'id': 'ghost', 'provider': 'rocketride.no_such_node'},
+            {'provider': 'rocketride.db_postgres'},
             {'id': 'no_provider'},
             'not a component',
         ],
@@ -208,7 +211,10 @@ async def test_a_source_is_described_by_what_its_service_declares():
 @pytest.mark.asyncio
 async def test_services_that_share_the_source_class_type_alone_are_told_apart():
     # Telegram and the file system both carry ['source'] and nothing else
-    pipeline = {'schema': 2, 'components': [{'id': 'tg', 'provider': 'telegram'}, {'id': 'fs', 'provider': 'filesys'}]}
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'tg', 'provider': 'rocketride.telegram'}, {'id': 'fs', 'provider': 'rocketride.filesys'}],
+    }
     sources = await pipe_sources(pipeline, 'acme', 'p', lookup)
 
     assert sources['acme.p.tg']['kind'] == 'listener'
@@ -219,7 +225,13 @@ async def test_services_that_share_the_source_class_type_alone_are_told_apart():
 
 @pytest.mark.asyncio
 async def test_a_service_that_declares_no_kind_or_an_unknown_one_is_a_scan():
-    pipeline = {'schema': 2, 'components': [{'id': 'fs', 'provider': 'filesys'}, {'id': 'odd', 'provider': 'odd_kind'}]}
+    pipeline = {
+        'schema': 2,
+        'components': [
+            {'id': 'fs', 'provider': 'rocketride.filesys'},
+            {'id': 'odd', 'provider': 'rocketride.odd_kind'},
+        ],
+    }
     sources = await pipe_sources(pipeline, 'acme', 'p', lookup)
 
     assert sources['acme.p.fs']['kind'] == 'scan'
@@ -230,7 +242,7 @@ async def test_a_service_that_declares_no_kind_or_an_unknown_one_is_a_scan():
 @pytest.mark.asyncio
 async def test_a_source_that_hosts_tools_or_is_one_is_entered_by_tool_calls():
     sources = await pipe_sources(
-        _sourced({'id': 'host', 'provider': 'tools'}, {'id': 'run', 'provider': 'tool_pipe'}),
+        _sourced({'id': 'host', 'provider': 'rocketride.tools'}, {'id': 'run', 'provider': 'rocketride.tool_pipe'}),
         'acme',
         'p',
         lookup,
@@ -244,7 +256,7 @@ async def test_a_source_that_hosts_tools_or_is_one_is_entered_by_tool_calls():
 
 @pytest.mark.asyncio
 async def test_a_source_the_catalog_does_not_know_is_a_scan_titled_by_its_name():
-    pipeline = _sourced({'id': 'mine', 'provider': 'custom_src', 'name': 'Mine'})
+    pipeline = _sourced({'id': 'mine', 'provider': 'rocketride.custom_src', 'name': 'Mine'})
     sources = await pipe_sources(pipeline, 'acme', 'p', lookup)
 
     assert sources == {
@@ -264,10 +276,10 @@ async def test_components_that_are_not_sources_are_not_described():
     pipeline = {
         'schema': 2,
         'components': [
-            {'id': 'agent', 'provider': 'llm_agent'},
-            {'id': 'run', 'provider': 'tool_pipe'},
-            {'id': 'ghost', 'provider': 'no_such_node'},
-            {'provider': 'chat'},
+            {'id': 'agent', 'provider': 'rocketride.llm_agent'},
+            {'id': 'run', 'provider': 'rocketride.tool_pipe'},
+            {'id': 'ghost', 'provider': 'rocketride.no_such_node'},
+            {'provider': 'rocketride.chat'},
             'not a component',
         ],
     }
@@ -280,19 +292,19 @@ async def test_components_that_are_not_sources_are_not_described():
 
 #: Nodes as the catalog serves them, each declaring what it can do (or not)
 PERMISSION_CATALOG: Dict[str, Dict[str, Any]] = {
-    'chat': {'permission': 'read'},
-    'llm_openai': {'permission': 'read'},
-    'store_qdrant': {'permission': 'write'},
-    'tool_python': {'permission': 'destructive'},
-    'undeclared': {'title': 'No permission'},
-    'refused_value': {'permission': 'admin'},
+    'rocketride.chat': {'permission': 'read'},
+    'rocketride.llm_openai': {'permission': 'read'},
+    'rocketride.store_qdrant': {'permission': 'write'},
+    'rocketride.tool_python': {'permission': 'destructive'},
+    'rocketride.undeclared': {'title': 'No permission'},
+    'rocketride.refused_value': {'permission': 'admin'},
     'acme.reader': {'permission': 'read'},
 }
 
 
 async def permission_lookup(provider: str) -> Optional[Dict[str, Any]]:
-    """The fake catalog as ``services_catalog.lookup_in`` reads it: a platform rail id names its type."""
-    return PERMISSION_CATALOG.get(provider.removeprefix('rocketride.'))
+    """The fake catalog as ``services_catalog.lookup_in`` reads it: keyed by full node name."""
+    return PERMISSION_CATALOG.get(provider)
 
 
 def _spec(*providers: str) -> Dict[str, Any]:
@@ -303,12 +315,11 @@ def _spec(*providers: str) -> Dict[str, Any]:
 @pytest.mark.parametrize(
     'providers, expected',
     [
-        (('chat', 'llm_openai'), 'read'),
-        (('chat', 'store_qdrant', 'llm_openai'), 'write'),
-        (('chat', 'store_qdrant', 'tool_python'), 'destructive'),
         (('rocketride.chat', 'rocketride.llm_openai'), 'read'),
+        (('rocketride.chat', 'rocketride.store_qdrant', 'rocketride.llm_openai'), 'write'),
+        (('rocketride.chat', 'rocketride.store_qdrant', 'rocketride.tool_python'), 'destructive'),
         # A canvas note is saved as a component and runs nothing
-        (('chat', 'annotation'), 'read'),
+        (('rocketride.chat', 'annotation'), 'read'),
     ],
 )
 async def test_a_pipe_takes_the_most_permissive_of_its_nodes(providers, expected):
@@ -318,14 +329,31 @@ async def test_a_pipe_takes_the_most_permissive_of_its_nodes(providers, expected
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'odd_one',
-    ['undeclared', 'refused_value', 'no_such_node', 'acme.reader', ''],
-    ids=['declares-none', 'refused-value', 'unknown-or-not-served', 'user-published', 'no-provider'],
+    ['rocketride.undeclared', 'rocketride.refused_value', 'rocketride.no_such_node', 'acme.reader', 'chat', ''],
+    ids=['declares-none', 'refused-value', 'unknown-or-not-served', 'user-published', 'bare-name', 'no-provider'],
 )
 async def test_a_node_that_cannot_vouch_for_itself_makes_the_pipe_destructive(odd_one):
     # A published node's own "read" is its author's word, so it counts as destructive too
-    assert await pipe_permission(_spec('chat', odd_one), permission_lookup) == 'destructive'
+    assert await pipe_permission(_spec('rocketride.chat', odd_one), permission_lookup) == 'destructive'
 
 
 @pytest.mark.asyncio
 async def test_a_spec_with_no_components_is_destructive():
     assert await pipe_permission({}, permission_lookup) == 'destructive'
+
+
+@pytest.mark.parametrize(
+    ('provider', 'expected'),
+    [
+        ('rocketride.chat', True),  # a request source entered as data
+        ('rocketride.tools', False),  # a request source entered by tool calls
+        ('rocketride.tool_pipe', False),  # a source that is itself a tool
+        ('rocketride.telegram', False),  # a listener drives itself
+        ('rocketride.filesys', False),  # no declared kind: a scan
+        ('rocketride.odd_kind', False),  # a kind the engine would refuse reads as a scan
+        ('rocketride.no_such_node', False),  # unknown to the catalog
+    ],
+)
+def test_takes_data_is_a_request_source_entered_as_data(provider, expected):
+    """A caller's upload or send reaches only a request source entered as data, by the same rules as pipe_sources."""
+    assert takes_data(CATALOG.get(provider)) is expected

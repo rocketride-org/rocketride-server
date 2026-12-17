@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "currency_convert_explicit://",
+	"protocol": "rocketride.currency_convert_explicit://",
 	"permission": "read",
 	//
 	// Required:

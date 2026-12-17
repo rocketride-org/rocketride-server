@@ -306,6 +306,24 @@ def _source_entry(entry: Optional[Mapping[str, Any]], class_types: List[str]) ->
     return 'data'
 
 
+def takes_data(entry: Optional[Mapping[str, Any]]) -> bool:
+    """
+    Whether a source its caller sends data to (an upload, a ``send``) is what its service declares.
+
+    It must be a ``request`` source (``source_kind``: a listener or a scan
+    drives itself and takes no caller's data) entered as data
+    (``_source_entry``: a source entered by tool calls, as the Tools endpoint
+    and the Pipeline Tool are, transfers none).
+
+    Args:
+        entry: The catalog entry for the source's provider, or None.
+
+    Returns:
+        True when callers can send the source data; False for an unknown provider.
+    """
+    return source_kind(entry) == 'request' and _source_entry(entry, _class_types(entry)) == 'data'
+
+
 def _source_lanes(entry: Optional[Mapping[str, Any]]) -> List[str]:
     """
     The lanes a source's service declares on ``_source``, in its order.
@@ -394,14 +412,17 @@ def node_permission(provider: str, entry: Optional[Mapping[str, Any]]) -> str:
         entry: The catalog entry for the provider, or None when unknown or not served to the caller.
 
     Returns:
-        The declared ``permission``; ``destructive`` for a node a user published (a provider that still
-        names a developer after ``pipeline_node_name``), an unknown provider, a service that declares
-        none, or a value the engine would refuse.
+        The declared ``permission``; ``destructive`` for a node outside
+        ``PLATFORM_NAMESPACE`` (a user-published or bare-named node), an unknown
+        provider, a service that declares none, or a value the engine would
+        refuse.
     """
-    from ai.account.node_deploy import pipeline_node_name
+    from ai.account.node_deploy import PLATFORM_NAMESPACE
 
-    # Step 1: a published node's own mark is its author's word, never trusted
-    if '.' in str(pipeline_node_name(provider)):
+    # Step 1: a published node's own mark is its author's word, never trusted;
+    # every shipped node carries the full rocketride.<name> provider (#4484)
+    namespace, sep, _ = str(provider).partition('.')
+    if not sep or namespace != PLATFORM_NAMESPACE:
         return CONST_UNDECLARED_PERMISSION
 
     # Step 2: the service's own declaration, when it is one of the values

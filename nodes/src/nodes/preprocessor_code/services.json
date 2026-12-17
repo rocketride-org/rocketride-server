@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "preprocessor_code://",
+	"protocol": "rocketride.preprocessor_code://",
 	"permission": "read",
 	//
 	// Required:

@@ -46,7 +46,7 @@ from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, is_control_id
 from ..types import SessionChanged, require_session, session_standing, standing_holds
-from .engine_access import engine_for, wait_running
+from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
@@ -73,8 +73,64 @@ _ENGINE_RELEASES: Set['asyncio.Task'] = set()
 #: (``TaskServer`` sends it when the last control using the key ends)
 SERVER_ONLY_SUBCOMMANDS = frozenset({'release'})
 
+#: How long a pipe stays in flight on the frames of its stream that went to the engine as events, when
+#: nothing ends that sooner. An event has no answer, so the engine's work on it is in flight until an
+#: acknowledged write sent after it is answered, or the pipe ends; a sender that sends neither is
+#: bounded by this, counted from its last event, by the server's own clock
+STREAM_IN_FLIGHT_SECONDS = 30.0
+
+
+# ==== A stream's events in flight ===================================================
+
+
+def _stream_began(control_key: str, record: OpenPipe, seq: Any) -> None:
+    """
+    A frame of the pipe's stream is going to the engine as an event: the pipe is in flight from now.
+
+    Billing's measure of work in progress is a request the server awaits
+    (``TaskEngine.request_in_flight``), and nothing answers an event: the
+    engine works on it after the send returns. So the pipe keeps one bracket
+    open over its events, ended by ``_stream_settled`` when an acknowledged
+    write sent after every one of them is answered (the engine answers it
+    once every frame before it has been taken), when the pipe ends, or
+    ``STREAM_IN_FLIGHT_SECONDS`` after the last event.
+
+    Args:
+        control_key: The registry key of the control the frame came through.
+        record: The pipe's record.
+        seq: The event's ``streamSeq`` as the client sent it.
+    """
+    if isinstance(seq, int) and not isinstance(seq, bool) and seq > record.stream_high:
+        record.stream_high = seq
+    if record.stream_bracket is None:
+        bracket = record.engine.request_in_flight(control_key)
+        bracket.__enter__()
+        record.stream_bracket = bracket
+    if record.stream_timer is not None:
+        record.stream_timer.cancel()
+    record.stream_timer = asyncio.get_running_loop().call_later(STREAM_IN_FLIGHT_SECONDS, _stream_settled, record)
+
+
+def _stream_settled(record: OpenPipe) -> None:
+    """
+    The pipe's stream events are no longer in flight: end their bracket, if one is open.
+
+    Args:
+        record: The pipe's record.
+    """
+    timer, record.stream_timer = record.stream_timer, None
+    if timer is not None:
+        timer.cancel()
+    bracket, record.stream_bracket = record.stream_bracket, None
+    if bracket is not None:
+        bracket.__exit__(None, None, None)
+
 
 # ==== The binding a frame belongs to ===============================================
+
+
+#: The frames that carry a caller's data into the run's source: a pipe's open and a one-frame request
+_DATA_FRAMES = frozenset({'open', 'process'})
 
 
 def _object_failed(body: Any) -> bool:
@@ -116,7 +172,9 @@ class _Frame:
         engine: The engine the frame goes to (the control's hold for a new
             binding; the recorded engine for a frame of an open pipe).
         correlation_id: The server-minted request id of the binding.
-        params: The admitted per-call params, per node (an open only).
+        admitted_params: The admitted per-call params by public name (an open
+            only): the stamp resolves their per-node form when the frame goes
+            out, against the control as it is then.
         record: The open pipe the frame belongs to (None for a new binding).
         trace_number: The bare trace id the server numbered a new binding's
             request tree with (``TaskEngine.next_trace``); None for a frame
@@ -125,7 +183,7 @@ class _Frame:
 
     engine: 'TaskEngine'
     correlation_id: str
-    params: Optional[Dict[str, Dict[str, Any]]] = None
+    admitted_params: Optional[Dict[str, Any]] = None
     record: Optional[OpenPipe] = None
     trace_number: Optional[int] = None
 
@@ -234,6 +292,10 @@ class DataCommands(DAPConn):
             # names no pipe, so it can never land on another request's
             if subcommand == 'process' and pipe_id is not None:
                 raise ValueError('A process request names no pipeId: it opens, writes and closes its own')
+
+            # A stream frame belongs to an open pipe, never to a binding of its own
+            if subcommand == 'write_stream' and pipe_id is None:
+                raise ValueError('A write_stream frame names the pipeId of an open pipe')
 
             # Step 1: the caller's control for the address; its attribution pays
             # for every binding opened through it (plan 8.3). The session epoch
@@ -371,6 +433,18 @@ class DataCommands(DAPConn):
                     raise SessionChanged(_OPEN_SESSION_CHANGED)
                 raise SessionChanged(_ANSWER_SESSION_CHANGED)
 
+            # Step 6: an open answered after its caller's socket closed reaches
+            # no one. The transport lets a handler finish after the peer has
+            # gone, so an open that waited for an engine slot is granted then;
+            # nobody holds its pipe id, so nobody can write, cancel or close it.
+            # Its pipe ends now as one nobody will close (a cancel, then a
+            # close), its slot free for the callers still waiting
+            if kept and self._connection_closed():
+                self._release_unanswered_open(control, frame, body)
+                raise ConnectionError(
+                    f'The connection closed before the open was answered: pipe {body["pipeId"]} was released'
+                )
+
             # The envelope is keyed off the INBOUND request so the inbound
             # DAPConn correlates it to the originating client (_send_data
             # builds its own outbound packet with a fresh seq)
@@ -452,7 +526,9 @@ class DataCommands(DAPConn):
             and the admitted per-call params.
 
         Raises:
-            TaskError: TASK_PARAM_REJECTED, or the engine could not start.
+            TaskError: TASK_PARAM_REJECTED; TASK_INVALID_ARGUMENT (``field='token'``)
+                for data sent to a run whose source drives itself; or the
+                engine could not start.
             OutOfCreditsError: The paying unit is out of credit.
             PermissionError: A scoped key on a publication that is not free.
             SubscriptionRequiredError: No subscription to a paid publication.
@@ -463,17 +539,25 @@ class DataCommands(DAPConn):
         # verdict answers here
         await store_gate.require_access(control, account)
 
+        # Step 1a: data for a source that takes none is refused before a dormant
+        # engine is started for it; a tool call hands the source no data
+        carries_data = arguments.get('subcommand') in _DATA_FRAMES
+        if carries_data:
+            refuse_data_to_self_driven(control)
+
         # Step 2: the engine under the control's hold, started again when it
         # stopped on its inactivity timer (plan 7.2) after the caller's team
         # access is re-checked; refused first if the gate's await saw the
         # session replaced
-        engine = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED)
+        # session replaced; the data check is made again on the shape that starts
+        engine = await engine_for(self, control, 'task.data', epoch=epoch, refusal=_SESSION_CHANGED, data=carries_data)
 
         # Step 3: per-call params enter by the open: admitted by public name
         # against the control's parameters map, then by value against the
         # node's descriptors (plan 5.4 item 5); a rejected key never reaches
-        # the engine
-        params = control.resolve_params(control.check_params(arguments.pop('params', None)))
+        # the engine. The per-node form is the stamp's to resolve, against the
+        # control as it is when the open goes out (the credit check awaits)
+        admitted = caller_stamp.admit_params(control, arguments.pop('params', None))
 
         # Step 4: credit, on the control's paying unit, before any bytes reach
         # the subprocess (plan 0 S9); the engine-side gate stays for the
@@ -483,7 +567,12 @@ class DataCommands(DAPConn):
         # Step 5: a server-minted request id; a client never names another
         # request's binding (ALB seam 7). The request tree is numbered here
         # too: its owner is claimed before the frame goes out
-        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params, trace_number=engine.next_trace())
+        return _Frame(
+            engine=engine,
+            correlation_id=uuid.uuid4().hex,
+            admitted_params=admitted,
+            trace_number=engine.next_trace(),
+        )
 
     @staticmethod
     def _attached_binding(
@@ -592,24 +681,36 @@ class DataCommands(DAPConn):
         """
         # Step 1: strip-then-inject the caller context (plan 5.3): every
         # reserved key the client sent is removed, the server's _caller set
-        # (the control id on every frame, the control's config on the open)
+        # (the control id on every frame, the control's config on the open).
+        # A stream frame's data is a view of the message it arrived in.
+        # The stamp deep-copies the arguments, which a view does not allow (and bytes pass
+        # through uncopied anyway), so the view is held aside and goes on as it is
+        view = arguments.get('data')
+        if isinstance(view, memoryview):
+            arguments = {name: value for name, value in arguments.items() if name != 'data'}
+        else:
+            view = None
         stamped = caller_stamp.prepare(
             self,
             control,
             arguments,
             correlation_id=frame.correlation_id,
-            params=frame.params,
+            admitted_params=frame.admitted_params,
             caller=caller,
             trace_number=frame.trace_number,
         )
+        if view is not None:
+            stamped['data'] = view
         # An open carries its request id in the clear too: the engine's
         # idempotent open keys on it (ALB seam 7); a one-frame request's too,
         # so the engine runs it once
         if arguments.get('subcommand') in ('open', 'process'):
             stamped['correlationId'] = frame.correlation_id
         # The bytes a write carries count toward this control's own totals
-        if arguments.get('subcommand') == 'write' and frame.record is not None:
-            frame.record.bytes += len(arguments.get('data') or b'')
+        # (a stream frame is a write; its data may be a view, counted in bytes)
+        streamed = arguments.get('subcommand') == 'write_stream'
+        if arguments.get('subcommand') in ('write', 'write_stream') and frame.record is not None:
+            frame.record.bytes += view.nbytes if view is not None else len(arguments.get('data') or b'')
         forwarded = dict(request)
         forwarded['arguments'] = stamped
 
@@ -618,6 +719,7 @@ class DataCommands(DAPConn):
         # meanwhile, so a request longer than the ttl is never expired
         # mid-flight; another holder of the engine keeps aging
         control.begin_request()
+        seq = arguments.get('streamSeq')
         try:
             # A start that never confirms running is engine_start_failed
             await wait_running(frame.engine)
@@ -625,8 +727,26 @@ class DataCommands(DAPConn):
             # the engine's CPU meanwhile is billable work (R190), and only
             # then; an open pipe between frames is idle
             with frame.engine.request_in_flight(control.key):
-                response = await frame.engine._send_data(forwarded)
+                # A stream frame goes to the task as the event it came as: nothing answers it,
+                # so the pipe stays in flight on it after the send (_stream_began)
+                if streamed:
+                    if frame.record is not None:
+                        _stream_began(control.key, frame.record, seq)
+                    response = await frame.engine._send_data(forwarded, stream=True)
+                else:
+                    response = await frame.engine._send_data(forwarded)
         finally:
+            # An acknowledged write of the stream that came back, sent after every event so far:
+            # the engine has taken them all (or the stream failed), so they are in flight no more.
+            # Events sent after this write keep the pipe in flight until the next one
+            if (
+                not streamed
+                and frame.record is not None
+                and frame.record.stream_bracket is not None
+                and isinstance(seq, int)
+                and seq > frame.record.stream_high
+            ):
+                _stream_settled(frame.record)
             control.end_request()
             # The engine the frame went to dates its idle time from it, at the
             # instant the control's own clock just took: a pipe finishing on an
@@ -790,6 +910,50 @@ class DataCommands(DAPConn):
             if control.draining:
                 await self._server.settle_drains(control)
 
+    def _connection_closed(self) -> bool:
+        """
+        Whether this connection's socket has closed, so an answer sent now reaches no one.
+
+        A server-side disconnect drains with the socket still connected, so
+        its handlers' answers go out; only a socket that is gone reads closed.
+
+        Returns:
+            True when the transport is no longer connected.
+        """
+        # A handler driven with no transport has no socket to lose
+        transport = getattr(self, '_transport', None)
+        return transport is not None and not transport.is_connected()
+
+    def _release_unanswered_open(self, control: 'TaskControl', frame: '_Frame', body: Dict[str, Any]) -> None:
+        """
+        End a pipe whose open was granted after its caller's connection closed.
+
+        The open's answer, the pipe id every later frame names, reached no
+        one, so the pipe ends as one nobody will close: its record retired as
+        a binding that did not complete, and its engine slot released with a
+        cancel then a close (``_release_engine_slot``), so the object fails
+        before any node's close hook could commit it and the slot is free
+        now, not when the engine reaps the pipe idle.
+
+        Args:
+            control: The control the open recorded the pipe on.
+            frame: The open's binding (its request id names the record).
+            body: The engine's open answer (``pipeId``).
+        """
+        # Step 1: the open's own record on the slot: a pipe on another engine under the same slot number stays
+        slot = body['pipeId']
+        records = [
+            record for record in control.open_pipes.get(slot, []) if record.correlation_id == frame.correlation_id
+        ]
+
+        # Step 2: retired as not completed, then the engine's end of it, scheduled
+        for record in records:
+            self._retire(control, record, False)
+            self._release_engine_slot(control, slot, record)
+
+        # Step 3: a control a restart moved off an engine lets it go once its last pipe there is gone
+        self._server.settle_drains_soon(control)
+
     def _retire(self, control: 'TaskControl', record: OpenPipe, succeeded: bool) -> None:
         """
         A pipe ended: its record is retired and the binding counted.
@@ -822,7 +986,9 @@ class DataCommands(DAPConn):
             control.stats.failedCount += 1
             control.stats.failedSize += record.bytes
         # Step 3: the tree is released; it lingers for the grace, then is
-        # forgotten. The binding has ended: its nodes reach no state or files
+        # forgotten. The binding has ended: its nodes reach no state or files,
+        # and no event of its stream is in flight any more
+        _stream_settled(record)
         self._server.trace_owners.release(record.trace_id)
         record.engine.end_binding(record.correlation_id)
 
@@ -900,8 +1066,9 @@ class DataCommands(DAPConn):
         Schedule the engine's end of a pipe whose session ended, so its slot is free now, not when it is reaped idle.
 
         Scheduled, never awaited: the session's end runs this before its first
-        await. With no running loop the engine's idle reaper takes the slot,
-        as it did before.
+        await. An open granted after its connection closed ends its pipe the
+        same way (``_release_unanswered_open``). With no running loop the
+        engine's idle reaper takes the slot.
 
         Args:
             control: The control the pipe was open on.

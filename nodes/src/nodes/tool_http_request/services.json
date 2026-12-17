@@ -1,7 +1,7 @@
 {
 	"title": "HTTP Request",
 	"version": "1.0.0",
-	"protocol": "tool_http_request://",
+	"protocol": "rocketride.tool_http_request://",
 	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

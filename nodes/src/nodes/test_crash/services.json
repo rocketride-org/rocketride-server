@@ -8,7 +8,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "test_crash://",
+	"protocol": "rocketride.test_crash://",
 	"permission": "read",
 	//
 	// Required:

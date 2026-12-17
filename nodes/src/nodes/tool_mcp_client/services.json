@@ -1,7 +1,7 @@
 {
 	"title": "MCP Client",
 	"version": "1.0.0",
-	"protocol": "mcp_client://",
+	"protocol": "rocketride.mcp_client://",
 	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],

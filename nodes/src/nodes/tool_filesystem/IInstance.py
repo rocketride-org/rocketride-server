@@ -530,7 +530,7 @@ class IInstance(IInstanceBase):
     # -- source render (File Store Source variant) ---------------------
 
     def renderObject(self, object: Entry):
-        """Deliver one scanned file for the ``filestore_source://`` variant.
+        """Deliver one scanned file for the ``rocketride.filestore_source://`` variant.
 
         In the engine's DIRECT pipeline mode, ``IEndpoint.scanObjects`` reports
         entries through the scan callback and the engine calls back here per

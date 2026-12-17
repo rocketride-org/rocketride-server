@@ -71,7 +71,7 @@ The server has five tools. The full reference is on [Tools](/connect/mcp/http/to
 | `execute_destructive` | Runs functions and pipes that delete or can't be undone. The server asks you first, in apps that can show its question. |
 | `upload_file` | Saves a file of up to 500 MB to your store, by `curl`, the file dropper, or the app itself. |
 
-The execute tools reach 120 RocketRide functions in eight groups, such as `files`,
+The execute tools reach 119 RocketRide functions in eight groups, such as `files`,
 `deploying` and `watching`. They also run published pipes by address, with text, files from
 your store, and the parameters each pipe lets a model set.
 
@@ -108,10 +108,10 @@ Things to know when working with the tools:
   engine, so a caller can never make the engine read pipeline definitions off
   its own disk.
 - **Store-scoped files.** The `fs_*` functions and `upload_file` work on your
-  account's file store on the engine, nothing else. `send_files` reads paths
-  on the engine host, so only a self-hosted engine bound to localhost offers it.
-- **Credential names, never values.** Connection and key functions report
-  which connections and environment keys exist. The values never transit MCP.
+  account's file store on the engine, nothing else. `send_files` takes paths
+  in your account's file store, never paths on the engine host.
+- **Credential names, never values.** Connection functions report which
+  connections exist. The values never transit MCP.
 - **Each tool runs only its kind.** Read, write and destructive functions and
   pipes each run through their own execute tool, so apps can treat the
   destructive tool more strictly.

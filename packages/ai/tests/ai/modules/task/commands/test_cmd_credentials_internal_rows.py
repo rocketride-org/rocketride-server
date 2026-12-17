@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 
-from ai.egress.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
+from ai.credentials.keyring import RUN_LOG_KEY_TYPE, keyring_backend, set_keyring_backend
 from ai.modules.task import node_credentials, task_credentials
 from ai.modules.task.types import TaskError
 

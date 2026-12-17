@@ -9,7 +9,7 @@
 	// Required:
 	//		The protocol is the endpoint protocol
 	//
-	"protocol": "graph_falkordb://",
+	"protocol": "rocketride.graph_falkordb://",
 	"permission": "destructive",
 	//
 	// Required:
