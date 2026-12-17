@@ -63,7 +63,7 @@ import { BxDockLeft, BxDotsHorizontal } from '../BoxIcon';
 import { ConnectionManager } from '../../connection/connection';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import type { ShellThemeConfig, ShellAccountConfig, ShellConfig } from '../workspace/types';
-import { applyContainerOrder, keepDefaultStoreTools, orderByPins } from '../../workspace/devToolPins';
+import { moveModule, pinIdOf, writeModuleList } from '../../workspace/devToolPins';
 import { realmPrefsHub, typedPrefs } from '../workspace/prefsStore';
 import { usePref } from '../workspace/usePref';
 import type { SidebarPrefsMap } from '../../workspace/devToolPins';
@@ -106,9 +106,6 @@ const KEY_RESIZE_STEP = 24;
 const RAIL_GAP = 4;
 /** Drag-and-drop MIME for rail view reordering. */
 const RAIL_DND_MIME = 'application/rr-rail-view';
-
-/** Stable empty list — a fresh [] each render would re-sort the rail. */
-const EMPTY_PINS: string[] = [];
 
 // Per-app memory (remembered/remember) is shared with the compact drawer —
 // see SidebarViewStrip.tsx. Both frames read and write the same stored
@@ -327,8 +324,8 @@ export interface SidebarWorkbenchProps {
 	account: ShellAccountConfig;
 	/** When true, the app switcher submenu in the footer is hidden. */
 	hideAppSwitcher?: boolean;
-	/** Callback to open a shell overlay (account, settings, environment). */
-	onOverlay: (overlay: 'account' | 'settings' | 'environment') => void;
+	/** Callback to open a shell overlay (account, settings). */
+	onOverlay: (overlay: 'account' | 'settings') => void;
 	/** Server-probed edition flag — gates SaaS-only footer items. */
 	isSaas?: boolean;
 	/** Host-owned sidebar extras (ticker + docs) — absent in deep-app tabs. */
@@ -350,46 +347,43 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 	const { sidebarContent, sidebarViews } = useHostChromeState();
 
 	// --- Declared containers, rail order ----------------------------------------
-	// Cheap enough to compute per render (a copy + sort of a handful of
-	// declarations). This frame exists ONLY for declared containers: a classic
+	// This frame exists ONLY for declared containers: a classic
 	// `sidebar={content}` declaration never reaches it (ShellLayout routes it
 	// to the classic column), so there is no legacy projection here. Containers
 	// WITHOUT their own content still share the registered `sidebar` node —
 	// that is the one-data-owner path, not a legacy shim.
-	const declaredViews: SidebarViewContainer[] = (sidebarViews ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-
-	// --- Rail order: the ONE toolbar list, from the global workspace file ---------
-	// Not per-app and not localStorage: `devToolPins` in the shell prefs
-	// partition is the single ordered list of toolbar buttons, shared with
-	// every other chrome (see workspace/devToolPins). Ids it names render
-	// first in that order; anything it does not name keeps its declared
-	// position after them, so a new container appears without scrambling the
-	// arrangement a person chose.
-	// The shell partition's own prefs, through the standard interface: the
-	// realm's hub owns ONE store per partition, typedPrefs narrows it to
-	// ShellPrefsMap, and usePref subscribes. No private store for this.
-	// The APP's own partition: the toolbar belongs to this app's workspace
-	// file, not to global.json (which is what the SHELL is, not what an app
-	// holds). Re-resolved per app so switching apps switches toolbars.
-	const shellPrefs = useMemo(
-		() => typedPrefs<SidebarPrefsMap>(realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(activeAppId))),
-		[activeAppId],
-	);
-	const storedPins = usePref(shellPrefs, 'devToolPins');
-	const pins = storedPins ?? EMPTY_PINS;
-	/** A drop's new list: this chrome's order folded into the stored list; the FIRST one (no list yet) keeps the default store tools the chrome may not draw. */
-	const foldOrder = useCallback((ids: string[]): string[] => (storedPins ? applyContainerOrder(ids, storedPins) : keepDefaultStoreTools(applyContainerOrder(ids, EMPTY_PINS))), [storedPins]);
+	// The app declares its containers in its module list's order (see
+	// workspace/devToolPins), so the rail draws them as declared. A drag is an
+	// edit of that list, made through its one writer in the APP's own prefs
+	// partition (the toolbar belongs to the app's workspace file, not to
+	// global.json); the app's next declaration draws the new order.
 	const views: SidebarViewContainer[] = useMemo(
-		() => orderByPins(declaredViews, pins),
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- declaredViews is rebuilt per render; its CONTENT only changes with sidebarViews
-		[sidebarViews, pins],
+		() => (sidebarViews ?? []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+		[sidebarViews],
+	);
+	// The app partition's prefs, re-resolved per app so switching apps
+	// switches toolbars: the module list's store, and typed for the selection.
+	const appPrefs = useMemo(() => realmPrefsHub(ConnectionManager.getInstance()).partition(appPartition(activeAppId)), [activeAppId]);
+	const shellPrefs = useMemo(() => typedPrefs<SidebarPrefsMap>(appPrefs), [appPrefs]);
+	// A container can be dragged only when the app's stored module list names
+	// it: the list is what a drag edits, so a container outside it (an app that
+	// declares its own views and keeps no list) has no order to change.
+	const storedModules = usePref(shellPrefs, 'devToolPins');
+	const movable = useCallback((id: string): boolean => storedModules?.includes(pinIdOf(id)) === true, [storedModules]);
+	/** A drop: the dragged container's module beside the target's, every other entry in its place. */
+	const moveView = useCallback(
+		(dragId: string, targetId: string, after: boolean) => {
+			if (!movable(dragId) || !movable(targetId)) return;
+			void writeModuleList(appPrefs, moveModule(pinIdOf(dragId), pinIdOf(targetId), after));
+		},
+		[appPrefs, movable],
 	);
 
 	// --- The container switcher as a ViewMenu (TabControl's input) ----------------
 	// One declaration both the cursor strip and the overflow menu read: the
 	// container's title is the tab label (its tooltip when icons-only), the
-	// badge rides as the entry count, and every entry is draggable because
-	// the toolbar order is the person's to arrange.
+	// badge rides as the entry count, and an entry the module list names is
+	// draggable because the toolbar order is the person's to arrange.
 	const viewMenu: ViewMenu = useMemo(
 		() => ({
 			entries: views.map((v) => ({
@@ -397,22 +391,16 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 				label: v.title,
 				...(v.icon !== undefined ? { icon: v.icon } : {}),
 				...(typeof v.badge === 'number' && v.badge !== 0 ? { count: v.badge } : {}),
-				draggable: true,
+				draggable: movable(v.id),
 			})),
 		}),
-		[views],
+		[views, movable],
 	);
 
-	/** TabControl's drop → the same persisted toolbar list the rail writes. */
+	/** TabControl's drop → the same module-list move the rail makes. */
 	const handleTabReorder = useCallback(
-		(dragId: string, targetId: string, position: 'before' | 'after') => {
-			const ids = views.map((v) => v.id).filter((id) => id !== dragId);
-			const at = ids.indexOf(targetId);
-			if (at < 0) return;
-			ids.splice(at + (position === 'after' ? 1 : 0), 0, dragId);
-			shellPrefs.set('devToolPins', foldOrder(ids));
-		},
-		[views, foldOrder, shellPrefs],
+		(dragId: string, targetId: string, position: 'before' | 'after') => moveView(dragId, targetId, position === 'after'),
+		[moveView],
 	);
 
 	// --- Rail drag-reorder ---------------------------------------------------------
@@ -420,20 +408,14 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 	/** Insertion hint while dragging: drop before/after this button. */
 	const [dropHint, setDropHint] = useState<{ id: string; after: boolean } | null>(null);
 
-	/** Applies a drop: rebuild the FULL ordered id list and remember it. */
+	/** Applies a drop: the dragged container's module moves beside the target's. */
 	const handleRailDrop = useCallback((targetId: string, after: boolean) => {
 		setDropHint(null);
 		const dragged = dragViewId;
 		setDragViewId(null);
 		if (!dragged || dragged === targetId) return;
-		const ids = views.map((v) => v.id).filter((id) => id !== dragged);
-		const at = ids.indexOf(targetId);
-		if (at < 0) return;
-		ids.splice(at + (after ? 1 : 0), 0, dragged);
-		// Fold this chrome's new order back into the full list — entries it
-		// never declared (a store tool the server has not listed) keep theirs.
-		shellPrefs.set('devToolPins', foldOrder(ids));
-	}, [dragViewId, views, foldOrder, shellPrefs]);
+		moveView(dragged, targetId, after);
+	}, [dragViewId, moveView]);
 
 	// --- Rail overflow ----------------------------------------------------------------
 	// The view buttons stack in a measured box (railViews) that ends where the
@@ -529,7 +511,10 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 			closePanel();
 			return;
 		}
-		setActiveViewId(id);
+		// Reopening the panel on the view already shown writes no selection: the
+		// shown view may be a fallback (the stored one is not declared now), and
+		// the stored one is what returns when it is declared again.
+		if (activeView?.id !== id) setActiveViewId(id);
 		if (!open) openPanel();
 	}, [open, activeView?.id, activeAppId, closePanel, openPanel, views]);
 
@@ -740,7 +725,7 @@ const SidebarWorkbench: React.FC<SidebarWorkbenchProps> = ({ variant, themeConfi
 									aria-selected={isActive}
 									title={v.title}
 									aria-label={v.title}
-									draggable
+									draggable={movable(v.id)}
 									onClick={() => activate(v.id)}
 									onMouseEnter={() => setHoveredRailId(v.id)}
 									onMouseLeave={() => setHoveredRailId(null)}

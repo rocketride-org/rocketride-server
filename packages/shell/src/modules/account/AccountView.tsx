@@ -31,7 +31,6 @@ import type { BillingDetail, CreditBalance, PublicationUsage, TransactionsResult
 import type { ActiveTask } from '../billing/components/BillingDashboard';
 import { ProfilePanel } from './components/ProfilePanel';
 import { ProfileSection } from './components/ProfileSection';
-// EnvScopeCard removed — env management is now in the standalone Environment page
 import { BillingPanel } from './components/BillingPanel';
 import type { IBillingReads } from './components/billingReads';
 import { ApiKeysPanel } from './components/ApiKeysPanel';
@@ -75,7 +74,7 @@ const styles = {
 const embeddedStyles = {
 	/** Embedded pane root: UNLIKE styles.root this must NOT clamp height or
 	 *  clip — the Settings page's content pane owns the scroll, so this
-	 *  container just grows with its content (the EnvironmentView pattern).
+	 *  container just grows with its content.
 	 *  Deliberately NOT position:relative: the record drawers (`contained`
 	 *  DetailPanels) anchor to the nearest positioned ancestor, which must be
 	 *  the settings dialog/viewport — not this scrolling pane, or the drawer
@@ -294,10 +293,6 @@ export interface IAccountViewProps {
 	onRemoveTeamMember: (params: { teamId: string; userId: string }) => Promise<void>;
 	/** Requests the host to load full detail for a specific team. */
 	onLoadTeamDetail: (teamId: string) => void;
-
-	// Environment secrets are now managed by the standalone Environment page
-	// (EnvironmentProvider / EnvironmentWebview). The onLoadEnv, onSaveEnv,
-	// and refreshSignal props have been removed.
 }
 
 // =============================================================================

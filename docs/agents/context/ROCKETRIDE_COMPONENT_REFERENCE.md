@@ -476,7 +476,7 @@ Agent config is flat: `instructions` and `max_waves` go directly in `config`:
 
 ### No Placeholders: Where Values Go
 
-Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is ordinary text: neither the server, the engine nor a client fills it, and its setting takes it as it takes any other text (a setting that must be a number refuses it). The engine's `$ENV[...]` macro is refused at validate and every start. The org, team and user variables are still stored and shown on their settings page, but no pipeline reads them. Write every value in one of three places:
+Nothing fills a `${ROCKETRIDE_<NAME>}` placeholder. A `${...}` in a pipeline is ordinary text: neither the server, the engine nor a client fills it, and its setting takes it as it takes any other text (a setting that must be a number refuses it). The engine's `$ENV[...]` macro is refused at validate and every start. Stored org, team and user environment variables have been removed: nothing reads them, and the account calls that read or wrote them are refused. Write every value in one of three places:
 
 ```json
 "config": {

@@ -1120,6 +1120,50 @@ async def test_a_start_longer_than_the_ttl_keeps_its_run_and_ages_from_when_it_r
 
 
 @pytest.mark.asyncio
+async def test_a_start_that_joins_a_running_engine_keeps_its_run_while_it_announces_the_join(
+    catalog, engines, clock, monkeypatch
+):
+    """A short-ttl start joins the engine another holder runs: a TTL pass while its begin is sent never releases it,
+    the token it returns names a registered control, and its idle clock runs from when the join settled.
+    """
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a', ttl=24 * 3600)
+    announce = ts._announce_joined
+
+    async def announced_late(control, engine):
+        # Two ttls go by while the begin is sent, with a TTL pass at each
+        for _ in range(2):
+            clock.advance(10)
+            await ts._ttl_cycle()
+            await asyncio.gather(*ts._ttl_stops)
+        await announce(control, engine)
+
+    monkeypatch.setattr(ts, '_announce_joined', announced_late)
+    request = {'command': 'execute', 'arguments': {'pipeline': _copy(), 'ttl': 10}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+    )
+    joined = ts._task_control.get(result['token'])
+    assert joined is not None, 'the joining control was released by its idle ttl'
+    assert joined.task is first.task and engines == []
+
+    # Its idle time counts from the moment the join settled, not from its registration
+    clock.advance(5)
+    await ts._ttl_cycle()
+    assert ts._task_control.get(joined.key) is joined
+    clock.advance(5)
+    await ts._ttl_cycle()
+    await asyncio.gather(*ts._ttl_stops)
+    assert ts._task_control.get(joined.key) is None and ts._task_control.get(first.key) is first
+
+
+@pytest.mark.asyncio
 async def test_activity_through_any_holder_keeps_the_engine_running(catalog, engines, clock):
     """Any request through any hold restarts the engine's timer; the deadline moves with it."""
     ts = _server()

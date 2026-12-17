@@ -32,7 +32,6 @@
 		"prepare": "lefthook install --force",
 		"check:action-pins": "node scripts/verify-action-pins.mjs",
 		"lint:scripts": "eslint \"**/scripts/**/*.{js,cjs,mjs}\"",
-		"lint:ts": "eslint \"**/*.{ts,tsx,mts}\"",
 		"test:action-pins": "node --test scripts/verify-action-pins.test.mjs"
 	},
 	"packageManager": "pnpm@10.33.0",

@@ -8,6 +8,7 @@ bare `return False` (as opposed to raising).
 Also checks concise setup and model-name errors for pipeline lanes and agent tools (#2476).
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -373,8 +374,15 @@ def test_a_question_with_a_vector_and_a_model_name_is_searched():
 
 
 # ---------------------------------------------------------------------------
-# A caller's documents are not re-emitted as found
+# The question's pending documents are part of what the store emits
 # ---------------------------------------------------------------------------
+
+
+class _FindingStore(_FakeStore):
+    """A store whose keyword search finds one document."""
+
+    def searchKeyword(self, query, docFilter):
+        return [Doc(page_content='found by the store', score=0.8, metadata=DocMetadata(objectId='f', chunkId=0))]
 
 
 def _store_node(listeners):
@@ -384,43 +392,53 @@ def _store_node(listeners):
     return node
 
 
-def _caller_keyword_question():
-    """A caller's keyword question carrying a document of their own, recorded as the entry point records it."""
-    from ai.common.schema import mark_caller_attachments
+def _sent_keyword_question():
+    """
+    A keyword question carrying one document, parsed as the data connection parses a client's request.
 
-    question = Question(type=QuestionType.KEYWORD)
-    question.addQuestion('refund policy')
-    question.addDocuments(
-        Doc(page_content='a document the caller wrote', score=1.0, metadata=DocMetadata(objectId='c', chunkId=0))
+    Returns:
+        The question the pipeline receives from the data connection's questions lane.
+    """
+    from ai.modules.data.data_conn import DataConn
+
+    sent = {
+        'type': 'keyword',
+        'questions': [{'text': 'refund policy'}],
+        'documents': [
+            {
+                'page_content': 'a document sent with the question',
+                'score': 1.0,
+                'metadata': {'objectId': 'c', 'chunkId': 0},
+            }
+        ],
+    }
+    received = []
+
+    # A connection with its constructor bypassed: _write_sync reads only these
+    conn = DataConn.__new__(DataConn)
+    conn.debug_message = lambda *args, **kwargs: None
+    conn._reset_pipe_activity = lambda conn_pipe: None
+
+    # The pipe stand-in keeps the parsed question
+    conn_pipe = SimpleNamespace(
+        pipe=SimpleNamespace(writeQuestions=received.append),
+        lane='questions',
+        mime_type='application/rocketride-question',
+        written=0,
+        has_failed=False,
     )
-    mark_caller_attachments(question)
-    return question
+    conn._write_sync(conn_pipe, json.dumps(sent).encode('utf-8'))
+    return received[0]
 
 
-def test_a_search_that_found_nothing_emits_none_of_the_callers_documents():
-    """The caller's documents are not the store's: the documents and answers lanes carry nothing, the question is untouched."""
-    store = _FakeStore(create_result=True)
-    node = _store_node(['documents', 'answers', 'questions'])
-    question = _caller_keyword_question()
-    sent = list(question.documents)
+def test_the_questions_pending_documents_are_emitted_with_what_the_store_found():
+    """The documents the question holds are pending input of the search: emitted with what was found, by score."""
+    store = _FindingStore(create_result=True)
+    node = _store_node(['documents', 'answers'])
 
-    store.dispatchSearch(node, question)
-
-    node.instance.writeDocuments.assert_called_once_with([])
-    (answer,) = node.instance.writeAnswers.call_args[0]
-    assert answer.answer == '[]'
-    (forwarded,) = node.instance.writeQuestions.call_args[0]
-    assert forwarded.documents == sent and forwarded.documents[0] is sent[0]
-
-
-def test_documents_a_node_attached_before_the_store_are_still_carried():
-    """A document an upstream node attached is pending input of the search and is emitted with what was found."""
-    store = _FakeStore(create_result=True)
-    node = _store_node(['documents'])
-    question = _caller_keyword_question()
-    question.addDocuments(Doc(page_content='found upstream', score=0.9, metadata=DocMetadata(objectId='n', chunkId=0)))
-
-    store.dispatchSearch(node, question)
+    store.dispatchSearch(node, _sent_keyword_question())
 
     (emitted,) = node.instance.writeDocuments.call_args[0]
-    assert [doc.page_content for doc in emitted] == ['found upstream']
+    assert [doc.page_content for doc in emitted] == ['a document sent with the question', 'found by the store']
+    (answer,) = node.instance.writeAnswers.call_args[0]
+    assert 'a document sent with the question' in answer.answer

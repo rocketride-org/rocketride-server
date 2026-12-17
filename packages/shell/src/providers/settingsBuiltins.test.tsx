@@ -23,7 +23,7 @@
 /**
  * node:test suite for the shell's built-in settings sources: with only the
  * shell's built-ins loaded (no app module, no connection) the realm lists
- * the Agent Connections group at order 25, between Environment Variables and
+ * the Agent Connections group at order 25, between Account and
  * Integrations, and a Settings link for an agent (the server's
  * TASK_AUTH_REQUIRED `authUrl`) names that agent's section of the group,
  * whose page is the agent's. Run via `./builder shell:test`.
@@ -73,11 +73,11 @@ test('with only the shell loaded, Settings lists the Agent Connections group at 
 	assert.deepEqual(AGENT_CONNECTIONS_GROUP, GROUP);
 	assert.equal(AGENT_CONNECTIONS_ORDER, 25);
 
-	// In the page's nav: after Environment Variables (20), before Integrations (30)
-	const nav = buildSettingsNav([{ id: 'environment', title: 'Environment Variables', order: 20 }, { id: 'integrations', title: 'Integrations', order: 30 }, ...sections]);
+	// In the page's nav: after Account (10), before Integrations (30)
+	const nav = buildSettingsNav([{ id: 'account:profile', title: 'Profile', group: { id: 'account', label: 'Account' }, order: 10 }, { id: 'integrations', title: 'Integrations', order: 30 }, ...sections]);
 	assert.deepEqual(
 		nav.entries.map((entry) => entry.label),
-		['Environment Variables', 'Agent Connections', 'Integrations'],
+		['Account', 'Agent Connections', 'Integrations'],
 	);
 	assert.deepEqual(
 		nav.entries[1].children?.map((entry) => entry.id),

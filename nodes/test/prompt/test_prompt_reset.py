@@ -143,12 +143,6 @@ def _load_iinstance_class(question_cls=FakeQuestion):
     stubs['rocketlib'].OPEN_MODE = types.SimpleNamespace(CONFIG='config')
     stubs['ai.common.schema'].Question = question_cls
 
-    # The caller-provenance helper is plain Python over the question's attributes,
-    # so the real one serves the fake Question too; imported before the stubs go in
-    from ai.common.schema.question_origin import node_attachments
-
-    stubs['ai.common.schema'].node_attachments = node_attachments
-
     for name, stub in stubs.items():
         saved[name] = sys.modules.get(name)
         sys.modules[name] = stub

@@ -27,7 +27,7 @@
 import copy
 
 from rocketlib import IInstanceBase, debug, warning
-from ai.common.schema import Doc, Question, Answer, node_attachments
+from ai.common.schema import Doc, Question, Answer
 
 from .IGlobal import IGlobal
 
@@ -81,10 +81,6 @@ class IInstance(IInstanceBase):
         3. Merge vector + BM25 results via Reciprocal Rank Fusion.
         4. Emit reranked documents to the output.
 
-        Only the documents an upstream node attached are reranked. Those the
-        caller put on the question they sent are not: re-emitted as new
-        documents they would reach a prompt node as if a node had found them.
-
         Args:
             question: The incoming question.
 
@@ -105,9 +101,8 @@ class IInstance(IInstanceBase):
             debug('No query text found in question; skipping hybrid search')
             return
 
-        # The documents a node attached (with their vector scores), never those
-        # the caller sent: what this node emits reaches a prompt node as a node's documents
-        docs = node_attachments(question, 'documents')
+        # Extract documents and their vector scores
+        docs = question.documents or []
         if not docs:
             debug('No documents found in question; skipping hybrid search')
             return
