@@ -44,6 +44,7 @@ import { ConfirmDialog } from '../../../components/modal/ConfirmDialog';
 import { Section, LabelValue } from '../../../components/section/Section';
 import type { GridColumnDefinition } from '../../../components/data-grid/defaults';
 import { commonStyles } from '../../../themes/styles';
+import { NARROW_BREAKPOINT_PX, isBelow } from '../../../hooks/useIsCompact';
 import type { ApiKeyRecord, TeamRecord } from '../types';
 import { S, PermGrid, PermPill, ExpiryOpts, parseWireDate, relativeTime } from './shared';
 
@@ -380,8 +381,13 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 	// Contract flags (rrDefault, array order) declare the default layout. Created stays declared but
 	// unindexed (hidden, toggleable) and carries the grid's newest-first
 	// default sort — the server's own key ordering.
-	const columns = useMemo<GridColumnDefinition[]>(
-		() => [
+	// On a phone, fitting every column into the card leaves each about 40px,
+	// too narrow to read a key's name: give each column a readable width and
+	// let the grid scroll sideways instead. The width is read once, at mount:
+	// the grid re-applies its default layout whenever this list changes, which
+	// would undo the user's column choices on every rotation or resize.
+	const columns = useMemo<GridColumnDefinition[]>(() => {
+		const all: GridColumnDefinition[] = [
 			{ title: 'Name', field: 'name', rrType: 'string', rrDefault: true, rrDescription: 'Key label chosen at creation (e.g. "Production Server"). Purely descriptive, not part of the secret.', headerSort: true },
 			{
 				title: 'Status',
@@ -445,9 +451,9 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 				},
 			},
 			{ title: 'Created', field: 'createdAt', rrType: 'date', rrDefaultSort: 'desc', rrDescription: 'UTC creation time of the key; the grid sorts newest-first on it by default.', headerSort: true, formatter: autoFormatter },
-		],
-		[]
-	);
+		];
+		return isBelow(NARROW_BREAKPOINT_PX) ? all.map((column) => ({ ...column, minWidth: 120 })) : all;
+	}, []);
 
 	// ── Panel lifecycle ─────────────────────────────────────────────────────
 
