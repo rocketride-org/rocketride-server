@@ -92,7 +92,7 @@ Each schema file contains:
 **Example:** To find what models `llm_openai` supports:
 
 ```text
-Read .rocketride/schema/llm_openai.json → the `enum` of the property named `model`
+Read .rocketride/schema/rocketride.llm_openai.json → the `enum` of the property named `model`
 ```
 
 ---
@@ -113,7 +113,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 ```
 
 - `components`: array of component objects. **Must be the first field.**
-- `project_id`: unique GUID per pipeline file. Must be a literal UUID, not a variable. Goes at the bottom.
+- `project_id`: the pipeline's literal id, unique per pipeline file: one dot-free segment of letters, digits, `_` or `-` (a short id such as `echo`, or a GUID). Never a variable. Goes at the bottom.
 - `viewport`: editor pan/zoom state. Goes at the bottom. Use `{ "x": 0, "y": 0, "zoom": 1 }` as default.
 - `schema`: the pipeline format marker. Always `2`. Goes at the bottom. A pipeline without it is refused.
 - `source`: optional. ID of the entry-point component. Managed automatically by the VS Code extension.
@@ -122,7 +122,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 
 ```json
 {
-	"id": "<provider>_<n>",
+	"id": "<name>_<n>",
 	"provider": "...",
 	"config": {},
 	"input": [{ "lane": "<lane_name>", "from": "<source_component_id>" }],
@@ -135,7 +135,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 }
 ```
 
-- `id`: unique within the pipeline. Pattern: `<provider>_<n>` (e.g., `chat_1`, `qdrant_1`, `llm_openai_1`)
+- `id`: unique within the pipeline. Pattern: `<name>_<n>`, where `<name>` is the provider without its `rocketride.` namespace (e.g., `chat_1`, `qdrant_1`, `llm_openai_1`)
 - `provider`: exact key from the services catalog (`name` field)
 - `config`: component-specific configuration (see Config Patterns below)
 - `input`: array of lane connections. Source nodes have no `input`
@@ -143,7 +143,7 @@ Pipelines are directed acyclic graphs (DAGs) of components connected by typed da
 
 ### Multiple Pipelines
 
-Each `.pipe` file contains a single pipeline (`{ components, project_id, viewport, version }`). To build multi-pipeline workflows (e.g., an ingestion pipeline + a query pipeline sharing the same vector DB collection), create separate `.pipe` files and use the same collection name in the vector DB config to share data between them.
+Each `.pipe` file contains a single pipeline (`{ components, project_id, viewport, schema }`). To build multi-pipeline workflows (e.g., an ingestion pipeline + a query pipeline sharing the same vector DB collection), create separate `.pipe` files and use the same collection name in the vector DB config to share data between them.
 
 ---
 
@@ -197,7 +197,7 @@ Response components (classType `infrastructure`) send processed data back to the
 ```json
 {
 	"id": "response_answers_1",
-	"provider": "response_answers",
+	"provider": "rocketride.response_answers",
 	"config": { "laneName": "answers" },
 	"input": [{ "lane": "answers", "from": "llm_1" }]
 }
@@ -217,7 +217,7 @@ Use the `prompt` node when you need to merge multiple data sources or add custom
 ```json
 {
 	"id": "prompt_1",
-	"provider": "prompt",
+	"provider": "rocketride.prompt",
 	"config": {
 		"instructions": ["Use the provided context to answer the question."]
 	},
@@ -277,7 +277,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 // The AGENT has no control array — only input lanes:
 {
   "id": "agent_rocketride_1",
-  "provider": "agent_rocketride",
+  "provider": "rocketride.agent_rocketride",
   "config": { "instructions": [], "max_waves": 10 },
   "input": [{"lane": "questions", "from": "chat_1"}]
 }
@@ -285,7 +285,7 @@ Some components require control-plane connections: typically an LLM, tools, or m
 // The LLM declares it is controlled BY the agent:
 {
   "id": "llm_openai_1",
-  "provider": "llm_openai",
+  "provider": "rocketride.llm_openai",
   "config": { "model": "gpt-4o" },
   "control": [{"classType": "llm", "from": "agent_rocketride_1"}]
 }
@@ -293,15 +293,15 @@ Some components require control-plane connections: typically an LLM, tools, or m
 // The tool declares it is controlled BY the agent:
 {
   "id": "tool_http_request_1",
-  "provider": "tool_http_request",
-  "config": { "type": "tool_http_request" },
+  "provider": "rocketride.tool_http_request",
+  "config": { "type": "rocketride.tool_http_request" },
   "control": [{"classType": "tool", "from": "agent_rocketride_1"}]
 }
 
 // The memory declares it is controlled BY the agent:
 {
   "id": "memory_internal_1",
-  "provider": "memory_internal",
+  "provider": "rocketride.memory_internal",
   "config": {},
   "control": [{"classType": "memory", "from": "agent_rocketride_1"}]
 }
@@ -377,10 +377,10 @@ Tool components (classType `tool`) have empty `lanes` (`{}`). They are not conne
 Source node config must include `hideForm`, `mode`, and `type`:
 
 ```json
-"config": { "hideForm": true, "mode": "Source", "type": "chat" }
+"config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" }
 ```
 
-Replace `"chat"` with the actual provider name (`"webhook"`, `"dropper"`, etc.). A source whose schema declares no `mode` (`telegram`, `filestore_source`) takes neither `hideForm` nor `mode`: name it in the pipeline's top-level `source` field instead.
+Replace `"rocketride.chat"` with the source's full name, the same value as its `provider` (`"rocketride.webhook"`, `"rocketride.dropper"`, etc.). A source whose schema declares no `mode` (`telegram`, `filestore_source`) takes neither `hideForm` nor `mode`: name it in the pipeline's top-level `source` field instead.
 
 ### LLM Nodes
 

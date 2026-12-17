@@ -62,7 +62,7 @@ The same tests run with every task in a container or a Kubernetes Job (`--runtim
 | -------- | ---- | -------- | ----------- |
 | `requires` | `string[]` | No | Environment variables that must be set. Test is skipped (reason `[env]`) if any are missing. |
 | `profiles` | `string[]` | No | Profile names from `preconfig.profiles` to test. Each profile runs as a separate test. |
-| `controls` | `string[]` | No | Control node providers to attach (e.g., `["llm_openai"]`). |
+| `controls` | `string[]` | No | Control node providers to attach (e.g., `["rocketride.llm_openai"]`). |
 | `chain` | `string[]` | No | Pipeline chain. Use `*` for the node under test. Default: `["*"]` |
 | `outputs` | `string[]` | No | Output lanes to capture. If omitted, automatically inferred from the `expect` keys in your test cases. |
 | `timeout` | `number` | No | Per-test limit in seconds. It only takes effect above the suite default (`timeout = 600` in `pyproject.toml`); lower values change nothing. |
@@ -426,7 +426,7 @@ Content matchers and `property` can be used together -- content matchers check t
     "test": {
         "requires": ["ROCKETRIDE_OPENAI_KEY"],
         "profiles": ["openai-gpt4"],
-        "controls": ["llm_openai"],
+        "controls": ["rocketride.llm_openai"],
         "cases": [
             {
                 "questions": "What is 2+2?",
@@ -446,7 +446,7 @@ Content matchers and `property` can be used together -- content matchers check t
     "test": {
         "requires": ["MILVUS_URI"],
         "profiles": ["default"],
-        "chain": ["preprocessor_langchain", "embedding_transformer", "*"],
+        "chain": ["rocketride.preprocessor_langchain", "rocketride.embedding_transformer", "*"],
         "cases": [
             {
                 "questions": "What is machine learning?",

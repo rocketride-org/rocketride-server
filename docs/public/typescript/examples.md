@@ -167,7 +167,7 @@ await client.connect();
 
 const services = await client.getServices();
 console.log('Available:', Object.keys(services.services));
-const ocr = await client.getService('ocr'); // throws if the service is unknown
+const ocr = await client.getService('rocketride.ocr'); // throws if the service is unknown
 
 const myToken = 'existing-task-token'; // token from an earlier client.use() call
 const req = client.buildRequest('rrext_ping', { token: myToken });

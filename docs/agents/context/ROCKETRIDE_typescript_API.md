@@ -101,11 +101,11 @@ const pipeline = {
 	project_id: '{guid}', // Replace with your unique GUID
 	source: 'webhook_1',
 	components: [
-		{ id: 'webhook_1', provider: 'webhook', config: { hideForm: true, mode: 'Source', type: 'webhook' } },
-		{ id: 'parse_1', provider: 'parse', config: {}, input: [{ lane: 'tags', from: 'webhook_1' }] },
+		{ id: 'webhook_1', provider: 'rocketride.webhook', config: { hideForm: true, mode: 'Source', type: 'rocketride.webhook' } },
+		{ id: 'parse_1', provider: 'rocketride.parse', config: {}, input: [{ lane: 'tags', from: 'webhook_1' }] },
 		{
 			id: 'qdrant_1',
-			provider: 'qdrant',
+			provider: 'rocketride.qdrant',
 			// One of the collections the node's Qdrant connection lists (a call may choose another it lists)
 			config: { collection: 'my_documents' },
 			input: [{ lane: 'documents', from: 'parse_1' }],
@@ -552,12 +552,12 @@ A whole pipeline without its format marker (`"schema": 2` at its root: a number 
 
 ### `getServices()` / `getService(service)`
 
-`getServices(): Promise<ServicesResponse>` returns the server's service catalog: every entry is a summary (title, classType, lanes, capabilities bitmask, ...) **without** its configuration schema, plus a deduplicated `icons` table (icon id → raw SVG) that each summary's `icon` id points into. A summary also carries what a node needs to run, where that applies: `credentials` (`ServiceCredentials`, `{ type, label?, scopes? }`: the node runs on a connection of that credential type) or, for a node with no `credentials` block, `secrets` (`ServiceSecretField[]`, `{ path, title, required }`: the settings of its own config that hold a secret). So the list alone answers which nodes need a credential, and of which type. A node's full definition is requested singly: `getService(service: string): Promise<ServiceDefinition>` returns one service's FULL definition by name (e.g. `'ocr'`, `'chat'`): the summary fields plus the dynamic configuration sections (schema + UI schema per section). An unknown service name is an error, not an `undefined` result.
+`getServices(): Promise<ServicesResponse>` returns the server's service catalog: every entry is a summary (title, classType, lanes, capabilities bitmask, ...) **without** its configuration schema, plus a deduplicated `icons` table (icon id → raw SVG) that each summary's `icon` id points into. A summary also carries what a node needs to run, where that applies: `credentials` (`ServiceCredentials`, `{ type, label?, scopes? }`: the node runs on a connection of that credential type) or, for a node with no `credentials` block, `secrets` (`ServiceSecretField[]`, `{ path, title, required }`: the settings of its own config that hold a secret). So the list alone answers which nodes need a credential, and of which type. A node's full definition is requested singly: `getService(service: string): Promise<ServiceDefinition>` returns one service's FULL definition by name (e.g. `'rocketride.ocr'`, `'rocketride.chat'`): the summary fields plus the dynamic configuration sections (schema + UI schema per section). An unknown service name is an error, not an `undefined` result.
 
 ```typescript
 const { services, icons } = await client.getServices();
 console.log(Object.keys(services)); // available provider names
-const ocr = await client.getService('ocr');
+const ocr = await client.getService('rocketride.ocr');
 ```
 
 ---
@@ -1374,7 +1374,7 @@ interface PipelineConfig {
 	name?: string;             // display name — REQUIRED when deploying (renders on every deploy surface)
 	components: Array<{
 		id: string;              // unique component identifier
-		provider: string;        // component type (e.g. 'webhook', 'parse', 'chat', 'llm_openai')
+		provider: string;        // component type (e.g. 'rocketride.webhook', 'rocketride.parse', 'rocketride.chat', 'rocketride.llm_openai')
 		config: Record<string, unknown>;
 		input?: Array<{ lane: string; from: string }>;        // data-flow connections
 		control?: Array<{ classType: string; from: string }>; // invoke (control-flow) connections
