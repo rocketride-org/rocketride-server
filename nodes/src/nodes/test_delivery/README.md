@@ -20,11 +20,8 @@ name, as a real delivery node such as Gmail does:
 A run whose public parameters carry `failDelivery` makes the call raise
 instead, so a test can see a delivery that fails.
 
-Neither call is a tool: each is reached only through its slot's connection.
-
-## Lanes
-
-None. The node is reached only through its delivery slots.
+Neither call is a tool: each is reached only through its slot's connection,
+and the node has no lanes.
 
 ## Configuration
 
