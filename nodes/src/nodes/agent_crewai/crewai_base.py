@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Dict, List, Optional, Union
 
 from rocketlib import ToolDescriptor
 
@@ -50,6 +50,95 @@ _FALLBACK_CONTEXT_TOKENS = 128_000
 # Share of the window CrewAI may fill before it compacts, the ratio its own models use:
 # its token count is an estimate, and the reply needs room too.
 _USABLE_CONTEXT_RATIO = 0.85
+
+
+# ────────────────────────────────────────────────────────────────────────────────
+# TOOL SCHEMAS SHOWN TO THE MODEL
+# ────────────────────────────────────────────────────────────────────────────────
+
+# Keywords that make a property more than one plain type: only these are worth showing in full.
+_DETAILED_KEYWORDS = frozenset(
+    ('$ref', 'additionalProperties', 'allOf', 'anyOf', 'const', 'enum', 'items', 'oneOf', 'prefixItems', 'properties')
+)
+# Schemas one property may expand to, so a chain of references that doubles at each step cannot fill the prompt.
+_MAX_SHOWN_SCHEMAS = 500
+
+
+def _lookup_ref(ref: str, root: Dict[str, Any]) -> Any:
+    """Return what a local reference (``#/$defs/Guest``) points to in ``root``; raises when it points nowhere."""
+    if not ref.startswith('#/'):
+        raise ValueError(f'not a local reference: {ref}')
+    node: Any = root
+    for part in ref[2:].split('/'):
+        node = node[part.replace('~1', '/').replace('~0', '~')]
+    return node
+
+
+def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Return the JSON Schema of one tool argument as the model should read it.
+
+    Nested fields, allowed values and item types are kept. Local references are
+    replaced by what they point to, because the property is shown without the
+    ``$defs`` of the tool's schema. CrewAI lists every nested field as required
+    when it renders a schema, so the description of an optional one says so.
+
+    Args:
+        prop: The argument's schema, from the tool's ``inputSchema``.
+        root: The whole ``inputSchema``, where references are looked up.
+
+    Returns:
+        A new schema, or ``None`` when the argument has nothing to add to its
+        plain type or its schema cannot be shown (a reference that points
+        nowhere or also declares fields, or a schema that is too large).
+    """
+    if _DETAILED_KEYWORDS.isdisjoint(prop):
+        return None
+    shown = 0
+
+    def expand(node: Any, open_refs: frozenset) -> Dict[str, Any]:
+        nonlocal shown
+        shown += 1
+        if shown > _MAX_SHOWN_SCHEMAS:
+            raise ValueError('schema too large to show')
+        if not isinstance(node, dict):
+            return {}  # `true`, or a malformed entry: any value
+        out: Dict[str, Any] = {}
+        ref = node.get('$ref')
+        if isinstance(ref, str):
+            if 'properties' in node or 'required' in node:
+                raise ValueError('a reference that also declares fields is not merged')
+            target = _lookup_ref(ref, root)
+            if ref in open_refs:  # a type that holds itself: name its type and stop
+                out = {k: target[k] for k in ('type', 'description') if k in target}
+            else:
+                out = expand(target, open_refs | {ref})
+        for key, value in node.items():
+            if key == 'properties' and isinstance(value, dict):
+                required = node.get('required')
+                required = required if isinstance(required, list) else []
+                out[key] = {}
+                for name, child in value.items():
+                    field = expand(child, open_refs)
+                    if name not in required:
+                        field['description'] = f'Optional. {field.get("description") or ""}'.strip()
+                    out[key][name] = field
+            elif key in ('items', 'additionalProperties') and isinstance(value, dict):
+                out[key] = expand(value, open_refs)
+            elif key in ('allOf', 'anyOf', 'oneOf', 'prefixItems') and isinstance(value, list):
+                out[key] = [expand(child, open_refs) for child in value]
+            elif key == '$ref':
+                continue  # replaced above
+            elif key in ('const', 'default', 'enum', 'examples', 'required', 'type') or not isinstance(
+                value, (dict, list)
+            ):
+                out[key] = value
+        return out
+
+    try:
+        return expand(prop, frozenset())
+    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+        return None
 
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -360,7 +449,7 @@ class CrewBase(AgentBase):
         `self.call_tool(context, name, args)`.
         """
         from crewai.tools import BaseTool
-        from pydantic import BaseModel, ConfigDict, Field, create_model
+        from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, create_model
 
         outer_self = self
         outer_context = context
@@ -370,9 +459,10 @@ class CrewBase(AgentBase):
         # (crewai/tools/structured_tool.py format_description_for_llm), so an
         # untyped model shows the LLM argument names with no types at all. Typing the
         # fields also lets pydantic coerce "123" -> 123 instead of rejecting it.
-        # Nesting stays shallow on purpose: CrewAI only renders and filters the top
-        # level, and a deep model would reject payloads the host tool accepts through
-        # its own `extra` passthrough.
+        # Validation stays shallow on purpose: CrewAI only filters the top level, and
+        # a deep model would reject payloads the host tool accepts through its own
+        # `extra` passthrough. What the model reads is not shallow: _shown_schema adds
+        # the nested fields and allowed values to the rendered schema only.
         _JSON_TYPE_MAP: Dict[str, Any] = {
             'string': str,
             'integer': int,
@@ -429,6 +519,10 @@ class CrewBase(AgentBase):
                     prop = {}
                 desc = prop.get('description', '')
                 annotation = _annotation_for(prop)
+                shown = _shown_schema(prop, input_schema)
+                if shown is not None:
+                    desc = desc or shown.get('description', '')
+                    annotation = Annotated[annotation, WithJsonSchema(shown)]
                 if key in required_keys:
                     field_defs[key] = (annotation, Field(..., description=desc))
                 else:
