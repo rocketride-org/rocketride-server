@@ -112,6 +112,13 @@ const styles: Record<string, React.CSSProperties> = {
 		display: 'flex',
 		flexDirection: 'column',
 	},
+	// One stage view's layer: fills the body as the view did when it was the
+	// body's only child; `display` is set per render (flex shown, none hidden).
+	layer: {
+		flex: 1,
+		minHeight: 0,
+		flexDirection: 'column',
+	},
 	trailing: {
 		fontSize: 11,
 		fontFamily: 'var(--rr-font-mono, Consolas, monospace)',
@@ -168,6 +175,26 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 	// what the strip last chose, so turning preview-only off lands there again.
 	const shown: AppBuilderStage = previewOnly ? 'design' : stage;
 
+	// ── Stage lifetime — a view mounts on its first showing, then stays ──
+	// Hiding a view must not drop it: an unsaved Package or Deploy draft
+	// would be reloaded from disk on its next mount, and the preview (its
+	// iframe and dev session) rebooted, by a tab switch or a Coder/Builder
+	// switch, neither of which asks to discard anything. A view never shown
+	// is never mounted. Adjusted during render (React's derived-state
+	// pattern) so the newly shown view mounts in this same pass.
+	const [visited, setVisited] = useState<ReadonlySet<AppBuilderStage>>(() => new Set([shown]));
+	if (!visited.has(shown)) setVisited(new Set(visited).add(shown));
+
+	/**
+	 * The style of a stage view's layer: laid out like the body while shown,
+	 * display:none while hidden. A hidden layer measures 0x0; DesignView
+	 * keeps its last real size through that and re-measures when shown.
+	 *
+	 * @param id - The stage the layer holds.
+	 * @returns The layer's style.
+	 */
+	const layer = (id: AppBuilderStage): React.CSSProperties => ({ ...styles.layer, display: shown === id ? 'flex' : 'none' });
+
 	// Every child below keeps its slot whether preview-only is on or off (a
 	// hidden piece renders `false` in its place), so DesignView, and the
 	// preview iframe inside it, is the same instance across a switch.
@@ -187,15 +214,25 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 				/>
 			)}
 
-			{/* Active view body */}
+			{/* View body — every visited view, the shown one visible */}
 			<div style={styles.body}>
-				{shown === 'design' && (
-					<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} />
+				{visited.has('design') && (
+					<div style={layer('design')}>
+						<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} />
+					</div>
 				)}
 				{/* The files carry the app's SLUG; the organization that deploys
 				    attaches its developer id, so there is no namespace to gate. */}
-				{shown === 'package' && <PackageView host={host} app={app} onNavigate={selectStage} />}
-				{shown === 'deploy' && <DeployView host={host} app={app} />}
+				{visited.has('package') && (
+					<div style={layer('package')}>
+						<PackageView host={host} app={app} onNavigate={selectStage} />
+					</div>
+				)}
+				{visited.has('deploy') && (
+					<div style={layer('deploy')}>
+						<DeployView host={host} app={app} />
+					</div>
+				)}
 			</div>
 		</div>
 	);

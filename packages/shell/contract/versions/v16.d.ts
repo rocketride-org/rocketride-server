@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV16 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-17T18:05:09.886Z
-// Source commit: 2d5e8f8af3be4444ccbcba61d56ba44551001f32
+// Generated:     2026-12-17T18:44:17.187Z
+// Source commit: 0a2ea70ea1c18be6da85689c4a2d329831358a5b
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -19449,6 +19449,10 @@ interface IAccountViewProps {
         status: string;
         clientSecret?: string;
     }>;
+    /** Why the price read (allPlans) failed, or null when it answered, packs or none. */
+    pricesError?: string | null;
+    /** Reads the prices again after a failed read. */
+    onRetryPrices?: () => void;
     /** Called when the user confirms a plan upgrade/downgrade from the billing panel. */
     onUpgradeSubscription?: (appId: string, newPriceId: string) => Promise<void>;
     /**

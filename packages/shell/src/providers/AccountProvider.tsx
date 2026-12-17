@@ -39,7 +39,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, CSSProperties } from 'react';
 import AccountView from '../modules/account/AccountView';
 import { monthPeriod } from '../modules/billing/components/publicationUsage';
-import { createLoadGenerations, settlePublicationUsage } from '../modules/billing/components/billingLoad';
+import { createLoadGenerations, settleProductPrices, settlePublicationUsage } from '../modules/billing/components/billingLoad';
 import { PLATFORM_APP_ID } from '../modules/billing/platform';
 import { purchaseTopupPack } from '../modules/billing/topupPurchase';
 import type { IBillingReads } from '../modules/account/components/billingReads';
@@ -123,6 +123,8 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 	const [billingError, setBillingError] = useState<string | null>(null);
 	const [creditBalance, setCreditBalance] = useState<CreditBalance | null>((authUser as { credits?: CreditBalance })?.credits ?? null);
 	const [allPlans, setAllPlans] = useState<any[]>([]);
+	// Why the price read failed; null when it answered, packs or none.
+	const [pricesError, setPricesError] = useState<string | null>(null);
 	const [transactions, setTransactions] = useState<TransactionsResult | null>(null);
 	const [usageByUser, setUsageByUser] = useState<UsageRollup[]>([]);
 	const [usageByTeam, setUsageByTeam] = useState<UsageRollup[]>([]);
@@ -275,7 +277,8 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 					(err: unknown) => ({ subs: [] as BillingDetail[], error: (err instanceof Error && err.message ? err.message : 'Failed to load subscriptions') as string | null })
 				),
 				client.billing.getCreditBalance(orgId).catch(() => null),
-				client.billing.getProductPrices(PLATFORM_APP_ID).catch(() => [] as any[]),
+				// A failed read is an error, never "no packs on sale" (billingLoad.settleProductPrices).
+				settleProductPrices<any>(client.billing.getProductPrices(PLATFORM_APP_ID)),
 				client.billing.getTransactions(orgId, { page: 1, pageSize: 20 }).catch(() => null),
 				client.billing.getUsageByUser(orgId).catch(() => [] as UsageRollup[]),
 				client.billing.getUsageByTeam(orgId).catch(() => [] as UsageRollup[]),
@@ -287,7 +290,8 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 			if (details.error) setBillingError(details.error);
 			setSubscriptions(details.subs);
 			setCreditBalance(balance);
-			setAllPlans(plans);
+			setAllPlans(plans.plans);
+			setPricesError(plans.error);
 			setTransactions(tx);
 			setUsageByUser(byUser);
 			setUsageByTeam(byTeam);
@@ -827,6 +831,8 @@ const AccountProvider: React.FC<IAccountProviderProps> = ({ onSubscribe, embedde
 				topupPlans={allPlans.filter((p: any) => p.metadata?.kind === 'topup').map((p: any) => ({ id: p.id, stripePriceId: p.stripePriceId, nickname: p.nickname, amountCents: p.amountCents, metadata: p.metadata }))}
 				allPlans={allPlans}
 				onPurchaseTopup={handlePurchaseTopup}
+				pricesError={pricesError}
+				onRetryPrices={loadBilling}
 				onUpgradeSubscription={handleUpgradeSubscription}
 				dashboardLoading={dashboardLoading}
 				onTransactionPage={handleTransactionPage}

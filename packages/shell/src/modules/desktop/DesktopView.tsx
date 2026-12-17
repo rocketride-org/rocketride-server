@@ -48,6 +48,15 @@ import type { DesktopAdapter, DesktopViewProps } from './types';
 // STYLES
 // =============================================================================
 
+/** The least width of an app grid track: a tile is never drawn narrower. */
+const APP_TRACK_MIN = 300;
+
+/** The plan box's column width beside the desktop. */
+const PLAN_COLUMN_WIDTH = 260;
+
+/** The gap between the desktop and the plan box (and between them when stacked). */
+const DESKTOP_GAP = 32;
+
 const S = {
 	/** Root column — centred content; the HOST supplies padding/background. */
 	root: {
@@ -84,28 +93,36 @@ const S = {
 		textAlign: 'right' as const,
 	} as CSSProperties,
 
-	/** With the plan box: the desktop on the left, the box in a column of its own on the right. */
+	/**
+	 * With the plan box: the desktop on the left, the box in a column of its own on the right.
+	 * Narrower than the two columns' least widths (one grid track, the gap and the box: 592px), the box wraps onto
+	 * a line of its own: by the view's own width, not the window's, as hosts embed it at any
+	 * width. wrap-reverse stacks that line ABOVE the desktop, so the plan and its buttons are
+	 * not pushed below a long grid; it also swaps the cross axis, so 'flex-end' is the top,
+	 * keeping the box level with the greeting when the two sit side by side.
+	 */
 	withSide: {
 		display: 'flex',
-		alignItems: 'flex-start',
-		gap: 32,
+		flexWrap: 'wrap-reverse' as const,
+		alignItems: 'flex-end',
+		gap: DESKTOP_GAP,
 		width: '100%',
-		maxWidth: 1080 + 32 + 260,
+		maxWidth: 1080 + DESKTOP_GAP + PLAN_COLUMN_WIDTH,
 	} as CSSProperties,
 
-	/** The desktop's own column beside the plan box: the greeting, then the cards. */
+	/** The desktop's own column beside the plan box: the greeting, then the cards. Its basis is the grid's least track, so the row wraps before the grid would spill into the box. */
 	main: {
 		display: 'flex',
 		flexDirection: 'column' as const,
 		alignItems: 'center',
 		gap: 32,
-		flex: '1 1 0',
+		flex: `1 1 ${APP_TRACK_MIN}px`,
 		minWidth: 0,
 	} as CSSProperties,
 
-	/** The plan box's column: its top is level with the greeting. */
+	/** The plan box's column: its top is level with the greeting; stacked, it keeps its width, at the left as the greeting is. */
 	side: {
-		flex: '0 0 260px',
+		flex: `0 0 ${PLAN_COLUMN_WIDTH}px`,
 		textAlign: 'left' as const,
 	} as CSSProperties,
 
@@ -143,7 +160,7 @@ const S = {
 	/** App grid — responsive columns, up to 3 per row. */
 	grid: {
 		display: 'grid',
-		gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+		gridTemplateColumns: `repeat(auto-fill, minmax(${APP_TRACK_MIN}px, 1fr))`,
 		gap: 24,
 		width: '100%',
 		maxWidth: 1080,

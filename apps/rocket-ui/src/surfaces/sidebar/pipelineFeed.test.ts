@@ -27,16 +27,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConnectionManager, createWorkspaceFs, globToRegExp } from 'shell';
-import type { RocketRideClient, WorkspaceFs } from 'shell';
+import type { Documents, RocketRideClient, WorkspaceFs } from 'shell';
 import type { ProjectEntry } from 'shared/tools/pipelines/sidebar/types';
 import { createDocs, destroyDocs } from '../../docs';
 import { registerRocketFsOps } from '../../ops/fsOps';
-import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
+import { ensurePipeReadme, scaffoldPipe } from '../pipelines/scaffoldPipe';
 import { packPipe } from '../pipelines/packBundle';
 import { createDocumentsVfs, createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { discardPipelineDocuments, openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
 import { createWorkspace } from '../workspace/vfs/workspace';
-import { foldersUnder, pipeOfNonBundle, placeNewEntry, startPipelineFeed } from './pipelineFeed';
+import { deleteInWorkspace, foldersUnder, isPipelineBundle, pipeOfNonBundle, placeNewEntry, startPipelineFeed } from './pipelineFeed';
+import type { IBoundWorkspace, IListedEntry } from './pipelineFeed';
 
 /** A pipeline file's text: an id, a name, and one source component. */
 function pipeText(id: string, name: string): string {
@@ -74,6 +75,8 @@ function storeClient(seed: Record<string, string> = {}): RocketRideClient {
 		fsWriteString: async (path: string, text: string) => void files.set(path, text),
 		fsWriteJson: async (path: string, value: unknown) => void files.set(path, JSON.stringify(value)),
 		fsDelete: async (path: string) => void files.delete(path),
+		// A folder is the files below it, so an empty one holds the mkdir sentinel the workspace hides
+		fsMkdir: async (path: string) => void files.set(`${path}/.dirmarker`, ''),
 		fsStat: async (path: string) => (files.has(path) ? { exists: true, type: 'file' } : [...files.keys()].some((p) => p.startsWith(`${path}/`)) ? { exists: true, type: 'dir' } : { exists: false }),
 		fsRename: async (from: string, to: string) => {
 			for (const path of [...files.keys()]) {
@@ -210,16 +213,134 @@ test('a new pipeline or folder typed with no folder chosen goes in the defaultPi
 	assert.equal(placeNewEntry('apps/x/pipelines/chat.pipe', 'pipelines'), 'apps/x/pipelines/chat.pipe');
 });
 
-test("a rename or delete of an app's collapsed pipelines folder acts on the pipe alone; a bundle in pipelines/ is still the folder", () => {
+test('a defaultPipelinePath the workspace cannot write under pipelines/ falls back to pipelines/ itself, never to a folder every create is refused in', () => {
+	// '.pipelines' is not a root, and pipelines/.pipelines is refused: no name directly under a root may start with '.'
+	assert.equal(defaultPipelineDir('.pipelines'), 'pipelines');
+	assert.equal(defaultPipelineDir('${workspaceFolder}/.drafts'), 'pipelines');
+	// valid destinations are kept
+	assert.equal(defaultPipelineDir('drafts'), 'pipelines/drafts');
+	assert.equal(defaultPipelineDir('pipelines/drafts'), 'pipelines/drafts');
+	assert.equal(defaultPipelineDir('apps/x/pipelines'), 'apps/x/pipelines');
+});
+
+/**
+ * A folder lister over a fixed listing per folder; a folder not in it fails to list.
+ *
+ * @param folders - Folder path to its own entries.
+ */
+function lister(folders: Record<string, IListedEntry[]>): (dir: string) => Promise<IListedEntry[]> {
+	return async (dir) => {
+		const listing = folders[dir];
+		if (!listing) throw new Error(`cannot list ${dir}`);
+		return listing;
+	};
+}
+
+test("a collapsed folder is renamed or deleted whole only when it is proven its pipeline's bundle: named for the pipe, holding only what the scaffold writes; where it sits proves nothing", async () => {
 	const shown: ProjectEntry[] = [
 		{ path: 'apps/x/pipelines', type: 'file', file: 'apps/x/pipelines/research.pipe' },
 		{ path: 'pipelines/chat', type: 'file', file: 'pipelines/chat/chat.pipe' },
+		{ path: 'pipelines/shared', type: 'file', file: 'pipelines/shared/summary.pipe' },
+		{ path: 'pipelines/notes', type: 'file', file: 'pipelines/notes/notes.pipe' },
 		{ path: 'pipelines/loose.pipe', type: 'file' },
 	];
-	assert.equal(pipeOfNonBundle(shown, 'apps/x/pipelines', 'pipelines'), 'apps/x/pipelines/research.pipe');
-	assert.equal(pipeOfNonBundle(shown, 'pipelines/chat', 'pipelines'), null);
-	assert.equal(pipeOfNonBundle(shown, 'pipelines/loose.pipe', 'pipelines'), null);
-	assert.equal(pipeOfNonBundle([{ path: 'pipelines', type: 'file', file: 'pipelines/only.pipe' }], 'pipelines', 'pipelines'), 'pipelines/only.pipe', 'a root holding one pipe is not the pipeline');
+	const list = lister({
+		// an app's pipelines folder, the new-pipeline folder in this setting: one pipe, the app's other files beside it
+		'apps/x/pipelines': [
+			{ name: 'research.pipe', type: 'file' },
+			{ name: 'README.md', type: 'file' },
+			{ name: 'prompts', type: 'dir' },
+		],
+		'pipelines/chat': [
+			{ name: 'chat.pipe', type: 'file' },
+			{ name: 'README.md', type: 'file' },
+			{ name: 'assets', type: 'dir' },
+		],
+		// one pipe, not named for the folder
+		'pipelines/shared': [{ name: 'summary.pipe', type: 'file' }],
+		// named for the pipe, but holding a file the scaffold never writes
+		'pipelines/notes': [
+			{ name: 'notes.pipe', type: 'file' },
+			{ name: 'todo.txt', type: 'file' },
+		],
+	});
+	assert.equal(await pipeOfNonBundle(shown, 'apps/x/pipelines', list), 'apps/x/pipelines/research.pipe', "an app's folder is never the pipeline, even as the new-pipeline folder");
+	assert.equal(await pipeOfNonBundle(shown, 'pipelines/chat', list), null, 'the scaffold\'s bundle is the folder');
+	assert.equal(await pipeOfNonBundle(shown, 'pipelines/shared', list), 'pipelines/shared/summary.pipe', 'a folder not named for its pipe');
+	assert.equal(await pipeOfNonBundle(shown, 'pipelines/notes', list), 'pipelines/notes/notes.pipe', 'a folder holding more than the scaffold writes');
+	assert.equal(await pipeOfNonBundle(shown, 'pipelines/loose.pipe', list), null, 'a pipe is acted on as itself');
+	assert.equal(await pipeOfNonBundle([{ path: 'pipelines/gone', type: 'file', file: 'pipelines/gone/gone.pipe' }], 'pipelines/gone', list), 'pipelines/gone/gone.pipe', 'a listing that fails proves nothing');
+	assert.equal(isPipelineBundle('pipelines', 'pipelines/pipelines.pipe', [{ name: 'pipelines.pipe', type: 'file' }]), false, 'a root is never a bundle');
+	assert.equal(isPipelineBundle('apps/chat', 'apps/chat/chat.pipe', [{ name: 'chat.pipe', type: 'file' }, { name: 'package.json', type: 'file' }]), false, 'an app folder named for its pipe');
+});
+
+test("the scaffold's folder is proven a bundle in the workspace, and a delete of an app's collapsed pipelines folder takes the pipe alone, the app's files kept", async (t) => {
+	const client = storeClient({
+		'=team/feed-bundle/.projects/.appdev/x/pipelines/research.pipe': pipeText('research', 'Research'),
+		'=team/feed-bundle/.projects/.appdev/x/pipelines/helper.ts': 'export {};',
+	});
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'feed-bundle' } });
+	const made = await scaffoldPipe('apps/x/pipelines', 'chat', 'Chat', {});
+	const list = (dir: string) => ws.view.list(dir);
+	assert.equal(isPipelineBundle(made.folder, made.pipePath, await ws.view.list(made.folder)), true, 'what the scaffold writes is a bundle');
+
+	const shown: ProjectEntry[] = [{ path: 'apps/x/pipelines', type: 'file', file: 'apps/x/pipelines/research.pipe' }];
+	const target = (await pipeOfNonBundle(shown, 'apps/x/pipelines', list)) ?? 'apps/x/pipelines';
+	assert.equal(await deleteInWorkspace({ view: ws.view, docs: null }, target, async () => true, () => ({ view: ws.view, docs: null })), true);
+	assert.equal(await ws.view.stat('apps/x/pipelines/research.pipe'), null, 'the pipe is gone');
+	assert.equal(await ws.view.stat('apps/x/pipelines/helper.ts'), 'file', "the app's other file is kept");
+	assert.equal(await ws.view.stat(made.pipePath), 'file', 'and so is the bundle beside it');
+});
+
+/** A workspace view that records its deletes, and a Documents that records its discards, over one open pipe. */
+function recordingWorkspace(openUri: string): { bound: IBoundWorkspace; deleted: string[]; discarded: string[] } {
+	const deleted: string[] = [];
+	const discarded: string[] = [];
+	const view = { delete: async (path: string) => void deleted.push(path) } as unknown as IBoundWorkspace['view'];
+	const docs = {
+		getState: () => ({ documents: { [openUri]: { static: false } } }),
+		discardDocument: (uri: string) => void discarded.push(uri),
+	} as unknown as Documents;
+	return { bound: { view, docs }, deleted, discarded };
+}
+
+test('a delete changes the workspace the user chose it in: a workspace switched while the question was open is refused, nothing deleted in either', async () => {
+	const a = recordingWorkspace('chat.pipe');
+	const b = recordingWorkspace('chat.pipe');
+	let active: IBoundWorkspace | null = a.bound;
+	// step: the team switches while the confirmation is open; the new team has an entry at the same path
+	const confirm = async (): Promise<boolean> => {
+		active = b.bound;
+		return true;
+	};
+	await assert.rejects(deleteInWorkspace(a.bound, 'pipelines/chat.pipe', confirm, () => active), /workspace changed/);
+	assert.deepEqual([a.deleted, b.deleted, a.discarded, b.discarded], [[], [], [], []]);
+	// step: mid-switch (no workspace built yet) is refused as well
+	await assert.rejects(deleteInWorkspace(a.bound, 'pipelines/chat.pipe', async () => true, () => null), /workspace changed/);
+	assert.deepEqual(a.deleted, []);
+	// step: declined, nothing happens
+	assert.equal(await deleteInWorkspace(a.bound, 'pipelines/chat.pipe', async () => false, () => a.bound), false);
+	assert.deepEqual(a.deleted, []);
+});
+
+test("a delete closes the deleted pipe's tabs in its own workspace's Documents, even when another workspace became active while it ran", async () => {
+	const a = recordingWorkspace('chat.pipe');
+	const b = recordingWorkspace('chat.pipe');
+	let active: IBoundWorkspace | null = null;
+	// step: the switch lands while the store delete is in flight
+	const view = {
+		delete: async (path: string) => {
+			a.deleted.push(path);
+			active = b.bound;
+		},
+	} as unknown as IBoundWorkspace['view'];
+	const bound: IBoundWorkspace = { view, docs: a.bound.docs };
+	active = bound;
+	assert.equal(await deleteInWorkspace(bound, 'pipelines/chat.pipe', async () => true, () => active), true);
+	assert.deepEqual(a.deleted, ['pipelines/chat.pipe']);
+	assert.deepEqual(a.discarded, ['chat.pipe'], 'the deleted workspace\'s tab is closed');
+	assert.deepEqual(b.discarded, [], "the new workspace's tab at the same URI is not");
 });
 
 test("opening a listed pipeline gives the document the Files explorer gives it: one URI, the pipe's content, and pipelines/ keeps the URI it had", async (t) => {

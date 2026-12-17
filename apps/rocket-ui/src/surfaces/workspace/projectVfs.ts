@@ -73,7 +73,9 @@ export function pipelineDocUri(path: string): string {
  * (workspace-relative, its `${workspaceFolder}/` prefix dropped, `pipelines`
  * when unset or when it would leave the workspace). A value that names no
  * folder Rocket Builder can write (a bare name like `drafts`) is a folder
- * under pipelines/, where this host always put it.
+ * under pipelines/, where this host always put it, when the workspace can
+ * write that folder too; otherwise (`.pipelines`: no name directly under a
+ * root may start with '.') it is pipelines/ itself.
  *
  * @param setting - The setting's effective value.
  * @returns The workspace folder, e.g. 'pipelines'.
@@ -84,7 +86,9 @@ export function defaultPipelineDir(setting: unknown): string {
 		.replace(/\\/g, '/')
 		.replace(/^\/+|\/+$/g, '');
 	if (!raw || /^[a-zA-Z]:/.test(raw) || raw.split('/').some((s) => s === '' || s === '.' || s === '..')) return PIPELINES_MOUNT;
-	return isWritable(raw) ? raw : `${PIPELINES_MOUNT}/${raw}`;
+	if (isWritable(raw)) return raw;
+	const underMount = `${PIPELINES_MOUNT}/${raw}`;
+	return isWritable(underMount) ? underMount : PIPELINES_MOUNT;
 }
 
 /**

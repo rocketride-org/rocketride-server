@@ -46,10 +46,11 @@
 
 import React, { useEffect, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { Button, commonStyles, ConnectionManager, EmptyState, isPlatformAppId, isStoreToolPin, PLATFORM_APP_ID, PLATFORM_APP_NAME, useAuthUser } from 'shell';
+import { Button, commonStyles, ConnectionManager, EmptyState, isStoreToolPin, PLATFORM_APP_ID, PLATFORM_APP_NAME, useAuthUser } from 'shell';
 import type { AppManifestEntry } from 'shell';
 import { fetchDevToolCatalog } from 'shared/tools/core/devToolCatalog';
 import { isModuleUsableOnPlan } from 'shared/tools/core/moduleAccess';
+import type { ModuleAccessAccount } from 'shared/tools/core/moduleAccess';
 import { BxGridAlt, BxTrash } from 'shell';
 import { SidebarMenu, TabControl, TabPanel } from 'shell';
 import type { ViewMenu } from 'shell';
@@ -358,6 +359,20 @@ export interface ISidebarChromeProps {
 	tabOrder?: string[];
 	/** Wire to make every tab draggable: a drop moves the dragged tab beside the target. */
 	onMoveTab?: (dragId: string, targetId: string, after: boolean) => void;
+	/**
+	 * The connected account (the sign-in reply, or its mirror), for a host that
+	 * mounts the chrome outside the shell's identity context (the VS Code
+	 * sidebar webview); null while there is none. It decides which dev tools
+	 * are locked and who may choose a plan. Omitted, the shell's signed-in
+	 * identity (useAuthUser) is read.
+	 */
+	account?: (ModuleAccessAccount & { organization?: { developerId?: string | null; permissions?: string[] } | null }) | null;
+	/**
+	 * A locked dev tool's "Choose a plan", for a host whose realm has no
+	 * checkout of its own (the VS Code sidebar opens its settings' billing).
+	 * Omitted, the platform plan's checkout is asked for (`shell:subscribe`).
+	 */
+	onChoosePlan?: () => void;
 }
 
 /**
@@ -365,17 +380,19 @@ export interface ISidebarChromeProps {
  * dev-tool tabs, and the Modules catalog tab, over a keep-mounted panel
  * stack. Knows nothing about what any tool renders.
  */
-export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot, footerSlot, showModeStrip = false, hideModeStrip = false, sidebarMode, onSidebarModeChange, fallbackId, toolTabs, tabOrder, onMoveTab }) => {
+export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot, footerSlot, showModeStrip = false, hideModeStrip = false, sidebarMode, onSidebarModeChange, fallbackId, toolTabs, tabOrder, onMoveTab, account: hostAccount, onChoosePlan }) => {
 	const tools = toolTabs?.tools ?? [];
 	const reorderable = Boolean(onMoveTab);
 	const tabsVisible = !hideModeStrip && (items.length > 1 || Boolean(toolTabs) || showModeStrip);
 
-	// The org's platform plan, from the sign-in reply: it decides whether a dev
-	// tool is usable (absent on a server that sells no plans, where nothing is
-	// locked). Only an org admin can check out a plan, by the shell's own test.
+	// The account, from the sign-in reply: the host's when it passes one (a host
+	// outside the shell's identity context), else the shell's. Its plan, its apps'
+	// served statuses and its developer id decide whether a dev tool is usable
+	// (moduleAccess; a server that sells no plans locks nothing). Only an org
+	// admin can check out a plan, by the shell's own test.
 	const authUser = useAuthUser();
-	const platformPlan = authUser?.platformPlan;
-	const isOrgAdmin = authUser?.organization?.permissions?.includes('org.admin') ?? false;
+	const account = hostAccount !== undefined ? hostAccount : authUser;
+	const isOrgAdmin = account?.organization?.permissions?.includes('org.admin') ?? false;
 
 	// The tabs: builtin items, pinned MF tools (icon-only — a tab exists once
 	// its icon is in hand) and the Modules catalog, drawn in the module list's
@@ -468,11 +485,11 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 								...Object.fromEntries(tools.filter((t) => mountedToolIds.has(t.id) || mode === `tool:${t.id}`).map((t) => [
 									`tool:${t.id}`,
 									{
-										// A dev tool the org holds no plan for keeps its tab and says so; its own sidebar never loads.
+										// A dev tool the server does not serve the org keeps its tab and says so; its own sidebar never loads.
 										// These tabs are the module list's catalog modules, installed from the Modules list, which lists
 										// only dev tools; a ToolTab carries no categories, so a catalog id (not `builtin.`) is the test.
-										// Only RocketRide's own tools need its plan: another publisher's module is never locked here.
-										content: isModuleUsableOnPlan(isStoreToolPin(t.id) && isPlatformAppId(t.id), platformPlan)
+										// Only RocketRide's own tools need its plan, and never in its own org (moduleAccess).
+										content: isModuleUsableOnPlan({ id: t.id, devTool: isStoreToolPin(t.id) }, account)
 											? (toolTabs.renderToolPanel?.(t.id) ?? <ToolPanel tool={t} onOpen={toolTabs.onOpenTool} onRemove={toolTabs.onRemoveTool} />)
 											: (
 												<EmptyState
@@ -483,7 +500,7 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 													{...(isOrgAdmin
 														? {
 															action: (
-																<Button variant="primary" onClick={() => ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } })}>
+																<Button variant="primary" onClick={onChoosePlan ?? (() => ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } }))}>
 																	Choose a plan
 																</Button>
 															),

@@ -37,6 +37,16 @@ import { defaultStoreBlock, normalizePosixPath, PIPELINE_FORMAT_SCHEMA, pipeRead
 import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 
 // =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The README the scaffold writes beside the pipe, in the pipeline's folder. */
+export const SCAFFOLD_README = 'README.md';
+
+/** The folder the scaffold makes beside the pipe for the pipeline's files. */
+export const SCAFFOLD_ASSETS = 'assets';
+
+// =============================================================================
 // TYPES
 // =============================================================================
 
@@ -79,9 +89,9 @@ export async function scaffoldPipe(dir: string, pipeId: string, displayName: str
 		await view.write(pipePath, `${JSON.stringify(pipe, null, 2)}\n`);
 		files.push(pipePath);
 		// Step 3: what the block points at — the README — and assets/
-		await view.write(`${folder}/README.md`, pipeReadmeStub(displayName));
-		files.push(`${folder}/README.md`);
-		await view.mkdir(`${folder}/assets`);
+		await view.write(`${folder}/${SCAFFOLD_README}`, pipeReadmeStub(displayName));
+		files.push(`${folder}/${SCAFFOLD_README}`);
+		await view.mkdir(`${folder}/${SCAFFOLD_ASSETS}`);
 	} catch (err) {
 		// A failed write must leave the name retryable: the folder THIS call
 		// made goes if it is still empty (never anyone else's content).

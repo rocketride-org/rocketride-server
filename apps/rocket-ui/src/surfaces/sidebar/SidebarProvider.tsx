@@ -64,8 +64,9 @@ import { pipelineExtension } from '../workspace/projectStore';
 import { createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
 import { getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
-import { discardPipelineDocuments, openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
-import { foldersUnder, pipeOfNonBundle, placeNewEntry, startPipelineFeed } from './pipelineFeed';
+import { openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
+import { deleteInWorkspace, foldersUnder, pipeOfNonBundle, placeNewEntry, requireSameWorkspace, startPipelineFeed } from './pipelineFeed';
+import type { IBoundWorkspace } from './pipelineFeed';
 import { collapseBundles } from 'shared/tools/pipelines/sidebar/bundles';
 import { downloadJson } from '../../utils/downloadFile';
 import { scanApps } from '../preview/session/appStore';
@@ -82,6 +83,19 @@ const BUILDER_MODE_PINS: readonly string[] = [AGENT_PIN_ID];
 const BUILDER_MODE_TAB_ORDER: string[] = [BUILTIN_TOOL_IDS.agent];
 /** Builder mode never writes the module list. */
 const keepModuleList = (): void => undefined;
+
+/**
+ * The active workspace: its view and the Documents over it.
+ *
+ * @returns Both, or null while a team switch has no workspace built yet.
+ */
+function activeWorkspace(): IBoundWorkspace | null {
+	try {
+		return { view: getWorkspaceVfs(), docs: getDocs() };
+	} catch {
+		return null;
+	}
+}
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -266,6 +280,9 @@ const SidebarProvider: React.FC = () => {
 	// Action error state — shown as a dialog when a file action or a run/stop fails
 	const [actionError, setActionError] = useState<string | null>(null);
 
+	// What the first step of a collapsed rename (the pipe) found about its folder, for the second (the folder)
+	const renamedPipeRef = useRef<{ folder: string; bundle: boolean } | null>(null);
+
 	/**
 	 * Handles navigation button clicks.
 	 */
@@ -297,39 +314,49 @@ const SidebarProvider: React.FC = () => {
 	const handleFileManage = useCallback(
 		async (action: 'rename' | 'delete' | 'createFolder' | 'createFile', path: string, newName?: string) => {
 			if (!client) return;
-			// A collapsed one-pipe folder outside the pipeline folders (an app's
-			// own pipelines/ folder, a root) is not a bundle: its rename and
-			// delete act on the pipe alone, never on the app's folder
-			const pipeOnly = pipeOfNonBundle(collapseBundles(entriesCurRef.current), path, newPipelineDir);
 			try {
+				// The workspace the user chose the entry in: a rename or delete
+				// changes this one, and is refused if another became active
+				// while it waited (a team switch), never applied to the new one
+				const bound: IBoundWorkspace = { view: getWorkspaceVfs(), docs: getDocs() };
+				const shown = collapseBundles(entriesCurRef.current);
+				const list = (dir: string) => bound.view.list(dir);
 				switch (action) {
 					case 'rename': {
+						if (!newName) break;
+						// The pane renames a collapsed folder's pipe first, then the
+						// folder: whether the folder is the pipeline's own bundle is
+						// judged at the first call, while the pipe still bears the
+						// folder's name, and read back at the second
+						const owner = shown.find((e) => e.file === path && e.path !== path);
+						const ownerIsBundle = owner ? (await pipeOfNonBundle(shown, owner.path, list)) === null : false;
+						const record = renamedPipeRef.current;
+						renamedPipeRef.current = null;
+						let pipeOnly: string | null = null;
+						const collapsed = shown.find((e) => e.path === path && e.file);
+						if (collapsed?.file) pipeOnly = record?.folder === path ? (record.bundle ? null : collapsed.file) : await pipeOfNonBundle(shown, path, list);
+						// A folder that is not a bundle keeps its name: its pipe was renamed already
+						if (pipeOnly) break;
 						// `newName` is a bare leaf (e.g. "renamed"); construct a full path
 						// that preserves the parent dir and whichever pipeline extension
-						// the file carried (directories carry none). The pane renamed a
-						// non-bundle folder's pipe already, so its folder stays.
-						if (!newName || pipeOnly) break;
+						// the file carried (directories carry none).
 						const dir = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
 						const ext = pipelineExtension(path);
 						const newPath = dir ? `${dir}/${newName}${ext}` : `${newName}${ext}`;
-						if (newPath !== path) await renameWithTabs(getWorkspaceVfs(), getDocs(), path, newPath);
+						// A pipe rename that fails leaves its folder's name alone too
+						if (owner) renamedPipeRef.current = { folder: owner.path, bundle: false };
+						requireSameWorkspace(bound, activeWorkspace(), 'rename');
+						if (newPath !== path) await renameWithTabs(bound.view, bound.docs, path, newPath);
+						if (owner) renamedPipeRef.current = { folder: owner.path, bundle: ownerIsBundle };
 						break;
 					}
 					case 'delete': {
-						// Confirm before deleting
-						const target = pipeOnly ?? path;
+						// A collapsed folder that is not its pipeline's bundle (an
+						// app's own pipelines/ folder, a root) is deleted pipe-only,
+						// never with the folder's other files
+						const target = (await pipeOfNonBundle(shown, path, list)) ?? path;
 						const label = target.split('/').pop() ?? target;
-						const confirmed = await showConfirm('Delete', `Are you sure you want to delete "${label}"?`, 'Delete');
-						if (!confirmed) break;
-
-						// The view routes by actual kind (files delete, folders
-						// remove recursively) — one verb covers both.
-						await getWorkspaceVfs().delete(target);
-
-						// Force-remove the document and all editors regardless of dirty state
-						// so stale content doesn't linger if a new file reuses the same name
-						// (a folder delete discards every open descendant too).
-						discardPipelineDocuments(getDocs(), target);
+						await deleteInWorkspace(bound, target, () => showConfirm('Delete', `Are you sure you want to delete "${label}"?`, 'Delete'), activeWorkspace);
 						break;
 					}
 					case 'createFolder':

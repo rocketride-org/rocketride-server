@@ -608,8 +608,11 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 
 	// Live pane dimensions for the device fit math. Guard against 0×0: the
 	// preview pane stays MOUNTED under display:none while other pills are
-	// active, and hidden panels report zero dimensions — adopting those
+	// active, and this whole view does the same while another stage (Package,
+	// Deploy) is shown; hidden panels report zero dimensions — adopting those
 	// would collapse the device frame to nothing; keep the last real size.
+	// Showing it again resizes the box from 0×0, so the observer fires and
+	// the fit follows any resize that happened while it was hidden.
 	const screenRef = useRef<HTMLDivElement | null>(null);
 	const [screenSize, setScreenSize] = useState<{ width: number; height: number } | null>(null);
 	useEffect(() => {
