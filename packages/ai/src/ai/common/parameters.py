@@ -133,6 +133,9 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """
     Check a pipeline's ``parameters`` map (plan 5.4 items 1, 3, 4).
 
+    A target names one setting: a short name that a setting of more than one
+    selector choice carries is refused, naming each path it could mean.
+
     Args:
         pipeline: The pipeline dict (``components``, optional ``parameters``).
 
@@ -189,6 +192,21 @@ def validate_parameters(pipeline: Mapping[str, Any]) -> List[Dict[str, Any]]:
             errors.append(
                 {'id': node_id, 'message': f'parameter {label!r}: {node_id}.{key} is not a per-call parameter'}
             )
+        elif path != key:
+            # Step 6: a target names ONE setting. A short name resolves through
+            # the choice the node has selected, so a name that a setting of more
+            # than one choice carries would mean a different setting once the
+            # selector changes: it is refused, naming each setting it could
+            # mean. A target written as the setting's own path is never short
+            candidates = sorted(p for p in view.param_paths if p == key or p.endswith('.' + key))
+            if len(candidates) > 1:
+                errors.append(
+                    {
+                        'id': node_id,
+                        'message': f'parameter {label!r}: {node_id}.{key} is ambiguous: name one of '
+                        + ', '.join(f'{node_id}.{p}' for p in candidates),
+                    }
+                )
     return errors
 
 
