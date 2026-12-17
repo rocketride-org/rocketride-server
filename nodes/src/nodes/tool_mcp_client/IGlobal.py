@@ -390,14 +390,22 @@ class IGlobal(IGlobalBase):
         """
         return self.transport == 'streamable-http' and self.session_keep_minutes > 0
 
-    def new_client(self) -> Any:  # noqa: ANN401
-        """An MCP client of the configured transport, not started: a stdio one spawns its server on start."""
+    def new_client(self, call_timeout_s: Optional[float] = None) -> Any:  # noqa: ANN401
+        """An MCP client of the configured transport, not started: a stdio one spawns its server on start.
+
+        Its tool calls wait ``call_timeout_s`` seconds for an answer (the call's Tool time limit); with None, as long
+        as every other request.
+        """
         if self.transport == 'stdio':
-            return McpStdioClient(**self._client_args, process=self.process)
+            return McpStdioClient(**self._client_args, process=self.process, call_timeout_s=call_timeout_s)
         if self.transport == 'sse':
             # Legacy HTTP+SSE transport
-            return McpSseClient(**self._client_args, process=self.process, http_client=self._http)
-        return McpStreamableHttpClient(**self._client_args, http_client=self._http)
+            return McpSseClient(
+                **self._client_args, process=self.process, http_client=self._http, call_timeout_s=call_timeout_s
+            )
+        return McpStreamableHttpClient(
+            **self._client_args, process=self.process, http_client=self._http, call_timeout_s=call_timeout_s
+        )
 
     # ------------------------------------------------------------------
     # Tool cache + accessors for IInstance hooks

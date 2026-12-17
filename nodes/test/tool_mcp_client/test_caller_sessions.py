@@ -219,7 +219,7 @@ class _FakeServer:
 class _FakeHttpClient:
     """McpStreamableHttpClient against a ``_FakeServer``: a 404 for a session the server no longer has."""
 
-    def __init__(self, server, *, endpoint, http_client, headers=None):
+    def __init__(self, server, *, process, endpoint, http_client, headers=None, call_timeout_s=None):
         """A client of ``endpoint``, not started."""
         self._server, self.endpoint, self.headers, self._sid = server, endpoint, headers, None
 
@@ -801,7 +801,7 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
 
     def recorded(client):
         """Record every request id ``client`` sends, answering each with an empty result; notifications are dropped."""
-        client._post_request_and_wait = lambda *, req_id, payload: (
+        client._post_request_and_wait = lambda *, req_id, payload, timeout_s: (
             sent.append((req_id, payload['id'])),
             ({}, {'Mcp-Session-Id': 's-1'}),
         )[1]
@@ -810,11 +810,13 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
 
     # Step 2: one client initializes the session; two more attach to it, as two later requests of the caller
     # rejoin it, each sending twice
-    starter = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=None))
+    starter = recorded(McpStreamableHttpClient(process=None, endpoint='https://mcp.example.com/mcp', http_client=None))
     starter.start()
     assert starter.session_id == 's-1'
     for _ in range(2):
-        client = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=None))
+        client = recorded(
+            McpStreamableHttpClient(process=None, endpoint='https://mcp.example.com/mcp', http_client=None)
+        )
         client.attach(starter.session_id)
         client._request('tools/list', None)
         client._request('tools/list', None)

@@ -42,6 +42,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 #: A tool result holding a character other line splitters break on: the SSE answer must arrive whole
@@ -171,7 +172,7 @@ def test_one_http_client_serves_every_session_and_endglobal_closes_it(monkeypatc
         ('POST', 'tools/call', 's-3'),
         ('DELETE', None, 's-3'),
     ]
-    assert {timeout for *_r, timeout in http.requests} == {20.0}  # each request keeps its own timeout
+    assert {httpx.Timeout(timeout).read for *_r, timeout in http.requests} == {20.0}  # each request keeps its own
     assert http.closed is False
 
     # Ending the caller closes the client and lets it go
@@ -325,7 +326,9 @@ def test_a_redirect_to_another_origin_carries_none_of_the_nodes_headers():
         headers = {'X-Api-Key': 'key', 'Authorization': 'Bearer token'}
         http = iglobal._open_http(home.base + '/old', headers)
         try:
-            client = streamable.McpStreamableHttpClient(endpoint=home.base + '/old', http_client=http, headers=headers)
+            client = streamable.McpStreamableHttpClient(
+                process=None, endpoint=home.base + '/old', http_client=http, headers=headers
+            )
             client.attach('sess-1')
             assert [tool.name for tool in client.list_tools()] == ['note']
         finally:
@@ -396,7 +399,9 @@ def _start_both_transports(server, headers):
     http = iglobal._open_http(server.base + '/mcp', headers)
     try:
         # Streamable: initialize, the initialized notification, a tools/list
-        client = streamable.McpStreamableHttpClient(endpoint=server.base + '/mcp', http_client=http, headers=headers)
+        client = streamable.McpStreamableHttpClient(
+            process=None, endpoint=server.base + '/mcp', http_client=http, headers=headers
+        )
         client.start()
         client.list_tools()
 

@@ -18,8 +18,8 @@
 	//		Local property definitions. The transport is the selector; each branch
 	//		carries its own endpoint, the HTTP branches their headers and bearer token
 	//		(a secret the account variable supplies), the stdio branch the server's
-	//		environment variables. The allowed-tools list is a per-call parameter an
-	//		agent cannot set.
+	//		environment variables. The allowed-tools list and the tool time limit are
+	//		per-call parameters an agent cannot set.
 	//
 	"propertyDefinitions": {
 		"mcp_client.serverName": {
@@ -108,6 +108,16 @@
 			"format": "textarea",
 			"role": "ca"
 		},
+		"mcp_client.toolTimeout": {
+			"type": "integer",
+			"title": "Tool time limit (seconds)",
+			"description": "Longest the node waits for one tool call's answer. A call with no answer by then fails as timed out, and the server is asked to stop it. Raise it for tools meant to run long, such as a pipeline run through another engine's MCP server; the agent's own tool time limit still applies. Starting the session and listing the tools keep their 20-second limit.",
+			"param": true,
+			"tool": false,
+			"default": 20,
+			"minimum": 1,
+			"maximum": 7200
+		},
 		"mcp_client.sessionKeepMinutes": {
 			"type": "integer",
 			"title": "Keep session (minutes)",
@@ -156,7 +166,8 @@
 				}
 			}
 		},
-		"mcp_client.allowedTools"
+		"mcp_client.allowedTools",
+		"mcp_client.toolTimeout"
 	],
 	//
 	// Optional:

@@ -101,7 +101,7 @@ def _transports():
         pytest.param(
             mcp_streamable_http_client,
             lambda: mcp_streamable_http_client.McpStreamableHttpClient(
-                endpoint='http://127.0.0.1:1/mcp', http_client=None
+                process=None, endpoint='http://127.0.0.1:1/mcp', http_client=None
             ),
             id='streamable-http',
         ),

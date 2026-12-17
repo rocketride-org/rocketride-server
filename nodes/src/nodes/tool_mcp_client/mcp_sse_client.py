@@ -55,18 +55,20 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-if TYPE_CHECKING:
-    import httpx
+import httpx
 
+if TYPE_CHECKING:
     from rocketlib.process import ProcessApi
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from .mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
+    from .mcp_timeout import timed_out
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
     from mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
+    from mcp_timeout import timed_out
     from mcp_tools_list import fetch_all_tool_entries
 
 
@@ -106,12 +108,15 @@ class McpSseClient:
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
+        call_timeout_s: Optional[float] = None,
     ) -> None:
         """Create an MCP SSE client.
 
         ``process`` is the node's ``self.process``, which starts its reader
-        thread; ``http_client`` is the node's pooled HTTP client, which this
-        client borrows and never closes.
+        thread and the one that cancels a request past its time;
+        ``http_client`` is the node's pooled HTTP client, which this client
+        borrows and never closes. ``timeout_s`` bounds every request but a
+        tool call, which waits ``call_timeout_s`` (``timeout_s`` when None).
         """
         self._process = process
         self._sse_endpoint = str(sse_endpoint).strip()
@@ -120,6 +125,7 @@ class McpSseClient:
 
         self._http = http_client
         self._timeout_s = float(timeout_s)
+        self._call_timeout_s = self._timeout_s if call_timeout_s is None else float(call_timeout_s)
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
@@ -213,7 +219,7 @@ class McpSseClient:
         return out
 
     def call_tool(self, *, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        result = self._request('tools/call', {'name': name, 'arguments': arguments or {}})
+        result = self._request('tools/call', {'name': name, 'arguments': arguments or {}}, self._call_timeout_s)
         if not isinstance(result, dict):
             raise McpProtocolError(f'tools/call result expected object, got {type(result)}')
         return result
@@ -227,14 +233,19 @@ class McpSseClient:
             msg['params'] = params
         self._post_json(msg)
 
-    def _request(self, method: str, params: Any) -> Any:  # noqa: ANN401
+    def _request(self, method: str, params: Any, timeout_s: Optional[float] = None) -> Any:  # noqa: ANN401
+        """Post one request and wait ``timeout_s`` for its answer (the client's ``timeout_s`` when None)."""
         req_id = self._next_id
         self._next_id += 1
         msg: Dict[str, Any] = {'jsonrpc': '2.0', 'id': req_id, 'method': method}
         if params is not None:
             msg['params'] = params
         self._post_json(msg)
-        return self._recv_response(req_id=req_id)
+        wait_s = self._timeout_s if timeout_s is None else timeout_s
+        try:
+            return self._recv_response(req_id=req_id, timeout_s=wait_s)
+        except TimeoutError as e:
+            raise timed_out(self._process, self._notify, method=method, req_id=req_id, limit_s=wait_s) from e
 
     def _post_json(self, msg: Dict[str, Any]) -> None:
         if self._endpoint_url is None:
@@ -249,8 +260,8 @@ class McpSseClient:
             # (and may carry a key) and the body is the server's own text
             raise McpHttpStatusError(status=resp.status_code, body=resp.content)
 
-    def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
-        deadline = time.time() + self._timeout_s
+    def _recv_response(self, *, req_id: int, timeout_s: float) -> Any:  # noqa: ANN401
+        deadline = time.time() + timeout_s
 
         # First, see if we already buffered it.
         if req_id in self._pending:
@@ -301,10 +312,11 @@ class McpSseClient:
 
     def _reader_loop(self) -> None:
         try:
-            # The stream, its timeout per read as for every request; stop() shuts it down and closes it to end the loop
-            request = self._http.build_request(
-                'GET', self._sse_endpoint, headers=dict(self._headers), timeout=self._timeout_s
-            )
+            # The stream: its connect bounded as every request's, a read waits as long as a request may wait for its
+            # answer (a tool call's limit can be the longer), so a quiet tool does not end the stream under it;
+            # stop() shuts it down and closes it to end the loop
+            timeout = httpx.Timeout(self._timeout_s, read=max(self._timeout_s, self._call_timeout_s))
+            request = self._http.build_request('GET', self._sse_endpoint, headers=dict(self._headers), timeout=timeout)
             self._resp = self._http.send(request, stream=True)
             if not 200 <= self._resp.status_code < 300:
                 # A refused stream: no endpoint event comes, and the start times out waiting for one

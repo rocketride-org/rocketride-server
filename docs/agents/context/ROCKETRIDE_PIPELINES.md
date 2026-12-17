@@ -841,7 +841,10 @@ connection instead; keep stdio for servers that take none. `allowedTools` expose
 only the listed tools; the agent never sees the others and a call to one is refused before it
 reaches the server. Leave it empty to expose every tool. `allowedTools` is a parameter of the
 call: a pipeline can expose it in its `parameters` map so each caller narrows the tools
-differently; an agent cannot set it. Stdio servers do not run on RocketRide Cloud.
+differently; an agent cannot set it. `toolTimeout` (seconds, default 20, 1 to 7200) is how long
+a tool call waits for its answer; a call past it fails and the server is sent an MCP
+cancellation. It is a parameter of the call in the same way. Stdio servers do not run on
+RocketRide Cloud.
 
 ```json
 { "id": "mcp_client_1", "provider": "mcp_client",
