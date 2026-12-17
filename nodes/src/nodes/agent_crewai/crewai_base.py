@@ -169,11 +169,11 @@ def _shown_schema(prop: Dict[str, Any], root: Dict[str, Any]) -> Optional[Dict[s
                     out[key] = value
             elif key in ('required', 'type') or not isinstance(value, (dict, list)):
                 out[key] = value
-        # CrewAI 1.14/1.15 force all fields of a literal "type": "object" to be
-        # required. 1.14 also forbids extra keys even on an explicit map. The
-        # equivalent JSON Schema type array keeps both constraints as declared.
+        # CrewAI can make every field required and forbid extra keys on "type": "object".
+        # JSON Schema allows extra keys when additionalProperties is absent. Use the
+        # equivalent type array to preserve both rules in the rendered prompt.
         if out.get('type') == 'object' and (
-            out.get('additionalProperties', False) is not False
+            out.get('additionalProperties') is not False
             or any(name not in out.get('required', ()) for name in out.get('properties', {}))
         ):
             out['type'] = ['object']

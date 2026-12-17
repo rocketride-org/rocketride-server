@@ -284,8 +284,30 @@ class TestNestedSchema:
         assert 'required' not in shown
         assert shown['properties']['preferences']['type'] == ['object']
         assert shown['properties']['preferences']['additionalProperties'] is True
-        assert _shown(_BOOKING, 'extras')['items']['type'] == 'object'
+        assert _shown(_BOOKING, 'extras')['items']['type'] == ['object']
         assert _schema_of(schema).model_validate({'guest': {'name': 'Maria'}}).guest == {'name': 'Maria'}
+
+    @pytest.mark.parametrize('via_ref', [False, True])
+    def test_extra_keys_are_allowed_unless_explicitly_forbidden(self, via_ref):
+        """Preserve an open object even when every named field is required."""
+        options = {'type': 'object', 'properties': {'id': {'type': 'string'}}, 'required': ['id']}
+        schema = {
+            'type': 'object',
+            'properties': {'options': {'$ref': '#/$defs/Options'} if via_ref else options},
+            'required': ['options'],
+            '$defs': {'Options': options},
+        }
+        shown = _shown(schema, 'options')
+        assert shown['type'] == ['object']
+        assert 'additionalProperties' not in shown
+        assert shown['required'] == ['id']
+        args = {'options': {'id': 'x', 'extra': 1}}
+        assert _schema_of(schema).model_validate(args).model_dump() == args
+
+        options['additionalProperties'] = False
+        closed = _shown(schema, 'options')
+        assert closed['type'] == 'object'
+        assert closed['additionalProperties'] is False
 
     def test_allowed_values_are_shown(self):
         assert _shown(_BOOKING, 'room')['enum'] == ['DLX', 'STD']
@@ -414,7 +436,7 @@ class TestNestedSchema:
                 }
             },
         }
-        assert _shown(schema, 'tree')['properties']['children']['items'] == {'type': 'object'}
+        assert _shown(schema, 'tree')['properties']['children']['items'] == {'type': ['object']}
 
     @pytest.mark.parametrize('ref', ['#/$defs/Missing', 'https://example.com/guest.json'])
     def test_a_reference_that_cannot_be_followed_leaves_the_plain_type(self, ref):
