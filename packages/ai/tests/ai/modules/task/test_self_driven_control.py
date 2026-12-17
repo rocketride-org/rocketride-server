@@ -56,8 +56,8 @@ serving = sharing.serving
 clock = sharing.clock
 
 #: A listener (it waits for messages of its own) and a scan (it declares no kind, so it reads on its own)
-LISTENER = 'telegram_src'
-SCAN = 'folder_src'
+LISTENER = 'rocketride.telegram_src'
+SCAN = 'rocketride.folder_src'
 #: The address of the test publication when its entry source is ``src_1``
 SELF_DRIVEN_ADDRESS = 'acme.docBrain'
 
@@ -65,9 +65,9 @@ SELF_DRIVEN_ADDRESS = 'acme.docBrain'
 @pytest.fixture
 def sources(monkeypatch):
     """The catalog gains a listener source (it declares ``listener``) and a scan source (it declares no kind)."""
-    for provider in (LISTENER, SCAN):
+    for provider, path in ((LISTENER, 'nodes.telegram_src'), (SCAN, 'nodes.folder_src')):
         monkeypatch.setitem(sharing.DEFAULTS, provider, {'mode': 'Source'})
-        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
+        monkeypatch.setitem(sharing.PATHS, provider, path)
         monkeypatch.setitem(sharing.CLASSES, provider, ['source'])
     monkeypatch.setitem(sharing.KINDS, LISTENER, 'listener')
 
@@ -81,7 +81,12 @@ def _self_driven(provider: str) -> dict:
         'source': 'src_1',
         'components': [
             {'id': 'src_1', 'provider': provider, 'config': {}},
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}, 'input': [{'lane': 'questions', 'from': 'src_1'}]},
+            {
+                'id': 'prompt_1',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'src_1'}],
+            },
         ],
     }
 
@@ -201,7 +206,7 @@ async def test_a_data_open_by_a_listeners_address_is_refused_for_a_data_only_mem
     assert ts._engines == {}
 
 
-@pytest.mark.parametrize(('provider', 'drives_itself'), [('webhook', False), (LISTENER, True), (SCAN, True)])
+@pytest.mark.parametrize(('provider', 'drives_itself'), [('rocketride.webhook', False), (LISTENER, True), (SCAN, True)])
 def test_a_stored_config_the_schema_no_longer_accepts_does_not_change_the_kind_of_source(
     catalog, sources, monkeypatch, provider, drives_itself
 ):
@@ -216,17 +221,20 @@ def test_a_stored_config_the_schema_no_longer_accepts_does_not_change_the_kind_o
     assert TaskServer._drives_itself(components, 'src_1') is drives_itself
 
 
-@pytest.mark.parametrize(('provider', 'drives_itself'), [('webhook', False), (LISTENER, True)])
-def test_a_platform_source_named_by_its_rail_id_is_the_same_kind_of_source(catalog, sources, provider, drives_itself):
-    """``rocketride.webhook`` is ``webhook``: read under the rail id, it was an unknown node and so drove itself."""
-    components = [{'id': 'src_1', 'provider': f'rocketride.{provider}', 'config': {}}]
+@pytest.mark.parametrize('provider', ['webhook', 'telegram_src'])
+def test_a_platform_source_named_without_its_namespace_is_no_node_and_drives_itself(catalog, sources, provider):
+    """``webhook`` is no node's name (``rocketride.webhook`` is): its kind cannot be read, so it drives itself."""
+    components = [{'id': 'src_1', 'provider': provider, 'config': {}}]
 
-    assert TaskServer._drives_itself(components, 'src_1') is drives_itself
+    assert TaskServer._drives_itself(components, 'src_1') is True
 
 
 def test_an_unknown_provider_or_a_missing_source_counts_as_driving_itself(catalog):
     """Where the kind cannot be read, the start asks the stricter permission."""
-    assert TaskServer._drives_itself([{'id': 'src_1', 'provider': 'no_such_node', 'config': {}}], 'src_1') is True
+    assert (
+        TaskServer._drives_itself([{'id': 'src_1', 'provider': 'rocketride.no_such_node', 'config': {}}], 'src_1')
+        is True
+    )
     assert TaskServer._drives_itself([], 'src_1') is True
 
 

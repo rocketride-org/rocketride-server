@@ -181,7 +181,7 @@ async def test_an_event_of_a_released_tree_goes_to_ops_on_a_shared_engine_never_
 async def test_on_a_private_engine_an_unowned_binding_is_the_owners(catalog, engines):
     """A scan source's own getPipe has no record: on a (hash, owner) engine its events are the owner's."""
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     assert not control.task.shared
     task_events, ops = _capture(ts)
     _unlogged(control.task)
@@ -215,7 +215,7 @@ async def test_engine_level_output_of_a_shared_engine_is_ops_only(catalog, engin
 @pytest.mark.asyncio
 async def test_engine_level_output_of_a_private_engine_reaches_its_owners_controls(catalog, engines):
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, ops = _capture(ts)
     _unlogged(control.task)
 
@@ -902,7 +902,7 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -925,7 +925,7 @@ async def test_a_run_log_key_that_cannot_be_read_masks_the_event_and_loses_nothi
     from ai.modules.task import credential_scrub, run_log_seal
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     logs = _logged(control.task)
     for log in logs:
@@ -965,7 +965,7 @@ async def test_a_trace_over_its_cap_is_capped_before_it_is_masked(catalog, engin
     from ai.modules.task.task_engine import CONST_TRACE_PAYLOAD_CAP
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     _unlogged(control.task)
     seen = []
@@ -996,7 +996,7 @@ async def test_status_info_is_kept_as_it_is_by_the_server_and_reaches_clients_ma
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     _unlogged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -1016,7 +1016,7 @@ async def test_a_data_event_holding_a_handed_out_credential_reaches_clients_mask
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     task_events, server_events = _capture(ts)
     _unlogged(control.task)
     credential_scrub.register_values(control.key, [HANDED_OUT])
@@ -1035,7 +1035,7 @@ async def test_an_exit_message_is_masked_where_it_is_kept(catalog, engines):
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     _capture(ts)
     _unlogged(control.task)
     control.task._stop_reason = None
@@ -1123,7 +1123,7 @@ async def test_a_data_reply_masks_its_error_text_and_its_whole_answer_with_the_f
     from ai.modules.task import credential_scrub
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     credential_scrub.register_values(control.key, [HANDED_OUT])
     stamp = {'_caller': {'controlId': control.key}}
@@ -1160,7 +1160,7 @@ async def test_a_released_controls_values_mask_its_engines_last_lines_until_the_
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     _capture(ts)
     _unlogged(engine)
@@ -1185,7 +1185,7 @@ async def test_a_released_hold_on_a_stopped_engine_drops_the_ended_controls_valu
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     credential_scrub.register_values(control.key, [HANDED_OUT])
     control.task.state = EngineState.STOPPED
 
@@ -1207,7 +1207,7 @@ async def test_a_running_engine_keeps_an_ended_controls_values_past_the_answer_t
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     engine.state = EngineState.RUNNING
     answered = asyncio.Event()
@@ -1246,7 +1246,7 @@ async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     engine.state = EngineState.RUNNING
     _capture(ts)
@@ -1303,7 +1303,7 @@ async def _ended_with_its_release_sent(monkeypatch):
     from ai.modules.task.types import EngineState
 
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     engine.state = EngineState.RUNNING
     broadcasts = _capture(ts)
@@ -1387,7 +1387,7 @@ async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_
 
     password = 'placeholder-write-password-42'
     ts = _server()
-    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'rocketride.local_tool', 'config': {}}))
     engine = control.task
     task_events, server_events = _capture(ts)
     logs = _logged(engine)

@@ -182,16 +182,16 @@ CHAIN = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
             {
                 'id': 'test_crash_1',
-                'provider': 'test_crash',
+                'provider': 'rocketride.test_crash',
                 'config': {},
                 'input': [{'lane': 'text', 'from': 'prompt_1'}],
             },
             {
                 'id': 'response_1',
-                'provider': 'response',
+                'provider': 'rocketride.response',
                 'config': {},
                 'input': [{'lane': 'text', 'from': 'test_crash_1'}],
             },

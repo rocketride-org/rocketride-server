@@ -54,16 +54,16 @@ CHAIN = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
             {
                 'id': 'questions_1',
-                'provider': 'response_questions',
+                'provider': 'rocketride.response_questions',
                 'config': {},
                 'input': [{'lane': 'questions', 'from': 'prompt_1'}],
             },
             {
                 'id': 'answers_1',
-                'provider': 'response_answers',
+                'provider': 'rocketride.response_answers',
                 'config': {},
                 'input': [{'lane': 'answers', 'from': 'prompt_1'}],
             },

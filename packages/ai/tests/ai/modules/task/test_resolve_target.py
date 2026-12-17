@@ -738,7 +738,7 @@ async def test_a_run_that_drives_itself_is_not_repointed_to_a_version_where_its_
 
     # Version 2 keeps the id prompt_1, its provider now one that takes requests
     answers_requests = _pipeline(instructions=['v2'])
-    answers_requests['components'][1]['provider'] = 'webhook'
+    answers_requests['components'][1]['provider'] = 'rocketride.webhook'
     answers_requests['components'][1].pop('input')
     deployments.deploy('=team/team-1', version=2, pipeline=answers_requests)
     with pytest.raises(TaskError) as excinfo:

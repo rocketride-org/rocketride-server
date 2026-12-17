@@ -401,41 +401,6 @@ async def test_an_upload_is_refused_when_the_session_changes_while_the_node_is_c
     assert not await _versions()
 
 
-@pytest.mark.parametrize(
-    ('given', 'named'),
-    [
-        ('llm_openai', 'llm_openai'),
-        ('rocketride.llm_openai', 'llm_openai'),
-        ('RocketRide.llm_openai', 'llm_openai'),
-        # A published node keeps its id, and so does a name that is no node's
-        ('acme.echo', 'acme.echo'),
-        ('rocketride.a.b', 'rocketride.a.b'),
-        ('rocketride.', 'rocketride.'),
-        (None, None),
-    ],
-)
-def test_a_platform_node_has_one_name_in_a_pipeline(given, named):
-    """`rocketride.<type>` and `<type>` are the same node: the pipeline names it by its type."""
-    assert node_deploy.pipeline_node_name(given) == named
-
-
-def test_a_pipeline_is_copied_only_when_a_component_is_renamed():
-    plain = {'schema': 2, 'components': [{'id': 'a', 'provider': 'webhook'}, {'id': 'b', 'provider': 'acme.echo'}]}
-    assert node_deploy.with_node_names(plain) is plain
-
-    spelled = {
-        'schema': 2,
-        'components': [{'id': 'a', 'provider': 'rocketride.webhook', 'input': [{'lane': 'text', 'from': 'b'}]}],
-    }
-    renamed = node_deploy.with_node_names(spelled)
-    assert renamed == {
-        'schema': 2,
-        'components': [{'id': 'a', 'provider': 'webhook', 'input': [{'lane': 'text', 'from': 'b'}]}],
-    }
-    # The caller's own pipeline is left as it was given
-    assert spelled['components'][0]['provider'] == 'rocketride.webhook'
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('held', [['task.monitor'], ['task.control'], ['pipeline.publish', 'app.publish']])
 async def test_a_caller_without_node_publish_cannot_upload(rail, held):
@@ -669,7 +634,10 @@ def _internal():
 # =============================================================================
 
 
-PIPELINE = {'schema': 2, 'components': [{'id': 'w', 'provider': 'webhook'}, {'id': 'e', 'provider': 'acme.echo'}]}
+PIPELINE = {
+    'schema': 2,
+    'components': [{'id': 'w', 'provider': 'rocketride.webhook'}, {'id': 'e', 'provider': 'acme.echo'}],
+}
 
 
 @pytest.fixture
@@ -909,7 +877,7 @@ async def test_with_no_caller_the_list_is_the_platform_orgs_public_nodes_alone(r
     nodes = await node_deploy.list_nodes(None)
 
     # The platform's node is listed by the name a pipeline uses for it
-    assert sorted(nodes) == ['echo'] and nodes['echo']['nodeId'] == 'rocketride.echo'
+    assert sorted(nodes) == ['rocketride.echo'] and nodes['rocketride.echo']['nodeId'] == 'rocketride.echo'
 
 
 @pytest.mark.asyncio

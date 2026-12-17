@@ -361,7 +361,7 @@ async def test_validate_pipeline_keeps_explicit_version(fake_engine):
 @pytest.mark.asyncio
 async def test_validate_pipeline_passes_the_component_form_through_wrapped_once(fake_engine):
     """This is the payload the engine routes to the provider probe; the hints and instructions describe that mode."""
-    component = {'id': 'c1', 'provider': 'llm_openai_api', 'config': {}}
+    component = {'id': 'c1', 'provider': 'rocketride.llm_openai_api', 'config': {}}
     registry = ToolRegistry()
     introspection.register(registry)
 
@@ -408,7 +408,7 @@ async def test_describe_pipeline_parses_source_and_components(fake_engine):
         'schema': 2,
         'source': 'my-pipe',
         'components': [
-            {'id': 'c1', 'provider': 'ocr', 'input': ['c0']},
+            {'id': 'c1', 'provider': 'rocketride.ocr', 'input': ['c0']},
         ],
     }
 
@@ -419,7 +419,7 @@ async def test_describe_pipeline_parses_source_and_components(fake_engine):
     assert result['components'] == [
         {
             'id': 'c1',
-            'provider': 'ocr',
+            'provider': 'rocketride.ocr',
             'title': 'OCR',
             'classType': ['source'],
             'inputs': ['c0'],
@@ -462,8 +462,8 @@ async def test_describe_pipeline_caches_get_service_per_provider(fake_engine):
         'schema': 2,
         'source': 'my-pipe',
         'components': [
-            {'id': 'c1', 'provider': 'ocr', 'input': []},
-            {'id': 'c2', 'provider': 'ocr', 'input': ['c1']},
+            {'id': 'c1', 'provider': 'rocketride.ocr', 'input': []},
+            {'id': 'c2', 'provider': 'rocketride.ocr', 'input': ['c1']},
         ],
     }
 
@@ -574,7 +574,7 @@ async def test_validate_pipeline_timeout_returns_timeout_envelope(fake_engine, m
 async def test_resolve_config_passes_provider_and_config_through(fake_engine):
     """The tool is a thin pass-through: resolution has to happen engine-side."""
     fake_engine._resolve_config_result = {
-        'provider': 'llm_openai',
+        'provider': 'rocketride.llm_openai',
         'resolved': {'model': 'gpt-4o'},
         'paths': {'model': 'model'},
         'params': [],
@@ -584,20 +584,20 @@ async def test_resolve_config_passes_provider_and_config_through(fake_engine):
     introspection.register(registry)
 
     result = await registry.handler('resolve_config')(
-        fake_engine, None, {'provider': 'llm_openai', 'config': {'model': 'gpt-4o'}}
+        fake_engine, None, {'provider': 'rocketride.llm_openai', 'config': {'model': 'gpt-4o'}}
     )
 
     assert result['ok'] is True
     assert result['resolved'] == {'model': 'gpt-4o'}
     assert result['paths'] == {'model': 'model'}
-    assert fake_engine.resolve_config_calls == [{'provider': 'llm_openai', 'config': {'model': 'gpt-4o'}}]
+    assert fake_engine.resolve_config_calls == [{'provider': 'rocketride.llm_openai', 'config': {'model': 'gpt-4o'}}]
 
 
 @pytest.mark.asyncio
 async def test_resolve_config_explains_per_call_parameters(fake_engine):
     """A param-flagged key's resolved value is only the default a caller gets; the tool says so."""
     fake_engine._resolve_config_result = {
-        'provider': 'depth_estimate',
+        'provider': 'rocketride.depth_estimate',
         'resolved': {'maxEdge': 1024, 'model': 'small'},
         'paths': {'maxEdge': 'maxEdge', 'model': 'model'},
         'params': [{'name': 'maxEdge', 'path': 'maxEdge', 'type': 'integer'}],
@@ -606,7 +606,7 @@ async def test_resolve_config_explains_per_call_parameters(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'depth_estimate'})
+    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'rocketride.depth_estimate'})
 
     assert result['paramKeys'] == ['maxEdge']
     assert 'maxEdge' in result['hint'] and 'per-call' in result['hint']
@@ -616,7 +616,7 @@ async def test_resolve_config_explains_per_call_parameters(fake_engine):
 async def test_resolve_config_stays_quiet_without_parameters(fake_engine):
     """No hint when there is nothing to explain, so the hint stays meaningful."""
     fake_engine._resolve_config_result = {
-        'provider': 'ocr',
+        'provider': 'rocketride.ocr',
         'resolved': {},
         'paths': {},
         'params': [],
@@ -625,7 +625,7 @@ async def test_resolve_config_stays_quiet_without_parameters(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'ocr'})
+    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'rocketride.ocr'})
 
     assert 'hint' not in result
 
@@ -647,7 +647,9 @@ async def test_resolve_config_rejects_a_non_object_config(fake_engine):
     registry = ToolRegistry()
     introspection.register(registry)
 
-    result = await registry.handler('resolve_config')(fake_engine, None, {'provider': 'ocr', 'config': 'nope'})
+    result = await registry.handler('resolve_config')(
+        fake_engine, None, {'provider': 'rocketride.ocr', 'config': 'nope'}
+    )
 
     assert result['ok'] is False
     assert fake_engine.resolve_config_calls == []

@@ -80,7 +80,7 @@ class _TestableInstance(StoreInstanceBase):
 # ---------------------------------------------------------------------------
 
 
-def _make(conn_config=None, logical_type='chroma', cls=_TestableGlobal, store=None):
+def _make(conn_config=None, logical_type='rocketride.chroma', cls=_TestableGlobal, store=None):
     """
     A global on the stored config ``conn_config`` of the converted node ``logical_type``.
 
@@ -121,7 +121,7 @@ def test_store_for_hands_the_calls_settings_to_the_driver():
     store = g.store_for(_call(g))
 
     logical_type, config, bag = g.opened_with
-    assert logical_type == 'chroma'
+    assert logical_type == 'rocketride.chroma'
     assert (config['tenant'], config['database'], config['collection']) == ('t1', 'default_database', 'docs')
     assert 'apikey' not in config and 'host' not in config
     assert bag == {'bag': 1}
@@ -343,7 +343,7 @@ class _ManagedGlobal(_TestableGlobal):
 
 def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
     """The RocketRide vector definition declares both switches off; chroma declares none, so the class defaults stand."""
-    managed = _make({}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+    managed = _make({}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     inst = _instance_on(managed)
     assert (inst._vectordb_expose_tools(), inst._vectordb_allow_write()) == (False, False)
@@ -357,7 +357,7 @@ def test_switches_default_off_on_a_managed_node_and_on_elsewhere():
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
 def test_a_managed_driver_is_opened_by_its_config_never_by_a_call(switch):
     """The config opts in with the switch set to true on a driver that defaults to off; a call cannot send it."""
-    managed = _make({switch: True}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+    managed = _make({switch: True}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     other = 'allow_write' if switch == 'expose_tools' else 'expose_tools'
 
@@ -365,18 +365,18 @@ def test_a_managed_driver_is_opened_by_its_config_never_by_a_call(switch):
     assert getattr(opened, f'_vectordb_{switch}')() is True
     assert getattr(opened, f'_vectordb_{other}')() is False
     with pytest.raises(ConfigError):
-        _instance_on(_make({}, logical_type='rocketride_vector', cls=_ManagedGlobal), **{switch: True})
+        _instance_on(_make({}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal), **{switch: True})
 
 
 @pytest.mark.parametrize('switch', ['expose_tools', 'allow_write'])
 def test_an_empty_switch_keeps_the_class_default(switch):
     """An empty value names no choice: a managed driver stays off, a driver whose class default is on stays on."""
-    managed = _make({switch: ''}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+    managed = _make({switch: ''}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
     managed.beginGlobal()
     assert getattr(_instance_on(managed), f'_vectordb_{switch}')() is False
 
     # The same definition (it declares both switches) on a driver whose class default is on
-    g = _make({switch: ''}, logical_type='rocketride_vector')
+    g = _make({switch: ''}, logical_type='rocketride.rocketride_vector')
     g.beginGlobal()
     assert getattr(_instance_on(g), f'_vectordb_{switch}')() is True
 
@@ -385,7 +385,7 @@ def test_an_empty_switch_keeps_the_class_default(switch):
 @pytest.mark.parametrize('value', ['true', 'maybe', 1])
 def test_a_switch_is_a_boolean_or_a_config_error(switch, value):
     """The schema types the switches: a string or a number is refused, never parsed."""
-    managed = _make({switch: value}, logical_type='rocketride_vector', cls=_ManagedGlobal)
+    managed = _make({switch: value}, logical_type='rocketride.rocketride_vector', cls=_ManagedGlobal)
     with pytest.raises(ConfigError, match=switch):
         managed.beginGlobal()
 
@@ -408,7 +408,7 @@ def _cloud(apikey):
 
 def _keyed(conn_config):
     """A global on the weaviate node, whose key is still its own config (on its cloud branch)."""
-    return _make(conn_config, logical_type='weaviate', cls=_TestableGlobal)
+    return _make(conn_config, logical_type='rocketride.weaviate', cls=_TestableGlobal)
 
 
 @pytest.mark.parametrize('apikey', ['a-real-key', '${ROCKETRIDE_WEAVIATE_KEY}'])

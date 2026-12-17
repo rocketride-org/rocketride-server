@@ -106,7 +106,7 @@ serving = sharing.serving
 # =============================================================================
 
 #: A vector store whose service declares a qdrant credential.
-STORE = 'store_q'
+STORE = 'rocketride.store_q'
 
 #: Its credentials block, a reference to the shared qdrant type: a fixed name, a field value and a field map.
 BLOCK = {
@@ -274,7 +274,7 @@ class _Egress:
 def stores(catalog, monkeypatch):
     """The small catalog with STORE beside its nodes: defaults, a credentials block and a schema."""
     monkeypatch.setitem(sharing.DEFAULTS, STORE, {'collection': 'docs', 'access': 'readonly', 'k': 3})
-    monkeypatch.setitem(sharing.PATHS, STORE, f'nodes.{STORE}')
+    monkeypatch.setitem(sharing.PATHS, STORE, 'nodes.store_q')
     monkeypatch.setitem(sharing.CLASSES, STORE, ['store'])
     base = rocketlib.getServiceDefinition
 
@@ -1380,7 +1380,9 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         },
     )
     # The pin is checked against the node's own rule, looked up by its provider
-    monkeypatch.setattr(state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None)
+    monkeypatch.setattr(
+        state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'rocketride.objstore' else None
+    )
     pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
 
     def connection(origin):
@@ -1402,7 +1404,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
         own_nodes=contextlib.nullcontext,
     )
-    components = [{'id': i, 'provider': 'objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
+    components = [{'id': i, 'provider': 'rocketride.objstore'} for i in ('same_1', 'moved_1', 'plain_1')]
     entries = [{'buckets': ['photos'], 'stateKey': dict(pin)} for _ in components]
 
     TaskControl._with_credentials(control, entries, components)
@@ -2111,16 +2113,16 @@ async def test_a_dotted_node_id_is_refused_by_a_start(catalog, engines, stores, 
 #: The LLM nodes that reach their providers through a connection, and the type each declares
 #: (``"credentials": {"type": ...}`` in nodes/src/nodes/<node>/services.json): no scopes.
 LLMS = {
-    'llm_openai': 'openai',
-    'llm_anthropic': 'anthropic',
-    'llm_gemini': 'gemini',
-    'llm_mistral': 'mistral',
-    'llm_xai': 'xai',
-    'llm_perplexity': 'perplexity',
-    'llm_deepseek': 'deepseek',
-    'llm_qwen': 'dashscope',
-    'llm_openai_api': 'openai_compatible',
-    'llm_nebius': 'nebius',
+    'rocketride.llm_openai': 'openai',
+    'rocketride.llm_anthropic': 'anthropic',
+    'rocketride.llm_gemini': 'gemini',
+    'rocketride.llm_mistral': 'mistral',
+    'rocketride.llm_xai': 'xai',
+    'rocketride.llm_perplexity': 'perplexity',
+    'rocketride.llm_deepseek': 'deepseek',
+    'rocketride.llm_qwen': 'dashscope',
+    'rocketride.llm_openai_api': 'openai_compatible',
+    'rocketride.llm_nebius': 'nebius',
 }
 
 
@@ -2129,7 +2131,7 @@ def llms(catalog, monkeypatch):
     """The LLM nodes beside the catalog's: a model leaf and the credentials block of their service."""
     for provider in LLMS:
         monkeypatch.setitem(sharing.DEFAULTS, provider, {'model': 'gpt-4o'})
-        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider}')
+        monkeypatch.setitem(sharing.PATHS, provider, f'nodes.{provider.rpartition(".")[2]}')
         monkeypatch.setitem(sharing.CLASSES, provider, ['llm'])
     base = rocketlib.getServiceDefinition
 

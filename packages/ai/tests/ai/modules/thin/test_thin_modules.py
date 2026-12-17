@@ -48,12 +48,16 @@ async def test_pipe_validate_resolves_the_nodes_the_rail_serves_with_no_caller(m
     """The route authenticates no caller: it validates with the nodes the rail serves no one in particular."""
     from ai.modules.task import node_store
 
-    served = [{'protocol': 'provider_x://'}]
+    served = [{'protocol': 'rocketride.provider_x://'}]
     seen = []
     monkeypatch.setattr(node_store, 'custom', lambda: served)
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: seen.append(custom) or {})
 
-    pipeline = {'schema': 2, 'components': [{'id': 'a', 'provider': 'provider_x', 'config': {}}], 'source': 'a'}
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'a', 'provider': 'rocketride.provider_x', 'config': {}}],
+        'source': 'a',
+    }
     await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
 
     assert rail == [(None, pipeline, False)]
@@ -101,7 +105,12 @@ def _sealing_validate(payload, custom):
 async def test_pipe_validate_answers_what_was_sent_never_the_engines_sealed_echo(monkeypatch, form):
     """The reply carries the secret where the caller wrote it: a stored reply never loses it to a sealed block."""
     monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', _sealing_validate)
-    component = {'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': {'apikey': 'sk-plain', 'region': 'eu'}}
+    component = {
+        'id': 'f1',
+        'provider': 'rocketride.fixture',
+        'name': 'F',
+        'config': {'apikey': 'sk-plain', 'region': 'eu'},
+    }
     pipeline = (
         {'schema': 2, 'name': 'P', 'components': [component]}
         if form == 'pipeline'
@@ -262,7 +271,7 @@ async def test_pipe_validate_does_not_wrap_single_component_payload(monkeypatch)
         lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
     )
 
-    component = {'id': 'llm_openai_1', 'provider': 'llm_openai', 'config': {}}
+    component = {'id': 'llm_openai_1', 'provider': 'rocketride.llm_openai', 'config': {}}
     await pipe_validate_mod.pipe_Validate(MagicMock(), {'version': 1, 'component': component})
 
     assert set(captured['payload'].keys()) == {'version', 'component'}

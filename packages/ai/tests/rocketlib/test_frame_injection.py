@@ -68,8 +68,13 @@ PIPELINE = {
         'schema': 2,
         'source': 'prompt_1',
         'components': [
-            {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},
-            {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'text', 'from': 'prompt_1'}]},
+            {'id': 'prompt_1', 'provider': 'rocketride.prompt', 'config': {}},
+            {
+                'id': 'response_1',
+                'provider': 'rocketride.response',
+                'config': {},
+                'input': [{'lane': 'text', 'from': 'prompt_1'}],
+            },
         ],
     }
 }

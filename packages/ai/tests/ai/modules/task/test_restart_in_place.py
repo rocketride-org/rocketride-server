@@ -823,7 +823,7 @@ async def test_a_moved_self_driven_control_joins_a_live_engine_of_its_key_only_o
 
 def _unknown_node() -> Dict[str, Any]:
     """A pipeline with a component no catalog knows: it cannot be keyed."""
-    return _pipeline(extra={'id': 'x_1', 'provider': 'no_such_node', 'config': {}})
+    return _pipeline(extra={'id': 'x_1', 'provider': 'rocketride.no_such_node', 'config': {}})
 
 
 def _dotted_id() -> Dict[str, Any]:
@@ -2298,7 +2298,7 @@ def _one_more_node() -> Dict[str, Any]:
     return _pipeline(
         extra={
             'id': 'prompt_2',
-            'provider': 'prompt',
+            'provider': 'rocketride.prompt',
             'config': {},
             'input': [{'lane': 'questions', 'from': 'webhook_1'}],
         }
@@ -2340,12 +2340,12 @@ async def test_another_person_restarting_with_another_source_provider_is_refused
     control = await _team_run(ts, _pipeline())
     before = _snapshot(control)
     swapped = _pipeline()
-    swapped['components'][0]['provider'] = 'tool_pipe'
+    swapped['components'][0]['provider'] = 'rocketride.tool_pipe'
 
     with pytest.raises(PermissionError):
         await _restart_as(ts, control, swapped, _person('user-b'))
 
-    assert _snapshot(control) == before and control.provider == 'webhook'
+    assert _snapshot(control) == before and control.provider == 'rocketride.webhook'
 
 
 @pytest.mark.asyncio

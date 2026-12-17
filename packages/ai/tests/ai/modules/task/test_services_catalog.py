@@ -205,17 +205,22 @@ async def test_a_rail_node_is_resolved_for_the_caller_alone_and_answered_without
     _engine(monkeypatch, tmp_path)
     caller = object()
     asked = []
-    entry = {'title': 'X', 'protocol': 'llm_x://', 'icon': 'data:image/svg+xml;base64,PHN2Zy8+', 'properties': []}
+    entry = {
+        'title': 'X',
+        'protocol': 'rocketride.llm_x://',
+        'icon': 'data:image/svg+xml;base64,PHN2Zy8+',
+        'properties': [],
+    }
 
     async def resolve(account_info, pipeline, *, strict=True):
         asked.append((account_info, pipeline, strict))
-        return {'llm_x': {'definition': {}, 'entry': entry, 'schema': {}}}
+        return {'rocketride.llm_x': {'definition': {}, 'entry': entry, 'schema': {}}}
 
     monkeypatch.setattr(services_catalog.node_store, 'resolve', resolve)
 
     found = await services_catalog.get_service('rocketride.llm_x', caller)
 
-    assert found == {'title': 'X', 'protocol': 'llm_x://', 'properties': []}
+    assert found == {'title': 'X', 'protocol': 'rocketride.llm_x://', 'properties': []}
     # One node by name, the one the caller asked for, described as far as it can be
     assert asked == [(caller, {'component': {'provider': 'rocketride.llm_x'}}, False)]
 

@@ -33,11 +33,11 @@ from tests.rocketlib.schemas import DETECTOR
 #: Resolved schemas as the engine emits them: a leaf's ``param`` flag lives in
 #: the ``params`` descriptors only.
 SCHEMAS = {
-    'webhook': {
-        'properties': [{'name': 'type', 'path': 'type', 'type': 'constant', 'default': 'webhook'}],
+    'rocketride.webhook': {
+        'properties': [{'name': 'type', 'path': 'type', 'type': 'constant', 'default': 'rocketride.webhook'}],
         'params': [],
     },
-    'depth_estimate': {
+    'rocketride.depth_estimate': {
         'properties': [
             {'name': 'max_edge', 'path': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1},
             {
@@ -48,7 +48,7 @@ SCHEMAS = {
         ],
         'params': [{'field': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1, 'tool': True}],
     },
-    'detector': DETECTOR,
+    'rocketride.detector': DETECTOR,
 }
 
 
@@ -66,9 +66,9 @@ def catalog(monkeypatch):
 
 def _pipeline(**kwargs):
     components = [
-        {'id': 'webhook_1', 'provider': 'webhook', 'config': {}},
-        {'id': 'depth_1', 'provider': 'depth_estimate', 'config': {}},
-        {'id': 'detect_1', 'provider': 'detector', 'config': {'iqr': {'quantiles': 4}}},
+        {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {}},
+        {'id': 'depth_1', 'provider': 'rocketride.depth_estimate', 'config': {}},
+        {'id': 'detect_1', 'provider': 'rocketride.detector', 'config': {'iqr': {'quantiles': 4}}},
     ]
     return {'schema': 2, 'project_id': 'docBrain', 'source': 'webhook_1', 'components': components, **kwargs}
 
@@ -137,7 +137,7 @@ def test_a_schema_path_names_the_leaf_too(catalog):
 
 def test_a_component_that_does_not_resolve_is_not_a_second_error(catalog):
     pipeline = _pipeline(parameters={'x': 'ghost_1.key'})
-    pipeline['components'].append({'id': 'ghost_1', 'provider': 'unknown_node', 'config': {}})
+    pipeline['components'].append({'id': 'ghost_1', 'provider': 'rocketride.unknown_node', 'config': {}})
     assert parameters.validate_parameters(pipeline) == []
 
 
@@ -246,7 +246,7 @@ def test_the_views_cache_resolves_each_component_once(catalog, monkeypatch):
             _pipeline(), DETECT_MAP, {'method': 'iqr', 'iqrSensitivity': value}, views
         )
         assert errors == [] and per_node['detect_1']['iqr.sensitivity'] == value
-    assert calls == ['detector']
+    assert calls == ['rocketride.detector']
 
 
 # ==== describe_parameters: the map as a caller sees it ============================
