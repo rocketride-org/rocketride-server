@@ -49,6 +49,7 @@ import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_LOCAL } from '../../client/c
 import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
+import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
 import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
@@ -385,6 +386,8 @@ async function signInSaas(uri: string, out: Output): Promise<string> {
 interface LoginResult {
 	uri: string;
 	apikey: string;
+	/** False when the pair is valid but a `.env` tracked by git refused it. */
+	saved: boolean;
 }
 
 /**
@@ -434,8 +437,73 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 	const client = await connectClient({ uri, apikey });
 	await client.disconnect().catch(() => {});
 
-	// step: persist. The deploy pair mirrors the dev pair by default (one
-	// server = one target) unless --no-deploy keeps deploys unarmed; a
+	// step: persist the validated pair (and make .env un-committable)
+	const saved = saveCredentials(options, out, uri, apikey, forDeploy);
+	return { uri, apikey, saved };
+}
+
+/**
+ * The development pair the workspace `.env` file itself assigns, read as the
+ * loader reads it. Only the file counts: a pair exported in the shell or
+ * given as flags is not saved anywhere, so a workspace relying on it has no
+ * `.env` to run on. The loader's own reader resolves a repeated key, so this
+ * answer and what every command loads never disagree.
+ *
+ * @param cwd - The workspace directory holding `.env`.
+ * @returns The file's URI and API key, each '' when the file leaves it unassigned or blank.
+ */
+function dotEnvDevPair(cwd: string): { uri: string; apikey: string } {
+	const values = readDotEnv(cwd);
+	return { uri: (values[ENV_DEV_URI] ?? '').trim(), apikey: (values[ENV_DEV_APIKEY] ?? '').trim() };
+}
+
+/**
+ * Write a validated pair to the workspace `.env` and git-ignore the file.
+ * This is the one save path of `login` and `init`. A `.env` that git tracks
+ * is never written: the key would go out with the next commit. Nor is one git
+ * does not ignore once the standard `.gitignore` lines are in place: `git add`
+ * would stage it.
+ *
+ * @param options - Parsed command options (`deploy` decides the mirror).
+ * @param out - Output channel.
+ * @param uri - The validated server URI.
+ * @param apikey - The validated API key.
+ * @param forDeploy - Write the ROCKETRIDE_DEPLOY_* pair instead of dev.
+ * @param mirror - Whether a development pair may be mirrored into the deploy pair (`login`'s rule); false writes the development pair alone.
+ * @returns True when the pair was written, false when a tracked `.env`, one git does not ignore, or a git that could not say either, refused it.
+ */
+function saveCredentials(options: ConnectionOptions, out: Output, uri: string, apikey: string, forDeploy: boolean, mirror = true): boolean {
+	// step: refuse a .env git tracks before anything is written; .gitignore cannot untrack it
+	const tracked = dotEnvTrackedByGit(process.cwd());
+	if (tracked === true) {
+		out.warn('.env is tracked by git, so the API key was not written to it: the next commit would publish it. Untrack it with `git rm --cached .env`, then run `rocketride login`.');
+		return false;
+	}
+	// step: a git that gave no answer may still track the file, so the key is not risked
+	if (tracked === null) {
+		out.warn('The CLI could not ask git whether .env is tracked, so the API key was not written to it. Check `git ls-files --error-unmatch .env` in this folder, then run `rocketride login`.');
+		return false;
+	}
+
+	// step: a .env that will hold a live credential is made un-committable before the key goes in, never
+	// as a later step: the standard lines first, then git's own word that they take effect
+	if (ensureGitignore(process.cwd())) {
+		out.line('.gitignore: added .rocketride/ and the .env files.');
+	}
+	// step: the lines being in .gitignore is not the file being ignored (a later `!.env` re-includes it),
+	// so a .env that `git add` would still stage is not written either
+	const stageable = dotEnvStageableByGit(process.cwd());
+	if (stageable === true) {
+		out.warn('.env is not ignored by git (a rule such as `!.env` re-includes it), so the API key was not written to it: `git add` would stage it. Remove that rule (`git check-ignore -v .env` names it), then run `rocketride login`.');
+		return false;
+	}
+	if (stageable === null) {
+		out.warn('The CLI could not ask git whether .env is ignored, so the API key was not written to it. Check `git check-ignore -v .env` in this folder, then run `rocketride login`.');
+		return false;
+	}
+
+	// step: the keys to write. The deploy pair mirrors the dev pair by default
+	// (one server = one target) unless --no-deploy keeps deploys unarmed; a
 	// deploy pair already pointing elsewhere is never overwritten.
 	const updates: Record<string, string> = {};
 	if (forDeploy) {
@@ -445,24 +513,20 @@ async function runLogin(options: ConnectionOptions, out: Output, forDeploy: bool
 		updates[ENV_DEV_URI] = uri;
 		updates[ENV_DEV_APIKEY] = apikey;
 		const existingDeployUri = process.env[ENV_DEPLOY_URI] || '';
-		const mirrorDeploy = options.deploy !== false && (existingDeployUri === '' || existingDeployUri === uri);
+		const mirrorDeploy = mirror && options.deploy !== false && (existingDeployUri === '' || existingDeployUri === uri);
 		if (mirrorDeploy) {
 			updates[ENV_DEPLOY_URI] = uri;
 			updates[ENV_DEPLOY_APIKEY] = apikey;
 		}
 	}
+
+	// step: write the keys line-preservingly and keep this process in step with the file
 	const envPath = writeDotEnv(updates);
 	for (const [key, value] of Object.entries(updates)) {
 		process.env[key] = value;
 	}
 	out.line(`Saved ${Object.keys(updates).join(', ')} to ${envPath}.`);
-
-	// step: the .env now holds a live credential — make it un-committable
-	// in the same breath, never as a later provisioning step
-	if (ensureGitignore(process.cwd())) {
-		out.line('.gitignore: added .rocketride/ and the .env files.');
-	}
-	return { uri, apikey };
+	return true;
 }
 
 // =============================================================================
@@ -520,8 +584,9 @@ pair unless --no-deploy.`,
 			await runCliCommand(options, async (out) => {
 				const result = await runLogin(options, out, options.deploy === true);
 				if (!result) return 1;
-				out.result({ uri: result.uri, saved: true });
-				return 0;
+				// A pair the tracked .env refused is valid but not saved: saving is this command's job, so it fails
+				out.result({ uri: result.uri, saved: result.saved });
+				return result.saved ? 0 : 1;
 			});
 		});
 	addConnectionOptions(loginCmd);
@@ -537,7 +602,7 @@ pair unless --no-deploy.`,
 			await runCliCommand(options, async (out) => {
 				const workspaceRoot = process.cwd();
 
-				// step: credentials — reuse a valid .env silently, else login
+				// step: credentials — reuse a valid pair (flags, shell, or .env), else login
 				let uri = process.env[ENV_DEV_URI] || '';
 				let apikey = process.env[ENV_DEV_APIKEY] || '';
 				let haveCredentials = false;
@@ -551,6 +616,18 @@ pair unless --no-deploy.`,
 						out.line(`Using existing credentials for ${uri}.`);
 					} catch {
 						out.line(`Stored credentials for ${uri} were rejected — signing in again.`);
+					}
+				}
+				// step: a reused pair given as flags or exported in the shell is saved only into a
+				// .env with no development pair, so the workspace runs without them. A pair the
+				// file already holds is never replaced here (that is login's job), and the deploy
+				// pair is not touched: init only fills what is missing
+				if (haveCredentials) {
+					const filePair = dotEnvDevPair(workspaceRoot);
+					if (!filePair.uri && !filePair.apikey) {
+						saveCredentials(options, out, uri, apikey, false, false);
+					} else if (filePair.uri !== uri || filePair.apikey !== apikey) {
+						out.line(`Using the pair from the command line or shell; ${ENV_DEV_URI}/${ENV_DEV_APIKEY} in .env hold another and were left as they are (\`rocketride login\` replaces them).`);
 					}
 				}
 				if (!haveCredentials) {

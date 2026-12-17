@@ -6,9 +6,14 @@ sidebar_position: 6
 # File Storage
 
 Read, write, and manage files in your account's server-side store. All paths are
-**relative** to the store root (e.g. `'docs/readme.md'`); absolute-like paths
-(starting with `/` or `\`) are rejected. Method tables in the
-[API reference](/clients/typescript/reference#store-file-access).
+**relative** to the store root (e.g. `'docs/readme.md'`); `..` traversal is
+rejected client-side. A leading `/` or `\` names the same path under the store root
+(the server drops it), except for `fsRmdir`, `fsRename`, `fsGetUrl` and `fsReadMany`,
+which reject such a path, as the Python client does. On a filesystem store the server
+refuses a file or folder name that ends in `.` or a space, and a Windows short name
+such as `LOGS~1` or `PROGRA~1.TXT`, because Windows opens them as another name; name
+the file by its long name. An S3 or Azure store keeps such a name as a name of its own.
+Method tables in the [API reference](/clients/typescript/reference#store-file-access).
 
 ## Strings and JSON (start here)
 

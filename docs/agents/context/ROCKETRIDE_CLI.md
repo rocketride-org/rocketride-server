@@ -30,12 +30,21 @@ network, and needs no client configuration of any kind.
 `app verify` needs no connection and takes only `--json` of these, and
 [Python-only commands](#python-only-commands) covers the other two): `--uri <uri>` (default:
 `ROCKETRIDE_URI`, or `http://localhost:5565` when it is unset or empty), `--apikey <key>` (default:
-`ROCKETRIDE_APIKEY`), and `--json [file]` — the command's entire result
-as one JSON value on stdout (or written to `file`; `-` is stdout), built for scripts and
+`ROCKETRIDE_APIKEY`), and `--json` — the command's entire result
+as one JSON value on stdout (or written to a file with `--json=<file>`; `--json=-` is stdout), built for scripts and
 agents; failures become an `{"error": {"message", "hint"}}` envelope with
-a non-zero exit. Deploy verbs (`deploy *`, `app deploy`) use the
+a non-zero exit. A bare `--json` never takes the next argument as its
+file (`rocketride validate --json a.pipe b.pipe` validates both files);
+`--json -` is stdout, as `--json=-` is. A `--json=<file>` naming a local
+file the command reads (a `.pipe` it validates, starts or deploys, a file
+it uploads) is refused before the command runs; a store path is never one
+of those, so `rocketride store type data.json --json=data.json` writes the
+result to the local `data.json`. Deploy verbs (`deploy *`, `app deploy`) use the
 `ROCKETRIDE_DEPLOY_*` pair instead and refuse to run without it. A variable
-exported in your shell takes precedence over the same one in `.env`.
+exported in your shell takes precedence over the same one in `.env`, even when
+empty, except that a connection setting (`ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY`
+and the `ROCKETRIDE_DEPLOY_*` pair) exported empty (or as whitespace alone)
+counts as unset, and `.env` fills it. Whitespace around a key is never sent.
 Flags are never abbreviated: write `--uri`, not `--ur`.
 
 ## The loop, as commands
@@ -66,7 +75,10 @@ loop is a command.
   `rocketride.tgz` into `.rocketride/`, install this documentation set and
   the CLAUDE.md stub, and ensure `.gitignore` covers `.rocketride/` and
   `.env`. Idempotent — re-run any time to refresh against the connected
-  server.
+  server. A working pair from `--uri`/`--apikey` or the shell is saved only
+  into a `.env` with no development pair; a `.env` holding another pair is
+  left as it is (`login` replaces it). Neither `init` nor `login` writes a
+  key into a `.env` that git tracks.
 - `rocketride login [--deploy] [--apikey <key>]` — (re)authenticate and
   save credentials to `.env` (and make `.env` git-ignored in the same
   step). OSS servers take an API key; saas servers open the browser to
@@ -119,6 +131,7 @@ rocketride stop --token TASK_TOKEN                         # terminate a task
 - `start` options: `--pipeline <file>` (or `ROCKETRIDE_PIPELINE`; required), `--token <id>` (overrides the pipeline-id segment of the run's address, the pipeline's `project_id`, so one pipe can run twice at once; one segment of letters, digits, `_` and `-`; not a credential, and not read from `ROCKETRIDE_TOKEN`, which names an existing task), `--threads <num>` (default 4), `--args <args...>`
 - `upload --pipeline` runs its own private task under a fresh pipeline id and terminates it when the upload ends
 - `upload` options: `--pipeline <file>` or `--token <token>` (one required), `--threads <num>` (default 4), `--max-concurrent <num>` (default 5), `--args <args...>`
+- `upload` arguments are files, folders or wildcards; one that matches no file stops the command with an error naming it, before anything is uploaded. A folder leaves out hidden files and folders (names starting with `.`) and the folders under it that cannot be read, and says on stderr how many of each; a hidden file named explicitly is uploaded
 - In the Python package, `--args` takes every argument after it, flags
   included, so put the other flags first:
   `rocketride start --pipeline p.pipe --json --args a b`.
@@ -142,6 +155,12 @@ rocketride store stat <path>                      # file/directory metadata
 ```
 
 All store subcommands take the common `--uri`/`--apikey` options.
+`store write --file` reads the local file before it opens the store file,
+so a missing or unreadable local file leaves the store file as it was. A
+write that is not closed is not saved: an upload cut off partway (a lost
+connection) sends no commit, and the server discards a write still open
+when the connection ends, so the store file keeps its previous content (a
+new file is not created). Re-run the write.
 
 ## Pipeline commands (`rocketride pipe ...`)
 
@@ -303,7 +322,7 @@ rocketride deploy get <projectId> --team <team>                   # one deployme
 rocketride deploy versions <projectId>                              # registry versions
 rocketride deploy artifact <projectId> <version>                    # fetch one registry version's artifact JSON
 rocketride deploy interfaces <address>                              # the callable nodes of the publication that answers the address (a rooted one, @<team>/..., reads one rung), by classType (no engine started)
-rocketride deploy history <projectId>                               # deploy/publish audit trail
+rocketride deploy history <projectId>                               # deploy/publish audit trail, every row (list, versions, history and failures read the server's pages in turn)
 rocketride deploy failures <projectId> [version]                    # why the deployed engine failed or its schedule was refused: when, version, kind and sentence, then the real text (only when the failed run was the publishing side's own) or who started it; readable by an org admin, or, for a caller with task.monitor on some team, by the version's publisher or by a caller with task.monitor on a team someone else pointed at the deployment
 rocketride deploy run <projectId> <sourceId> --team <team>        # run now; no run window: ends when the pipeline finishes or is terminated; a request source (webhook, chat, dropper, tools) is refused
 rocketride deploy schedule set <projectId> <sourceId> "0 9 * * 1-5" --team <team> --ttl 32400   # a request source is refused; a listener (telegram, discord) needs --ttl

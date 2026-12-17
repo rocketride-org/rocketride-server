@@ -31,7 +31,10 @@ instance so the three output modes behave identically everywhere:
       result or an error envelope); human progress lines are suppressed
       so stdout stays machine-parseable.
     - ``--json=<file>``: the JSON value is written to the file and the
-      human lines keep flowing on stdout.
+      human lines keep flowing on stdout. A bare ``--json`` never takes the
+      next argument as the file (``--json -`` is stdout), and the file is
+      never one of the local files the command reads (``input_clash``): the
+      command is refused instead.
 
 Errors print as one ``Error: <message> — <hint>`` sentence on stderr in
 every mode (stderr is never JSON), and in JSON modes the payload is an
@@ -45,7 +48,7 @@ This module is the exact behavioral twin of the TypeScript CLI's
 import json
 import os
 import sys
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 
 class Output:
@@ -58,13 +61,15 @@ class Output:
         - ``<path>`` -> JSON written to the file
     """
 
-    def __init__(self, json_arg: Optional[str]):
+    def __init__(self, json_arg: Optional[str], inputs: Iterable[str] = ()):
         """
         Create the channel from the command's ``--json`` option value.
 
         Args:
             json_arg: ``None`` (human mode), ``'-'`` (bare ``--json``,
                 JSON on stdout), or a file path (``--json=<file>``).
+            inputs: The local files the command reads: the JSON file is
+                never written over one of them (``input_clash``).
         """
         # Resolve the three-way mode from the argparse value
         if json_arg is None:
@@ -80,6 +85,9 @@ class Output:
         # The command's JSON result; set once by result()/fail()
         self._payload: Any = None
         self._has_payload = False
+
+        # The input the JSON file would overwrite, if any: the command is refused and nothing is written
+        self.input_clash = _input_clash(self._file_path, inputs) if self._mode == 'file' else ''
 
     @property
     def json_requested(self) -> bool:
@@ -152,7 +160,8 @@ class Output:
         Called exactly once, after the command finishes (success or
         failure). A no-op in human mode or when no payload was recorded.
         """
-        if self._mode == 'human' or not self._has_payload:
+        # The JSON file names one of the command's inputs: the refusal is on stderr, and the input stays as it is
+        if self._mode == 'human' or not self._has_payload or self.input_clash:
             return
         text = json.dumps(self._payload, indent=2, default=str)
         if self._mode == 'stdout':
@@ -167,3 +176,35 @@ class Output:
                 f.write(text + '\n')
         except OSError as err:
             print(f'Error: cannot write JSON output to {self._file_path} — {err}', file=sys.stderr)
+
+
+def _input_clash(json_file: str, inputs: Iterable[str]) -> str:
+    """
+    Find the local input that names the same file as the JSON file.
+
+    The JSON result replaces its file whole, so a JSON file that is one of
+    the command's inputs (``--json=a.pipe a.pipe``) would destroy that input.
+    Only the local files the command declares it reads are compared; a
+    remote path (a store path) is not a local file, whatever local file
+    happens to share its name. Two names are the same file when both exist
+    and the system says so (``os.path.samefile``, which sees through case
+    and links).
+
+    Args:
+        json_file: The file ``--json=FILE`` named.
+        inputs: The local files the command reads, as typed.
+
+    Returns:
+        The input as typed that names the JSON file, or '' when none does.
+    """
+    # Nothing on disk to overwrite yet, so no input can be lost
+    if not os.path.isfile(json_file):
+        return ''
+    for path in inputs:
+        try:
+            if path and os.path.isfile(path) and os.path.samefile(path, json_file):
+                return path
+        except OSError:
+            # A name the system cannot compare is not the JSON file
+            continue
+    return ''

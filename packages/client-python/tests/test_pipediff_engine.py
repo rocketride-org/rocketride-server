@@ -342,15 +342,16 @@ def test_equal_int_version_is_still_not_a_change():
 
 
 def test_unknown_top_level_keys_are_ignored():
-    # `diff_pipes` reads exactly three top-level keys: `components`, `version`,
-    # and `viewport`. Everything else a .pipe carries -- `project_id`,
-    # `isLocked`, and any key a future schema adds -- is ignored, because none
-    # of it changes what the pipeline does.
+    # Top-level keys that no run reads are ignored: the canvas lock, the display
+    # name and description, the store listing, the deploy kind, and any key a
+    # future schema adds. None of it changes what the pipeline does.
     old = _pipe([_node('a', 'src')], viewport={'x': 0, 'y': 0, 'zoom': 1})
     new = copy.deepcopy(old)
-    new['project_id'] = 'a-different-project'
     new['isLocked'] = not old.get('isLocked', False)
     new['name'] = 'renamed in the editor'
+    new['description'] = 'described again'
+    new['store'] = {'tagline': 'new tagline'}
+    new['kind'] = 'pipe'
     new['someFutureKey'] = {'nested': [1, 2, 3]}
 
     for include_layout in (False, True):
@@ -359,8 +360,95 @@ def test_unknown_top_level_keys_are_ignored():
         assert diff.edge_changes == []
         assert diff.version_change is None
         assert diff.viewport_changes == []
+        assert render_json(diff)['pipeline'] == []
         assert diff.layout_changed is False
         assert diff.has_semantic_changes is False
+
+
+# Each top-level key a run reads, with an old and a new value: the format marker
+# the server refuses a pipeline without, the entry component, the identity the
+# control hangs off, the storage roots the run must reach, the public parameter
+# map, and the flag that strips mocks from the engine's environment.
+_RUNTIME_TOP_LEVEL_EDITS = [
+    ('schema', 2, None, 'removed'),
+    ('schema', 2, 3, 'changed'),
+    ('source', None, 'webhook_1', 'added'),
+    ('source', 'webhook_1', 'chat_1', 'changed'),
+    ('project_id', 'p', 'q', 'changed'),
+    ('roots', None, ['@team/docs'], 'added'),
+    ('parameters', None, {'q': 'a.query'}, 'added'),
+    ('avoidMocks', None, True, 'added'),
+]
+
+
+def _with_top_level(pipe, key, value):
+    """Return a copy of ``pipe`` with top-level ``key`` set to ``value``, or removed when ``value`` is None."""
+    pipe = copy.deepcopy(pipe)
+    if value is None:
+        pipe.pop(key, None)
+    else:
+        pipe[key] = value
+    return pipe
+
+
+@pytest.mark.parametrize('key,old_value,new_value,kind', _RUNTIME_TOP_LEVEL_EDITS)
+def test_top_level_keys_a_run_reads_are_semantic_changes(key, old_value, new_value, kind):
+    """A top-level edit that changes whether or how the pipeline runs is reported and gates the exit."""
+    base = _pipe([_node('webhook_1', 'webhook'), _node('chat_1', 'chat')])
+    old = _with_top_level(base, key, old_value)
+    new = _with_top_level(base, key, new_value)
+
+    diff = diff_pipes(old, new)
+    doc = render_json(diff)
+
+    assert diff.has_semantic_changes is True
+    assert doc['summary']['has_semantic_changes'] is True
+    assert doc['pipeline'] == [{'path': key, 'kind': kind, 'old': old_value, 'new': new_value}]
+    assert doc['summary']['pipeline_changes'] == 1
+
+
+def test_a_removed_format_marker_reads_as_a_change_in_every_report():
+    """The marker's removal is what the server refuses, so no report may call it no change."""
+    from rocketride.pipediff import render_human, render_markdown
+
+    old = _sample_pipe()
+    new = copy.deepcopy(old)
+    del new['schema']
+
+    diff = diff_pipes(old, new)
+    human = render_human(diff, use_color=False)
+    markdown = render_markdown(diff)
+
+    assert human != 'No semantic changes.'
+    assert '- schema = 2' in human
+    assert '1 pipeline field changed' in human
+    assert '`schema`' in markdown and '1 pipeline field changed' in markdown
+
+
+def test_a_changed_source_reads_as_a_change_in_every_report():
+    """The entry component decides which flow runs, so changing it is a change."""
+    from rocketride.pipediff import render_human, render_markdown
+
+    old = _with_top_level(_sample_pipe(), 'source', 'webhook_1')
+    new = _with_top_level(old, 'source', 'parse_1')
+
+    diff = diff_pipes(old, new)
+
+    assert '~ source: webhook_1 -> parse_1' in render_human(diff, use_color=False)
+    assert '`webhook_1` → `parse_1`' in render_markdown(diff)
+
+
+def test_a_nested_top_level_value_is_diffed_into_paths():
+    """A parameter map edit names the one entry that changed, as a config edit does."""
+    old = _with_top_level(_sample_pipe(), 'parameters', {'q': 'parse_1.query', 'k': 'parse_1.top'})
+    new = _with_top_level(old, 'parameters', {'q': 'parse_1.text', 'k': 'parse_1.top'})
+
+    diff = diff_pipes(old, new)
+
+    assert diff.has_semantic_changes is True
+    assert render_json(diff)['pipeline'] == [
+        {'path': 'parameters.q', 'kind': 'changed', 'old': 'parse_1.query', 'new': 'parse_1.text'}
+    ]
 
 
 def test_version_is_compared_but_viewport_only_under_include_layout():

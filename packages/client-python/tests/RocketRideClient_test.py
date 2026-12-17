@@ -2552,6 +2552,21 @@ async def test_send_files_honors_max_concurrent(tmp_path, kwargs, expected) -> N
 
 
 @pytest.mark.asyncio
+async def test_send_files_keeps_the_task_token_out_of_debug_messages(tmp_path) -> None:
+    """The task token is a credential: no debug line send_files writes carries it."""
+    client = RocketRideClient(uri='http://127.0.0.1:1', auth='test-key')
+    lines: list = []
+    client.debug_message = lines.append
+    client.pipe = AsyncMock(side_effect=lambda *args: AsyncMock())
+    (tmp_path / 'file.txt').write_text('x')
+
+    await client.send_files([str(tmp_path / 'file.txt')], 'secret-task-token')
+
+    assert lines, 'send_files wrote no debug line'
+    assert not [line for line in lines if 'secret-task-token' in line]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('max_concurrent', [0, 2.5, True])
 async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurrent) -> None:
     """A max_concurrent that is not a positive integer raises instead of waiting forever."""

@@ -53,6 +53,7 @@ import asyncio
 import os
 from typing import TYPE_CHECKING, Any
 
+from ._json_numbers import refuse_nonfinite
 from .types.deploy import (
     AppVerifyReport,
     DeployDeleteResult,
@@ -166,9 +167,16 @@ class DeployApi:
         Returns:
             ``{'artifact': ...}`` plus ``'deployment'`` when ``deploy_to``
             was given.
+
+        Raises:
+            ValueError: The pipeline holds NaN, inf or -inf (named by its
+                path, before anything is sent).
         """
         kwargs: dict = {'subcommand': 'add', 'kind': kind, 'comment': comment or ''}
         if pipeline is not None:
+            # json.dumps would send a non-finite setting as a NaN/Infinity literal the server
+            # accepts, so it would be deployed: refused, by where it is, before the call
+            refuse_nonfinite(pipeline, subject='the pipeline')
             kwargs['pipeline'] = pipeline
         if data is not None:
             kwargs['data'] = data
@@ -195,7 +203,7 @@ class DeployApi:
         Packing follows the exact App Builder rules (workspace-rooted zip
         layout, ``appManifest.include`` honored, hierarchical gitignore
         filtering with the hard baseline node_modules/dist/.git, symlink
-        containment, 50MB zipped / 512MB uncompressed caps); every step can
+        containment, 50MB zipped / 100MB uncompressed caps); every step can
         narrate through ``on_progress``. Deploying never activates anything
         — bind an audience with
         :meth:`~rocketride.mixins.apps.AppsMixin.publish_app` afterwards.

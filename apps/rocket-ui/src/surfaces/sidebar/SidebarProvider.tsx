@@ -39,7 +39,6 @@ import { getDocs } from '../../docs';
 import { SidebarChrome } from 'shared/tools/core/chrome/SidebarChrome';
 import { ToolHostProvider, useArmedToolPeers } from 'shared/tools/core';
 import { useToolStrip } from 'shared/tools/core/chrome/useToolStrip';
-import { AGENT_ENABLED } from 'shared/tools/agent/enabled';
 import { toolDocUri } from 'shell';
 import { realmPrefsHub } from 'shell';
 import type { BuiltinToolServices } from 'shared/tools/core';
@@ -72,6 +71,16 @@ import { INTRO_PAGES } from 'shared/tools/introCatalog';
 import type { IntroMode } from 'shared/tools/introCatalog';
 import { holdConfirm } from './confirmSlot';
 import type { ConfirmResolver } from './confirmSlot';
+import { ModeSlider } from '../mode/ModeSlider';
+import { useRocketMode } from '../mode/rocketMode';
+import { AGENT_PIN_ID, BUILTIN_TOOL_IDS } from 'shared/tools/builtinIds';
+
+/** Builder mode's sidebar: the Agent, and nothing read from the stored module list. */
+const BUILDER_MODE_PINS: readonly string[] = [AGENT_PIN_ID];
+/** Builder mode's strip order: the Agent's container alone. */
+const BUILDER_MODE_TAB_ORDER: string[] = [BUILTIN_TOOL_IDS.agent];
+/** Builder mode never writes the module list. */
+const keepModuleList = (): void => undefined;
 
 // A TOOL IS AN APP: the builtin tools register once per realm; this host's
 // sidebar renders them by iterating the registry.
@@ -541,7 +550,7 @@ const SidebarProvider: React.FC = () => {
 
 	// Pins, strip order, and the server's devTool catalog — prefs-backed, one
 	// source of truth shared with RocketApp's rail containers.
-	const { list: pins, setList: setPins, tabOrder, catalog: toolCatalog, pinnedTools, unpin: unpinTool, setTabOrder } = useDevToolPins();
+	const { list: pins, edit: editPins, tabOrder, catalog: toolCatalog, pinnedTools, unpin: unpinTool, moveTab } = useDevToolPins();
 	// Arm this host's sidebar-side peers before any frame traffic arrives.
 	useArmedToolPeers(useMemo(() => pinnedTools.map((t) => t.id), [pinnedTools]), getSidebarPeer);
 
@@ -582,7 +591,7 @@ const SidebarProvider: React.FC = () => {
 	}, [handleOpenTool]);
 
 	// The dev-tool tabs contract: presence adds the pinned tool tabs and the
-	// Dev Tools catalog tab to the mode strip (classic mode); the workbench
+	// Modules catalog tab to the mode strip (classic mode); the workbench
 	// rail mirrors the same pins through RocketApp's sidebarViews.
 
 
@@ -645,12 +654,18 @@ const SidebarProvider: React.FC = () => {
 		close: (key: string) => getDocs()?.discardDocument(toolDocUri(toolId, key)),
 	}), []);
 	const channelFor = useCallback((toolId: string) => getToolChannel(toolId, 'sidebar'), []);
+	// Builder mode's sidebar is the Agent module alone, in every frame. It is
+	// not Coder mode's list with the rest left out: that list may not hold the
+	// Agent at all (a person can remove it there), and Builder mode would then
+	// have nothing to show. So the strip is given the Agent as its whole list,
+	// and nothing it does in this mode is written back.
+	const builderMode = useRocketMode().mode === 'builder';
 	const { builtinItems, builtinStoreRows, toggleBuiltin, focusTool: handleFocusTool, deactivateReplacedTab, announceBuiltinSelected } = useToolStrip({
 		host: 'rocket',
 		services: toolServices,
 		prefsHub,
-		pins,
-		onPinsChange: setPins,
+		pins: builderMode ? BUILDER_MODE_PINS : pins,
+		onPinsEdit: builderMode ? keepModuleList : editPins,
 		channelFor,
 		documentsFor,
 		revealTool,
@@ -662,7 +677,7 @@ const SidebarProvider: React.FC = () => {
 		onFocusTool: handleFocusTool,
 		onShowTool: (id: string) => {
 			const name = (toolCatalog ?? []).find((a) => a.id === id)?.name ?? id;
-			getDocs()?.openStaticDocument(`toolreadme:${id}`, `Dev Tool: ${name}`);
+			getDocs()?.openStaticDocument(`toolreadme:${id}`, `Module: ${name}`);
 		},
 		onRemoveTool: (id: string) => {
 			// A removed tool keeps no live surface — close its open frame and
@@ -687,10 +702,9 @@ const SidebarProvider: React.FC = () => {
 	// the choice survives reload via workspace state. Agent is the startup
 	// default when no stored choice exists (requirement: default tab unless
 	// workspace state says otherwise).
-	// DELIBERATE per-host default: 'agent' on web ('apps' while AGENT_ENABLED
-	// is off), 'apps' in VS Code. A
+	// DELIBERATE per-host default: 'agent' on web, 'apps' in VS Code. A
 	// persisted mode whose tool is disabled falls back in SidebarChrome.
-	const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => (prefs?.sidebarMode as SidebarMode | undefined) ?? (AGENT_ENABLED ? 'agent' : 'apps'));
+	const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => (prefs?.sidebarMode as SidebarMode | undefined) ?? 'agent');
 	// The TRUE previous mode, mirrored from state — only a strip selection
 	// below emits the deactivation for the tab it replaces.
 	const prevSidebarModeRef = useRef<SidebarMode>(sidebarMode);
@@ -718,7 +732,9 @@ const SidebarProvider: React.FC = () => {
 	/** Narrows a rail container id to the SidebarView mode union. */
 	const isKnownMode = (id: string | undefined): id is SidebarMode =>
 		id === 'agent' || id === 'apps' || id === 'nodes' || id === 'pipelines' || id === 'toolStore' || !!id?.startsWith('tool:');
-	const effectiveMode = shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
+	// Builder mode: the Agent is the selection (the compact drawer has no rail,
+	// so the in-panel strip is hidden below too)
+	const effectiveMode = builderMode ? 'agent' : shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
 
 	// Rail → frame: SELECTING a tool's rail/strip container is REVEAL-ONLY —
 	// bring an already-open document of the tool forward, never create one.
@@ -769,17 +785,22 @@ const SidebarProvider: React.FC = () => {
 		<>
 			<SidebarCollapsedGate>
 				<ToolHostProvider value={toolServices}>
-					<SidebarChrome
-						items={builtinItems}
-						showModeStrip
-						hideModeStrip={!!shellView}
-						sidebarMode={effectiveMode}
-						onSidebarModeChange={handleSidebarModeChange}
-						toolTabs={toolTabs}
-						tabOrder={tabOrder}
-						onReorderTabs={setTabOrder}
-					/>
+					{/* The module's body takes the height the slider leaves */}
+					<div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+						<SidebarChrome
+							items={builtinItems}
+							showModeStrip
+							hideModeStrip={!!shellView || builderMode}
+							sidebarMode={effectiveMode}
+							onSidebarModeChange={handleSidebarModeChange}
+							toolTabs={toolTabs}
+							tabOrder={builderMode ? BUILDER_MODE_TAB_ORDER : tabOrder}
+							{...(builderMode ? {} : { onMoveTab: moveTab })}
+						/>
+					</div>
 				</ToolHostProvider>
+				{/* Coder | Builder, at the foot of every module, above the shell's own foot */}
+				<ModeSlider />
 			</SidebarCollapsedGate>
 			{confirmState && <ConfirmDialog title={confirmState.title} message={confirmState.message} confirmLabel={confirmState.confirmLabel} cancelLabel="Cancel" onConfirm={() => handleConfirmResult(true)} onCancel={() => handleConfirmResult(false)} />}
 			{actionError && <ConfirmDialog title="Pipeline Error" message={actionError} confirmLabel="OK" onConfirm={() => setActionError(null)} onCancel={() => setActionError(null)} />}

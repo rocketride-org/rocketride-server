@@ -267,6 +267,111 @@ class TestConstraintsArgs:
         ]
 
 
+class TestEngineFolderWithSpace:
+    """uv splits the values of its file-list options on whitespace: each is passed relative to uv's cwd."""
+
+    #: The uv options whose value uv splits on whitespace (a list of files)
+    LIST_OPTIONS = ('-c', '--constraints', '--override', '--excludes')
+
+    @pytest.fixture
+    def spaced_exe_dir(self, tmp_path, monkeypatch):
+        """An engine folder whose path holds a space, laid out as the ``exe_dir`` fixture lays out its own."""
+        root = tmp_path / 'engine folder'
+        (root / 'cache').mkdir(parents=True)
+        monkeypatch.setattr(depends, '_get_executable_dir', lambda: str(root))
+        monkeypatch.setattr(depends, '_imported_ai_root', lambda: None, raising=False)
+        monkeypatch.setattr(depends, '_get_lib_dir', lambda: str(root / 'lib'), raising=False)
+        monkeypatch.setattr(depends, '_node_folders', [])
+        monkeypatch.setattr(depends, '_env_dir', None)
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        return root
+
+    @staticmethod
+    def _recording_run(calls):
+        """A stand-in for ``subprocess.run`` that records each command line and its cwd, and succeeds."""
+
+        def run(args, **kwargs):
+            calls.append((list(args), kwargs.get('cwd')))
+            return SimpleNamespace(returncode=0, stderr='', stdout='')
+
+        return run
+
+    def _assert_list_options_relative(self, args, cwd, root):
+        """Every file-list option value holds no whitespace and names, from cwd, a file in the engine folder."""
+        assert cwd == str(root)
+        named = [args[i + 1] for i, a in enumerate(args) if a in self.LIST_OPTIONS]
+        assert named, f'no file-list option in {args}'
+        for value in named:
+            assert not any(c.isspace() for c in value), f'{value!r} would be split by uv'
+            assert os.path.isfile(os.path.join(cwd, value)), f'{value!r} names no file from {cwd}'
+
+    def test_a_compile_under_the_base_constraints_names_them_relative(self, spaced_exe_dir, monkeypatch):
+        """A node compile under the base constraints names them to uv relative to its cwd, with no space to split on."""
+        # uv is not run: each command line and its cwd are recorded
+        calls = []
+        monkeypatch.setattr(depends.subprocess, 'run', self._recording_run(calls))
+
+        # The compile's inputs in the spaced engine cache, the base constraints where the engine looks for them,
+        # so the compile is the one that passes --constraints
+        base = _write(spaced_exe_dir / 'cache' / 'base-constraints.txt', 'pyjwt==2.13.0\n')
+        overrides = _write(spaced_exe_dir / 'cache' / 'overrides-combined.txt', 'pyjwt==2.13.0\n')
+        combined = _write(spaced_exe_dir / 'cache' / 'combined.txt', 'pyjwt\n')
+        assert depends._base_constraints_path() == str(base)
+
+        depends._compile_constraints(
+            str(spaced_exe_dir / 'cache' / 'constraints.txt'), str(combined), str(overrides), str(base)
+        )
+
+        ((args, cwd),) = calls
+        assert '--constraints' in args
+        self._assert_list_options_relative(args, cwd, spaced_exe_dir)
+
+    def test_a_dry_run_names_its_constraints_overrides_and_excludes_relative(self, spaced_exe_dir, monkeypatch):
+        """A dry run names its constraints, overrides and excludes to uv relative to its cwd, with no space to split on."""
+        calls = []
+        monkeypatch.setattr(depends.subprocess, 'run', self._recording_run(calls))
+        constraints = _write(spaced_exe_dir / 'cache' / 'constraints.txt', 'pyjwt==2.13.0\n')
+        _write(spaced_exe_dir / 'cache' / 'overrides-combined.txt', 'pyjwt==2.13.0\n')
+        requirements = _write(spaced_exe_dir / 'nodes' / 'demo' / 'requirements.txt', 'pyjwt\n')
+
+        depends._install_dry_run(str(requirements), str(constraints))
+
+        ((args, cwd),) = calls
+        assert {'-c', '--override', '--excludes'} <= set(args)
+        self._assert_list_options_relative(args, cwd, spaced_exe_dir)
+
+    def test_a_dry_run_names_a_file_with_no_relative_form_by_its_full_path(self, spaced_exe_dir, monkeypatch):
+        """A file on another drive than the engine (relpath raises ValueError) is named whole, and the dry run runs."""
+        calls = []
+        monkeypatch.setattr(depends.subprocess, 'run', self._recording_run(calls))
+        constraints = _write(spaced_exe_dir / 'cache' / 'constraints.txt', 'pyjwt==2.13.0\n')
+        overrides = _write(spaced_exe_dir / 'cache' / 'overrides-combined.txt', 'pyjwt==2.13.0\n')
+        requirements = _write(spaced_exe_dir / 'nodes' / 'demo' / 'requirements.txt', 'pyjwt\n')
+
+        # Every path is on "another drive": Windows' relpath raises ValueError for two drive letters
+        def no_relative_form(path, start=None):
+            """Refuse a relative form, as Windows' relpath does for a path on another drive."""
+            raise ValueError(f'path is on mount {path!r}, start on mount {start!r}')
+
+        monkeypatch.setattr(depends.os.path, 'relpath', no_relative_form)
+
+        try:
+            depends._install_dry_run(str(requirements), str(constraints))
+        except ValueError as exc:
+            pytest.fail(f'a file with no relative form failed the dry run: {exc}')
+
+        # Each file-list option names its file by the full path it was given
+        ((args, _cwd),) = calls
+        named = {a: args[i + 1] for i, a in enumerate(args) if a in self.LIST_OPTIONS}
+        assert named == {
+            '-c': str(constraints),
+            '--override': str(overrides),
+            '--excludes': str(spaced_exe_dir / 'cache' / 'excludes.txt'),
+        }
+
+
 class TestCacheDirs:
     def test_engine_cache_dir_lives_beside_the_executable(self, exe_dir):
         assert depends.engine_cache_dir() == str(exe_dir / 'cache')
@@ -1287,6 +1392,46 @@ class TestPreinstallHooks:
         (args,) = calls
         excludes = [args[i + 1] for i, a in enumerate(args) if a == '--excludes']
         assert not [x for x in excludes if x.endswith('excludes-combined.txt')]
+
+    def test_an_install_names_excludes_with_no_relative_form_by_their_full_path(self, plan, exe_dir, monkeypatch):
+        """An excludes file on another drive than the engine (relpath raises ValueError) is named whole; the install runs."""
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        _write(plan.req.parents[1] / '_depends_hooks.py', 'def excludes(packages): return ["torch"]\n')
+        plan.pending[:] = ['numpy']
+        calls = []
+
+        class FakeInstall:
+            """A uv install that records its command line and succeeds."""
+
+            returncode = 0
+            stdout = iter(())
+
+            def __init__(self, args, **kwargs):
+                """Record the command line the install ran."""
+                calls.append(args)
+
+            def wait(self):
+                """Answer that uv succeeded."""
+                return 0
+
+        monkeypatch.setattr(depends.subprocess, 'Popen', FakeInstall)
+
+        # Every path is on "another drive": Windows' relpath raises ValueError for two drive letters
+        def no_relative_form(path, start=None):
+            """Refuse a relative form, as Windows' relpath does for a path on another drive."""
+            raise ValueError(f'path is on mount {path!r}, start on mount {start!r}')
+
+        monkeypatch.setattr(depends.os.path, 'relpath', no_relative_form)
+
+        try:
+            depends._install_requirements(str(plan.req), str(plan.constraints))
+        except ValueError as exc:
+            pytest.fail(f'an excludes file with no relative form failed the install: {exc}')
+
+        # Both excludes files, the engine's and the hooks', are named by their full paths
+        (args,) = calls
+        excludes = [args[i + 1] for i, a in enumerate(args) if a == '--excludes']
+        assert excludes == [str(exe_dir / 'cache' / 'excludes.txt'), str(exe_dir / 'cache' / 'excludes-combined.txt')]
 
 
 class TestDepends:

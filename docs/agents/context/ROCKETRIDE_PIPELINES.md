@@ -149,17 +149,20 @@ declared root: node files live in `.node-storage` only.
 
 A pipeline's store listing is a root block `store` beside `project_id`, `name`,
 `description` and `source` — never duplicating them. It mirrors an app's `appManifest`
-listing fields and carries exactly these keys (an unknown key is an error naming it):
+listing fields and carries exactly these keys (an unknown key is an error naming it). The
+listing's title is the pipe's `name` (at most 300 characters) and its description the pipe's
+`description` (at most 1000); an app's `appManifest` `name`, `description` and `categories`
+keep the same bounds. A deploy past a bound is refused naming the field:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `version` | string | The pipeline's own version, `major.minor.patch` (optional pre-release tag), as an app's package version: what its tile shows. The registry's version number is counted by each deploy |
-| `tagline` | string | One line for the store card |
-| `categories` | string[] | Store categories |
-| `tags` | string[] | Free tags |
+| `tagline` | string | One line for the store card, at most 300 characters |
+| `categories` | string[] | Store categories: at most 20, each at most 64 characters |
+| `tags` | string[] | Free tags: at most 20, each at most 64 characters |
 | `icon` | relative path | The icon, relative to the pipe file's directory. Optional: a pipeline without an icon leaves it unset |
 | `readme` | relative path | The store page (markdown), relative to the pipe file's directory |
-| `links` | `{ label: url }` | Links the listing shows |
+| `links` | `{ label: url }` | Links the listing shows: at most 20, each label at most 300 characters and each URL at most 2048 |
 | `mode` | `free` \| `subscription` \| `paywall` | Monetization mode |
 | `billing` | `{ plans: BillingPlan[] }` | Pricing plans, the app's plan shape (`nickname`, `amountCents`, `currency`, `interval`, `metadata?`) |
 
@@ -191,7 +194,9 @@ Nothing unreferenced is packed; two pipes in one folder are two pipes and may sh
 A declared or referenced file that is missing, or whose real location is outside the pipe
 file's directory tree, fails the pack with an error naming it; an undeclared readme is only
 a warning, and an undeclared icon is not reported at all. Caps: readme 1 MiB, icon 256 KiB,
-each referenced file 10 MiB.
+each referenced file 10 MiB. The server holds a packed file that is the readme or the icon
+under another spelling (another letter case, `./`, `//`) to that file's cap: a store that
+folds names writes it as that file.
 
 ---
 
@@ -357,7 +362,9 @@ flows through.
 
 Pipelines saved before this format stored a `profile` key, a block named after the profile
 and flat keys, plus a per-node `"parameters": {}` stub, and carried no format marker.
-Nothing converts them any more: a whole pipeline without `"schema": 2` at its root is
+Nothing converts them any more: a whole pipeline without `"schema": 2` at its root (a
+number with an integer value of at least 2: write `2`; `2.0` is the same marker; a fraction,
+a number below 2, a boolean, a string and `null` do not count) is
 refused at validate, start and publish with `This pipeline was saved without its format
 marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
 The engine holds the same rule, in the same words, on the paths it owns alone (a hand-made
@@ -406,9 +413,9 @@ pipeline it is ordinary text: neither the server, the engine nor a client fills 
 setting takes it as it takes any other text (a setting that must be a number refuses it). A node that reads
 it as a key or a URL gets those characters, not a value. The engine's `$ENV[...]` macro is
 refused at validate and every start, naming the node and the field, its sentence ending "Put
-the value in the node's settings or its connection." The
-org, team and user variables on their settings page are still stored and shown, but no pipeline
-reads them.
+the value in the node's settings or its connection." Stored org, team and user environment
+variables have been removed: nothing reads them, and the account calls that read or wrote them
+are refused.
 
 Every value goes in one of three places:
 
@@ -429,6 +436,11 @@ Every value goes in one of three places:
 3. **A value that should vary per request is a pipeline parameter:** a field the node marks
    `"param": true`, mapped in the pipeline's `parameters` and passed per call with
    `submit`/`pipe`/`send` params. Only a param field can be one, and never a secret.
+   Each entry of the map points a public name at one setting, `"<public name>": "<nodeId>.<setting>"`.
+   When more than one setting of the node carries the short name (a setting each choice of a
+   selector has, such as `windowSize` under `iqr`, `rolling_avg` and `z_score`), write the
+   specific path: `"window": "det.iqr.windowSize"`. Validate, publish and start refuse the short
+   form (`det.windowSize`) with `is ambiguous: name one of ...`, listing each path it could mean.
 
 Two kinds of field are always written in:
 
@@ -1048,7 +1060,8 @@ answers against whatever `documents` you also wire in (e.g. from the RAG store):
 
 Profiles: `basic` (injection + PII, `warn`), `strict` (all checks, `block`), `custom`
 (individual `enable_*` flags). `policy_mode` sets the reaction: `block` drops the offending
-item entirely, `warn` logs and forwards, `log` records silently.
+item entirely (the run goes on; nothing downstream receives it), `warn` logs a warning and
+forwards, `log` forwards with no warning.
 
 > **Pitfall 13 — one guardrails node for both directions.** Feeding the LLM's `answers` back
 > into the node that fed it `questions` creates a cycle (Pitfall 4) — use two nodes, one per

@@ -1,5 +1,6 @@
 """Pipeline utility functions: the format marker, source resolution, and the refusals of what no pipeline holds."""
 
+import math
 import re
 from typing import Any, Callable, Dict, Optional
 
@@ -15,14 +16,44 @@ FORMAT_MARKER_MISSING_VERSION = (
 )
 
 
+def is_format_marker(marker: Any) -> bool:  # noqa: ANN401
+    """
+    Whether a ``schema`` value is the format marker: a number with an integer value of at least 2.
+
+    ``2`` and ``2.0`` are one JSON number (Python's json keeps 2.0 a float where a JavaScript reader of the
+    same file sends 2), so both are the marker, as they are to the engine; a later format raises the number.
+    A fraction, a number below 2, NaN, an infinity, a bool, a string and None are not. The value is judged
+    as a double, as the engine and a JavaScript reader hold it, so an integer too large for one (an
+    infinity to them) is refused here too.
+
+    Args:
+        marker: The root ``schema`` member as ``json.loads`` read it, or None when there is none.
+
+    Returns:
+        True when the value is the marker.
+    """
+    # The type is tested exactly, not with isinstance: a bool is an int here and True must not read as a number
+    if type(marker) not in (int, float):
+        return False
+
+    # The value as a double: an int beyond its range overflows, as it does for the engine and JSON.parse
+    try:
+        value = float(marker)
+    except OverflowError:
+        return False
+
+    # The marker rule, in one place: a number with an integer value, at least 2
+    return math.isfinite(value) and value.is_integer() and value >= PIPELINE_FORMAT_SCHEMA
+
+
 def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]:  # noqa: ANN401
     """
     Why a pipeline cannot be taken for its format, or None when it carries the marker.
 
-    The marker is the root ``schema`` member, exactly the number
-    :data:`PIPELINE_FORMAT_SCHEMA` (a bool is no number here). A pipeline
-    without it was saved in an older format, which the server no longer
-    reads.
+    The marker is the root ``schema`` member, a number with an integer value of
+    at least :data:`PIPELINE_FORMAT_SCHEMA` (:func:`is_format_marker`): ``2``
+    and ``2.0`` are the marker. A pipeline without it was saved in an older
+    format, which the server no longer reads.
 
     Args:
         pipeline: The pipeline document (flat: the root holds ``components``).
@@ -33,7 +64,9 @@ def format_marker_problem(pipeline: Any, version: bool = False) -> Optional[str]
         The refusal sentence, or None.
     """
     marker = pipeline.get('schema') if isinstance(pipeline, dict) else None
-    if type(marker) is int and marker == PIPELINE_FORMAT_SCHEMA:
+
+    # The refusal names the marker to write; any marker the rule takes passes
+    if is_format_marker(marker):
         return None
     return FORMAT_MARKER_MISSING_VERSION if version else FORMAT_MARKER_MISSING
 
@@ -188,6 +221,62 @@ def _field_errors(pipeline: Dict[str, Any], refused: Callable[[str], bool], sent
         named = component if isinstance(component, dict) else {}
         owner = str(named.get('id') or named.get('provider') or f'component {index}')
         walk(component, owner, '')
+
+    # Step 2: everything else the pipeline holds
+    walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')
+    return errors
+
+
+#: Why a number JSON cannot hold is refused. It names the place, never the value.
+NON_FINITE_NUMBER_REFUSED = (
+    '{where} holds NaN or an infinity, which is not a number JSON can hold: no JSON reader takes it, the engine '
+    'included. Write a finite number.'
+)
+
+
+def non_finite_number_errors(pipeline: Dict[str, Any]) -> list:
+    """
+    Every place a pipeline holds NaN, Infinity or -Infinity (or a literal too large for a float, read as one).
+
+    Python's JSON reader takes these and its writer writes them back, but no JSON standard has them: the CLI's own
+    reader, the TypeScript client's ``JSON.parse`` and the engine's reader all refuse them. Every value is read, at
+    any depth, each named by its component and path as :func:`engine_env_macro_errors` names a field.
+
+    Args:
+        pipeline: The pipeline dict.
+
+    Returns:
+        Error entries ``{id, message}``, in the pipeline's order; empty when every number is finite.
+    """
+    errors: list = []
+
+    def walk(value: Any, owner: str, path: str) -> None:  # noqa: ANN401
+        """
+        Add an error to ``errors`` for each non-finite float in ``value``, at any depth.
+
+        Args:
+            value: The value to read: a scalar, or a dict, list or tuple whose items are read in turn.
+            owner: What the error is named by: the component's id, or ``pipeline`` for the rest of it.
+            path: Where ``value`` sits under ``owner`` (``config.limits[0]``); '' at the top.
+
+        Returns:
+            None: the errors are appended to ``errors``.
+        """
+        # A bool is a number to Python, never to JSON: only a float can be NaN or an infinity
+        if isinstance(value, float) and not math.isfinite(value):
+            errors.append({'id': owner, 'message': NON_FINITE_NUMBER_REFUSED.format(where=f'{owner}: {path}')})
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                walk(item, owner, f'{path}.{key}' if path else str(key))
+        elif isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                walk(item, owner, f'{path}[{index}]' if path else f'[{index}]')
+
+    # Step 1: each component, named by its id, as the macro check names one
+    components = pipeline.get('components') or []
+    for index, component in enumerate(components if isinstance(components, list) else []):
+        named = component if isinstance(component, dict) else {}
+        walk(component, str(named.get('id') or named.get('provider') or f'component {index}'), '')
 
     # Step 2: everything else the pipeline holds
     walk({key: value for key, value in pipeline.items() if key != 'components'}, 'pipeline', '')

@@ -315,12 +315,66 @@ def test_every_real_question_type_takes_the_natural_language_path(kind):
     assert len(inst.instance.answers) == 1
 
 
-def test_any_other_failure_keeps_its_path():
-    """Only a refusal becomes an answer: other failures still raise from a tool, and are only logged on a lane."""
+#: What the lanes carry for a failure whose text the node did not write (the cause goes to the log).
+QUESTION_FAILED = 'Failed to answer the question'
+
+
+def test_any_other_failure_raises_from_a_tool_and_reaches_the_wired_lanes():
+    """Only a refusal is answered with its own sentence: other failures raise from a tool, and a lane gets the failure.
+
+    Before: the lane handler only logged the failure, so the question completed with nothing on any lane.
+    """
     inst = _make(_DoorInstance, _RecordingGlobal(fail=RuntimeError('boom')))
     with pytest.raises(RuntimeError, match='boom'):
         inst.get_query({'question': 'everything'})
     with pytest.raises(RuntimeError, match='boom'):
         inst.get_schema({})
     inst.writeQuestions(_question('everything'))
-    assert inst.instance.text == [] and inst.instance.answers == []
+    assert inst.instance.text == [QUESTION_FAILED]
+    assert len(inst.instance.answers) == 1 and QUESTION_FAILED in inst.instance.answers[0]
+
+
+class _TableFails(_Lanes):
+    """Every lane wired, and the table write raises, after the text lane already carries the answer."""
+
+    def __init__(self):
+        super().__init__(lanes=('text', 'table', 'answers'))
+
+    def writeTable(self, value):
+        raise RuntimeError('table lane closed')
+
+
+def test_a_failure_after_the_text_answer_goes_only_to_the_lanes_not_yet_written():
+    """The text lane keeps its one answer; the failure reaches the answers lane, which had nothing yet."""
+    inst = _make(_Instance, _RecordingGlobal(driver=object()))
+    inst.instance = _TableFails()
+
+    inst.writeQuestions(_question('everything'))
+
+    assert inst.instance.text == [str([{'n': 1}])]
+    assert len(inst.instance.answers) == 1 and QUESTION_FAILED in inst.instance.answers[0]
+
+
+class _RejectingGlobal(_RecordingGlobal):
+    """A database whose EXPLAIN rejects every generated query."""
+
+    def _validate_query(self, query, *, session, settings) -> Tuple[bool, str]:
+        self._hit('_validate_query', session)
+        return False, 'Invalid input: expected RETURN'
+
+
+@pytest.mark.parametrize(
+    'glb, message',
+    [
+        (_RecordingGlobal(fail=RuntimeError('boom')), QUESTION_FAILED),
+        (_RecordingGlobal(fail=_Refused(REFUSAL)), 'RR_DB_BROKER_URL'),
+        (_RejectingGlobal(), 'expected RETURN'),
+    ],
+    ids=['failure', 'refusal', 'rejected-query'],
+)
+def test_a_failed_question_with_no_lane_to_carry_it_fails_the_object(glb, message):
+    """Only a table is wired, which carries no error: the question raises instead of completing with no output."""
+    inst = _make(_DoorInstance, glb)
+    inst.instance = _Lanes(lanes=('table',))
+    with pytest.raises(RuntimeError, match=message):
+        inst.writeQuestions(_question('everything'))

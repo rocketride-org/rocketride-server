@@ -4,11 +4,7 @@ A RocketRide transformation node that merges multiple pipeline inputs into a sin
 
 ## What it does
 
-Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node.
-
-Each input lane maps to a different section of the rendered prompt. Inputs are collected as they arrive; the fully assembled question is not emitted until the node is flushed, at which point all accumulated inputs are merged with the configured instructions and the enriched question is emitted on the `questions` lane.
-
-If no `instructions` are configured, the default profile supplies a single instruction: `"Please provide a detailed and helpful response to the following question:"`. If an error occurs during the merge, the node logs the error and the enriched question is not emitted.
+Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node. A question arriving on the `questions` lane is carried forward with its conversation, context, documents and instructions, so prompt nodes can be chained and joined; the rules are under Notes.
 
 Use Prompt instead of Question when a downstream LLM needs a question together
 with instructions or accumulated context. Use Question when text only needs to
@@ -21,7 +17,7 @@ be converted into a question without assembling a prompt.
 | `documents` | (none)      | Added to the `### Documents:` section of the prompt                               |
 | `text`      | (none)      | Added to the `### Context:` section of the prompt                                 |
 | `table`     | (none)      | Added to the `### Context:` section of the prompt                                 |
-| `questions` | `questions` | Collects question inputs; emits the fully assembled question when the node is flushed |
+| `questions` | `questions` | Collects question inputs with the context, documents and instructions they carry; emits the fully assembled question when the node is flushed |
 
 ## Configuration
 
@@ -35,7 +31,8 @@ Each instruction is added with the name `User Instruction`; when multiple instru
 
 Use a short, specific instruction when the retrieved context already states
 the task. Add separate instructions when their order matters; they are added in
-their configured order before the collected context and question.
+their configured order, after every instruction the received questions carried,
+and are rendered before the collected context and question.
 
 ## Requirements
 
@@ -46,23 +43,63 @@ result.
 
 ## Notes
 
+### Merging and emitting
+
+Each input lane maps to a different section of the rendered prompt. Inputs are collected as they arrive; the fully assembled question is not emitted until the node is flushed, at which point all accumulated inputs are merged with the configured instructions and the enriched question is emitted on the `questions` lane.
+
+If no `instructions` are configured, the default profile supplies a single instruction: `"Please provide a detailed and helpful response to the following question:"`. If an error occurs during the merge, the node logs the error and the enriched question is not emitted. A node that received nothing during the object emits nothing.
+
+### Questions are carried whole
+
+A question arriving on the `questions` lane is carried forward with everything this
+node renders from it: its questions, its conversation (history, or messages and
+tools), and its context, documents and instructions, whoever put them there. A
+client's question (a `chat()` question with its own instructions, context or
+documents) reaches the model with all of them; so does a question an upstream node
+built or added to. So prompt nodes chain (prompt → prompt) and join (two prompt
+branches → one prompt):
+
+- Items keep the order they arrived in; this node's own instructions are added after
+  every instruction it received, so a downstream prompt refines what came before it.
+- An item already held from an earlier input is held once: a context string, a
+  document or an instruction (title and text) equal to one already held is not added
+  again, so two branches that carry the same input give the join one copy of it. This
+  applies to the node's own instructions too. Within one question nothing is dropped.
+- A turn has one conversation: the history, or the messages and tools, come from the
+  first question that has them.
+- A question that carries only context, documents or instructions is input: a join
+  fed by two prompt branches emits.
+
+Every item it received reaches the model, so a chain of prompt nodes sends more
+context (and uses more tokens) than its last node alone would. A question's `role`,
+`examples`, `goals`, `expectJson`, `filter` and `type` are not carried: the emitted
+question has the defaults.
+
 ### Rendered prompt structure
 
 When the question is consumed by an LLM or agent, it is rendered in this order:
 
 ```
 ### System Instructions:
-    1) **User Instruction**: [your configured instructions]
+    1) **[title]**: [each instruction a received question carried, in arrival order]
+    2) **User Instruction**: [your configured instructions]
+
+### Conversation History:
+    [the history a received question carried]
 
 ### Context:
-    1) [text or table content from text/table lanes]
+    1) [context a received question carried, and text or table content, in arrival order]
 
 ### Documents:
-    Document 1) Content: [document content from documents lane]
+    Document 1) Content: [documents a received question carried, and the documents lane, in arrival order]
 
 ### Current Task:
     [question text from questions lane]
 ```
+
+A turn-mode question (one with `messages`) is sent as provider turns instead: the
+instructions, in the same order, are the system prompt, and the context and documents
+are added to the last user message.
 
 ---
 
