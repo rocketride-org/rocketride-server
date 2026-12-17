@@ -79,7 +79,8 @@ outside-the-repo page that stays out of the site: they live in `apps/<app>/`
   `.rocketride/docs/` by the VS Code extension and `rocketride init`, via the
   `docs.zip` bundle that `client-docs:agent` (`agents/scripts/tasks.js`) stages
   for the engine's `GET /client/docs`. Everything in `context/` ships.
-- **`skills/`** — hand-curated pipeline-building skills. Not in the bundle.
+- **`skills/`** — hand-curated pipeline-building skills. Packed into the bundle
+  under `skills/`; `rocketride init` installs them.
 
 See `agents/README.md`.
 

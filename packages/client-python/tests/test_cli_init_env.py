@@ -26,19 +26,25 @@ The server is stubbed: the connection the credential step opens succeeds, and th
 services request that follows fails, so each case stops right after the credential step.
 ``init`` saves a validated pair only into a ``.env`` with no development pair at all; a
 ``.env`` holding another pair, or one tracked by git, is left byte for byte.
+
+The last cases run the provisioning half too, against a stubbed docs bundle, for the agent skills.
 """
 
 import importlib
+import io
+import json
 import os
 import shutil
 import stat
 import subprocess
+import zipfile
 
 import pytest
 
 from rocketride import RocketRideClient
 from rocketride.cli.commands import auth
 from rocketride_common import env as env_module
+from rocketride_common import provision
 from rocketride_common.env import load_dot_env
 
 cli_main = importlib.import_module('rocketride.cli.main')
@@ -461,3 +467,81 @@ async def test_init_keeps_every_other_line_of_an_existing_env(workspace):
     lines = _env_lines(workspace)
     assert lines[:2] == ['# mine', 'OTHER=1']
     assert f'ROCKETRIDE_APIKEY={KEY}' in lines
+
+
+def _serve_docs_bundle(monkeypatch):
+    """Answer init's provisioning half: no services, and a docs bundle holding one skill, the tool contract and a name init does not own."""
+
+    class _Client(_StubClient):
+        async def get_services(self):
+            """An empty catalog."""
+            return {'services': {}}
+
+    async def connect(uri, apikey='', on_event=None):
+        return _Client()
+
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, 'w') as archive:
+        archive.writestr('manifest.json', json.dumps({'hash': 'h1', 'files': []}))
+        archive.writestr('skills/rocketride-running-pipelines/SKILL.md', 'run\n')
+        archive.writestr('skills/MCP_TOOL_CONTRACT.md', 'contract\n')
+        archive.writestr('skills/my-notes/SKILL.md', 'server\n')
+    monkeypatch.setattr(auth, 'connect_client', connect)
+    # init fetches the packages itself, and the docs bundle through the provisioning module
+    for module in (auth, provision):
+        monkeypatch.setattr(
+            module, 'fetch_artifact', lambda base, route, label: bundle.getvalue() if route == 'client/docs' else b'tgz'
+        )
+
+
+async def test_init_installs_the_skills_where_coding_agents_read_them(workspace, monkeypatch):
+    """Claude Code reads .claude/skills, Codex and Cursor .agents/skills; a retired skill goes, a user's own stays, links are not followed."""
+    _serve_docs_bundle(monkeypatch)
+    (workspace / '.claude/skills/rocketride-retired').mkdir(parents=True)
+    (workspace / '.claude/skills/my-notes').mkdir()
+    (workspace / '.claude/skills/my-notes/notes.md').write_text('mine\n')
+    (workspace / '.claude/skills/MCP_TOOL_CONTRACT.md').symlink_to(workspace / 'outside.md')
+    (workspace / 'outside/rocketride-old').mkdir(parents=True)
+    (workspace / 'outside/rocketride-old/SKILL.md').write_text('old\n')
+    (workspace / '.rocketride/docs').mkdir(parents=True)
+    (workspace / '.rocketride/docs/skills').symlink_to(workspace / 'outside', target_is_directory=True)
+
+    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
+
+    for folder in ('.claude/skills', '.agents/skills'):
+        assert (workspace / folder / 'rocketride-running-pipelines' / 'SKILL.md').read_text() == 'run\n'
+        assert (workspace / folder / 'MCP_TOOL_CONTRACT.md').is_file()
+    assert sorted(path.name for path in (workspace / '.claude/skills').iterdir()) == [
+        'MCP_TOOL_CONTRACT.md',
+        'my-notes',
+        'rocketride-running-pipelines',
+    ]
+    assert os.listdir(workspace / '.claude/skills/my-notes') == ['notes.md']
+    assert sorted(os.listdir(workspace / '.agents/skills')) == ['MCP_TOOL_CONTRACT.md', 'rocketride-running-pipelines']
+    assert not (workspace / 'outside.md').exists()
+    assert os.listdir(workspace / 'outside') == ['rocketride-old']
+
+
+async def test_init_installs_the_skills_once_into_linked_folders(workspace, monkeypatch):
+    """A .agents/skills that links to .claude/skills gets the skills through the link."""
+    _serve_docs_bundle(monkeypatch)
+    (workspace / '.claude/skills').mkdir(parents=True)
+    (workspace / '.agents').mkdir()
+    (workspace / '.agents/skills').symlink_to('../.claude/skills', target_is_directory=True)
+
+    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy')) == 0
+
+    assert (workspace / '.agents/skills').is_symlink()
+    assert (workspace / '.claude/skills/rocketride-running-pipelines/SKILL.md').read_text() == 'run\n'
+
+
+async def test_init_no_skills_installs_none(workspace, monkeypatch):
+    """``--no-skills`` leaves both skill folders unwritten."""
+    _serve_docs_bundle(monkeypatch)
+
+    assert await auth.run_init(_args('--uri', URI, '--apikey', KEY, '--no-deploy', '--no-skills')) == 0
+
+    # init ran through the docs bundle and skipped only the copy
+    assert (workspace / '.rocketride/docs/skills').is_dir()
+    assert not (workspace / '.claude').exists()
+    assert not (workspace / '.agents').exists()

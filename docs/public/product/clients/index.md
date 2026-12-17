@@ -79,7 +79,7 @@ The engine serves the latest client packages via HTTP endpoints. Once the server
 | `GET /client/typescript`        | TypeScript SDK tarball | `rocketride-{version}.tgz`              |
 | `GET /client/vscode`            | VSCode extension       | `rocketride-{version}.vsix`             |
 | `GET /client/shell`             | Shell platform package | `shell.tgz`                             |
-| `GET /client/docs`              | Agent docs bundle      | `docs.zip` (docs + stubs + manifest)    |
+| `GET /client/docs`              | Agent docs bundle      | `docs.zip` (docs + stubs + skills + manifest) |
 
 ```bash
 # Download and install Python client (use "latest" as filename for newest version)

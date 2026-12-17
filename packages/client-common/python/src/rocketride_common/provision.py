@@ -22,7 +22,7 @@
 
 """
 Workspace provisioning operations shared by RocketRide client front-ends:
-agent docs bundle install, services catalog sync (a cache of the server's
+agent docs bundle install, agent skills install, services catalog sync (a cache of the server's
 node definitions keyed by each node's digest), stub marker merge,
 gitignore entries, and ``/client/*`` artifact vendoring.
 
@@ -41,6 +41,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import sys
 import urllib.error
@@ -57,6 +58,23 @@ DOC_FILE_PATTERN = re.compile(r'^ROCKETRIDE_.*\.md$')
 
 # Workspace stamp file holding the installed bundle's content hash
 DOCS_STAMP_FILE = '.version'
+
+# Where coding agents read project skills: Claude Code reads .claude/skills,
+# Codex and Cursor read .agents/skills
+SKILL_DIRS = ('.claude/skills', '.agents/skills')
+
+# Skill folders init owns, as it owns the ROCKETRIDE_* docs: each run replaces
+# every one of them, so a retired skill cannot linger
+SKILL_NAME_PREFIX = 'rocketride-'
+
+# The tool contract the skills refer to one level up; init owns it beside them
+SKILL_CONTRACT_FILE = 'MCP_TOOL_CONTRACT.md'
+
+# What init prints when the bundle carries no skills, with the two ways out
+SKILLS_MISSING_MESSAGE = (
+    "no agent skills in .rocketride/docs/skills: the server's docs bundle has none (update the server), "
+    'or it did not unpack (delete .rocketride/docs/.version and run `rocketride init` again)'
+)
 
 # Gitignore entries every provisioned workspace carries: the vendored docs and
 # every .env and credentials file name an upload refuses (.npmrc excepted: a
@@ -158,7 +176,8 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
     the workspace stamp, and on change deletes every ``ROCKETRIDE_*`` doc
     before unpacking the new set — renamed/retired docs cannot linger,
     while non-matching files a user added survive. Stubs land under
-    ``.rocketride/docs/stubs/``.
+    ``.rocketride/docs/stubs/``, skills under ``.rocketride/docs/skills/``
+    (replaced whole).
 
     Args:
         workspace_root: Workspace directory.
@@ -193,6 +212,12 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
         for file_name in os.listdir(docs_dir):
             if DOC_FILE_PATTERN.match(file_name):
                 os.remove(os.path.join(docs_dir, file_name))
+        # the skills folder is replaced whole; a link there is unlinked, never followed
+        skills_dir = os.path.join(docs_dir, 'skills')
+        if os.path.isdir(skills_dir) and not os.path.islink(skills_dir):
+            shutil.rmtree(skills_dir)
+        elif os.path.lexists(skills_dir):
+            os.remove(skills_dir)
 
     # step: unpack the new set (docs at the root, stubs under stubs/) —
     # entry names are server-supplied, so absolute and traversing names
@@ -215,6 +240,81 @@ def install_docs_bundle(workspace_root: str, base: str, on_progress: Optional[Pr
             f.write(bundle_hash + '\n')
     progress(f'Agent docs installed ({len(manifest.get("files", []))} files).')
     return True
+
+
+def install_skills(workspace_root: str) -> int:
+    """
+    Copy the agent skills from the workspace's downloaded docs bundle
+    (``.rocketride/docs/skills/``) to every folder in ``SKILL_DIRS``.
+
+    init owns only the ``rocketride-*`` entries and ``SKILL_CONTRACT_FILE``
+    (which the skills refer to one level up) — the same ownership rule as
+    the ``ROCKETRIDE_*`` docs. In each folder those are removed first (a
+    link is unlinked, never followed), then the bundle's own are copied, so
+    a retired skill cannot linger; any other name, in the folder or in the
+    bundle, is left alone. Links inside the bundle folder are not copied.
+    A skills folder that is a link is written through.
+
+    Args:
+        workspace_root: Workspace directory.
+
+    Returns:
+        The number of skills installed.
+
+    Raises:
+        RuntimeError: When the docs bundle holds no skills, or a folder
+            cannot be written (the message names it).
+    """
+    source = os.path.join(workspace_root, '.rocketride', 'docs', 'skills')
+    names = sorted(filter(_is_owned_skill_entry, os.listdir(source))) if os.path.isdir(source) else []
+    # counted the way the copy copies: links are not skills
+    skills = [
+        name
+        for name in names
+        if not os.path.islink(os.path.join(source, name))
+        and os.path.isfile(os.path.join(source, name, 'SKILL.md'))
+        and not os.path.islink(os.path.join(source, name, 'SKILL.md'))
+    ]
+    if not skills:
+        raise RuntimeError(SKILLS_MISSING_MESSAGE)
+    for skill_dir in SKILL_DIRS:
+        target = os.path.join(workspace_root, skill_dir)
+        try:
+            os.makedirs(target, exist_ok=True)
+            for name in filter(_is_owned_skill_entry, os.listdir(target)):
+                path = os.path.join(target, name)
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.unlink(path)
+            for name in names:
+                path = os.path.join(source, name)
+                if os.path.islink(path):
+                    continue
+                if os.path.isdir(path):
+                    _copy_skill_files(path, os.path.join(target, name))
+                elif os.path.isfile(path):
+                    shutil.copy(path, os.path.join(target, name))
+        except OSError as err:
+            raise RuntimeError(f'could not write {skill_dir}: {err}') from err
+    return len(skills)
+
+
+def _is_owned_skill_entry(name: str) -> bool:
+    """Whether init owns this entry of a skills folder: a ``rocketride-*`` skill or the tool contract."""
+    return name.startswith(SKILL_NAME_PREFIX) or name == SKILL_CONTRACT_FILE
+
+
+def _copy_skill_files(source: str, target: str) -> None:
+    """Copy the regular files and folders under ``source`` into ``target``; links are skipped, never followed."""
+    os.makedirs(target, exist_ok=True)
+    for entry in os.scandir(source):
+        if entry.is_symlink():
+            continue
+        if entry.is_dir():
+            _copy_skill_files(entry.path, os.path.join(target, entry.name))
+        elif entry.is_file():
+            shutil.copy(entry.path, os.path.join(target, entry.name))
 
 
 def _first_sentence(description: Optional[str]) -> str:

@@ -50,7 +50,7 @@ import { Output } from '../output';
 import { addConnectionOptions, connectClient, disconnectAll, promptHidden, promptLine, runCliCommand, ConnectionOptions } from '../common';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, writeDotEnv } from '../env';
 import { dotEnvStageableByGit, dotEnvTrackedByGit, readDotEnv } from '../../../../client-common/typescript/src/env';
-import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
+import { toHttpBase, writeIfChanged, fetchArtifact, installDocsBundle, installSkills, syncServiceCatalog, ServiceCatalogSyncRefused, checkWorkspaceCache, installStub, ensureGitignore } from '../../../../client-common/typescript/src/provision';
 import { generatePkce, buildAuthorizeUrl } from '../../../../client-common/typescript/src/pkce';
 import { DEFAULT_ZITADEL_URL, DEFAULT_CLI_CLIENT_ID } from '../../../../client-common/typescript/src/auth-defaults';
 
@@ -594,10 +594,11 @@ pair unless --no-deploy.`,
 	// ── init ─────────────────────────────────────────────────────────────
 	const initCmd = program
 		.command('init')
-		.description('Initialize this workspace: sign in, vendor platform packages, install agent docs')
+		.description('Initialize this workspace: sign in, vendor platform packages, install agent docs and skills')
 		.option('--deploy', 'Also treat this server as the deploy target (default)', true)
 		.option('--no-deploy', 'Do not configure a deploy target')
 		.option('--no-install', 'Skip the workspace pnpm install after vendoring')
+		.option('--no-skills', 'Do not install the agent skills into .claude/skills and .agents/skills')
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				const workspaceRoot = process.cwd();
@@ -714,6 +715,14 @@ pair unless --no-deploy.`,
 					}
 				} catch (err) {
 					out.line(`CLAUDE.md stub skipped: ${err instanceof Error ? err.message : String(err)}`);
+				}
+				if (options.skills !== false) {
+					try {
+						const count = installSkills(workspaceRoot);
+						out.line(`Agent skills installed (${count}) in .claude/skills (Claude Code) and .agents/skills (Codex, Cursor).`);
+					} catch (err) {
+						out.line(`Agent skills skipped: ${err instanceof Error ? err.message : String(err)}`);
+					}
 				}
 
 				// step: workspace conventions
