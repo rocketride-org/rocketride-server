@@ -156,17 +156,6 @@ class _FakeLogApi:
         return self._session
 
 
-class _FakeAccountApi:
-    """Stand-in for RocketRideClient.account (cached_property sub-API)."""
-
-    def __init__(self) -> None:
-        self.get_environment_keys_calls = 0
-
-    async def get_environment_keys(self) -> list:
-        self.get_environment_keys_calls += 1
-        return ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
-
-
 class _FakeCredentialsApi:
     """Stand-in for RocketRideClient.credentials (the rrext_credentials sub-API)."""
 
@@ -212,7 +201,6 @@ class _FakeUnderlyingClient:
         self.fs_get_url_calls = []
         self.deploy = _FakeDeployApi()
         self.log = _FakeLogApi()
-        self.account = _FakeAccountApi()
         self.credentials = _FakeCredentialsApi()
 
     async def connect(self) -> None:
@@ -389,15 +377,6 @@ def test_get_services_takes_no_argument_on_the_seam_the_fake_and_the_sdk():
 
     for owner in (EngineClient, WsEngineClient, FakeEngineClient, RocketRideClient):
         assert _param_shape(owner.get_services) == [], owner.__name__
-
-
-async def test_get_environment_keys_calls_sdk():
-    client, fake = _make_client_with_fake()
-
-    result = await client.get_environment_keys()
-
-    assert fake.account.get_environment_keys_calls == 1
-    assert result == ['ROCKETRIDE_FOO', 'ROCKETRIDE_BAR']
 
 
 async def test_credential_types_calls_sdk():

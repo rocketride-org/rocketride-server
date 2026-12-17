@@ -102,7 +102,6 @@ class EngineClient(Protocol):
     async def log_trace(
         self, project_id: str, source: str, team_id: str = '', *, begin_seq: int = 0
     ) -> Dict[str, Any]: ...
-    async def get_environment_keys(self) -> List[str]: ...
     async def credential_types(self) -> List[Dict[str, Any]]: ...
     async def credential_list(self) -> List[Dict[str, Any]]: ...
     async def credential_context(self) -> Dict[str, Any]: ...
@@ -433,9 +432,6 @@ class WsEngineClient:
             raise
         finally:
             session.close_event_stream()
-
-    async def get_environment_keys(self) -> List[str]:
-        return await self._guarded(lambda: self._client.account.get_environment_keys())
 
     async def credential_types(self) -> List[Dict[str, Any]]:
         # The credential types this server serves (rrext_credentials types);
