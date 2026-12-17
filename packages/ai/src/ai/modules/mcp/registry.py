@@ -29,15 +29,16 @@ and drops that run's nonces when it is not (``drop_run_upload_nonces``).
 
 Eviction never takes a run whose upload link is live: a run whose latest
 link was issued less than ``UPLOAD_LINK_IDLE_SECONDS`` ago (an engine run's
-default idle ttl; each accepted upload issues the next link and so renews
-it), or less than the run's own idle ``ttl`` ago when the run was started
-with a shorter one (the engine ends such a run at that ttl, so its link
+default idle ttl; an upload accepted on a live link renews it, and issues
+the next link), or less than the run's own idle ``ttl`` ago when the run
+was started with a shorter one (the engine ends such a run at that ttl, so its link
 holds nothing past it). A full registry evicts the oldest run without a
 live link. At most ``MAX_UPLOAD_LINK_RUNS`` runs (half of ``MAX_TASKS``)
 hold live links at once, so there is always such a run to evict, and one
 caller (one credential) holds at most ``MAX_UPLOAD_LINK_RUNS_PER_CALLER`` of
-them, so no caller can take every slot; a link for one more run is refused
-(``UploadLinksFull``) rather than taken from another caller.
+them, so no caller can take every slot; a link for one more run (a run
+another caller's live link holds included) is refused (``UploadLinksFull``)
+rather than taken from another caller.
 
 The per-caller cap is per credential, not per user or org: the MCP module
 forwards the caller's credential to the engine, which resolves it, and never
@@ -226,10 +227,12 @@ class TaskRegistry:
         Raises:
             KeyError: nothing is tracked for ``handle``, or ``instance`` is
                 not the control id tracked there.
-            UploadLinksFull: the run holds no live link and either
-                ``MAX_UPLOAD_LINK_RUNS`` other runs do, or
-                ``MAX_UPLOAD_LINK_RUNS_PER_CALLER`` of them are this caller's;
-                no link is taken from them.
+            UploadLinksFull: the run holds no live link and
+                ``MAX_UPLOAD_LINK_RUNS`` other runs do; or the run holds no
+                live link of this caller's (none, or another caller's, which
+                this one would take over) and ``MAX_UPLOAD_LINK_RUNS_PER_CALLER``
+                live runs are this caller's already. No link is taken from them,
+                and a refused takeover leaves the run with its holder.
         """
         address = self._address_of(handle)
         if address is None:
@@ -242,19 +245,22 @@ class TaskRegistry:
         # slots; when none is free the new link is refused, never an old one dropped
         now = _now()
         caller = _caller_key(caller_auth)
-        if not self._holds_live_link(address, now):
-            live = [held for held in self._link_issued if self._holds_live_link(held, now)]
+        held = self._holds_live_link(address, now)
+        if not held or self._link_holder.get(address) != caller:
+            live = [run for run in self._link_issued if self._holds_live_link(run, now)]
             retry = (
                 f'no upload link was issued for {handle}. Retry once one of those runs ends (terminate) or its '
                 f"link goes unused for {UPLOAD_LINK_IDLE_SECONDS // 60} minutes (or the run's shorter ttl)"
             )
-            if len(live) >= MAX_UPLOAD_LINK_RUNS:
+            # Only a run taking a free slot adds to the total; a live run changing holders does not
+            if not held and len(live) >= MAX_UPLOAD_LINK_RUNS:
                 raise UploadLinksFull(
                     f'this MCP server already holds live upload links for {len(live)} runs, its limit; {retry}'
                 )
 
-            # Nor may one caller hold more than its share, so it cannot lock the other callers out
-            mine = sum(1 for held in live if self._link_holder.get(held) == caller)
+            # Nor may one caller hold more than its share, so it cannot lock the other callers out: that
+            # counts a live run another caller holds (an attach to it) as one more of this caller's
+            mine = sum(1 for run in live if self._link_holder.get(run) == caller)
             if mine >= MAX_UPLOAD_LINK_RUNS_PER_CALLER:
                 raise UploadLinksFull(
                     f'you already hold live upload links for {mine} runs, the limit for one caller on this MCP '
@@ -322,6 +328,11 @@ class TaskRegistry:
     def consume_upload_nonce(self, nonce: str) -> Optional[Dict[str, Any]]:
         """Redeem ``nonce`` exactly once.
 
+        An upload accepted while its run's link holds a slot renews that hold
+        from now: the upload is the run's activity, and the slot must outlast
+        the forwarding so the next link is issued into it. A link redeemed
+        after its window took no slot and is given none here, so the caps hold.
+
         Args:
             nonce: The path segment the upload route received.
 
@@ -332,7 +343,16 @@ class TaskRegistry:
                 cases are indistinguishable on purpose: the route answers 404
                 for all.
         """
-        return self._upload_nonces.pop(nonce, None)
+        # Spend the nonce; an unknown or spent one renews nothing
+        bound = self._upload_nonces.pop(nonce, None)
+        if bound is None:
+            return None
+
+        # The run keeps the slot it holds for the upload now under way, in the same holder's name
+        now = _now()
+        if self._holds_live_link(bound['token'], now):
+            self._link_issued[bound['token']] = now
+        return bound
 
     def _make_nonce_room(self, address: str) -> None:
         """Drop the oldest nonces of ``address`` until one more fits under ``MAX_UPLOAD_NONCES_PER_TASK``."""
@@ -348,7 +368,8 @@ class TaskRegistry:
         idle run at its ttl, and each accepted upload (activity) issues the
         next link, so a link older than the ttl names a run that has ended.
         Covers a link being redeemed right now as well: its nonce is spent,
-        but the run must stay tracked for the route to issue the next one.
+        but the run must stay tracked for the route to issue the next one, so
+        redeeming a live link renews it (``consume_upload_nonce``).
 
         Args:
             address: The task address.

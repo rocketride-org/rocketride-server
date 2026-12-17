@@ -2863,10 +2863,12 @@ class DataConn(DAPConn):
             if not await self._work_settles(conn_pipe, CONST_DATA_PIPE_TIMEOUT):
                 # The work is still inside the pipeline: the request is cancelled, so a work
                 # that is only slow stops at its next node boundary (a cancel is one atomic
-                # exchange, safe beside the work), and the close answers now
+                # exchange, safe beside the work), and the close answers now. An accepted
+                # cancel is recorded as _cancel records it: a tool call still queued checks
+                # the record, never the engine, before it invokes its tool function
                 work_left_running = True
-                if conn_pipe.pipe is not None:
-                    conn_pipe.pipe.cancel()
+                if conn_pipe.pipe is not None and conn_pipe.pipe.cancel():
+                    conn_pipe.cancelled = True
                 raise TimeoutError(
                     f"Pipe {pipe_id}: the request's work did not finish within {CONST_DATA_PIPE_TIMEOUT}s; "
                     'its pipe is released when that work ends'

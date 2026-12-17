@@ -594,15 +594,15 @@ class FileDeploymentBackend:
         ``source/``, ``dist/``, the build log), and the version's entry in
         the project's meta (the OSS build record rides that entry). The
         history keeps the deploy line and gains a ``delete`` line (who,
-        when). ``nextVersion`` is untouched, so the number is never reused.
+        when). ``nextVersion`` is never lowered, so the number is never reused.
 
         Two steps, the same shape as the saas twin. FIRST the meta commits
         inside the project's CAS mutate under the per-project lock: the pin
         check and the entry's removal are one step (a publish racing this
         call either lands before the check and refuses it, or after the
         version is gone and is refused itself), the history gains the delete
-        line, and a legacy meta without a top-level ``kind`` has it persisted
-        from its versions before the last one can disappear (B37). THEN the
+        line, and a legacy meta without a top-level ``kind`` or ``nextVersion``
+        has them persisted from its versions before the entry goes (B37). THEN the
         bytes go: the content tree first, the registry JSON last (the
         marker). A store failure after the commit is logged and re-raised
         naming the leftover path; calling again finishes the job — the
@@ -668,6 +668,11 @@ class FileDeploymentBackend:
             # before the entry goes.
             if not meta.get('kind'):
                 meta['kind'] = str(meta['versions'][-1].get('kind') or 'pipe')
+            # The same for the number: a meta without nextVersion has publish()
+            # start past its highest version, which this entry may be. Persist
+            # that number before the entry goes, so it is never handed out again
+            if not meta.get('nextVersion'):
+                meta['nextVersion'] = 1 + max(int(v.get('version', 0)) for v in meta['versions'])
             # The entry (and with it the OSS build record, metadata.build).
             meta['versions'] = [v for v in meta['versions'] if int(v.get('version', 0)) != version]
             now = time.time()

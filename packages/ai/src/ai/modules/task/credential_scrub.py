@@ -927,22 +927,26 @@ def _period(form: str) -> int:
 
 def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
     """
-    ``text`` with a tail masked that is the start of a held form: what a cut through the middle of a value leaves.
+    ``text`` with every held form masked, and a tail that is the start of one: what a cut through a value leaves.
 
     A trace over its cap ships a preview cut at a byte count, and the engine cuts a lane's text in a trace at its own
     limit (:data:`ENGINE_TRACE_TEXT_BYTES`); either cut can fall inside a held value, and the part before the cut is
     no whole form, so :func:`_mask_with` cannot see it. The longest tail of :data:`MIN_TAIL` characters or more that
     begins a held form is masked. A shorter tail of a cut value is left showing.
 
+    The tail is read in the text as it arrived, and the whole forms and the tail are cut in one pass
+    (:func:`replace_spans`): a held value masked first could cover the start of a longer one the cut split, or end
+    inside it, and leave the rest of that value showing.
+
     Each form costs one search of the text's end for the form's first :data:`MIN_TAIL` characters, and a comparison
     only where they are found: this runs on every text the engine cut, and most hold the start of no form.
 
     Args:
-        text: The cut text, whole forms already masked.
+        text: The cut text as it arrived, nothing in it masked.
         forms: The held forms.
 
     Returns:
-        The text, the tail replaced by :data:`MASK`; the text itself when no tail begins a form.
+        The text, each held form and the tail replaced by :data:`MASK`; the text itself when it holds neither.
     """
     best = 0
     for form in forms:
@@ -961,7 +965,15 @@ def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
                 best = reach - at
                 break
             at = window.find(head, at + 1)
-    return text[: len(text) - best] + MASK if best else text
+    # The whole forms and the tail as spans of the text as it arrived; the tail runs to the text's end, so it takes in
+    # every whole form that reaches it and the spans stay merged for the one cut
+    spans = held_spans(text, forms)
+    if best:
+        start = len(text) - best
+        while spans and spans[-1][1] >= start:
+            start = min(start, spans.pop()[0])
+        spans.append((start, len(text)))
+    return replace_spans(text, spans, lambda _held: MASK) if spans else text
 
 
 #: The shortest tail of a cut value :func:`_mask_cut_tail` masks: shorter would mask ordinary endings of a cut text
@@ -1217,22 +1229,27 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
         forms = _snapshot(keys)
         # Which lane texts the engine cut is read from their lengths as they arrived: masking changes a length
         engine_cut = _engine_cut_members(body.get('trace')) if event_type == 'apaevt_trace' else []
+        # The trace as it arrived (the walk builds new containers): a cut text is masked from it, not from the
+        # walked copy, where a held value already masked could hide the start of the value the cut split
+        arrived = body.get('trace')
         for member in members:
             if member in body:
                 body[member] = _walk(body[member], forms)
-        # A value the engine's cut split left its start at the text's end, where no whole form is: that tail is
-        # masked in the walked copy (a trace with such a text is a mapping with a data mapping, and stays one)
+        # A value the engine's cut split left its start at the text's end, where no whole form is: the text is masked
+        # again from its arrived form, tail and whole forms in one pass (a trace with such a text is a mapping with a
+        # data mapping, and stays one)
         for name in engine_cut:
             data = body['trace']['data']
-            data[name] = _mask_cut_tail(data[name], forms)
+            data[name] = _mask_cut_tail(arrived['data'][name], forms)
         trace = body.get('trace') if event_type == 'apaevt_trace' else None
         if isinstance(trace, dict) and trace.get('truncated') and isinstance(trace.get('preview'), str):
             # A capped trace's preview is the trace serialized as JSON: every string in it is escaped once more, so a
             # value a trace string already held escaped (JSON text in a tool's args, an exception's repr) is escaped
-            # twice there. Each form's own JSON-escaped form is masked too, and the cut tail is read in both
+            # twice there. Each form's own JSON-escaped form is masked too, and the cut tail is read in both, in the
+            # preview as it arrived, as a cut lane text is
             escaped = [_json_escaped(form) for form in forms]
             both = sorted(set(forms) | set(escaped), key=_longest_first)
-            trace['preview'] = _mask_cut_tail(_mask_with(trace['preview'], both), both)
+            trace['preview'] = _mask_cut_tail(arrived['preview'], both)
     except Exception:
         for member in members:
             if member in body:

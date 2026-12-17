@@ -190,10 +190,13 @@ docker exec rocketride-engine sh -c 'mkdir -p -m 700 /home/rocketride/.rocketlib
 ```
 
 If the old container was started without the `rocketride-home` volume, its
-account file store and saved connections are in the container: copy
-`/home/rocketride/.rocketlib` out (after the copy above, for an image that
-kept them in `/opt/rocketride`) before removing the container
-(`docker cp rocketride-engine:/home/rocketride/.rocketlib rocketride-backup-home/`)
+account file store and saved connections are in the container: copy the
+contents of `/home/rocketride/.rocketlib` out (after the copy above, for an
+image that kept them in `/opt/rocketride`) into a new, empty folder before
+removing the container
+(`mkdir rocketride-backup-home && docker cp rocketride-engine:/home/rocketride/.rocketlib/. rocketride-backup-home/`;
+the `mkdir` fails on a folder left by an earlier backup: move or delete that one
+first, so no stale file from it is restored beside the new copy)
 and into the new one, started with the volume, the same way
 (`docker cp rocketride-backup-home/. rocketride-engine:/home/rocketride/.rocketlib`,
 then `docker exec -u 0 rocketride-engine chown -R 1000:1000 /home/rocketride/.rocketlib`,
