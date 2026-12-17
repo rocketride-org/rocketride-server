@@ -1268,12 +1268,19 @@ class IEndpoint(IEndpointBase):
         Answers are chosen by truthiness, so a blank one (``'\\n'``) would
         otherwise win over a real answer from a later lane.
 
+        A failed model call or agent run is an error entry (``{'error': {...}}``),
+        not text: it becomes the error line ``looks_like_error`` knows, so it is
+        suppressed and reported as ``model_error``, never posted.
+
         Args:
             answer (Any): One pipeline answer.
 
         Returns:
             str: The answer text, or '' when it is empty or only whitespace.
         """
+        failure = answer.get('error') if isinstance(answer, dict) else None
+        if isinstance(failure, dict):
+            return f'LLM error: {failure.get("message") or failure.get("code") or "failed"}'
         text = answer if isinstance(answer, str) else str(answer or '')
         return text if text.strip() else ''
 

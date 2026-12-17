@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { renderAnswerFields } from './format_answer';
+import { renderAnswerFields, summaryAnswerFields } from './format_answer';
 
 const render = (a: Parameters<typeof renderAnswerFields>[0]) => renderToStaticMarkup(renderAnswerFields(a)!);
 
@@ -47,4 +47,10 @@ test('a tokens object with only a breakdown renders no Tokens section', () => {
 test('no tokens object renders no Tokens section', () => {
 	const html = render({ answer: 'hi' });
 	assert.doesNotMatch(html, /Tokens/);
+});
+
+test('a failed call shows its error, in the row summary and the detail', () => {
+	const failed = { error: { code: 'provider_error', message: 'the model provider call failed (AuthenticationError): bad key' } };
+	assert.match(summaryAnswerFields(failed), /^Failed: the model provider call failed/);
+	assert.match(render(failed), /bad key/);
 });

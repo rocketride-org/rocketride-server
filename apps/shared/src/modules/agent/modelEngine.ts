@@ -273,12 +273,15 @@ const textOnly = new Set<string>();
 // THE FAILURES
 // =============================================================================
 
-/** The start of the answer the pipeline writes when the provider call failed (packages/ai/src/ai/common/llm_base.py:95). */
+/**
+ * The start of the answer text an older engine wrote when the provider call failed. The engine now
+ * answers with an error entry instead (packages/ai/src/ai/common/llm_base.py), read as answer.error.
+ */
 const LLM_ERROR_PREFIX = '**LLM error** — ';
 
 /**
  * A provider's refusal of the key (the list in packages/ai/src/ai/common/chat.py:348, and a malformed
- * key's wording). Only an answer's text means this: a thrown 401 may be the user's RocketRide session.
+ * key's wording). Only the provider's text means this: a thrown 401 may be the user's RocketRide session.
  */
 const PROVIDER_REFUSAL = /\b40[13]\b|authentication|unauthori[sz]ed|forbidden|invalid[ _-]+(?:[\w-]+[ _-]+)?api[ _-]?key|api[ _-]?key not valid/i;
 
@@ -297,12 +300,14 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  *   submit() threw an ENGINE_GONE_CODES code     yes        no      -
  *   submit() threw any other server code         no         no      -
  *   submit() threw with no code                  yes        yes     -
- *   a refusal in the answer                      yes        no      rejected
+ *   a refusal in the provider's text             yes        no      rejected
  *   the provider is busy or down                 no         yes     -
- *   any other **LLM error**                      yes        yes     -
+ *   any other provider_error                     yes        yes     -
  *   an empty answer (readAnswer)                 no         yes     -
  *   a turn the engine refused (invalid_request)  no         no      -
- *   a turn the provider failed (provider_error)  as any other answer's text: it names the exception type
+ *
+ * The provider's text is a provider_error's message, a turn's or a plain question's alike, or an
+ * older engine's **LLM error** answer text.
  *
  * A server code (OUT_OF_CREDITS, for one) is a refusal before the request reached the provider, so
  * nothing was billed and the server's own message says why. A thrown submit() with no code counts
@@ -327,7 +332,9 @@ function failureOf(provider: Provider, cause: { thrown: unknown } | { answer: st
 	if (PROVIDER_REFUSAL.test(cause.answer)) {
 		return new ModelFailure(`${title} refused the key in the agent's connection.`, { retryable: true, billed: false, key: { state: 'rejected', provider: title, section: agentConnectionsSection(agentKeyOf(provider.id)) } });
 	}
-	return new ModelFailure(`The model provider failed: ${cause.answer}`, { retryable: !PROVIDER_BUSY.test(cause.answer), billed: true });
+	// step: a provider_error's message already opens with "The model provider call failed" (lower case from an older engine); an older engine's **LLM error** text does not
+	const said = /^the model provider call failed\b/i.test(cause.answer) ? cause.answer : `the model provider failed: ${cause.answer}`;
+	return new ModelFailure(said.charAt(0).toUpperCase() + said.slice(1), { retryable: !PROVIDER_BUSY.test(cause.answer), billed: true });
 }
 
 /** A failed turn's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
@@ -348,7 +355,7 @@ function billedWith(failure: ModelFailure, tokens: Tokens | undefined): ModelFai
  * refuses before any provider call. A text answer to a turn comes from an engine that predates
  * turn mode, so that model is asked in text too. The counts are the turn answer's own, or for a
  * text answer the result's `tokens` key, where the response node sums them; every billed failure
- * read here carries them, the `**LLM error**` answer and an empty one included.
+ * read here carries them, a provider_error, an older engine's `**LLM error**` answer and an empty one included.
  */
 function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provider: Provider): ModelResponse {
 	const entries: unknown = result.answers;

@@ -7,7 +7,7 @@
 
 A provider's error text can carry the request's URL, a token from its query
 string and the key it was sent with. The driver logged that text whole when
-planning failed, and handed it to the caller as ``LLM error: <text>``; the
+planning failed, and handed it to the caller as answer text (``LLM error: <text>``); the
 executor did the same for a failing tool call and for the format fallback's
 model call. The log lines now name the exception's type alone, and the text
 that reaches the caller or the model passes through
@@ -86,21 +86,24 @@ def _context(wave):
     )
 
 
-def test_a_failed_planning_call_logs_the_type_and_answers_with_sanitized_text(wave, driver, logged):
-    """The planner's own model call raises, so the driver's error line, trace and answer used to carry the text."""
+def test_a_failed_planning_call_logs_the_type_and_fails_with_sanitized_text(wave, driver, logged):
+    """The planner's own model call raises, so the driver's error line and its failure used to carry the text.
+
+    With nothing gathered the run fails, so the caller gets an error, not an answer that reads ``LLM error: ...``.
+    """
     question = wave.rocketride_agent.Question()
     question.addQuestion('How many rows does the sales table have?')
 
-    answer, trace = driver._run(context=_context(wave), question=question)
+    with pytest.raises(RuntimeError) as failed:
+        driver._run(context=_context(wave), question=question)
 
     assert 'rocketride wave plan failed run_id=run-1: RuntimeError' in logged
     assert [line for line in logged if _leaks(line)] == []
-    assert answer.startswith('LLM error: ')
-    assert 'was refused' in answer, 'the sanitized text keeps the words that say what happened'
-    assert _leaks(answer) == []
-    assert trace['stop_reason'] == 'error'
-    assert trace['error'].startswith('RuntimeError: ')
-    assert _leaks(trace['error']) == []
+    message = str(failed.value)
+    assert message.startswith('Planning failed: RuntimeError: ')
+    assert 'was refused' in message, 'the sanitized text keeps the words that say what happened'
+    assert _leaks(message) == []
+    assert failed.value.__cause__ is None and failed.value.__suppress_context__, 'the raw text is not chained'
 
 
 def test_a_failed_fallback_answer_reports_sanitized_text(wave, driver, logged):

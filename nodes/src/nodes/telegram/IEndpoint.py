@@ -77,6 +77,25 @@ def _failure(e: BaseException) -> str:
     return type(e).__name__
 
 
+def _reply(answers: list) -> str:
+    """The first answer, as the reply to post, or '' when there is none.
+
+    A failed model call or agent run is an error entry (``{'error': {...}}``),
+    not an answer: nothing is posted for it, and the failure is in the task's log.
+
+    Args:
+        answers (list): The result's ``answers`` entries.
+
+    Returns:
+        str: The first answer, or '' when there is none or it is an error.
+    """
+    first = answers[0] if answers else ''
+    if isinstance(first, dict) and first.get('error'):
+        debug('Telegram: the pipeline answered with an error; nothing is posted')
+        return ''
+    return first
+
+
 #: How long ``_run`` waits for the bot's start, in seconds.
 START_TIMEOUT = 30
 
@@ -598,7 +617,7 @@ class IEndpoint(IEndpointBase):
             results = entry.response.toDict()
             answers = results.get('answers', [])
             monitorCompleted(len(text.encode('utf-8')))
-            return answers[0] if answers else ''
+            return _reply(answers)
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
             debug(f'Telegram: text pipeline error: {type(e).__name__}')
@@ -731,7 +750,7 @@ class IEndpoint(IEndpointBase):
             results = entry.response.toDict()
             answers = results.get('answers', [])
             monitorCompleted(len(file_data))
-            return answers[0] if answers else ''
+            return _reply(answers)
 
         except Exception as e:
             monitorFailed(len(file_data))

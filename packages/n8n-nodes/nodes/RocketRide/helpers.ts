@@ -160,8 +160,9 @@ export function buildChatBody(params: ChatParams): BuiltBody {
 }
 
 // Per-object bookkeeping keys that are not pipeline lane output. `tokens` is the sum of an
-// object's token counts, written by the response node; no lane may use that key.
-const INTERNAL_OBJECT_KEYS = new Set(['status', 'result_types', 'tokens']);
+// object's token counts and `stop_reason` why an agent's run stopped, both written by the
+// response node; no lane may use those keys.
+const INTERNAL_OBJECT_KEYS = new Set(['status', 'result_types', 'tokens', 'stop_reason']);
 
 /**
  * Normalize a RocketRide result envelope into an ergonomic, lane-key-agnostic shape.
@@ -170,7 +171,7 @@ const INTERNAL_OBJECT_KEYS = new Set(['status', 'result_types', 'tokens']);
  * this never hard-codes lane names — the documented KeyError pitfall. For the common
  * single-object response it lifts the lane values to the top level; for multi-object
  * responses it returns the `objects` map. Counts, `resultTypes` and a single object's
- * `tokens` are preserved under `_rocketride`.
+ * `tokens` and agent stop reason (`agentStopReason`) are preserved under `_rocketride`.
  */
 export function normalizeRunResult(data: IDataObject): IDataObject {
 	const objects =
@@ -200,6 +201,11 @@ export function normalizeRunResult(data: IDataObject): IDataObject {
 			const tokens = (only as IDataObject).tokens;
 			if (tokens !== undefined) {
 				single.tokens = tokens;
+			}
+			// done, max_waves, empty_plan or error, when an agent answered
+			const stopReason = (only as IDataObject).stop_reason;
+			if (stopReason !== undefined) {
+				single.agentStopReason = stopReason;
 			}
 		}
 		return { ...lanes, _rocketride: single };

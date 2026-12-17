@@ -50,7 +50,7 @@ from ai.common.database.db_connection import GeneratedQueryInTransactionError, P
 from ai.common.database.db_global_base import _sqlite_begin, _sqlite_driver_leaves_transactions
 from ai.common.database.door_session import DoorSqlSession
 from ai.common.database.sql_session import DoorRefusalError
-from ai.common.schema import Answer, Question
+from ai.common.schema import Answer, AnswerError, Question
 
 import nodes.rocketride_sql.IValidator as validator
 from nodes.rocketride_sql.IGlobal import IGlobal
@@ -549,6 +549,13 @@ def test_the_answers_lane_creates_its_table_and_inserts(door):
     answer.setAnswer(json.dumps([{'item': 'pen', 'qty': 2}, {'item': 'ink', 'qty': None}]))
     inst.writeAnswers(answer)
     assert door.committed('orders') == [(1, 'pen', 2), (2, 'ink', None)]
+
+
+def test_the_answers_lane_fails_the_run_on_a_failed_model_call(door):
+    """A failed call has no rows: the run fails with its message, as it did when the failure was text."""
+    inst = _node(door, table='orders')
+    with pytest.raises(RuntimeError, match='failed model call or agent run: bad key'):
+        inst.writeAnswers(Answer(error=AnswerError(code='provider_error', message='bad key')))
 
 
 def test_the_table_lane_inserts_a_markdown_table(door):

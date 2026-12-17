@@ -636,7 +636,9 @@ def test_a_turn_to_a_driver_without_native_tools_is_refused_before_any_request()
         node.ask(type('Ask', (), {'question': _turn(), 'stop': None})())
 
 
-def test_a_failed_turn_is_a_typed_error_and_a_text_question_keeps_its_text_error():
+def test_a_failed_model_call_is_a_typed_error_for_a_turn_and_a_text_question():
+    """A text question's failure was the answer text ``**LLM error** — ...``; it is an error now, with no text."""
+
     class _Failing(_CallingChat):
         supports_tools = True
 
@@ -653,7 +655,8 @@ def test_a_failed_turn_is_a_typed_error_and_a_text_question_keeps_its_text_error
     turn_answer, text_answer = node.instance.written
     assert (turn_answer.error.code, turn_answer.message) == ('provider_error', None)
     assert 'RuntimeError' in turn_answer.error.message and 'provider down' not in turn_answer.error.message
-    assert text_answer.getText().startswith('**LLM error**') and text_answer.error is None
+    assert (text_answer.error.code, text_answer.getText()) == ('provider_error', '')
+    assert text_answer.error.message == 'The model provider call failed (RuntimeError): provider down'
 
 
 def test_chat_refuses_a_turn_on_a_driver_without_native_tools():

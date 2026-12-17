@@ -36,6 +36,13 @@ describe('normalizeRunResult', () => {
 		expect(out._rocketride.tokens).toEqual(tokens);
 	});
 
+	it('keeps an agent\'s stop reason as bookkeeping, not as a lane', () => {
+		const data = { objects: { body: { status: 'OK', answers: ['best effort'], stop_reason: 'max_waves' } } };
+		const out = normalizeRunResult(data);
+		expect(out.stop_reason).toBeUndefined();
+		expect(out._rocketride.agentStopReason).toBe('max_waves');
+	});
+
 	it('adds no token counts when the object reports none', () => {
 		const data = { objects: { body: { status: 'OK', answers: ['hello'] } } };
 		expect('tokens' in normalizeRunResult(data)._rocketride).toBe(false);
