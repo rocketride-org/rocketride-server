@@ -191,6 +191,27 @@ async def _sells_publicly(app_id: str, acct: Any) -> bool:
     return row is not None and await public_artifact(acct, org, app_id, row) is not None
 
 
+async def _sells_or_not(app_id: str, acct: Any) -> bool:
+    """``_sells_publicly``, with a failed read answered False.
+
+    Showing a hidden app's prices is extra: a page that names one binds no
+    plans for it when the lookup fails, and keeps the rest of its data. (A
+    failed read of a visible app still fails the bind, as before.)
+
+    Args:
+        app_id: The app to look up.
+        acct: The account layer.
+
+    Returns:
+        True when the app's plans may be bound; False when they may not or the lookup failed.
+    """
+    try:
+        return await _sells_publicly(app_id, acct)
+    except Exception as exc:
+        warning(f'[public_pages] the plans of {app_id!r} are left out: its public listing could not be read: {exc}')
+        return False
+
+
 def _price(value: Any) -> Optional[str]:
     """A plan price as text: a string as given, an int, or a finite Decimal in plain notation.
 
@@ -299,7 +320,7 @@ async def bind(page: Page, acct: Any = None) -> Dict[str, Any]:
             context['plans'] = []
             if not app_id:
                 context['plans'] = await plans(page.app_id, acct)
-            elif await visible(app_id) is not None or await _sells_publicly(app_id, acct):
+            elif await visible(app_id) is not None or await _sells_or_not(app_id, acct):
                 context['plans'] = await plans(app_id, acct)
         elif name == 'app':
             context['app'] = None

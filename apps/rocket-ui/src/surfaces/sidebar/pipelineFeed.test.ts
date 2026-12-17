@@ -36,8 +36,8 @@ import { packPipe } from '../pipelines/packBundle';
 import { createDocumentsVfs, createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath } from '../workspace/projectVfs';
 import { discardPipelineDocuments, openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
 import { createWorkspace } from '../workspace/vfs/workspace';
-import { deleteInWorkspace, foldersUnder, isPipelineBundle, pipeOfNonBundle, placeNewEntry, startPipelineFeed } from './pipelineFeed';
-import type { IBoundWorkspace, IListedEntry } from './pipelineFeed';
+import { deleteInWorkspace, deleteScope, folderStepOfRename, foldersUnder, isPipelineBundle, pipeOfNonBundle, placeNewEntry, startPipelineFeed } from './pipelineFeed';
+import type { IBoundWorkspace, IListedEntry, IPipeRenameRecord } from './pipelineFeed';
 
 /** A pipeline file's text: an id, a name, and one source component. */
 function pipeText(id: string, name: string): string {
@@ -341,6 +341,88 @@ test("a delete closes the deleted pipe's tabs in its own workspace's Documents, 
 	assert.deepEqual(a.deleted, ['pipelines/chat.pipe']);
 	assert.deepEqual(a.discarded, ['chat.pipe'], 'the deleted workspace\'s tab is closed');
 	assert.deepEqual(b.discarded, [], "the new workspace's tab at the same URI is not");
+});
+
+/**
+ * A workspace view over a mutable folder listing that records its deletes.
+ *
+ * @param folders - Folder path to its own entries; a folder not in it fails to list.
+ */
+function listingWorkspace(folders: Record<string, IListedEntry[]>): { bound: IBoundWorkspace; deleted: string[] } {
+	const deleted: string[] = [];
+	const view = {
+		list: lister(folders),
+		delete: async (path: string) => void deleted.push(path),
+	} as unknown as IBoundWorkspace['view'];
+	return { bound: { view, docs: null }, deleted };
+}
+
+test('a bundle folder confirmed for delete is proven again after the question: a file added meanwhile refuses the whole-folder delete, nothing deleted', async () => {
+	const folders: Record<string, IListedEntry[]> = {
+		'pipelines/chat': [
+			{ name: 'chat.pipe', type: 'file' },
+			{ name: 'README.md', type: 'file' },
+		],
+	};
+	const ws = listingWorkspace(folders);
+	const active = (): IBoundWorkspace => ws.bound;
+	const yes = async (): Promise<boolean> => true;
+	// step: another editor or the agent adds an unrelated file while the confirmation is open
+	const confirm = async (): Promise<boolean> => {
+		folders['pipelines/chat'] = [...folders['pipelines/chat']!, { name: 'notes.txt', type: 'file' }];
+		return true;
+	};
+	await assert.rejects(deleteInWorkspace(ws.bound, 'pipelines/chat', confirm, active, 'pipelines/chat/chat.pipe'), /changed while the delete was waiting.*nothing was deleted/);
+	assert.deepEqual(ws.deleted, [], 'neither the folder nor anything in it was deleted');
+
+	// step: the folder is gone or cannot be listed: nothing is proven, nothing deleted
+	await assert.rejects(deleteInWorkspace(ws.bound, 'pipelines/gone', yes, active, 'pipelines/gone/gone.pipe'), /nothing was deleted/);
+	assert.deepEqual(ws.deleted, []);
+
+	// step: a bundle that still holds only its pipeline's files is deleted whole
+	folders['pipelines/chat'] = [
+		{ name: 'chat.pipe', type: 'file' },
+		{ name: 'assets', type: 'dir' },
+	];
+	assert.equal(await deleteInWorkspace(ws.bound, 'pipelines/chat', yes, active, 'pipelines/chat/chat.pipe'), true);
+	assert.deepEqual(ws.deleted, ['pipelines/chat']);
+});
+
+test("a delete's scope carries the bundle's pipe only for a collapsed folder proven a bundle; a non-bundle is its pipe alone, anything else itself", async () => {
+	const shown: ProjectEntry[] = [
+		{ path: 'pipelines/chat', type: 'file', file: 'pipelines/chat/chat.pipe' },
+		{ path: 'apps/x/pipelines', type: 'file', file: 'apps/x/pipelines/research.pipe' },
+		{ path: 'pipelines/loose.pipe', type: 'file' },
+	];
+	const list = lister({
+		'pipelines/chat': [{ name: 'chat.pipe', type: 'file' }],
+		'apps/x/pipelines': [
+			{ name: 'research.pipe', type: 'file' },
+			{ name: 'helper.ts', type: 'file' },
+		],
+	});
+	assert.deepEqual(await deleteScope(shown, 'pipelines/chat', list), { target: 'pipelines/chat', bundleOf: 'pipelines/chat/chat.pipe' });
+	assert.deepEqual(await deleteScope(shown, 'apps/x/pipelines', list), { target: 'apps/x/pipelines/research.pipe' });
+	assert.deepEqual(await deleteScope(shown, 'pipelines/loose.pipe', list), { target: 'pipelines/loose.pipe' });
+});
+
+test("a collapsed rename's folder step runs only in the workspace its pipe step ran in: a team switch between the two steps refuses it, saying the pipe moved", () => {
+	const a = listingWorkspace({}).bound;
+	const b = listingWorkspace({}).bound;
+	const record: IPipeRenameRecord = { folder: 'pipelines/chat', pipe: 'pipelines/chat/talk.pipe', bundle: true, bound: a };
+	// step: the switch to B lands between the steps; B has a folder at the same path
+	assert.throws(() => folderStepOfRename(record, 'pipelines/chat', b), /pipe was renamed to "pipelines\/chat\/talk\.pipe", but its folder "pipelines\/chat" was not: the workspace changed/);
+	// step: mid-switch (no workspace built yet) is refused as well
+	assert.throws(() => folderStepOfRename(record, 'pipelines/chat', null), /its folder "pipelines\/chat" was not/);
+	// step: still in A: the folder is renamed in A, the workspace the pipe was renamed in
+	assert.equal(folderStepOfRename(record, 'pipelines/chat', a), a);
+	assert.equal(folderStepOfRename(record, 'pipelines/chat', { view: a.view, docs: a.docs }), a, 'the same view and Documents is the same workspace');
+	// step: a folder that is not a bundle, or a pipe step that failed, keeps the folder's name
+	assert.equal(folderStepOfRename({ ...record, bundle: false }, 'pipelines/chat', a), 'skip');
+	assert.equal(folderStepOfRename({ ...record, pipe: null, bundle: false, bound: null }, 'pipelines/chat', a), 'skip');
+	// step: a record for another folder, or none, is not this call's: the call is judged as itself
+	assert.equal(folderStepOfRename(record, 'pipelines/other', a), null);
+	assert.equal(folderStepOfRename(null, 'pipelines/chat', a), null);
 });
 
 test("opening a listed pipeline gives the document the Files explorer gives it: one URI, the pipe's content, and pipelines/ keeps the URI it had", async (t) => {

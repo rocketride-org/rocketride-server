@@ -195,6 +195,13 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 	 */
 	const layer = (id: AppBuilderStage): React.CSSProperties => ({ ...styles.layer, display: shown === id ? 'flex' : 'none' });
 
+	// Each retained view is told whether it is the one shown (`active`).
+	// Hiding is not enough on its own: a hidden view's open dialog keeps the
+	// keyboard and a portalled menu stays on screen, so an inactive view
+	// closes them; and a hidden view sees no package.json edit, so a view
+	// shown again re-reads the file, carrying only the fields its user
+	// changed in an unsaved draft.
+
 	// Every child below keeps its slot whether preview-only is on or off (a
 	// hidden piece renders `false` in its place), so DesignView, and the
 	// preview iframe inside it, is the same instance across a switch.
@@ -218,19 +225,19 @@ export const AppBuilderScreen: React.FC<IAppBuilderScreenProps> = ({
 			<div style={styles.body}>
 				{visited.has('design') && (
 					<div style={layer('design')}>
-						<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} />
+						<DesignView host={host} previewPane={previewPane} previewOnly={previewOnly} active={shown === 'design'} />
 					</div>
 				)}
 				{/* The files carry the app's SLUG; the organization that deploys
 				    attaches its developer id, so there is no namespace to gate. */}
 				{visited.has('package') && (
 					<div style={layer('package')}>
-						<PackageView host={host} app={app} onNavigate={selectStage} />
+						<PackageView host={host} app={app} onNavigate={selectStage} active={shown === 'package'} />
 					</div>
 				)}
 				{visited.has('deploy') && (
 					<div style={layer('deploy')}>
-						<DeployView host={host} app={app} />
+						<DeployView host={host} app={app} active={shown === 'deploy'} />
 					</div>
 				)}
 			</div>

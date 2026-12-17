@@ -65,8 +65,8 @@ import { createProjectVfs, defaultPipelineDir, pipelineDocUri, pipelineViewPath 
 import { ensurePipeReadme } from '../pipelines/scaffoldPipe';
 import { getWorkspaceVfs, storePathToVirtual } from '../workspace/vfs/workspace';
 import { openWorkspaceFile, renameWithTabs } from '../workspace/vfs/openWorkspaceFile';
-import { deleteInWorkspace, foldersUnder, pipeOfNonBundle, placeNewEntry, requireSameWorkspace, startPipelineFeed } from './pipelineFeed';
-import type { IBoundWorkspace } from './pipelineFeed';
+import { deleteInWorkspace, deleteScope, folderStepOfRename, foldersUnder, pipeOfNonBundle, placeNewEntry, requireSameWorkspace, startPipelineFeed } from './pipelineFeed';
+import type { IBoundWorkspace, IPipeRenameRecord } from './pipelineFeed';
 import { collapseBundles } from 'shared/tools/pipelines/sidebar/bundles';
 import { downloadJson } from '../../utils/downloadFile';
 import { scanApps } from '../preview/session/appStore';
@@ -280,8 +280,8 @@ const SidebarProvider: React.FC = () => {
 	// Action error state — shown as a dialog when a file action or a run/stop fails
 	const [actionError, setActionError] = useState<string | null>(null);
 
-	// What the first step of a collapsed rename (the pipe) found about its folder, for the second (the folder)
-	const renamedPipeRef = useRef<{ folder: string; bundle: boolean } | null>(null);
+	// What the first step of a collapsed rename (the pipe) left for the second (the folder): single-use
+	const renamedPipeRef = useRef<IPipeRenameRecord | null>(null);
 
 	/**
 	 * Handles navigation button clicks.
@@ -314,49 +314,60 @@ const SidebarProvider: React.FC = () => {
 	const handleFileManage = useCallback(
 		async (action: 'rename' | 'delete' | 'createFolder' | 'createFile', path: string, newName?: string) => {
 			if (!client) return;
+			// A collapsed rename's record belongs to its own two steps only: the
+			// call after the first takes it, whatever that call is, so it never
+			// outlives the action that left it
+			const record = renamedPipeRef.current;
+			renamedPipeRef.current = null;
 			try {
+				const shown = collapseBundles(entriesCurRef.current);
+				// The pane renames a collapsed folder's pipe first, then the folder.
+				// Until the pipe is renamed, the record says the folder keeps its
+				// name: a first step that fails anywhere, the workspace capture
+				// included, leaves the folder alone
+				const owner = action === 'rename' && newName ? shown.find((e) => e.file === path && e.path !== path) : undefined;
+				if (owner) renamedPipeRef.current = { folder: owner.path, pipe: null, bundle: false, bound: null };
+				// The second step: the folder is renamed in the workspace the pipe
+				// was renamed in, or not at all (refused, saying the pipe moved,
+				// when that workspace is no longer the active one, mid-switch too)
+				const folderStep = action === 'rename' && newName ? folderStepOfRename(record, path, activeWorkspace()) : null;
 				// The workspace the user chose the entry in: a rename or delete
 				// changes this one, and is refused if another became active
 				// while it waited (a team switch), never applied to the new one
 				const bound: IBoundWorkspace = { view: getWorkspaceVfs(), docs: getDocs() };
-				const shown = collapseBundles(entriesCurRef.current);
 				const list = (dir: string) => bound.view.list(dir);
 				switch (action) {
 					case 'rename': {
-						if (!newName) break;
-						// The pane renames a collapsed folder's pipe first, then the
-						// folder: whether the folder is the pipeline's own bundle is
-						// judged at the first call, while the pipe still bears the
-						// folder's name, and read back at the second
-						const owner = shown.find((e) => e.file === path && e.path !== path);
+						if (!newName || folderStep === 'skip') break;
+						const target: IBoundWorkspace = folderStep ?? bound;
+						if (!folderStep) {
+							// Not a second step: a collapsed folder that is not its
+							// pipeline's bundle keeps its name (the pane renamed its pipe)
+							const collapsed = shown.find((e) => e.path === path && e.file);
+							if (collapsed?.file && (await pipeOfNonBundle(shown, path, list))) break;
+						}
+						// Whether the folder is the pipeline's own bundle is judged at
+						// the first call, while the pipe still bears the folder's name
 						const ownerIsBundle = owner ? (await pipeOfNonBundle(shown, owner.path, list)) === null : false;
-						const record = renamedPipeRef.current;
-						renamedPipeRef.current = null;
-						let pipeOnly: string | null = null;
-						const collapsed = shown.find((e) => e.path === path && e.file);
-						if (collapsed?.file) pipeOnly = record?.folder === path ? (record.bundle ? null : collapsed.file) : await pipeOfNonBundle(shown, path, list);
-						// A folder that is not a bundle keeps its name: its pipe was renamed already
-						if (pipeOnly) break;
 						// `newName` is a bare leaf (e.g. "renamed"); construct a full path
 						// that preserves the parent dir and whichever pipeline extension
 						// the file carried (directories carry none).
 						const dir = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
 						const ext = pipelineExtension(path);
 						const newPath = dir ? `${dir}/${newName}${ext}` : `${newName}${ext}`;
-						// A pipe rename that fails leaves its folder's name alone too
-						if (owner) renamedPipeRef.current = { folder: owner.path, bundle: false };
-						requireSameWorkspace(bound, activeWorkspace(), 'rename');
-						if (newPath !== path) await renameWithTabs(bound.view, bound.docs, path, newPath);
-						if (owner) renamedPipeRef.current = { folder: owner.path, bundle: ownerIsBundle };
+						requireSameWorkspace(target, activeWorkspace(), 'rename');
+						if (newPath !== path) await renameWithTabs(target.view, target.docs, path, newPath);
+						if (owner) renamedPipeRef.current = { folder: owner.path, pipe: newPath, bundle: ownerIsBundle, bound };
 						break;
 					}
 					case 'delete': {
 						// A collapsed folder that is not its pipeline's bundle (an
 						// app's own pipelines/ folder, a root) is deleted pipe-only,
-						// never with the folder's other files
-						const target = (await pipeOfNonBundle(shown, path, list)) ?? path;
-						const label = target.split('/').pop() ?? target;
-						await deleteInWorkspace(bound, target, () => showConfirm('Delete', `Are you sure you want to delete "${label}"?`, 'Delete'), activeWorkspace);
+						// never with the folder's other files; a bundle's folder is
+						// proven again after the question, and refused if it changed
+						const scope = await deleteScope(shown, path, list);
+						const label = scope.target.split('/').pop() ?? scope.target;
+						await deleteInWorkspace(bound, scope.target, () => showConfirm('Delete', `Are you sure you want to delete "${label}"?`, 'Delete'), activeWorkspace, scope.bundleOf);
 						break;
 					}
 					case 'createFolder':

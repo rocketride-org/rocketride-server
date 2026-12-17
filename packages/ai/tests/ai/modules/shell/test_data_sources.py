@@ -206,6 +206,19 @@ async def test_an_app_only_staff_can_open_shows_its_plans_and_nothing_else(acct)
         assert await ds.app(app_id) is None, app_id
 
 
+async def test_a_failed_lookup_of_a_staff_only_apps_listing_leaves_out_its_plans_and_keeps_the_rest(acct, monkeypatch):
+    """Showing a hidden app's prices is extra: when that lookup fails, the page keeps its other data."""
+
+    async def down(_acct):
+        raise OSError('the registry is down')
+
+    monkeypatch.setattr(ds, 'public_sellers', down)
+    acct.plans['rocketride.gated'] = [{'name': 'Pro', 'price': '5', 'currency': 'usd'}]
+    context = await ds.bind(_page('/pricing', ['plans:rocketride.gated', 'app:acme.brandy']))
+    assert context['plans'] == []
+    assert context['app'] is not None and context['app']['name']
+
+
 async def test_a_malformed_winning_row_is_a_read_failure_as_in_the_page_map(acct):
     # app_rows.public_artifact decides for both readers: the page map skips
     # such an app as unreadable, and a page binding it is served without its data.

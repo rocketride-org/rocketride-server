@@ -36,8 +36,9 @@
 //     included, so a folder the pane creates shows before a pipe is in it.
 //
 // The pane's rename and delete act on a collapsed folder whole only when the
-// folder is proven its pipeline's bundle, and change the workspace the user
-// chose the entry in, never one a team switch made active meanwhile.
+// folder is proven its pipeline's bundle (a delete proves it again after the
+// question), and change the workspace the user chose the entry in, never one
+// a team switch made active meanwhile (a rename's two steps share one).
 // =============================================================================
 
 import type { Documents, WorkspaceFs } from 'shell';
@@ -177,22 +178,74 @@ export function requireSameWorkspace(bound: IBoundWorkspace, current: IBoundWork
 	}
 }
 
+/** What the pane's delete of an entry acts on, as the user is asked to confirm it. */
+export interface IDeleteScope {
+	/** The workspace path to delete: a pipe, a plain path, or a bundle's folder. */
+	target: string;
+	/** For a collapsed folder deleted whole: the pipe it was proven the bundle of. */
+	bundleOf?: string;
+}
+
+/**
+ * What a delete of a pane entry acts on: a collapsed folder proven its
+ * pipeline's bundle is deleted whole and carries the pipe it was proven for,
+ * so the delete can prove it again after the question; a collapsed folder
+ * that is not a bundle is its pipe alone; anything else is itself.
+ *
+ * @param shown - The entries as the pane shows them (collapseBundles).
+ * @param path - The path the pane acted on.
+ * @param list - Lists one folder of the workspace the delete is in.
+ * @returns The target, with the bundle's pipe when the target is a bundle's folder.
+ */
+export async function deleteScope(shown: ProjectEntry[], path: string, list: (dir: string) => Promise<ReadonlyArray<IListedEntry>>): Promise<IDeleteScope> {
+	const pipeOnly = await pipeOfNonBundle(shown, path, list);
+	if (pipeOnly) return { target: pipeOnly };
+	const collapsed = shown.find((e) => e.path === path && e.file);
+	return collapsed?.file ? { target: path, bundleOf: collapsed.file } : { target: path };
+}
+
+/**
+ * Refuses a whole-folder delete when the folder is no longer the bundle the
+ * user confirmed: a file another editor, the agent or a workspace operation
+ * added while the question was open is not the pipeline's, and is never
+ * deleted with it. A listing that fails proves nothing, so it refuses too.
+ *
+ * @param list - Lists one folder of the workspace the delete is in.
+ * @param folder - The folder the user confirmed deleting, a workspace path.
+ * @param pipe - The pipe it was proven the bundle of, a workspace path.
+ * @throws Error saying nothing was deleted, when the folder is not that bundle now.
+ */
+export async function requireStillBundle(list: (dir: string) => Promise<ReadonlyArray<IListedEntry>>, folder: string, pipe: string): Promise<void> {
+	const listing = await list(folder).catch(() => null);
+	if (!listing || !isPipelineBundle(folder, pipe, listing)) {
+		throw new Error(`"${folder}" changed while the delete was waiting: it no longer holds only its pipeline's files, so nothing was deleted. Look at the folder and try again.`);
+	}
+}
+
 /**
  * The pane's delete: asks first, then deletes through the view the user chose
  * the entry in and closes its tabs in that view's Documents. A workspace that
  * changed while the question was open is refused, never the new one's entry
- * at the same path deleted.
+ * at the same path deleted; so is a bundle's folder that no longer holds
+ * only what the user confirmed deleting.
  *
  * @param bound - The workspace the delete started in.
  * @param target - The workspace path to delete (a file, or a bundle's folder).
  * @param confirm - Asks the user; resolves true to go ahead.
  * @param current - The active workspace now, or null while a switch is under way.
+ * @param bundleOf - When `target` is a bundle's folder: the pipe it was proven the bundle of (deleteScope).
  * @returns True when it deleted, false when the user declined.
- * @throws Error when the workspace changed, or the view refuses the delete.
+ * @throws Error when the workspace changed, the folder is no longer that bundle, or the view refuses the delete.
  */
-export async function deleteInWorkspace(bound: IBoundWorkspace, target: string, confirm: () => Promise<boolean>, current: () => IBoundWorkspace | null): Promise<boolean> {
+export async function deleteInWorkspace(bound: IBoundWorkspace, target: string, confirm: () => Promise<boolean>, current: () => IBoundWorkspace | null, bundleOf?: string): Promise<boolean> {
 	if (!(await confirm())) return false;
 	requireSameWorkspace(bound, current(), 'delete');
+	if (bundleOf !== undefined) {
+		// The folder is proven again, through the view it is deleted in, after
+		// the question: what the user confirmed is what goes, or nothing does
+		await requireStillBundle((dir) => bound.view.list(dir), target, bundleOf);
+		requireSameWorkspace(bound, current(), 'delete');
+	}
 	// The view routes by actual kind (files delete, folders remove
 	// recursively): one verb covers both
 	await bound.view.delete(target);
@@ -201,6 +254,47 @@ export async function deleteInWorkspace(bound: IBoundWorkspace, target: string, 
 	// deleted workspace's own, whatever is active now
 	discardPipelineDocuments(bound.docs, target);
 	return true;
+}
+
+/**
+ * What a collapsed rename's first step (the pipe) leaves for its second (the
+ * folder). The pane renames a collapsed bundle in two host calls; this record
+ * binds the second to the first: the folder is renamed only when the pipe
+ * was, only when the folder was proven the pipeline's bundle, and only in the
+ * workspace the pipe was renamed in.
+ */
+export interface IPipeRenameRecord {
+	/** The collapsed folder the pipe is in, a workspace path. */
+	folder: string;
+	/** The pipe's new path once it was renamed; null until then (a pipe rename that failed or was refused). */
+	pipe: string | null;
+	/** Whether the folder was proven the pipeline's bundle, in the workspace the pipe was renamed in. */
+	bundle: boolean;
+	/** The workspace the pipe was renamed in; null until it was. */
+	bound: IBoundWorkspace | null;
+}
+
+/**
+ * The second step of a collapsed rename (the folder), from the record its
+ * first step (the pipe) left. The record is the first step's and no one
+ * else's: the caller takes it once, before this call, whatever this returns.
+ *
+ * @param record - The record the first step left, or null.
+ * @param path - The path this call renames.
+ * @param current - The active workspace now, or null while a switch is under way.
+ * @returns null when the record is not this call's (none, or another folder): the call is judged as itself;
+ *   'skip' when the folder keeps its name (not a bundle, or the pipe was not renamed);
+ *   otherwise the workspace the pipe was renamed in, which the folder is renamed in.
+ * @throws Error saying the pipe was renamed but its folder was not, when that workspace is no longer the active one.
+ */
+export function folderStepOfRename(record: IPipeRenameRecord | null, path: string, current: IBoundWorkspace | null): IBoundWorkspace | 'skip' | null {
+	if (!record || record.folder !== path) return null;
+	if (!record.bundle || !record.pipe || !record.bound) return 'skip';
+	const bound = record.bound;
+	if (!current || current.view !== bound.view || current.docs !== bound.docs) {
+		throw new Error(`The pipe was renamed to "${record.pipe}", but its folder "${record.folder}" was not: the workspace changed between the two steps. Switch back to that workspace and rename the folder to finish.`);
+	}
+	return bound;
 }
 
 /** What the feed needs beyond the workspace capability. */

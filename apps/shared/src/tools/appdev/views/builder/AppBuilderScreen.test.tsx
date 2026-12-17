@@ -32,7 +32,9 @@ import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import type { AppSummary, IAppBuilderHost } from '../../types';
+import { applyListing, projectListing } from '../../listing';
+import type { PackageJsonLike } from '../../listing';
+import type { AppSummary, IAppBuilderHost, ListingPatch } from '../../types';
 
 const load = createRequire(__filename);
 
@@ -53,10 +55,19 @@ shellStub.TabControl =({ menu, trailing }: { menu: { entries: Array<{ id: string
 // step: nor SidebarMenu, which the Package view draws its side tabs with; its labels stand in for it
 shellStub.SidebarMenu = ({ menu }: { menu: { entries: Array<{ id: string; label: string }> } }) =>
 	React.createElement('div', { 'data-sidebarmenu': 'true' }, menu.entries.map((entry) => React.createElement('span', { key: entry.id }, entry.label)));
+// step: the stub's ConfirmDialog draws nothing; an open confirmation must be visible to the tests that
+// check a hidden view closes it, so this one draws a marker carrying its title while it is mounted
+shellStub.ConfirmDialog = ({ title }: { title: string }) => React.createElement('div', { 'data-confirm': title });
+// step: nor useShellConnection, which the Store tab's revenue-share block reads; a connection that is
+// never up leaves that block asking nothing
+shellStub.useShellConnection = () => ({ client: undefined, isConnected: false });
 
 // step: the screen loads only after the stand-ins above are in place; a static import would load it first
 const { AppBuilderScreen } = load('./AppBuilderScreen') as typeof import('./AppBuilderScreen');
 
+// step: an element of the stand-in document is never handed to assert.equal: when such a check fails,
+// node formats both values, and a FakeElement reaches its parent, its document and React's whole tree
+// through its links, which took a failing run to tens of gigabytes. Elements are compared to a boolean.
 /** The app the screen shows. */
 const APP: AppSummary = { id: 'acme.brandy', moduleId: 'acme_brandy', name: 'Brandy', version: '1.2.3', status: 'local' };
 
@@ -291,6 +302,11 @@ class FakeElement extends FakeNode {
 		this.attributes.delete(name);
 	}
 
+	/** @returns A select's options, which React walks to mark the chosen one (the Store tab's mode). */
+	get options(): FakeElement[] {
+		return elementsUnder(this).filter((e) => e.tagName === 'OPTION');
+	}
+
 	/** Focus has no effect in this document. */
 	focus(): void {}
 
@@ -416,7 +432,7 @@ test('a stage view, once shown, stays mounted with its unsaved draft through Bui
 		// Coder mode on PACKAGE: the listing loads once; DESIGN was never shown, so nothing of it is mounted
 		await show(false);
 		assert.equal(loads, 1, 'the Package view loaded the listing');
-		assert.equal(previewMarker(), undefined, 'a stage never shown is not mounted');
+		assert.ok(previewMarker() === undefined, 'a stage never shown is not mounted');
 		const name = nameInput();
 		assert.ok(name, 'the Package view draws the app name field');
 		assert.equal(name.value, 'Brandy');
@@ -435,10 +451,11 @@ test('a stage view, once shown, stays mounted with its unsaved draft through Bui
 		assert.ok(name.isConnected, 'the Package view is still mounted');
 		assert.equal(stageDisplay(container, name), 'none', 'the Package view is hidden');
 
-		// Coder mode again: the same Package view, its draft intact, never reloaded from disk
+		// Coder mode again: the same Package view, its draft intact; shown again, it re-read the file
+		// (package.json may have changed while it was hidden) and kept the field the user changed
 		await show(false);
-		assert.equal(loads, 1, 'the Package view was not mounted again, so it did not reload the saved listing');
-		assert.equal(nameInput(), name, 'the same name field');
+		assert.equal(loads, 2, 'the Package view re-read the listing on being shown again');
+		assert.ok(nameInput() === name, 'the same name field');
 		assert.equal(name.value, 'Unsaved name', 'the unsaved draft survived');
 		assert.equal(stageDisplay(container, name), 'flex', 'the Package view is visible again');
 		assert.ok(preview.isConnected, 'the preview created in Builder mode is still mounted');
@@ -446,10 +463,289 @@ test('a stage view, once shown, stays mounted with its unsaved draft through Bui
 
 		// Builder mode once more: the very same preview frame, not a new one
 		await show(true);
-		assert.equal(previewMarker(), preview, 'the same preview frame');
+		assert.ok(previewMarker() === preview, 'the same preview frame');
 		assert.equal(stageDisplay(container, preview), 'flex');
 
 		await React.act(async () => root.unmount());
+	} finally {
+		dom.uninstall();
+	}
+});
+
+// =============================================================================
+// RETAINED VIEWS — a view shown again reads the file; a hidden view holds no overlay
+// =============================================================================
+
+/**
+ * The props React holds for a rendered element, so a test can call its handlers.
+ *
+ * @param el - A rendered element.
+ * @returns Its current props.
+ */
+function propsOf(el: FakeElement): Record<string, (...args: unknown[]) => unknown> & { value?: unknown } {
+	const key = Object.keys(el).find((k) => k.startsWith('__reactProps$')) as string;
+	return (el as unknown as Record<string, Record<string, (...args: unknown[]) => unknown> & { value?: unknown }>)[key];
+}
+
+/** A mounted screen over a live host: its prefs, its package.json, and the writes it saw. */
+interface ILiveScreen {
+	/** The element the screen is rendered into. */
+	container: FakeElement;
+	/** The app's package.json as the host reads and writes it. */
+	pkg: PackageJsonLike;
+	/** Every patch the host's saveListing received, in order. */
+	saves: ListingPatch[];
+	/** Shows a stage the way the agent's show_view does: a write to the stage pref, no pointer involved. */
+	showStage: (stage: string) => Promise<void>;
+	/** Every element under the screen. */
+	all: () => FakeElement[];
+	/** Calls a handler of an element and lets what it starts settle. */
+	fire: (el: FakeElement, handler: string, arg?: unknown) => Promise<void>;
+	/** Unmounts the screen. */
+	unmount: () => Promise<void>;
+}
+
+/**
+ * Mounts the screen into the stand-in document over a host whose prefs are live and whose listing is a
+ * package.json object the test can edit, as the workspace editor would. The caller installs the document.
+ *
+ * @param dom - The installed stand-in document.
+ * @param prefs - The stored prefs (the stage among them).
+ * @param extra - Further host members.
+ * @returns The mounted screen.
+ */
+async function mountLive(dom: { document: FakeDocument }, prefs: Record<string, unknown>, extra: Partial<IAppBuilderHost> = {}): Promise<ILiveScreen> {
+	const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
+	const store: Record<string, unknown> = { ...prefs };
+	const listeners = new Set<() => void>();
+	const pkg: PackageJsonLike = { name: 'brandy', appManifest: { id: APP.id, name: 'Brandy', mode: 'subscription', include: ['src'], billing: { plans: [{ nickname: 'Pro', amountCents: 500, interval: 'month' }] } } };
+	const saves: ListingPatch[] = [];
+	const host: IAppBuilderHost = {
+		capabilities: { hasNativeFiles: false, canDebug: false, hasReviewLadder: false },
+		getPref: (key: string) => store[key],
+		setPref: (key: string, value: unknown) => {
+			store[key] = value;
+		},
+		subscribePrefs: (listener: () => void) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		// step: every load is a fresh read of the object, as the hosts read package.json
+		loadListing: async () => projectListing(JSON.parse(JSON.stringify(pkg)) as PackageJsonLike),
+		// step: every save is a patch applied to what is on disk, as both hosts' writers do
+		saveListing: async (patch: ListingPatch) => {
+			saves.push(JSON.parse(JSON.stringify(patch)) as ListingPatch);
+			applyListing(pkg, patch);
+		},
+		...extra,
+	} as IAppBuilderHost;
+	const container = dom.document.body.appendChild(dom.document.createElement('div'));
+	const root = createRoot(container as unknown as HTMLElement);
+	/** Lets the loads and saves a change started finish and render. */
+	const settle = async (): Promise<void> => {
+		for (let i = 0; i < 3; i += 1) {
+			await React.act(async () => {
+				await new Promise((resolve) => setImmediate(resolve));
+			});
+		}
+	};
+	await React.act(async () => {
+		root.render(<AppBuilderScreen host={host} app={APP} previewPane={PREVIEW} />);
+	});
+	await settle();
+	return {
+		container,
+		pkg,
+		saves,
+		showStage: async (stage) => {
+			store.stage = stage;
+			await React.act(async () => {
+				for (const listener of listeners) listener();
+			});
+			await settle();
+		},
+		all: () => elementsUnder(container),
+		fire: async (el, handler, arg) => {
+			await React.act(async () => {
+				await propsOf(el)[handler](arg);
+			});
+			await settle();
+		},
+		unmount: async () => {
+			await React.act(async () => root.unmount());
+		},
+	};
+}
+
+/**
+ * The button whose text is the given label.
+ *
+ * @param screen - The mounted screen.
+ * @param label - The button's text.
+ * @returns The button, or undefined when none is drawn.
+ */
+function buttonNamed(screen: ILiveScreen, label: string): FakeElement | undefined {
+	return screen.all().find((e) => e.tagName === 'BUTTON' && e.textContent === label);
+}
+
+/**
+ * The values of the Build pane's include-path fields.
+ *
+ * @param screen - The mounted screen.
+ * @returns Each include row's value, in order.
+ */
+function includeValues(screen: ILiveScreen): unknown[] {
+	return screen.all().filter((e) => e.tagName === 'INPUT' && e.getAttribute('placeholder') === 'apps/shared').map((e) => propsOf(e).value);
+}
+
+test('a clean Package form shown again shows what package.json holds now', async () => {
+	const dom = installFakeDom();
+	try {
+		const screen = await mountLive(dom, { stage: 'package', packageSection: 'build' });
+		assert.deepEqual(includeValues(screen), ['src'], 'the saved include list');
+
+		// step: the user moves to Design and edits package.json in the workspace editor; no prop of the
+		// screen moves for an include-only edit, so only showing the view again can pick it up
+		await screen.showStage('design');
+		screen.pkg.appManifest = { ...screen.pkg.appManifest, include: ['src', 'assets'] };
+		await screen.showStage('package');
+
+		assert.deepEqual(includeValues(screen), ['src', 'assets'], 'the form shows the include list on disk');
+		assert.ok(buttonNamed(screen, 'Save Package') === undefined, 'and is clean: nothing to save');
+		await screen.unmount();
+	} finally {
+		dom.uninstall();
+	}
+});
+
+test('a dirty Package form keeps its draft through a hidden spell, and its save keeps an include list changed on disk meanwhile', async () => {
+	const dom = installFakeDom();
+	try {
+		const screen = await mountLive(dom, { stage: 'package', packageSection: 'identity' });
+		const description = (): FakeElement => screen.all().find((e) => e.tagName === 'TEXTAREA') as FakeElement;
+		await screen.fire(description(), 'onChange', { target: { value: 'New words' } });
+
+		await screen.showStage('design');
+		screen.pkg.appManifest = { ...screen.pkg.appManifest, include: ['src', 'assets'] };
+		await screen.showStage('package');
+		assert.equal(propsOf(description()).value, 'New words', 'the unsaved description survived');
+
+		const save = buttonNamed(screen, 'Save Package');
+		assert.ok(save, 'the form is dirty');
+		await screen.fire(save, 'onClick');
+
+		assert.deepEqual(screen.pkg.appManifest?.include, ['src', 'assets'], 'the include path added on disk is kept');
+		assert.equal(screen.pkg.appManifest?.description, 'New words', 'the description is saved');
+		assert.deepEqual(screen.saves, [{ description: 'New words' }], 'the save carried the changed field alone');
+		await screen.unmount();
+	} finally {
+		dom.uninstall();
+	}
+});
+
+test('a dirty Store form saves its mode without writing back a plan list changed on disk while it was hidden', async () => {
+	const dom = installFakeDom();
+	try {
+		const screen = await mountLive(dom, { stage: 'package', packageSection: 'store' });
+		const mode = screen.all().find((e) => e.tagName === 'SELECT') as FakeElement;
+		assert.ok(mode, 'the Store side tab draws its mode');
+		await screen.fire(mode, 'onChange', { target: { value: 'paywall' } });
+
+		await screen.showStage('deploy');
+		const plans = [{ nickname: 'Pro', amountCents: 500, interval: 'month' }, { nickname: 'Team', amountCents: 2000, interval: 'month' }];
+		screen.pkg.appManifest = { ...screen.pkg.appManifest, billing: { plans } };
+		await screen.showStage('package');
+
+		const save = buttonNamed(screen, 'Save Listing');
+		assert.ok(save, 'the Store form is dirty');
+		await screen.fire(save, 'onClick');
+
+		assert.deepEqual((screen.pkg.appManifest?.billing as { plans: unknown }).plans, plans, 'the plan added on disk is kept');
+		assert.equal(screen.pkg.appManifest?.mode, 'paywall', 'the mode is saved');
+		await screen.unmount();
+	} finally {
+		dom.uninstall();
+	}
+});
+
+test('a Package or Store view that goes hidden with its discard confirmation open closes it, and keeps its draft', async () => {
+	const dom = installFakeDom();
+	try {
+		const screen = await mountLive(dom, { stage: 'package', packageSection: 'identity' });
+		const confirm = (): FakeElement | undefined => screen.all().find((e) => e.attributes.has('data-confirm'));
+		const description = (): FakeElement => screen.all().find((e) => e.tagName === 'TEXTAREA') as FakeElement;
+		await screen.fire(description(), 'onChange', { target: { value: 'New words' } });
+		await screen.fire(buttonNamed(screen, 'Cancel') as FakeElement, 'onClick');
+		assert.ok(confirm(), 'the discard confirmation is open');
+
+		// step: the agent shows Design while the confirmation is open
+		await screen.showStage('design');
+		assert.ok(confirm() === undefined, 'the hidden Package view holds no confirmation');
+		await screen.showStage('package');
+		assert.equal(propsOf(description()).value, 'New words', 'the draft is kept');
+		await screen.unmount();
+	} finally {
+		dom.uninstall();
+	}
+
+	const storeDom = installFakeDom();
+	try {
+		const screen = await mountLive(storeDom, { stage: 'package', packageSection: 'store' });
+		const confirm = (): FakeElement | undefined => screen.all().find((e) => e.attributes.has('data-confirm'));
+		const mode = (): FakeElement => screen.all().find((e) => e.tagName === 'SELECT') as FakeElement;
+		await screen.fire(mode(), 'onChange', { target: { value: 'paywall' } });
+		await screen.fire(buttonNamed(screen, 'Cancel') as FakeElement, 'onClick');
+		assert.ok(confirm(), "the Store tab's discard confirmation is open");
+
+		await screen.showStage('deploy');
+		assert.ok(confirm() === undefined, 'the hidden Store tab holds no confirmation');
+		await screen.showStage('package');
+		assert.equal(propsOf(mode()).value, 'paywall', 'the Store draft is kept');
+		await screen.unmount();
+	} finally {
+		storeDom.uninstall();
+	}
+});
+
+test('a Deploy view that goes hidden with its deploy dialog open draws no dialog, and draws it again with the comment when shown', async () => {
+	const dom = installFakeDom();
+	try {
+		const screen = await mountLive(dom, { stage: 'deploy' }, { listVersions: async () => [], getWhereLive: async () => [], deploy: async () => {} });
+		const dialog = (): FakeElement | undefined => screen.all().find((e) => e.getAttribute('role') === 'dialog');
+		const deployCard = screen.all().find((e) => e.getAttribute('role') === 'button' && e.textContent.includes('snapshot the current build')) as FakeElement;
+		assert.ok(deployCard, 'the Deploy card');
+		await screen.fire(deployCard, 'onClick');
+		assert.ok(dialog(), 'the deploy dialog is open');
+		const comment = (): FakeElement => screen.all().find((e) => e.tagName === 'INPUT' && e.getAttribute('placeholder') === 'What changed? (optional comment)') as FakeElement;
+		await screen.fire(comment(), 'onChange', { target: { value: 'Fixes the header' } });
+
+		// step: the agent shows Design while the dialog is open
+		await screen.showStage('design');
+		assert.ok(dialog() === undefined, 'the hidden Deploy view draws no dialog to hold the keyboard');
+
+		await screen.showStage('deploy');
+		assert.ok(dialog(), 'the dialog is back');
+		assert.equal(propsOf(comment()).value, 'Fixes the header', 'with its comment');
+		await screen.unmount();
+	} finally {
+		dom.uninstall();
+	}
+});
+
+test('a Design view that goes hidden with its options menu open closes the menu', async () => {
+	const dom = installFakeDom();
+	try {
+		const screen = await mountLive(dom, { stage: 'design' }, { debug: () => {} });
+		const menu = (): FakeElement | undefined => screen.all().find((e) => e.getAttribute('data-popup') === 'open');
+		const gear = screen.all().find((e) => e.tagName === 'BUTTON' && e.getAttribute('title') === 'Preview options') as FakeElement;
+		assert.ok(gear, 'the options gear');
+		await screen.fire(gear, 'onClick');
+		assert.ok(menu(), 'the options menu is open');
+
+		// step: the agent shows Package; the real menu is portalled, so hiding the view would not hide it
+		await screen.showStage('package');
+		assert.ok(menu() === undefined, 'the menu is closed');
+		await screen.unmount();
 	} finally {
 		dom.uninstall();
 	}

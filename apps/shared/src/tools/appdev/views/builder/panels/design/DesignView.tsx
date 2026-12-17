@@ -68,6 +68,13 @@ export interface IDesignViewProps {
 	 * Default false.
 	 */
 	previewOnly?: boolean;
+	/**
+	 * This view is the stage on screen. The builder keeps it mounted (hidden)
+	 * once shown, the preview session with it; while inactive its menus are
+	 * closed (they are portalled, so hiding the view would not hide them) and
+	 * the Components gallery's live demo is put away. Default true.
+	 */
+	active?: boolean;
 }
 
 // =============================================================================
@@ -508,7 +515,7 @@ const styles: Record<string, React.CSSProperties> = {
  *
  * @param props - See {@link IDesignViewProps}.
  */
-export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, previewOnly = false }) => {
+export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, previewOnly = false, active = true }) => {
 	const caps = host.capabilities;
 
 	// ── Pane state — the active lens ─────────────────────────────────────
@@ -605,6 +612,16 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 	// The gear (overflow options) dropdown.
 	const [gearOpen, setGearOpen] = useState(false);
 	const closeGear = useCallback(() => setGearOpen(false), []);
+
+	// Hidden: the menus close. They render through a portal, so a stage
+	// change that no pointer made (the agent showing another view) would
+	// otherwise leave one on screen over the stage now shown.
+	useEffect(() => {
+		if (active) return;
+		cancelMenuClose();
+		setOpenMenu(null);
+		setGearOpen(false);
+	}, [active, cancelMenuClose]);
 
 	// Live pane dimensions for the device fit math. Guard against 0×0: the
 	// preview pane stays MOUNTED under display:none while other pills are
@@ -1183,10 +1200,11 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 			{/* PANE: COMPONENTS — the stock component gallery. Mounted on
 			    first visit, then KEPT MOUNTED (display:none) so the selected
 			    entry and knob values survive pill switches. Static reference
-			    content: no session state, works identically in both hosts. */}
+			    content: no session state, works identically in both hosts.
+			    Its live demo (a Modal, a popup) runs only while it shows. */}
 			{galleryMounted && (
 				<div style={{ ...styles.paneHost, display: shownPane === 'components' ? 'flex' : 'none' }}>
-					<ComponentGallery />
+					<ComponentGallery active={active && shownPane === 'components'} />
 				</div>
 			)}
 
