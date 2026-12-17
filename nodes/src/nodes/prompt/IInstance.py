@@ -69,7 +69,8 @@ class IInstance(IInstanceBase):
         carried twice. A turn has one conversation, so the history, or the
         messages and tools, come from the first question that has them; a
         question has one role, expectJson, filter and type, so each is the
-        first value received (see _keep_first_values).
+        first value received (see _keep_first_values). A question in turn mode
+        takes no expectJson, so none is carried into one.
 
         Args:
             question: The incoming question.
@@ -124,6 +125,12 @@ class IInstance(IInstanceBase):
         if question.messages and not self.question.messages:
             self.question.messages = list(question.messages)
             self.question.tools = list(question.tools)
+
+        # A turn takes no expectJson (Question.checkTurn refuses the pair), so a
+        # request for JSON from another input is not carried into a question
+        # that is in turn mode, whichever of the two arrived first
+        if self.question.messages:
+            self.question.expectJson = False
         return self.preventDefault()
 
     #: The fields a question holds one value of, carried from a received question.

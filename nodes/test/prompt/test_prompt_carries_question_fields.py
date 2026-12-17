@@ -411,3 +411,53 @@ def test_a_question_with_none_of_the_six_leaves_the_defaults(prompt_node):
     (merged,) = captured.questions
     defaults = Question()
     assert {field: getattr(merged, field) for field in FIELDS} == {field: getattr(defaults, field) for field in FIELDS}
+
+
+# ---------------------------------------------------------------------------
+# A turn-mode conversation meeting a request for JSON
+# ---------------------------------------------------------------------------
+
+
+def _json_request():
+    """A question that asks for JSON and brings context, with no question text of its own."""
+    from ai.common.schema import Question
+
+    question = Question()
+    question.addContext('The claim was filed on 3 May.')
+    question.expectJson = True
+    return question
+
+
+def _turn():
+    """A turn-mode question: its conversation is in messages."""
+    from ai.common.schema import Question
+
+    return Question(messages=[{'role': 'user', 'content': 'is the claim covered?'}])
+
+
+@pytest.mark.parametrize('order', ['the turn first', 'the JSON request first'])
+def test_a_turn_meeting_a_json_request_stays_a_valid_turn(prompt_node, order):
+    """Either way round, the join emits the turn with the other input's context, and no expectJson: the two cannot be combined."""
+    first, second = (_turn(), _json_request()) if order == 'the turn first' else (_json_request(), _turn())
+
+    merged = _diamond(prompt_node, first, second)
+
+    # The conversation and the context are both carried
+    assert [m.content for m in merged.messages] == ['is the claim covered?']
+    assert 'The claim was filed on 3 May.' in merged.context
+    # A turn takes no expectJson, so the node after the prompt accepts the question
+    assert merged.expectJson is False
+    merged.checkTurn()
+
+
+def test_a_json_request_with_no_turn_keeps_expect_json(prompt_node):
+    """Without a turn-mode input the request for JSON is carried as sent."""
+    node, captured = prompt_node(['Answer briefly.'])
+    node.open(None)
+    question = _json_request()
+    question.addQuestion('is the claim covered?')
+    _write(node, 'questions', question)
+    node.flush()
+
+    (merged,) = captured.questions
+    assert merged.expectJson is True
